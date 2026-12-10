@@ -181,8 +181,10 @@ import {
   type MentionReadMessageScope,
 } from "./mention-read-chip";
 import {
+  adjacentInvocationSpanForDelete,
   buildLiveBlockInvocationDecorations,
   collectLiveBlockInvocationSegments,
+  computeInvocationSpanRemovalRange,
   computeLiveBlockInvocationSpans,
   liveBlockInvocationSpanSignature,
   stepIntoInvocationSpan,
@@ -192,7 +194,9 @@ import {
   createLiveBlockInvocationPortals,
   LiveBlockInvocationPortals,
   LiveBlockPortalRegistry,
+  type LiveBlockArmedDeleteState,
 } from "./live-block-invocation-widgets";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
@@ -844,6 +848,26 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     mentionFacePortals.snapshot,
     mentionFacePortals.snapshot,
   );
+  const readerLocale = useReaderLocale();
+  const readerLocaleRef = useRef(readerLocale);
+  readerLocaleRef.current = readerLocale;
+  const [armedDelete, setArmedDelete] = useState<LiveBlockArmedDeleteState | null>(null);
+  const armedDeleteRef = useRef<LiveBlockArmedDeleteState | null>(null);
+  const setArmedDeleteState = (next: LiveBlockArmedDeleteState | null) => {
+    armedDeleteRef.current = next;
+    setArmedDelete(next);
+  };
+  const invocationSpanActionsRef = useRef<{
+    onEdit: (spanKey: string) => void;
+    onArmDelete: (spanKey: string) => void;
+    onConfirmDelete: (spanKey: string) => void;
+    onCancelDelete: () => void;
+  }>({
+    onEdit: () => {},
+    onArmDelete: () => {},
+    onConfirmDelete: () => {},
+    onCancelDelete: () => {},
+  });
   const [boundBlockIdState, setBoundBlockIdState] = useState<string | null>(() => (
     props.mode === "edit" ? (props.blockId ?? null) : null
   ));
@@ -1364,7 +1388,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         || menuRef.current?.contains(node)
         || isInsideCompletionSurface(node)
         || isAttachTriggerNode(node)
-        || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox, .app-invocation-popup"))
+        || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox, .app-invocation-popup, .app-invocation-inspector"))
       ),
     );
 
@@ -2505,6 +2529,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const handleMentionEnter = (): boolean => {
       if (isImeBusy()) return false;
+      if (armedDeleteRef.current) {
+        invocationSpanActionsRef.current.onConfirmDelete(armedDeleteRef.current.key);
+        return true;
+      }
       if (mentionOpenRef.current) {
         const picked = filteredMentionsRef.current[mentionIndexRef.current];
         if (picked) {
@@ -2561,7 +2589,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (isImeBusy()) return false;
       const { state } = view;
       const { selection, doc } = state;
+      if (armedDeleteRef.current) {
+        invocationSpanActionsRef.current.onConfirmDelete(armedDeleteRef.current.key);
+        return true;
+      }
       if (!selection.empty) return false;
+      if (decoCache && decoCache.doc === doc && decoCache.invocationSpans.length > 0) {
+        const adjacent = adjacentInvocationSpanForDelete(decoCache.invocationSpans, selection.from, "backward");
+        if (adjacent) {
+          setArmedDeleteState({ key: adjacent.key, byKeyboard: true });
+          return true;
+        }
+      }
       const atStart = selection.from <= Selection.atStart(doc).from;
       if (!atStart || !propsRef.current.onMergeWithPrevious) return false;
       const md = propsRef.current.mode === "insert" && currentMarkdown().trim().length === 0
@@ -2580,7 +2619,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (isImeBusy()) return false;
       const { state } = view;
       const { selection, doc } = state;
+      if (armedDeleteRef.current) {
+        invocationSpanActionsRef.current.onConfirmDelete(armedDeleteRef.current.key);
+        return true;
+      }
       if (!selection.empty) return false;
+      if (decoCache && decoCache.doc === doc && decoCache.invocationSpans.length > 0) {
+        const adjacent = adjacentInvocationSpanForDelete(decoCache.invocationSpans, selection.from, "forward");
+        if (adjacent) {
+          setArmedDeleteState({ key: adjacent.key, byKeyboard: true });
+          return true;
+        }
+      }
       const atEnd = selection.to >= Selection.atEnd(doc).to;
       if (!atEnd || !propsRef.current.onMergeWithNext) return false;
       const handled = propsRef.current.onMergeWithNext(currentMarkdown());
@@ -2768,8 +2818,73 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         commands,
         (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
         text,
+        {
+          locale: readerLocaleRef.current,
+          onConfirm: () => {
+            if (view.isDestroyed) return;
+            if (!landCommandOnEnter()) {
+              const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
+                && propsRef.current.onEditBoundBlock === undefined;
+              commitIfDirty("shortcut", sendsMessage);
+            }
+          },
+          onCancel: () => {
+            if (view.isDestroyed) return;
+            dropPendingCommands();
+            view.focus();
+          },
+        },
       );
       return hint ? set.add(state.doc, [hint]) : set;
+    };
+
+    const resolveInvocationSpan = (spanKey: string): LiveBlockInvocationSpan | undefined => {
+      if (decoCache && decoCache.doc === view.state.doc) {
+        const hit = decoCache.invocationSpans.find((span) => span.key === spanKey);
+        if (hit) return hit;
+      }
+      const text = editableMarkdownOf(view.state.doc);
+      const scopeNow = invocationScopeRef.current;
+      if (!text || !scopeNow) return undefined;
+      const spans = computeLiveBlockInvocationSpans({
+        doc: view.state.doc,
+        text,
+        posOf: (offset) => proseMirrorPosOfMarkdownOffset(view.state.doc, offset, text),
+        scope: scopeNow,
+        editingCommands: commandStateOf(view.state).inline,
+        selection: view.state.selection,
+        editable: true,
+      });
+      return spans.find((span) => span.key === spanKey);
+    };
+
+    invocationSpanActionsRef.current = {
+      onEdit: (spanKey: string) => {
+        if (view.isDestroyed) return;
+        const span = resolveInvocationSpan(spanKey);
+        if (!span) return;
+        setArmedDeleteState(null);
+        const targetPos = Math.min(span.from + 1, span.to);
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, targetPos)));
+      },
+      onArmDelete: (spanKey: string) => {
+        if (view.isDestroyed) return;
+        setArmedDeleteState({ key: spanKey, byKeyboard: false });
+      },
+      onConfirmDelete: (spanKey: string) => {
+        if (view.isDestroyed) return;
+        const span = resolveInvocationSpan(spanKey);
+        setArmedDeleteState(null);
+        if (!span) return;
+        const range = computeInvocationSpanRemovalRange(view.state.doc, span.from, span.to);
+        const tr = view.state.tr.delete(range.from, range.to);
+        view.dispatch(tr);
+        commitIfDirty("shortcut", false);
+      },
+      onCancelDelete: () => {
+        setArmedDeleteState(null);
+      },
     };
 
     const runUndo = () => {
@@ -2809,6 +2924,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         },
         Escape: () => {
           if (isImeBusy()) return false;
+          if (armedDeleteRef.current) {
+            setArmedDeleteState(null);
+            return true;
+          }
           if (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen) {
             completionRef.current.dismissCompletion();
             scheduleAutoCommit();
@@ -3248,6 +3367,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (propsRef.current.completion?.enabled) {
             completionRef.current.setCursor(-1);
           }
+          if (armedDeleteRef.current) setArmedDeleteState(null);
           setMentionQuery(null);
           setSelectionBar(null);
           setTableToolbarPos(null);
@@ -3269,6 +3389,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const applied = applyLiveBlockTransaction(this, transaction);
         if (!applied) return;
+        if ((transaction.docChanged || transaction.selectionSet) && armedDeleteRef.current) {
+          setArmedDeleteState(null);
+        }
         if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
           localCursorSyncRef.current?.();
           syncSelectionBarRef.current(this);
@@ -4081,6 +4204,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         portals={invocationPortals}
         text={draftText}
         scope={invocationScope}
+        editable={true}
+        armedDelete={armedDelete}
+        onEditSpan={(spanKey) => invocationSpanActionsRef.current.onEdit(spanKey)}
+        onArmDeleteSpan={(spanKey) => invocationSpanActionsRef.current.onArmDelete(spanKey)}
+        onConfirmDeleteSpan={(spanKey) => invocationSpanActionsRef.current.onConfirmDelete(spanKey)}
+        onCancelDeleteSpan={() => invocationSpanActionsRef.current.onCancelDelete()}
       />
       {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (() => {
         const popover = (

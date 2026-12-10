@@ -41,10 +41,18 @@ const handoff = { ...reborn, kind: "handoff", sourceMention: "@Beta:2:handoff:@G
 
 test.use({ viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 /* A chip is plain text until its conversation's launches have loaded, and the
-   message is on screen before they have; a reader taps it after. */
+   message is on screen before they have; a reader taps it after to open the
+   right-rail Invocation Inspector (stop/control chips keep compact popovers). */
 async function openChip(chip: ReturnType<Page["locator"]>) {
+  await expect(chip).toHaveAttribute("role", "button");
+  await chip.click();
+}
+async function openPopoverChip(chip: ReturnType<Page["locator"]>) {
   await expect(chip).toHaveAttribute("aria-haspopup", "dialog");
   await chip.click();
+}
+function inspectorPanel(page: Page) {
+  return page.getByTestId("invocation-inspector");
 }
 
 async function installInvocationFixture(page: Page, launches: unknown[], body = source, continuations: unknown[] = []) {
@@ -67,53 +75,43 @@ test("repository baseline remains in finished invocation details with UTC and un
   await installInvocationFixture(page, [record], codex.sourceMention);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await openChip(page.locator(".app-mention-invocation"));
-  const dialog = page.getByRole("dialog");
-  await dialog.getByText("Details", { exact: true }).click();
-  await expect(dialog).toContainText(`origin/main @ ${baseline.baseOid}`);
-  await expect(dialog).toContainText("Confirmed 2026-10-08T10:00:00Z (UTC).");
-  await expect(dialog).toContainText(`origin/trunk @ ${baseline.remote.baseOid}`);
-  await expect(dialog).toContainText("Could not confirm whether the recorded base belongs to the current remote history.");
-  await expect(dialog).not.toContainText("recorded base is outside");
+  const panel = inspectorPanel(page);
+  await expect(panel).toBeVisible();
+  await panel.getByText("Details", { exact: true }).click();
+  await expect(panel).toContainText(`origin/main @ ${baseline.baseOid}`);
+  await expect(panel).toContainText("Confirmed 2026-10-08T10:00:00Z (UTC).");
+  await expect(panel).toContainText(`origin/trunk @ ${baseline.remote.baseOid}`);
+  await expect(panel).toContainText("Could not confirm whether the recorded base belongs to the current remote history.");
+  await expect(panel).not.toContainText("recorded base is outside");
 });
 
-test("keyboard activation keeps mention details open past a pending hover close", async ({ page }) => {
+test("hovering a summon chip never pops a blocking overlay; click and Enter open the right-rail inspector", async ({ page }) => {
   await page.clock.install({ time: new Date(E2E_NOW) });
   await installInvocationFixture(page, [codex, claude]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const chip = page.locator(".app-mention-invocation").nth(2);
-  const dialog = page.getByRole("dialog");
+  const panel = inspectorPanel(page);
   await expect(chip).toContainText("Failed");
-  // Freeze only after bootstrap; then put Enter inside the leave-delay window.
+  // Freeze after bootstrap and verify hover never opens a floating dialog or right-rail takeover.
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
   await chip.hover();
-  await page.clock.runFor(300);
-  await expect(dialog).toContainText("No new process was started");
-  await page.mouse.move(10, 10);
-  await page.clock.runFor(80);
+  await page.clock.runFor(400);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+
+  // Keyboard Enter opens the right-rail Invocation Inspector; Escape closes it.
   await chip.focus();
   await page.keyboard.press("Enter");
-  await page.clock.runFor(300);
-  await expect(dialog).toContainText("No new process was started");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("No new process was started");
   await page.keyboard.press("Escape");
-  await page.clock.runFor(300);
-  await expect(dialog).toBeHidden();
+  await expect(panel).toHaveCount(0);
 
-  // Explicit activation still closes on an outside press.
-  await chip.focus();
-  await page.keyboard.press("Enter");
-  await page.clock.runFor(300);
-  await expect(dialog).toBeVisible();
-  await page.locator(".app-message-timeline").click({ position: { x: 10, y: 10 } });
-  await page.clock.runFor(300);
-  await expect(dialog).toBeHidden();
-
-  // A hover-only card keeps its normal leave behavior after being unpinned.
-  await chip.hover();
-  await page.clock.runFor(300);
-  await expect(dialog).toBeVisible();
-  await page.mouse.move(10, 10);
-  await page.clock.runFor(300);
-  await expect(dialog).toBeHidden();
+  // Explicit click opens it, and clicking the Back button returns to Channel details.
+  await chip.click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Back to details" }).click();
+  await expect(panel).toHaveCount(0);
 });
 
 test("each mention has independent live progress and a keyboard-accessible timeline", async ({ page }) => {
@@ -136,34 +134,33 @@ test("each mention has independent live progress and a keyboard-accessible timel
   await expect(chips.nth(0).locator(".app-mention-chip-label")).toHaveCSS("text-overflow", "clip");
   await expect(chips.nth(0).locator(".app-mention-chip-label")).toHaveCSS("white-space", "normal");
   await openChip(chips.nth(2));
-  await expect(page.getByRole("dialog")).toContainText("No new process was started");
-  await expect(page.getByRole("dialog")).toContainText("Choose an absolute working directory");
+  const detail = inspectorPanel(page);
+  await expect(detail).toContainText("No new process was started");
+  await expect(detail).toContainText("Choose an absolute working directory");
   await page.keyboard.press("Escape");
   await chips.nth(0).scrollIntoViewIfNeeded();
+  // Hovering does not open a blocking floating popover.
   await chips.nth(0).hover();
-  const detail = page.getByRole("dialog");
+  await page.clock.runFor(300);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  // Clicking opens the docked right-rail inspector cleanly without blocking prose.
+  await chips.nth(0).click();
+  await expect(detail).toBeVisible();
   await expect(detail).toContainText("Workstation");
-  await expect(detail).toHaveAttribute("data-material", "liquid-glass-card");
-  await page.clock.runFor(100);
-  await expect(detail).toHaveCSS("backdrop-filter", /blur\(.+url\(.+xm-lens-.+saturate\(/);
-  await expect(detail.locator("[data-material^=liquid-glass]")).toHaveCount(0);
   await expect(detail).toContainText("Connection attempt 7.");
   const startup = detail.getByRole("list", { name: "Invocation progress" });
   await expect(startup.locator("li[data-state=current]")).toHaveText(/^Connecting$/);
   await expect(startup).not.toContainText("Joined channel");
   await expect(startup.locator("li", { hasText: "Process started" })).toHaveAttribute("data-state", "done");
-  await detail.hover();
-  await expect(detail).toBeVisible();
   await page.screenshot({ path: "test-results/mention-invocation-desktop.png", fullPage: true });
   await page.keyboard.press("Escape");
-  await expect(detail).toBeHidden();
+  await expect(detail).toHaveCount(0);
   await chips.nth(1).press("Enter");
-  await expect(page.getByRole("dialog").locator("li", { hasText: "Reasoning started" })).toHaveAttribute("data-state", "done");
-  // Initial popup focus is queued in a frame. Address Enter to its trigger
-  // instead of sending a global key after an independently scheduled focus.
+  await expect(detail.locator("li", { hasText: "Reasoning started" })).toHaveAttribute("data-state", "done");
   await chips.nth(2).press("Enter");
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  await expect(page.getByRole("dialog")).toContainText("No new process was started");
+  await expect(detail).toHaveCount(1);
+  await expect(detail).toContainText("No new process was started");
   await page.keyboard.press("Escape");
   await fixtureJson(page, "invocation-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
     launches: [{ ...codex, firstReplyAt: E2E_NOW, activity: { ...codex.activity, phase: "turn_running", wrapperReadyAt: E2E_NOW,
@@ -173,8 +170,8 @@ test("each mention has independent live progress and a keyboard-accessible timel
   await push();
   await expect(chips.nth(0)).toContainText("Started", { timeout: 15000 });
   await openChip(chips.nth(0));
-  await expect(page.getByRole("dialog").getByRole("list", { name: "Invocation progress" }).locator("li", { hasText: "Runtime ready" })).toHaveAttribute("data-state", "done");
-  await expect(page.getByRole("dialog").locator("li", { hasText: "Reasoning started" })).toHaveAttribute("data-state", "done");
+  await expect(detail.getByRole("list", { name: "Invocation progress" }).locator("li", { hasText: "Runtime ready" })).toHaveAttribute("data-state", "done");
+  await expect(detail.locator("li", { hasText: "Reasoning started" })).toHaveAttribute("data-state", "done");
   await page.screenshot({ path: "test-results/mention-invocation-working.png", fullPage: true });
   await page.keyboard.press("Escape");
   await fixtureJson(page, "invocation-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
@@ -198,12 +195,10 @@ test("each mention has independent live progress and a keyboard-accessible timel
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 360, height: 800 });
   await openChip(chips.nth(0));
-  const popup = page.getByRole("dialog");
-  await expect(popup).toBeVisible();
-  // The portal can be visible before Floating UI applies collision positioning
-  // after the viewport resize. Require the original bounds within a short budget.
+  const sheet = inspectorPanel(page);
+  await expect(sheet).toBeVisible();
   await expect(async () => {
-    const bounds = await popup.boundingBox();
+    const bounds = await sheet.boundingBox();
     expect(bounds).not.toBeNull();
     expect(bounds!.x).toBeGreaterThanOrEqual(0);
     expect(bounds!.y).toBeGreaterThanOrEqual(0);
@@ -231,11 +226,11 @@ test("a started summon stays started whatever its Run does next", async ({ page 
   expect(chipStyle.borderRadius).toBe("5px");
   await expect(chip.locator(".app-invocation-spinner")).toHaveCount(0);
   await openChip(chip);
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("button", { name: "Retry startup" })).toHaveCount(0);
+  const panel = inspectorPanel(page);
+  await expect(panel.getByRole("button", { name: "Retry startup" })).toHaveCount(0);
   // Nothing about the reply or the Run's end: the summon's question is answered.
-  await expect(dialog).not.toContainText("reply");
-  await expect(dialog).not.toContainText("Unconfirmed");
+  await expect(panel).not.toContainText("reply");
+  await expect(panel).not.toContainText("Unconfirmed");
   await page.screenshot({ path: "test-results/mention-invocation-execution-finished.png", fullPage: true });
   await page.keyboard.press("Escape");
   await fixtureJson(page, "invocation-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
@@ -265,16 +260,17 @@ test("reborn and handoff phrases show their own successor without requiring curr
   await expect(ends.nth(1)).toHaveAttribute("data-tone", "success");
   await expect(card.locator(".app-handoff-arrow")).toHaveAttribute("data-tone", "success");
   await card.click();
-  await expect(page.getByRole("dialog")).toContainText("Handoff recorded");
-  await expect(page.getByRole("dialog").getByRole("heading", { name: "@Beta → @Gamma", exact: true })).toBeVisible();
-  await expect(page.getByRole("dialog")).toContainText("Successor Run created");
-  await expect(page.getByRole("dialog")).not.toContainText("Machine accepted");
-  await expect(page.getByRole("dialog").locator("li", { hasText: "Reasoning started" })).toHaveAttribute("data-state", "done");
+  const panel = inspectorPanel(page);
+  await expect(panel).toContainText("Handoff recorded");
+  await expect(panel.getByRole("heading", { name: "@Beta → @Gamma", exact: true })).toBeVisible();
+  await expect(panel).toContainText("Successor Run created");
+  await expect(panel).not.toContainText("Machine accepted");
+  await expect(panel.locator("li", { hasText: "Reasoning started" })).toHaveAttribute("data-state", "done");
   await page.screenshot({ path: "test-results/mention-invocation-continuations.png", fullPage: true });
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 360, height: 800 });
   await card.click();
-  const bounds = await page.getByRole("dialog").boundingBox();
+  const bounds = await panel.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(360);
   expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(800);
@@ -442,8 +438,9 @@ test("invalid workspace syntax remains on its own mention beside a valid call to
   await expect(chips.nth(1)).not.toContainText("Starting");
   await expect(chips.nth(0)).toHaveAttribute("aria-label", /^@codex pwd:workspace:missing:/);
   await openChip(chips.nth(0));
-  await expect(page.getByRole("dialog")).toContainText("Use an absolute working directory");
-  await expect(page.getByRole("dialog").getByRole("button", { name: "Retry startup" })).toHaveCount(0);
+  const panel = inspectorPanel(page);
+  await expect(panel).toContainText("Use an absolute working directory");
+  await expect(panel.getByRole("button", { name: "Retry startup" })).toHaveCount(0);
 });
 
 test("literal examples cannot inherit the status of the same address in an active heading", async ({ page }) => {
@@ -480,8 +477,9 @@ test("a quoted workspace remains one complete invocation address", async ({ page
   await expect(chip).toHaveCount(1);
   await expect(chip).toHaveAttribute("aria-label", `${address}: Connecting. Show invocation details`);
   await openChip(chip);
-  await page.getByRole("dialog").getByText("Details", { exact: true }).click();
-  await expect(page.getByRole("dialog").locator("code")).toContainText(address);
+  const panel = inspectorPanel(page);
+  await panel.getByText("Details", { exact: true }).click();
+  await expect(panel.locator("code")).toContainText(address);
 });
 
 
@@ -511,15 +509,16 @@ test("typed startup failures explain their stage and clear after confirmed recov
   await expect(chip).toContainText("Connecting");
   await expect(chip).not.toContainText("Starting");
   await openChip(chip);
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Checking credentials: The runtime service is temporarily unavailable.");
-  await expect(dialog).toContainText("Origin: Authority request");
-  await expect(dialog).toContainText(failure.diagnosticId);
+  const panel = inspectorPanel(page);
+  await expect(panel).toContainText("Checking credentials: The runtime service is temporarily unavailable.");
+  await panel.getByText("Details", { exact: true }).click();
+  await expect(panel).toContainText("Origin: Authority request");
+  await expect(panel).toContainText(failure.diagnosticId);
   await page.setViewportSize({ width: 393, height: 852 });
   await page.clock.runFor(100);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(393);
   await page.screenshot({ path: "test-results/mention-typed-startup-failure-mobile.png", fullPage: true });
-  const box = await dialog.boundingBox();
+  const box = await panel.boundingBox();
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(393);
   await fixtureJson(page, "invocation-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
@@ -529,8 +528,8 @@ test("typed startup failures explain their stage and clear after confirmed recov
   await push();
   await expect(chip).toContainText("Initializing");
   await expect(chip).not.toContainText("Starting");
-  await expect(dialog).not.toContainText("Checking credentials");
-  await expect(dialog).not.toContainText(failure.diagnosticId);
+  await expect(panel).not.toContainText("Checking credentials");
+  await expect(panel).not.toContainText(failure.diagnosticId);
 });
 
 test("inline recovery selects a saved reply and checks its receipt without rerunning the input", async ({ page }) => {
@@ -548,17 +547,17 @@ test("inline recovery selects a saved reply and checks its receipt without rerun
   await fixtureJson(page, "unexpected-task-post", "**/api/xmatrix/channels/channel-general/messages", {}, { method: "POST" });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const chip = page.locator(".app-mention-invocation").first(); await openChip(chip);
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Recover saved reply", exact: true }).click();
-  await expect(dialog).toContainText("Choose the saved reply");
-  await dialog.getByRole("button", { name: /Reply from/ }).nth(1).scrollIntoViewIfNeeded();
+  const panel = inspectorPanel(page);
+  await panel.getByRole("button", { name: "Recover saved reply", exact: true }).click();
+  await expect(panel).toContainText("Choose the saved reply");
+  await panel.getByRole("button", { name: /Reply from/ }).nth(1).scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/mention-reply-recovery-mobile.png", fullPage: true });
   await fixtureJson(page, "recovery-post", recoveryPattern, { status: "queued" }, { method: "POST", echoRequestId: true });
   await fixtureJson(page, "recovery-get", recoveryPattern, { status: "completed", result: { status: "committed", messageId: "saved-two" } }, { method: "GET", echoRequestId: true });
-  await dialog.getByRole("button", { name: /Reply from/ }).nth(1).click();
+  await panel.getByRole("button", { name: /Reply from/ }).nth(1).click();
   await page.clock.fastForward(1600);
   await expect.poll(async () => (await fixtureRequests(page, "recovery-get")).length).toBe(1);
-  await expect(dialog).toContainText("Publication confirmed");
+  await expect(panel).toContainText("Publication confirmed");
   await fixtureJson(page, "invocation-launches", queryPattern, { launches: [finished, claude],
     executions: [{ ...execution, finalReply: { messageId: "saved-two", committedAt: E2E_NOW } }] });
   await page.clock.fastForward(2200);
@@ -659,16 +658,13 @@ test("tagged preflight rejection shows candidate evidence without a fabricated l
   await expect(chip.locator('.app-mention-chip-label')).toHaveText(expression);
   await expect(chip).toContainText('Failed');
   await openChip(chip);
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('Rejected before launch allocation');
-  await expect(dialog).toContainText('No eligible environment matched this summon.');
+  const panel = inspectorPanel(page);
+  await expect(panel).toContainText('Rejected before launch allocation');
+  await expect(panel).toContainText('No eligible environment matched this summon.');
   // The subtitle says it; the cause does not repeat it.
-  await expect(dialog).not.toContainText('No launch was allocated');
-  await expect(dialog.getByText('Candidate observations')).toBeVisible();
-  await expect(dialog.locator('.app-routing-row')).toHaveCount(0);
-  await expect(dialog).not.toContainText('profile-a');
-  await expect(dialog).not.toContainText('profile-b');
-  await expect(dialog.getByText('Observed facts')).toHaveCount(0);
+  await expect(panel).not.toContainText('No launch was allocated');
+  await expect(panel).not.toContainText('profile-a');
+  await expect(panel).not.toContainText('profile-b');
   await page.screenshot({ path: 'test-results/preflight-rejection-evidence.png', fullPage: true });
 });
 
@@ -716,26 +712,19 @@ test("the summon chip lists every checked environment, including Grok past the o
   await expect(chip.locator('[data-jev-arriving="true"]')).toHaveCount(0);
   await expect(chip).toHaveAttribute("aria-label", /xMatrix filled model:model-B, effort:high\. Routing filled machine:星豆号/);
   await openChip(chip);
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.locator("li", { hasText: "Environment selected" })).toContainText("bobos · Codex · 星豆号 · 8% left · repo LambdaLabsHQ/xmatrix");
-  await dialog.getByText("Details", { exact: true }).click();
-  await expect(dialog).toContainText("Quota unknown");
-  await expect(dialog.getByRole("list", { name: "Not eligible" })).toContainText("grok-air");
-  await expect(dialog.getByRole("list", { name: "Not eligible" })).toContainText("claude-0");
-  await expect(dialog.locator(".app-routing-row")).toHaveCount(10);
-  await dialog.getByText("Launch parameter decisions").click();
-  await expect(dialog).toContainText("Model: model-B · Effort: high");
-  await expect(dialog).toContainText("Workspace: repo · LambdaLabsHQ/xmatrix");
-  await expect(dialog).not.toContainText(/oneshot/i);
-  await expect(dialog).toContainText("model_1: 90.0%");
-  await expect(dialog).toContainText("Environment: candidate_1");
-  await expect(dialog).toContainText("candidate_1: 80.0%");
-  await expect(dialog).toContainText("Environment input digest: " + "b".repeat(64));
+  const panel = inspectorPanel(page);
+  await expect(panel.locator("li", { hasText: "Environment selected" })).toContainText("bobos · Codex · 星豆号 · 8% left · repo LambdaLabsHQ/xmatrix");
+  await expect(panel.getByRole("region", { name: "Routing summary" })).toContainText("星豆号");
+  await expect(panel.getByRole("region", { name: "Routing summary" })).toContainText("model-B · high");
+  await expect(panel.getByRole("region", { name: "Routing summary" })).toContainText("LambdaLabsHQ/xmatrix");
+  await panel.getByText("Candidates (10)", { exact: true }).click();
+  const candidates = panel.getByRole("list", { name: "Candidate environments" });
+  await expect(candidates).toContainText("grok-air");
+  await expect(candidates).toContainText("claude-0");
+  await expect(candidates.locator(":scope > li")).toHaveCount(10);
   await page.setViewportSize({ width: 393, height: 852 });
-  // The open panel is repositioned on the frame after the resize, not inside
-  // setViewportSize: a box read at once is still the desktop placement.
   await expect(async () => {
-    const box = await dialog.boundingBox();
+    const box = await panel.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.width).toBeGreaterThan(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(393);
@@ -803,25 +792,27 @@ for (const denied of [false, true]) test(`the panel ${denied ? 'says Jev decisio
   }
   await page.goto('/app/personal-sspaceperso/channels/general-cchannelgen', { waitUntil: 'domcontentloaded' });
   await openChip(page.locator('.app-mention-invocation').first());
-  const dialog = page.getByRole('dialog');
+  const panel = inspectorPanel(page);
   if (denied) {
-    await dialog.getByText('Details', { exact: true }).click();
-    await expect(dialog).toContainText("Routing decisions are visible only to the summoning user.");
+    await panel.getByText('Details', { exact: true }).click();
+    await expect(panel).toContainText("Routing decisions are visible only to the summoning user.");
     return;
   }
-  // Jev's answers come first, one row each, then the startup measured after them.
-  const jev = dialog.getByRole('region', { name: "Routing decision" });
-  const answer = jev.getByRole('list', { name: 'Model options' });
+  // Layer 1 shows chosen Model immediately; Layer 3 reveals alternative choices and Jev input on demand.
+  await expect(panel.getByRole('region', { name: 'Routing summary' })).toContainText('gpt-5.5 · high');
+  await expect(panel.getByRole('region', { name: 'Routing summary' })).toContainText('82%');
+  await panel.getByText('Routing choices (1)', { exact: true }).click();
+  const answer = panel.getByRole('list', { name: 'Model options' });
   await expect(answer.locator('li[data-selected]')).toContainText('gpt-5.5 · high');
   await expect(answer.locator('li[data-selected]')).toContainText('82%');
   await expect(answer.locator('li:not([data-selected])', { hasText: 'Harness default' })).toContainText('18%');
-  await jev.getByText('Input', { exact: true }).click();
-  await expect(jev).toContainText(source);
-  await expect(jev).toContainText('1 earlier message in #general');
-  await expect(jev).toContainText('CI is red on main');
-  await expect(dialog.getByRole('list', { name: 'Invocation progress' })).not.toContainText('Read as a request');
-  await dialog.getByText('Details', { exact: true }).click();
-  await expect(dialog.getByRole('link', { name: 'input' })).toHaveAttribute('href', /refId=decision%3Aone%3Astarted/);
+  await expect(panel.getByRole('list', { name: 'Invocation progress' })).not.toContainText('Read as a request');
+  await panel.getByText('Details', { exact: true }).click();
+  await panel.getByText('Routing input', { exact: true }).click();
+  await expect(panel).toContainText(source);
+  await expect(panel).toContainText('1 earlier message in #general');
+  await expect(panel).toContainText('CI is red on main');
+  await expect(panel.getByRole('link', { name: 'input' })).toHaveAttribute('href', /refId=decision%3Aone%3Astarted/);
 });
 
 test('a historical parameter failure shows its retained cause before raw records', async ({ page }) => {
@@ -848,12 +839,11 @@ test('a historical parameter failure shows its retained cause before raw records
   });
   await page.goto('/app/personal-sspaceperso/channels/general-cchannelgen', { waitUntil: 'domcontentloaded' });
   await openChip(page.locator('.app-mention-invocation').first());
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('Cause: xMatrix\'s "workspace" answer selected an option that was not offered.');
-  await expect(dialog).toContainText('Selected environment: claude · Claude Code · Legend Mac');
-  await expect(dialog).not.toContainText('Process startup is confirmed separately');
-  await expect(dialog.getByText('Candidate observations')).toBeVisible();
-  await expect(dialog.getByText('Observed facts')).not.toBeVisible();
+  const panel = inspectorPanel(page);
+  await expect(panel).toContainText('Cause: xMatrix\'s "workspace" answer selected an option that was not offered.');
+  await expect(panel.getByRole('region', { name: 'Routing summary' })).toContainText('Legend Mac');
+  await expect(panel).not.toContainText('Process startup is confirmed separately');
+  await expect(panel.getByText('Candidates (1)')).toBeVisible();
 });
 
 /* The reported incident: Jev chose an environment the visible rows no longer
@@ -871,14 +861,14 @@ test("a started summon never claims no Agent was started", async ({ page }) => {
   const chip = page.locator(".app-mention-invocation");
   await expect(chip).toContainText("Started");
   await openChip(chip);
-  const dialog = page.getByRole("dialog");
-  await dialog.getByText("Details", { exact: true }).click();
-  await expect(dialog).not.toContainText("No Agent was started");
-  await expect(dialog).not.toContainText("environments were checked");
-  await expect(dialog).not.toContainText("Stopped");
-  await expect(dialog).not.toContainText("Unconfirmed");
+  const panel = inspectorPanel(page);
+  await panel.getByText("Details", { exact: true }).click();
+  await expect(panel).not.toContainText("No Agent was started");
+  await expect(panel).not.toContainText("environments were checked");
+  await expect(panel).not.toContainText("Stopped");
+  await expect(panel).not.toContainText("Unconfirmed");
   for (const label of ["Machine accepted", "Process started", "Joined channel", "Runtime ready"]) {
-    await expect(dialog.getByRole("list", { name: "Invocation progress" }).locator("li", { hasText: label })).toHaveAttribute("data-state", "done");
+    await expect(panel.getByRole("list", { name: "Invocation progress" }).locator("li", { hasText: label })).toHaveAttribute("data-state", "done");
   }
   await page.screenshot({ path: "test-results/mention-invocation-started-incident.png" });
 });
@@ -907,7 +897,7 @@ test("a confirmed stop sits on the command instead of another message", async ({
   await expect(chip).toHaveAttribute("data-tone", "success");
   await expect(page.locator(".app-intent-reading-label")).toHaveCount(0);
   await expect(page.getByText("Stop requested for")).toHaveCount(0);
-  await openChip(chip);
+  await openPopoverChip(chip);
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("The Machine confirmed the process tree is terminated.");
   await expect(dialog).toContainText("build-box-1");
@@ -915,7 +905,7 @@ test("a confirmed stop sits on the command instead of another message", async ({
   await page.screenshot({ path: "test-results/mention-stop-confirmed-desktop.png" });
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 360, height: 800 });
-  await openChip(chip);
+  await openPopoverChip(chip);
   await expect(dialog).toBeVisible();
   await expect(async () => {
     const bounds = await dialog.boundingBox();
@@ -941,7 +931,7 @@ test("an accepted stop says Stopping until the Machine confirms it", async ({ pa
   await expect(chip).toContainText("Stopping");
   await expect(chip.locator(".app-invocation-spinner")).toBeVisible();
   await expect(page.locator(".app-intent-reading-label")).toHaveCount(0);
-  await openChip(chip);
+  await openPopoverChip(chip);
   await expect(page.getByRole("dialog")).toContainText("Waiting for the Machine to confirm the process has terminated.");
 });
 
@@ -1047,33 +1037,30 @@ for (const mobile of [false, true]) test(`@auto shows the Agent, machine and mea
       fit_2: { score: 0.77, probabilities: autoParameters.fit.scores.opencode.probabilities } } });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await openChip(page.locator(".app-mention-invocation").first());
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("region", { name: /Routing decision/ }).waitFor();
-  const jev = dialog.getByRole("region", { name: /Routing decision/ });
-  const agent = jev.getByRole("list", { name: "Agent options" });
-  await expect(agent.locator("li[data-selected]")).toContainText("codex · build-idle");
-  await expect(agent.locator("li[data-selected]")).toContainText("Capable · 85% room");
-  const selected = agent.locator("li[data-selected]");
-  await expect(selected).toContainText("Cloudflare HTTPS p50/p95 50 ms/100 ms");
-  await expect(selected).toContainText("ICMP loss 1.0% (100 ICMP probes)");
-  await expect(selected).toContainText("↓ 80.0 Mbps (short sample)");
-  await expect(selected).toContainText("↑ 8.0 Mbps");
-  await expect(selected).toContainText("loaded RTT ↓ unknown / ↑ 200 ms");
-  expect(await selected.evaluate(element => element.scrollWidth <= element.clientWidth + 1),
-    "network measurements fit the option width").toBe(true);
-  const caption = selected.getByText("codex · build-idle", { exact: true });
-  expect(await caption.evaluate(element => element.clientWidth > 0 && element.scrollWidth <= element.clientWidth + 1),
-    "network measurements never hide the selected machine name").toBe(true);
-  await expect(agent.getByRole("listitem").nth(1)).toContainText("claude · build-busy");
-  await expect(agent.getByRole("listitem").nth(1)).toContainText("Strong fit · overloaded");
-  await expect(jev).toContainText("claude fits better, but build-busy is overloaded");
-  await expect(jev.getByText(/^Fit/)).toHaveCount(0);
-  await expect(dialog.getByRole("list", { name: "Invocation progress" })).not.toContainText("Machine selected");
-  // Three are shown; the rest are one click away.
-  const chips = agent.locator("li:not(.contents)");
-  await expect(chips).toHaveCount(3);
-  await jev.getByRole("button", { name: "+1" }).click();
-  await expect(chips).toHaveCount(4);
+  const panel = inspectorPanel(page);
+  const summary = panel.getByRole("region", { name: "Routing summary" });
+  await expect(summary).toBeVisible();
+  await expect(summary).toContainText("build-idle");
+  await expect(summary).toContainText("85% room");
+  await expect(summary).toContainText("claude fits better, but build-busy is overloaded");
+  // Raw multi-line network telemetry is folded until a candidate row is expanded.
+  await expect(panel.getByText(/ICMP loss 1\.0%/)).toBeHidden();
+  await expect(panel.getByRole("list", { name: "Invocation progress" })).not.toContainText("Machine selected");
+  await panel.getByText("Candidates (4)", { exact: true }).click();
+  const candidates = panel.getByRole("list", { name: "Candidate environments" });
+  await expect(candidates.locator(":scope > li")).toHaveCount(4);
+  const firstCandidate = candidates.locator(":scope > li").first();
+  await expect(firstCandidate).toContainText("build-idle");
+  await expect(candidates.locator(":scope > li").nth(1)).toContainText("build-busy");
+  await firstCandidate.locator("summary").click();
+  await expect(firstCandidate).toContainText("Capable · 85% room");
+  await expect(firstCandidate).toContainText("Cloudflare HTTPS p50/p95 50 ms/100 ms");
+  await expect(firstCandidate).toContainText("ICMP loss 1.0% (100 ICMP probes)");
+  await expect(firstCandidate).toContainText("↓ 80.0 Mbps (short sample)");
+  await expect(firstCandidate).toContainText("↑ 8.0 Mbps");
+  await expect(firstCandidate).toContainText("loaded RTT ↓ unknown / ↑ 200 ms");
+  expect(await firstCandidate.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    "network measurements fit the right-rail width").toBe(true);
 });
 
 function boundAntigravityLaunch(launchId: string, sourceMessageId: string, updatedAt: string) {
@@ -1165,8 +1152,8 @@ test("edited birthplace message with bound :N keeps summon chip, condition highl
   ]);
   await expect(boundChip).not.toContainText("Started");
   await openChip(boundChip);
-  await expect(page.getByRole("dialog")).toContainText("@antigravity:1");
-  await expect(page.getByRole("dialog")).toContainText("build-box");
+  await expect(inspectorPanel(page)).toContainText("@antigravity:1");
+  await expect(inspectorPanel(page)).toContainText("build-box");
   await page.keyboard.press("Escape");
 
   // 2. Bound declaration with conditions still highlights conditions even when no launch record is present, without flashing Starting.
@@ -1312,7 +1299,9 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await page.keyboard.press("Escape");
   await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
   await expect(tailEditor.locator(".app-composer-chip-lead .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
-  await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveText("↵");
+  await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toContainText("↵");
+  await expect(tailEditor.locator('[data-testid="live-block-command-confirm"]')).toBeVisible();
+  await expect(tailEditor.locator('[data-testid="live-block-command-cancel"]')).toBeVisible();
   await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
 
   // Press Enter: command lands in place, editor stays open, and Starting appears immediately with its leading avatar.
@@ -1361,13 +1350,14 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await expect(liveChip).toContainText("Connecting");
   await expect(liveChip.locator(".app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
 
-  // Clicking the chip opens the shared invocation details popover without dismissing LiveBlockEditor.
+  // Clicking the chip opens the right-rail invocation inspector without dismissing LiveBlockEditor.
   await openChip(liveChip);
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("@codex");
-  await expect(dialog).toContainText("Workstation");
+  const panel = inspectorPanel(page);
+  await expect(panel).toContainText("@codex");
+  await expect(panel).toContainText("Workstation");
   await expect(tailEditor).toBeVisible();
-  await page.keyboard.press("Escape");
+  await panel.getByRole("button", { name: "Back to details" }).click();
+  await expect(panel).toHaveCount(0);
 
   // Hub transitions launch to Started -> same chip updates in place.
   await fixtureJson(page, "live-enter-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
@@ -1399,4 +1389,93 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await page.keyboard.press("ArrowRight");
   await expect(liveChip).toContainText("Started");
   await expect(liveChip.locator(".app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
+
+  // Backspace at the right edge of the landed chip arms atomic deletion confirmation instead of corrupting text.
+  await page.keyboard.press("End");
+  await page.keyboard.press("Backspace");
+  await expect(tailEditor.locator('[data-testid="live-block-chip-delete-confirm"]')).toBeVisible();
+  await expect(liveChip).toHaveAttribute("data-armed-delete", "true");
+  // Escape disarms with zero mutation.
+  await page.keyboard.press("Escape");
+  await expect(tailEditor.locator('[data-testid="live-block-chip-delete-confirm"]')).toHaveCount(0);
+  await expect(liveChip).toContainText("@codex");
+
+  // Pressing Backspace twice confirms atomic deletion and commits cleanly.
+  await page.keyboard.press("Backspace");
+  await expect(tailEditor.locator('[data-testid="live-block-chip-delete-confirm"]')).toBeVisible();
+  await page.keyboard.press("Backspace");
+  await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "live-enter-patch")).length).toBeGreaterThanOrEqual(1);
+});
+
+test("inline hover edit and delete confirmation work on landed declarative commands in Read mode", async ({ page }) => {
+  const editedAt = "2026-09-13T00:00:11.000Z";
+  const msgId = "message-inline-hover-remove";
+  const boundLaunch = boundAntigravityLaunch("launch:inline:1", msgId, editedAt);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1, updatedAt: editedAt }],
+  });
+  await fixtureJson(page, "inline-hover-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: msgId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: "请帮我排查这个问题 @antigravity:1 machine:build-box",
+        sentAt: E2E_NOW,
+        editedAt,
+        entityVersion: 2,
+        from: E2E_USER_SENDER,
+      },
+    ],
+    hasMore: false,
+  });
+  await fixtureJson(page, "inline-hover-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [boundLaunch],
+    rejections: [],
+    continuations: [],
+  });
+  await fixtureJson(page, "inline-hover-patch", `**/api/xmatrix/channels/channel-general/messages/${msgId}`, {
+    message: {
+      messageId: msgId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      body: "请帮我排查这个问题",
+      sentAt: E2E_NOW,
+      editedAt,
+      entityVersion: 3,
+      from: E2E_USER_SENDER,
+    },
+  }, { method: "PATCH", status: 200 });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const msg = page.locator(`[id="message:${msgId}"]`);
+  const chip = msg.locator(".app-mention-invocation");
+  await expect(chip).toBeVisible();
+
+  // Hovering reveals inline Edit and Delete buttons without popping any floating overlay.
+  await chip.hover();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const deleteBtn = msg.getByTestId("live-block-chip-delete");
+  await expect(deleteBtn).toBeVisible();
+
+  // Clicking X arms inline confirmation stating it will remove & stop @antigravity:1.
+  await deleteBtn.click();
+  const confirmBar = msg.getByTestId("live-block-chip-delete-confirm");
+  await expect(confirmBar).toBeVisible();
+  await expect(confirmBar).toContainText("@antigravity:1");
+
+  // Cancelling leaves the declaration untouched.
+  await msg.getByTestId("live-block-chip-delete-cancel-btn").click();
+  await expect(confirmBar).toHaveCount(0);
+  expect((await fixtureRequestBodies(page, "inline-hover-patch")).length).toBe(0);
+
+  // Arming again and confirming sends a clean PATCH with the declaration stripped.
+  await chip.hover();
+  await deleteBtn.click();
+  await msg.getByTestId("live-block-chip-delete-confirm-btn").click();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "inline-hover-patch")).length).toBe(1);
+  const [patchBody] = await fixtureRequestBodies(page, "inline-hover-patch") as Array<{ body: string }>;
+  expect(patchBody.body).toBe("请帮我排查这个问题");
 });

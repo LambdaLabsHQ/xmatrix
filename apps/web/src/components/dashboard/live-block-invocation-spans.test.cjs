@@ -12,8 +12,12 @@ const {
   buildMessageInteractionRecords,
 } = require("./mention-invocation-scope.ts");
 const {
+  adjacentInvocationSpanForDelete,
+  computeInvocationSpanRemovalRange,
   computeLiveBlockInvocationSpans,
+  invocationSpanTargetSummary,
   liveBlockInvocationSpanSignature,
+  removeDeclarationFromMarkdown,
   selectionEntersInvocationSpan,
   stepIntoInvocationSpan,
 } = require("./live-block-invocation-spans.ts");
@@ -201,4 +205,50 @@ test("buildMentionReadMessageScope preserves editedAt guards while supplying sum
 
   const records = buildMessageInteractionRecords(localLandedScope);
   assert.deepEqual(records.launches, []);
+});
+
+test("adjacentInvocationSpanForDelete arms Backspace at right edge and Delete at left edge without corrupting hidden text", () => {
+  const span = { key: "s1", from: 4, to: 16 };
+  assert.equal(adjacentInvocationSpanForDelete([span], 16, "backward"), span);
+  assert.equal(adjacentInvocationSpanForDelete([span], 15, "backward"), null);
+  assert.equal(adjacentInvocationSpanForDelete([span], 4, "forward"), span);
+  assert.equal(adjacentInvocationSpanForDelete([span], 5, "forward"), null);
+});
+
+test("computeInvocationSpanRemovalRange and removeDeclarationFromMarkdown clean up standalone lines and inline spacing", () => {
+  const multiDoc = markdownToPageDoc("第一段正文\n\n@antigravity:2 machine:srv2018194");
+  const multiText = editableMarkdownOf(multiDoc);
+  const start = multiText.indexOf("@antigravity:2");
+  const end = multiText.length;
+  const from = proseMirrorPosOfMarkdownOffset(multiDoc, start, multiText);
+  const to = proseMirrorPosOfMarkdownOffset(multiDoc, end, multiText);
+  const range = computeInvocationSpanRemovalRange(multiDoc, from, to);
+  const afterRemove = editableMarkdownOf(multiDoc.cut(0, range.from));
+  assert.equal(afterRemove, "第一段正文");
+
+  assert.equal(
+    removeDeclarationFromMarkdown("第一段正文\n@antigravity:2 machine:srv2018194", "@antigravity:2 machine:srv2018194"),
+    "第一段正文",
+  );
+  assert.equal(
+    removeDeclarationFromMarkdown("请看 @antigravity:2 machine:srv2018194 谢谢", "@antigravity:2 machine:srv2018194"),
+    "请看 谢谢",
+  );
+});
+
+test("invocationSpanTargetSummary distinguishes live instances from failed/rejected declarations", () => {
+  const liveSeg = {
+    presentationRef: "launch.v1",
+    text: "@antigravity:2 machine:srv2018194",
+    boundOrdinal: 2,
+    launch: makeLaunch({ targetName: "antigravity", state: "connected" }),
+  };
+  assert.deepEqual(invocationSpanTargetSummary(liveSeg), { stopsInstance: true, targetLabel: "@antigravity:2" });
+
+  const failedSeg = {
+    presentationRef: "launch.v1",
+    text: "@antigravity machine:srv2018194",
+    launch: makeLaunch({ targetName: "antigravity", state: "failed" }),
+  };
+  assert.deepEqual(invocationSpanTargetSummary(failedSeg), { stopsInstance: false, targetLabel: "@antigravity" });
 });

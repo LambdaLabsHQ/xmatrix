@@ -5,6 +5,8 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useChannelForComposer, useRealtimeChannel } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
+import { useActiveInvocationInspector } from "./invocation-inspector-context";
+import { InvocationInspectorPanel } from "./invocation-inspector-panel";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useReportHumanWorkingCursor } from "./use-working-cursor";
@@ -2138,6 +2140,7 @@ export const ChannelDetails = memo(function ChannelDetails({
 }) {
   // The catalog's copy carries no Instances; the Agents list reads the live store.
   const channel = useRealtimeChannel(catalogChannel);
+  const { entry: activeInvocation, close: closeInvocation } = useActiveInvocationInspector();
   const machineCatalog = useAgentRegistrationCatalog(space?.id ?? "", token ?? "", Boolean(space?.id && token));
   const [aboutSummaryBusy, setAboutSummaryBusy] = useState(false);
   const [aboutSummaryError, setAboutSummaryError] = useState<string | null>(null);
@@ -2712,26 +2715,55 @@ export const ChannelDetails = memo(function ChannelDetails({
   // Precompute so the mobile sheet can show the channel name without the
   // desktop rail pattern that layout tests forbid (`#{channelTitle(...)}`).
   const mobileOverlayChannelLabel = `#${channelTitle(channel)}`;
-  const overlayHeading = mobileOverlayMode === "collaborators"
-    ? "Collaborators"
-    : runsOnlyOverlay
-      ? "Runs"
-      : "Channel details";
+  const overlayHeading = activeInvocation
+    ? activeInvocation.plainTitle
+    : mobileOverlayMode === "collaborators"
+      ? "Collaborators"
+      : runsOnlyOverlay
+        ? "Runs"
+        : "Channel details";
+  const overlaySubheading = activeInvocation ? activeInvocation.subtitle : mobileOverlayChannelLabel;
+  const openTraceForInvocation = activeInvocation?.instanceId
+    ? () => {
+        const instanceId = activeInvocation.instanceId!;
+        const cleanName = activeInvocation.plainTitle.replace(/^@/u, "").replace(/:\d+$/u, "").split("→")[0]?.trim() || "agent";
+        handleOpenTraceInDetails({
+          id: instanceId,
+          instanceId,
+          instanceIds: [instanceId],
+          exactInstanceIds: [instanceId],
+          instanceScoped: true,
+          channelId: channel.id,
+          name: cleanName,
+          face: activeInvocation.face,
+        });
+      }
+    : undefined;
+  const locateForInvocation = handleJumpInDetails
+    ? (messageId: string) => {
+        if (mobileOverlayOpen) closeInvocation();
+        handleJumpInDetails(messageId);
+      }
+    : undefined;
+  const activeOverlayOpen = Boolean(mobileOverlayOpen && onCloseMobileOverlay);
+  const handleCloseOverlay = activeInvocation
+    ? () => closeInvocation()
+    : onCloseMobileOverlay;
 
   return (
     <DocumentDetailsDrawerFrame
-      ariaLabel="Channel details"
-      overlayAriaLabel={overlayHeading}
+      ariaLabel={activeInvocation ? `Invocation details for ${activeInvocation.plainTitle}` : "Channel details"}
+      overlayAriaLabel={activeInvocation ? `Invocation details for ${activeInvocation.plainTitle}` : overlayHeading}
       overlayTitle={overlayHeading}
-      overlaySubtitle={mobileOverlayChannelLabel}
-      backLabel="Back to channel"
-      overlayOpen={Boolean(mobileOverlayOpen && onCloseMobileOverlay)}
-      overlayMode={mobileOverlayMode}
+      overlaySubtitle={overlaySubheading}
+      backLabel={activeInvocation ? "Back to details" : "Back to channel"}
+      overlayOpen={activeOverlayOpen}
+      overlayMode={activeInvocation ? "invocation" : mobileOverlayMode}
       wideOnly={wideOnly}
       overlayPanelClassName="md:shadow-xl"
       overlayBodyClassName="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col"
       headerAction={
-        !runsOnlyOverlay && onOpenSearch && onCloseMobileOverlay ? (
+        !activeInvocation && !runsOnlyOverlay && onOpenSearch && onCloseMobileOverlay ? (
           <button
             type="button"
             title="Search workspace"
@@ -2746,9 +2778,19 @@ export const ChannelDetails = memo(function ChannelDetails({
           </button>
         ) : undefined
       }
-      onCloseOverlay={onCloseMobileOverlay}
+      onCloseOverlay={handleCloseOverlay}
     >
-      {detailsBody}
+      {activeInvocation ? (
+        <InvocationInspectorPanel
+          entry={activeInvocation}
+          hideHeader={activeOverlayOpen}
+          onBack={() => closeInvocation({ keepOverlay: !activeOverlayOpen })}
+          onLocateMessage={locateForInvocation}
+          onOpenTrace={openTraceForInvocation}
+        />
+      ) : (
+        detailsBody
+      )}
     </DocumentDetailsDrawerFrame>
   );
 });
