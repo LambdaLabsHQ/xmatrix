@@ -772,6 +772,7 @@ export type MessageRowProps = {
     options?: {
       notifyAgents?: boolean;
       baseBody?: string;
+      diffPreviousBody?: string;
       attachments?: readonly ChannelAttachment[];
       selections?: readonly AgentInvocationSelection[];
       attachmentsOnly?: boolean;

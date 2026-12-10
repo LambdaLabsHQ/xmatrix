@@ -1989,6 +1989,7 @@ export const MessageRow = memo(function MessageRow({
                 } else if (
                   (trimmed || hasEditAttachments) && (
                     trimmed !== (optimisticCrdtBody ?? displayBody)
+                    || meta.notifyAgents === true
                     || hasEditAttachments
                     || hasEditSelections
                   )

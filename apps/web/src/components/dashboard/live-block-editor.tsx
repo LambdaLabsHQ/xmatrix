@@ -1275,6 +1275,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       readonly markdown: string;
       readonly attachments: readonly ChannelAttachment[];
       readonly picks: ComposerInvocationDraft | undefined;
+      readonly pendingNotifySettle: boolean;
     } | null = null;
     const committedAttachmentIds = new Set<string>();
     let committedOnce = false;
@@ -2039,17 +2040,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         readonly markdown: string;
         readonly attachments: readonly ChannelAttachment[];
         readonly picks: ComposerInvocationDraft | undefined;
+        readonly pendingNotifySettle: boolean;
       },
     ) => {
       const remainingAttachments = snapshot.attachments.filter((item) => !committedAttachmentIds.has(item.id));
       const trimmedSnapshot = snapshot.markdown.trim();
       if (!trimmedSnapshot && remainingAttachments.length === 0) return;
-      if (trimmedSnapshot === baselineMarkdown.trim() && remainingAttachments.length === 0) return;
+      const needsSettleNotify = snapshot.pendingNotifySettle || pendingEditNotifySettle || pendingAutoSummonSettle;
+      if (!needsSettleNotify && trimmedSnapshot === baselineMarkdown.trim() && remainingAttachments.length === 0) return;
       const landed = landedMarkdown();
       if (liveBlockPauseLanding("edit", landed, snapshot.markdown) === null) return;
       const plan = resolveBlockFlushPlan("blur", landed, snapshot.markdown);
       if (plan.action !== "commit") return;
-      if (plan.holdsCommands && remainingAttachments.length === 0 && plan.body.trim() === baselineMarkdown.trim()) {
+      if (!needsSettleNotify && plan.holdsCommands && remainingAttachments.length === 0 && plan.body.trim() === baselineMarkdown.trim()) {
         return;
       }
       const sent = plan.body.trim()
@@ -2062,6 +2065,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         reason: "blur",
         notifyAgents,
         baseBody: lastConfirmedServerBody,
+        ...(notifyAgents && lastNotifiedServerBody !== wireBody ? { diffPreviousBody: lastNotifiedServerBody } : {}),
         ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
         ...(remainingAttachments.length > 0 ? { attachments: remainingAttachments } : {}),
       };
@@ -2177,12 +2181,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const scheduleAutoCommit = (_targetView: EditorView = view) => {
-      writeLoop.cancelTimers();
-      if (propsRef.current.autoCommitMs === 0) return;
+      if (propsRef.current.autoCommitMs === 0) {
+        writeLoop.cancelTimers();
+        return;
+      }
       const unsentCount = boundBlockId !== null
         ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id)).length
         : attachedFilesRef.current.length;
       if (!hasUserDocChange && unsentCount === 0) return;
+      writeLoop.cancelTimers();
       const delay = propsRef.current.autoCommitMs ?? LIVE_BLOCK_AUTOCOMMIT_MS;
       writeLoop.scheduleDebounce(delay, () => {
         if (!canAutoCommitNow()) return;
@@ -3093,6 +3100,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const frameZeroMd = editableMarkdownOf(mountDoc);
           baselineMarkdown = frameZeroMd;
           lastConfirmedServerBody = frameZeroMd;
+          lastNotifiedServerBody = frameZeroMd;
           preHttpCommitServerBody = frameZeroMd;
           setDraftText(frameZeroMd);
           setLandedDraft(frameZeroMd);
@@ -3638,10 +3646,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         && currentMdOnUnmount.trim().length === 0
         && unsentOnUnmount.length === 0
         && remainingExistingFileAttachmentsOnUnmount === 0;
+      const hasPendingSettleOnUnmount =
+        (pendingEditNotifySettle && propsRef.current.mode === "edit")
+        || (pendingAutoSummonSettle && isBoundOrEdit && isZeroAgentChannel());
       const hasDirtyOnUnmount =
         (currentMdOnUnmount.trim().length > 0 && currentMdOnUnmount.trim() !== baselineMarkdown.trim())
         || unsentOnUnmount.length > 0
         || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0))
+        || hasPendingSettleOnUnmount
         || hasEmptyDeleteOnUnmount;
       const unmountAction = liveInsertUnmountFlushAction({
         dismissed,
@@ -3666,6 +3678,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           markdown: currentMdOnUnmount,
           attachments: unsentOnUnmount,
           picks: picksRef.current,
+          pendingNotifySettle: hasPendingSettleOnUnmount || propsRef.current.mode === "edit",
         };
       } else {
         if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {

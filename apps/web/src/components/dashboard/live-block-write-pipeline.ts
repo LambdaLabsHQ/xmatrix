@@ -369,8 +369,20 @@ export function createLiveBlockWriteLoop(options: {
       }
       return false;
     }
-    cancelTimers();
+    const prevDebounce = debounceController;
+    const prevSettle = settleController;
     const result = options.execute(request);
+    // A no-op / held submit must never kill an armed settle timer (e.g. OS-window
+    // blur firing `commitIfDirty("pause", false)` after a 450ms silent save).
+    if (result === false) {
+      return false;
+    }
+    if (debounceController === prevDebounce) {
+      cancelDebounce();
+    }
+    if (settleController === prevSettle) {
+      cancelSettle();
+    }
     if (result instanceof Promise) {
       void drainAsync(result);
       return true;
