@@ -1947,63 +1947,43 @@ impl AcpRun<'_> {
             )
             .await;
 
-            let pending_non_final = channel_id
-                .is_some_and(crate::runtime_live_output::take_pending_non_final_continuation);
-
             if let Ok(ref result) = turn
                 && !result.failed
-                && let Some(channel_id) = channel_id
-                && should_continue_non_final_acp_turn(
-                    pending_non_final,
-                    non_final_continuations,
-                    self.app.has_tracked_background_work(),
-                    events.has_queued_interactive_channel_delivery(),
-                    crate::runtime_live_output::writes_a_page(channel_id),
-                )
+                && let Some(continuation) =
+                    crate::runtime_marked_reply::maybe_prepare_non_final_continuation(
+                        channel_id,
+                        &self.config.display_name,
+                        &mut non_final_continuations,
+                        self.app.has_tracked_background_work(),
+                        events.has_queued_interactive_channel_delivery(),
+                    )
+                    .await
             {
-                crate::runtime_marked_reply::settle().await;
-                let (receipts, had_refusal) =
-                    crate::runtime_marked_reply::take_receipts_and_refusal(channel_id);
-                if receipts.is_some() || !had_refusal {
-                    self.latest_usage =
-                        merge_llm_usage(self.latest_usage.take(), result.usage.clone());
-                    self.latest_model = result.model.clone().or(self.latest_model.take());
-                    non_final_continuations = non_final_continuations.saturating_add(1);
-                    eprintln!(
-                        "{} {} continuing unfinished non-final turn (attempt {}/{})",
-                        "↻".cyan().bold(),
+                self.latest_usage = merge_llm_usage(self.latest_usage.take(), result.usage.clone());
+                self.latest_model = result.model.clone().or(self.latest_model.take());
+                self.emit_recovery_trace(
+                    channel_id,
+                    format!(
+                        "{} continuing unfinished non-final turn ({}/{})",
                         self.config.display_name,
                         non_final_continuations,
                         ACP_MAX_NON_FINAL_CONTINUATIONS
-                    );
-                    self.emit_recovery_trace(
-                        Some(channel_id),
-                        format!(
-                            "{} continuing unfinished non-final turn ({}/{})",
-                            self.config.display_name,
-                            non_final_continuations,
-                            ACP_MAX_NON_FINAL_CONTINUATIONS
-                        ),
-                        serde_json::json!({
-                            "attempt": non_final_continuations,
-                            "maxAttempts": ACP_MAX_NON_FINAL_CONTINUATIONS,
-                            "reason": "non_final_doc_turn_ended",
-                        }),
-                    )
-                    .await;
-                    let continuation = acp_non_final_continuation_prompt(
-                        &self.config.display_name,
-                        receipts.as_deref(),
-                    );
-                    self.queue_in_turn_continuation(
-                        continuation,
-                        message_id,
-                        &mut active_prompt,
-                        &mut active_blocks,
-                        &mut active_goal,
-                    );
-                    continue;
-                }
+                    ),
+                    serde_json::json!({
+                        "attempt": non_final_continuations,
+                        "maxAttempts": ACP_MAX_NON_FINAL_CONTINUATIONS,
+                        "reason": "non_final_doc_turn_ended",
+                    }),
+                )
+                .await;
+                self.queue_in_turn_continuation(
+                    continuation,
+                    message_id,
+                    &mut active_prompt,
+                    &mut active_blocks,
+                    &mut active_goal,
+                );
+                continue;
             }
 
             if let Ok(ref result) = turn

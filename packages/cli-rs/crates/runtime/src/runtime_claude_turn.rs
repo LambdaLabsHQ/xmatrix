@@ -114,192 +114,239 @@ pub(crate) async fn run_claude_stream_turn(
         Some(&image_paths),
         ImageBlockShape::Anthropic,
     );
-    send_presence(
-        relay,
-        Some("busy"),
-        PresencePatch::presentation(session.presentation().snapshot(latest_usage.clone()))
-            .goal(session.goals().current().cloned())
-            .runtime_state(None),
-    );
-    send_llm_trace_with_source(
-        relay,
-        &channel_id,
-        "turn_started",
-        "claude_code",
-        agent,
-        latest_usage.clone(),
-        None,
-        serde_json::json!({
-            "input": prompt,
-            "attachments": trace_attachment_summaries(attachments.as_deref()),
-        }),
-    )
-    .await;
-
+    let mut active_prompt = prompt;
+    let mut active_content_blocks = content_blocks;
+    let mut non_final_continuations: u8 = 0;
     let mut steered_image_files: Vec<LocalImageFiles> = Vec::new();
-    let outcome = {
-        let interrupter = session.interrupter();
-        let content_blocks = match content_blocks {
-            Ok(blocks) => blocks,
-            Err(err) => {
-                eprintln!(
-                    "{} Claude content block build failed: {err}; falling back to text-only turn",
-                    "⚠".yellow().bold()
-                );
-                vec![serde_json::json!({
-                    "type": "text",
-                    "text": prompt,
-                })]
-            }
-        };
-        let runtime_state = session.runtime_state.clone();
-        let active_presentation = session.presentation();
-        let active_model = active_presentation.current_model;
-        let active_effort = active_presentation.current_effort;
-        crate::runtime_turn_timing::record_prompt_sent();
-        let turn = session.submit_turn(&prompt, content_blocks, &channel_id);
-        await_turn_with_live_sync(
-            turn,
-            event_rx,
-            pending_events,
-            Some(channel_id.as_str()),
-            &interrupter,
-            async |event, pending| {
-            handle_active_turn_event(
-                event,
+    let mut turn_completed;
+    let mut execution_state;
+    let mut turn_interrupted;
+    let mut body;
+    let mut limit_reading = None;
+
+    loop {
+        send_presence(
+            relay,
+            Some("busy"),
+            PresencePatch::presentation(session.presentation().snapshot(latest_usage.clone()))
+                .goal(session.goals().current().cloned())
+                .runtime_state(None),
+        );
+        send_llm_trace_with_source(
+            relay,
+            &channel_id,
+            "turn_started",
+            "claude_code",
+            agent,
+            latest_usage.clone(),
+            None,
+            serde_json::json!({
+                "input": active_prompt,
+                "attachments": if non_final_continuations == 0 {
+                    trace_attachment_summaries(attachments.as_deref())
+                } else {
+                    Vec::new()
+                },
+            }),
+        )
+        .await;
+
+        let outcome = {
+            let interrupter = session.interrupter();
+            let content_blocks = match active_content_blocks {
+                Ok(blocks) => blocks,
+                Err(err) => {
+                    eprintln!(
+                        "{} Claude content block build failed: {err}; falling back to text-only turn",
+                        "⚠".yellow().bold()
+                    );
+                    vec![serde_json::json!({
+                        "type": "text",
+                        "text": active_prompt,
+                    })]
+                }
+            };
+            let runtime_state = session.runtime_state.clone();
+            let active_presentation = session.presentation();
+            let active_model = active_presentation.current_model;
+            let active_effort = active_presentation.current_effort;
+            crate::runtime_turn_timing::record_prompt_sent();
+            let turn = session.submit_turn(&active_prompt, content_blocks, &channel_id);
+            await_turn_with_live_sync(
+                turn,
+                event_rx,
+                pending_events,
+                Some(channel_id.as_str()),
                 &interrupter,
-                Some(relay.as_ref()),
-                Some(&channel_id),
-                agent,
-                &runtime_state,
-                &latest_usage,
-                interrupt_history_replay,
-                "claude stream",
-                active_model.as_deref(),
-                active_effort.as_deref(),
-                pending,
-                &mut steered_image_files,
-                |input, attachments, image_paths| {
-                    prompt_content_blocks(input, attachments, image_paths, ImageBlockShape::Anthropic)
-                        .unwrap_or_else(|err| {
-                            eprintln!(
-                                "{} Claude steer content block build failed: {err}; falling back to text-only steer",
-                                "⚠".yellow().bold()
-                            );
-                            vec![serde_json::json!({ "type": "text", "text": input })]
-                        })
+                async |event, pending| {
+                    handle_active_turn_event(
+                        event,
+                        &interrupter,
+                        Some(relay.as_ref()),
+                        Some(&channel_id),
+                        agent,
+                        &runtime_state,
+                        &latest_usage,
+                        interrupt_history_replay,
+                        "claude stream",
+                        active_model.as_deref(),
+                        active_effort.as_deref(),
+                        pending,
+                        &mut steered_image_files,
+                        |input, attachments, image_paths| {
+                            prompt_content_blocks(
+                                input,
+                                attachments,
+                                image_paths,
+                                ImageBlockShape::Anthropic,
+                            )
+                            .unwrap_or_else(|err| {
+                                eprintln!(
+                                    "{} Claude steer content block build failed: {err}; falling back to text-only steer",
+                                    "⚠".yellow().bold()
+                                );
+                                vec![serde_json::json!({ "type": "text", "text": input })]
+                            })
+                        },
+                    )
+                    .await
                 },
             )
             .await
-        })
-        .await
-    };
+        };
 
-    let turn_completed = matches!(&outcome.status, ClaudeTurnStatus::Completed);
-    let execution_state = match &outcome.status {
-        ClaudeTurnStatus::Completed => "completed",
-        ClaudeTurnStatus::Failed => "failed",
-        ClaudeTurnStatus::TransportFailed => "unknown",
-        ClaudeTurnStatus::Interrupted => "interrupted",
-    };
-    // This wrapper interrupted the turn because a newer channel message
-    // superseded it; that message is the next turn. It closes as cancelled,
-    // not failed: the channel gets no "could not complete" notice, and
-    // Claude's abort diagnostics are not an error message.
-    let turn_interrupted = matches!(&outcome.status, ClaudeTurnStatus::Interrupted);
-    session.previous_turn_interrupted |= turn_interrupted;
-    session.last_turn_interrupted = turn_interrupted;
-    execution.finish_as(execution_state);
-    let (body, turn_usage) = match outcome.status {
-        ClaudeTurnStatus::Completed if !outcome.answer.trim().is_empty() => {
-            (outcome.answer, outcome.usage)
-        }
-        ClaudeTurnStatus::Completed if allow_empty_completion => (String::new(), outcome.usage),
-        ClaudeTurnStatus::Completed => (
-            "Claude returned an empty response.".to_string(),
-            outcome.usage,
-        ),
-        // The persistent process died mid-turn; `answer` already carries a
-        // human-readable explanation (interrupted / indeterminate). Surface it
-        // verbatim — the session resumes from the saved id on the next turn.
-        ClaudeTurnStatus::Failed | ClaudeTurnStatus::TransportFailed => {
-            (outcome.answer, outcome.usage)
-        }
-        ClaudeTurnStatus::Interrupted => (String::new(), outcome.usage),
-    };
-    // The complete reading a usage limit was told from, the newest there is.
-    let mut limit_reading = None;
-    if turn_interrupted {
-        crate::write_current_run_status("turn_interrupted", false, None);
-    } else if !turn_completed {
-        let detail = if body.trim().is_empty() {
-            "Claude stream turn failed".to_string()
-        } else {
-            body.clone()
+        turn_completed = matches!(&outcome.status, ClaudeTurnStatus::Completed);
+        execution_state = match &outcome.status {
+            ClaudeTurnStatus::Completed => "completed",
+            ClaudeTurnStatus::Failed => "failed",
+            ClaudeTurnStatus::TransportFailed => "unknown",
+            ClaudeTurnStatus::Interrupted => "interrupted",
         };
-        // Told before it is reported: Hub holds only what the limit used up.
-        let usage_limit = match outcome.usage_limit {
-            Some(limit) => Some(
-                crate::runtime_usage_limit::resolve_claude_usage_limit(
-                    limit,
-                    &session.interrupter(),
-                )
-                .await,
+        // This wrapper interrupted the turn because a newer channel message
+        // superseded it; that message is the next turn. It closes as cancelled,
+        // not failed: the channel gets no "could not complete" notice, and
+        // Claude's abort diagnostics are not an error message.
+        turn_interrupted = matches!(&outcome.status, ClaudeTurnStatus::Interrupted);
+        session.previous_turn_interrupted |= turn_interrupted;
+        session.last_turn_interrupted = turn_interrupted;
+        let (step_body, turn_usage) = match outcome.status {
+            ClaudeTurnStatus::Completed if !outcome.answer.trim().is_empty() => {
+                (outcome.answer, outcome.usage)
+            }
+            ClaudeTurnStatus::Completed if allow_empty_completion => {
+                (String::new(), outcome.usage)
+            }
+            ClaudeTurnStatus::Completed => (
+                "Claude returned an empty response.".to_string(),
+                outcome.usage,
             ),
-            None => None,
+            // The persistent process died mid-turn; `answer` already carries a
+            // human-readable explanation (interrupted / indeterminate). Surface it
+            // verbatim — the session resumes from the saved id on the next turn.
+            ClaudeTurnStatus::Failed | ClaudeTurnStatus::TransportFailed => {
+                (outcome.answer, outcome.usage)
+            }
+            ClaudeTurnStatus::Interrupted => (String::new(), outcome.usage),
         };
-        limit_reading = usage_limit.as_ref().and_then(|limit| limit.usage.clone());
-        crate::report_turn_failure_with_usage_limit(
-            relay.as_ref(),
-            Some(&channel_id),
+        body = step_body;
+        latest_usage = merge_llm_usage(latest_usage, turn_usage);
+
+        if turn_completed && !body.trim().is_empty() {
+            eprintln!("{body}");
+        }
+        send_llm_trace_with_source(
+            relay,
+            &channel_id,
+            if turn_completed {
+                "turn_completed"
+            } else if turn_interrupted {
+                "turn_cancelled"
+            } else {
+                "turn_failed"
+            },
+            "claude_code",
             agent,
-            &detail,
-            execution_state == "unknown",
-            usage_limit,
-        );
-    } else {
-        crate::write_current_run_status("turn_completed", true, None);
+            latest_usage.clone(),
+            None,
+            if turn_interrupted {
+                serde_json::json!({
+                    "reason": "Interrupted by a newer channel message or model switch",
+                    "executionState": execution_state,
+                })
+            } else {
+                serde_json::json!({
+                    "text": body,
+                    "executionState": execution_state,
+                    "backgroundWork": session.runtime_state.waiting_snapshot().is_some(),
+                    "deferNonFinalContinuation": turn_completed,
+                })
+            },
+        )
+        .await;
+
+        if turn_completed
+            && let Some(continuation) =
+                crate::runtime_marked_reply::maybe_prepare_non_final_continuation(
+                    Some(channel_id.as_str()),
+                    "Claude",
+                    &mut non_final_continuations,
+                    session.runtime_state.waiting_snapshot().is_some(),
+                    crate::runtime_run_loop_input::has_queued_interactive_channel_delivery(
+                        event_rx,
+                        pending_events,
+                    ),
+                )
+                .await
+        {
+            active_content_blocks = Ok(vec![serde_json::json!({
+                "type": "text",
+                "text": continuation,
+            })]);
+            active_prompt = continuation;
+            continue;
+        }
+
+        execution.finish_as(execution_state);
+        if turn_interrupted {
+            crate::write_current_run_status("turn_interrupted", false, None);
+        } else if !turn_completed {
+            let detail = if body.trim().is_empty() {
+                "Claude stream turn failed".to_string()
+            } else {
+                body.clone()
+            };
+            // Told before it is reported: Hub holds only what the limit used up.
+            let usage_limit = match outcome.usage_limit {
+                Some(limit) => Some(
+                    crate::runtime_usage_limit::resolve_claude_usage_limit(
+                        limit,
+                        &session.interrupter(),
+                    )
+                    .await,
+                ),
+                None => None,
+            };
+            limit_reading = usage_limit.as_ref().and_then(|limit| limit.usage.clone());
+            crate::report_turn_failure_with_usage_limit(
+                relay.as_ref(),
+                Some(&channel_id),
+                agent,
+                &detail,
+                execution_state == "unknown",
+                usage_limit,
+            );
+        } else {
+            crate::write_current_run_status("turn_completed", true, None);
+        }
+        break;
     }
 
-    latest_usage = merge_llm_usage(latest_usage, turn_usage);
     // Force a refresh after the turn so presence reflects post-turn windows when available.
     let post_turn = match limit_reading {
         Some(reading) => Some(reading),
         None => session.interrupter().account_usage(true, true, false).await,
     };
     latest_usage = merge_llm_usage(latest_usage, post_turn);
-
-    if turn_completed && !body.trim().is_empty() {
-        eprintln!("{body}");
-    }
-    send_llm_trace_with_source(
-        relay,
-        &channel_id,
-        if turn_completed {
-            "turn_completed"
-        } else if turn_interrupted {
-            "turn_cancelled"
-        } else {
-            "turn_failed"
-        },
-        "claude_code",
-        agent,
-        latest_usage.clone(),
-        None,
-        if turn_interrupted {
-            serde_json::json!({
-                "reason": "Interrupted by a newer channel message or model switch",
-                "executionState": execution_state,
-            })
-        } else {
-            serde_json::json!({
-                "text": body,
-                "executionState": execution_state,
-                "backgroundWork": session.runtime_state.waiting_snapshot().is_some(),
-            })
-        },
-    )
-    .await;
     // Pick up whatever the turn wrote to the transcript — the goal the
     // evaluator recorded and the reasoning effort the model ran at — then,
     // for the control commands that never reach the evaluator, the ack text

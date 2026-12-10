@@ -3119,6 +3119,9 @@ impl CodexAppSession {
                             serde_json::json!({
                                 "threadId": thread_id.clone(),
                                 "turnId": turn_id.clone(),
+                                "backgroundWork": runtime_state
+                                    .is_some_and(|state| state.waiting_snapshot().is_some()),
+                                "deferNonFinalContinuation": true,
                             }),
                         )
                         .await;

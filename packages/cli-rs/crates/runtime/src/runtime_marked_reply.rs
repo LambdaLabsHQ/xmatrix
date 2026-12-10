@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    EditMessageOptions, MarkedControl, MarkedReply, MoveTarget, ReplyAuthor,
-    edit_marked_reply_with_options, execute_marked_control, fetch_recent_channel_messages,
-    send_marked_question, send_marked_reply,
+    EditMessageOptions, MarkedControl, MarkedQuestionReceipt, MarkedReply, MoveTarget,
+    ReplyAuthor, edit_marked_reply_with_options, execute_marked_control,
+    fetch_recent_channel_messages, send_marked_question, send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::{
     AgentInstanceConnectionClient, BlockStreamCloseError, BlockStreamCloseRequest,
@@ -199,6 +199,15 @@ pub(crate) fn known_block_body(channel_id: &str, message_id: &str) -> Option<Str
     locked(&BLOCK_INDEX)
         .get(channel_id)
         .and_then(|entry| entry.bodies.get(message_id).cloned())
+}
+
+pub(crate) fn known_block_sequence(channel_id: &str, message_id: &str) -> Option<u64> {
+    locked(&BLOCK_INDEX).get(channel_id).and_then(|entry| {
+        entry
+            .seq_to_id
+            .iter()
+            .find_map(|(seq, id)| (id == message_id).then_some(*seq))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -640,8 +649,11 @@ fn is_missing_or_uneditable(reason: &str) -> bool {
     lower.contains("not found")
         || lower.contains("cannot be edited")
         || lower.contains("not editable")
+        || lower.contains("recalled")
+        || lower.contains("deleted")
+        || lower.contains("tombstone")
         || lower.contains("404")
-        || lower.contains("409")
+        || lower.contains("410")
 }
 
 #[derive(Default)]
@@ -670,11 +682,16 @@ fn excerpt(body: &str) -> String {
     format!("{words}{more}")
 }
 
-fn sent(channel_id: &str, message_id: &str, sequence: Option<u64>, body: &str) {
-    let handle = match sequence {
+fn format_address_handle(message_id: &str, sequence: Option<u64>) -> String {
+    match sequence.filter(|seq| *seq > 0) {
         Some(seq) => format!("#{seq} ({message_id})"),
         None => message_id.to_string(),
-    };
+    }
+}
+
+fn sent(channel_id: &str, message_id: &str, sequence: Option<u64>, body: &str) {
+    let resolved_seq = sequence.or_else(|| known_block_sequence(channel_id, message_id));
+    let handle = format_address_handle(message_id, resolved_seq);
     locked(&SENT)
         .entry(channel_id.to_string())
         .or_default()
@@ -699,12 +716,22 @@ fn notify_refusal(
     notify(relay, channel_id, refusal_prompt(target, reason));
 }
 
-fn asked(channel_id: &str, who: &str, body: &str) {
+fn asked(channel_id: &str, who: &str, receipt: &MarkedQuestionReceipt, body: &str) {
+    let prefix = match receipt.message_id.as_deref() {
+        Some(message_id) => {
+            remember_channel_block(channel_id, message_id, receipt.sequence, None);
+            let resolved_seq = receipt
+                .sequence
+                .or_else(|| known_block_sequence(channel_id, message_id));
+            format!("{} {who}", format_address_handle(message_id, resolved_seq))
+        }
+        None => who.to_string(),
+    };
     locked(&SENT)
         .entry(channel_id.to_string())
         .or_default()
         .questions
-        .push(format!("- {who}: {}", excerpt(body)));
+        .push(format!("- {prefix}: {}", excerpt(body)));
 }
 
 fn controlled(channel_id: &str, summary: &str) {
@@ -721,6 +748,86 @@ fn controlled(channel_id: &str, summary: &str) {
 /// not find here was not sent, however that came about.
 pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
     take_receipts_and_refusal(channel_id).0
+}
+
+/// Hard upper bound on automatic in-turn continuations when a model emits
+/// a non-final `⟦doc …⟧` progress block without tool calls and ends the step.
+pub(crate) const MAX_NON_FINAL_CONTINUATIONS: u8 = 2;
+
+/// Pure, bounded decision for continuing a turn in place when the model
+/// ended a step right after writing a non-final prose `⟦doc …⟧` block without
+/// yielding, opening a question/human card, or leaving active background work.
+pub(crate) fn should_continue_non_final_turn(
+    pending_non_final: bool,
+    continuations_used: u8,
+    has_background_work: bool,
+    has_queued_channel_delivery: bool,
+    writes_page: bool,
+) -> bool {
+    pending_non_final
+        && continuations_used < MAX_NON_FINAL_CONTINUATIONS
+        && !has_background_work
+        && !has_queued_channel_delivery
+        && !writes_page
+}
+
+pub(crate) fn format_non_final_continuation_prompt(
+    display_name: &str,
+    receipts: Option<&str>,
+) -> String {
+    match receipts.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(receipts) => format!(
+            "{receipts}\n\n[xMatrix] Your non-final `⟦doc …⟧` call(s) above succeeded (`self` targets your block). \
+Continue your work (pair any further mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response to avoid an extra round-trip). \
+When finished, mark your block `final` (for example `⟦doc patch:self final⟧`) or stop with a short local note if nothing more is needed."
+        ),
+        None => format!(
+            "[xMatrix] Your previous {display_name} response posted a non-final `⟦doc …⟧` block without any tool calls, which ended the turn in this harness. \
+If your work is still in progress, continue executing now (pair any mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response so the turn does not end prematurely). \
+If your work is already complete, mark your block `final` (for example `⟦doc patch:self final⟧`) or stop with a short local note without repeating it."
+        ),
+    }
+}
+
+/// Combined gate + receipt settle for all runtimes (ACP, Claude, Codex):
+/// drains the pending non-final flag for `channel_id`, checks bounded
+/// continuation rules, waits for in-flight inline `⟦doc …⟧` calls to commit,
+/// drains their addressable receipts, and builds the in-turn continuation
+/// prompt. Returns `None` if continuation is ineligible or the turn only
+/// produced refusals (which already notified the Agent).
+pub(crate) async fn maybe_prepare_non_final_continuation(
+    channel_id: Option<&str>,
+    display_name: &str,
+    continuations_used: &mut u8,
+    has_background_work: bool,
+    has_queued_channel_delivery: bool,
+) -> Option<String> {
+    let channel_id = channel_id?;
+    let pending_non_final =
+        crate::runtime_live_output::take_pending_non_final_continuation(channel_id);
+    if !should_continue_non_final_turn(
+        pending_non_final,
+        *continuations_used,
+        has_background_work,
+        has_queued_channel_delivery,
+        crate::runtime_live_output::writes_a_page(channel_id),
+    ) {
+        return None;
+    }
+    settle().await;
+    let (receipts, had_refusal) = take_receipts_and_refusal(channel_id);
+    if receipts.is_none() && had_refusal {
+        return None;
+    }
+    *continuations_used = continuations_used.saturating_add(1);
+    eprintln!(
+        "↻ {display_name} continuing unfinished non-final turn (attempt {}/{})",
+        *continuations_used, MAX_NON_FINAL_CONTINUATIONS
+    );
+    Some(format_non_final_continuation_prompt(
+        display_name,
+        receipts.as_deref(),
+    ))
 }
 
 /// Drains pending execution receipts for `channel_id` and also reports whether
@@ -1078,7 +1185,7 @@ async fn deliver(send: Outgoing) {
                 })
                 .await;
                 match result {
-                    Ok(()) => asked(&channel_id, &question.who, &reply.body),
+                    Ok(receipt) => asked(&channel_id, &question.who, &receipt, &reply.body),
                     Err(reason) => notify(
                         &relay,
                         &channel_id,
@@ -1161,7 +1268,7 @@ async fn deliver(send: Outgoing) {
                 })
                 .await;
                 match result {
-                    Ok(summary) => {
+                    Ok(outcome) => {
                         if let MarkedControl::DeleteMessage {
                             message_id,
                             channel,
@@ -1178,7 +1285,16 @@ async fn deliver(send: Outgoing) {
                             }
                             clear_own_channel_block(target, Some(message_id));
                         }
-                        controlled(&channel_id, &summary);
+                        if let Some(block_id) = outcome.block_id.as_deref() {
+                            let target = match &resolved_control {
+                                MarkedControl::ChannelSubscribe { channel, .. } => {
+                                    channel.as_deref().unwrap_or(&channel_id)
+                                }
+                                _ => channel_id.as_str(),
+                            };
+                            remember_channel_block(target, block_id, outcome.sequence, None);
+                        }
+                        controlled(&channel_id, &outcome.summary);
                     }
                     Err(reason) => notify(
                         &relay,
@@ -1299,17 +1415,23 @@ async fn deliver(send: Outgoing) {
                                 },
                             )
                             .await
-                            .map(|_| ())
                         }
                     })
                     .await;
                 match edit_result {
-                    Ok(()) => {
+                    Ok(outcome) => {
+                        let committed_body = outcome.body.unwrap_or(combined);
+                        remember_channel_block(
+                            &channel_id,
+                            &prev.message_id,
+                            outcome.sequence,
+                            Some(&committed_body),
+                        );
                         if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(&channel_id)
                             && block.execution_id == exec_id
                             && block.message_id == prev.message_id
                         {
-                            block.body = combined;
+                            block.body = committed_body;
                         }
                         if local_streamed {
                             crate::runtime_live_output::reply_abandoned(
@@ -1318,7 +1440,7 @@ async fn deliver(send: Outgoing) {
                                 &reply.reply,
                             );
                         }
-                        self::sent(&channel_id, &prev.message_id, None, &reply.body);
+                        self::sent(&channel_id, &prev.message_id, outcome.sequence, &reply.body);
                         return;
                     }
                     Err(reason) if is_missing_or_uneditable(&reason) => {
@@ -1444,7 +1566,7 @@ async fn deliver(send: Outgoing) {
                     },
                 )
                 .await
-                .map(|merged_body| (None, merged_body))
+                .map(|outcome| (None, outcome.body, outcome.sequence))
             } else {
                 send_marked_reply(
                     &hub_url,
@@ -1468,15 +1590,20 @@ async fn deliver(send: Outgoing) {
                     },
                 )
                 .await
-                .map(|notice| (notice, None))
+                .map(|receipt| (receipt.notice, None, receipt.sequence))
             }
         }
     })
     .await;
     match sent {
-        Ok((notice, merged_body)) => {
+        Ok((notice, merged_body, committed_seq)) => {
             let committed_body = merged_body.as_deref().unwrap_or(effective_body);
-            remember_channel_block(target_channel, delivered_id, None, Some(committed_body));
+            remember_channel_block(
+                target_channel,
+                delivered_id,
+                committed_seq,
+                Some(committed_body),
+            );
             if target_channel == channel_id {
                 let targets_self = reply.edit.as_deref() == Some(SELF_BLOCK_REF)
                     || reply.patch.as_deref() == Some(SELF_BLOCK_REF);
@@ -1497,7 +1624,7 @@ async fn deliver(send: Outgoing) {
                 execution_id.as_deref(),
                 committed_body,
             );
-            self::sent(&channel_id, delivered_id, None, effective_body);
+            self::sent(&channel_id, delivered_id, committed_seq, effective_body);
             if let Some(notice) = notice {
                 notify(&relay, &channel_id, format!("[Reply] {notice}"));
             }
@@ -1644,26 +1771,53 @@ mod tests {
     fn the_next_input_acknowledges_opened_question_cards_alongside_replies() {
         let channel = "question-receipts-channel";
         assert_eq!(take_receipts(channel), None);
-        asked(channel, "@Daniel", "Proceed with the cutover?");
+        asked(
+            channel,
+            "@Daniel",
+            &MarkedQuestionReceipt {
+                message_id: Some("norn-ask:q1".into()),
+                sequence: Some(12),
+            },
+            "Proceed with the cutover?",
+        );
         let receipts = take_receipts(channel).expect("question card was opened");
         assert!(
             receipts.starts_with("[Question] Opened request cards"),
             "{receipts}"
         );
         assert!(
-            receipts.contains("- @Daniel: Proceed with the cutover?"),
+            receipts.contains("- #12 (norn-ask:q1) @Daniel: Proceed with the cutover?"),
             "{receipts}"
+        );
+        assert_eq!(
+            resolve_known_block_id(channel, "#12").as_deref(),
+            Some("norn-ask:q1")
         );
         assert!(!receipts.contains("[Reply]"), "{receipts}");
         assert_eq!(take_receipts(channel), None);
 
+        remember_channel_block(channel, "m-9", Some(9), Some("old"));
         sent(channel, "m-9", None, "Queued the card.");
-        asked(channel, "@Daniel", "Ship beta?");
+        asked(channel, "@Daniel", &MarkedQuestionReceipt::default(), "Ship beta?");
         controlled(channel, "deleted message m-1");
         let receipts = take_receipts(channel).expect("reply, question, and control");
-        assert!(receipts.contains("[Reply]") && receipts.contains("- m-9: Queued the card."));
+        assert!(receipts.contains("[Reply]") && receipts.contains("- #9 (m-9): Queued the card."));
         assert!(receipts.contains("[Question]") && receipts.contains("- @Daniel: Ship beta?"));
         assert!(receipts.contains("[Control]") && receipts.contains("- deleted message m-1"));
+    }
+
+    #[test]
+    fn missing_or_uneditable_distinguishes_tombstones_from_version_conflicts() {
+        assert!(is_missing_or_uneditable("Message not found (404)"));
+        assert!(is_missing_or_uneditable("Message cannot be edited"));
+        assert!(is_missing_or_uneditable("Block was recalled"));
+        assert!(is_missing_or_uneditable("tombstone rejected edit"));
+        assert!(is_missing_or_uneditable("HTTP 410 Gone"));
+        assert!(
+            !is_missing_or_uneditable("409 message_version_conflict: Message version changed"),
+            "transient 409 version/merge conflict must not clear self binding"
+        );
+        assert!(!is_missing_or_uneditable("idempotency_conflict (409)"));
     }
 
     #[tokio::test]

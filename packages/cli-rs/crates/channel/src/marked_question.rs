@@ -39,10 +39,20 @@ struct QuestionRequest<'a> {
     question: &'a str,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkedQuestionReceipt {
+    pub message_id: Option<String>,
+    pub sequence: Option<u64>,
+}
+
 #[derive(Deserialize)]
 struct QuestionResponse {
     refusal: Option<String>,
     error: Option<String>,
+    #[serde(default, rename = "messageId")]
+    message_id: Option<String>,
+    #[serde(default)]
+    sequence: Option<u64>,
 }
 
 /// Open the same Run-scoped request as the CLI's interactive commands.
@@ -53,7 +63,7 @@ pub async fn send_marked_question(
     token: &str,
     attrs: &MarkedQuestion,
     question: &str,
-) -> Result<(), String> {
+) -> Result<MarkedQuestionReceipt, String> {
     let body = serde_json::to_vec(&QuestionRequest { attrs, question })
         .map_err(|error| error.to_string())?;
     if body.len() > 64 * 1024 {
@@ -80,7 +90,16 @@ pub async fn send_marked_question(
             error: Some(reason),
             ..
         }) => Err(reason),
-        Ok(_) if status.is_success() => Ok(()),
+        Ok(QuestionResponse {
+            message_id,
+            sequence,
+            ..
+        }) if status.is_success() => Ok(MarkedQuestionReceipt {
+            message_id: message_id
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty()),
+            sequence: sequence.filter(|seq| *seq > 0),
+        }),
         _ => Err(format!(
             "the Hub did not acknowledge the question ({status})"
         )),
@@ -112,9 +131,9 @@ mod tests {
                         "otherwise": "No"
                     }),
                 );
-                b"{}".to_vec()
+                b"{\"messageId\":\"norn-ask:q-1\",\"sequence\":21}".to_vec()
             });
-        send_marked_question(
+        let receipt = send_marked_question(
             &hub_url,
             "run-token",
             &MarkedQuestion {
@@ -132,6 +151,8 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(receipt.message_id.as_deref(), Some("norn-ask:q-1"));
+        assert_eq!(receipt.sequence, Some(21));
         server.join().unwrap();
     }
 }
