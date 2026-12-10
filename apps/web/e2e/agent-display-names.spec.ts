@@ -348,27 +348,30 @@ test("a Machine tag and its hover card open that Machine's page, only for a Mach
   await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/machines\?machine=machine%3Agrok$/);
 });
 
-test("a picked mention reuses the viewing-state chip in the draft: single pill, no avatar, text still the draft", async ({ page }, testInfo) => {
+test("a picked mention reuses the viewing-state chip in the draft with its leading avatar and editable text", async ({ page }, testInfo) => {
   const draft = await draftCodexMention(page);
   await page.locator(".app-mention-suggestions").getByRole("option").filter({ hasText: "codex" }).first().click();
   await expectDraft(draft, "@codex ");
   const chip = draft.locator(".app-mention-chip[data-mention]");
   await expect(chip).toHaveCount(1);
   await expect(chip).toHaveText("@codex");
-  await expect(draft.locator(".app-composer-chip-lead, .app-composer-chip-tail, .app-mention-chip-avatar, .app-mention-chip-avatar-face")).toHaveCount(0);
+  await expect(draft.locator(".app-composer-chip-tail")).toHaveCount(0);
+  const lead = draft.locator(".app-composer-chip-lead");
+  await expect(lead).toHaveCount(1);
+  await expect(lead.locator(".app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   const style = await chip.evaluate((node) => {
     const cs = getComputedStyle(node);
     return {
       commandState: node.getAttribute("data-command-state"),
       fill: cs.backgroundColor,
-      outlineStyle: cs.outlineStyle,
+      borderTopStyle: cs.borderTopStyle,
       weight: cs.fontWeight,
-      radius: cs.borderTopLeftRadius,
+      radius: cs.borderTopRightRadius,
     };
   });
-  // Unlanded commands draw hollow (dashed outline, transparent fill) in the viewing-state chip until ↵ lands them.
+  // Unlanded commands draw hollow (dashed border, transparent fill) in the viewing-state chip until ↵ lands them.
   expect(style.commandState).toBe("editing");
-  expect(style.outlineStyle).toBe("dashed");
+  expect(style.borderTopStyle).toBe("dashed");
   expect(Number(style.weight)).toBeGreaterThanOrEqual(600);
   expect(parseFloat(style.radius)).toBeGreaterThan(0);
   await page.screenshot({ path: testInfo.outputPath("draft-chip.png") });

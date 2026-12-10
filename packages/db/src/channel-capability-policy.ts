@@ -53,6 +53,8 @@ export const CHANNEL_CAPABILITY_POLICIES = Object.freeze({
   machine_new_work: userPolicy("non_viewer", "share"),
   catalog_read: policy("all", "none"),
   space_transfer_propose: agentPolicy("share"),
+  sharing_read: userPolicy("all", "none"),
+  sharing_suggest_only_update: userPolicy("contributor", "update"),
   preference_update: userPolicy("all", "share"),
 } satisfies Record<string, ChannelCapabilityPolicy>);
 

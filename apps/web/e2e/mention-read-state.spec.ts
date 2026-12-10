@@ -121,7 +121,8 @@ test.describe("mention read state", () => {
     await option.click();
     const draftChip = draft.locator(".app-mention-chip[data-mention]").first();
     await expect(draftChip).toHaveAttribute("data-interrupt", "true");
-    await expect(draft.locator(".app-composer-chip-interrupt, .app-composer-chip-lead, .app-mention-chip-avatar")).toHaveCount(0);
+    await expect(draft.locator(".app-composer-chip-interrupt")).toHaveCount(0);
+    await expect(draft.locator(".app-composer-chip-lead .app-mention-chip-avatar")).toHaveCount(1);
 
     // Once the Instance is no longer busy, the draft interrupt metadata clears automatically.
     await expect.poll(socket.connections).toBeGreaterThan(0);
@@ -199,7 +200,7 @@ test.describe("mention read state", () => {
     await expect(chips.nth(0).locator(".app-mention-chip-label")).toHaveCSS("text-overflow", "clip");
   });
 
-  test("read receipt opens cleanly from a wrapped long summon mention without an avatar circle", async ({ page }) => {
+  test("read receipt opens cleanly from a wrapped long summon mention with a leading avatar circle", async ({ page }) => {
     // Narrow the timeline so the long summon label must wrap across lines.
     await page.setViewportSize({ width: 420, height: 900 });
     const commandHistory = [
@@ -212,18 +213,18 @@ test.describe("mention read state", () => {
     await openChannel(page, CHANNEL, commandHistory);
 
     const chip = page.locator(".app-mention-chip").first();
-    await expect(chip.locator(".app-mention-chip-avatar")).toHaveCount(0);
-    await expect(chip.locator(".app-mention-chip-avatar-face")).toHaveCount(0);
+    await expect(chip.locator(".app-mention-chip-avatar")).toHaveCount(1);
+    await expect(chip.locator(".app-mention-chip-avatar-face")).toHaveCount(1);
 
     await chip.getByRole("button", { name: /: Read$/ }).click();
     await expect(page.getByTestId("mention-read-receipt")).toContainText("Read");
   });
 
-  test("a mention pill stays inside its line and carries no avatar face", async ({ page }) => {
+  test("a mention pill stays inside its line and carries a leading avatar face", async ({ page }) => {
     const history = [{ ...HISTORY[0], body: `请 ${READER_AT} 看一下，${READER_AT} 的输出也看看（${READER_AT}），${READER_AT} ${READER_AT}` }];
     await openChannel(page, { ...CHANNEL, messageCount: 1, historyHeadSequence: 1 }, history);
     await expect(page.locator(".app-mention-chip").first()).toBeVisible();
-    await expect(page.locator(".app-mention-chip .app-mention-chip-avatar-face")).toHaveCount(0);
+    await expect(page.locator(".app-mention-chip .app-mention-chip-avatar-face")).toHaveCount(5);
     const chips = await page.locator(".app-mention-chip").evaluateAll(elements => elements.map(chip => {
       const line = parseFloat(getComputedStyle(chip.closest("p") ?? chip.parentElement!).lineHeight);
       return { line, fragments: [...chip.getClientRects()].map(rect => rect.height) };

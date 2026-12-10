@@ -98,6 +98,10 @@ export interface HumanFocusChannelMessage {
   includeOpenBundle?: boolean;
   /** Optional: include channel document outline entries inside `channel_open_bundle`. */
   includeOutline?: boolean;
+  /** Optional: caller's cached contentRevision for zero-body unchanged/delta focus replies. */
+  knownContentRevision?: number;
+  /** Optional: caller's cached authoritative head sequence paired with `knownContentRevision`. */
+  knownHeadSequence?: number;
 }
 
 /** Sidecar datasets bundled for a newly focused/opened Channel to avoid per-Channel HTTP & CORS fanout. */
@@ -414,6 +418,8 @@ export type HumanServerMessage =
       contentAuthority?: { protocolVersion: number; contentRevision: number };
       /** Channel head timeline sequence when this page was read, when known. */
       historyHeadSequence?: number;
+      /** True when `knownContentRevision` matched Hub and `messages` is empty (304) or a tail delta after `knownHeadSequence`. */
+      unchanged?: boolean;
     }
   | HumanChannelOpenBundleMessage;
 

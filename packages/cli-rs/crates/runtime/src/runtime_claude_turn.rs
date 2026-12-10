@@ -292,7 +292,11 @@ pub(crate) async fn run_claude_stream_turn(
                 "executionState": execution_state,
             })
         } else {
-            serde_json::json!({ "text": body, "executionState": execution_state })
+            serde_json::json!({
+                "text": body,
+                "executionState": execution_state,
+                "backgroundWork": session.runtime_state.waiting_snapshot().is_some(),
+            })
         },
     )
     .await;

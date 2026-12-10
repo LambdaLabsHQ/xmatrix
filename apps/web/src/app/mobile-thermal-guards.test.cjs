@@ -163,3 +163,28 @@ test("iOS thermal/bandwidth boundaries eliminate hidden-pane HTTP storms, unview
 
   assert.match(humanRelay, /patchRegistrationCatalogQuota\(/u, "human-relay must patch agent-registration-catalog in place from WS registration_quota frames (0 HTTP GET)");
 });
+
+test("zero-seesaw loading & mobile thermal guardrails: edge fast-paths, conditional WS focus, IDB revision short-circuit, and tiered warmup", () => {
+  const worker = fs.readFileSync(path.join(webSrc, "../worker.mjs"), "utf8");
+  assert.match(worker, /tryProxyEdgeHubRequest\(/u, "worker.mjs must run zero-OpenNext /_hub/api/* passthrough before handler.fetch");
+  assert.match(worker, /tryServeFastNativeSession\(/u, "worker.mjs must answer unexpired native-session cookies at the edge with 0 Hub RTT");
+
+  const warmup = read("components/dashboard/use-channel-history-warmup.ts");
+  assert.match(warmup, /resolveChannelWarmupBudget\(/u, "useChannelHistoryWarmup must apply the thermal-aware tiered warmup budget");
+  assert.doesNotMatch(warmup, /prefetchChannelPrivateConnectorResults/u, "useChannelHistoryWarmup must not fan out per-channel private connector POSTs for unviewed channels");
+
+  const shellState = read("components/dashboard/use-workspace-shell-state.ts");
+  assert.match(shellState, /leavingFocusedChannel\s*&&\s*relayPushConnectedRef\.current\s*&&\s*isMobileThermalShell\(\)/u, "leavingFocusedChannel reconcileInstances must stay scoped to mobile shells (0 redundant desktop POST /channels/resolve)");
+
+  const pageTree = read("components/pages/page-tree-panel.tsx");
+  assert.match(pageTree, /readCachedPageDocument\(userId,\s*spaceId,\s*pageId,\s*knownHeadRevision\)/u, "pageDocumentQuery must short-circuit IDB hits matching knownHeadRevision with 0 HTTP requests");
+  assert.match(pageTree, /isUnderThermalPressure\(\)/u, "PageTreePanel background prefetch must pause under iOS thermal pressure / Low Power Mode");
+
+  const pageCache = read("lib/pages/page-presentation-cache.ts");
+  assert.doesNotMatch(pageCache, /finally\s*\{\s*store\.close\(\)/u, "page-presentation-cache must reuse a singleton per-user IDB store instead of opening/closing per read");
+
+  const focusSend = read("components/dashboard/send-human-channel-focus.ts");
+  assert.match(focusSend, /resolveCachedFocusHistoryWatermark\(/u, "sendHumanChannelFocus must attach knownContentRevision/knownHeadSequence when a verified window is cached");
+  const humanRelay = read("components/dashboard/human-relay.ts");
+  assert.match(humanRelay, /message\.unchanged === true && historyBook\.has\(message\.channelId\)/u, "human-relay must apply unchanged/delta channel_history frames without re-rendering untouched windows");
+});

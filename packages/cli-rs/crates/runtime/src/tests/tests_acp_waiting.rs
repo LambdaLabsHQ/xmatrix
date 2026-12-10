@@ -759,6 +759,31 @@ async fn antigravity_turn_with_recent_undelivered_wakeup_outlives_turn_timeout()
     .expect("undelivered wakeup fixture must not hang");
 }
 
+async fn execute_test_acp_turn(
+    run: &mut super::AcpRun<'_>,
+    events: &mut crate::RunLoopEvents<'_>,
+    runtime_state: &AgentRuntimeStateTracker,
+    prompt: &str,
+) {
+    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+    let mut images = Vec::new();
+    let cancelled = run
+        .execute_turn_with_recovery(
+            events,
+            Some("channel-1"),
+            None,
+            prompt,
+            vec![serde_json::json!({"type":"text","text":prompt})],
+            None,
+            true,
+            Some(&mut runtime_turn),
+            &mut images,
+        )
+        .await
+        .expect("ACP test turn should complete");
+    assert!(!cancelled);
+}
+
 async fn run_antigravity_recovery_fixture(
     name: &str,
     queued_events: Vec<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -787,23 +812,7 @@ async fn run_antigravity_recovery_fixture(
         expect_interactive_queued
     );
     let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
-    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
-    let mut images = Vec::new();
-    let cancelled = run
-        .execute_turn_with_recovery(
-            &mut events,
-            Some("channel-1"),
-            None,
-            "do long task",
-            vec![serde_json::json!({"type":"text","text":"do long task"})],
-            None,
-            true,
-            Some(&mut runtime_turn),
-            &mut images,
-        )
-        .await
-        .expect("recovered turn should complete");
-    assert!(!cancelled);
+    execute_test_acp_turn(&mut run, &mut events, &runtime_state, "do long task").await;
 
     wait_for_frame(&traces, 0, |frame| {
         frame["metadata"]["payload"]["payload"]["category"] == "recovery"
@@ -894,6 +903,117 @@ fn acp_recovery_policy_enforces_bounds_and_safety_guards() {
             super::AcpRecoveryAction::StopAndReport
         );
     }
+}
+
+#[test]
+fn acp_non_final_continuation_policy_enforces_bounds_and_safety_guards() {
+    assert!(super::should_continue_non_final_acp_turn(
+        true, 0, false, false, false
+    ));
+    assert!(super::should_continue_non_final_acp_turn(
+        true, 1, false, false, false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        true,
+        super::ACP_MAX_NON_FINAL_CONTINUATIONS,
+        false,
+        false,
+        false
+    ));
+    // Missing flag, active background work, queued user delivery, and Page co-writes never auto-continue.
+    assert!(!super::should_continue_non_final_acp_turn(
+        false, 0, false, false, false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        true, 0, true, false, false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        true, 0, false, true, false
+    ));
+    assert!(!super::should_continue_non_final_acp_turn(
+        true, 0, false, false, true
+    ));
+}
+
+#[tokio::test]
+async fn acp_execute_turn_with_recovery_continues_after_non_final_doc_turn_without_going_idle() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _app_data = ScopedAppDataDir::new("xmatrix-acp-non-final-continue");
+        crate::runtime_marked_reply::remember_channel_block("channel-1", "msg-root-1", Some(1), Some("root"));
+        let config = AcpVendorConfig::generic("antigravity");
+        let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
+            "xmatrix-acp-non-final-continue",
+            "antigravity",
+            "non-final-progress-then-final",
+            config.clone(),
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut events =
+            crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
+        let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
+        execute_test_acp_turn(
+            &mut run,
+            &mut events,
+            &runtime_state,
+            "implement the approved plan",
+        )
+        .await;
+
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["payload"]["details"]["reason"]
+                == "non_final_doc_turn_ended"
+        })
+        .await;
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["phase"] == "assistant_delta"
+                && frame["metadata"]["payload"]["payload"]["delta"]
+                    .as_str()
+                    .is_some_and(|delta| delta.contains("Branch created and verified."))
+        })
+        .await;
+        wait_for_frame(&frames, 0, |frame| {
+            frame["type"] == "presence_update" && frame["status"] == "idle"
+        })
+        .await;
+        crate::runtime_marked_reply::settle().await;
+
+        let recorded = frames.lock().unwrap();
+        let presence_statuses: Vec<&str> = recorded
+            .iter()
+            .filter(|frame| frame["type"] == "presence_update")
+            .filter_map(|frame| frame["status"].as_str())
+            .collect();
+        // Must only transition to `idle` once at the very end (after the `final` turn), never after prompt 1.
+        assert_eq!(
+            presence_statuses.iter().filter(|status| **status == "idle").count(),
+            1,
+            "unexpected premature idle transitions: {presence_statuses:?}"
+        );
+        assert_eq!(presence_statuses.last().copied(), Some("idle"));
+
+        // Verify `edit:self final` in the continued turn updated the exact block created in prompt 1.
+        let closed_block_ids: Vec<&str> = recorded
+            .iter()
+            .filter(|frame| frame["type"] == "block_stream_close")
+            .filter_map(|frame| frame["blockId"].as_str())
+            .collect();
+        assert_eq!(
+            closed_block_ids.len(),
+            2,
+            "expected create + in-place edit:self close frames, got {closed_block_ids:?}"
+        );
+        assert_eq!(
+            closed_block_ids[0], closed_block_ids[1],
+            "`edit:self final` must target the exact block created before continuation"
+        );
+        drop(recorded);
+        run.app.shutdown().await;
+    })
+    .await
+    .expect("non-final continuation fixture must not hang");
 }
 
 #[tokio::test]

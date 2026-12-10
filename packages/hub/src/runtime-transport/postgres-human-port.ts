@@ -97,6 +97,8 @@ export class PostgresHumanPort implements HumanSocketBackend {
       order?: "sequence" | "position";
       includeOpenBundle?: boolean;
       includeOutline?: boolean;
+      knownContentRevision?: number;
+      knownHeadSequence?: number;
       requestId?: string;
     },
     sendExtra?: (frame: HumanServerMessage) => void,
@@ -108,6 +110,14 @@ export class PostgresHumanPort implements HumanSocketBackend {
     }
     if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
       throw new Error("order must be sequence or position");
+    }
+    if (message.knownContentRevision !== undefined &&
+        (!Number.isSafeInteger(message.knownContentRevision) || message.knownContentRevision < 0)) {
+      throw new Error("knownContentRevision must be a non-negative safe integer");
+    }
+    if (message.knownHeadSequence !== undefined &&
+        (!Number.isSafeInteger(message.knownHeadSequence) || message.knownHeadSequence < 0)) {
+      throw new Error("knownHeadSequence must be a non-negative safe integer");
     }
     let resolveHistoryMessages: ((messages: ChannelMessage[] | null) => void) | undefined;
     const shouldBundle = message.includeOpenBundle === true && Boolean(sendExtra) && Boolean(this.dependencies.readOpenBundle);
@@ -132,13 +142,36 @@ export class PostgresHumanPort implements HumanSocketBackend {
       });
     }
     let rawResult: Record<string, unknown>;
+    let unchanged = false;
     try {
-      rawResult = await this.dependencies.readHistory({
-        channelId: message.channelId,
-        limit: message.historyLimit,
-        ...(message.order ? { order: message.order } : {}),
-        principal: { kind: "user", id: session.user.id },
-      });
+      if (message.knownContentRevision !== undefined && message.knownHeadSequence !== undefined) {
+        const delta = await this.dependencies.readHistory({
+          channelId: message.channelId,
+          limit: message.historyLimit,
+          order: "sequence",
+          afterSequence: message.knownHeadSequence,
+          principal: { kind: "user", id: session.user.id },
+        });
+        const deltaRev = (delta.contentAuthority as { contentRevision?: unknown } | undefined)?.contentRevision;
+        if (deltaRev === message.knownContentRevision && delta.hasMore === false) {
+          rawResult = delta;
+          unchanged = true;
+        } else {
+          rawResult = await this.dependencies.readHistory({
+            channelId: message.channelId,
+            limit: message.historyLimit,
+            ...(message.order ? { order: message.order } : {}),
+            principal: { kind: "user", id: session.user.id },
+          });
+        }
+      } else {
+        rawResult = await this.dependencies.readHistory({
+          channelId: message.channelId,
+          limit: message.historyLimit,
+          ...(message.order ? { order: message.order } : {}),
+          principal: { kind: "user", id: session.user.id },
+        });
+      }
     } catch (error) {
       resolveHistoryMessages?.(null);
       throw error;
@@ -175,6 +208,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
       channelId: message.channelId,
       messages,
       hasMore: result.hasMore,
+      ...(unchanged ? { unchanged: true } : {}),
       ...(contentAuthority ? { contentAuthority } : {}),
       ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
     };

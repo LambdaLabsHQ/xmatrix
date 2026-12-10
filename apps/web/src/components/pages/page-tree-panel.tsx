@@ -43,6 +43,7 @@ import { usePageRowDrag } from "./page-tree-drag";
 import { pageTreeAfterDrop, type PageDrop } from "./page-tree-move";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
+import { isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
 import {
   readCachedPageDocument,
   readCachedPageTree,
@@ -97,14 +98,30 @@ export function usePageAgents(spaceId: string | null, token: string, options: { 
   });
 }
 
-export function pageDocumentQuery(userId: string | null, spaceId: string, pageId: string, token: string) {
+export function pageDocumentQuery(
+  userId: string | null,
+  spaceId: string,
+  pageId: string,
+  token: string,
+  knownHeadRevision?: number,
+) {
   return {
     queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, pageId]),
     staleTime: 60_000,
-    queryFn: ({ signal }: { signal: AbortSignal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((r) => {
-      void writeCachedPageDocument(userId, spaceId, r.page);
-      return r.page;
-    }),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      // Zero-RTT IDB short-circuit: when the authoritative Page tree already proves
+      // `knownHeadRevision` and IndexedDB holds that exact revision (or newer), return
+      // immediately in <2ms with 0 Hub HTTP requests.
+      if (typeof knownHeadRevision === "number" && Number.isSafeInteger(knownHeadRevision) && knownHeadRevision > 0) {
+        const cached = await readCachedPageDocument(userId, spaceId, pageId, knownHeadRevision);
+        if (cached && (cached.headRevision ?? 0) >= knownHeadRevision) {
+          return cached;
+        }
+      }
+      const response = await pageApi.read(spaceId, pageId, token, undefined, signal);
+      void writeCachedPageDocument(userId, spaceId, response.page);
+      return response.page;
+    },
   };
 }
 
@@ -773,7 +790,7 @@ export function PageTreePanel({
     }
     const summary = tree.data?.find((page) => page.pageId === pageId);
     void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
-    void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token));
+    void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision));
     void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId]);
 
@@ -790,15 +807,18 @@ export function PageTreePanel({
   const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
   const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
-    if (!paneActive || !spaceId || !tree.data?.length) return;
+    if (!paneActive || !spaceId || !tree.data?.length || isUnderThermalPressure()) return;
     const pages = (viewMode === "recent" ? recentPages : tree.data).slice(0, prefetchLimit);
     // Defer speculative document prefetches so the primary view (overview, briefing,
-    // catalog) settles without competing for cross-origin CORS preflights and bandwidth.
+    // catalog) settles without competing for bandwidth. Passing `p.headRevision` lets
+    // `pageDocumentQuery` short-circuit unchanged IDB-cached pages with 0 HTTP requests.
     scope.timeout(() => {
+      if (isUnderThermalPressure()) return;
       void scope.run(async (signal) => {
         for (let i = 0; i < pages.length && !signal.aborted; i += prefetchBatch) {
+          if (isUnderThermalPressure()) break;
           await Promise.all(pages.slice(i, i + prefetchBatch).map((p) =>
-            queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, p.pageId, token))));
+            queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, p.pageId, token, p.headRevision))));
         }
       });
     }, prefetchDelayMs);

@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  EDGE_HUB_PROXY_HEADER,
+  NATIVE_ACCESS_COOKIE,
+  NATIVE_PROFILE_COOKIE,
+  NATIVE_PROVIDER_COOKIE,
+  NATIVE_REFRESH_COOKIE,
+  isEdgeHubRouteAllowed,
+  tryProxyEdgeHubRequest,
+  tryServeFastNativeSession,
+} from "./edge-hub-proxy.mjs";
+
+const webDir = path.dirname(fileURLToPath(import.meta.url));
+const directCorsFile = path.resolve(webDir, "../../packages/hub/src/direct-read-cors.ts");
+
+function makeJwt(claims) {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+  return `${b64({ alg: "ES256", typ: "JWT" })}.${b64(claims)}.sig`;
+}
+
+function makeProfileCookie(profile) {
+  return Buffer.from(JSON.stringify(profile), "utf8").toString("base64url");
+}
+
+test("edge-hub-proxy allowlist stays in parity with Hub direct-read-cors DIRECT_ROUTES", () => {
+  const corsSrc = fs.readFileSync(directCorsFile, "utf8");
+  const edgeSrc = fs.readFileSync(path.join(webDir, "edge-hub-proxy.mjs"), "utf8");
+  const extract = (src) => [...src.matchAll(/\{\s*method:\s*"([A-Z]+)",\s*path:\s*(\/[^/].*?\/u)\s*\}/gu)]
+    .map((m) => `${m[1]} ${m[2]}`);
+  const corsRoutes = extract(corsSrc).filter((entry) =>
+    !entry.includes("me\\/diagnostics") && !entry.includes("private-r2\\/uploads\\/")
+  );
+  const edgeRoutes = new Set(extract(edgeSrc));
+  for (const route of corsRoutes) {
+    assert.ok(edgeRoutes.has(route), `edge-hub-proxy.mjs is missing direct-read-cors route: ${route}`);
+  }
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/overview/dream"), true);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/me/diagnostics"), false);
+  assert.equal(isEdgeHubRouteAllowed("DELETE", "/api/channels/c1"), false);
+});
+
+test("tryProxyEdgeHubRequest strips Cookie, enforces Bearer auth, streams upstream, and strips Set-Cookie", async () => {
+  const env = { XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh" };
+  const forwarded = [];
+  const fakeFetch = async (url, init) => {
+    forwarded.push({ url, method: init.method, headers: new Headers(init.headers), body: init.body });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "set-cookie": "should-never-leak=1; HttpOnly",
+      },
+    });
+  };
+
+  // Non-/_hub path returns null so normal Worker routing continues.
+  const nonMatchUrl = new URL("https://xmatrix.sh/api/web-build");
+  assert.equal(await tryProxyEdgeHubRequest(new Request(nonMatchUrl), nonMatchUrl, env, fakeFetch), null);
+
+  // Missing Authorization header fails closed with 401 and proxy marker.
+  const noAuthUrl = new URL("https://xmatrix.sh/_hub/api/spaces");
+  const noAuthRes = await tryProxyEdgeHubRequest(
+    new Request(noAuthUrl, { headers: { cookie: "session=secret" } }),
+    noAuthUrl,
+    env,
+    fakeFetch,
+  );
+  assert.equal(noAuthRes.status, 401);
+  assert.equal(noAuthRes.headers.get(EDGE_HUB_PROXY_HEADER), "1");
+  assert.equal(forwarded.length, 0);
+
+  // Disallowed path fails closed with 404.
+  const badPathUrl = new URL("https://xmatrix.sh/_hub/api/admin/overview");
+  const badPathRes = await tryProxyEdgeHubRequest(
+    new Request(badPathUrl, { headers: { authorization: "Bearer tok-1" } }),
+    badPathUrl,
+    env,
+    fakeFetch,
+  );
+  assert.equal(badPathRes.status, 404);
+  assert.equal(forwarded.length, 0);
+
+  // Allowed GET/POST forwards Bearer + compatibility headers, strips Cookie & Set-Cookie.
+  const okUrl = new URL("https://xmatrix.sh/_hub/api/spaces/s1/pages/overview/dream?foo=1");
+  const okRes = await tryProxyEdgeHubRequest(
+    new Request(okUrl, {
+      method: "GET",
+      headers: {
+        authorization: "Bearer tok-1",
+        cookie: "xmatrix_native_refresh_token=super-secret",
+        "x-xmatrix-client-version": "5.0.2",
+        "x-unexpected-header": "ignored",
+      },
+    }),
+    okUrl,
+    env,
+    fakeFetch,
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get(EDGE_HUB_PROXY_HEADER), "1");
+  assert.equal(okRes.headers.get("set-cookie"), null);
+  assert.equal(okRes.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await okRes.json(), { ok: true });
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].url, "https://xmatrix-hub.xmatrix.sh/api/spaces/s1/pages/overview/dream?foo=1");
+  assert.equal(forwarded[0].headers.get("authorization"), "Bearer tok-1");
+  assert.equal(forwarded[0].headers.get("x-xmatrix-client-version"), "5.0.2");
+  assert.equal(forwarded[0].headers.get("cookie"), null);
+  assert.equal(forwarded[0].headers.get("x-unexpected-header"), null);
+});
+
+test("tryServeFastNativeSession answers valid unexpired native cookies at the edge with 0 Hub RTT", async () => {
+  const now = 1_800_000_000;
+  const validJwt = makeJwt({ sub: "user-42", exp: now + 3600 });
+  const expiringJwt = makeJwt({ sub: "user-42", exp: now + 120 });
+  const profile = makeProfileCookie({
+    user: { id: "user-42", email: "daniel@example.com", name: "Daniel" },
+    hubUrl: "https://xmatrix-hub.xmatrix.sh",
+    relayUrl: "wss://xmatrix-hub.xmatrix.sh/ws/humans",
+  });
+  const wrongUserProfile = makeProfileCookie({
+    user: { id: "user-99", email: "other@example.com", name: "Other" },
+    hubUrl: "https://xmatrix-hub.xmatrix.sh",
+    relayUrl: "wss://xmatrix-hub.xmatrix.sh/ws/humans",
+  });
+
+  const url = new URL("https://xmatrix.sh/api/xmatrix/native-session");
+  const cookieHeader = [
+    `${NATIVE_ACCESS_COOKIE}=${validJwt}`,
+    `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+    `${NATIVE_PROVIDER_COOKIE}=better-auth`,
+    `${NATIVE_PROFILE_COOKIE}=${profile}`,
+  ].join("; ");
+
+  // 1. Valid unexpired JWT + matching profile -> instant edge 200.
+  const hit = tryServeFastNativeSession(new Request(url, { headers: { cookie: cookieHeader } }), url, now);
+  assert.ok(hit);
+  assert.equal(hit.status, 200);
+  assert.equal(hit.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await hit.json(), {
+    session: {
+      token: validJwt,
+      authProvider: "better-auth",
+      user: { id: "user-42", email: "daniel@example.com", name: "Daniel" },
+      hubUrl: "https://xmatrix-hub.xmatrix.sh",
+      relayUrl: "wss://xmatrix-hub.xmatrix.sh/ws/humans",
+    },
+  });
+
+  // 2. forceRefresh=1 bypasses edge cache so revoked tokens refresh through Hub.
+  const forceUrl = new URL("https://xmatrix.sh/api/xmatrix/native-session?forceRefresh=1");
+  assert.equal(tryServeFastNativeSession(new Request(forceUrl, { headers: { cookie: cookieHeader } }), forceUrl, now), null);
+
+  // 3. Expiring JWT (<5m remaining) falls through to OpenNext refresh.
+  const expiringCookies = [
+    `${NATIVE_ACCESS_COOKIE}=${expiringJwt}`,
+    `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+    `${NATIVE_PROFILE_COOKIE}=${profile}`,
+  ].join("; ");
+  assert.equal(tryServeFastNativeSession(new Request(url, { headers: { cookie: expiringCookies } }), url, now), null);
+
+  // 4. Profile user.id mismatch with JWT sub fails closed and falls through.
+  const mismatchCookies = [
+    `${NATIVE_ACCESS_COOKIE}=${validJwt}`,
+    `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+    `${NATIVE_PROFILE_COOKIE}=${wrongUserProfile}`,
+  ].join("; ");
+  assert.equal(tryServeFastNativeSession(new Request(url, { headers: { cookie: mismatchCookies } }), url, now), null);
+
+  // 5. Missing refresh cookie returns { session: null } immediately at edge.
+  const emptyRes = tryServeFastNativeSession(new Request(url), url, now);
+  assert.ok(emptyRes);
+  assert.deepEqual(await emptyRes.json(), { session: null });
+});
