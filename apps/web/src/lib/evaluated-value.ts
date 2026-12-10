@@ -207,7 +207,7 @@ function parseUniformTsvTable(inner: string): Record<string, string>[] | null {
 }
 
 function escapeMarkdownCell(cell: string): string {
-  return (cell || "—").replace(/\|/gu, "\\|");
+  return (cell || "—").replace(/[\\|]/gu, "\\$&");
 }
 
 function formatSectionedTsvAsMarkdown(inner: string): string | null {
