@@ -841,7 +841,15 @@ export const liveInsertWindowKeydownEligible = (
   tailOpen: boolean,
   inlineActive: boolean,
   promotingHandoff: boolean,
-): boolean => mbt.live_insert_window_keydown_eligible(tailOpen, inlineActive, promotingHandoff);
+  draftSurfaceOpen = false,
+): boolean => mbt.live_insert_window_keydown_eligible(tailOpen, inlineActive, promotingHandoff, draftSurfaceOpen);
+
+export const liveInsertEmptyShouldDismiss = (
+  isInsert: boolean,
+  isBoundInsert: boolean,
+  startsConversation: boolean,
+  closeAfter: boolean,
+): boolean => mbt.live_insert_empty_should_dismiss(isInsert, isBoundInsert, startsConversation, closeAfter);
 
 const NEW_CONVERSATION_CANCEL_ACTIONS = ["close_draft", "activate_created"] as const;
 export const liveInsertNewConversationCancelAction = (

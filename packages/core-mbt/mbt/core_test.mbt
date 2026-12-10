@@ -245,7 +245,13 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, false, true), 2)
   assert_eq(@core.live_insert_accepts_draft_change(true, false), false)
   assert_eq(@core.live_insert_accepts_draft_change(false, true), false)
-  assert_eq(@core.live_insert_window_keydown_eligible(false, false, true), false)
+  assert_eq(@core.live_insert_window_keydown_eligible(false, false, true, false), false)
+  assert_eq(@core.live_insert_window_keydown_eligible(false, false, false, true), false)
+  assert_eq(@core.live_insert_window_keydown_eligible(false, false, false, false), true)
+  assert_eq(@core.live_insert_empty_should_dismiss(true, false, true, true), false)
+  assert_eq(@core.live_insert_empty_should_dismiss(true, false, false, true), true)
+  assert_eq(@core.live_insert_empty_should_dismiss(true, true, true, true), true)
+  assert_eq(@core.live_insert_empty_should_dismiss(false, false, true, true), true)
 }
 
 ///|

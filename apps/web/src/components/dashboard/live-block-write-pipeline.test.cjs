@@ -286,3 +286,36 @@ test("planLiveBlockCommit holds emptied co-editable blocks during pause and dele
     { kind: "noop", shouldDismiss: true },
   );
 });
+
+test("planLiveBlockCommit keeps an empty new-conversation draft open on blur and shortcut while dismissing ordinary empty inserts", () => {
+  for (const reason of ["blur", "shortcut"]) {
+    assert.deepEqual(
+      planLiveBlockCommit(basePlanInput({
+        mode: "insert",
+        reason,
+        closeAfter: true,
+        rawMd: "",
+        baselineMarkdown: "",
+        landedMarkdown: "",
+        hasUserDocChange: false,
+        startsConversation: true,
+      })),
+      { kind: "noop", shouldDismiss: false },
+    );
+  }
+
+  // Ordinary in-channel empty tail/inline insert still dismisses on blur.
+  assert.deepEqual(
+    planLiveBlockCommit(basePlanInput({
+      mode: "insert",
+      reason: "blur",
+      closeAfter: true,
+      rawMd: "",
+      baselineMarkdown: "",
+      landedMarkdown: "",
+      hasUserDocChange: false,
+      startsConversation: false,
+    })),
+    { kind: "noop", shouldDismiss: true },
+  );
+});

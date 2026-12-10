@@ -518,10 +518,11 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   assert.equal(liveInsertAcceptsDraftChange(false, false), true);
   assert.equal(liveInsertAcceptsDraftChange(true, false), false);
   assert.equal(liveInsertAcceptsDraftChange(false, true), false);
-  assert.equal(liveInsertWindowKeydownEligible(false, false, false), true);
-  assert.equal(liveInsertWindowKeydownEligible(true, false, false), false);
-  assert.equal(liveInsertWindowKeydownEligible(false, true, false), false);
-  assert.equal(liveInsertWindowKeydownEligible(false, false, true), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, false, false, false), true);
+  assert.equal(liveInsertWindowKeydownEligible(true, false, false, false), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, true, false, false), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, false, true, false), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, false, false, true), false);
 });
 
 test("live media buffer MoonBit algebra prevents premature clear or blob URL revocation", () => {
