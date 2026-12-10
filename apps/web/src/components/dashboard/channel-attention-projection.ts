@@ -148,6 +148,10 @@ function registerRowAliases(row: TimelineItem, hostKey: string, aliasToHostBlock
     if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
     if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
   }
+  for (const card of row.ownedNornCards ?? []) {
+    if (card.messageId) aliasToHostBlock.set(card.messageId, hostKey);
+    if (card.id) aliasToHostBlock.set(card.id, hostKey);
+  }
 }
 
 function rowBlockKey(row: TimelineItem): string {

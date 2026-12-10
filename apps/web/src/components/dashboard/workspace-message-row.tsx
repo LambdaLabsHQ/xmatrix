@@ -1655,6 +1655,7 @@ export const MessageRow = memo(function MessageRow({
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
             <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
+              ownedNornCards={message.ownedNornCards}
               allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
               messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
               nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}

@@ -534,3 +534,35 @@ test("connector receipts owned directly by the invocation block render without a
   assert.equal(rows[0].connectorResults[0].metadata.xmatrixPrivateConnectorResultOwner, "user:owner");
   assert.equal(rows[0].connectorResults[0].metadata.xmatrixConnectorFixes.length, 1);
 });
+
+test("buildConversationRows absorbs same-channel norn request cards onto their source norn run block while keeping standalone norn-ask cards", () => {
+  const nornCardMeta = (ref, text) => ({
+    nornRequest: {
+      ref,
+      verb: "confirm",
+      holder: "@Daniel",
+      holderUserId: "user-daniel",
+      text,
+      options: ["Yes", "No"],
+    },
+  });
+  const sourceProgram = said(yiming, "```norn 1 run demo\nlet ok = confirm(@Daniel, \"Ship?\") -> wait?\nAnswered(ok)\n```", 1, {
+    messageId: "msg-norn-prog-1",
+  });
+  const ownedCard = said(yiming, "@Daniel Ship?", 2, {
+    messageId: "norn:ref1:0",
+    replyToMessageId: "msg-norn-prog-1",
+    metadata: nornCardMeta("ref1", "Ship?"),
+  });
+  const standaloneAskCard = said(yiming, "@Daniel Standalone question?", 3, {
+    messageId: "norn:ref2:0",
+    replyToMessageId: "norn-ask:standalone-1",
+    metadata: nornCardMeta("ref2", "Standalone question?"),
+  });
+  const rows = buildConversationRows([sourceProgram, ownedCard, standaloneAskCard]);
+  assert.equal(rows.length, 2, "owned norn card folds into its norn run source while standalone norn-ask card stays top-level");
+  assert.equal(rows[0].messageId, "msg-norn-prog-1");
+  assert.equal(rows[0].ownedNornCards?.length, 1);
+  assert.equal(rows[0].ownedNornCards?.[0]?.messageId, "norn:ref1:0");
+  assert.equal(rows[1].messageId, "norn:ref2:0");
+});
