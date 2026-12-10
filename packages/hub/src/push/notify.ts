@@ -1,7 +1,7 @@
 import { PostgresPageRepository, PostgresPushDeviceRepository, type PushDevice } from "@xmatrix/db";
 import { messageReferenceLabels, pageReferencesIn, sha256Hex } from "@xmatrix/protocol";
 
-import { compactMessageBodyPreview } from "../message-body-preview";
+import { compactMessageBodyPreview, plainPreviewText } from "../message-body-preview";
 import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "../postgres-authority-http";
 import type { Env } from "../types";
@@ -168,8 +168,8 @@ export function messagePushNotification(channelId: string, payload: Record<strin
   const messageId = typeof payload.messageId === "string" ? payload.messageId : "";
   const from = payload.from && typeof payload.from === "object" ? payload.from as Record<string, unknown> : {};
   const title = typeof from.label === "string" && from.label.trim() ? from.label.trim().slice(0, 120) : "xMatrix";
-  const body = compactMessageBodyPreview(typeof payload.body === "string" ? payload.body : "",
-    (text) => messageReferenceLabels(text, { page: pageTitle })).slice(0, 300);
+  const body = plainPreviewText(compactMessageBodyPreview(typeof payload.body === "string" ? payload.body : "",
+    (text) => messageReferenceLabels(text, { page: pageTitle }))).slice(0, 300);
   return messageId && body ? { channelId, messageId, title, body } : null;
 }
 

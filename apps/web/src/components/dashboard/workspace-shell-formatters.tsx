@@ -11,7 +11,6 @@ import {
 } from "@xmatrix/protocol";
 export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
 export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
-import { commentBodyForPreview } from "./reduction-request";
 import { isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
 import { formatInstant, formatZonedDateTime } from "./time-display";
 
@@ -38,7 +37,7 @@ export type {
   UsageLimitSummary,
 } from "./workspace-shell-domain-types";
 
-import { withoutDiscussionHeads } from "@xmatrix/protocol";
+import { compactMessageBodyPreview } from "@xmatrix/protocol";
 
 import {
   type AgentTraceTimelineBlock,
@@ -721,19 +720,15 @@ export function optimisticDesktopUpdateInstallStatus(status: DesktopUpdateStatus
   return status;
 }
 
-/* mirror of the hub's channelReplyPreview, for live local updates; a
-   message quoting passages previews as what was written around them */
+/* Uses the same protocol compactor as the Hub so live local updates match stored previews. */
 export function channelLastMessagePreviewFromEntry(
   entry: ChannelMessage
 ): ChannelSnapshot["lastMessage"] {
-  const content = commentBodyForPreview(entry.body || "");
   const body = entry.recalledAt
     ? "Message recalled"
-    : (withoutDiscussionHeads(content) || content).trim().replace(/\s+/g, " ");
+    : compactMessageBodyPreview(entry.body || "");
   const bodyPreview = body
-    ? body.length > 240
-      ? `${body.slice(0, 237)}...`
-      : body
+    ? body
     : entry.attachments && entry.attachments.length > 0
       ? "Attachment"
       : "";

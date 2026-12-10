@@ -3811,6 +3811,9 @@ html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row span.app-list
 .xmatrix-app :is(.app-list-row-meta, .conversation-page-bookmark-detail, .app-page-reference-popup-body) code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
+  border-radius: 3px;
+  background: color-mix(in oklch, currentColor 9%, transparent);
+  padding: 0 3px;
 }
 
 /* The sidebar's own ink rules are !important; a label's tone has to outrank them. */
