@@ -277,7 +277,7 @@ export function renderHubConfig(base, resolved, options = {}) {
   if (unusedHyperdrive.size) fail(`hub.hyperdrive has unknown bindings ${[...unusedHyperdrive].join(", ")}`);
 
   const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
-  if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("hub sentryRelease has invalid characters");
+  if (sentryRelease && !/^[A-Za-z0-9._+-]{1,128}$/u.test(sentryRelease)) fail("hub sentryRelease has invalid characters");
   rendered.vars = {
     ...config.vars,
     ...hub.vars,
@@ -311,7 +311,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
   const releaseVersion = typeof options.releaseVersion === "string" ? options.releaseVersion.trim() : "";
   if (buildId && !/^[0-9a-f]{40}$/u.test(buildId)) fail("web buildId must be a 40-character lowercase git SHA");
-  if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
+  if (sentryRelease && !/^[A-Za-z0-9._+-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
   if (releaseVersion && !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/u.test(releaseVersion)) fail("web releaseVersion must be a valid xMatrix semver");
   const runtimeVars = {
     ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
