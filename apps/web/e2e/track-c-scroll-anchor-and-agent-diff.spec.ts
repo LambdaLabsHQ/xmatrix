@@ -75,13 +75,15 @@ test("multiple blocks growing simultaneously above the viewport keep the reader'
   await timeline.hover();
 
   // Scroll upward away from the tail until block #40 sits comfortably in mid-viewport.
-  for (let step = 0; step < 40; step += 1) {
+  // Keep each wheel step smaller than the target band (height - 380 = 480px) so compact
+  // document rows cannot overshoot the band in a single step.
+  for (let step = 0; step < 60; step += 1) {
     const inView = (await row40.count()) > 0 && await row40.evaluate((el) => {
       const r = el.getBoundingClientRect();
       return r.top >= 140 && r.bottom <= window.innerHeight - 240;
     }).catch(() => false);
     if (inView) break;
-    await page.mouse.wheel(0, -480);
+    await page.mouse.wheel(0, -220);
     await page.waitForTimeout(45);
   }
   await expect(row40).toBeVisible();

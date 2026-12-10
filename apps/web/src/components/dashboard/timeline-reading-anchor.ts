@@ -87,6 +87,68 @@ function readingAnchorTop(root: HTMLElement, rowId: string): number | null {
   return content ? content.getBoundingClientRect().top - root.getBoundingClientRect().top : null;
 }
 
+function extractScrollByTop(arg0: unknown, arg1: unknown): number | null {
+  if (typeof arg0 === "number") return typeof arg1 === "number" && Number.isFinite(arg1) ? arg1 : 0;
+  if (arg0 && typeof arg0 === "object" && "top" in arg0) {
+    const top = (arg0 as ScrollToOptions).top;
+    return typeof top === "number" && Number.isFinite(top) ? top : 0;
+  }
+  return null;
+}
+
+type VirtuosoEchoBudget = {
+  pending: number;
+  until: number;
+};
+
+function clearVirtuosoEchoBudget(budget: VirtuosoEchoBudget) {
+  budget.pending = 0;
+  budget.until = -1;
+}
+
+function tryConsumeVirtuosoEcho(
+  budget: VirtuosoEchoBudget,
+  topDelta: number,
+  now: number,
+  isAnchorAtRest: () => boolean,
+): boolean {
+  if (now >= budget.until) {
+    clearVirtuosoEchoBudget(budget);
+    return false;
+  }
+  if (Math.abs(budget.pending) < 0.5 || Math.abs(topDelta) < 0.5) return false;
+  if (Math.sign(topDelta) !== Math.sign(budget.pending)) return false;
+  if (Math.abs(topDelta) > Math.abs(budget.pending) + 2) return false;
+  if (!isAnchorAtRest()) return false;
+  budget.pending -= topDelta;
+  if (Math.abs(budget.pending) < 0.5) clearVirtuosoEchoBudget(budget);
+  return true;
+}
+
+/* Intercepts `root.scrollBy` (which only react-virtuoso calls on the timeline
+   scroll root) so duplicate virtualizer echoes for a layout shift this anchor
+   already compensated are suppressed synchronously before they touch scrollTop
+   or paint a single-frame flash. */
+function interceptVirtuosoEchoScrollBy(
+  root: HTMLElement,
+  shouldSuppress: (topDelta: number) => boolean,
+): () => void {
+  if (typeof root.scrollBy !== "function") return () => {};
+  const hasOwn = Object.prototype.hasOwnProperty.call(root, "scrollBy");
+  const original = root.scrollBy;
+  const wrapped: typeof root.scrollBy = function scrollByWithEchoGuard(this: Element, ...args: unknown[]) {
+    const topDelta = extractScrollByTop(args[0], args[1]);
+    if (topDelta !== null && shouldSuppress(topDelta)) return;
+    return (original as (...a: unknown[]) => void).apply(this, args);
+  };
+  root.scrollBy = wrapped;
+  return () => {
+    if (root.scrollBy !== wrapped) return;
+    if (hasOwn) root.scrollBy = original;
+    else delete (root as { scrollBy?: typeof root.scrollBy }).scrollBy;
+  };
+}
+
 /* Calls `onLayout` before paint after anything that can move the anchor row:
    a resize of the timeline's boxes or the row, and a commit that swaps the
    virtualizer's margin or padding without changing any observed border box.
@@ -149,6 +211,7 @@ function followTimelineLayout(
  */
 export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const pendingRef = useRef<{ key: unknown; anchor: ReadingAnchor } | null>(null);
+  const activeUncorrectedAnchorRef = useRef<ReadingAnchor | null>(null);
   const releaseRef = useRef<(() => void) | null>(null);
   const readingReleaseRef = useRef<(() => void) | null>(null);
   const readingReconcileRef = useRef<(() => void) | null>(null);
@@ -179,15 +242,11 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
        ResizeObserver runs `scrollBy` for that exact same height change, record
        the correction briefly so Virtuoso's duplicate echo in the same frame is
        cancelled without ever fighting user scrolling. */
-    let pendingVirtuosoEcho = 0;
-    let virtuosoEchoUntil = -1;
+    const echoBudget: VirtuosoEchoBudget = { pending: 0, until: -1 };
 
     const isUserScrolling = (now: number) => pointerHeld || touchHeld || now < userInputUntilRef.current;
 
-    const clearVirtuosoEcho = () => {
-      pendingVirtuosoEcho = 0;
-      virtuosoEchoUntil = -1;
-    };
+    const clearVirtuosoEcho = () => clearVirtuosoEchoBudget(echoBudget);
 
     const clearIdleRecapture = () => {
       if (idleRecaptureTimer !== null) {
@@ -220,7 +279,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const scheduleIdleRecapture = (now: number) => {
       state = null;
       clearIdleRecapture();
-      const delay = Math.max(USER_SCROLL_TAIL_MS, Math.ceil(userInputUntilRef.current - now));
+      const remaining = Math.ceil(userInputUntilRef.current - now);
+      const delay = pointerHeld || touchHeld ? USER_SCROLL_TAIL_MS : Math.max(1, remaining + 2);
       idleRecaptureTimer = setTimeout(() => {
         idleRecaptureTimer = null;
         if (!readingDesiredRef.current || releaseRef.current !== null) return;
@@ -270,15 +330,15 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const applyEchoCancellation = (echo: number) => {
       if (!state) return;
       root.scrollTop -= echo;
-      pendingVirtuosoEcho -= echo;
-      if (Math.abs(pendingVirtuosoEcho) < 0.5) clearVirtuosoEcho();
+      echoBudget.pending -= echo;
+      if (Math.abs(echoBudget.pending) < 0.5) clearVirtuosoEcho();
       settleHeldState(state.rowId);
     };
 
     const compensate = () => {
       if (!readingDesiredRef.current || releaseRef.current !== null) return;
       const now = performance.now();
-      if (now >= virtuosoEchoUntil) clearVirtuosoEcho();
+      if (now >= echoBudget.until) clearVirtuosoEcho();
       const userScrolling = isUserScrolling(now);
       // During active upward scrolling (on both Desktop and iOS) Virtuoso's own
       // above-viewport compensation already owns `scrollBy`. Writing `scrollTop`
@@ -298,7 +358,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         viewportDrift: sample.viewportTop - state.viewportTop,
         isUserScrolling: userScrolling,
         noWriteDuringScroll: SCROLLING_MOVES_NO_ROWS || scrollingUp,
-        pendingEcho: pendingVirtuosoEcho,
+        pendingEcho: echoBudget.pending,
       });
 
       switch (plan.action) {
@@ -315,8 +375,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         case "apply_correction":
           root.scrollTop += plan.correction;
           if (plan.recordEcho) {
-            pendingVirtuosoEcho += plan.correction;
-            virtuosoEchoUntil = now + 80;
+            echoBudget.pending += plan.correction;
+            echoBudget.until = now + 200;
           } else {
             clearVirtuosoEcho();
           }
@@ -341,7 +401,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const currentScrollTop = root.scrollTop;
       const deltaFromLast = currentScrollTop - lastObservedScrollTop;
       lastObservedScrollTop = currentScrollTop;
-      if (now >= virtuosoEchoUntil) clearVirtuosoEcho();
+      if (now >= echoBudget.until) clearVirtuosoEcho();
       const userScrolling = isUserScrolling(now);
       // Only infer direction from scrollTop delta when we don't already have an
       // active upward user gesture — otherwise Virtuoso's own positive `scrollBy`
@@ -362,7 +422,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         layoutDelta: sample.layoutDelta,
         scrollDelta: sample.scrollDelta,
         isUserScrolling: userScrolling,
-        pendingEcho: pendingVirtuosoEcho,
+        pendingEcho: echoBudget.pending,
       });
 
       switch (plan.action) {
@@ -411,6 +471,19 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     };
 
     const initial = captureCurrent();
+    const stopScrollByGuard = interceptVirtuosoEchoScrollBy(root, (topDelta) => {
+      if (!readingDesiredRef.current || releaseRef.current !== null || !state) return false;
+      const now = performance.now();
+      if (isUserScrolling(now)) return false;
+      const anchorState = state;
+      return tryConsumeVirtuosoEcho(echoBudget, topDelta, now, () => {
+        const relativeTop = readingAnchorTop(root, anchorState.rowId);
+        if (relativeTop === null) return false;
+        const viewportTop = root.getBoundingClientRect().top + relativeTop;
+        // Only suppress when the anchor already sits at its held viewport position.
+        return Math.abs(viewportTop - anchorState.viewportTop) <= 2;
+      });
+    });
     const stopFollowing = followTimelineLayout(root, initial?.rowId ?? "", compensate, "reading");
     root.addEventListener("scroll", onScroll, { passive: true, capture: true });
     const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointerdown"] as const;
@@ -424,6 +497,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     readingReconcileRef.current = compensate;
     readingReleaseRef.current = () => {
       clearIdleRecapture();
+      stopScrollByGuard();
       stopFollowing();
       root.removeEventListener("scroll", onScroll, true);
       for (const event of inputEvents) root.removeEventListener(event, onUserInput);
@@ -460,7 +534,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const snapshot = useCallback((key: unknown) => {
     if (!root) return;
     if (pendingRef.current?.key === key) return;
-    const anchor = captureReadingAnchor(root);
+    // Preserve an uncorrected anchor from a back-to-back prepend whose virtualizer
+    // shift has not landed yet, instead of re-capturing the unshifted top row.
+    const anchor = activeUncorrectedAnchorRef.current ?? captureReadingAnchor(root);
     pendingRef.current = anchor ? { key, anchor } : null;
   }, [root]);
 
@@ -480,6 +556,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const rowId = options?.resolveRowId ? options.resolveRowId(pending.anchor.rowId) : pending.anchor.rowId;
     const onMissingAnchor = options?.onMissingAnchor;
     let { offset } = pending.anchor;
+    activeUncorrectedAnchorRef.current = { rowId, offset };
     const startedAt = performance.now();
     let lastActivityAt = startedAt;
     let lastInputAt = startedAt;
@@ -497,15 +574,26 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     let heldScrollTop = root.scrollTop;
     let inputScrollTop: number | null = null;
     let inputDocTop: number | null = null;
+    /* If this anchor compensates a layout shift before Virtuoso's own delayed
+       `scrollBy` runs for that same height change, record the correction
+       briefly so Virtuoso's duplicate echo is cancelled instead of being
+       mistaken for reader scrolling. Cleared immediately on any reader input. */
+    const PREPEND_VIRTUOSO_ECHO_MS = READING_ANCHOR_MAX_MS;
+    const echoBudget: VirtuosoEchoBudget = { pending: 0, until: -1 };
+    const clearVirtuosoEcho = () => clearVirtuosoEchoBudget(echoBudget);
     const deferUpwardScrollToVirtualizer = (now: number) =>
       corrected && !SCROLLING_MOVES_NO_ROWS && scrollingUp && now < userInputUntilRef.current;
-    const hold = (top: number, expected: number) => {
+    const hold = (top: number, expected: number, recordEcho = false) => {
       const drift = top - expected;
       offset = expected;
       if (Math.abs(drift) >= 0.5) {
         const before = root.scrollTop;
         root.scrollTop += drift;
         const applied = root.scrollTop - before;
+        if (recordEcho && Math.abs(applied) >= 0.5) {
+          echoBudget.pending += applied;
+          echoBudget.until = performance.now() + PREPEND_VIRTUOSO_ECHO_MS;
+        }
         // Our correction is not the native input movement still to come.
         if (inputScrollTop !== null) inputScrollTop += applied;
         if (inputDocTop !== null) inputDocTop += applied;
@@ -544,6 +632,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     };
     const onInput = (event: Event) => {
       if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
+      clearVirtuosoEcho();
       const now = performance.now();
       if (SCROLLING_MOVES_NO_ROWS) {
         userInputUntilRef.current = Math.max(userInputUntilRef.current, now + USER_SCROLL_TAIL_MS);
@@ -610,17 +699,31 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       // Stable text can still be followed by another slow virtualizer measure.
       // Release only after the layout and the reader have both gone quiet.
       lastActivityAt = now;
-      if (deferUpwardScrollToVirtualizer(now)) {
+      followInput();
+      if (deferUpwardScrollToVirtualizer(now) && top > offset) {
+        clearVirtuosoEcho();
         offset = top;
         heldScrollTop = root.scrollTop;
         inputScrollTop = null;
         inputDocTop = null;
         return;
       }
-      followInput();
       corrected = true;
-      hold(top, offset);
+      activeUncorrectedAnchorRef.current = null;
+      hold(top, offset, true);
     };
+    const stopScrollByGuard = interceptVirtuosoEchoScrollBy(root, (topDelta) => {
+      if (!corrected) return false;
+      const now = performance.now();
+      if (scrollingUp && now < userInputUntilRef.current) return false;
+      return tryConsumeVirtuosoEcho(echoBudget, topDelta, now, () => {
+        followInput();
+        const top = anchorTop();
+        if (top === null) return false;
+        const unhandledScroll = root.scrollTop - heldScrollTop;
+        return Math.abs((top - offset) + unhandledScroll) <= 2;
+      });
+    });
     const stopFollowing = followTimelineLayout(root, rowId, correctLayout, "reading");
 
     /* The reader keeps scrolling while the page settles. Their scroll moves
@@ -634,6 +737,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       // until someone else scrolls (see timeline-scroll-rest).
       if (releaseIfMobileScrolled()) return;
       const now = performance.now();
+      if (now >= echoBudget.until) clearVirtuosoEcho();
       if (root.scrollTop !== heldScrollTop) lastActivityAt = now;
       if (!corrected) return;
       if (deferUpwardScrollToVirtualizer(now)) {
@@ -654,12 +758,31 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         release();
         return;
       }
+      const scrollDelta = root.scrollTop - heldScrollTop;
+      const isVirtuosoEcho =
+        now >= userInputUntilRef.current &&
+        inputScrollTop === null &&
+        tryConsumeVirtuosoEcho(echoBudget, scrollDelta, now, () => Math.abs((top - offset) + scrollDelta) <= 2);
+      if (isVirtuosoEcho) {
+        root.scrollTop -= scrollDelta;
+        heldScrollTop = root.scrollTop;
+        return;
+      }
       // A virtualizer scroll that compensates its layout leaves the text in
-      // place. It must not move the reader's target if scroll runs before resize.
+      // place (or moves it by only the reader's own scroll when both land in
+      // the same frame). Never treat the virtualizer's share of `scrollDelta`
+      // as reader scrolling when `onScroll` runs before `correctLayout`.
+      const layoutDelta = scrollDelta + (top - offset);
+      const virtualizerIncluded =
+        Math.abs(layoutDelta) >= 0.5 &&
+        Math.sign(scrollDelta) === Math.sign(layoutDelta) &&
+        Math.abs(scrollDelta) >= Math.abs(layoutDelta) - 0.5;
       const expected = Math.abs(top - offset) < 0.5
         ? offset
-        : offset - (root.scrollTop - heldScrollTop);
-      hold(top, expected);
+        : virtualizerIncluded
+          ? top
+          : offset - scrollDelta;
+      hold(top, expected, !virtualizerIncluded && Math.abs(top - expected) >= 0.5);
     };
     root.addEventListener("scroll", onScroll, { passive: true, capture: true });
     const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointermove"] as const;
@@ -668,7 +791,19 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const scheduleSettle = () => {
       const idle = performance.now() - lastActivityAt;
       settleTimer = setTimeout(() => {
-        if (performance.now() - lastActivityAt >= READING_ANCHOR_SETTLE_MS) release();
+        const now = performance.now();
+        const top = anchorTop();
+        if (
+          top !== null &&
+          Math.abs(top - offset) >= 0.5 &&
+          !deferUpwardScrollToVirtualizer(now) &&
+          now - lastInputAt <= READING_ANCHOR_MAX_MS
+        ) {
+          correctLayout();
+          scheduleSettle();
+          return;
+        }
+        if (now - lastActivityAt >= READING_ANCHOR_SETTLE_MS) release();
         else scheduleSettle();
       }, Math.max(0, READING_ANCHOR_SETTLE_MS - idle));
     };
@@ -677,6 +812,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     deadlineTimer = setTimeout(release, READING_ANCHOR_MAX_MS);
 
     releaseRef.current = () => {
+      activeUncorrectedAnchorRef.current = null;
+      stopScrollByGuard();
       stopFollowing();
       if (settleTimer !== null) clearTimeout(settleTimer);
       if (deadlineTimer !== null) clearTimeout(deadlineTimer);
