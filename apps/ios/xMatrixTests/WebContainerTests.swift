@@ -968,6 +968,7 @@ final class WebContainerTests: XCTestCase {
         XCTAssertEqual(WebContainerView.defaultLaunchTab, .messages)
         XCTAssertEqual(MobileTabView.allCases.first, .messages)
         XCTAssertEqual(MobileTabState().activeView, "messages")
+        XCTAssertTrue(MobileTabState().visible)
         XCTAssertEqual(AppConfiguration.mobileTabURL(WebContainerView.defaultLaunchTab).query?.contains("view=messages"), true)
 
         let (coordinator, container) = makeCoordinator()
@@ -975,6 +976,43 @@ final class WebContainerTests: XCTestCase {
         XCTAssertEqual(container.subviews.count, 1)
         XCTAssertEqual(coordinator.activeTab, .messages)
         XCTAssertEqual(page(coordinator).requests.map(\.url), [AppConfiguration.mobileTabURL(.messages)])
+    }
+
+    func testNativeDockStartsVisibleAndHidesOnlyOnAuthRoutes() {
+        let controller = NativeMobileTabBarController()
+        controller.loadViewIfNeeded()
+        XCTAssertFalse(controller.view.isHidden)
+
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/login")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/zh/login")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/reset-password")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/upgrade-required")))
+        XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app?view=messages")))
+        XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/channels/general--ch1")))
+        XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/pages?page=p1")))
+
+        var states: [MobileTabState] = []
+        let token = NotificationCenter.default.addObserver(
+            forName: .xmatrixMobileTabStateChanged,
+            object: nil,
+            queue: nil
+        ) { notification in
+            if let state = notification.object as? MobileTabState {
+                states.append(state)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let (coordinator, container) = makeCoordinator()
+        defer { withExtendedLifetime(container) {} }
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+        XCTAssertTrue(states.isEmpty)
+
+        coordinator.load(AppConfiguration.appURL(path: "/login"))
+        XCTAssertEqual(states.last?.visible, false)
+
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+        XCTAssertEqual(states.last?.visible, true)
     }
 
     func testVideoCompressionPolicyTargetsLarge4KAndRemuxesMovWhileSkippingSmallMP4() {
