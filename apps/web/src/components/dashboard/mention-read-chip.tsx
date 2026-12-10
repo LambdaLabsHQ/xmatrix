@@ -55,6 +55,11 @@ import {
   buildMessageInteractionRecords,
   type MentionReadMessageScope,
 } from "./mention-invocation-scope";
+import {
+  LiveBlockChipActionsProvider,
+  useLiveBlockChipActions,
+} from "./invocation-inspector-context";
+import { invocationSpanTargetSummary } from "./live-block-invocation-spans";
 export { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
 export {
   buildMentionReadMessageScope,
@@ -308,6 +313,72 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
   })}</>;
 });
 
+function ReadModeDeclarationActions({
+  segment,
+  scope,
+  children,
+}: {
+  readonly segment: InteractionSegment<MentionReadTarget>;
+  readonly scope: MentionReadMessageScope | null;
+  readonly children: ReactNode;
+}) {
+  const existing = useLiveBlockChipActions();
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    return listenForOverlayDismissal(
+      (event) => {
+        if (event.target instanceof Element && event.target.closest("[data-testid='live-block-chip-delete-confirm']")) {
+          return;
+        }
+        setArmed(false);
+      },
+      () => setArmed(false),
+    );
+  }, [armed]);
+
+  const supportsReadControls =
+    !existing
+    && Boolean(scope?.onEditDeclaration || scope?.onRemoveDeclaration)
+    && (segment.presentationRef === "launch.v1"
+      || segment.presentationRef === "reborn.v1"
+      || segment.presentationRef === "handoff.v1")
+    && !(
+      segment.presentationRef === "launch.v1"
+      && !segment.launch
+      && segment.rejection
+      && (mentionOnly(segment.rejection.code) || isLaunchHintRejection(segment.rejection.code))
+    );
+
+  if (!supportsReadControls) return <>{children}</>;
+
+  const summary = invocationSpanTargetSummary(segment);
+  return (
+    <LiveBlockChipActionsProvider
+      value={{
+        spanKey: `read:${segment.presentationRef}:${segment.text}`,
+        armed,
+        armedByKeyboard: false,
+        stopsInstance: summary.stopsInstance,
+        targetLabel: summary.targetLabel,
+        onEdit: () => {
+          setArmed(false);
+          scope?.onEditDeclaration?.(segment.text);
+        },
+        onArmDelete: () => setArmed(true),
+        onConfirmDelete: () => {
+          setArmed(false);
+          void scope?.onRemoveDeclaration?.(segment.text);
+        },
+        onCancelDelete: () => setArmed(false),
+      }}
+    >
+      {children}
+    </LiveBlockChipActionsProvider>
+  );
+}
+
 /**
  * Each presentation contract maps to the component that already draws it;
  * the protocol chooses the contract, never the markup. A text run with no
@@ -331,6 +402,20 @@ export function InteractionSegmentView({ segment, scope, starting }: {
   segment: InteractionSegment<MentionReadTarget>; scope: MentionReadMessageScope | null; starting: boolean;
 }) {
   const mentionIndex = useContext(MentionIndexContext);
+  const inner = renderInteractionSegment(segment, scope, starting, mentionIndex);
+  return (
+    <ReadModeDeclarationActions segment={segment} scope={scope}>
+      {inner}
+    </ReadModeDeclarationActions>
+  );
+}
+
+function renderInteractionSegment(
+  segment: InteractionSegment<MentionReadTarget>,
+  scope: MentionReadMessageScope | null,
+  starting: boolean,
+  mentionIndex: MentionReadIndex | null,
+) {
   switch (segment.presentationRef) {
     case null:
       return <PageReferenceRichText text={segment.text} />;

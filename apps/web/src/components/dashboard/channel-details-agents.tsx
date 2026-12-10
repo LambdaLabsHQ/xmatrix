@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
+import { Activity, ArrowRightLeft, ArrowUpRight, Compass, Loader2, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
   detailsErrorCodeText,
@@ -53,6 +53,8 @@ import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { useChannelAgentLaunches } from "./timeline-view-model";
 import { useInstanceLiveProgress } from "./use-channel-live";
+import { useInvocationInspector } from "./invocation-inspector-context";
+import { buildLaunchInspectorEntry } from "./mention-invocation-chip";
 import { formatInstanceLiveProgress } from "./instance-live-state";
 import { useWorkingCursorForAgent, useWorkingCursors } from "./use-working-cursor";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
@@ -138,6 +140,22 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   }) => ReactNode;
 }) {
   const launches = useChannelAgentLaunches(channel, token ?? null, timeline).data?.launches ?? NO_LAUNCHES;
+  const inspector = useInvocationInspector();
+  const launchByInstanceId = useMemo(() => {
+    const map = new Map<string, SerializedAgentLaunch>();
+    for (const launch of launches) {
+      if (launch.instanceId) {
+        const prev = map.get(launch.instanceId);
+        if (!prev || Date.parse(launch.updatedAt || launch.createdAt) >= Date.parse(prev.updatedAt || prev.createdAt)) {
+          map.set(launch.instanceId, launch);
+        }
+      }
+      if (launch.runId && !map.has(launch.runId)) {
+        map.set(launch.runId, launch);
+      }
+    }
+    return map;
+  }, [launches]);
   const workingCursors = useWorkingCursors();
   const humanCollaborators = useMemo(
     () => buildRailHumanCollaborators({ channel, space, currentUserId, workingCursors }),
@@ -262,9 +280,17 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
             && rowIntentSince !== undefined && Math.max(0, now - rowIntentSince) >= INTENT_STALE_MS;
           const rowNow = waiting || issue || notice || rowIntentStale ? now : 0;
 
+          const matchedLaunch = launchByInstanceId.get(instance.id);
+
           rowActionsRef.current.set(instance.id, {
             renderChips: (onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill }),
             onOpenTrace: () => onOpenAgentTrace(traceTarget),
+            onOpenSummon: matchedLaunch && inspector?.available
+              ? () => inspector.open(buildLaunchInspectorEntry({
+                  launch: matchedLaunch,
+                  boundOrdinal: instance.channelInstanceId,
+                }))
+              : undefined,
             onInterrupt:
               onInterruptAgentInstance && mention
                 ? () => {
@@ -316,18 +342,28 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               hasStop={Boolean(onStopAgentInstance)}
               hasReborn={Boolean(onRebornAgentInstance)}
               hasHandoff={Boolean(onHandoffAgentInstance)}
+              hasSummon={Boolean(matchedLaunch && inspector?.available)}
               onJumpToMessage={onJumpToMessage}
               onRunCommand={onRunChannelCommand}
             />
           );
         })}
-        {pendingLaunches.map((item) => (
-          <PendingLaunchRow
-            key={item.key}
-            item={item}
-            onOpenTrace={() => onOpenAgentTrace(item.target)}
-          />
-        ))}
+        {pendingLaunches.map((item) => {
+          const pendingLaunch = launchByInstanceId.get(item.instance.id);
+          return (
+            <PendingLaunchRow
+              key={item.key}
+              item={item}
+              onOpenDetails={() => {
+                if (pendingLaunch && inspector?.available) {
+                  inspector.open(buildLaunchInspectorEntry({ launch: pendingLaunch }));
+                  return;
+                }
+                onOpenAgentTrace(item.target);
+              }}
+            />
+          );
+        })}
         {inactiveHumans.map((human) => (
           <RailHumanRow
             key={human.key}
@@ -427,19 +463,19 @@ const RailHumanRow = memo(function RailHumanRow({
 
 const PendingLaunchRow = memo(function PendingLaunchRow({
   item,
-  onOpenTrace,
+  onOpenDetails,
 }: {
   item: AgentWorkItem;
-  onOpenTrace: () => void;
+  onOpenDetails: () => void;
 }) {
   const displayStatus = agentWorkDisplayStatus(item);
   return (
     <div className="flex h-10 w-full min-w-0 items-center rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]">
       <button
         type="button"
-        title={`Open @${item.agentLabel} instance details`}
-        aria-label={`Open @${item.agentLabel} instance details`}
-        onClick={onOpenTrace}
+        title={`Open @${item.agentLabel} summon details`}
+        aria-label={`Open @${item.agentLabel} summon details`}
+        onClick={onOpenDetails}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-primary"
       >
         <Face of={item.face} status={displayStatus} size="xs" className="shrink-0" />
@@ -458,6 +494,7 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
 type RailAgentRowActions = {
   renderChips: (onAfterPrefill: () => void) => ReactNode;
   onOpenTrace: () => void;
+  onOpenSummon?: () => void;
   onInterrupt?: () => void;
   onStop?: () => void;
   onReborn?: () => void;
@@ -498,6 +535,7 @@ type RailAgentRowProps = {
   hasStop: boolean;
   hasReborn: boolean;
   hasHandoff: boolean;
+  hasSummon: boolean;
   onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
   onRunCommand?: (body: string) => void;
 };
@@ -545,6 +583,7 @@ function areRailAgentRowPropsEqual(prev: RailAgentRowProps, next: RailAgentRowPr
     || prev.hasStop !== next.hasStop
     || prev.hasReborn !== next.hasReborn
     || prev.hasHandoff !== next.hasHandoff
+    || prev.hasSummon !== next.hasSummon
     || prev.onJumpToMessage !== next.onJumpToMessage
     || prev.onRunCommand !== next.onRunCommand
     || prev.rowActionsRef !== next.rowActionsRef
@@ -610,10 +649,12 @@ const RailAgentRow = memo(function RailAgentRow({
   hasStop,
   hasReborn,
   hasHandoff,
+  hasSummon,
   onJumpToMessage,
   onRunCommand,
 }: RailAgentRowProps) {
   const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
+  const onOpenSummon = hasSummon ? () => rowActionsRef.current.get(instance.id)?.onOpenSummon?.() : undefined;
   const onInterrupt = hasInterrupt ? () => rowActionsRef.current.get(instance.id)?.onInterrupt?.() : undefined;
   const onStop = hasStop ? () => rowActionsRef.current.get(instance.id)?.onStop?.() : undefined;
   const onReborn = hasReborn ? () => rowActionsRef.current.get(instance.id)?.onReborn?.() : undefined;
@@ -919,18 +960,34 @@ const RailAgentRow = memo(function RailAgentRow({
                 {presenceLabel}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setDetailsOpen(false);
-                onOpenTrace();
-              }}
-              className={RAIL_CONTROL_BUTTON_CLASS}
-              aria-label={`Open trace for ${controlLabel}`}
-            >
-              <Activity className="size-3" aria-hidden="true" />
-              <span>Trace</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              {onOpenSummon && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailsOpen(false);
+                    onOpenSummon();
+                  }}
+                  className={RAIL_CONTROL_BUTTON_CLASS}
+                  aria-label={`Open summon details for ${controlLabel}`}
+                >
+                  <Compass className="size-3" aria-hidden="true" />
+                  <span>{locale === "zh" ? "召唤" : "Summon"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailsOpen(false);
+                  onOpenTrace();
+                }}
+                className={RAIL_CONTROL_BUTTON_CLASS}
+                aria-label={`Open trace for ${controlLabel}`}
+              >
+                <Activity className="size-3" aria-hidden="true" />
+                <span>Trace</span>
+              </button>
+            </div>
           </div>
 
           {waiting && waitingSubject && (

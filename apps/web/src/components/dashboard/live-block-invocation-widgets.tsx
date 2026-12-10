@@ -4,6 +4,7 @@ import { memo, useMemo, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   collectLiveBlockInvocationSegments,
+  invocationSpanTargetSummary,
   type LiveBlockInvocationPortalTarget,
 } from "./live-block-invocation-spans";
 import {
@@ -12,6 +13,7 @@ import {
   useSummonStarting,
   type MentionReadMessageScope,
 } from "./mention-read-chip";
+import { LiveBlockChipActionsProvider } from "./invocation-inspector-context";
 import type { InteractionSegment } from "./mention-invocation-state";
 import type { MentionReadTarget } from "./mention-read-state";
 
@@ -77,20 +79,38 @@ export function createLiveBlockInvocationPortals(): LiveBlockPortalRegistry<stri
   return new LiveBlockPortalRegistry<string>("live-inv-portal", (spanKey) => spanKey);
 }
 
+export interface LiveBlockArmedDeleteState {
+  readonly key: string;
+  readonly byKeyboard: boolean;
+}
+
 /**
  * Portals Read mode's exact `InteractionSegmentView` into each landed `@`
  * invocation widget inside `LiveBlockEditor`, guaranteeing 100% shared status
- * vocabulary, step ladder, popover, and retry UX across manual Enter, edit,
- * and AI auto-summon paths.
+ * vocabulary, step ladder, right-rail inspector, and retry UX across manual
+ * Enter, edit, and AI auto-summon paths — while layering subtle inline edit
+ * & confirmed-delete controls when the block is editable.
  */
 export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPortals({
   portals,
   text,
   scope,
+  editable = false,
+  armedDelete = null,
+  onEditSpan,
+  onArmDeleteSpan,
+  onConfirmDeleteSpan,
+  onCancelDeleteSpan,
 }: {
   readonly portals: LiveBlockPortalRegistry<string>;
   readonly text: string;
   readonly scope: MentionReadMessageScope | null;
+  readonly editable?: boolean;
+  readonly armedDelete?: LiveBlockArmedDeleteState | null;
+  readonly onEditSpan?: (spanKey: string) => void;
+  readonly onArmDeleteSpan?: (spanKey: string) => void;
+  readonly onConfirmDeleteSpan?: (spanKey: string) => void;
+  readonly onCancelDeleteSpan?: () => void;
 }) {
   const entries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
   const starting = useSummonStarting(
@@ -114,11 +134,29 @@ export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPorta
       {entries.map((entry) => {
         const segment = segmentsByKey.get(entry.target);
         if (!segment) return null;
-        return createPortal(
-          <InteractionSegmentView segment={segment} scope={scope} starting={starting} />,
-          entry.element,
-          entry.key,
+        const canControl = editable && Boolean(onEditSpan && onArmDeleteSpan && onConfirmDeleteSpan && onCancelDeleteSpan);
+        const summary = canControl ? invocationSpanTargetSummary(segment) : null;
+        const isArmed = Boolean(armedDelete && armedDelete.key === entry.target);
+        const node = canControl && summary ? (
+          <LiveBlockChipActionsProvider
+            value={{
+              spanKey: entry.target,
+              armed: isArmed,
+              armedByKeyboard: isArmed && Boolean(armedDelete?.byKeyboard),
+              stopsInstance: summary.stopsInstance,
+              targetLabel: summary.targetLabel,
+              onEdit: () => onEditSpan!(entry.target),
+              onArmDelete: () => onArmDeleteSpan!(entry.target),
+              onConfirmDelete: () => onConfirmDeleteSpan!(entry.target),
+              onCancelDelete: () => onCancelDeleteSpan!(),
+            }}
+          >
+            <InteractionSegmentView segment={segment} scope={scope} starting={starting} />
+          </LiveBlockChipActionsProvider>
+        ) : (
+          <InteractionSegmentView segment={segment} scope={scope} starting={starting} />
         );
+        return createPortal(node, entry.element, entry.key);
       })}
     </MentionReadMessageScopeProvider>
   );

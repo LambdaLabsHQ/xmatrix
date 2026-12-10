@@ -40,6 +40,7 @@ import {
   writeStoredDesktopChannelDetailsOpen,
 } from "@/components/dashboard/workspace-shell-helpers";
 import { PageDetailsDrawer } from "./page-details-drawer";
+import { InvocationInspectorProvider } from "@/components/dashboard/invocation-inspector-context";
 import { PageHeader } from "./page-header";
 import {
   AGENT_LIVE_AWARENESS_FRESH_MS,
@@ -286,6 +287,7 @@ function PagesView({
     readonly seq: number;
   } | null>(null);
   const pendingClickCaretSeqRef = useRef(0);
+  const inspectorOpenedOverlayRef = useRef(false);
   const capturePreviewClick = useCallback((coords: { readonly left: number; readonly top: number }) => {
     pendingClickCaretSeqRef.current += 1;
     setPendingClickCaret({ left: coords.left, top: coords.top, seq: pendingClickCaretSeqRef.current });
@@ -1543,8 +1545,32 @@ function PagesView({
   const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
 
   const previewCanEdit = canEdit || Boolean(document.data?.canEdit);
+  const ensurePageDetailsForInspector = () => {
+    if (canDockPageDetails) {
+      if (!desktopDetailsOpen) {
+        setDesktopDetailsOpen(true);
+        writeStoredDesktopChannelDetailsOpen(true);
+      }
+      return;
+    }
+    if (!overlayDetailsOpen) {
+      inspectorOpenedOverlayRef.current = true;
+      setOverlayDetailsOpen(true);
+    }
+  };
+  const dismissPageInspectorOverlay = () => {
+    if (inspectorOpenedOverlayRef.current) {
+      inspectorOpenedOverlayRef.current = false;
+      setOverlayDetailsOpen(false);
+    }
+  };
 
   return (
+    <InvocationInspectorProvider
+      scopeKey={pageId}
+      onEnsureVisible={ensurePageDetailsForInspector}
+      onDismissOverlay={dismissPageInspectorOverlay}
+    >
     <DocumentSurface
       className="relative overflow-hidden"
       testId="pages-view"
@@ -1831,6 +1857,7 @@ function PagesView({
           </article>
         </div>
     </DocumentSurface>
+    </InvocationInspectorProvider>
   );
 }
 
