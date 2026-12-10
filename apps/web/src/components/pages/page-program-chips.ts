@@ -223,12 +223,24 @@ export function buildProgramsMap(programs: readonly PageProgramStatus[]): Map<st
   return map;
 }
 
+function traceLineClass(status: PageProgramLineTrace["status"]): string {
+  if (status === "waiting" || status === "active") return "rounded-[3px] bg-primary/[0.11]";
+  if (status === "failed") return "rounded-[3px] bg-destructive/[0.12]";
+  if (status === "skipped" || status === "unreached") return "opacity-50";
+  return "";
+}
+
 function drawInlineTraceWidget(
   entry: PageProgramLineTrace,
   requests: readonly PageProgramRequest[],
 ): HTMLElement {
   const pill = document.createElement("span");
-  pill.className = "page-program-trace-pill";
+  const toneClass = entry.status === "waiting" || entry.status === "active"
+    ? "border-primary/30 bg-primary/10 text-primary"
+    : entry.status === "failed"
+      ? "border-destructive/30 bg-destructive/10 text-destructive"
+      : "border-foreground/10 bg-background/70 text-muted-foreground";
+  pill.className = `ml-[1ch] inline-block rounded-[4px] border px-[5px] align-baseline text-[0.88em] leading-[1.45] select-none pointer-events-none ${toneClass}`;
   pill.dataset.status = entry.status;
   pill.dataset.kind = entry.kind;
   pill.contentEditable = "false";
@@ -274,9 +286,10 @@ function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
       for (const entry of program.trace) {
         const offsets = lineRangeOffsets(node.textContent, entry.startLine, entry.endLine);
         if (!offsets) continue;
-        if (offsets.to > offsets.from && entry.status !== "done") {
+        const lineClass = traceLineClass(entry.status);
+        if (offsets.to > offsets.from && lineClass) {
           decorations.push(Decoration.inline(pos + 1 + offsets.from, pos + 1 + offsets.to, {
-            class: `page-program-line-${entry.status}`,
+            class: lineClass,
           }));
         }
         const summary = formatInlineTraceSummary(entry, program.requests);
