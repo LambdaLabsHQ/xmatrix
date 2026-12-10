@@ -155,18 +155,7 @@ struct WebContainerView: UIViewRepresentable {
                 name: UIApplication.didEnterBackgroundNotification,
                 object: nil
             )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleThermalOrPowerStateChanged),
-                name: ProcessInfo.thermalStateDidChangeNotification,
-                object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleThermalOrPowerStateChanged),
-                name: .NSProcessInfoPowerStateDidChange,
-                object: nil
-            )
+            NotificationCenter.default.observeThermalAndPowerState(self, selector: #selector(handleThermalOrPowerStateChanged))
         }
 
         deinit {

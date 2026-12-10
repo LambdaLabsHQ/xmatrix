@@ -31,6 +31,13 @@ extension Notification.Name {
     static let xmatrixBackSwipeFollow = Notification.Name("xmatrixBackSwipeFollow")
 }
 
+extension NotificationCenter {
+    func observeThermalAndPowerState(_ observer: Any, selector: Selector) {
+        addObserver(observer, selector: selector, name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        addObserver(observer, selector: selector, name: .NSProcessInfoPowerStateDidChange, object: nil)
+    }
+}
+
 private func screenMetricCacheKey(prefix: String, screenSize: CGSize, scale: CGFloat) -> String? {
     guard screenSize.width > 0, screenSize.height > 0, scale > 0 else { return nil }
     let short = Int(min(screenSize.width, screenSize.height).rounded())
@@ -292,18 +299,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleThermalOrPowerStateChanged),
-            name: ProcessInfo.thermalStateDidChangeNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleThermalOrPowerStateChanged),
-            name: .NSProcessInfoPowerStateDidChange,
-            object: nil
-        )
+        NotificationCenter.default.observeThermalAndPowerState(self, selector: #selector(handleThermalOrPowerStateChanged))
 
         // This controller is layered over the web view only to host the
         // system tab bar. It deliberately has no child content controller:
