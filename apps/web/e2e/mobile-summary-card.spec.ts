@@ -49,16 +49,25 @@ test("mobile Summary stays on paper below the bar and ellipsizes at two lines", 
   await expect(card).toHaveCSS("background-image", "none");
   await expect(card).toHaveCSS("box-shadow", "none");
   await expect(page.locator(".app-topbar")).toHaveCSS("box-shadow", "none");
-  // Set apart by a deeper paper tone, not a rule (user 2026-11-04:
-  // 分割线…不够简洁 / summary 那里能不能有个颜色区分).
+  // One solid paper — no deeper grey head band (Daniel 2026-12-10). Still no
+  // rule under Summary. Compare to resolved --app-panel-paper: the message
+  // surface can be transparent under wood and still show the same paper.
   await expect(card).toHaveCSS("border-bottom-width", "0px");
-  const [bandFill, streamFill] = await Promise.all([card, page.locator(".app-message-surface")]
-    .map((locator) => locator.evaluate((element) => getComputedStyle(element).backgroundColor)));
-  expect(bandFill).not.toBe(streamFill);
-  // The bar above is the same block, so the sign's shadow falls on one tone
-  // (user 2026-11-04: 白顶栏+灰带子+阴影不协调), and the Summary starts
-  // clear of that shadow.
-  const barFill = await page.locator(".app-topbar").first().evaluate((element) => getComputedStyle(element).backgroundColor);
+  const { bandFill, barFill, panelPaper } = await card.evaluate((element) => {
+    const probe = document.createElement("div");
+    probe.style.background = "var(--app-panel-paper)";
+    // --app-panel-paper lives on .xmatrix-app, so resolve it in-tree.
+    element.appendChild(probe);
+    const panelPaper = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const bandFill = getComputedStyle(element).backgroundColor;
+    const bar = document.querySelector(".app-topbar");
+    const barFill = bar ? getComputedStyle(bar).backgroundColor : "";
+    return { bandFill, barFill, panelPaper };
+  });
+  expect(bandFill).toBe(panelPaper);
+  // The bar above is the same solid paper, so the sign's shadow falls on one
+  // tone, and the Summary starts clear of that shadow.
   expect(barFill).toBe(bandFill);
   await expect(card.locator(".app-mobile-channel-about-summary")).toHaveCSS("padding-top", "24px");
 

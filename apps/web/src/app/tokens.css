@@ -387,9 +387,10 @@
     --app-panel-list: var(--app-panel-paper);
     /* The list is already paper, so a pressed row deepens instead. */
     --app-panel-row-active: oklch(0.941 0.007 82);
-    /* A conversation's head (bar, Summary, pages) sits on this deeper paper,
-       and the first words under the sign start this far below the bar. */
-    --app-mobile-head-paper: oklch(0.941 0.007 82);
+    /* Conversation head (bar + Summary) uses the same solid paper as the
+       message stream — no deeper/grey band (Daniel 2026-12-10). Head room
+       still clears the wood sign's shadow. */
+    --app-mobile-head-paper: var(--app-panel-paper);
     --app-mobile-head-room: 24px;
   }
 }

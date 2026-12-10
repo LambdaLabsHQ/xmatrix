@@ -3013,12 +3013,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     filter: drop-shadow(0 1px 0 oklch(0.97 0.03 85 / 0.55));
   }
 
-  /* A conversation's head (its bar, Summary and pages) is one block of the
-     deeper paper over the messages' lighter paper: one boundary, below the
-     sign's shadow rather than under it (user 2026-11-04: 白顶栏+灰带子+阴影
-     不协调). The bar takes the tone only while that block is there, so a
-     conversation without a Summary or pages keeps a plain bar. No rule, card
-     frame, glass or shadow. */
+  /* A conversation's head (bar + Summary) shares the same solid paper as the
+     message stream — no deeper grey band (Daniel 2026-12-10). The bar still
+     paints only while Summary is present so a plain conversation keeps the
+     default bar. No rule, card frame, glass or shadow. */
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar.app-mobile-channel-detail-bar.app-mobile-channel-head-bar,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-about {
     background: var(--app-mobile-head-paper) !important;
