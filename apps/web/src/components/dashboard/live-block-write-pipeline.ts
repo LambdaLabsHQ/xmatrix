@@ -12,6 +12,7 @@ export interface LiveBlockCommitRequest {
   readonly reason: LiveBlockWriteReason;
   readonly closeAfter: boolean;
   readonly settleAutoSummon?: boolean;
+  readonly settleEditNotify?: boolean;
   readonly shortcutBody?: string;
 }
 
@@ -22,6 +23,7 @@ export interface LiveBlockCommitPlanInput {
   readonly reason: LiveBlockWriteReason;
   readonly closeAfter: boolean;
   readonly settleAutoSummon: boolean;
+  readonly settleEditNotify?: boolean;
   readonly rawMd: string;
   readonly baselineMarkdown: string;
   readonly landedMarkdown: string;
@@ -31,6 +33,7 @@ export interface LiveBlockCommitPlanInput {
   readonly totalAttachmentCount: number;
   readonly pendingAttachmentCount: number;
   readonly pendingAutoSummonSettle: boolean;
+  readonly pendingEditNotifySettle?: boolean;
   readonly isZeroAgentChannel: boolean;
   readonly isAutoSummonCandidate: boolean;
   readonly canDeleteEmpty?: boolean;
@@ -52,6 +55,8 @@ export type LiveBlockCommitPlan =
       readonly suppressAutoSummon: boolean;
       readonly deferAutoSummon: boolean;
       readonly nextPendingAutoSummonSettle: boolean;
+      readonly deferEditNotify: boolean;
+      readonly nextPendingEditNotifySettle: boolean;
       readonly notifyAgents: boolean;
       readonly hasPendingShortcutCommands: boolean;
       readonly settleFlush: boolean;
@@ -81,6 +86,7 @@ export function coalesceLiveBlockCommitRequest(
     : existing.reason;
   const closeAfter = existing.closeAfter || incoming.closeAfter;
   const settleAutoSummon = Boolean(existing.settleAutoSummon || incoming.settleAutoSummon);
+  const settleEditNotify = Boolean(existing.settleEditNotify || incoming.settleEditNotify);
   const shortcutBody = incoming.reason === "shortcut"
     ? incoming.shortcutBody
     : existing.shortcutBody;
@@ -88,6 +94,7 @@ export function coalesceLiveBlockCommitRequest(
     reason,
     closeAfter,
     ...(settleAutoSummon ? { settleAutoSummon: true } : {}),
+    ...(settleEditNotify ? { settleEditNotify: true } : {}),
     ...(shortcutBody !== undefined ? { shortcutBody } : {}),
   };
 }
@@ -107,12 +114,17 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     || input.reason === "blur"
     || input.reason === "shortcut"
     || input.reason === "navigate";
-  const settleFlush =
+  const autoSummonSettleFlush =
     (input.settleAutoSummon || explicitCommit)
     && input.pendingAutoSummonSettle
     && (input.mode === "edit" || input.isBoundInsert)
     && input.isZeroAgentChannel
     && input.isAutoSummonCandidate;
+  const editNotifySettleFlush =
+    (Boolean(input.settleEditNotify) || explicitCommit)
+    && Boolean(input.pendingEditNotifySettle)
+    && input.mode === "edit";
+  const settleFlush = autoSummonSettleFlush || editNotifySettleFlush;
   const allowUnchangedShortcut =
     input.reason === "shortcut"
     && (input.allowUnchangedShortcutCommit ?? (input.mode === "insert" && !input.isBoundInsert));
@@ -212,8 +224,29 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     : (suppressAutoSummon || input.settleAutoSummon || explicitCommit || !input.isZeroAgentChannel)
       ? false
       : input.pendingAutoSummonSettle;
+  // Existing-block pause commits persist silently at 450ms so mid-dictation or
+  // multi-clause inline edits never spam Agent wakeups; Agent notification waits
+  // for explicit blur/shortcut or a calm in-block settle window (`settleEditNotify`).
+  const deferEditNotify =
+    input.mode === "edit"
+    && !explicitCommit
+    && !input.settleEditNotify
+    && !input.settleAutoSummon
+    && !suppressAutoSummon
+    && !deferAutoSummon
+    && !plan.diff.hasIncomplete
+    && !holdsCommands;
+  const nextPendingEditNotifySettle = deferEditNotify
+    ? true
+    : (input.settleEditNotify || explicitCommit || input.mode !== "edit")
+      ? false
+      : Boolean(input.pendingEditNotifySettle);
   const notifyAgents =
-    !plan.diff.hasIncomplete && !suppressAutoSummon && !deferAutoSummon && !holdsCommands;
+    !plan.diff.hasIncomplete
+    && !suppressAutoSummon
+    && !deferAutoSummon
+    && !deferEditNotify
+    && !holdsCommands;
 
   return {
     kind: "commit",
@@ -225,6 +258,8 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     suppressAutoSummon,
     deferAutoSummon,
     nextPendingAutoSummonSettle,
+    deferEditNotify,
+    nextPendingEditNotifySettle,
     notifyAgents,
     hasPendingShortcutCommands,
     settleFlush,

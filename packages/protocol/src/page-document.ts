@@ -300,6 +300,7 @@ function inlineChildren(node: DocNode): MdNode[] {
   const out: MdNode[] = [];
   const stack: Array<{ mark: Mark; node: MdNode }> = [];
   const append = (child: MdNode) => (stack.length ? stack[stack.length - 1]!.node.children! : out).push(child);
+  const children: Array<{ readonly child: DocNode; readonly marks: readonly Mark[] }> = [];
   node.forEach((child) => {
     const seenMarkTypes = new Set<string>();
     const marks = child.marks.filter((mark) => {
@@ -307,10 +308,32 @@ function inlineChildren(node: DocNode): MdNode[] {
       seenMarkTypes.add(mark.type.name);
       return true;
     });
+    children.push({ child, marks });
+  });
+
+  const markRunLength = (startIndex: number, target: Mark): number => {
+    let run = 1;
+    while (
+      startIndex + run < children.length &&
+      children[startIndex + run]!.marks.some((candidate) => candidate.eq(target))
+    ) {
+      run += 1;
+    }
+    return run;
+  };
+
+  for (let index = 0; index < children.length; index += 1) {
+    const { child, marks } = children[index]!;
     let keep = 0;
-    while (keep < stack.length && keep < marks.length && stack[keep]!.mark.eq(marks[keep]!)) keep++;
+    while (keep < stack.length && marks.some((mark) => mark.eq(stack[keep]!.mark))) {
+      keep += 1;
+    }
     stack.length = keep;
-    for (const mark of marks.slice(keep)) {
+    const opening = marks
+      .filter((mark) => !stack.some((entry) => entry.mark.eq(mark)))
+      .map((mark, order) => ({ mark, order, run: markRunLength(index, mark) }))
+      .sort((a, b) => (b.run !== a.run ? b.run - a.run : a.order - b.order));
+    for (const { mark } of opening) {
       const wrapper: MdNode = mark.type.name === "link"
         ? { type: "link", url: mark.attrs.href as string, title: (mark.attrs.title as string | null) ?? null, children: [] }
         : { type: mark.type.name === "strong" ? "strong" : mark.type.name === "em" ? "emphasis" : "delete", children: [] };
@@ -328,7 +351,7 @@ function inlineChildren(node: DocNode): MdNode[] {
     } else if (child.type.name === "markdown_inline") {
       append({ type: "html", value: child.attrs.source as string });
     }
-  });
+  }
   return out;
 }
 

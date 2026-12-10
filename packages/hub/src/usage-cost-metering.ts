@@ -38,7 +38,7 @@ export type UsageScope = { spaceId: string } | { ownerUserId: string };
 
 /** What a Jev call was for. */
 export type JevFeature = "launch_choice" | "launch_preview" | "input_launch" | "start_intent"
-  | "page_attachment" | "evaluate" | "search_rerank";
+  | "page_attachment" | "evaluate" | "search_rerank" | "edit_wake_gate";
 
 export type UpstreamSource = "composio" | "x";
 
