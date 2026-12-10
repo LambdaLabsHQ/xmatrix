@@ -164,7 +164,13 @@ function remote(tr: Transaction): boolean {
 /** The first line written into an empty page becomes its opening heading, the page's name. */
 function nameFirstLine(state: EditorState): Transaction | null {
   const first = state.doc.firstChild!;
-  if (!titleLineKey.getState(state) || state.doc.childCount !== 1 || first.type !== nodes.paragraph || !first.content.size) {
+  if (
+    !titleLineKey.getState(state)
+    || state.doc.childCount !== 1
+    || first.type !== nodes.paragraph
+    || !first.content.size
+    || !first.textContent.trim()
+  ) {
     return null;
   }
   return state.tr.setNodeMarkup(0, nodes.heading, { level: 1 });

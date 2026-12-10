@@ -1,5 +1,6 @@
 import { trimJsWhitespaceEndIndex, trimOuterChar } from "@xmatrix/core-mbt";
 import { diff3Merge, diffComm, diffIndices } from "node-diff3";
+import { stripMarkdownImages } from "./conversation-name.js";
 import { trimEnd } from "./field-validation.js";
 import { stripHtmlTags } from "./html-text.js";
 import { extensionForMediaType, PAGE_MEDIA_TYPES } from "./media-types.js";
@@ -85,6 +86,19 @@ export function pageTitleLine(markdown: string): { title: string; start: number;
     }
   }
   return null;
+}
+
+/**
+ * Normalizes a raw page heading into a reader-facing page title.
+ * Strips Markdown image embeds (for example `![image.png](xmatrix:page-media/...)`
+ * pasted into an opening heading) in linear time so raw media syntax never surfaces
+ * as a page title or pollutes auto-linking; returns `null` when no text remains.
+ */
+export function sanitizePageTitle(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const stripped = stripMarkdownImages(raw);
+  const cleaned = stripped !== raw ? stripped.replace(/\s+/gu, " ").trim() : raw.trim();
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 /** The page's sections, in order; duplicate slugs get -1, -2 suffixes as on GitHub. */

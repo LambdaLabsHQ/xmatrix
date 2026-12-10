@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  publicSharePath, WEB_PROXY_ROUTES, type PublicPage,
+  publicSharePath, sanitizePageTitle, WEB_PROXY_ROUTES, type PublicPage,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
@@ -102,8 +102,9 @@ const publicPageComponents: Components = {
 /** The line that names the page, wherever its document has it (pages-live-document.md §4.1): what stands above it, and the rest. */
 function splitTitle(body: string, fallback: string): { above: string; title: string; rest: string } {
   const line = pageTitleLine(body);
-  return line?.title ? { above: body.slice(0, line.start), title: line.title, rest: body.slice(line.end + 1) }
-    : { above: "", title: fallback, rest: body };
+  const title = sanitizePageTitle(line?.title);
+  return line && title ? { above: body.slice(0, line.start), title, rest: body.slice(line.end + 1) }
+    : { above: "", title: sanitizePageTitle(fallback) ?? fallback, rest: body };
 }
 
 const PAGE_UPDATED = new Intl.DateTimeFormat("en", {
