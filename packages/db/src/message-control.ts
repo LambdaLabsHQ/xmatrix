@@ -660,6 +660,7 @@ export type MessageEditFamily =
   | "edit-message"
   | "message-rich-reply-app-metadata"
   | "work-activity-update"
+  | "system-notice-update"
   | "github-fact-update"
   | "app-fact-update";
 
@@ -696,6 +697,7 @@ export const MESSAGE_MUTATION_ACCESS: Record<MessageMutationFamily, MessageMutat
   "message-annotation": "author",
   "message-rich-reply-app-metadata": "author",
   "work-activity-update": "author",
+  "system-notice-update": "author",
 };
 
 function preparedDigests(prepared: PreparedPostgresMessageRecord) {

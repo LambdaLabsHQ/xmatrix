@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { foldBlockEvaluationTraceTurns } from "@xmatrix/protocol";
-import { mergeEvaluationTraceTurns } from "../dist/block-evaluation-trace-control.js";
+import {
+  mergeEvaluationTraceTurns,
+  PostgresBlockEvaluationTraceRepository,
+  settleEvaluationTraceTurns,
+} from "../dist/block-evaluation-trace-control.js";
 
 function makeTurn(turnId, startedAt, endedAt, steps, inProgress) {
   const start = Date.parse(startedAt);
@@ -58,4 +62,134 @@ test("mergeEvaluationTraceTurns folds multi-turn evaluations associatively and n
   assert.equal(metrics.actionCount, 3);
   assert.equal(metrics.addedLines, 2);
   assert.equal(metrics.removedLines, 1);
+});
+
+test("settleEvaluationTraceTurns clears inProgress flags while preserving turn payloads", () => {
+  const turns = [
+    makeTurn("turn-1", "2026-12-09T21:18:00Z", "2026-12-09T21:18:10Z", [{ tool: "Read", at: "2026-12-09T21:18:05Z" }], true),
+    makeTurn("turn-2", "2026-12-09T21:19:00Z", "2026-12-09T21:19:05Z", [{ tool: "Bash", at: "2026-12-09T21:19:02Z" }], false),
+  ];
+  const settled = settleEvaluationTraceTurns(turns);
+  assert.equal(settled.length, 2);
+  assert.equal(settled[0].inProgress, undefined);
+  assert.equal(settled[0].startedAt, "2026-12-09T21:18:00Z");
+  assert.equal(settled[1], turns[1]);
+});
+
+test("PostgresBlockEvaluationTraceRepository settles stale running traces on new upsert and on instance idle/disconnect", async () => {
+  const rows = new Map();
+  rows.set("eval-old", {
+    space_id: "sp-1",
+    channel_id: "ch-1",
+    evaluation_id: "eval-old",
+    subject_block_id: "block-1",
+    actor_instance_id: "ch-1:3",
+    actor_name: "antigravity:3",
+    status: "running",
+    turns_json: [makeTurn("t-old", "2026-12-09T21:18:00.000Z", "2026-12-09T21:18:30.000Z", [{ tool: "Read", at: "2026-12-09T21:18:10.000Z" }], true)],
+    total_duration_ms: 30_000,
+    action_count: 1,
+    added_lines: 0,
+    removed_lines: 0,
+    created_at: "2026-12-09T21:18:00.000Z",
+    updated_at: "2026-12-09T21:18:30.000Z",
+  });
+  const db = {
+    async transaction(_meta, fn) {
+      const tx = {
+        async query(spec) {
+          if (spec.name.includes("capability") || spec.text.includes("authorized_channel")) {
+            return [{ authorized: true }];
+          }
+          if (spec.name === "block_evaluation_trace_select_other_running_v1") {
+            const [, , actorInstanceId, excludeId] = spec.values;
+            return [...rows.values()].filter(
+              (r) => r.actor_instance_id === actorInstanceId && r.status === "running" && r.evaluation_id !== excludeId,
+            );
+          }
+          if (spec.name === "block_evaluation_trace_select_running_v1") {
+            const [, , actorInstanceId] = spec.values;
+            return [...rows.values()].filter(
+              (r) => r.actor_instance_id === actorInstanceId && r.status === "running",
+            );
+          }
+          if (spec.name === "block_evaluation_trace_settle_stale_v1") {
+            const [, , evaluationId, turnsJson, durationMs, actionCount, addedLines, removedLines] = spec.values;
+            const prev = rows.get(evaluationId);
+            const next = {
+              ...prev,
+              status: "settled",
+              turns_json: JSON.parse(turnsJson),
+              total_duration_ms: durationMs,
+              action_count: actionCount,
+              added_lines: addedLines,
+              removed_lines: removedLines,
+            };
+            rows.set(evaluationId, next);
+            return [next];
+          }
+          if (spec.name === "block_evaluation_trace_select_for_update_v1") {
+            const existing = rows.get(spec.values[2]);
+            return existing ? [existing] : [];
+          }
+          if (spec.name === "block_evaluation_trace_upsert_v1") {
+            const [
+              space_id, channel_id, evaluation_id, subject_block_id,
+              actor_instance_id, actor_name, status, turnsJson,
+              total_duration_ms, action_count, added_lines, removed_lines,
+              created_at, updated_at,
+            ] = spec.values;
+            const next = {
+              space_id, channel_id, evaluation_id, subject_block_id,
+              actor_instance_id, actor_name, status, turns_json: JSON.parse(turnsJson),
+              total_duration_ms, action_count, added_lines, removed_lines,
+              created_at, updated_at,
+            };
+            rows.set(evaluation_id, next);
+            return [next];
+          }
+          throw new Error(`unexpected query: ${spec.name}`);
+        },
+      };
+      return fn(tx);
+    },
+  };
+  const repo = new PostgresBlockEvaluationTraceRepository(db);
+  const upserted = await repo.upsert({
+    requestId: "req-1",
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    evaluationId: "eval-new",
+    subjectBlockId: "block-2",
+    actorInstanceId: "ch-1:3",
+    actorName: "antigravity:3",
+    principal: { kind: "agent", id: "ch-1:3" },
+    now: "2026-12-10T13:11:45.000Z",
+    turn: {
+      turnId: "t-new",
+      startedAt: "2026-12-10T13:11:43.000Z",
+      endedAt: "2026-12-10T13:11:45.000Z",
+      steps: [{ tool: "Bash", at: "2026-12-10T13:11:44.000Z" }],
+      inProgress: true,
+    },
+  });
+  assert.equal(upserted.trace.evaluationId, "eval-new");
+  assert.equal(upserted.trace.status, "running");
+  assert.equal(upserted.settledStale.length, 1);
+  assert.equal(upserted.settledStale[0].evaluationId, "eval-old");
+  assert.equal(upserted.settledStale[0].status, "settled");
+  assert.equal(upserted.settledStale[0].turns[0].inProgress, undefined);
+  assert.equal(upserted.settledStale[0].updatedAt, "2026-12-09T21:18:30.000Z", "settling preserves original updatedAt ordering");
+
+  const settledOnIdle = await repo.settleRunningForInstance({
+    requestId: "req-2",
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    actorInstanceId: "ch-1:3",
+    principal: { kind: "agent", id: "ch-1:3" },
+  });
+  assert.equal(settledOnIdle.length, 1);
+  assert.equal(settledOnIdle[0].evaluationId, "eval-new");
+  assert.equal(settledOnIdle[0].status, "settled");
+  assert.equal(settledOnIdle[0].turns[0].inProgress, undefined);
 });

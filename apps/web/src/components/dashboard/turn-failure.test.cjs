@@ -2,7 +2,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { agentFailureEvidence } = require("@xmatrix/protocol");
-const { isUpstreamTurnProblem, turnFailureEvidenceOf, turnFailuresContinuedByLaterSpeech, turnProblem } = require("./turn-failure.ts");
+const { isUpstreamTurnProblem, stalledTurnNoticeInfoOf, turnFailureEvidenceOf, turnFailuresContinuedByLaterSpeech, turnProblem } = require("./turn-failure.ts");
 
 /* The details failed turns reported in the last two weeks, read the way the Hub records them. */
 const problem = (detail) => turnProblem(agentFailureEvidence(detail));
@@ -59,4 +59,33 @@ test("quota presentation uses only the Hub classification, ahead of any HTTP rat
     assert.equal(turnProblem(turnFailureEvidenceOf(metadata(malformed))), "rate_limited");
   }
   assert.deepEqual(turnFailureEvidenceOf(metadata({ resetsAt: "not a date" })).usageLimit, {});
+});
+
+test("stalled-turn notices parse structured metadata and are cleared by later speech from the same instance", () => {
+  assert.deepEqual(stalledTurnNoticeInfoOf({
+    source: "turn_stalled",
+    instanceId: "ch-1:3",
+    address: "@antigravity:3",
+    stalledMinutes: 19,
+    stalledTurns: 3,
+  }), {
+    instanceId: "ch-1:3",
+    address: "@antigravity:3",
+    stalledMinutes: 19,
+    stalledTurns: 3,
+  });
+  assert.equal(stalledTurnNoticeInfoOf({ source: "other" }), null);
+
+  const stalled = {
+    id: "stalled-1",
+    author: "xMatrix",
+    senderKind: "user",
+    provenance: "system_fact",
+    metadata: { source: "turn_stalled", instanceId: "ch-1:3", address: "@antigravity:3", stalledMinutes: 6, stalledTurns: 1 },
+  };
+  const sameAgentSpeech = { id: "reply-1", author: "antigravity:3", senderKind: "agent", senderInstanceId: "ch-1:3" };
+  const otherAgentSpeech = { id: "reply-2", author: "codex:1", senderKind: "agent", senderInstanceId: "ch-1:1" };
+  assert.deepEqual([...turnFailuresContinuedByLaterSpeech([stalled, sameAgentSpeech])], ["stalled-1"]);
+  assert.equal(turnFailuresContinuedByLaterSpeech([stalled, otherAgentSpeech]).size, 0);
+  assert.equal(turnFailuresContinuedByLaterSpeech([sameAgentSpeech, stalled]).size, 0);
 });

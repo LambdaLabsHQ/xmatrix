@@ -7,6 +7,7 @@ import {
   ContentControlError,
   MessageAuthorityError,
   PostgresBlockEvaluationTraceRepository,
+  type UpsertBlockEvaluationTraceResult,
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
   readBatchChannelHistoryTails,
@@ -2258,6 +2259,17 @@ async function updateEditableRelayMessage<TPlan extends {
   };
 }
 
+async function updateRelayMessageReceipt(
+  env: Env,
+  input: Parameters<typeof updateEditableRelayMessage>[1],
+  dependencies: PostgresMessageDependencies,
+): Promise<Record<string, unknown> | null> {
+  const updated = await updateEditableRelayMessage(env, input, dependencies);
+  if (!updated) return null;
+  if (updated.unchanged) return updated.receipt;
+  return { ...updated.receipt, editedMessage: updated.editedMessage };
+}
+
 export async function postgresMessageUpdateWorkActivity(
   env: Env,
   input: {
@@ -2269,7 +2281,7 @@ export async function postgresMessageUpdateWorkActivity(
   },
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown> | null> {
-  const updated = await updateEditableRelayMessage(env, {
+  return updateRelayMessageReceipt(env, {
     ...input,
     family: "work-activity-update",
     // Ephemeral in-progress checkpoints already stream live over WS; only finalizing
@@ -2302,9 +2314,59 @@ export async function postgresMessageUpdateWorkActivity(
       };
     },
   }, dependencies);
-  if (!updated) return null;
-  if (updated.unchanged) return updated.receipt;
-  return { ...updated.receipt, editedMessage: updated.editedMessage };
+}
+
+export async function postgresMessageUpdateSystemNotice(
+  env: Env,
+  input: {
+    commandId?: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    source: string;
+    instanceId: string;
+    body: string;
+    appMetadata: Record<string, unknown>;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown> | null> {
+  return updateRelayMessageReceipt(env, {
+    ...input,
+    family: "system-notice-update",
+    bumpContentRevision: false,
+    validateCandidate(candidate) {
+      if (candidate.messageKind !== "xmatrix.system.runtime-failure" || candidate.recalledAt) {
+        throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable system notice");
+      }
+    },
+    plan(bundle) {
+      const existingMeta = bundle.residual?.appMetadata;
+      const meta = existingMeta && typeof existingMeta === "object" && !Array.isArray(existingMeta)
+        ? existingMeta as Record<string, unknown>
+        : undefined;
+      if (meta?.source !== input.source || meta?.instanceId !== input.instanceId) {
+        throw new MessageAuthorityError("message_not_editable", 409, "System notice does not match target instance");
+      }
+      const nextAppMetadata = {
+        ...meta,
+        xmatrixProvenance: "system_fact",
+        xmatrixSystemNotice: true,
+        ...input.appMetadata,
+      };
+      if (bundle.body === input.body && canonicalJson(meta) === canonicalJson(nextAppMetadata)) {
+        return { unchanged: true };
+      }
+      return {
+        unchanged: false,
+        body: input.body,
+        residual: {
+          ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
+          appMetadata: nextAppMetadata,
+        },
+        digestPayload: { body: input.body, appMetadata: nextAppMetadata },
+      };
+    },
+  }, dependencies);
 }
 
 export interface ChannelEvaluationTraceUpsertInput {
@@ -2361,7 +2423,7 @@ export async function postgresUpsertChannelEvaluationTrace(
   env: Env,
   input: ChannelEvaluationTraceUpsertInput,
   dependencies: PostgresMessageDependencies = {},
-): Promise<BlockEvaluationTraceRecord> {
+): Promise<UpsertBlockEvaluationTraceResult> {
   const requestId = `eval-trace-upsert:${input.commandId ?? crypto.randomUUID()}`.slice(0, 200);
   return withEvaluationTraceContext(env, { ...input, requestId }, dependencies, ({ repo, ...base }) =>
     repo.upsert({
@@ -2371,6 +2433,29 @@ export async function postgresUpsertChannelEvaluationTrace(
       actorInstanceId: bounded(input.actorInstanceId, "actorInstanceId"),
       actorName: bounded(input.actorName, "actorName", 200),
       turn: input.turn,
+    }),
+  );
+}
+
+/**
+ * Settle any still-`running` evaluation traces owned by `actorInstanceId` in
+ * this Channel (e.g. when the Run finishes cleanly into idle or disconnects).
+ */
+export async function postgresSettleChannelEvaluationTracesForInstance(
+  env: Env,
+  input: {
+    readonly commandId?: string;
+    readonly channelId: string;
+    readonly actorInstanceId: string;
+    readonly principal: AuthorityPrincipal;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<BlockEvaluationTraceRecord[]> {
+  const requestId = `eval-trace-settle:${input.commandId ?? crypto.randomUUID()}`.slice(0, 200);
+  return withEvaluationTraceContext(env, { ...input, requestId }, dependencies, ({ repo, ...base }) =>
+    repo.settleRunningForInstance({
+      ...base,
+      actorInstanceId: bounded(input.actorInstanceId, "actorInstanceId"),
     }),
   );
 }

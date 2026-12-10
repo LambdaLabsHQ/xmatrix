@@ -133,8 +133,11 @@ export {
 export {
   PostgresBlockEvaluationTraceRepository,
   mergeEvaluationTraceTurns,
+  settleEvaluationTraceTurns,
   upsertBlockEvaluationTraceInTx,
+  type SettleRunningBlockEvaluationTracesInput,
   type UpsertBlockEvaluationTraceInput,
+  type UpsertBlockEvaluationTraceResult,
   type ListBlockEvaluationTracesInput,
 } from "./block-evaluation-trace-control.js";
 export {

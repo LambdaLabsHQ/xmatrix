@@ -9,7 +9,7 @@ import {
  * in `commands` and answers it with `respond`; history is inert.
  */
 export function recordingAgentInstancePort({ respond = () => ({}), signals = { async publish() {} },
-  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, handoffUsageLimitedInstance, holdsNornRequest, recordSignedOutTurn, updateWorkActivity, upsertEvaluationTrace } = {}) {
+  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, handoffUsageLimitedInstance, holdsNornRequest, recordSignedOutTurn, updateWorkActivity, updateSystemNotice, upsertEvaluationTrace, settleEvaluationTracesForInstance } = {}) {
   const commands = [];
   const port = new PostgresAgentInstancePort({
     atomicInstanceConnect: true,
@@ -29,10 +29,22 @@ export function recordingAgentInstancePort({ respond = () => ({}), signals = { a
           return updateWorkActivity(input);
         },
       } : {}),
+      ...(updateSystemNotice ? {
+        async updateSystemNotice(input) {
+          commands.push({ family: "update-system-notice", input, context: undefined });
+          return updateSystemNotice(input);
+        },
+      } : {}),
       ...(upsertEvaluationTrace ? {
         async upsertEvaluationTrace(input) {
           commands.push({ family: "upsert-evaluation-trace", input, context: undefined });
           return upsertEvaluationTrace(input);
+        },
+      } : {}),
+      ...(settleEvaluationTracesForInstance ? {
+        async settleEvaluationTracesForInstance(input) {
+          commands.push({ family: "settle-evaluation-traces", input, context: undefined });
+          return settleEvaluationTracesForInstance(input);
         },
       } : {}),
     },

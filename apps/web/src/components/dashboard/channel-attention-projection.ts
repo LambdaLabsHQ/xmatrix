@@ -191,7 +191,13 @@ interface TimelineHostIndex {
   readonly knownNonHostIds: ReadonlySet<string>;
   readonly lastHostBlockId?: string;
   readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
+  readonly persistedWorkUpdatedAtMsByInstance: ReadonlyMap<string, number>;
   readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
+}
+
+function traceTimestampMs(iso: string | undefined): number {
+  const parsed = iso ? Date.parse(iso) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
 function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
@@ -199,18 +205,29 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const aliasToHostBlock = new Map<string, string>();
   const knownNonHostIds = new Set<string>();
   const persistedWorkStartedAtByInstance = new Map<string, string>();
+  const persistedWorkUpdatedAtMsByInstance = new Map<string, number>();
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>();
   let lastHostBlockId: string | undefined;
 
   for (const row of rows) {
     const recordLiveWork = (trace: TimelineItem) => {
       const traceActivity = trace.recalledAt ? undefined : timelineItemActivity(trace);
-      if (traceActivity?.kind === "work" && traceActivity.inProgress && trace.senderInstanceId) {
+      if (traceActivity?.kind !== "work" || !trace.senderInstanceId) return;
+      if (traceActivity.inProgress) {
         if (traceActivity.startedAt) persistedWorkStartedAtByInstance.set(trace.senderInstanceId, traceActivity.startedAt);
+        persistedWorkUpdatedAtMsByInstance.set(
+          trace.senderInstanceId,
+          Math.max(traceTimestampMs(traceActivity.endedAt), traceTimestampMs(traceActivity.startedAt)),
+        );
         persistedWorkByInstance.set(trace.senderInstanceId, {
           activity: traceActivity,
           ...(trace.messageId ? { messageId: trace.messageId } : {}),
         });
+      } else {
+        // A later finalized work row supersedes any earlier orphaned `inProgress` row.
+        persistedWorkStartedAtByInstance.delete(trace.senderInstanceId);
+        persistedWorkUpdatedAtMsByInstance.delete(trace.senderInstanceId);
+        persistedWorkByInstance.delete(trace.senderInstanceId);
       }
     };
     if (isRenderableHostBlock(row)) {
@@ -251,6 +268,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
     knownNonHostIds,
     lastHostBlockId,
     persistedWorkStartedAtByInstance,
+    persistedWorkUpdatedAtMsByInstance,
     persistedWorkByInstance,
   };
 }
@@ -426,26 +444,38 @@ export function projectChannelAttention(params: {
   const persistedWorkStartedAtByInstance = new Map<string, string>(index.persistedWorkStartedAtByInstance);
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>(index.persistedWorkByInstance);
   const ledgerTracesByHostKey = new Map<string, BlockEvaluationTraceRecord[]>();
+  const newestRunningTraceByInstance = new Map<
+    string,
+    { readonly ts: number; readonly trace: BlockEvaluationTraceRecord; readonly turn: BlockEvaluationTraceRecord["turns"][number] }
+  >();
+  const newestSettledTraceMsByInstance = new Map<string, number>();
 
   for (const trace of evaluationTraces) {
     const hasActiveCursorForActor = Boolean(
       trace.actorInstanceId && isOnlineAgent(trace.actorInstanceId),
     );
-    const activeTurn = trace.status === "running"
-      ? ([...trace.turns].reverse().find((t) => t.inProgress) ?? trace.turns[trace.turns.length - 1])
-      : undefined;
-    if (activeTurn && trace.actorInstanceId) {
-      if (activeTurn.startedAt) persistedWorkStartedAtByInstance.set(trace.actorInstanceId, activeTurn.startedAt);
-      persistedWorkByInstance.set(trace.actorInstanceId, {
-        activity: {
-          kind: "work",
-          startedAt: activeTurn.startedAt,
-          endedAt: activeTurn.endedAt,
-          steps: [...activeTurn.steps],
-          inProgress: true,
-        },
-        messageId: trace.evaluationId,
-      });
+    const traceTs = Math.max(
+      traceTimestampMs(trace.updatedAt),
+      traceTimestampMs(trace.turns[trace.turns.length - 1]?.endedAt),
+      traceTimestampMs(trace.turns[trace.turns.length - 1]?.startedAt),
+    );
+    if (trace.actorInstanceId) {
+      if (trace.status === "running") {
+        const activeTurn = [...trace.turns].reverse().find((t) => t.inProgress) ?? trace.turns[trace.turns.length - 1];
+        if (activeTurn) {
+          const prevBest = newestRunningTraceByInstance.get(trace.actorInstanceId);
+          // `evaluationTraces` is returned newest-first (`updated_at DESC`); keep
+          // the newest running trace rather than letting older rows overwrite it.
+          if (!prevBest || traceTs > prevBest.ts) {
+            newestRunningTraceByInstance.set(trace.actorInstanceId, { ts: traceTs, trace, turn: activeTurn });
+          }
+        }
+      } else {
+        const prevSettled = newestSettledTraceMsByInstance.get(trace.actorInstanceId) ?? Number.NEGATIVE_INFINITY;
+        if (traceTs > prevSettled) {
+          newestSettledTraceMsByInstance.set(trace.actorInstanceId, traceTs);
+        }
+      }
     }
     const resolvedSubject = trace.subjectBlockId ? resolveHostBlock(trace.subjectBlockId) : undefined;
     const mode = evalTraceSurfaceMode({
@@ -457,6 +487,30 @@ export function projectChannelAttention(params: {
     const list = ledgerTracesByHostKey.get(resolvedSubject);
     if (list) list.push(trace);
     else ledgerTracesByHostKey.set(resolvedSubject, [trace]);
+  }
+
+  for (const [instanceId, settledMs] of newestSettledTraceMsByInstance) {
+    const legacyMs = index.persistedWorkUpdatedAtMsByInstance.get(instanceId);
+    if (legacyMs !== undefined && settledMs > legacyMs) {
+      persistedWorkStartedAtByInstance.delete(instanceId);
+      persistedWorkByInstance.delete(instanceId);
+    }
+  }
+  for (const [instanceId, candidate] of newestRunningTraceByInstance) {
+    const newestSettledMs = newestSettledTraceMsByInstance.get(instanceId) ?? Number.NEGATIVE_INFINITY;
+    // Ignore abandoned zombie `running` traces once the same Instance has a strictly newer settled trace.
+    if (newestSettledMs > candidate.ts) continue;
+    if (candidate.turn.startedAt) persistedWorkStartedAtByInstance.set(instanceId, candidate.turn.startedAt);
+    persistedWorkByInstance.set(instanceId, {
+      activity: {
+        kind: "work",
+        startedAt: candidate.turn.startedAt,
+        endedAt: candidate.turn.endedAt,
+        steps: [...candidate.turn.steps],
+        inProgress: true,
+      },
+      messageId: candidate.trace.evaluationId,
+    });
   }
 
   const agentCursorsByBlock = new Map<string, PlacedAgentCursor[]>();
