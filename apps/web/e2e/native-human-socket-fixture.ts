@@ -98,7 +98,7 @@ export async function routeNativeHumanSocket(
     page.off("close", onClose);
     page.context().off("close", onClose);
     void page.unroute(appDocument, navigation).catch(() => {});
-    void page.unroute(workerScript, workerPolicy).catch(() => {});
+    void page.context().unroute(workerScript, workerPolicy).catch(() => {});
     let pending = 2;
     const finish = () => {
       if (--pending > 0) return;
@@ -121,7 +121,9 @@ export async function routeNativeHumanSocket(
   page.context().once("close", onClose);
   try {
     await page.route(appDocument, navigation);
-    await page.route(workerScript, workerPolicy);
+    // Register on the BrowserContext so Worker script fetches intercepted by
+    // the app's Service Worker (`/push-sw.js`) still receive the loopback CSP.
+    await page.context().route(workerScript, workerPolicy);
     await page.addInitScript(({ endpoint, workerEntryMarker }) => {
       const NativeWebSocket = window.WebSocket;
       const traffic: NativeHumanSocketTraffic = { counting: false, byType: {}, lastStep: -1, connections: 0,

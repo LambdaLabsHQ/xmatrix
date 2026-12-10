@@ -4,6 +4,7 @@ import { memo, useRef, type MouseEvent as ReactMouseEvent } from "react";
 import type { FaceOf } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { useAnimationVisibility } from "@/components/ui/animation-visibility";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useNow } from "../dashboard/agent-work-intent";
 import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
@@ -51,7 +52,7 @@ function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
   // bursts or waiting on a tool, breathe softly (`1 -> 0.35`, never invisible).
   return typing
     ? ["animate-none!"]
-    : ["animate-[app-caret-breathe_1.05s_ease-in-out_infinite]!", "motion-reduce:animate-none!"];
+    : ["animate-[app-caret-breathe_1.05s_ease-in-out_infinite]!", "data-[animation-visible=false]:[animation-play-state:paused]!", "motion-reduce:animate-none!"];
 }
 
 const CURSOR_FLAG_BASE_CLASS = [
@@ -171,6 +172,7 @@ export function PageCollaborativeCursor({
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
   const rootRef = useRef<HTMLSpanElement | null>(null);
+  const paneActive = useAnimationActivity();
   const caretVisibilityRef = useAnimationVisibility(live && !typing);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
@@ -227,7 +229,7 @@ export function PageCollaborativeCursor({
           "ProseMirror-yjs-cursor mx-0! inline-block h-[1.25em] w-[2.5px] shrink-0 rounded-full",
           showFlag && "before:hidden",
           !live && "opacity-85",
-          ...caretMotionClasses(live, typing),
+          ...caretMotionClasses(live && paneActive, typing),
         )}
         data-agent={actorKind === "agent" ? "" : undefined}
         data-live={live ? "" : undefined}

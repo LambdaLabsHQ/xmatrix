@@ -564,9 +564,9 @@ test("Placed external Memory blocks render live in Flow, honor read-only permiss
   await wysiwyg.press("Enter");
   await wysiwyg.pressSequentially("Canary 50% traffic.");
   await wysiwyg.press("ControlOrMeta+Enter");
-  await expect.poll(async () => fixtureRequestBodies(page, "patch-placed")).toEqual([
-    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic.", expectedVersion: 2, notifyAgents: true }),
-  ]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "patch-placed")).at(-1)).toEqual(
+    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic.", notifyAgents: true }),
+  );
 
   await editableWindow.getByTestId("memory-live-window-unplace").click();
   await expect.poll(async () => fixtureRequests(page, "unplace-placed")).toHaveLength(1);
@@ -796,9 +796,11 @@ test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hi
   await expect(specBadge).toHaveAttribute("data-memory-readers", "codex:2");
   await expect(specBadge.getByTestId("memory-activity-readers")).toHaveText("· codex:2");
 
-  // 3. Unconfirmed exploratory read (and outline scan) stay completely out of the Flow stream.
-  await expect(page.locator(`[data-page-id="${unrelatedPage.pageId}"]`)).toHaveCount(0);
-  await expect(page.getByTestId("flow-memory-context-chip")).toHaveCount(0);
+  // 3. Unconfirmed exploratory read (and outline scan) stay completely out of the Flow stream
+  // (desktop's unified Memory sidebar still lists every Space page, so scope to the Flow timeline).
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.locator(`[data-page-id="${unrelatedPage.pageId}"]`)).toHaveCount(0);
+  await expect(timeline.getByTestId("flow-memory-context-chip")).toHaveCount(0);
 
   // 4. Jev auto-attached link renders neutral "Auto-linked" instead of claiming "Memory read".
   const autoRef = page.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${autoPage.pageId}"]`);

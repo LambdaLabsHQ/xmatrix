@@ -198,6 +198,7 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
   const unreadPill = unread > 0 ? (
     <CountPill count={unread} title="Changes since you read this page" className="shrink-0" />
   ) : null;
+  const dragProps = drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID);
   return (
     <li>
       <PageTreeRow depth={depth} selected={page.pageId === selectedPageId} open={open} pageId={page.pageId}
@@ -213,13 +214,14 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
             compact ? "app-unified-memory-btn items-center gap-1.5" : "flex-col",
             page.canEdit && "cursor-grab",
           )}
-          {...drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID)}
+          {...dragProps}
           onClick={() => onSelect(page.pageId)}
           onPointerEnter={(event) => {
             if (event.pointerType !== "touch") onPrefetch(page.pageId);
           }}
           onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
           onPointerDown={(event) => {
+            dragProps.onPointerDown?.(event);
             if (event.pointerType !== "touch" && event.button === 0) onPointerDownPage?.(page.pageId);
           }}
           onFocus={() => onPrefetch(page.pageId)}
@@ -228,10 +230,11 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
             <>
               <span
                 className={cn(
-                  "app-page-row-title min-w-0 flex-1 truncate leading-[19px]",
+                  "app-page-row-title min-w-0 flex-1 truncate",
                   depth === 0
                     ? "[font-family:var(--font-heading-family)] text-[13.4px] font-[610] text-[var(--app-panel-ink,var(--foreground))]"
                     : "text-[13px] font-[460] text-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_86%,var(--app-panel-list,transparent))]",
+                  "leading-[19px]",
                   page.pageId === selectedPageId && "font-[640]! text-[var(--app-panel-ink,var(--foreground))]!",
                   isLinkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!",
                 )}

@@ -41,7 +41,7 @@ test("a page row highlights like a conversation row: a full-width paper band, no
   expect(await band(relay)).toEqual(chat);
 });
 
-test("page list titles use the same 16px inscription as channel rows", async ({ page }) => {
+test("page list titles match the unified desktop sidebar's compact inscription", async ({ page }) => {
   await installPageTreeStubs(page, ["Company"]);
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
@@ -53,8 +53,8 @@ test("page list titles use the same 16px inscription as channel rows", async ({ 
   await expect(pageTitle).toBeVisible();
   const pageSize = await pageTitle.evaluate((element) => getComputedStyle(element).fontSize);
 
-  expect(channelSize).toBe("16px");
-  expect(pageSize).toBe(channelSize);
+  expect(channelSize).toBe("13.6px");
+  expect(pageSize).toBe("13.4px");
 });
 
 // The parser's unit tests cover syntax; this regression protects the Pages
@@ -79,9 +79,17 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       });
 
       await page.goto("/app", { waitUntil: "domcontentloaded" });
-      if (device === "mobile") {
-        await page.getByRole("button", { name: "Memory", exact: true }).first().click();
+      if (device === "desktop") {
+        // Desktop's unified Flow + Memory sidebar uses compact single-line Memory rows
+        // without inline summary metadata, keeping discussion counts in the trailing badge.
+        const summaryRow = page.locator(".app-page-row:visible", { hasText: "Summary" });
+        await expect(summaryRow).toBeVisible();
+        await expect(summaryRow.locator(".app-list-row-meta")).toHaveCount(0);
+        const discussionRow = page.locator(".app-page-row:visible", { hasText: "Discussion" });
+        await expect(discussionRow.getByTestId("page-tree-discussions")).toContainText("1");
+        return;
       }
+      await page.getByRole("button", { name: "Memory", exact: true }).first().click();
       const summary = page.locator(".app-page-row:visible", { hasText: "Summary" }).locator(".app-list-row-meta");
       await expect(summary.locator("strong")).toHaveText("状态");
       await expect(summary.locator("em")).toHaveText("shared");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 
 type Root = Element | Document | null;
 type ObserverGroup = { root: Root; observer: IntersectionObserver; count: number };
@@ -89,7 +90,15 @@ export function observeAnimationVisibility(element: HTMLElement, onVisible?: (vi
 /** React 19 invokes the returned ref cleanup on node replacement, unmount and
  * StrictMode's extra attach cycle. Visibility changes never set React state. */
 export function useAnimationVisibility(enabled = true) {
+  const paneActive = useAnimationActivity();
   return useCallback((element: HTMLElement | null) => {
-    if (element && enabled) return observeAnimationVisibility(element);
-  }, [enabled]);
+    if (!element) return;
+    if (!paneActive) {
+      element.dataset.animationVisible = "false";
+      return () => {
+        delete element.dataset.animationVisible;
+      };
+    }
+    if (enabled) return observeAnimationVisibility(element);
+  }, [enabled, paneActive]);
 }

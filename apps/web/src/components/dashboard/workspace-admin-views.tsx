@@ -678,8 +678,9 @@ export async function fetchChannelHistoryTailsBatch(input: {
     const payload = await requireJson<{
       tails?: Array<RawChannelHistoryResponse & { channelId?: unknown }>;
     }>(res, signal);
+    if (!Array.isArray(payload.tails)) return null;
     const results = new Map<string, ChannelHistoryPage>();
-    for (const entry of payload.tails ?? []) {
+    for (const entry of payload.tails) {
       const channelId = typeof entry.channelId === "string" ? entry.channelId.trim() : "";
       if (!channelId || typeof entry.hasMore !== "boolean") continue;
       results.set(channelId, parseChannelHistoryPayload(channelId, entry));
