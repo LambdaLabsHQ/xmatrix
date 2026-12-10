@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -181,18 +181,33 @@ async function installVoiceApiFixtures(page: import("@playwright/test").Page) {
     { controlId: "ctrl-voice-1" },
     { method: "POST" },
   );
-  await fixtureJson(
-    page,
-    "voice-action-get",
-    /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u,
-    {
-      controlId: "ctrl-voice-1",
-      status: "ready",
-      sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
-      events: [],
+  await fixtureRule(page, {
+    id: "voice-action-get",
+    pattern: /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u,
+    method: "GET",
+    responder: {
+      kind: "sequence",
+      delayMs: 60,
+      responses: [
+        {
+          json: {
+            controlId: "ctrl-voice-1",
+            status: "ready",
+            sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+            events: [],
+          },
+        },
+        {
+          json: {
+            controlId: "ctrl-voice-1",
+            status: "events",
+            events: [],
+            nextSeq: 0,
+          },
+        },
+      ],
     },
-    { method: "GET", delayMs: 80 },
-  );
+  });
 
   const voiceChannel = {
     id: "ch-voice-e2e",
@@ -238,6 +253,27 @@ async function installVoiceApiFixtures(page: import("@playwright/test").Page) {
   });
 }
 
+async function emitSidebandVoiceEvents(
+  page: import("@playwright/test").Page,
+  id: string,
+  nextSeq: number,
+  events: ReadonlyArray<Record<string, unknown>>,
+) {
+  await fixtureRule(page, {
+    id,
+    pattern: /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u,
+    method: "GET",
+    responder: {
+      kind: "sequence",
+      delayMs: 40,
+      responses: [
+        { json: { controlId: "ctrl-voice-1", status: "events", nextSeq, events } },
+        { json: { controlId: "ctrl-voice-1", status: "events", nextSeq, events: [] } },
+      ],
+    },
+  });
+}
+
 test.describe("In-place Codex Voice UI — desktop", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
@@ -279,16 +315,13 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await strip.getByRole("button", { name: "Unmute microphone" }).click();
     await expect(strip).toHaveAttribute("data-voice-state", "live");
 
-    // Emit a pending-send directive + transcript; anchored PaperPopover opens directly under the control.
+    // Emit a pending-send directive + transcript via the single-source sideband poll_events feed;
+    // anchored PaperPopover opens directly under the control.
     await page.mouse.move(10, 10);
-    await page.evaluate(() => {
-      const emit = (window as unknown as { __xmatrixEmitVoiceEvent?: (p: unknown) => void }).__xmatrixEmitVoiceEvent;
-      emit?.({ type: "turn.done", turn: { role: "user", transcript: "Post an update to general" } });
-      emit?.({
-        type: "turn.done",
-        turn: { role: "assistant", transcript: "Ready to post [[send:Voice UI is now live in place]]" },
-      });
-    });
+    await emitSidebandVoiceEvents(page, "voice-sideband-pending-send", 2, [
+      { seq: 1, kind: "user_done", text: "Post an update to general" },
+      { seq: 2, kind: "assistant_done", text: "Ready to post [[send:Voice UI is now live in place]]" },
+    ]);
 
     const popover = page.getByTestId("codex-voice-popover");
     await expect(popover).toBeVisible();
@@ -335,20 +368,11 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(1);
     await expect(page.getByTestId("codex-voice-control")).toHaveAttribute("data-voice-state", "live");
 
-    // Emit a natural-language Space write delegation (create channel + page) -> lazily creates one
+    // Emit a natural-language Space write delegation (create channel + page) via sideband -> lazily creates one
     // open Voice channel, records transcript with launch:false, and hands off to real Agent with launch:true.
-    await page.evaluate(() => {
-      const emit = (window as unknown as { __xmatrixEmitVoiceEvent?: (p: unknown) => void }).__xmatrixEmitVoiceEvent;
-      emit?.({
-        type: "delegation.created",
-        item: {
-          id: "del-write-1",
-          type: "delegation",
-          target: "client",
-          content: [{ type: "input_text", text: "帮我新建一个叫语音测试的频道并新建文档" }],
-        },
-      });
-    });
+    await emitSidebandVoiceEvents(page, "voice-sideband-delegation", 3, [
+      { seq: 3, kind: "delegation", itemId: "del-write-1", text: "帮我新建一个叫语音测试的频道并新建文档" },
+    ]);
     await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(1);
     const createdBodies = (await fixtureRequestBodies(page, "voice-channel-create")) as Array<Record<string, unknown>>;
     expect(createdBodies[0]?.mode).toBe("open");
@@ -391,55 +415,53 @@ test.describe("In-place Codex Voice UI — desktop", () => {
       },
     );
 
-    const attemptedMachines: string[] = [];
-    await page.route(/\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions$/u, async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      const body = route.request().postDataJSON() as { action?: string; machineId?: string };
-      if (body.action === "start") {
-        attemptedMachines.push(body.machineId ?? "");
-        const controlId = body.machineId === "machine-workstation" ? "ctrl-fail-1" : "ctrl-ok-2";
-        return route.fulfill({
-          status: 202,
-          contentType: "application/json",
-          body: JSON.stringify({ controlId }),
-        });
-      }
-      return route.fulfill({
-        status: 202,
-        contentType: "application/json",
-        body: JSON.stringify({ controlId: "ctrl-other" }),
-      });
+    await fixtureRule(page, {
+      id: "voice-failover-post",
+      pattern: /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions$/u,
+      method: "POST",
+      responder: {
+        kind: "sequence",
+        responses: [
+          { status: 202, json: { controlId: "ctrl-fail-1" } },
+          { status: 202, json: { controlId: "ctrl-ok-2" } },
+          { status: 202, json: { controlId: "ctrl-other" } },
+        ],
+      },
     });
-    await page.route(/\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u, async (route) => {
-      const url = route.request().url();
-      if (url.endsWith("/ctrl-fail-1")) {
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            controlId: "ctrl-fail-1",
-            status: "failed",
-            error: "workspace routing discovery timed out",
-          }),
-        });
-      }
-      if (url.endsWith("/ctrl-ok-2")) {
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            controlId: "ctrl-ok-2",
-            status: "ready",
-            sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
-          }),
-        });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ controlId: "ctrl-other", status: "events", events: [], nextSeq: 0 }),
-      });
-    });
+    await fixtureJson(
+      page,
+      "voice-failover-get-fail",
+      /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/ctrl-fail-1$/u,
+      {
+        controlId: "ctrl-fail-1",
+        status: "failed",
+        error: "workspace routing discovery timed out",
+      },
+      { method: "GET" },
+    );
+    await fixtureJson(
+      page,
+      "voice-failover-get-ok",
+      /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/ctrl-ok-2$/u,
+      {
+        controlId: "ctrl-ok-2",
+        status: "ready",
+        sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+      },
+      { method: "GET" },
+    );
+    await fixtureJson(
+      page,
+      "voice-failover-get-other",
+      /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/ctrl-other$/u,
+      {
+        controlId: "ctrl-other",
+        status: "events",
+        events: [],
+        nextSeq: 0,
+      },
+      { method: "GET", delayMs: 80 },
+    );
 
     await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
     const header = page.locator(".app-panel-header");
@@ -447,6 +469,13 @@ test.describe("In-place Codex Voice UI — desktop", () => {
 
     const strip = header.getByTestId("codex-voice-control");
     await expect(strip).toHaveAttribute("data-voice-state", "live");
+    const actionBodies = (await fixtureRequestBodies(page, "voice-failover-post")) as Array<{
+      action?: string;
+      machineId?: string;
+    }>;
+    const attemptedMachines = actionBodies
+      .filter((entry) => entry.action === "start")
+      .map((entry) => entry.machineId ?? "");
     expect(attemptedMachines).toEqual(["machine-workstation", "machine-studio-b"]);
 
     await strip.getByTestId("codex-voice-button").click();

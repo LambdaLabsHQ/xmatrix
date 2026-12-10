@@ -163,8 +163,9 @@ function NextStepsList({
         const isNow = running && index === 0;
         if (step.kind === "wait") {
           const { title, detail } = waitText(step, localTime);
+          const waitRemaining = isNow && step.at ? Math.max(0, Date.parse(step.at) - now) : null;
           return (
-            <div key={index} className="flex items-start gap-2 text-[12px] leading-[1.4]">
+            <div key={index} data-step-kind="wait" data-step-state={isNow ? "now" : "next"} className="flex items-start gap-2 text-[12px] leading-[1.4]">
               {step.at ? (
                 <Clock3 className={`mt-[2px] size-3.5 shrink-0 ${isNow ? "text-primary" : "text-muted-foreground/70"}`} aria-hidden="true" />
               ) : (
@@ -173,6 +174,11 @@ function NextStepsList({
               <div className="min-w-0 flex-1">
                 <span className="font-medium text-foreground">{title}</span>
                 {detail && <span className="ml-1.5 text-muted-foreground">{detail}</span>}
+                {waitRemaining !== null && (
+                  <span className="ml-1.5 text-[11px] font-medium text-primary" data-testid="program-step-note">
+                    {waitRemaining > 0 ? `waiting · ${span(waitRemaining)} left` : "waiting"}
+                  </span>
+                )}
               </div>
             </div>
           );
@@ -181,7 +187,7 @@ function NextStepsList({
           const cond = conditionsText(step.conditions);
           const offered = step.verb === "confirm" ? "Yes / No" : step.options.join(" / ");
           return (
-            <div key={index} className="flex items-start gap-2 text-[12px] leading-[1.4]">
+            <div key={index} data-step-kind="ask" data-step-state={isNow ? "now" : "next"} className="flex items-start gap-2 text-[12px] leading-[1.4]">
               <SmallFace of={faceForStepHolder(step.holder)} />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-1.5">
@@ -202,7 +208,7 @@ function NextStepsList({
                 {step.otherwise.length > 0 && (
                   <div className="mt-1 flex flex-col gap-1 border-l border-foreground/10 pl-2.5">
                     {step.otherwise.map((way, wayIdx) => (
-                      <div key={wayIdx} className="text-[11.5px]">
+                      <div key={wayIdx} data-testid="program-step-branch" className="text-[11.5px]">
                         <span className="font-medium text-muted-foreground">{way.when} → </span>
                         {way.steps.length === 1 && (way.steps[0]!.kind === "end" || way.steps[0]!.kind === "again" || way.steps[0]!.kind === "more") ? (
                           <span className="text-foreground/85">
@@ -227,7 +233,7 @@ function NextStepsList({
         }
         if (step.kind === "say") {
           return (
-            <div key={index} className="flex items-start gap-2 text-[12px] leading-[1.4]">
+            <div key={index} data-step-kind="say" data-step-state={isNow ? "now" : "next"} className="flex items-start gap-2 text-[12px] leading-[1.4]">
               <MessageSquare className="mt-[2px] size-3.5 shrink-0 text-muted-foreground/75" aria-hidden="true" />
               <div className="min-w-0 flex-1">
                 <span className="font-medium text-foreground">
@@ -240,7 +246,7 @@ function NextStepsList({
         }
         if (step.kind === "end") {
           return (
-            <div key={index} className="flex items-center gap-2 text-[12px] text-muted-foreground">
+            <div key={index} data-step-kind="end" data-step-state={isNow ? "now" : "next"} className="flex items-center gap-2 text-[12px] text-muted-foreground">
               {step.failed ? <XCircle className="size-3.5 shrink-0 text-destructive" /> : <CheckCircle2 className="size-3.5 shrink-0" />}
               <span>{endText(step)}</span>
             </div>
@@ -248,14 +254,14 @@ function NextStepsList({
         }
         if (step.kind === "again") {
           return (
-            <div key={index} className="flex items-center gap-2 text-[12px] text-muted-foreground">
+            <div key={index} data-step-kind="again" data-step-state={isNow ? "now" : "next"} className="flex items-center gap-2 text-[12px] text-muted-foreground">
               <Repeat2 className="size-3.5 shrink-0" />
               <span>{againText(step)}</span>
             </div>
           );
         }
         return (
-          <div key={index} className="text-[11.5px] text-muted-foreground">
+          <div key={index} data-step-kind="more" data-step-state={isNow ? "now" : "next"} className="text-[11.5px] text-muted-foreground">
             …and on from there
           </div>
         );

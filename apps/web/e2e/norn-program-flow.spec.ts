@@ -55,22 +55,22 @@ test("a program's message draws the program as its flow: what it waits for now, 
   await fixtureJson(page, "multi-program", "**/api/xmatrix/spaces/*/norn-programs/multi", { program: multiFirst, programs: [multiFirst, multiSecond] });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
   const flow = page.getByTestId("message-program-flow").first();
-  await expect(flow.locator(".program-flow-step").first()).toHaveAttribute("data-kind", "wait", { timeout: 20_000 });
+  const waitStep = flow.locator("[data-step-kind='wait']").first();
+  await expect(waitStep).toHaveAttribute("data-step-state", "now", { timeout: 20_000 });
   // Where it stands now is its first step, with the time that is left.
-  await expect(flow.locator(".program-flow-step").first()).toHaveAttribute("data-state", "now");
-  await expect(flow.locator(".program-flow-step").first().locator(".program-flow-note")).toHaveText("waiting · 3 d left");
+  await expect(waitStep.getByTestId("program-step-note")).toHaveText("waiting · 3 d left");
   // What is asked is read in full, where its code is one long line; asked again of someone else it is not repeated.
-  const asked = flow.locator(".program-flow-steps").first().locator("> .program-flow-step[data-kind=ask]");
-  await expect(asked.locator("> .program-flow-body > .program-flow-head .program-flow-title")).toHaveText("auto");
-  await expect(asked.locator("> .program-flow-body > .program-flow-text")).toContainText("delete the cleanup job once nothing is.");
-  const branch = asked.locator("> .program-flow-body > .program-flow-branch");
-  await expect(branch.locator("> .program-flow-when")).toHaveText("otherwise");
-  await expect(branch.locator(".program-flow-title").first()).toHaveText("claude");
-  await expect(branch.locator(".program-flow-text").first()).toHaveText("the same request");
-  await expect(flow.locator(".program-flow-steps").first().locator("> .program-flow-step").last()).toContainText("Ends with the answer");
-  // The flow stands over the program's text; text that is only shown has no flow.
+  const asked = flow.locator("[data-step-kind='ask']").first();
+  await expect(asked).toContainText("auto");
+  await expect(asked).toContainText("delete the cleanup job once nothing is.");
+  const branch = asked.getByTestId("program-step-branch").first();
+  await expect(branch).toContainText("otherwise");
+  await expect(branch.locator("[data-step-kind='ask']").first()).toContainText("claude");
+  await expect(branch.locator("[data-step-kind='ask']").first()).toContainText("the same request");
+  await expect(flow.locator("[data-step-kind='end']").last()).toContainText("Ends with the answer");
+  // The flow stands attached to the program's text; text that is only shown has no flow.
   await expect(page.locator('[id="message:norn-page:once"] .message-code-block')).toContainText("after(2026-11-17T02:00:00Z)");
-  await expect(page.locator('[id="message:shown"] .program-flow')).toHaveCount(0);
+  await expect(page.locator('[id="message:shown"] [data-testid="message-program-flow"]')).toHaveCount(0);
   await expect(page.locator('[id="message:shown"] .message-code-block')).toContainText("shown only");
   // Multi-program message: two flows for the two `norn run` blocks, none for the display-only `norn` snippet.
   const multiFlows = page.locator('[id="message:multi"] [data-testid="message-program-flow"]');
