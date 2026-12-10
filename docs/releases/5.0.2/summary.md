@@ -1,0 +1,1 @@
+xMatrix 5.0.2 launches the redesigned xMatrix 5.0 website across all six locales on `xmatrix.page`, adds canonical `xmatrix.page` short-slug public share links, refines paper-editorial Norn traces and connector cards, and fixes new-Flow draft isolation and mobile bottom-bar visibility.
