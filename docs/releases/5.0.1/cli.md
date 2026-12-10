@@ -1,0 +1,1 @@
+- **Aligned 5.0.1 CLI and daemon release.** Publishes `5.0.1` binaries across macOS, Linux, and Windows supporting the live-document channel contract, block evaluation traces, and normalized handshake capabilities.

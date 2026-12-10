@@ -1,0 +1,1 @@
+- **Aligned 5.0.1 full-platform build.** Publishes signed macOS and Windows installers at `5.0.1` alongside Web and CLI.
