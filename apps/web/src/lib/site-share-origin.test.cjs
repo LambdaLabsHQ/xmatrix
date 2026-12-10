@@ -31,6 +31,44 @@ test("siteAddressOrigin maps the deployed app origin to its paired site origin a
   assert.equal(siteAddressOrigin(), "http://localhost:3000");
 });
 
+test("beta deployment maps beta app and beta site share links to the production share site origin", (t) => {
+  const previousWindow = globalThis.window;
+  const prevApp = process.env.NEXT_PUBLIC_APP_URL;
+  const prevSite = process.env.NEXT_PUBLIC_SITE_URL;
+  const prevShare = process.env.NEXT_PUBLIC_SHARE_SITE_URL;
+  t.after(() => {
+    globalThis.window = previousWindow;
+    if (prevApp === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+    else process.env.NEXT_PUBLIC_APP_URL = prevApp;
+    if (prevSite === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = prevSite;
+    if (prevShare === undefined) delete process.env.NEXT_PUBLIC_SHARE_SITE_URL;
+    else process.env.NEXT_PUBLIC_SHARE_SITE_URL = prevShare;
+    delete require.cache[require.resolve("./site-url.ts")];
+    delete require.cache[require.resolve("./app-address.ts")];
+  });
+
+  process.env.NEXT_PUBLIC_APP_URL = "https://beta.xmatrix.sh";
+  process.env.NEXT_PUBLIC_SITE_URL = "https://beta.xmatrix.page";
+  process.env.NEXT_PUBLIC_SHARE_SITE_URL = "https://xmatrix.page";
+  delete require.cache[require.resolve("./site-url.ts")];
+  delete require.cache[require.resolve("./app-address.ts")];
+  const betaAddress = require("./app-address.ts");
+
+  delete globalThis.window;
+  assert.equal(betaAddress.siteAddressOrigin(), "https://xmatrix.page");
+
+  globalThis.window = { location: { origin: "https://beta.xmatrix.sh", search: "" } };
+  assert.equal(betaAddress.appAddressOrigin(), "https://beta.xmatrix.sh");
+  assert.equal(betaAddress.siteAddressOrigin(), "https://xmatrix.page");
+
+  globalThis.window = { location: { origin: "https://beta.xmatrix.page", search: "" } };
+  assert.equal(betaAddress.siteAddressOrigin(), "https://xmatrix.page");
+
+  globalThis.window = { location: { origin: "http://localhost:3000", search: "" } };
+  assert.equal(betaAddress.siteAddressOrigin(), "http://localhost:3000");
+});
+
 test("publicReaderMetadata declares canonical and og:url for published pages and flows, and noindex for private ones", () => {
   const loaded = { page: { title: "Roadmap", spaceName: "Lambda Labs", body: "# Roadmap\n\nShip on xmatrix.page.\n" } };
   const summary = () => "Ship on xmatrix.page.";

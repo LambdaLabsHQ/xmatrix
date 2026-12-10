@@ -4,6 +4,7 @@ import {
   PUBLIC_SHARE_ID_LENGTH,
   isValidPublicShareId,
   normalizePublicSlug,
+  sha256Hex,
   type PublicShareKind,
 } from "@xmatrix/protocol";
 import type { AuthorityDatabase } from "./contracts.js";
@@ -67,6 +68,84 @@ export function resolvePublicSlugUpdate(
   return { hasUpdate: true, slug: normalized };
 }
 
+export interface PublicShareHead {
+  readonly publicId: string;
+  readonly canonicalSegment: string;
+  readonly etag: string;
+}
+
+export interface PublicPageEtagInput {
+  readonly publicId: string | null;
+  readonly publicSlug: string | null;
+  readonly title: string;
+  readonly headRevision: number;
+  readonly version: number;
+  readonly updatedAt: string;
+  readonly spaceName: string;
+  readonly openToJoin: boolean;
+  readonly children: readonly {
+    readonly pageId: string;
+    readonly publicId: string | null;
+    readonly publicSlug: string | null;
+    readonly version: number;
+    readonly headRevision: number;
+  }[];
+}
+
+export interface PublicChannelEtagInput {
+  readonly publicId: string | null;
+  readonly publicSlug: string | null;
+  readonly title: string;
+  readonly version: number;
+  readonly updatedAt: string;
+  readonly spaceName: string;
+  readonly messageCount: number;
+  readonly versionSum: string;
+  readonly maxSequence: number;
+  readonly maxMessageUpdatedAt: string;
+}
+
+/** Deterministic strong ETag shared by public page `GET` and `HEAD` responses. */
+export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<string> {
+  const digest = await sha256Hex(JSON.stringify([
+    1,
+    input.publicId ?? "",
+    input.publicSlug ?? "",
+    input.title,
+    input.headRevision,
+    input.version,
+    input.updatedAt,
+    input.spaceName,
+    input.openToJoin,
+    input.children.map((child) => [
+      child.pageId,
+      child.publicId ?? "",
+      child.publicSlug ?? "",
+      child.version,
+      child.headRevision,
+    ]),
+  ]));
+  return `"p1-${digest.slice(0, 24)}"`;
+}
+
+/** Deterministic strong ETag shared by public channel `GET` and `HEAD` responses. */
+export async function buildPublicChannelEtag(input: PublicChannelEtagInput): Promise<string> {
+  const digest = await sha256Hex(JSON.stringify([
+    1,
+    input.publicId ?? "",
+    input.publicSlug ?? "",
+    input.title,
+    input.version,
+    input.updatedAt,
+    input.spaceName,
+    input.messageCount,
+    input.versionSum,
+    input.maxSequence,
+    input.maxMessageUpdatedAt,
+  ]));
+  return `"f1-${digest.slice(0, 24)}"`;
+}
+
 /**
  * Global cross-shard directory for canonical public share links (`/p/<slug>-<publicId>`
  * and `/f/<slug>-<publicId>`). Routes an opaque `publicId` to `(spaceId, targetId)` in
@@ -83,7 +162,9 @@ export class PostgresPublicShareRouteDirectory {
   ): Promise<PublicShareRoute | null> {
     const publicId = typeof rawPublicId === "string" ? rawPublicId.trim().toLowerCase() : "";
     if (!isValidPublicShareId(publicId)) return null;
-    return this.directoryDatabase.transaction({
+    const cached = this.directoryDatabase.placementHints?.getPublicShareRoute(kind, publicId);
+    if (cached) return cached;
+    const resolved = await this.directoryDatabase.transaction({
       requestId: boundedDatabaseIdentifier(context.requestId, "requestId"),
       operation: context.operation,
       statement: "single_read",
@@ -106,6 +187,10 @@ export class PostgresPublicShareRouteDirectory {
         targetId: boundedDatabaseIdentifier(row.target_id, "targetId"),
       });
     });
+    if (resolved) {
+      this.directoryDatabase.placementHints?.rememberPublicShareRoute(resolved);
+    }
+    return resolved;
   }
 
   /**
@@ -146,7 +231,15 @@ export class PostgresPublicShareRouteDirectory {
           });
           return rows[0]?.public_id ?? null;
         });
-        if (publicId && isValidPublicShareId(publicId)) return publicId;
+        if (publicId && isValidPublicShareId(publicId)) {
+          this.directoryDatabase.placementHints?.rememberPublicShareRoute(Object.freeze({
+            publicId,
+            kind: input.kind,
+            spaceId,
+            targetId,
+          }));
+          return publicId;
+        }
       } catch (error) {
         if (isUniqueViolation(error) && attempt + 1 < MAX_MINT_ATTEMPTS) continue;
         throw error;

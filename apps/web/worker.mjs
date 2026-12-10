@@ -1,4 +1,11 @@
 import handler from "./.open-next/worker.js";
+import {
+  buildConditionalHtmlResponse,
+  finalizeAndCachePublicShareResponse,
+  isPlainHtmlNavigation,
+  matchPublicShareCacheTarget,
+  tryServeRevalidatedPublicShare,
+} from "./public-share-cache.mjs";
 import { serveReleaseAssetFromWorker } from "./release-download.mjs";
 import { siteOriginRedirect } from "./site-host.mjs";
 export * from "./.open-next/worker.js";
@@ -7,19 +14,7 @@ const CANONICAL_APP_SHELL_RE =
   /^\/app(?:\/[^/]+(?:\/(?:activity|admin|agents|apps|automation|channels(?:\/[^/]+)?|local|machines|more|pages|profile|projects|search|security|settings|status|team))?)?$/;
 
 function isPlainHtmlShellNavigation(request, pathname) {
-  if (request.method !== "GET" && request.method !== "HEAD") return false;
-  if (!CANONICAL_APP_SHELL_RE.test(pathname)) return false;
-  return !request.headers.has("rsc") &&
-    !request.headers.has("next-router-prefetch") &&
-    !request.headers.has("next-router-state-tree") &&
-    !request.headers.has("next-router-segment-prefetch");
-}
-
-function etagMatches(ifNoneMatch, etag) {
-  if (!ifNoneMatch || !etag) return false;
-  const clean = (value) => value.trim().replace(/^W\//i, "").replace(/^"|"$/g, "");
-  const target = clean(etag);
-  return ifNoneMatch.split(",").some((candidate) => candidate.trim() === "*" || clean(candidate) === target);
+  return CANONICAL_APP_SHELL_RE.test(pathname) && isPlainHtmlNavigation(request);
 }
 
 // Settled-only isolate cache (never holds an in-flight Promise) for the single
@@ -29,15 +24,7 @@ function etagMatches(ifNoneMatch, etag) {
 let settledAppShell = null;
 
 function buildAppShellResponse(entry, request) {
-  const headers = new Headers(entry.headers);
-  if (entry.etag && etagMatches(request.headers.get("if-none-match"), entry.etag)) {
-    headers.delete("content-length");
-    return new Response(null, { status: 304, headers });
-  }
-  return new Response(request.method === "HEAD" ? null : entry.body, {
-    status: 200,
-    headers,
-  });
+  return buildConditionalHtmlResponse(request, new Headers(entry.headers), entry.body, entry.etag);
 }
 
 function escapeHtmlAttr(value) {
@@ -112,7 +99,13 @@ export default {
     const releaseAsset = await serveReleaseAssetFromWorker(request, url, env, ctx);
     if (releaseAsset) return releaseAsset;
     const isShellNav = isPlainHtmlShellNavigation(request, url.pathname);
-    if (request.method === "GET" || request.method === "HEAD") {
+    const isPublicSharePath = url.pathname.startsWith("/p/") || url.pathname.startsWith("/f/");
+    const publicShareTarget = isPublicSharePath ? matchPublicShareCacheTarget(request, url, env) : null;
+    if (publicShareTarget) {
+      const cachedPublic = await tryServeRevalidatedPublicShare(request, publicShareTarget, ctx);
+      if (cachedPublic) return cachedPublic;
+    }
+    if (!isPublicSharePath && (request.method === "GET" || request.method === "HEAD")) {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) {
         // Only content-addressed files can outlive a Web deployment: Next's
@@ -156,6 +149,9 @@ export default {
       response = revalidated;
     }
     response = await withRuntimeReleaseMeta(response, env, request.method);
+    if (publicShareTarget) {
+      response = await finalizeAndCachePublicShareResponse(request, response, publicShareTarget, ctx);
+    }
     if (
       isShellNav &&
       request.method === "GET" &&

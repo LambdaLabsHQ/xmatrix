@@ -17,6 +17,15 @@ export const publicSiteUrl = new URL(
   process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://xmatrix.page",
 );
 
+/**
+ * Production public site origin for shareable links copied from the app (`NEXT_PUBLIC_SHARE_SITE_URL`).
+ * On beta Web (`beta.xmatrix.sh`), copied public share links still point to the production site origin
+ * (`https://xmatrix.page`) so shared URLs are permanent, indexable, and never trapped on `beta.xmatrix.page`.
+ */
+export const shareSiteUrl = new URL(
+  process.env.NEXT_PUBLIC_SHARE_SITE_URL || publicSiteUrl.href,
+);
+
 /** Resolve a public site path against the configured public site origin. */
 export function siteHref(path: `/${string}` = "/"): string {
   return new URL(path, publicSiteUrl).href;

@@ -63,6 +63,7 @@ test("renders deployment identity from the profile and env references", () => {
     account_id: "0123456789abcdef0123456789abcdef",
     main: "worker.mjs",
     routes: [{ pattern: "acme.example", custom_domain: true }],
+    vars: { XMATRIX_HUB_ORIGIN: "https://hub.acme.example" },
   });
   assert.equal(profileEnvironment(resolved).NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.example");
 });
@@ -115,6 +116,7 @@ test("a beta release deploys its own Worker at the beta origin and builds for it
     workers_dev: false,
     preview_urls: false,
     routes: [{ pattern: "beta.acme.example", custom_domain: true }],
+    vars: { XMATRIX_HUB_ORIGIN: "https://hub.acme.example" },
   });
   assert.equal(renderWebConfig(base, resolved).name, "acme-web", "the stable Web is unchanged");
 
@@ -143,12 +145,15 @@ test("a site origin is the stable Web's second domain, outside the cookie domain
   assert.deepEqual(stable.vars, {
     XMATRIX_APP_ORIGIN: "https://acme.example",
     XMATRIX_SITE_ORIGIN: "https://acme-site.example",
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.example",
   });
   const betaWeb = renderWebConfig(base, resolved, "web-beta");
   assert.deepEqual(betaWeb.routes, [{ pattern: "beta.acme.example", custom_domain: true }],
     "the stable Web's site origin is never the beta Web's");
-  assert.equal("vars" in betaWeb, false);
-  assert.equal("vars" in renderWebConfig(base, resolveProfile(profile(), env)), false);
+  assert.deepEqual(betaWeb.vars, { XMATRIX_HUB_ORIGIN: "https://hub.acme.example" });
+  assert.deepEqual(renderWebConfig(base, resolveProfile(profile(), env)).vars, {
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.example",
+  });
 
   const sha = "a".repeat(40);
   const withRelease = renderWebConfig(base, resolved, "web-beta", {
@@ -157,6 +162,7 @@ test("a site origin is the stable Web's second domain, outside the cookie domain
     releaseVersion: "4.16.1-beta.386",
   });
   assert.deepEqual(withRelease.vars, {
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.example",
     XMATRIX_WEB_BUILD_ID: sha,
     XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.386",
     XMATRIX_RELEASE_VERSION: "4.16.1-beta.386",
@@ -198,14 +204,19 @@ test("a beta Web serves the site at a site origin of its own, and builds for it"
   assert.deepEqual(hosts("web-beta"), ["beta.acme.example", "beta.acme-site.example"]);
   assert.deepEqual(hosts("web"), ["acme.example", "acme-site.example"], "the stable Web is unchanged");
   // worker.mjs sends anything but the site at the beta site origin to the beta app, where the session is.
-  assert.deepEqual(renderWebConfig(base, resolved, "web-beta").vars,
-    { XMATRIX_APP_ORIGIN: "https://beta.acme.example", XMATRIX_SITE_ORIGIN: sites.beta });
+  assert.deepEqual(renderWebConfig(base, resolved, "web-beta").vars, {
+    XMATRIX_APP_ORIGIN: "https://beta.acme.example",
+    XMATRIX_SITE_ORIGIN: sites.beta,
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.example",
+  });
 
   const built = profileEnvironment(resolved, "web-beta");
   assert.equal(built.NEXT_PUBLIC_SITE_URL, sites.beta);
+  assert.equal(built.NEXT_PUBLIC_SHARE_SITE_URL, sites.stable, "beta share links always point to the production site origin");
   assert.equal(built.NEXT_PUBLIC_APP_URL, "https://beta.acme.example", "sign-in stays at the beta app");
   assert.equal(built.NEXT_PUBLIC_XMATRIX_WEB_CHANNEL, "beta", "the channel keeps every beta origin out of search");
   assert.equal(profileEnvironment(resolved).NEXT_PUBLIC_SITE_URL, sites.stable);
+  assert.equal(profileEnvironment(resolved).NEXT_PUBLIC_SHARE_SITE_URL, sites.stable);
   assert.equal(Object.values(renderHubConfig(hubBase, resolved).vars).includes(sites.beta), false, "the Hub trusts only the apps");
 
   for (const origin of ["https://acme.example", "https://hub.acme.example", "https://beta.acme.example", sites.stable]) {

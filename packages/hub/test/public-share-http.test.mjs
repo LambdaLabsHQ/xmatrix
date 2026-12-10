@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  etagMatchesHeader,
+  publicShareHeadResponse,
+  publicShareHeaders,
+} from "../src/public-share-http.ts";
+
+test("etagMatchesHeader matches exact, weak, comma-separated, and wildcard tokens", () => {
+  const etag = `"p1-0123456789abcdef01234567"`;
+  assert.equal(etagMatchesHeader(etag, etag), true);
+  assert.equal(etagMatchesHeader(`W/${etag}`, etag), true);
+  assert.equal(etagMatchesHeader(`"other", ${etag}`, etag), true);
+  assert.equal(etagMatchesHeader("*", etag), true);
+  assert.equal(etagMatchesHeader(`"p1-ffffffffffffffffffffffff"`, etag), false);
+  assert.equal(etagMatchesHeader(null, etag), false);
+});
+
+test("publicShareHeadResponse answers 304 on ETag match and 200 on mismatch with canonical segment and server-timing", () => {
+  const etag = `"p1-0123456789abcdef01234567"`;
+  const hit = publicShareHeadResponse(etag, {
+    etag,
+    canonicalSegment: "roadmap-1s84ff2bfjfv",
+    startedAt: Date.now() - 5,
+  });
+  assert.equal(hit.status, 304);
+  assert.equal(hit.headers.get("etag"), etag);
+  assert.equal(hit.headers.get("x-xmatrix-canonical-segment"), "roadmap-1s84ff2bfjfv");
+  assert.equal(hit.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+  assert.match(hit.headers.get("server-timing") ?? "", /^hub-head;dur=\d+$/u);
+
+  const stale = publicShareHeadResponse(`"p1-old"`, {
+    etag,
+    canonicalSegment: "roadmap-1s84ff2bfjfv",
+    startedAt: Date.now(),
+  });
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get("etag"), etag);
+});
+
+test("publicShareHeaders omits empty canonicalSegment and records stage timing", () => {
+  const headers = publicShareHeaders({
+    etag: `"f1-aaaaaaaaaaaaaaaaaaaaaaaa"`,
+    canonicalSegment: "",
+    stage: "hub-read",
+    startedAt: Date.now() - 12,
+  });
+  assert.equal(headers.etag, `"f1-aaaaaaaaaaaaaaaaaaaaaaaa"`);
+  assert.equal("x-xmatrix-canonical-segment" in headers, false);
+  assert.match(headers["server-timing"] ?? "", /^hub-read;dur=\d+$/u);
+});

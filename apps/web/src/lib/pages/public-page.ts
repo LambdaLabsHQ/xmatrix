@@ -46,14 +46,22 @@ export function nonPublicReaderAppRedirect(requestHost: string | null | undefine
   return host === siteUrl.host.toLowerCase() ? new URL(path, appUrl).href : null;
 }
 
+export type PublicPageLoaded = {
+  page: PublicPage;
+  present: PublicPagePresent[];
+  etag?: string | null;
+};
+
 async function loadPublicDocument(route: string, label: string):
-  Promise<{ page: PublicPage; present: PublicPagePresent[] } | null> {
+  Promise<PublicPageLoaded | null> {
   // open-next.config.ts uses a read-only static-assets incremental cache; a Next
   // fetch `revalidate` tries to write back into it and errors on every hit.
   const response = await fetch(withRoute(serverHubUrl(), route), { cache: "no-store" });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`${label} unavailable (${response.status})`);
-  return response.json() as Promise<{ page: PublicPage; present: PublicPagePresent[] }>;
+  const payload = await response.json() as { page: PublicPage; present: PublicPagePresent[] };
+  const etag = response.headers.get("etag")?.trim();
+  return etag ? { ...payload, etag } : payload;
 }
 
 /**
@@ -61,7 +69,7 @@ async function loadPublicDocument(route: string, label: string):
  * is rendered for search engines and link previews; null when it is not public.
  */
 export async function loadPublicPage(spaceId: string, pageId: string):
-  Promise<{ page: PublicPage; present: PublicPagePresent[] } | null> {
+  Promise<PublicPageLoaded | null> {
   return loadPublicDocument(
     `/api/public/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}`,
     "public page",
@@ -70,7 +78,7 @@ export async function loadPublicPage(spaceId: string, pageId: string):
 
 /** A published page addressed by its immutable 12-char `publicId`; null when not public. */
 export async function loadPublicPageById(publicId: string):
-  Promise<{ page: PublicPage; present: PublicPagePresent[] } | null> {
+  Promise<PublicPageLoaded | null> {
   return loadPublicDocument(
     `/api/public/pages/${encodeURIComponent(publicId)}`,
     "public page",
@@ -79,7 +87,7 @@ export async function loadPublicPageById(publicId: string):
 
 /** A published Flow as anyone reads it at `/f/<space>/<channel>`; null when it is not public. */
 export async function loadPublicChannel(spaceId: string, channelId: string):
-  Promise<{ page: PublicPage; present: PublicPagePresent[] } | null> {
+  Promise<PublicPageLoaded | null> {
   return loadPublicDocument(
     `/api/public/spaces/${encodeURIComponent(spaceId)}/channels/${encodeURIComponent(channelId)}`,
     "public flow",
@@ -88,7 +96,7 @@ export async function loadPublicChannel(spaceId: string, channelId: string):
 
 /** A published Flow addressed by its immutable 12-char `publicId`; null when not public. */
 export async function loadPublicChannelById(publicId: string):
-  Promise<{ page: PublicPage; present: PublicPagePresent[] } | null> {
+  Promise<PublicPageLoaded | null> {
   return loadPublicDocument(
     `/api/public/channels/${encodeURIComponent(publicId)}`,
     "public flow",
