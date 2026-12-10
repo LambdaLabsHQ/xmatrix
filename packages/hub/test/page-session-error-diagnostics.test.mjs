@@ -203,7 +203,7 @@ test("RelayPageSession.commitPending skips Sentry for answered page_body_too_lar
       factsSyncing: Promise.resolve(),
       session: {
         async commit() {
-          throw new db.PageControlError("page_body_too_large", 413, "A page is at most 256 KiB of markdown");
+          throw new db.PageControlError("page_body_too_large", 413, "A page is at most 16 MiB of markdown");
         },
       },
     });

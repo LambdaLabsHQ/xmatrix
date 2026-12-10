@@ -1,10 +1,11 @@
+import { PAGE_BODY_SAFETY_MAX_MIB } from "@xmatrix/protocol";
 import type { PageSessionNotice } from "@/lib/pages/page-client";
 
 const PAGE_SERVER_OUTDATED_NOTICE =
   "Live editing is being updated; the page will open for editing in a moment.";
 
 const SESSION_ERROR_NOTICES: Readonly<Record<string, string>> = {
-  page_body_too_large: "This page is over 256 KiB.",
+  page_body_too_large: `This page is over ${PAGE_BODY_SAFETY_MAX_MIB} MiB.`,
   credits_exhausted:
     "This Space has used this month's Agent credits; an Agent's edit is saved once someone edits the page or credits return.",
   payment_required:

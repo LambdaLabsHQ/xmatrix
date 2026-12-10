@@ -93,10 +93,11 @@ function createShardedHarness({
   let currentBody = canonicalPageMarkdown(reassemblePageMarkdownFromBlocks(currentBlocks));
   let flagOn = shardsEnabled;
 
-  // Simulated DO storage: "state" + "block:<id>" + "docChunk:<idx>"
+  // Simulated DO storage: "state" + "block:<id>" + "docChunk:<idx>" + "baseBodyChunk:<idx>"
   let storedState = null;
   const storedShards = new Map();
   const storedDocChunks = new Map();
+  const storedBaseBodyChunks = new Map();
   const persistEvents = [];
   const clients = new Map();
   const closedConnections = [];
@@ -173,14 +174,29 @@ function createShardedHarness({
               }
               return out;
             },
+            loadBaseBodyChunks: async (count) => {
+              const out = [];
+              for (let i = 0; i < count; i++) {
+                const chunk = storedBaseBodyChunks.get(i);
+                if (!chunk) return null;
+                out.push(chunk);
+              }
+              return out;
+            },
           }
         : {}),
-      persist: async (state, shardDelta, docChunks) => {
+      persist: async (state, shardDelta, docChunks, baseBodyChunks) => {
         if (docChunks && docChunks.length > 0) {
           storedDocChunks.clear();
           docChunks.forEach((chunk, index) => storedDocChunks.set(index, chunk));
         } else if (enableDocChunks) {
           storedDocChunks.clear();
+        }
+        if (baseBodyChunks && baseBodyChunks.length > 0) {
+          storedBaseBodyChunks.clear();
+          baseBodyChunks.forEach((chunk, index) => storedBaseBodyChunks.set(index, chunk));
+        } else if (enableDocChunks) {
+          storedBaseBodyChunks.clear();
         }
         storedState = state;
         if (shardDelta) {
@@ -274,6 +290,7 @@ function createShardedHarness({
     getStoredState: () => storedState,
     storedShards,
     storedDocChunks,
+    storedBaseBodyChunks,
     closedConnections,
     persistEvents,
     setFlagOn: (value) => { flagOn = value; },
@@ -694,4 +711,69 @@ test("same-lineage client on an initially empty page still syncs offline edits c
   assert.equal(h.closedConnections.length, 0, "same-lineage empty-page client must not be false-positive rejected");
   assert.ok(reconnected.markdown().includes("Server content"));
   assert.ok(reconnected.markdown().includes("Alice offline line"));
+});
+
+test("chunked base.body persistence keeps DO state small and restores base across hibernation", async () => {
+  const h = createShardedHarness({ monolithicUpdateLimitBytes: 16, enableDocChunks: true });
+  const { session: session1 } = await h.openEditor("alice");
+
+  const stored = h.getStoredState();
+  assert.equal(stored.base.body, "", "oversized base.body must be stored in baseBodyChunk:* instead of inline state");
+  assert.ok(stored.baseBodyChunkCount >= 1);
+  assert.equal(h.storedBaseBodyChunks.size, stored.baseBodyChunkCount);
+
+  session1.destroy();
+  const session2 = h.newSession();
+  await session2.ensureLoaded(human("alice"), stored);
+  assert.equal(session2.markdown(), INITIAL_BODY);
+  assert.equal(session2.hasPendingEdits, false);
+});
+
+test("pre-#2920 duplicated live Y.Doc in DO storage self-heals on load and never corrupts subsequent submitEdit", async () => {
+  const longLines = Array.from(
+    { length: 40 },
+    (_, i) => `- Entry ${i + 1}: NomadCafe release verification note for city ${i + 1} with Wi-Fi and outlets.`,
+  );
+  const baseBody = `# NomadCafe\n\n## Status\n\n${longLines.join("\n")}\n\n## Decisions\n\n- Keep pages unbounded.\n`;
+  const longBlocks = splitPageMarkdownToBlocks(baseBody).map((block, index) => ({
+    blockId: `blk-${index}`,
+    position: String.fromCharCode(65 + Math.floor(index / 26)) + String.fromCharCode(65 + (index % 26)),
+    localSequence: index + 1,
+    headingSlug: block.headingSlug,
+    entityVersion: 1,
+    blockKind: block.nodeType === "heading" ? "heading" : "prose",
+    contentHash: `h-${index}`,
+    body: block.body,
+  }));
+  const h = createShardedHarness({ blocks: longBlocks, storageMode: "legacy", shardsEnabled: false, enableDocChunks: true });
+
+  // Build a corrupted persisted Y.Doc containing two copies of the whole page plus a stale pending editor.
+  const corruptedDoc = new Y.Doc();
+  cleanups.push(() => corruptedDoc.destroy());
+  setPageFragmentMarkdown(
+    corruptedDoc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT),
+    `${baseBody}\n${baseBody}`,
+    "corrupt",
+  );
+  const corruptedState = {
+    base: { revision: 1, body: baseBody, agentSuggestOnly: false, storageMode: "legacy" },
+    update: Y.encodeStateAsUpdate(corruptedDoc),
+    editors: [{ principal: human("alice"), seq: 1 }],
+    editSeq: 1,
+  };
+
+  const session = h.newSession();
+  await session.ensureLoaded(human("alice"), corruptedState);
+  assert.equal(session.rebuiltFromMarkdown, true, "healing a duplicated live doc must flag lineage rebuild");
+  assert.equal(session.hasPendingEdits, false, "healed session must clear stale corrupted pending edits");
+  assert.equal(session.markdown(), canonicalPageMarkdown(baseBody));
+
+  // Subsequent section/whole edit commits cleanly without duplicating the page.
+  const updatedBody = baseBody.replace("- Keep pages unbounded.", "- Keep pages unbounded.\n- Auto-heal pre-#2920 doubled sessions.");
+  await session.submitEdit(
+    { kind: "agent", id: "agent-1", label: "antigravity:1", ownerUserId: "alice" },
+    { baseRevision: 1, body: updatedBody, conversationIds: ["conv-1"] },
+  );
+  assert.equal(session.markdown().split("# NomadCafe").length - 1, 1, "heading must appear once after edit");
+  assert.ok(session.markdown().includes("Auto-heal pre-#2920 doubled sessions."));
 });

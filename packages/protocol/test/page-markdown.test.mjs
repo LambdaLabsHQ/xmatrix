@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { gitHubFileReferenceFrom, gitHubFileReferenceHref, gitHubFileReferences, gitHubFileUrl, mergePageConverging, mergePageText, mergePageWords, pageBlockAt, pageBlocks, pageChangeGist, pageChangedBlocks, pageHeadingSlug, pageOutline, pageRemovedSections, pageSection, parseGitHubFileReference, replacePageSection } from "../dist/index.js";
+import { gitHubFileReferenceFrom, gitHubFileReferenceHref, gitHubFileReferences, gitHubFileUrl, isDuplicatedFullPageCorruption, mergePageConverging, mergePageText, mergePageWords, pageBlockAt, pageBlocks, pageChangeGist, pageChangedBlocks, pageHeadingSlug, pageOutline, pageRemovedSections, pageSection, parseGitHubFileReference, replacePageSection } from "../dist/index.js";
 
 const page = `Intro line
 # Relay Storage
@@ -393,4 +393,31 @@ test("mergePageConverging and mergePageWords stay bounded on huge CJK overlappin
   assert.ok(elapsedMs < 2_000, `oversized CJK merge took ${elapsedMs}ms`);
   assert.deepEqual(mergePageWords(base, ours, theirs), { ok: false, conflicts: 1 });
   assert.deepEqual(mergePageWords(base, ours, theirs, "ours"), { ok: true, text: ours });
+});
+
+test("isDuplicatedFullPageCorruption flags pre-#2920 full-page doubling without false positives on real edits", () => {
+  const uniqueBase = [
+    "# NomadCafe",
+    "",
+    ...Array.from({ length: 40 }, (_, i) => `- Entry ${i + 1}: distinctive record about city #${i + 1} with wifi and outlets details.`),
+    "",
+  ].join("\n");
+  assert.ok(uniqueBase.length > 2_048);
+
+  // Exact and near-exact full-document duplications (e.g. foreign Y.Doc lineage merge) are detected.
+  assert.equal(isDuplicatedFullPageCorruption(uniqueBase, `${uniqueBase}\n${uniqueBase}`), true);
+  const slightlyEditedCopy = uniqueBase.replace("Entry 1:", "Entry 1 (updated):");
+  assert.equal(isDuplicatedFullPageCorruption(uniqueBase, `${uniqueBase}\n${slightlyEditedCopy}`), true);
+
+  // Legitimate large additions with brand-new content are NOT flagged.
+  const brandNewAdditions = Array.from({ length: 60 }, (_, i) => `- Brand new section item ${i + 1}: fresh notes from today's release.`).join("\n");
+  assert.equal(isDuplicatedFullPageCorruption(uniqueBase, `${uniqueBase}\n${brandNewAdditions}`), false);
+
+  // Copying a single small section inside a large page is NOT flagged.
+  const partialCopy = uniqueBase.split("\n").slice(0, 10).join("\n");
+  assert.equal(isDuplicatedFullPageCorruption(uniqueBase, `${uniqueBase}\n${partialCopy}`), false);
+
+  // Tiny pages under the minimum threshold are NOT flagged.
+  const tiny = "# Short\n\n- just a small note line here\n";
+  assert.equal(isDuplicatedFullPageCorruption(tiny, `${tiny}\n${tiny}`), false);
 });
