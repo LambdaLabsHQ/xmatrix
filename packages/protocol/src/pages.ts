@@ -38,6 +38,21 @@ export interface PageSummary {
   summary?: { text: string; revision: number; at: string } | null;
   /** In the tree: the newest revision this reader has had on screen; null before they first open the page, or for a Run. */
   readRevision?: number | null;
+  /** When the page's head content revision was written (unaffected by reparenting or moves). */
+  lastEditedAt?: string | null;
+  /** Who wrote the page's head content revision. */
+  lastEditedBy?: PageAuthor[];
+  /** Newest recorded outcome from `page_results` for this page, when one exists. */
+  latestResult?: PageLatestResult | null;
+}
+
+/** Newest recorded change outcome for a page, carried alongside its summary in list views. */
+export interface PageLatestResult {
+  revision: number;
+  kind: PageResultKind;
+  text: string;
+  block: { id: string; title: string } | null;
+  createdAt: string;
 }
 
 export interface PageAuthor {

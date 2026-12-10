@@ -210,23 +210,21 @@ for (const width of [1280, 393]) {
       await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     }
     const tree = browser.getByTestId(width < 768 ? "page-list" : "page-tree");
-    if (width < 768) {
-      const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
-      await expect(row("Current")).toContainText("Ready to ship");
-      await expect(row("Current").locator("strong")).toHaveText("Ready");
-      await expect(row("Outdated")).toContainText("Edited");
-      await expect(row("Missing")).toContainText("Edited");
-      await expect(row("Reading")).toContainText("codex:1 reading");
-      await expect(row("Editing")).toContainText("codex:1 editing · Status");
-      await expect(row("Discussion")).toContainText("Ada: Check the release");
-    } else {
-      for (const title of ["Current", "Outdated", "Missing", "Reading", "Editing", "Discussion"]) {
-        await expect(tree.getByRole("button", { name: new RegExp(`^${title}`, "u") })).toBeVisible();
-      }
-      await expect(tree).not.toContainText("Ready to ship");
-    }
+    const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
+    await expect(row("Current")).toContainText("Ready to ship");
+    await expect(row("Current").locator("strong")).toHaveText("Ready");
+    await expect(row("Outdated")).toContainText("Edited");
+    await expect(row("Missing")).toContainText("Edited");
+    await expect(row("Reading")).toContainText("codex:1 reading");
+    await expect(row("Editing")).toContainText("codex:1 editing · Status");
+    await expect(row("Discussion")).toContainText("Ada: Check the release");
     await expect(tree).not.toContainText("Obsolete");
     await expect(tree).not.toContainText("Hidden by");
+    if (width >= 768) {
+      // Desktop Tree mode stays a quiet 1-line outline without inline summary metadata.
+      await tree.getByTestId("memory-view-tree").click();
+      await expect(tree).not.toContainText("Ready to ship");
+    }
   });
 }
 
@@ -277,10 +275,11 @@ test("a page is co-edited live and shows an Agent working on a section", async (
   });
 
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await openFirstPage(browser);
   const tree = browser.getByTestId("page-tree");
   await expect(tree).toContainText("Company");
   await expect(tree).toContainText("Relay");
+  // Open Company first so switching to live-edited Relay below establishes its fresh live session.
+  await tree.getByRole("button", { name: /^Company/u }).click();
   // A page's row counts its open discussions, in the count chip while one has replies not yet read;
   // in the compact desktop Memory outline, live editing shows as a quiet brass dot instead of avatar/preview rows.
   const counts = tree.getByTestId("page-tree-discussions");

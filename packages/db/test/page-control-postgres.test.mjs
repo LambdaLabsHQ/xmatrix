@@ -247,6 +247,14 @@ integration("pages: what a change resulted in is kept with its revision and make
     assert.deepEqual((await call("read", { principal: owner, pageId })).page.revisionInfo.result,
       { kind: "shipped", text: "Replay is on beta" });
     assert.equal((await call("read", { principal: owner, pageId, revision: 1 })).page.revisionInfo.result, undefined);
+    // `tree()` carries head revision freshness, authors, and the newest recorded result for the Recent view.
+    const treeAtRev2 = (await call("tree", { principal: owner })).pages.find((entry) => entry.pageId === pageId);
+    assert.ok(treeAtRev2?.lastEditedAt, "tree exposes head content revision timestamp");
+    assert.deepEqual(treeAtRev2?.lastEditedBy?.map((author) => author.id), [ids.owner]);
+    assert.deepEqual(
+      treeAtRev2?.latestResult ? { ...treeAtRev2.latestResult, createdAt: "" } : null,
+      { revision: 2, kind: "shipped", text: "Replay is on beta", block: { id: "status", title: "Status" }, createdAt: "" },
+    );
     const [result, ...more] = (await overview()).results;
     assert.deepEqual(more, []);
     assert.deepEqual({ ...result, createdAt: "", authors: result.authors.map((author) => author.id) }, { pageId, title: "Plan",
