@@ -3526,6 +3526,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     });
     emitDraft(true, true);
     keepaliveTimer = window.setInterval(() => {
+      if (document.hidden) return;
       if (!dismissed && !view.isDestroyed && !isImeBusy()) emitDraft(true, true);
     }, LIVE_BLOCK_KEEPALIVE_MS);
 

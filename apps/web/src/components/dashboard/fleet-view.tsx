@@ -121,8 +121,8 @@ export function FleetView({
   const [addedColumns, setAddedColumns] = useState<string[]>([]);
   const [addingMachine, setAddingMachine] = useState(false);
   const ready = Boolean(spaceId && token);
-  const catalog = useAgentRegistrationCatalog(spaceId ?? "", token ?? "", ready, { live: paneActive });
-  const fleet = useInstalledHarnesses(spaceId, token, currentUserId);
+  const catalog = useAgentRegistrationCatalog(spaceId ?? "", token ?? "", ready && paneActive, { live: paneActive });
+  const fleet = useInstalledHarnesses(spaceId, token, currentUserId, paneActive);
   const copy = useOnboardingCopy(spaceId, token, currentUserId);
   // Ticks with the catalog refresh, so ages, load samples and reset countdowns keep moving.
   const now = useNow(AGENT_USAGE_REFRESH_MS, paneActive);

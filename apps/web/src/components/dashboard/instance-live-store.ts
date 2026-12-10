@@ -9,6 +9,7 @@ import {
   type InstanceLiveProgress,
   type InstanceLiveState,
 } from "./instance-live-state";
+import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 
 type Cancel = () => void;
 
@@ -24,6 +25,18 @@ export type InstanceLiveStoreOptions = {
 const HIDDEN_FLUSH_MS = 250;
 
 export function scheduleAnimationFlush(flush: () => void): Cancel {
+  const { streamCoalesceMs } = resolveIosThermalPolicy({
+    wsPushLive: true,
+    paneActive: true,
+    requestedClockMs: 5_000,
+  });
+  // On iOS WKWebView, coalesce streaming token/work bursts to the Z3-proved
+  // 100 ms (<=10 Hz) ceiling instead of waking ProMotion 60-120 Hz rAF loops
+  // that re-parse Markdown and re-layout Virtuoso on every frame.
+  if (streamCoalesceMs > 16) {
+    const timer = setTimeout(flush, streamCoalesceMs);
+    return () => clearTimeout(timer);
+  }
   const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(flush) : undefined;
   const timer = setTimeout(flush, HIDDEN_FLUSH_MS);
   return () => {
