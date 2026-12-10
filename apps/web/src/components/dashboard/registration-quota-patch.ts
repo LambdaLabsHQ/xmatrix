@@ -65,7 +65,7 @@ export function patchRegistrationCatalogQuota(
     const observedAt = quota.quotaObservedAt ?? prevQuota?.observedAt ?? new Date().toISOString();
     const expiresAt = prevQuota?.expiresAt ?? observedAt;
     const nextQuota = {
-      ...(prevQuota ?? {}),
+      ...prevQuota,
       remainingPercent,
       observedAt,
       expiresAt,
