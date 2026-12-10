@@ -1,5 +1,6 @@
 import type { QueryResultRow } from "pg";
 import {
+  PAGE_BODY_SAFETY_MAX_BYTES,
   pagePositionBetween,
   PagePositionError,
   reassemblePageMarkdownFromBlocks,
@@ -27,10 +28,10 @@ import type { DatabaseTransaction } from "./contracts.js";
  * after verifying `canonicalPageMarkdown(reassembled) === canonicalPageMarkdown(original)`.
  */
 
-const MAX_BLOCK_BYTES = 256 * 1024;
+const MAX_BLOCK_BYTES = PAGE_BODY_SAFETY_MAX_BYTES;
 const MAX_PAGE_BLOCKS = 2_000;
 /** Per-page row budget for batch active-block reads; must keep `pages × budget ≤` client `MAX_RESULT_ROWS`. */
-const ACTIVE_BLOCKS_PER_PAGE_BUDGET = 200;
+const ACTIVE_BLOCKS_PER_PAGE_BUDGET = 500;
 /** Client query contract upper bound (`packages/db/src/client.ts`); batch so declared maxRows never exceeds it. */
 const MAX_RESULT_ROWS = 10_000;
 const PAGES_PER_ACTIVE_BLOCKS_BATCH = Math.floor(MAX_RESULT_ROWS / ACTIVE_BLOCKS_PER_PAGE_BUDGET);
@@ -118,7 +119,7 @@ export async function splitAndVerifyPageBlocks(markdown: string): Promise<BlockV
     }
     for (const block of split) {
       if (utf8ByteLength(block.body) > MAX_BLOCK_BYTES) {
-        return { ok: false, reason: "block_body_exceeds_256kib" };
+        return { ok: false, reason: "block_body_exceeds_safety_limit" };
       }
     }
     const reassembled = reassemblePageMarkdownFromBlocks(split);
@@ -933,7 +934,7 @@ export async function assemblePageHeadBodies(
           AND m.container_kind = 'page' AND m.deleted_at IS NULL
         ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC`,
       values: [spaceId, [...batch]],
-      maxRows: batch.length * ACTIVE_BLOCKS_PER_PAGE_BUDGET,
+      maxRows: Math.min(MAX_RESULT_ROWS, Math.max(MAX_PAGE_BLOCKS, batch.length * ACTIVE_BLOCKS_PER_PAGE_BUDGET)),
     });
     const grouped = new Map<string, Array<{ body: string }>>();
     for (const row of rows) {

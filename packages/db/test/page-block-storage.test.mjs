@@ -113,12 +113,25 @@ test("assemblePageHeadBodies batches so maxRows stays within the 10000 client co
 
   const bodies = await assemblePageHeadBodies(tx, "space-1", pageIds);
 
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].values[1].length, 50);
-  assert.equal(calls[0].maxRows, 50 * 200);
-  assert.equal(calls[1].values[1].length, 1);
-  assert.equal(calls[1].maxRows, 200);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].values[1].length, 20);
+  assert.equal(calls[0].maxRows, 10_000);
+  assert.equal(calls[1].values[1].length, 20);
+  assert.equal(calls[1].maxRows, 10_000);
+  assert.equal(calls[2].values[1].length, 11);
+  assert.equal(calls[2].maxRows, 11 * 500);
   assert.equal(bodies.size, 51);
   assert.equal(bodies.get("page-1"), "# page-1\n");
   assert.equal(bodies.get("page-51"), "# page-51\n");
+
+  // A single large unmirrored page up to MAX_PAGE_BLOCKS (2,000) gets full single-page row headroom.
+  const singleCalls = [];
+  await assemblePageHeadBodies({
+    async query(query) {
+      singleCalls.push(query);
+      return [];
+    },
+  }, "space-1", ["large-page"]);
+  assert.equal(singleCalls.length, 1);
+  assert.equal(singleCalls[0].maxRows, 2_000);
 });

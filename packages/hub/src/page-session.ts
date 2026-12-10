@@ -1,6 +1,7 @@
 import type { StoredPageBlock } from "@xmatrix/db";
 import {
-  PAGE_AGENT_INK_MS, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
+  PAGE_AGENT_INK_MS, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE,
+  isDuplicatedFullPageCorruption, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
   parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
@@ -155,6 +156,8 @@ export interface PageSessionState {
   coWriters?: SeenCoWriter[];
   /** Number of `docChunk:0..N-1` records storing the whole-page Yjs state when it exceeds the inline limit. */
   docChunkCount?: number;
+  /** Number of `baseBodyChunk:0..N-1` records storing `base.body` when it exceeds the inline limit. */
+  baseBodyChunkCount?: number;
   /** Monotonic CRDT lineage epoch; changes only when the live `Y.Doc` is rebuilt without prior Yjs state. */
   docEpoch?: string;
   /** Phase 3b-2 per-block `Y.Doc` sharding state (present when `block:<id>` keys are persisted). */
@@ -184,9 +187,12 @@ export interface PageSessionPorts {
     state: PageSessionState,
     shardDelta?: BlockShardPersistDelta,
     docChunks?: readonly Uint8Array[],
+    baseBodyChunks?: readonly Uint8Array[],
   ): Promise<void>;
   /** Load chunked whole-page Yjs state (`docChunk:0..count-1`). Returns `null` if any chunk is missing. */
   loadDocChunks?(count: number): Promise<Uint8Array[] | null>;
+  /** Load chunked `base.body` UTF-8 bytes (`baseBodyChunk:0..count-1`). Returns `null` if any chunk is missing. */
+  loadBaseBodyChunks?(count: number): Promise<Uint8Array[] | null>;
   /** Load persisted per-block `Y.Doc` shards by `blockId` (Phase 3b-2). */
   loadShards?(blockIds: readonly string[]): Promise<ReadonlyMap<string, PersistedBlockShard>>;
   /** Whether Phase 3b-2 per-block `Y.Doc` sharding is enabled for this Space. */
@@ -243,7 +249,6 @@ export interface PageSessionConnection {
   initialInput?: string;
 }
 
-const MAX_BODY_BYTES = 256 * 1024;
 /** Kept past any Run's life; readers already hide the caret of a sleeping Run. */
 const AGENT_REST_MS = 24 * 60 * 60_000;
 /** A human client renews its awareness every 15 s and drops others' after 30 s. */
@@ -563,6 +568,36 @@ export class PageSession {
     this.rebuiltLineage = true;
   }
 
+  /**
+   * Self-heals an uncommitted live document that holds a pre-#2920 full-document
+   * CRDT duplication of `base.body`. Rebuilds cleanly from committed `base.body`,
+   * clears stale pending editors, and resets connected replicas so the corruption
+   * is never merged into future edits or committed to Postgres.
+   */
+  private healDuplicatedLiveDoc(reason: "load" | "commit" | "submit_edit"): boolean {
+    if (!this.base) return false;
+    const live = this.markdown();
+    if (live === this.base.body || !isDuplicatedFullPageCorruption(this.base.body, live)) {
+      return false;
+    }
+    console.warn("page session healed duplicated live document", {
+      reason,
+      revision: this.base.revision,
+      baseBytes: utf8ByteLength(this.base.body),
+      liveBytes: utf8ByteLength(live),
+    });
+    this.editors.clear();
+    this.rebuildDocFromMarkdown(this.base.body);
+    if (this.shardingActive) {
+      this.blockShards.syncFromWholeMarkdown(this.base.body, "load");
+    }
+    for (const [connectionId, connection] of this.connections) {
+      if (!connection.coWriter) this.rejectForeignLineage(connectionId);
+    }
+    this.settle();
+    return true;
+  }
+
   private rejectForeignLineage(connectionId: string): void {
     this.connectionLineage.set(connectionId, "rejected");
     this.ports.send(connectionId, encodeNotice({
@@ -644,6 +679,19 @@ export class PageSession {
         this.outputReceipts.restore(persisted.outputs ?? []);
         let needsPersist = false;
         let restoredFromShards = false;
+        if ((persisted.baseBodyChunkCount ?? 0) > 0) {
+          const baseChunks = await this.ports.loadBaseBodyChunks?.(persisted.baseBodyChunkCount!);
+          if (baseChunks && baseChunks.length === persisted.baseBodyChunkCount) {
+            persisted = {
+              ...persisted,
+              base: { ...persisted.base, body: new TextDecoder().decode(concatByteChunks(baseChunks)) },
+            };
+          } else {
+            const freshHead = this.canonical(await this.ports.loadHead(principal));
+            persisted = { ...persisted, base: freshHead };
+            needsPersist = true;
+          }
+        }
         let persistedUpdate: Uint8Array | null = null;
         if (persisted.update.byteLength > 0) {
           persistedUpdate = persisted.update;
@@ -757,6 +805,7 @@ export class PageSession {
           if (this.shardingActive) this.blockShards.syncFromWholeMarkdown(this.base!.body, "load");
           needsPersist = true;
         }
+        if (this.healDuplicatedLiveDoc("load")) needsPersist = true;
         if (needsPersist) await this.persist();
         this.settle();
         return;
@@ -788,14 +837,21 @@ export class PageSession {
 
   private async persist(): Promise<void> {
     if (!this.base || this.ended) return;
+    const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
+    const baseBodyBytes = new TextEncoder().encode(this.base.body);
+    let storedBaseBody = this.base.body;
+    let baseBodyChunks: Uint8Array[] | undefined;
+    if (baseBodyBytes.byteLength > limit && this.ports.loadBaseBodyChunks) {
+      baseBodyChunks = splitBytesIntoChunks(baseBodyBytes);
+      storedBaseBody = "";
+    }
     const baseSummary: PageHead = {
       revision: this.base.revision,
-      body: this.base.body,
+      body: storedBaseBody,
       agentSuggestOnly: this.base.agentSuggestOnly,
       ...(this.base.storageMode ? { storageMode: this.base.storageMode } : {}),
     };
     const rawUpdate = Y.encodeStateAsUpdate(this.doc);
-    const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
     const docEpoch = this.currentDocEpoch || (this.currentDocEpoch = crypto.randomUUID());
     let update = rawUpdate;
     let docChunks: Uint8Array[] | undefined;
@@ -807,7 +863,10 @@ export class PageSession {
         update = new Uint8Array(0);
       }
     }
-    const docChunkFields = docChunks ? { docChunkCount: docChunks.length } : {};
+    const docChunkFields = {
+      ...(docChunks ? { docChunkCount: docChunks.length } : {}),
+      ...(baseBodyChunks ? { baseBodyChunkCount: baseBodyChunks.length } : {}),
+    };
     if (this.shardingActive) {
       const shardDelta = this.blockShards.takePersistDelta();
       await this.ports.persist(
@@ -826,6 +885,7 @@ export class PageSession {
         },
         shardDelta,
         docChunks,
+        baseBodyChunks,
       );
       return;
     }
@@ -850,6 +910,7 @@ export class PageSession {
       },
       cleanupDelta,
       docChunks,
+      baseBodyChunks,
     );
   }
 
@@ -1125,9 +1186,13 @@ export class PageSession {
       this.settledVersion = snapshotVersion;
       return null;
     }
+    if (this.healDuplicatedLiveDoc("commit")) {
+      await this.persist();
+      return null;
+    }
     // Authority validates UTF-8 bytes (pageBody); string.length under-counts CJK and lets
     // oversized bodies reach commit, where PageControlError was then reported to Sentry (HUB-FW).
-    if (utf8ByteLength(snapshot) > MAX_BODY_BYTES) {
+    if (utf8ByteLength(snapshot) > PAGE_BODY_SAFETY_MAX_BYTES) {
       this.ports.broadcast(encodeNotice({ type: "error", code: "page_body_too_large" }));
       return null;
     }
@@ -1161,7 +1226,7 @@ export class PageSession {
       const head = this.canonical(await this.ports.loadHead(author));
       const merged = mergePageText(this.base.body, snapshot, head.body);
       committedBody = merged.ok ? canonicalPageMarkdown(merged.text) : snapshot;
-      if (utf8ByteLength(committedBody) > MAX_BODY_BYTES) {
+      if (utf8ByteLength(committedBody) > PAGE_BODY_SAFETY_MAX_BYTES) {
         this.ports.broadcast(encodeNotice({ type: "error", code: "page_body_too_large" }));
         return null;
       }
@@ -1387,6 +1452,9 @@ export class PageSession {
         this.adopt(live, merged.ok ? canonicalPageMarkdown(merged.text) : head.body, "server");
         this.setHead(head);
       }
+      if (this.healDuplicatedLiveDoc("submit_edit")) {
+        await this.persist();
+      }
       const current = this.markdown();
       const baseText = input.baseRevision === this.base.revision ? this.base.body
         : canonicalPageMarkdown(await this.ports.loadRevision(principal, input.baseRevision));
@@ -1496,7 +1564,10 @@ export class PageSession {
     return this.serial(async () => {
       if (!this.base) return;
       if (redact?.needle) {
-        const current = this.markdown();
+        if (this.healDuplicatedLiveDoc("submit_edit")) {
+        await this.persist();
+      }
+      const current = this.markdown();
         this.adopt(current, current.split(redact.needle).join(redact.replacement), "server");
         this.setHead({ ...this.base, body: this.base.body.split(redact.needle).join(redact.replacement) });
       }

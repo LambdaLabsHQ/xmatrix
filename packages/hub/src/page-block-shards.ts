@@ -40,6 +40,7 @@ import * as Y from "yjs";
 export const BLOCK_SHARD_STORAGE_PREFIX = "block:";
 export const DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES = 96 * 1024;
 export const DOC_UPDATE_CHUNK_STORAGE_PREFIX = "docChunk:";
+export const BASE_BODY_CHUNK_STORAGE_PREFIX = "baseBodyChunk:";
 export const DOC_UPDATE_CHUNK_SIZE_BYTES = 64 * 1024;
 const PENDING_SHARD_PREFIX = "pending:";
 

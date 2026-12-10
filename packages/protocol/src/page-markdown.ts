@@ -1168,3 +1168,42 @@ export const PAGE_MEDIA_OWNER_KIND = "page_media";
 export function pageMediaRefId(pageId: string, contentHash: string): string {
   return `page-media:${pageId}:${contentHash}`;
 }
+
+const DUPLICATED_PAGE_MIN_BASE_CHARS = 2_048;
+const DUPLICATED_PAGE_MIN_LINE_CHARS = 20;
+const DUPLICATED_PAGE_MIN_UNIQUE_LINES = 8;
+
+/**
+ * Detects a full-document CRDT lineage duplication where an uncommitted live
+ * document holds two or more copies of `base` (e.g. from a foreign Y.Doc
+ * lineage sync prior to #2920). Requires a non-trivial base (>= 2 KiB chars
+ * and >= 8 unique substantial lines), live size >= 1.75x base, and >= 80% of
+ * those unique base lines appearing at least twice in `live`.
+ */
+export function isDuplicatedFullPageCorruption(base: string, live: string): boolean {
+  if (base.length < DUPLICATED_PAGE_MIN_BASE_CHARS || live.length < Math.floor(base.length * 1.75)) {
+    return false;
+  }
+  const baseCounts = new Map<string, number>();
+  for (const raw of base.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (line.length < DUPLICATED_PAGE_MIN_LINE_CHARS) continue;
+    baseCounts.set(line, (baseCounts.get(line) ?? 0) + 1);
+  }
+  const uniqueLines: string[] = [];
+  for (const [line, count] of baseCounts) {
+    if (count === 1) uniqueLines.push(line);
+  }
+  if (uniqueLines.length < DUPLICATED_PAGE_MIN_UNIQUE_LINES) return false;
+  const liveCounts = new Map<string, number>();
+  for (const raw of live.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (line.length < DUPLICATED_PAGE_MIN_LINE_CHARS || !baseCounts.has(line)) continue;
+    liveCounts.set(line, (liveCounts.get(line) ?? 0) + 1);
+  }
+  let duplicated = 0;
+  for (const line of uniqueLines) {
+    if ((liveCounts.get(line) ?? 0) >= 2) duplicated += 1;
+  }
+  return duplicated * 5 >= uniqueLines.length * 4;
+}

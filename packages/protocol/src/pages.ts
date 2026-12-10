@@ -5,6 +5,14 @@ import type { MessageSender } from "./authority-runtime.js";
 import { externalAppSource, type ExternalAppSource } from "./external-app-source.js";
 import type { NornRequestCardMetadata } from "./norn-request-card.js";
 
+/**
+ * High-watermark safety ceiling for page and block markdown bodies (16 MiB UTF-8).
+ * Pages have no product-level size cap; this ceiling only bounds Worker isolate
+ * memory and request payloads against accidental or abusive multi-megabyte uploads.
+ */
+export const PAGE_BODY_SAFETY_MAX_MIB = 16;
+export const PAGE_BODY_SAFETY_MAX_BYTES = PAGE_BODY_SAFETY_MAX_MIB * 1024 * 1024;
+
 export interface PageSummary {
   pageId: string;
   parentPageId: string | null;
