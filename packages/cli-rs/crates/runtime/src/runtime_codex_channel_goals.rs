@@ -448,7 +448,7 @@ fn steered_turn_input(
         )
     } else {
         format!(
-            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and asked a question or changed direction, evolve your living progress block in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (preserving still-relevant diagnosis and decisions) or reconcile the relevant block via `⟦doc …⟧` (skip empty acknowledgments that only restate it; `⟦status⟧` alone is cursor-only). Then finish or adjust the work in progress as it asks.\n\n{message_text}"
+            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person asked a question or changed direction, reflect it in the Channel document via `⟦doc …⟧` (`patch:self` / `edit:self` or the relevant `#seq`; `⟦status⟧` is cursor-only) and adjust your work accordingly.\n\n{message_text}"
         )
     };
     if let Some(instruction) = final_reply_instruction {
