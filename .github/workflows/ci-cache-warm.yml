@@ -180,6 +180,18 @@ jobs:
         run: node scripts/turbo-cache.mjs prepare
       - name: Warm fixture Web ${{ matrix.partition }} caches
         run: node scripts/ci.mjs ${{ matrix.partition }}
+      # `actions/cache/save` only warns when the path is missing and still
+      # leaves the job green. After a Next cache budget drop that silent
+      # no-op stranded every later PR on a stale `next-cache-*` seed.
+      - name: Require a seeded Next.js build cache after warm
+        if: matrix.next == 'true' && success() && steps.next-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d "$HOME/.cache/xmatrix/next-cache/hosted" ]; then
+            echo "::error title=Next.js build cache missing after warm::web-build warm finished without a saveable next-cache directory; refusing an empty Actions save so the last good seed is not silently abandoned."
+            exit 1
+          fi
       - name: Save the Next.js build cache
         if: matrix.next == 'true' && success() && steps.next-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

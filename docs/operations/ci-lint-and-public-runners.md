@@ -176,7 +176,13 @@ fallback was removed after CI Budget showed cross-lockfile restores still cold
 compiled (~115s webpack vs ~24s same-lockfile warm) while burning restore
 egress. After a lockfile change the first job seeds the new prefix; later jobs
 reuse it. `scripts/next-build-cache.mjs` also stamps a lockfile fingerprint into
-the carried cache and drops a stamped mismatch before the compile. Production
+the carried cache and drops a stamped mismatch before the compile. After a
+successful build it prunes webpack `*.pack.old` backups, then LRU-trims numbered
+`*.pack` files to a 5 GiB uncompressed budget (raising from 3 GiB after CI Budget
+saw warm jobs nuclear-drop the cache and leave every later PR on a stale
+`next-cache-*` seed); only a tree that still cannot fit is dropped.
+`ci-cache-warm.yml` fails the product warm when that directory is missing so an
+empty Actions save cannot silently abandon the last good seed. Production
 Web builds (`server-release.yml`) enable `XMATRIX_WEB_SOURCE_MAPS=1`, which
 alters Next.js's webpack cache version, so they keep that separate
 `next-cache-prod-` family, restored by both `web-prebuild` and fallback
