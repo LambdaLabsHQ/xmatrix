@@ -148,10 +148,8 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       });
 
       await page.goto("/app", { waitUntil: "domcontentloaded" });
-      if (device === "mobile") {
-        await page.getByRole("button", { name: "Memory", exact: true }).first().click();
-      }
       const container = page.getByTestId(device === "mobile" ? "page-list" : "page-tree");
+      if (device === "mobile") await page.getByRole("button", { name: "Memory", exact: true }).first().click();
       await expect(container).toHaveAttribute("data-memory-view", "recent");
       await expect(container.getByTestId("memory-view-recent")).toHaveAttribute("aria-pressed", "true");
 

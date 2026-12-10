@@ -237,26 +237,38 @@ function MemoryViewToggle({
 
 const NOOP_TOGGLE = () => {};
 
-function RecentPageRow({
-  page,
-  activity,
-  parentTitle,
-  breadcrumb,
-  showParentTag,
-  selectedPageId,
-  onSelect,
-  onPrefetch,
-  onPointerDownPage,
-  onPointerLeavePage,
-  onCreateChild,
-  compact = false,
-  linkedPageIds,
-}: {
-  page: PageSummary;
-  activity: PageTreeActivities | undefined;
-  parentTitle: string | null;
-  breadcrumb: string;
-  showParentTag: boolean;
+function PageRowAgentFaces({ agents, size, limit }: {
+  agents: readonly PageTreeAgent[];
+  size: "xs" | "sm";
+  limit: number;
+}) {
+  if (agents.length === 0) return null;
+  const unique = [...new Map(agents.map((a) => [a.name, a])).values()].slice(0, limit);
+  return (
+    <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
+      {unique.map((agent) => (
+        <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
+          status={agent.status} size={size} showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
+      ))}
+    </span>
+  );
+}
+
+function PageDiscussionCount({ open, unread }: { open: number; unread: number }) {
+  const label = `${open} open discussion${open === 1 ? "" : "s"}${unread > 0 ? `, ${unread} with unread replies` : ""}`;
+  return unread > 0 ? (
+    <span className="app-page-row-discussions flex shrink-0 items-center px-0.5" data-testid="page-tree-discussions" aria-label={label}>
+      <CountPill count={open} title={label} />
+    </span>
+  ) : (
+    <span className="app-page-row-discussions app-page-row-discussions-read flex shrink-0 items-center gap-1 px-0.5 text-xs tabular-nums text-muted-foreground"
+      data-testid="page-tree-discussions" title={label} aria-label={label}>
+      <MessageSquare className="size-3.5" aria-hidden="true" />{open}
+    </span>
+  );
+}
+
+interface PageRowCallbacks {
   selectedPageId: string | null;
   onSelect: (pageId: string) => void;
   onPrefetch: (pageId: string) => void;
@@ -265,10 +277,46 @@ function RecentPageRow({
   onCreateChild?: (pageId: string) => void;
   compact?: boolean;
   linkedPageIds?: ReadonlySet<string>;
+}
+
+function PageListItem({
+  page,
+  activity,
+  depth = 0,
+  flat = false,
+  open = false,
+  expandHidden = true,
+  onToggle = NOOP_TOGGLE,
+  drag,
+  parentTitle = null,
+  breadcrumb,
+  showParentTag = false,
+  selectedPageId,
+  onSelect,
+  onPrefetch,
+  onPointerDownPage,
+  onPointerLeavePage,
+  onCreateChild,
+  compact = false,
+  linkedPageIds,
+  children,
+}: PageRowCallbacks & {
+  page: PageSummary;
+  activity: PageTreeActivities | undefined;
+  depth?: number;
+  flat?: boolean;
+  open?: boolean;
+  expandHidden?: boolean;
+  onToggle?: () => void;
+  drag?: ReturnType<typeof usePageRowDrag>;
+  parentTitle?: string | null;
+  breadcrumb?: string;
+  showParentTag?: boolean;
+  children?: ReactNode;
 }) {
   const [actionsOpen, setActionsOpen] = useState(false);
   const actions = useRef<HTMLDivElement | null>(null);
-  useScopedEffect("visit", "recent-node-actions", (scope) => {
+  useScopedEffect("visit", "page-node-actions", (scope) => {
     if (!actionsOpen) return;
     const close = () => setActionsOpen(false);
     scope.defer(listenForOverlayDismissal((e) => {
@@ -294,36 +342,66 @@ function RecentPageRow({
   const unreadPill = unread > 0 ? (
     <CountPill count={unread} title="Changes since you read this page" className="shrink-0" />
   ) : null;
-  const uniqueAgents = agents.length > 0 ? [...new Map(agents.map((a) => [a.name, a])).values()].slice(0, compact ? 2 : 3) : [];
+  const dragProps = drag ? drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID) : undefined;
+  const compactOutline = compact && !flat;
   return (
     <li>
       <PageTreeRow
-        depth={0}
-        flat
+        depth={depth}
+        flat={flat}
         selected={page.pageId === selectedPageId}
-        open={false}
+        open={open}
         pageId={page.pageId}
         compact={compact}
         linkedPeer={isLinkedPeer}
-        onToggle={NOOP_TOGGLE}
-        expandHidden
+        drop={drag?.hint?.lineId === page.pageId ? drag.hint.edge : null}
+        dragging={drag?.draggingId === page.pageId}
+        onToggle={onToggle}
+        expandHidden={expandHidden}
         onLongPress={onCreateChild ? () => setActionsOpen(true) : undefined}
       >
         <button
           type="button"
-          title={breadcrumb && breadcrumb !== page.title ? breadcrumb : undefined}
-          className="flex min-w-0 flex-1 flex-col text-left"
+          title={flat && breadcrumb && breadcrumb !== page.title ? breadcrumb : undefined}
+          className={cn(
+            "flex min-w-0 flex-1 text-left",
+            compactOutline ? "app-unified-memory-btn items-center gap-1.5" : "flex-col",
+            drag && page.canEdit && "cursor-grab",
+          )}
+          {...dragProps}
           onClick={() => onSelect(page.pageId)}
           onPointerEnter={(event) => {
             if (event.pointerType !== "touch") onPrefetch(page.pageId);
           }}
           onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
           onPointerDown={(event) => {
+            dragProps?.onPointerDown?.(event);
             if (event.pointerType !== "touch" && event.button === 0) onPointerDownPage?.(page.pageId);
           }}
           onFocus={() => onPrefetch(page.pageId)}
         >
-          {compact ? (
+          {compactOutline ? (
+            <>
+              <span
+                className={cn(
+                  "app-page-row-title min-w-0 flex-1 truncate",
+                  depth === 0
+                    ? "[font-family:var(--font-heading-family)] text-[13.4px] font-[610] text-[var(--app-panel-ink,var(--foreground))]"
+                    : "text-[13px] font-[460] text-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_86%,var(--app-panel-list,transparent))]",
+                  "leading-[19px]",
+                  page.pageId === selectedPageId && "font-[640]! text-[var(--app-panel-ink,var(--foreground))]!",
+                  isLinkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!",
+                )}
+              >
+                {page.title}
+              </span>
+              {isLinkedPeer && (
+                <ArrowUpRight className="size-3 shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open flow" />
+              )}
+              {restrictedIcon}
+              {freshDot}
+            </>
+          ) : compact ? (
             <>
               <span className="app-page-row-title-line flex min-w-0 items-center gap-1.5">
                 <span
@@ -356,14 +434,7 @@ function RecentPageRow({
                 <span className="app-list-row-meta min-w-0 flex-1 truncate">
                   <PageRowMetaContent descriptor={metaDescriptor} />
                 </span>
-                {uniqueAgents.length > 0 && (
-                  <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
-                    {uniqueAgents.map((agent) => (
-                      <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
-                        status={agent.status} size="xs" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
-                    ))}
-                  </span>
-                )}
+                <PageRowAgentFaces agents={agents} size="xs" limit={2} />
               </span>
             </>
           ) : (
@@ -384,14 +455,7 @@ function RecentPageRow({
                 <span className="app-list-row-meta min-w-0 flex-1 truncate">
                   <PageRowMetaContent descriptor={metaDescriptor} />
                 </span>
-                {uniqueAgents.length > 0 && (
-                  <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
-                    {uniqueAgents.map((agent) => (
-                      <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
-                        status={agent.status} size="sm" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
-                    ))}
-                  </span>
-                )}
+                <PageRowAgentFaces agents={agents} size="sm" limit={3} />
                 {unreadPill}
               </span>
             </>
@@ -412,162 +476,40 @@ function RecentPageRow({
               onSelect: () => { setActionsOpen(false); onCreateChild(page.pageId); } }]} />
         </div>
       )}
+      {children}
     </li>
   );
 }
 
-function PageDiscussionCount({ open, unread }: { open: number; unread: number }) {
-  const label = `${open} open discussion${open === 1 ? "" : "s"}${unread > 0 ? `, ${unread} with unread replies` : ""}`;
-  return unread > 0 ? (
-    <span className="app-page-row-discussions flex shrink-0 items-center px-0.5" data-testid="page-tree-discussions" aria-label={label}>
-      <CountPill count={open} title={label} />
-    </span>
-  ) : (
-    <span className="app-page-row-discussions app-page-row-discussions-read flex shrink-0 items-center gap-1 px-0.5 text-xs tabular-nums text-muted-foreground"
-      data-testid="page-tree-discussions" title={label} aria-label={label}>
-      <MessageSquare className="size-3.5" aria-hidden="true" />{open}
-    </span>
-  );
-}
-
-function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect, onPrefetch, onPointerDownPage, onPointerLeavePage, onCreateChild, drag, compact = false, linkedPageIds }: {
-  page: PageSummary; childrenOf: Map<string | null, PageSummary[]>; activity: PageTreeActivities | undefined; depth: number;
-  selectedPageId: string | null; onSelect: (pageId: string) => void; onPrefetch: (pageId: string) => void;
-  onPointerDownPage?: (pageId: string) => void;
-  onPointerLeavePage?: (pageId: string) => void;
-  onCreateChild?: (pageId: string) => void; drag: ReturnType<typeof usePageRowDrag>;
-  compact?: boolean; linkedPageIds?: ReadonlySet<string>;
+function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: PageRowCallbacks & {
+  page: PageSummary;
+  childrenOf: Map<string | null, PageSummary[]>;
+  activity: PageTreeActivities | undefined;
+  depth: number;
+  drag: ReturnType<typeof usePageRowDrag>;
 }) {
   const children = childrenOf.get(page.pageId) ?? [];
   const [open, setOpen] = useState(true);
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const actions = useRef<HTMLDivElement | null>(null);
-  useScopedEffect("visit", "tree-node-actions", (scope) => {
-    if (!actionsOpen) return;
-    const close = () => setActionsOpen(false);
-    scope.defer(listenForOverlayDismissal((e) => {
-      if (!(e.target instanceof Node && actions.current?.contains(e.target))) close();
-    }, close));
-  }, [actionsOpen]);
-  const agents = activity?.agents.get(page.pageId) ?? [];
-  const discussions = activity?.discussions.get(page.pageId);
-  const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
-  const hasFreshActivity = unread > 0 || agents.some((a) => a.activity === "editing");
-  const isLinkedPeer = Boolean(linkedPageIds?.has(page.pageId)) && page.pageId !== selectedPageId;
-  const freshDot = hasFreshActivity ? (
-    <span
-      data-testid="memory-updated-dot"
-      aria-label="Recently updated"
-      title={unread > 0 ? `${unread} changes since you read this page` : "Recently updated"}
-      className="size-1.5 shrink-0 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
-    />
-  ) : null;
-  const restrictedIcon = page.accessMode === "restricted" ? <Lock className="size-3 shrink-0 text-muted-foreground" /> : null;
-  const unreadPill = unread > 0 ? (
-    <CountPill count={unread} title="Changes since you read this page" className="shrink-0" />
-  ) : null;
-  const dragProps = drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID);
   return (
-    <li>
-      <PageTreeRow depth={depth} selected={page.pageId === selectedPageId} open={open} pageId={page.pageId}
-        compact={compact} linkedPeer={isLinkedPeer}
-        drop={drag.hint?.lineId === page.pageId ? drag.hint.edge : null}
-        dragging={drag.draggingId === page.pageId}
-        onToggle={() => setOpen((v) => !v)} expandHidden={children.length === 0}
-        onLongPress={onCreateChild ? () => setActionsOpen(true) : undefined}>
-        <button
-          type="button"
-          className={cn(
-            "flex min-w-0 flex-1 text-left",
-            compact ? "app-unified-memory-btn items-center gap-1.5" : "flex-col",
-            page.canEdit && "cursor-grab",
-          )}
-          {...dragProps}
-          onClick={() => onSelect(page.pageId)}
-          onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") onPrefetch(page.pageId);
-          }}
-          onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
-          onPointerDown={(event) => {
-            dragProps.onPointerDown?.(event);
-            if (event.pointerType !== "touch" && event.button === 0) onPointerDownPage?.(page.pageId);
-          }}
-          onFocus={() => onPrefetch(page.pageId)}
-        >
-          {compact ? (
-            <>
-              <span
-                className={cn(
-                  "app-page-row-title min-w-0 flex-1 truncate",
-                  depth === 0
-                    ? "[font-family:var(--font-heading-family)] text-[13.4px] font-[610] text-[var(--app-panel-ink,var(--foreground))]"
-                    : "text-[13px] font-[460] text-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_86%,var(--app-panel-list,transparent))]",
-                  "leading-[19px]",
-                  page.pageId === selectedPageId && "font-[640]! text-[var(--app-panel-ink,var(--foreground))]!",
-                  isLinkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!",
-                )}
-              >
-                {page.title}
-              </span>
-              {isLinkedPeer && (
-                <ArrowUpRight className="size-3 shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open flow" />
-              )}
-              {restrictedIcon}
-              {freshDot}
-            </>
-          ) : (
-            <>
-              <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-                <FileText className="size-4 shrink-0 text-muted-foreground" />
-                <span className="app-page-row-title app-list-row-title min-w-0 truncate">{page.title}</span>
-                {freshDot}
-                {restrictedIcon}
-                <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(pageActivityAt(page, discussions))}</span>
-              </span>
-              <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
-                <span className="app-list-row-meta min-w-0 flex-1 truncate">
-                  <PageRowMetaContent descriptor={describePageRowMeta(page, agents, discussions)} />
-                </span>
-                {agents.length > 0 && (
-                  <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
-                    {[...new Map(agents.map((a) => [a.name, a])).values()].slice(0, 3).map((agent) => (
-                      <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
-                        status={agent.status} size="sm" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
-                    ))}
-                  </span>
-                )}
-                {unreadPill}
-              </span>
-            </>
-          )}
-        </button>
-        {discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
-        {onCreateChild && (
-          <button type="button" aria-label="New sub-page" title="New sub-page" onClick={() => onCreateChild(page.pageId)}
-            className="app-page-row-create flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-foreground/[0.07] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
-            <Plus className={compact ? "size-3.5" : "size-4"} />
-          </button>
-        )}
-      </PageTreeRow>
-      {actionsOpen && onCreateChild && (
-        <div ref={actions}>
-          <MobileInlineActions label={`Page actions for ${page.title}`} className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
-            actions={[{ key: "new-sub-page", icon: Plus, label: "New sub-page",
-              onSelect: () => { setActionsOpen(false); onCreateChild(page.pageId); } }]} />
-        </div>
-      )}
+    <PageListItem
+      page={page}
+      activity={activity}
+      depth={depth}
+      open={open}
+      expandHidden={children.length === 0}
+      onToggle={() => setOpen((v) => !v)}
+      drag={drag}
+      {...callbacks}
+    >
       {open && children.length > 0 && (
         <ul>
           {children.map((child) => (
             <TreeNode key={child.pageId} page={child} childrenOf={childrenOf} activity={activity} depth={depth + 1}
-              selectedPageId={selectedPageId} onSelect={onSelect} onPrefetch={onPrefetch}
-              onPointerDownPage={onPointerDownPage} onPointerLeavePage={onPointerLeavePage}
-              onCreateChild={onCreateChild} drag={drag}
-              compact={compact} linkedPageIds={linkedPageIds} />
+              drag={drag} {...callbacks} />
           ))}
         </ul>
       )}
-    </li>
+    </PageListItem>
   );
 }
 
@@ -891,10 +833,11 @@ export function PageTreePanel({
       {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
       {viewMode === "recent" ? (
         <ul>{recentPages.map((page) => (
-          <RecentPageRow
+          <PageListItem
             key={page.pageId}
             page={page}
             activity={activity}
+            flat
             parentTitle={parentTitleById.get(page.pageId) ?? null}
             breadcrumb={pageBreadcrumbPath(tree.data ?? [], page.pageId)}
             showParentTag={duplicateTitles.has(page.title.trim().toLowerCase())}
