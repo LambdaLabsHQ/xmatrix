@@ -69,13 +69,32 @@ const nextConfig: NextConfig = {
   webpack(config, { dev, isServer }) {
     config.module.rules.push({ test: /\.md$/u, use: [join(__dirname, "markdown-source-loader.cjs")] });
     if (!dev && !isServer) config.plugins.push(new CssSubjectBucketsPlugin());
+    if (!dev && config.cache && typeof config.cache === "object" && config.cache.type === "filesystem") {
+      // Bound Webpack PackFileCacheStrategy retention to 3 days (down from its
+      // 1-month default) so main's incremental cache warms garbage-collect dead
+      // module packs cleanly instead of bloating past the Actions cache budget.
+      config.cache.maxAge = 3 * 24 * 60 * 60 * 1000;
+    }
     return config;
   },
   // React Compiler memoizes components and hooks at build time, so a fresh
   // array, object or closure in render no longer breaks a child's memo. Live
   // Agent presence re-renders a busy Space many times a second; see the
   // client realtime rules on the 架构与性能 page.
-  experimental: { reactCompiler: true },
+  //
+  // Next 15 automatically disables `webpackBuildWorker` whenever a custom
+  // `webpack()` hook is defined, forcing server/edge/client compiles into one
+  // ~4.3 GB single-process heap and serializing the ~21–27s `@vercel/nft`
+  // build-trace walk after static generation. Our `webpack()` hook is
+  // stateless, so opting back into build workers and parallel server compiles/
+  // traces runs edge alongside server and overlaps build tracing with client
+  // compilation and static page generation.
+  experimental: {
+    reactCompiler: true,
+    webpackBuildWorker: true,
+    parallelServerCompiles: true,
+    parallelServerBuildTraces: true,
+  },
   // A release that uploads browser source maps to error reporting builds them,
   // then removes them from the deployed assets (server-release.yml).
   productionBrowserSourceMaps: process.env.XMATRIX_WEB_SOURCE_MAPS === "1",

@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   utimesSync,
@@ -126,4 +127,25 @@ test("pruneTurboCache retains the newest single artifact even when it exceeds ma
   assert.equal(missing.totalArtifacts, 0);
   assert.equal(missing.keptArtifacts, 0);
   assert.throws(() => pruneTurboCache(os.tmpdir(), { maxBytes: 0 }), /positive safe integer/u);
+});
+
+test("turbo.json excludes Playwright spec files from web build and unit-test inputs while keeping web-check complete", () => {
+  const turbo = JSON.parse(readFileSync(new URL("../turbo.json", import.meta.url), "utf8"));
+  for (const taskName of ["build", "@xmatrix/web#build", "@xmatrix/web#e2e:build"]) {
+    assert.ok(
+      turbo.tasks[taskName].inputs.includes("!**/*.spec.*"),
+      `${taskName} must ignore Playwright *.spec.* files so spec-only edits do not bust Next builds`,
+    );
+  }
+  for (const taskName of ["@xmatrix/web#test:ci", "@xmatrix/web#test"]) {
+    assert.ok(
+      turbo.tasks[taskName].inputs.includes("!e2e/**"),
+      `${taskName} skips apps/web/e2e and must not miss Turbo cache on E2E-only edits`,
+    );
+  }
+  assert.equal(
+    turbo.tasks["@xmatrix/web#check:ci"].inputs.includes("!e2e/**"),
+    false,
+    "@xmatrix/web#check:ci lints apps/web/e2e and must keep e2e/** in its Turbo hash",
+  );
 });

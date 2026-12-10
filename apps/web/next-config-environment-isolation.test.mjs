@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -48,4 +49,12 @@ test("CSP rejects non-origin and non-HTTP Hub values", () => {
       /absolute HTTP\(S\) origin/u,
     );
   }
+});
+
+test("next.config.ts opts into parallel build workers, parallel server compiles/traces, and bounded webpack cache retention", () => {
+  const source = readFileSync(new URL("./next.config.ts", import.meta.url), "utf8");
+  for (const flag of ["webpackBuildWorker: true", "parallelServerCompiles: true", "parallelServerBuildTraces: true"]) {
+    assert.ok(source.includes(flag), `next.config.ts must enable ${flag}`);
+  }
+  assert.match(source, /config\.cache\.maxAge\s*=/u, "next.config.ts must bound Webpack filesystem cache maxAge");
 });
