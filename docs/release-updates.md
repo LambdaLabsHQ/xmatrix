@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: allow SemVer `+wave.N` in Sentry release validation and let `bump=same` retry failed wave components as wave N+1
+
+Fixes two multi-wave stable deployment blockers discovered on `xmatrix-v5.0.0+wave.2` (`#48458063984`): (1) extends `sentryRelease` validation in `scripts/deploy-config.mjs` (`renderHubConfig` and `renderWebConfig`, covered in `scripts/deploy-config.test.mjs`) to permit standard SemVer build metadata `+` (`[A-Za-z0-9._+-]`) so multi-wave tags like `xmatrix-v5.0.0+wave.3` render valid Cloudflare Worker configs; and (2) teaches `checkStable` / `stableWaveTarget` in `scripts/release-train.mjs` (covered in `scripts/release-train.test.mjs`) to keep failed wave tags immutable while excluding failed-wave components from the already-shipped overlap check so `bump=same` can cleanly retry them as the next wave (`+wave.3`). Release scripts only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: stabilize final 3 Wave 2 Playwright E2E assertions across Linux CI font and keymap differences
 
 Closes the last 3 E2E test-only failures from Wave 2 Train `#48452035502`: (1) awaits CSS animations in `paint()` in `apps/web/e2e/agent-work-hover.spec.ts:205` so `armedRebornPaint` is never sampled mid-transition; (2) adds leading words before `"前端状态机"` in `apps/web/e2e/message-passage-discuss.spec.ts:807` so the horizontal anchor offset stays well past `32px` on Ubuntu CI CJK fonts (previously `30px`); and (3) fixes `track-b2-borderless-live-editing.spec.ts:224` by replacing invalid `kind: "json"` fixture responders with `fixtureJson` (`**/messages/:id**`) and placing the caret at block offset 0 / block end deterministically instead of relying on OS-dependent `Home`/`End` key behavior in `contenteditable`. Web E2E only. Recovery is a CI-validated beta reverting this change.

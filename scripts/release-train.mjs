@@ -429,7 +429,9 @@ export function stableWaveTarget({ tagNames, candidate, bump, scope = [], existi
     if (!Array.isArray(wave.scope) || !wave.scope.length) {
       throw new Error(`Cannot extend stable ${highestStable}: ${wave.tag} does not record its shipped scope`);
     }
-    for (const component of wave.scope) shipped.add(component);
+    if (wave.state !== "failed") {
+      for (const component of wave.scope) shipped.add(component);
+    }
     if (wave.wave > maxWave) maxWave = wave.wave;
   }
   const overlap = scope.filter((component) => shipped.has(component));
@@ -608,9 +610,18 @@ export async function checkStable(root, { candidate, bump, scope, sha, iosReleas
     throw new Error(`${candidate} did not ship ${missing.join(",")}; verify a beta that did`);
   }
   const previous = releaseVersions(tagNames).find(isStable);
-  const previousWaves = previous
+  const previousWaveRecords = previous
     ? stableWaveTags(tagNames, previous).map((entry) => ({ ...entry, ...tagRecord(root, entry.tag) }))
     : [];
+  const previousWaves = bump === "same"
+    ? await Promise.all(previousWaveRecords.map(async (entry) => {
+      try {
+        return { ...entry, state: await productionState(entry.tag) };
+      } catch (error) {
+        throw new ProductionEvidenceUnavailable(`${entry.tag}'s Production Release could not be read: ${error.message}`);
+      }
+    }))
+    : previousWaveRecords;
   const { version, wave, tag } = stableWaveTarget({
     tagNames,
     candidate,
@@ -620,6 +631,7 @@ export async function checkStable(root, { candidate, bump, scope, sha, iosReleas
   });
   const sourceSha = sourceOf(root, record.commit, mainSha);
   for (const prevWave of previousWaves) {
+    if (prevWave.state === "failed") continue;
     const previousSource = sourceOf(root, prevWave.commit, mainSha);
     if (!isAncestorIn(root)(previousSource, sourceSha)) {
       throw new Error(`${candidate} was cut from ${sourceSha}, which does not contain ${previousSource}, the source of ` +

@@ -49,6 +49,7 @@ test("renders deployment identity from the profile and env references", () => {
     XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.421",
   });
   assert.equal("XMATRIX_SENTRY_RELEASE" in renderHubConfig(hubBase, resolved).vars, false);
+  assert.equal(renderHubConfig(hubBase, resolved, { sentryRelease: "xmatrix-v5.0.0+wave.2" }).vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v5.0.0+wave.2");
   assert.throws(
     () => renderHubConfig(hubBase, resolved, { sentryRelease: "bad release!" }),
     /invalid characters/u,
@@ -160,6 +161,14 @@ test("a site origin is the stable Web's second domain, outside the cookie domain
     XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.386",
     XMATRIX_RELEASE_VERSION: "4.16.1-beta.386",
   });
+  assert.equal(
+    renderWebConfig(base, resolved, "web", {
+      buildId: sha,
+      sentryRelease: "xmatrix-v5.0.0+wave.2",
+      releaseVersion: "5.0.0",
+    }).vars.XMATRIX_SENTRY_RELEASE,
+    "xmatrix-v5.0.0+wave.2",
+  );
   assert.throws(() => renderWebConfig(base, resolved, "web-beta", { buildId: "not-a-sha" }), /40-character/u);
   assert.throws(() => renderWebConfig(base, resolved, "web-beta", { sentryRelease: "bad release!" }), /invalid characters/u);
   assert.throws(() => renderWebConfig(base, resolved, "web-beta", { releaseVersion: "not-a-version" }), /valid xMatrix semver/u);
