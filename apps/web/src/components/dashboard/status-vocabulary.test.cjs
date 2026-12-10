@@ -263,18 +263,24 @@ test("completion dropdown stays a flat PaperPopover with xmatrix-app portal scop
   );
 });
 
-test("message jump highlight uses warm paper style without a square black left rail or outer slab around paper cards", () => {
-  /* Product owner ruling (2026-12-09): jumping to a message or AskCard must
-     share xMatrix's rounded warm-paper visual language — never wrapping cards
-     in a sharp-cornered cold-grey slab (`rounded-none` + `--primary`) with a
-     3px solid black left rail (`inset_3px_0_0_var(--primary)`). Standalone
-     paper cards carry the highlight directly on their own rounded contour. */
+test("message jump highlight uses borderless warm paper style with a 6px brass margin dot and no outline box or left rail", () => {
+  /* Product owner ruling (2026-12-09, refined 2026-12-10): jumping to a message
+     or Needs-you AskCard must stay pure borderless warm paper — never wrapping
+     cards in a sharp-cornered grey slab, a black left rail, or a 1.5px brown
+     perimeter border (`inset_0_0_0_1.5px`). Standalone paper cards keep
+     `box-shadow: none` with a subtle luminous tint and a 6px brass margin dot. */
   const rowFramesFile = tree.files(/row-frames\.ts$/);
   assert.equal(rowFramesFile.length, 1, "expected row-frames.ts");
   const rowFramesSrc = strippedOfComments(tree.read(rowFramesFile[0]));
   assert.match(rowFramesSrc, /MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME/u);
   assert.match(rowFramesSrc, /MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME/u);
   assert.match(rowFramesSrc, /has-\[>\[data-has-card-body\]_\.app-paper-card\]:bg-transparent!/u);
+  assert.match(rowFramesSrc, /\[&_\.app-paper-card\]:\[box-shadow:none\]!/u);
+  assert.doesNotMatch(
+    rowFramesSrc,
+    /inset_0_0_0_/u,
+    "MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME must not draw an inset outline border around paper cards"
+  );
 
   const jumpLines = findTsLineOffenders((line) => (
     /\bmessage-jump-highlight\b/.test(line)

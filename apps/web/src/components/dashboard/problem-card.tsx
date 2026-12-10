@@ -70,7 +70,7 @@ export function ProblemCard({
   const hasDisclosure = Boolean(details || foldedSteps);
   return (
     <section
-      className={`app-paper-card app-problem-card ${SURFACE_BY_TONE[tone]} data-[problem-card=resolved]:[--app-problem-ink:var(--m-ink-settled,var(--muted-foreground))] data-[problem-card=resolved]:bg-[color-mix(in_oklch,var(--foreground)_3%,var(--app-panel-paper,oklch(0.976_0.005_85)))] mt-1 w-full max-w-2xl rounded-[10px] px-3.5 py-2.5`}
+      className={`app-paper-card app-problem-card relative ${SURFACE_BY_TONE[tone]} data-[problem-card=resolved]:[--app-problem-ink:var(--m-ink-settled,var(--muted-foreground))] data-[problem-card=resolved]:bg-[color-mix(in_oklch,var(--foreground)_3%,var(--app-panel-paper,oklch(0.976_0.005_85)))] mt-1 w-full max-w-2xl rounded-[10px] px-3.5 py-2.5 transition-[background-color] duration-300 ease-out`}
       data-problem-card={status?.resolved ? "resolved" : "open"}
       data-problem-tone={tone}
       role="group"
