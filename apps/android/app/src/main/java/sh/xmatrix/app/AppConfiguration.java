@@ -21,8 +21,8 @@ final class AppConfiguration {
   static final String WEB_HOST = webHost(BuildConfig.VERSION_NAME);
   static final String START_URL = "https://" + WEB_HOST + "/app";
   static final String CLI_INSTALL_URL = "https://xmatrix.sh/api/cli/install";
-  /** The one Hub that the beta and stable Webs both sign in through. */
-  private static final String HUB_HOST = "xmatrix-hub.xmatrix.sh";
+  /** The Hub origins that the beta and stable Webs sign in through (legacy .sh and dedicated .page auth alias). */
+  private static final Set<String> HUB_HOSTS = Set.of("xmatrix-hub.xmatrix.sh", "auth.xmatrix.page");
   private static final Pattern LOGIN_ERROR = Pattern.compile("auth_error=[a-z0-9_]{1,64}");
   private static final Set<String> SIGN_IN_CALLBACK_PARAMS = Set.of("code", "state", "error", "new_account");
   private static final Pattern SIGN_IN_CALLBACK_VALUE = Pattern.compile("[A-Za-z0-9._~%+-]{1,2048}");
@@ -47,9 +47,13 @@ final class AppConfiguration {
    * other channel's Web or any other host under xmatrix.sh.
    */
   private static String[] trustedWebHosts(String webHost) {
-    return STABLE_WEB_HOST.equals(webHost)
-      ? new String[] { STABLE_WEB_HOST, "www." + STABLE_WEB_HOST }
-      : new String[] { webHost };
+    if (STABLE_WEB_HOST.equals(webHost) || "xmatrix.page".equals(webHost)) {
+      return new String[] { "xmatrix.sh", "www.xmatrix.sh", "xmatrix.page", "www.xmatrix.page" };
+    }
+    if (BETA_WEB_HOST.equals(webHost) || "beta.xmatrix.page".equals(webHost)) {
+      return new String[] { "beta.xmatrix.sh", "beta.xmatrix.page" };
+    }
+    return new String[] { webHost };
   }
 
   private static boolean isTrustedWebHost(String webHost, String host) {
@@ -296,10 +300,10 @@ final class AppConfiguration {
       && isHubSignInStart(uri.getScheme(), uri.getHost(), uri.getPort(), uri.getUserInfo(), uri.getPath());
   }
 
-  /** On exactly the Hub's https origin: neither Web nor any other host under xmatrix.sh. */
+  /** On an allowed Hub https origin: neither Web nor any other host. */
   static boolean isHubSignInStart(String scheme, String host, int port, String userInfo, String path) {
     return "https".equalsIgnoreCase(scheme)
-      && HUB_HOST.equalsIgnoreCase(host)
+      && host != null && HUB_HOSTS.contains(host.toLowerCase(java.util.Locale.ROOT))
       && (port == -1 || port == 443)
       && userInfo == null
       && "/api/auth/app/start".equals(path);

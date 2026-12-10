@@ -17,8 +17,8 @@ import { buildApp } from "./build-app.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = path.resolve(root, "../..");
 const shipped = ["manifest.json", "assets", "icons", "src"];
-/** The Web, which fetches an account's Google picture for the app (apps/web identity-avatar.tsx). */
-const WEB_ORIGIN = "https://xmatrix.sh";
+/** The Web origins that fetch an account's Google picture for the app (apps/web identity-avatar.tsx). */
+const WEB_ORIGINS = ["https://xmatrix.sh", "https://xmatrix.page"];
 
 /**
  * Chrome allows only up to four dot-separated integers in `version`, so a beta
@@ -49,7 +49,7 @@ export function extensionPagesPolicy(hubOrigin) {
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "frame-src 'self'",
-    `img-src 'self' data: blob: ${hub.origin} ${WEB_ORIGIN}`,
+    `img-src 'self' data: blob: ${hub.origin} ${WEB_ORIGINS.join(" ")}`,
     // Direct Internet audio and video previews load only after a reader clicks Preview.
     `media-src 'self' blob: https: ${hub.origin}`,
     "font-src 'self' data:",

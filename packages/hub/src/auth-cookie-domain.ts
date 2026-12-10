@@ -20,21 +20,23 @@ function sharedHostnameSuffix(left: string, right: string): string | undefined {
 }
 
 export function resolveAuthCookieDomain(
-  env: Pick<Env, "APP_URL" | "APP_BETA_URL" | "HUB_URL" | "AUTH_COOKIE_DOMAIN">,
+  env: Pick<Env, "APP_URL" | "APP_BETA_URL" | "AUTH_URL" | "HUB_URL" | "AUTH_COOKIE_DOMAIN">,
 ): string | undefined {
   const appOrigin = deploymentOrigin(env.APP_URL, "APP_URL");
-  const hubOrigin = deploymentOrigin(env.HUB_URL, "HUB_URL");
+  const authOrigin = env.AUTH_URL?.trim()
+    ? deploymentOrigin(env.AUTH_URL, "AUTH_URL")
+    : deploymentOrigin(env.HUB_URL, "HUB_URL");
   const configured = env.AUTH_COOKIE_DOMAIN?.trim();
   if (!configured) return undefined;
   if (!COOKIE_DOMAIN_PATTERN.test(configured)) {
     throw new Error("AUTH_COOKIE_DOMAIN must be a lowercase dotted DNS suffix");
   }
 
-  if (appOrigin.protocol !== "https:" || hubOrigin.protocol !== "https:") {
+  if (appOrigin.protocol !== "https:" || authOrigin.protocol !== "https:") {
     throw new Error("Hosted cross-subdomain auth requires HTTPS APP_URL and HUB_URL origins");
   }
 
-  const expected = sharedHostnameSuffix(appOrigin.hostname, hubOrigin.hostname);
+  const expected = sharedHostnameSuffix(appOrigin.hostname, authOrigin.hostname);
   if (!expected || configured !== expected) {
     throw new Error(
       `AUTH_COOKIE_DOMAIN must equal the narrowest shared APP_URL/HUB_URL suffix (${expected ?? "none"})`,

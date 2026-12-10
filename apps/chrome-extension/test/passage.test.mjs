@@ -42,7 +42,7 @@ test("the extension's pages run only packaged scripts and ask only the Hub, and 
   assert.deepEqual(policy.get("script-src"), ["'self'"]);
   assert.deepEqual(policy.get("default-src"), ["'self'"]);
   assert.deepEqual(policy.get("connect-src"), ["'self'", "https://xmatrix-hub.xmatrix.sh", "wss://xmatrix-hub.xmatrix.sh"]);
-  assert.deepEqual(policy.get("img-src"), ["'self'", "data:", "blob:", "https://xmatrix-hub.xmatrix.sh", "https://xmatrix.sh"]);
+  assert.deepEqual(policy.get("img-src"), ["'self'", "data:", "blob:", "https://xmatrix-hub.xmatrix.sh", "https://xmatrix.sh", "https://xmatrix.page"]);
   assert.deepEqual(directives("http://localhost:8787").get("connect-src"), ["'self'", "http://localhost:8787", "ws://localhost:8787"]);
 });
 

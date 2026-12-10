@@ -26,6 +26,7 @@ Set under `hub.vars` (or derived from the origins) in `deploy/profiles/<name>.js
 | `APP_URL` | var | Web origin; rendered from the profile's `web.origin`. Unset: links, redirects and auth fail closed. |
 | `AUTH_COOKIE_DOMAIN` | var | Shared cookie domain for the Web and Hub origins (e.g. `.example.com`). Unset: cookies stay host-only, which suits localhost only. |
 | `AUTH_COOKIE_PREFIX` | var | Cookie name prefix, for a deployment nested under another's cookie domain. |
+| `AUTH_URL` | var | Optional browser-auth origin on the Web app's root domain (e.g. `https://auth.xmatrix.page`); rendered from `hub.authOrigin`. Unset: browser authentication uses `HUB_URL`. |
 | `HUB_URL` | var | Hub origin and token issuer; rendered from the profile's `hub.origin`. Unset: authentication fails closed. |
 | `PLATFORM_ADMIN_EMAILS` | var | Operator emails allowed to read the platform overview. |
 | `PLATFORM_ADMIN_SPACE_ID` | var | Space whose members are platform admins. Optional. |

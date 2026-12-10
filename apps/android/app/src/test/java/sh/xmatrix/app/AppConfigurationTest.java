@@ -23,11 +23,18 @@ public final class AppConfigurationTest {
 
   @Test
   public void productionBridgeOriginsAreExactAndHttpsOnly() {
-    assertEquals(Set.of("https://xmatrix.sh", "https://www.xmatrix.sh"), AppConfiguration.trustedBridgeOriginRules(STABLE, false));
-    assertEquals(Set.of("https://beta.xmatrix.sh"), AppConfiguration.trustedBridgeOriginRules(BETA, false));
+    assertEquals(
+      Set.of("https://xmatrix.sh", "https://www.xmatrix.sh", "https://xmatrix.page", "https://www.xmatrix.page"),
+      AppConfiguration.trustedBridgeOriginRules(STABLE, false));
+    assertEquals(
+      Set.of("https://beta.xmatrix.sh", "https://beta.xmatrix.page"),
+      AppConfiguration.trustedBridgeOriginRules(BETA, false));
     assertTrue(AppConfiguration.isTrustedBridgeOrigin(STABLE, "https", "xmatrix.sh", -1, false));
     assertTrue(AppConfiguration.isTrustedBridgeOrigin(STABLE, "https", "www.xmatrix.sh", 443, false));
+    assertTrue(AppConfiguration.isTrustedBridgeOrigin(STABLE, "https", "xmatrix.page", 443, false));
+    assertTrue(AppConfiguration.isTrustedBridgeOrigin(STABLE, "https", "www.xmatrix.page", 443, false));
     assertTrue(AppConfiguration.isTrustedBridgeOrigin(BETA, "https", "beta.xmatrix.sh", 443, false));
+    assertTrue(AppConfiguration.isTrustedBridgeOrigin(BETA, "https", "beta.xmatrix.page", 443, false));
     assertFalse(AppConfiguration.isTrustedBridgeOrigin(STABLE, "https", "test.xmatrix.sh", 443, false));
     assertFalse(AppConfiguration.isTrustedBridgeOrigin(STABLE, "http", "xmatrix.sh", -1, false));
     assertFalse(AppConfiguration.isTrustedBridgeOrigin(STABLE, "https", "xmatrix.sh", 8443, false));
@@ -74,6 +81,7 @@ public final class AppConfigurationTest {
     String start = "/api/auth/app/start";
     assertTrue(AppConfiguration.isHubSignInStart("https", "xmatrix-hub.xmatrix.sh", -1, null, start));
     assertTrue(AppConfiguration.isHubSignInStart("https", "xmatrix-hub.xmatrix.sh", 443, null, start));
+    assertTrue(AppConfiguration.isHubSignInStart("https", "auth.xmatrix.page", 443, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("http", "xmatrix-hub.xmatrix.sh", -1, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("https", "evil.example", -1, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("https", "xmatrix.sh.evil.example", -1, null, start));

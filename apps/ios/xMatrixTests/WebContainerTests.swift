@@ -583,10 +583,10 @@ final class WebContainerTests: XCTestCase {
                             "https://www.beta.xmatrix.sh/app", "https://beta.xmatrix.sh.evil.example/app",
                             "https://xmatrix.sh.evil.example/app", "https://evilxmatrix.sh/app"]
         let builds: [(AppWeb, [String], [String])] =
-            [(beta, ["https://beta.xmatrix.sh/app?view=pages", "https://BETA.xmatrix.sh/login"],
-              ["https://xmatrix.sh/app", "https://www.xmatrix.sh/app"])]
-            + stableBuilds.map { ($0, ["https://xmatrix.sh/app?view=pages", "https://www.xmatrix.sh/login"],
-                                  ["https://beta.xmatrix.sh/app"]) }
+            [(beta, ["https://beta.xmatrix.sh/app?view=pages", "https://BETA.xmatrix.sh/login", "https://beta.xmatrix.page/app?view=pages"],
+              ["https://xmatrix.sh/app", "https://www.xmatrix.sh/app", "https://xmatrix.page/app", "https://www.xmatrix.page/app"])]
+            + stableBuilds.map { ($0, ["https://xmatrix.sh/app?view=pages", "https://www.xmatrix.sh/login", "https://xmatrix.page/app?view=pages", "https://www.xmatrix.page/login"],
+                                  ["https://beta.xmatrix.sh/app", "https://beta.xmatrix.page/app"]) }
         for (web, trusted, refused) in builds {
             for page in [web.startURL.absoluteString] + trusted {
                 let url = URL(string: page)!
@@ -603,6 +603,7 @@ final class WebContainerTests: XCTestCase {
 
     func testInPlaceSignInOpensOnlyTheHubSignInStartPage() {
         XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://xmatrix-hub.xmatrix.sh/api/auth/app/start?state=s")!))
+        XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://auth.xmatrix.page/api/auth/app/start?state=s")!))
         // The Hub itself only: neither Web, no other host under xmatrix.sh, no other port or scheme.
         for page in ["https://xmatrix.sh/api/auth/app/start", "https://beta.xmatrix.sh/api/auth/app/start",
                      "https://other.xmatrix.sh/api/auth/app/start", "https://xmatrix-hub.xmatrix.sh.evil.example/api/auth/app/start",

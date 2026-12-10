@@ -57,6 +57,8 @@ function mockChrome({ tabs = [], session = {}, local = {} } = {}) {
 test("only xMatrix Web app origins are trusted for external tab-return messages", () => {
   assert.equal(isTrustedWebAppOrigin("https://xmatrix.sh"), true);
   assert.equal(isTrustedWebAppOrigin("https://beta.xmatrix.sh"), true);
+  assert.equal(isTrustedWebAppOrigin("https://xmatrix.page"), true);
+  assert.equal(isTrustedWebAppOrigin("https://beta.xmatrix.page"), true);
   assert.equal(isTrustedWebAppOrigin("http://xmatrix.sh"), false);
   assert.equal(isTrustedWebAppOrigin("https://evil.xmatrix.sh"), false);
   assert.equal(isTrustedWebAppOrigin("https://xmatrix.sh.evil.example"), false);

@@ -6,9 +6,17 @@
 
 const DESKTOP_RELEASE_FEEDS = "https://xmatrix.sh/api/desktop/releases";
 // Each channel's Web: a build opens the first origin and trusts all of them.
-const BETA_WEB_ORIGINS = ["https://beta.xmatrix.sh"];
-/** The stable Web keeps its `www` name, which it was always trusted under. */
-const STABLE_WEB_ORIGINS = ["https://xmatrix.sh", "https://www.xmatrix.sh"];
+// Both .sh and .page origins are trusted on each channel so the App origin
+// migration from xmatrix.sh to xmatrix.page completes without locking out
+// already-shipped Desktop builds.
+const BETA_WEB_ORIGINS = ["https://beta.xmatrix.sh", "https://beta.xmatrix.page"];
+/** The stable Web keeps its `www` name and trusts its `.page` origin too. */
+const STABLE_WEB_ORIGINS = [
+  "https://xmatrix.sh",
+  "https://www.xmatrix.sh",
+  "https://xmatrix.page",
+  "https://www.xmatrix.page",
+];
 
 function isBetaBuild(version: string): boolean {
   return (version.split("+", 1)[0] ?? "").includes("-");
