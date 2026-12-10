@@ -1,9 +1,15 @@
 import { expect, test, type Page } from "./fixtures";
 import {
+  E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
+  E2E_NOW,
+  E2E_SPACE,
   E2E_USER_SENDER,
   channelHistoryFixture,
+  conversationOpened,
+  installWorkspaceStubs,
   openGeneralChannelWithPagedHistory,
+  routeChannelHistoryPages,
 } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -38,14 +44,89 @@ function linkHrefFor(sequence: number) {
 }
 
 function historyFixture(options: { targetSequence: number }): HistoryMessage[] {
-  const messages: HistoryMessage[] = channelHistoryFixture(MESSAGE_COUNT, "message-jump");
+  const messages: HistoryMessage[] = channelHistoryFixture(MESSAGE_COUNT, "message-jump").map((message) => ({
+    ...message,
+    // Compact 5.0 document rows are shorter than legacy chat bubbles; give each
+    // row enough vertical content so the 10-row first page fills the viewport
+    // without auto-filling the older page before a jump is clicked.
+    body: `${message.body}\n\n${"Additional document paragraph for realistic vertical height. ".repeat(3)}`,
+  }));
   const newest = messages[messages.length - 1]!;
   newest.body = `${NEWEST_BODY_PREFIX} [see message ${options.targetSequence}](${linkHrefFor(options.targetSequence)})`;
   return messages;
 }
 
-async function openChannel(page: Page, history: HistoryMessage[]) {
-  await openGeneralChannelWithPagedHistory(page, history);
+async function installOlderHistoryHold(page: Page) {
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    let releaseHold: (() => void) | null = null;
+    let releasedEarly = false;
+    let seekSeen = false;
+    let seekDone = false;
+    let onResolved: (() => void) | null = null;
+    const triggerRelease = () => {
+      if (releaseHold) {
+        const fn = releaseHold;
+        releaseHold = null;
+        fn();
+      } else {
+        releasedEarly = true;
+      }
+    };
+    (window as unknown as Record<string, unknown>).__olderHistoryHold = {
+      hasSeenSeek: () => seekSeen,
+      isSeekDone: () => seekDone,
+      release: triggerRelease,
+      releaseAndNotify: () => new Promise<void>((resolve) => {
+        onResolved = resolve;
+        triggerRelease();
+      }),
+    };
+    window.fetch = async (...args) => {
+      const target = args[0];
+      const url = typeof target === "string" ? target : String((target as Request).url);
+      if (!url.includes("beforeSequence=") && !url.includes("beforePosition=")) {
+        return originalFetch(...args);
+      }
+      seekSeen = true;
+      window.fetch = originalFetch;
+      if (!releasedEarly) {
+        await new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        });
+      }
+      try {
+        const response = await originalFetch(...args);
+        requestAnimationFrame(() => {
+          onResolved?.();
+        });
+        return response;
+      } finally {
+        seekDone = true;
+      }
+    };
+  });
+}
+
+async function openChannel(
+  page: Page,
+  history: HistoryMessage[],
+  beforeGoto?: () => Promise<void>,
+) {
+  if (beforeGoto) {
+    const channel = {
+      ...E2E_CHANNEL,
+      messageCount: history.length,
+      lastMessageSequence: history.length,
+      updatedAt: E2E_NOW,
+    };
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+    await routeChannelHistoryPages(page, history);
+    await beforeGoto();
+    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+  } else {
+    await openGeneralChannelWithPagedHistory(page, history);
+  }
   await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY_PREFIX)).toBeVisible();
 }
 
@@ -144,33 +225,24 @@ test("a message link clicked while the conversation is still opening is centred"
 
 test("clicking the same message link again mid-landing still lands", async ({ page }) => {
   const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
-  await openChannel(page, history);
+  // Hold the first older-history page (whether triggered by background pre-warm
+  // or the jump itself) until the first click arms the jump, then fire a second
+  // click mid-landing as the response resolves. Installed after workspace stubs
+  // so it wraps the in-page API fixture fetch layer.
+  await openChannel(page, history, () => installOlderHistoryHold(page));
 
   const clicks = await page.evaluate(async (options) => {
     const anchor = () => document.querySelector<HTMLAnchorElement>(`a[href="${options.href}"]`);
     const clicked: string[] = [];
-    const secondClick = new Promise<void>((resolve) => {
-      const originalFetch = window.fetch;
-      window.fetch = async (...args) => {
-        const response = await originalFetch(...args);
-        const target = args[0];
-        const url = typeof target === "string" ? target : String((target as Request).url);
-        if (!url.includes("beforeSequence=")) return response;
-        window.fetch = originalFetch;
-        requestAnimationFrame(() => {
-          const link = anchor();
-          if (link) {
-            link.click();
-            clicked.push("settling");
-          }
-          resolve();
-        });
-        return response;
-      };
-    });
+    const probe = (window as unknown as { __olderHistoryHold: { releaseAndNotify: () => Promise<void> } }).__olderHistoryHold;
     anchor()?.click();
     clicked.push("first");
-    await secondClick;
+    await probe.releaseAndNotify();
+    const link = anchor();
+    if (link) {
+      link.click();
+      clicked.push("settling");
+    }
     return clicked;
   }, { href: linkHrefFor(MID_TARGET_SEQUENCE) });
   expect(clicks).toEqual(["first", "settling"]);
@@ -231,40 +303,16 @@ test("a landed message stays put while rows above it grow", async ({ page }) => 
 
 test("scrolling cancels an in-flight message jump so a late seek never pulls the reader back", async ({ page }) => {
   const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
-  await openChannel(page, history);
-
-  // Hold the history seek response until after the reader has scrolled, then let it
-  // resolve so a stale jump would visibly yank the reader back into history.
-  await page.evaluate(() => {
-    const originalFetch = window.fetch;
-    let releaseSeek: (() => void) | null = null;
-    let seekSeen = false;
-    let seekDone = false;
-    (window as unknown as Record<string, unknown>).__jumpCancelProbe = {
-      hasSeenSeek: () => seekSeen,
-      isSeekDone: () => seekDone,
-      release: () => releaseSeek?.(),
-    };
-    window.fetch = async (...args) => {
-      const target = args[0];
-      const url = typeof target === "string" ? target : String((target as Request).url);
-      if (!url.includes("beforeSequence=")) return originalFetch(...args);
-      seekSeen = true;
-      await new Promise<void>((resolve) => {
-        releaseSeek = resolve;
-      });
-      window.fetch = originalFetch;
-      try {
-        return await originalFetch(...args);
-      } finally {
-        seekDone = true;
-      }
-    };
-  });
+  // Hold the older-history fetch (including background pre-warm / auto-fill that
+  // the jump joins) until after the reader has scrolled, then let it resolve so
+  // a stale jump would visibly yank the reader back into history. Installed after
+  // workspace stubs so it wraps the in-page API fixture fetch layer.
+  await openChannel(page, history, () => installOlderHistoryHold(page));
+  await conversationOpened(page);
 
   await messageLink(page, MID_TARGET_SEQUENCE).click();
   await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __jumpCancelProbe: { hasSeenSeek: () => boolean } }).__jumpCancelProbe.hasSeenSeek()))
+    .poll(() => page.evaluate(() => (window as unknown as { __olderHistoryHold: { hasSeenSeek: () => boolean } }).__olderHistoryHold.hasSeenSeek()))
     .toBe(true);
 
   // The reader scrolls while the seek is still in flight.
@@ -274,9 +322,9 @@ test("scrolling cancels an in-flight message jump so a late seek never pulls the
   await page.mouse.wheel(0, 120);
 
   // Let the held seek response arrive; it must not pull the timeline back.
-  await page.evaluate(() => (window as unknown as { __jumpCancelProbe: { release: () => void } }).__jumpCancelProbe.release());
+  await page.evaluate(() => (window as unknown as { __olderHistoryHold: { release: () => void } }).__olderHistoryHold.release());
   await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __jumpCancelProbe: { isSeekDone: () => boolean } }).__jumpCancelProbe.isSeekDone()))
+    .poll(() => page.evaluate(() => (window as unknown as { __olderHistoryHold: { isSeekDone: () => boolean } }).__olderHistoryHold.isSeekDone()))
     .toBe(true);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 

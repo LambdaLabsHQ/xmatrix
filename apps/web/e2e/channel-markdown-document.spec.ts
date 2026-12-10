@@ -58,13 +58,13 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   const typography = await prose.evaluate((root) => {
     const size = (selector: string) => Number.parseFloat(getComputedStyle(root.querySelector(selector)!).fontSize);
     const th = getComputedStyle(root.querySelector("th")!);
-    const firstTd = getComputedStyle(root.querySelector("tbody tr:first-child td")!);
+    const firstTd = getComputedStyle(root.querySelector("tbody td")!);
     const lastTd = getComputedStyle(root.querySelector("tbody tr:last-child td")!);
     const inlineCode = getComputedStyle(root.querySelector("p code")!);
     const hr = getComputedStyle(root.querySelector("hr")!);
-    const taskItem = getComputedStyle(root.querySelector("li.task-list-item") ?? root.querySelector("li:has(input[type='checkbox'])")!);
+    const taskItem = getComputedStyle(root.querySelector("li.page-task") ?? root.querySelector("li:has(input[type='checkbox'])")!);
     const checkbox = getComputedStyle(root.querySelector('[data-task-checkbox="checked"]')!);
-    const inlineTask = root.querySelectorAll("li.task-list-item")[1]!;
+    const inlineTask = root.querySelectorAll("li.page-task")[1]!;
     const inlineStrong = inlineTask.querySelector("strong")!.getBoundingClientRect();
     const inlineTaskCode = inlineTask.querySelector("code")!.getBoundingClientRect();
     return {
@@ -282,9 +282,12 @@ test.describe("desktop document channel layout", () => {
     const prose = row.locator(".rich-message").first();
     await expect(prose).toBeVisible();
 
-    // Docked right details drawer is open by default on 1440px desktop; collapsing it centers the adaptive column symmetrically.
-    await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
+    // Docked right details drawer is open by default on 1440px desktop; wait for
+    // the live drawer (not the aria-hidden skeleton) before collapsing it so the
+    // adaptive reading column centers symmetrically.
+    await expect(page.getByRole("complementary", { name: "Channel details" })).toBeVisible();
     await closeChannelDetails(page);
+    await expect(page.locator('[data-details-drawer="docked"]')).toHaveCount(0);
 
     const tailTrigger = page.getByTestId("document-tail-trigger");
     await expect(tailTrigger).toBeVisible();
@@ -310,9 +313,9 @@ test.describe("desktop document channel layout", () => {
     };
 
     const at1440 = await measure();
-    expect(at1440.rowPadding.pl).toBe(40);
-    expect(at1440.rowPadding.pr).toBe(40);
-    const expected1440Row = Math.max(768 + 80, at1440.timelineBox.width * 0.82);
+    expect(at1440.rowPadding.pl).toBe(56);
+    expect(at1440.rowPadding.pr).toBe(56);
+    const expected1440Row = Math.max(768 + 112, at1440.timelineBox.width * 0.82);
     expect(Math.abs(at1440.rowBox.width - expected1440Row)).toBeLessThanOrEqual(4);
     expect(at1440.proseBox.width).toBeGreaterThanOrEqual(760);
 

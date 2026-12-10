@@ -13,7 +13,9 @@ test.use(E2E_DESKTOP_CONTEXT);
 test("a virtuoso list resize without its scroller marker still measures", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const space = workingAgentsSpace(2, "scroller");
+  // Exceed both direct-row thresholds (>15 unified desktop, >40 sectioned mobile)
+  // so the sidebar channel list mounts Virtuoso and exercises its ResizeObserver.
+  const space = workingAgentsSpace(42, "scroller");
   await openWorkingAgentsSpace(
     page,
     space,

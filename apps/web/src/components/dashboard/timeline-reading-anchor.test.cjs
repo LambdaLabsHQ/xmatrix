@@ -90,6 +90,10 @@ function timeline({ userAgent = DESKTOP } = {}) {
   let mounted = true;
   const { root, listeners } = listenedRoot({
     scrollTop: 0,
+    scrollBy(arg0, arg1) {
+      const dy = typeof arg0 === "number" ? (arg1 ?? 0) : (arg0?.top ?? 0);
+      root.scrollTop += dy;
+    },
     children: [row],
     ownerDocument: { getElementById: (id) => (mounted && id === row.id ? row : null) },
     contains: (element) => mounted && element === row,
@@ -136,6 +140,9 @@ function timeline({ userAgent = DESKTOP } = {}) {
       root.scrollTop += delta;
       flushInput();
       if (emit) listeners.get("scroll")?.();
+    },
+    virtuosoScrollBy(delta) {
+      root.scrollBy({ behavior: "auto", top: delta });
     },
     querySelectorAllCount: () => querySelectorAllCount,
     /** A row above grows; the next resize puts the reader's row back. */
@@ -651,4 +658,128 @@ test("prepend anchor resolves renamed folded row id and invokes onMissingAnchor 
   assert.equal(unmounted.scrollTop(), 3_000);
   assert.equal(unmounted.textTop(), 100);
   assert.equal(missingCalls.length, 1);
+});
+
+test("prepend anchor cancels delayed virtualizer scrollBy echoes instead of mistaking them for reader scroll", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(6_000);
+  view.start();
+  view.resize();
+  assert.equal(view.textTop(), 100);
+
+  // Anchor compensates a -198px layout shrink ahead of Virtuoso's delayed scrollBy.
+  view.growAbove(-198);
+  view.resize();
+  assert.equal(view.scrollTop(), 5_802);
+  assert.equal(view.textTop(), 100);
+
+  // Virtuoso echoes part of that compensation (-120px) and then the remainder (-10.5px)
+  // within the echo window with no reader input; both must be cancelled so textTop stays put.
+  view.advance(10);
+  view.scrollBy(-120, { input: false });
+  assert.equal(view.scrollTop(), 5_802);
+  assert.equal(view.textTop(), 100);
+
+  view.advance(120);
+  view.scrollBy(-10.5, { input: false });
+  assert.equal(view.scrollTop(), 5_802);
+  assert.equal(view.textTop(), 100);
+});
+
+test("prepend anchor settle timer compensates overdue layout drift instead of releasing mid-shift", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(5_000);
+  view.start();
+  view.resize();
+
+  // Simulate a CPU-throttled frame > 750ms that shrinks layout above right before settleTimer fires.
+  view.growAbove(-76);
+  view.advance(800);
+  assert.equal(view.scrollTop(), 4_924);
+  assert.equal(view.textTop(), 100);
+  assert.equal(view.active(), true);
+
+  // Once quiet for another 750ms, the anchor releases cleanly.
+  view.advance(1_600);
+  assert.equal(view.active(), false);
+});
+
+test("synchronous scrollBy echo guard suppresses duplicate virtualizer scrollBy before paint in both reading and prepend modes", () => {
+  // Expose a real root.scrollBy on the mock scroll container to exercise interceptVirtuosoEchoScrollBy.
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(4_000);
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Reading mode: anchor compensates +241px ahead of Virtuoso, then Virtuoso echoes scrollBy(+197)
+  // 2ms later while a second block grows +197px.
+  view.growAbove(241);
+  view.resize();
+  assert.equal(view.scrollTop(), 4_241);
+  assert.equal(view.textTop(), 100);
+
+  view.advance(2);
+  // Virtuoso calls root.scrollBy synchronously — suppressed before it can move scrollTop even for one frame.
+  view.virtuosoScrollBy(197);
+  assert.equal(view.scrollTop(), 4_241);
+  assert.equal(view.textTop(), 100);
+
+  // Genuine next-block growth moves textTop away from 100, so Virtuoso's next scrollBy(+197) is allowed through.
+  view.growAbove(197);
+  view.virtuosoScrollBy(197);
+  assert.equal(view.scrollTop(), 4_438);
+  assert.equal(view.textTop(), 100);
+
+  // Prepend mode: synchronous suppression avoids the 1-frame flash on delayed -10.5px echoes.
+  view.start();
+  view.resize();
+  view.growAbove(-11);
+  view.resize();
+  assert.equal(view.scrollTop(), 4_427);
+  view.advance(116);
+  view.virtuosoScrollBy(-10.5);
+  assert.equal(view.scrollTop(), 4_427);
+  assert.equal(view.textTop(), 100);
+});
+
+test("back-to-back prepends before first correction preserve the original anchor row instead of recapturing the shifted top", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  const key1 = {};
+  view.anchor.snapshot(key1);
+  view.anchor.apply(key1);
+
+  // Before key1's ResizeObserver runs, a second pre-warmed page commits back-to-back
+  // while the old anchor is pushed off-screen and another row sits at scrollTop.
+  view.setMounted(false);
+  const key2 = {};
+  view.anchor.snapshot(key2);
+  const missing = [];
+  view.anchor.apply(key2, {
+    onMissingAnchor: (rowId, offset) => {
+      missing.push({ rowId, offset });
+      view.setMounted(true);
+      view.growAbove(10_000);
+    },
+  });
+  view.resize();
+  assert.deepEqual(missing, [{ rowId: "message:reader", offset: 100 }]);
+  view.resize();
+  assert.equal(view.scrollTop(), 10_000);
+  assert.equal(view.textTop(), 100);
+});
+
+test("onScroll does not double-compensate when reader scroll and virtualizer compensation land in the same frame", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.start();
+  view.growAbove(4_000);
+  view.resize();
+  assert.equal(view.scrollTop(), 4_000);
+  assert.equal(view.textTop(), 100);
+
+  // Reader scrolls up by -40 AND a row above shrinks by -44 with Virtuoso
+  // already applying scrollBy(-44) before the scroll event runs.
+  view.growAbove(-44);
+  view.scrollBy(-84);
+  assert.equal(view.scrollTop(), 3_916);
+  assert.equal(view.textTop(), 140);
 });
