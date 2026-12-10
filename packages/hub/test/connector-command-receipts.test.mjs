@@ -23,10 +23,13 @@ const gmail = data => ({ body: { status: 200, data } });
 // A public command runs from a Channel message, and everyone in the Channel,
 // its sender included, reads the result in the receipt that replies to it.
 async function harness(credentials = { mailboxes: JSON.stringify([mailbox]), composioApiKey: "fixture-key" }) {
-  const persisted = [], receipts = [];
+  const persisted = [], receipts = [], recorded = [];
   const support = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => {
     if (name === "@xmatrix/protocol") return protocol;
     if (name === "@xmatrix/db") return { ControlError };
+    if (name === "../command-result") return {
+      recordCommandResult: async (_env, input) => { recorded.push(input); },
+    };
     if (name === "../apps") return {
       appCommand: async (_env, command, input) => { persisted.push({ command, input }); },
       usableAppConnections: async () => [{ id: "space:gmail", providerId: "gmail", status: "configured" }],
@@ -55,7 +58,7 @@ async function harness(credentials = { mailboxes: JSON.stringify([mailbox]), com
     "../usage-cost-metering": metering,
   };
   const commands = await loadCommonJsSourceModule(new URL("../src/connectors/connector-commands.ts", import.meta.url), name => dependencies[name] ?? {});
-  return { persisted, receipts, commands };
+  return { persisted, receipts, recorded, commands };
 }
 
 const agentMessage = (messageId, body) => ({ env: {}, channelId: "channel", messageId, actorUserId: "owner",
@@ -102,7 +105,25 @@ test("an approved request's receipt replies to the message that asked for it", a
     "read", GMAIL_ACTIONS.read, { target: id, text: "" }));
   assert.equal(h.receipts[0].residual.replyToMessageId, "command-4");
   assert.equal(h.receipts[0].messageId, "system:command-4:approved:gmail");
+  assert.equal(h.receipts[0].messageKind, protocol.CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND);
   assert.equal(h.receipts[0].residual.appMetadata.xmatrixConnectorRequesterInstanceId, "instance");
+  assert.equal(h.recorded.length, 1);
+  assert.equal(h.recorded[0].messageId, "command-4");
+  assert.equal(h.recorded[0].entry.connectorReceipt.id, "system:command-4:approved:gmail");
+});
+
+test("human-authored connector commands record their receipt on the source block with no separate channel message", async () => {
+  const h = await harness();
+  await withProviderResponses([gmail({ payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: mailText }],
+    body: { data: Buffer.from(mailText).toString("base64url") } } })],
+  () => h.commands.connectorCommands("gmail", GMAIL_ACTIONS).run({
+    env: {}, channelId: "channel", messageId: "human-cmd-1", actorUserId: "owner",
+    senderKind: "user", senderId: "owner", body: `@gmail:read:${id}`,
+  }));
+  assert.equal(h.recorded.length, 1);
+  assert.equal(h.recorded[0].messageId, "human-cmd-1");
+  assert.match(h.recorded[0].entry.connectorReceipt.body, /Gmail read: completed;/u);
+  assert.equal(h.receipts.length, 0, "human invocation owns its receipt via commandResult without appending a chat row");
 });
 
 test("a statement a person can fix carries its fix in the receipt's Hub-only metadata", async () => {

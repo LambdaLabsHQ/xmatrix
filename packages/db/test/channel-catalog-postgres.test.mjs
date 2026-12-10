@@ -1325,12 +1325,12 @@ integration("catalog counts push space and subject parameters into delivery_curs
 });
 
 // Channels accumulate non-reading tail rows (`xmatrix.activity`, instructions,
-// norn-ask) past a reader's cursor. `messages_channel_readable_timeline_idx`
+// norn-ask) past a reader's cursor. `messages_channel_readable_timeline_v2_idx`
 // lets PostgreSQL answer unread and effective-read-sequence probes with an
 // Index-Only Scan instead of heap-fetching every activity row (XMATRIX-HUB-F5/F8),
 // and pushing the preview guard inside `PREVIEW_FALLBACK_JOIN` skips the
 // fallback scan whenever `head` is already previewable.
-integration("catalog counts, page, and resolve use messages_channel_readable_timeline_idx and short-circuit preview_fallback", async () => {
+integration("catalog counts, page, and resolve use messages_channel_readable_timeline_v2_idx and short-circuit preview_fallback", async () => {
   await withRecordedCatalog(async ({ client, recording, repository }) => {
     await client.query(`INSERT INTO data.messages
       (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
@@ -1377,8 +1377,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
         const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values))
           .rows[0]["QUERY PLAN"][0].Plan;
         const nodes = [...planNodes(plan)];
-        const readableScans = nodes.filter((node) => node["Index Name"] === "messages_channel_readable_timeline_idx");
-        assert.ok(readableScans.length > 0, `${stmt.name} (${mode}): expected Index-Only Scan on messages_channel_readable_timeline_idx`);
+        const readableScans = nodes.filter((node) => node["Index Name"] === "messages_channel_readable_timeline_v2_idx");
+        assert.ok(readableScans.length > 0, `${stmt.name} (${mode}): expected Index-Only Scan on messages_channel_readable_timeline_v2_idx`);
         for (const node of readableScans) {
           assert.equal(node["Node Type"], "Index Only Scan", `${stmt.name} (${mode}): expected Index Only Scan on readable timeline index`);
           const removed = (node["Rows Removed by Filter"] ?? 0) * (node["Actual Loops"] ?? 1);

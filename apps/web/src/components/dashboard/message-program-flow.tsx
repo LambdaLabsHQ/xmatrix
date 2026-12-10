@@ -16,7 +16,27 @@ import { refetchUnlessHumanPush } from "./workspace-resource-push";
 interface MessageProgramContextValue {
   programs: PageProgramStatus[];
   hasRunBlocks: boolean;
+  startRefusal?: string;
   render: (text: string) => ReactNode;
+}
+
+function NornStartRefusalPanel({ text }: { text: string }) {
+  const cleaned = text
+    .replace(/^The program was not started:\s*/u, "")
+    .replace(/^```text\r?\n([\s\S]*?)\r?\n```$/u, "$1")
+    .trim();
+  return (
+    <div
+      data-testid="norn-start-refusal-panel"
+      className="mt-1.5 rounded-md border border-destructive/25 bg-destructive/[0.04] px-3 py-2 text-[12px] leading-[1.5]"
+    >
+      <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-medium text-destructive">
+        <span aria-hidden="true">⇒</span>
+        <span>Not started</span>
+      </div>
+      <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] text-foreground/90">{cleaned || text}</pre>
+    </div>
+  );
 }
 
 /**
@@ -29,11 +49,17 @@ const MessageProgramContext = createContext<MessageProgramContextValue | null>(n
 
 export function useMessageProgramFlow(language: string, runBlockIndex: number | null): ReactNode {
   const ctx = useContext(MessageProgramContext);
-  if (language !== "norn" || !ctx || !ctx.programs.length) return null;
-  const found = ctx.hasRunBlocks
-    ? (runBlockIndex === null ? undefined : ctx.programs.find((program) => (program.blockIndex ?? 0) === runBlockIndex))
-    : ctx.programs[0];
-  return found ? <ProgramEvaluationPanel program={found} render={ctx.render} /> : null;
+  if (language !== "norn" || !ctx) return null;
+  const found = ctx.programs.length
+    ? (ctx.hasRunBlocks
+        ? (runBlockIndex === null ? undefined : ctx.programs.find((program) => (program.blockIndex ?? 0) === runBlockIndex))
+        : ctx.programs[0])
+    : undefined;
+  if (found) return <ProgramEvaluationPanel program={found} render={ctx.render} />;
+  if (ctx.startRefusal && (ctx.hasRunBlocks ? runBlockIndex !== null : runBlockIndex === null)) {
+    return <NornStartRefusalPanel text={ctx.startRefusal} />;
+  }
+  return null;
 }
 
 /** Whether a message's text has a Norn block of its own: only such a message can be a program. */
@@ -70,7 +96,7 @@ export function useChannelMessagePrograms({
   return query.data ?? [];
 }
 
-function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunBlocks, render, children }: {
+function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunBlocks, startRefusal, render, children }: {
   spaceId: string;
   /** The message: its programs are known by the message that carries them. */
   programId: string;
@@ -78,14 +104,16 @@ function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunB
   userId: string;
   /** True when the message contains top-level `norn run` blocks; false for Page run display messages (`norn`). */
   hasRunBlocks: boolean;
+  /** Owned compile/start refusal recorded on the source message when a block could not start. */
+  startRefusal?: string;
   /** Draws what a request asks as the conversation draws a message's words: a Page or Channel it names is a link. */
   render: (text: string) => ReactNode;
   children: ReactNode;
 }) {
   const programs = useChannelMessagePrograms({ spaceId, programId, token, userId });
   const value = useMemo<MessageProgramContextValue>(
-    () => ({ programs, hasRunBlocks, render }),
-    [programs, hasRunBlocks, render],
+    () => ({ programs, hasRunBlocks, ...(startRefusal ? { startRefusal } : {}), render }),
+    [programs, hasRunBlocks, startRefusal, render],
   );
   return <MessageProgramContext.Provider value={value}>{children}</MessageProgramContext.Provider>;
 }
@@ -106,6 +134,7 @@ export function ExecutableBlockSurface({
   token,
   userId,
   hasRunBlocks,
+  nornStartRefusal,
   renderProgramText,
   onOpenInternalAppLink,
   children,
@@ -120,6 +149,7 @@ export function ExecutableBlockSurface({
   token: string | null;
   userId: string;
   hasRunBlocks: boolean;
+  nornStartRefusal?: string;
   renderProgramText: (text: string) => ReactNode;
   onOpenInternalAppLink?: (href: string) => boolean;
   children: ReactNode;
@@ -148,6 +178,7 @@ export function ExecutableBlockSurface({
         token={token}
         userId={userId}
         hasRunBlocks={hasRunBlocks}
+        startRefusal={nornStartRefusal}
         render={renderProgramText}
       >
         {children}

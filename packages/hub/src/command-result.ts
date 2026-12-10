@@ -2,6 +2,7 @@ import {
   COMMAND_RESULT_ANNOTATION_NAMESPACE,
   plainRecord,
   type AgentControlOutcomeRecord,
+  type CommandResultConnectorReceipt,
   type CommandResultInterrupt,
   type CommandResultNote,
 } from "@xmatrix/protocol";
@@ -16,11 +17,12 @@ import {
 } from "./product-agent-model-effort";
 import type { Env } from "./types";
 
-/** What one recording says: every statement's outcome, one note, or interrupted live Instances. */
+/** What one recording says: every statement's outcome, one note, interrupted live Instances, or a connector receipt. */
 export type CommandResultEntry =
   | { controls: readonly AgentControlOutcomeRecord[] }
   | { note: Omit<CommandResultNote, "id" | "at"> }
-  | { interrupts: readonly Omit<CommandResultInterrupt, "at">[] };
+  | { interrupts: readonly Omit<CommandResultInterrupt, "at">[] }
+  | { connectorReceipt: Omit<CommandResultConnectorReceipt, "at"> };
 
 export interface CommandResultDependencies {
   annotate?: typeof postgresMessageSystemAnnotation;
@@ -89,7 +91,9 @@ export async function recordCommandResult(env: Env, input: {
     ? { controls: input.entry.controls }
     : "interrupts" in input.entry
       ? { interrupts: input.entry.interrupts.map((item) => ({ ...item, at })) }
-      : { note: { ...input.entry.note, at } };
+      : "connectorReceipt" in input.entry
+        ? { connectorReceipt: { ...input.entry.connectorReceipt, at } }
+        : { note: { ...input.entry.note, at } };
   const annotation = await (dependencies.annotate ?? postgresMessageSystemAnnotation)(env, {
     channelId: input.channelId,
     ...(input.spaceId ? { spaceId: input.spaceId } : {}),

@@ -1121,6 +1121,8 @@ export function buildTimeline(
       ...(message.questionnaireState && !message.recalledAt ? { questionnaireState: message.questionnaireState } : {}),
       ...(message.commandResult?.interrupts?.length && !message.recalledAt
         ? { interruptedInstances: message.commandResult.interrupts } : {}),
+      ...(message.commandResult?.connectorReceipts?.length && !message.recalledAt
+        ? { ownedConnectorReceipts: message.commandResult.connectorReceipts } : {}),
       ...(commandNotices.noticesBySource.has(message.messageId)
         ? { commandNotices: commandNotices.noticesBySource.get(message.messageId) } : {}),
       sentAt: displaySentAt,

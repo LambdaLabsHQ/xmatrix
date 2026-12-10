@@ -24,8 +24,14 @@ test("a program in a message asks an Agent, bridges a Run question card to a per
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: "codex" });
     ({ daemon } = scenario);
-    const { channelId, registration } = scenario;
+    const { channelId, spaceId, registration } = scenario;
     const messages = async () => (await channelHistory(worker, MOCK_TOKEN, channelId, 50)).messages;
+    const readProgram = async (programId) => {
+      const response = await worker.fetch(`/api/spaces/${encodeURIComponent(spaceId)}/norn-programs/${encodeURIComponent(programId)}`,
+        { headers: { Authorization: `Bearer ${MOCK_TOKEN}` } });
+      assert.equal(response.status, 200);
+      return (await response.json()).program;
+    };
     await inTestTransaction(tx => tx.query({ text: `INSERT INTO control.auth_users (id,name,email,handle,profile_version,created_at,updated_at)
       VALUES ($1,'Norn','norn@example.com','norn',1,now(),now()) ON CONFLICT (id) DO NOTHING`, values: [ownerId] }));
     const answer = (ref, body, token = MOCK_TOKEN) => worker.fetch(`/api/channels/${channelId}/norn-requests/${ref}/answer`,
@@ -68,11 +74,16 @@ switch run(@codex, "Review the design")->wait {
     assert.equal(answered.body.status, "completed");
     assert.equal((await answerNornRequest(worker, runToken, requestRef, "Sound")).status, 409);
 
-    const ended = await until(async () => (await messages()).find(message =>
-      message.replyToMessageId === sent.messageId && message.body.startsWith("The program finished")), "the program's end");
-    assert.equal(ended.body, "The program finished: no owner on failure");
+    const ended = await until(async () => {
+      const current = await readProgram(sent.messageId);
+      return current?.state === "completed" ? current : null;
+    }, "the program's owned completion state");
+    assert.equal(ended.result, "no owner on failure");
     const stop = await daemon.inbox.waitFor(message => message.type === "machine_stop_agent" && message.runId === spawn.runId, "the holder's stop");
     assert.equal(stop.runId, spawn.runId);
+    assert.equal((await messages()).some(message =>
+      message.replyToMessageId === sent.messageId && message.body.startsWith("The program finished")), false,
+      "human-authored channel programs own their terminal result instead of appending a standalone norn-end message");
   } finally {
     daemon?.ws.close();
     await worker.stop();

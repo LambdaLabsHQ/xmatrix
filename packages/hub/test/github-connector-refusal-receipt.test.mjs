@@ -8,23 +8,24 @@ import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { githubAppEnv, githubConnection, jsonResponse, stubGitHubFetch } from "./support/github-app.mjs";
 
 // A GitHub command as its Channel sees it: the real GitHub connector against a
-// stubbed GitHub, and the receipt the Hub would append in reply.
+// stubbed GitHub, and the receipt recorded directly on the invocation message.
 async function receiptFor(body, github) {
-  const receipts = [], finalized = [];
+  const receipts = [], recorded = [], finalized = [];
   const apps = {
     appCommand: async (_env, command, input) => { if (command === "finalize-execution") finalized.push(input); },
     usableAppConnections: async () => [githubConnection()],
     listAppSourceRelations: async () => [],
     CONNECTED_APPS_NEED_MEMBER: "members only",
   };
-  const support = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => {
-    if (name === "@xmatrix/protocol") return protocol;
-    if (name === "@xmatrix/db") return { ControlError };
-    if (name === "../product-message-append") return {
+  const supportDeps = {
+    "@xmatrix/protocol": protocol,
+    "@xmatrix/db": { ControlError },
+    "../command-result": { recordCommandResult: async (_env, input) => { recorded.push(input); } },
+    "../product-message-append": {
       dispatchProductMessageAppend: async (_env, _channel, input) => { receipts.push(input); return new Response(null, { status: 200 }); },
-    };
-    return {};
-  });
+    },
+  };
+  const support = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => supportDeps[name] ?? {});
   const adapter = await loadCommonJsSourceModule(
     new URL("../src/product-github-connector-authority-adapter.ts", import.meta.url), name => ({
       "@xmatrix/protocol": protocol,
@@ -40,8 +41,17 @@ async function receiptFor(body, github) {
     await adapter.dispatchProductGitHubConnectorAfterAuthorityMessage({ env: await githubAppEnv(), channelId: "channel-1",
       messageId: "message-1", actorUserId: "owner", body });
   } finally { stub.restore(); }
-  assert.equal(receipts.length, 1);
-  return { receipt: receipts[0], finalized };
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].messageId, "message-1");
+  assert.equal(receipts.length, 0, "human GitHub command owns its receipt without appending a separate row");
+  const owned = recorded[0].entry.connectorReceipt;
+  return {
+    receipt: {
+      body: owned.body,
+      residual: { appMetadata: owned.fixes ? { [protocol.CONNECTOR_RECEIPT_FIXES_KEY]: owned.fixes } : {} },
+    },
+    finalized,
+  };
 }
 
 test("a repository whose installation this Space has not linked says who links it where, and offers that on a card", async () => {

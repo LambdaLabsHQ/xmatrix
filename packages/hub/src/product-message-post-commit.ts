@@ -3,9 +3,11 @@ import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
-  isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
+  isMentionOnlyRejection, NORN_END_WAKE_MESSAGE_KIND, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND,
   preparationRejectionMessage, AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
+import { recordCommandResult } from "./command-result";
+import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { nameDiscussionByFirstMessage } from "./channel-about";
 import { scheduleChannelAbout } from "./channel-about-schedule";
 import type { ChannelAboutTriggerEvent } from "./channel-about-policy";
@@ -173,6 +175,42 @@ export function unconfirmedLaunchNoticeBody(error: unknown, diagnosticId: string
 /** A new conversation's first message that summons nobody, from a Human or an Agent.
  * Its Channel's coordinator runs it again for a decision no request finished.
  * A Human's message that found no agent at all is answered with how to bring one in. */
+/**
+ * Records a Norn compile/start refusal directly on the invocation message that wrote
+ * the `norn run` block (`commandResult.notes` with `code: "norn_start_refused"`).
+ * When an Agent Instance authored the block, also appends an invisible durable Agent
+ * wake (`NORN_END_WAKE_MESSAGE_KIND`) so the Instance learns why its program did not start.
+ */
+async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refusal: string): Promise<void> {
+  await recordCommandResult(input.env as Env, {
+    channelId: input.channelId,
+    messageId: input.messageId,
+    key: "norn-start",
+    entry: { note: { text: refusal, code: "norn_start_refused" } },
+  });
+  if (input.senderKind !== "agent" || !input.senderInstanceId) return;
+  const suffix = input.committedAt ? `:${input.committedAt}` : "";
+  const wakeId = `norn-start-refused:${input.messageId}${suffix}`.slice(0, 200);
+  await dispatchProductMessageAppend(input.env as Env, input.channelId, {
+    commandId: `norn-message:${wakeId}`.slice(0, 200),
+    messageId: wakeId,
+    channelId: input.channelId,
+    body: refusal,
+    messageKind: NORN_END_WAKE_MESSAGE_KIND,
+    principal: { kind: "user", id: input.actorUserId },
+    xmatrixAuthor: true,
+    residual: {
+      replyToMessageId: input.messageId,
+      appMetadata: {
+        xmatrixProvenance: "system_fact",
+        xmatrixSystemNotice: true,
+        [REQUESTER_INSTANCE_KEY]: input.senderInstanceId,
+        xmatrixNornEndWake: { version: 1, sourceMessageId: input.messageId, kind: "start_refused" },
+      },
+    },
+  });
+}
+
 export async function startNewConversation(input: Pick<ProductMessagePostCommitInput,
   "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage): Promise<void> {
@@ -503,12 +541,15 @@ export async function dispatchProductMessagePostCommit(
       }),
     );
   }
-  // A message that carries `norn run` (or `norn 1 run`) blocks starts each program; its author reads why when one could not.
+  // A message that carries `norn run` (or `norn 1 run`) blocks starts each program; compile/start
+  // refusals belong to the invocation message itself via `recordCommandResult` (never an orphan row).
   if (hasNornRunLine(input.body)) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
     logPostCommitFailure("post_commit.norn_start", input, error);
     return { refusal: "The program could not be started. Send it again." };
-  }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({ ...input, sourceMessageId: input.messageId,
-    body: started.refusal, replyToMessageId: input.messageId }) : undefined).catch((error) => {
+  }).then(async (started) => {
+    if (!started?.refusal) return;
+    await recordNornStartRefusal(input, started.refusal);
+  }).catch((error) => {
     logPostCommitFailure("post_commit.norn_refusal_notice", input, error);
   }));
   const aboutEvent = channelAboutEventForMessage(input.sequence, input.isFinalReply);
@@ -688,9 +729,18 @@ export async function dispatchProductMessageEditPostCommit(
       syncChannelMessageNornPrograms({ ...baseInput, previousBody: input.previousBody }).catch((error): { refusal: string } => {
         logPostCommitFailure("edit_post_commit.norn_sync", baseInput, error);
         return { refusal: "The program could not be updated. Save the edit again." };
-      }).then(synced => synced?.refusal ? dispatchProductAgentSystemNotice({
-        ...baseInput, sourceMessageId: input.messageId, body: synced.refusal, replyToMessageId: input.messageId,
-      }) : undefined).catch((error) => {
+      }).then(async (synced) => {
+        if (synced?.refusal) {
+          await recordNornStartRefusal(baseInput, synced.refusal);
+        } else if (synced !== undefined) {
+          await recordCommandResult(baseInput.env as Env, {
+            channelId: baseInput.channelId,
+            messageId: baseInput.messageId,
+            key: "norn-start",
+            entry: { note: { text: "", code: "norn_start_refused", cleared: true } },
+          });
+        }
+      }).catch((error) => {
         logPostCommitFailure("edit_post_commit.norn_refusal_notice", baseInput, error);
       }),
     );

@@ -49,3 +49,35 @@ test("recorded turn interrupts stamp timestamps and publish a live interaction u
   assert.ok(Date.parse(annotations[0].payload.interrupts[0].at) > 0);
   assert.deepEqual(events[0].payload, annotations[0].payload);
 });
+
+test("recorded connector receipts and cleared norn-start diagnostics stamp timestamps on the invocation message", async () => {
+  const { annotations, events, dependencies } = captureCommandResult();
+  await recordCommandResult({}, {
+    channelId: "c",
+    messageId: "m-conn",
+    key: "connector:system:m-conn:sentry",
+    entry: {
+      connectorReceipt: {
+        id: "system:m-conn:sentry",
+        appId: "sentry",
+        appName: "Sentry",
+        body: "App connector command status:\n- Sentry api_read: completed; ok.",
+        privateOwnerUserId: "user:owner",
+      },
+    },
+  }, dependencies);
+  assert.equal(annotations[0].annotationId, "xmatrix.command-result:m-conn:connector:system:m-conn:sentry");
+  assert.equal(annotations[0].payload.connectorReceipt.appId, "sentry");
+  assert.equal(annotations[0].payload.connectorReceipt.privateOwnerUserId, "user:owner");
+  assert.ok(Date.parse(annotations[0].payload.connectorReceipt.at) > 0);
+  assert.deepEqual(events[0].payload, annotations[0].payload);
+
+  await recordCommandResult({}, {
+    channelId: "c",
+    messageId: "m-norn",
+    key: "norn-start",
+    entry: { note: { text: "", code: "norn_start_refused", cleared: true } },
+  }, dependencies);
+  assert.equal(annotations[1].payload.note.cleared, true);
+  assert.equal(annotations[1].payload.note.code, "norn_start_refused");
+});

@@ -34,7 +34,7 @@ const gmail = text => ({ body: { status: 200, data: { payload: { mimeType: "text
 // before result persistence, which public Channel-command tests cannot see.
 function fixture({ mode = null, failAtAuthorization, authorizationError, otherMailbox = false, noMailbox = false, changeConnection = false, retry,
   receiptRefusal, appendError, providerId = "gmail", stored } = {}) {
-  const checks = [], reports = [], refused = [], policies = [], appends = [], persisted = [], privateRecords = [];
+  const checks = [], reports = [], refused = [], policies = [], appends = [], recorded = [], persisted = [], privateRecords = [];
   let scopes = 0;
   const run = { runId: "run-alpha", instanceId: "instance-alpha", agentId: "agent-alpha", channelId: "channel-alpha",
     ownerUserId: "member", spaceId: "space", executionKey: "execution-alpha" };
@@ -44,10 +44,20 @@ function fixture({ mode = null, failAtAuthorization, authorizationError, otherMa
   const append = async (_env, channelId, command) => {
     assert.equal(channelId, run.channelId); appends.push(command);
     if (appendError && appends.length === 1) throw appendError;
-    return receiptRefusal && appends.length > 1 ? receiptRefusal() : Response.json({});
+    return Response.json({});
+  };
+  const recordResult = async (_env, input) => {
+    assert.equal(input.channelId, run.channelId);
+    if (receiptRefusal) {
+      const response = receiptRefusal();
+      const body = await response.json().catch(() => ({}));
+      throw new ControlError(body.code ?? "message_authority_unavailable", response.status, body.error ?? "Receipt refused", Boolean(body.retryable));
+    }
+    recorded.push(input);
   };
   const support = loadSupport(name => ({
     "@xmatrix/protocol": protocol,
+    "../command-result": { recordCommandResult: recordResult },
     "../apps": { appCommand: async (_env, kind, input) => { persisted.push({ kind, input }); },
       usableAppConnections: async (_env, input) => {
         assert.equal(input.channelId, run.channelId); assert.equal(input.actorUserId, run.ownerUserId);
@@ -97,7 +107,7 @@ function fixture({ mode = null, failAtAuthorization, authorizationError, otherMa
     "./product-message-append": { dispatchProductMessageAppend: append },
     "./app-connectors": { getAppConnectorProvider: providerId => protocol.APP_CONNECTOR_PROVIDER_MANIFESTS.find(p => p.id === providerId) },
   })[name]).registerConnectorCallRoutes(app);
-  return { checks, reports, refused, policies, appends, persisted, privateRecords,
+  return { checks, reports, refused, policies, appends, recorded, persisted, privateRecords,
     retry: () => app.request("/api/spaces/space/app-executions/execution-1/retry",
       { method: "POST", headers: { authorization: "Bearer human" } }, {}),
     request: (body, token = "agent") => app.request(protocol.HUB_ROUTES.connector_call,
@@ -136,20 +146,19 @@ test("normal and private calls record the same invocation; only the private Chan
     assert.match((await result.json()).summary, /654321.*fixture-private/);
     assert.equal(f.checks.length, 4, "Run access is rechecked after provider I/O and owner-only storage, before return");
     assert.equal(result.headers.get("cache-control"), "private, no-store");
-    assert.equal(f.appends.length, 2);
+    assert.equal(f.appends.length, 1, "recorded call owns its receipt via commandResult without appending a second chat row");
     assert.equal(f.appends[0].body, command);
     assert.deepEqual(f.appends[0].principal, { kind: "agent", id: "agent-alpha", agentSpaceId: "space" });
     assert.equal(f.appends[0].agentRunProof.runId, "run-alpha");
-    const receipt = f.appends[1];
-    assert.equal(receipt.residual.replyToMessageId, f.appends[0].messageId);
-    assert.equal(receipt.residual.appMetadata.xmatrixConnectorRequesterInstanceId, undefined,
-      "a synchronous return must not resume the caller a second time");
+    assert.equal(f.recorded.length, 1);
+    assert.equal(f.recorded[0].messageId, f.appends[0].messageId);
+    const receipt = f.recorded[0].entry.connectorReceipt;
     assert.equal(f.privateRecords.length, visibility === "private" ? 1 : 0);
     if (visibility === "private") {
       assert.equal(f.privateRecords[0].ownerUserId, "member");
-      assert.equal(f.privateRecords[0].messageId, receipt.messageId);
+      assert.equal(f.privateRecords[0].messageId, receipt.id);
       assert.match(f.privateRecords[0].detail, /654321.*fixture-private/);
-      assert.equal(receipt.residual.appMetadata.xmatrixPrivateConnectorResultOwner, "member");
+      assert.equal(receipt.privateOwnerUserId, "member");
     }
     const history = f.persisted.find(row => row.kind === "finalize-execution").input;
     assert.equal(history.status, "completed");
@@ -168,9 +177,10 @@ test("private failure details reach the caller while Channel and execution histo
     () => f.request({ command: `@gmail:read:${id}`, resultVisibility: "private" }));
   assert.equal(result.status, 403);
   assert.match(await result.text(), /654321/);
-  assert.equal(f.appends.length, 2);
-  assert.match(f.appends[1].body, /blocked; Result: \[hidden — private call\]/);
-  assert.doesNotMatch(JSON.stringify([f.appends, f.persisted, f.reports]), /654321|fixture-private/);
+  assert.equal(f.appends.length, 1);
+  assert.equal(f.recorded.length, 1);
+  assert.match(f.recorded[0].entry.connectorReceipt.body, /blocked; Result: \[hidden — private call\]/);
+  assert.doesNotMatch(JSON.stringify([f.appends, f.recorded, f.persisted, f.reports]), /654321|fixture-private/);
   assert.equal(f.persisted.find(row => row.kind === "finalize-execution").input.status, "blocked");
 });
 
@@ -178,9 +188,9 @@ test("a private failure keeps the Hub's own next step, which carries no provider
   const f = fixture({ noMailbox: true });
   const { result, calls } = await fetched([], () => f.request({ command: `@gmail:read:${id}`, resultVisibility: "private" }));
   assert.equal(result.status, 403); assert.equal(calls.length, 0);
-  assert.match(f.appends[1].body, /blocked; save mailboxes in Apps → Gmail → Credentials\./);
+  assert.match(f.recorded[0].entry.connectorReceipt.body, /blocked; save mailboxes in Apps → Gmail → Credentials\./);
   assert.equal(f.persisted.find(row => row.kind === "finalize-execution").input.reason, "save mailboxes in Apps → Gmail → Credentials");
-  assert.doesNotMatch(JSON.stringify([f.appends, f.persisted]), /hidden — private call/);
+  assert.doesNotMatch(JSON.stringify([f.appends, f.recorded, f.persisted]), /hidden — private call/);
   const finalized = f.persisted.find(row => row.kind === "finalize-execution").input;
   assert.equal(finalized.remedy, "reconnect", "a missing mailbox is fixed by connecting one");
   const recorded = f.persisted.find(row => row.kind === "record-execution").input;
@@ -195,10 +205,11 @@ test("the person a private read ran for runs it again from its row; the result r
   const { result } = await fetched([gmail(privateText)], () => f.retry());
   assert.equal(result.status, 200, await result.clone().text());
   assert.match((await result.json()).summary, /654321/);
+  assert.equal(f.appends.length, 1);
   assert.equal(f.appends[0].body, `@gmail:read:${id}`);
   assert.deepEqual(f.appends[0].principal, { kind: "user", id: "member" });
   assert.equal(f.appends[0].agentRunProof, undefined);
-  assert.match(f.appends[1].body, /completed; Result: \[hidden — private call\]/);
+  assert.match(f.recorded[0].entry.connectorReceipt.body, /completed; Result: \[hidden — private call\]/);
   assert.equal(f.privateRecords[0].ownerUserId, "member");
   assert.doesNotMatch(JSON.stringify(f.persisted), /654321/);
 });
@@ -291,7 +302,7 @@ test("XMATRIX-HUB-EW: a provider that outran its time bound is an ordinary conne
     assert.equal(result.status, 504);
     assert.deepEqual(await result.json(), { error: "the provider did not answer in time" });
     assert.deepEqual(f.refused, [], "the timeout never reaches the Hub's error reporting");
-    assert.match(f.appends[1].body, /failed; the provider did not answer in time\./, "the receipt says why, unmasked: it carries no provider data");
+    assert.match(f.recorded[0].entry.connectorReceipt.body, /failed; the provider did not answer in time\./, "the receipt says why, unmasked: it carries no provider data");
     const finalized = f.persisted.find(row => row.kind === "finalize-execution").input;
     assert.equal(finalized.status, "failed");
     assert.equal(finalized.reason, "the provider did not answer in time");
@@ -357,8 +368,8 @@ test("a write whose result is the caller's own capability runs only as a call an
   assert.match((await result.json()).summary, /upload_id=CAPABILITY/u);
   assert.equal(calls.length, 1);
   assert.equal(f.privateRecords.length, 1, "the caller asked for a public result and still got a masked one");
-  assert.doesNotMatch(JSON.stringify([f.appends[1], f.persisted]), /CAPABILITY/u);
-  assert.match(f.appends[1].body, /hidden — private call/u);
+  assert.doesNotMatch(JSON.stringify([f.recorded, f.persisted]), /CAPABILITY/u);
+  assert.match(f.recorded[0].entry.connectorReceipt.body, /hidden — private call/u);
   // Where a write needs approval there is nobody to approve a call, so it does not run.
   const asked = fixture({ ...play, mode: "ask" });
   const refused = await fetched([], () => asked.request({ command }));

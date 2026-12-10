@@ -264,7 +264,7 @@ export async function createPgSpawnableScenario(
     ownerUserId: await testUserId(worker), machineId, hostId, harness, displayName: agentName,
     canonicalCwd });
 
-  return { auth, workspace, channelId, daemon, registration, machineId, hostId, canonicalCwd };
+  return { auth, workspace, channelId, spaceId: resolvedSpaceId, daemon, registration, machineId, hostId, canonicalCwd };
 }
 
 /** One Hub-defined `xmatrix` command as the bearer of `token`: what the CLI would print. */
