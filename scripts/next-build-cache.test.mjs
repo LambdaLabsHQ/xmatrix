@@ -41,6 +41,27 @@ function assertClientPacks(rootDir, expected) {
   }
 }
 
+function runSuccessfulBuildWithPacks({
+  cacheDir,
+  appCacheDir,
+  maxBytes,
+  packs,
+  measureBytes,
+  onSeeded,
+}) {
+  return runWithNextBuildCache("build", [], {
+    cacheDir,
+    appCacheDir,
+    maxBytes,
+    measureBytes,
+    run: () => {
+      const clientDir = seedClientPacks(appCacheDir, packs);
+      onSeeded?.(clientDir);
+      return { status: 0 };
+    },
+  });
+}
+
 test("the Next build cache is carried per runner only in CI", () => {
   assert.equal(nextBuildCacheDir({ CI: "true", RUNNER_NAME: "local-linux-x64-2" }, "/home/u"),
     "/home/u/.cache/xmatrix/next-cache/local-linux-x64-2");
@@ -95,20 +116,20 @@ test("oversized webpack packs are trimmed to budget instead of nuclear-dropped",
   const { cacheDir, appCacheDir } = layout();
   let clientDir = "";
   const names = ["0.pack", "1.pack", "index.pack"];
-  const code = runWithNextBuildCache("build", [], {
+  const code = runSuccessfulBuildWithPacks({
     cacheDir,
     appCacheDir,
     // Any single numbered pack keeps the tree over budget until both are gone.
     maxBytes: 6 * 1024,
     // Avoid `du` block-size noise so the test asserts pack eviction, not FS rounding.
     measureBytes: () => measureNamedPacks(clientDir, names),
-    run: () => {
-      clientDir = seedClientPacks(appCacheDir, {
-        "0.pack": "x".repeat(5 * 1024),
-        "1.pack": "y".repeat(5 * 1024),
-        "index.pack": "z".repeat(4 * 1024),
-      });
-      return { status: 0 };
+    packs: {
+      "0.pack": "x".repeat(5 * 1024),
+      "1.pack": "y".repeat(5 * 1024),
+      "index.pack": "z".repeat(4 * 1024),
+    },
+    onSeeded: (seeded) => {
+      clientDir = seeded;
     },
   });
   assert.equal(code, 0);
@@ -139,18 +160,15 @@ test("without a cache location the command simply runs", () => {
 
 test("stale webpack .old backup packs are pruned after a successful build before budgeting and saving", () => {
   const { cacheDir, appCacheDir } = layout();
-  const code = runWithNextBuildCache("build", [], {
+  // Without pruning, this dead .old backup pushes the directory over maxBytes.
+  const code = runSuccessfulBuildWithPacks({
     cacheDir,
     appCacheDir,
     maxBytes: 64 * 1024,
-    run: () => {
-      // Without pruning, this dead .old backup pushes the directory over maxBytes.
-      seedClientPacks(appCacheDir, {
-        "index.pack": "live-index",
-        "0.pack": "live-pack",
-        "index.pack.old": "x".repeat(128 * 1024),
-      });
-      return { status: 0 };
+    packs: {
+      "index.pack": "live-index",
+      "0.pack": "live-pack",
+      "index.pack.old": "x".repeat(128 * 1024),
     },
   });
   assert.equal(code, 0);
