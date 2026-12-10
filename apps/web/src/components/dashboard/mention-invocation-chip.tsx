@@ -18,6 +18,7 @@ import {
   MENTION_INVOCATION_CLASS,
   MENTION_INVOCATION_STATUS_CLASS,
   MENTION_INVOCATION_STEP_CLASS,
+  MentionChipAvatar,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
 import { formatZonedDateTime } from "./time-display";
@@ -514,9 +515,10 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
  *  starting: xMatrix is choosing where it runs. The shimmer stops at the
  *  starting window even with no answer. `fillKey` remembers that moment, so
  *  parameters that arrive afterwards highlight once inside the same mention. */
-export function MentionSummonPending({ labelContent, starting, fillKey }: { labelContent: ReactNode; starting: boolean; fillKey?: string }) {
+export function MentionSummonPending({ labelContent, face, starting, fillKey }: { labelContent: ReactNode; face?: FaceOf; starting: boolean; fillKey?: string }) {
   useEffect(() => { if (starting && fillKey) noteJevReading(fillKey); }, [starting, fillKey]);
   return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`} data-reading={starting ? "true" : undefined}>
+    {face && <MentionChipAvatar of={face} />}
     <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
     {starting && <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
       <span aria-hidden="true">·</span><span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
@@ -554,7 +556,7 @@ export function MentionInstanceCallChip({ name, harness, conversation, busy, sen
     subtitle={conversation !== null ? `Live Instance in # ${conversation}` : "Live Instance"} view={view} context={open} />;
 }
 
-export function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face: _face, sourceAddress, subtitle, invocationId, errorCode,
+export function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face, sourceAddress, subtitle, invocationId, errorCode,
   diagnosticId, view, hideSettledStatus, lead, context, details, onRetry, action: offered, variant, jev, trailing }: {
   /** A handoff draws both Agents in its label, so it has no leading avatar. */
   variant?: "handoff";
@@ -612,7 +614,12 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
           instance ordinal alone would omit the lifecycle and workspace the
           author typed. A handoff names its destination inside that expression
           already, so the `→ @target` summary lives only in the popover title. */}
-      {variant === "handoff" ? labelContent : <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>}
+      {variant === "handoff" ? labelContent : (
+        <>
+          <MentionChipAvatar of={face} />
+          <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>
+        </>
+      )}
       {variant !== "handoff" && !hideSettledStatus && <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
         <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[.9em]"} />
         {liveStage

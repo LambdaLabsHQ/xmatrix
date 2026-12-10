@@ -435,14 +435,15 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
     }
   });
 
-  test("Daniel screenshot regression: bounded @claude:7 pill (no avatar), wrapped inline code with 0 vertical padding, tight single-line work footnote, zero grey right rail", async ({ page }) => {
+  test("Daniel screenshot regression: bounded @claude:7 pill with leading avatar, wrapped inline code with 0 vertical padding, tight single-line work footnote, zero grey right rail", async ({ page }) => {
     const { replyId, workId } = await openDanielRegressionSpace(page, "daniel", 39);
 
-    // 1. Mention pill ONLY wraps `@claude:7` (never swallows `，现在按两点意见修改`) and has ZERO avatar circle.
+    // 1. Mention pill ONLY wraps `@claude:7` (never swallows `，现在按两点意见修改`) and leads with Claude's avatar.
     const chip = page.locator(`[id="message:${replyId}"] .app-mention-chip`).first();
     await expect(chip).toBeVisible();
     await expect(chip).toHaveText("@claude:7");
-    await expect(chip.locator(".app-mention-chip-avatar, .app-mention-chip-avatar-face")).toHaveCount(0);
+    await expect(chip.locator(".app-mention-chip-avatar")).toHaveCount(1);
+    await expect(chip.locator(".app-mention-chip-avatar-face")).toHaveCount(1);
 
     // 2. Inline code has 0 vertical padding and never overflows its prose container.
     const codeMetrics = await page.locator(`[id="message:${replyId}"]`).evaluate((row) => {

@@ -1,6 +1,6 @@
 import { channelEditInlineCodeRefPromoted } from "@xmatrix/core-mbt";
 import {
-  AGENT_PRESETS, agentFaceUrl, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
+  AGENT_PRESETS, agentFaceUrl, faceInitials, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
   type MessageReferenceSpan,
 } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
@@ -9,7 +9,10 @@ import { type EditorState, Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { identityStatusDotClass } from "@/components/dashboard/identity-avatar";
 import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
+  MENTION_CHIP_INITIAL_CLASS,
   MENTION_CHIP_LABEL_CLASS,
 } from "@/components/dashboard/mention-chip-face";
 import { mentionChipLabel } from "@/components/dashboard/mention-read-state";
@@ -179,16 +182,43 @@ function mentionChip(text: string, mention: PageMention, token: string): HTMLSpa
   chip.contentEditable = "false";
   chip.dataset.testid = "page-mention-chip";
   chip.title = `@${label}`;
+  const avatar = document.createElement("span");
+  avatar.className = MENTION_CHIP_AVATAR_CLASS;
+  avatar.setAttribute("aria-hidden", "true");
+  avatar.contentEditable = "false";
+  const face = document.createElement("span");
+  face.className = MENTION_CHIP_AVATAR_FACE_CLASS;
+  const initialText = Array.from(faceInitials(mention.label))[0] ?? "@";
+  const showInitial = () => {
+    face.replaceChildren();
+    const letter = document.createElement("span");
+    letter.className = MENTION_CHIP_INITIAL_CLASS;
+    letter.dataset.initial = initialText;
+    face.append(letter);
+  };
+  if (mention.imageUrl) {
+    const img = document.createElement("img");
+    img.src = mention.imageUrl;
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    img.draggable = false;
+    img.className = "size-full rounded-full object-cover";
+    img.addEventListener("error", showInitial, { once: true });
+    face.append(img);
+  } else {
+    showInitial();
+  }
+  avatar.append(face);
   const name = document.createElement("span");
   name.className = MENTION_CHIP_LABEL_CLASS;
   name.textContent = `@${label}`;
-  chip.append(name);
+  chip.append(avatar, name);
   return chip;
 }
 
 /**
  * An `@` that called a live Instance, which the page writes as its name and its conversation (page-instances.ts): one
- * chip, its status dot when live, its name, and the conversation it was called in.
+ * chip, its avatar and status dot when live, its name, and the conversation it was called in.
  */
 function instanceChip(mention: HTMLSpanElement, channelId: string, targets: PageReferenceTargets, name: string,
   status: string | null): HTMLSpanElement {
@@ -198,7 +228,9 @@ function instanceChip(mention: HTMLSpanElement, channelId: string, targets: Page
     const dot = document.createElement("span");
     dot.className = `app-mention-chip-status app-presence-status-dot ${identityStatusDotClass(status)}`;
     dot.setAttribute("aria-hidden", "true");
-    mention.prepend(dot);
+    const labelEl = mention.querySelector(".app-mention-chip-label");
+    if (labelEl) labelEl.before(dot);
+    else mention.prepend(dot);
   }
   const conversation = targets.channelName(channelId);
   if (conversation === null) targets.resolveChannel?.(channelId);
