@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { canonicalPublicShareSegment, type ChannelGuestRecord, type ChannelSharingState } from "@xmatrix/protocol";
-import { channelCapabilityPredicate } from "./channel-capability-policy.js";
+import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { inActiveSpace } from "./page-control.js";
 import {
@@ -92,12 +92,11 @@ async function queryChannelWithSpace(
   return rows[0];
 }
 
-async function requireSpaceRole(
+async function requireSharingAdmin(
   tx: DatabaseTransaction,
   spaceId: string,
   userId: string,
-  requireAdmin: boolean,
-): Promise<{ readonly role: string }> {
+): Promise<void> {
   const [row] = await tx.query<QueryResultRow & { role: string }>({
     name: "channel_sharing_member_role_v1",
     text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
@@ -105,13 +104,9 @@ async function requireSpaceRole(
     maxRows: 1,
   });
   if (!row) throw new SpaceControlError("channel_forbidden", 403, "Not a member of this Space");
-  if (requireAdmin && row.role !== "owner" && row.role !== "admin") {
+  if (row.role !== "owner" && row.role !== "admin") {
     throw new SpaceControlError("channel_sharing_forbidden", 403, "Only Space owners and admins can manage sharing");
   }
-  if (!requireAdmin && row.role === "viewer") {
-    throw new SpaceControlError("channel_edit_forbidden", 403, "Viewers cannot change channel editing rules");
-  }
-  return { role: row.role };
 }
 
 async function loadChannelRow(
@@ -323,16 +318,24 @@ export class PostgresChannelSharingRepository {
     readonly actorUserId: string;
   }): Promise<ChannelSharingState> {
     const state = await this.run(input.requestId, "channel-sharing.read", input.spaceId, async (tx) => {
-      const [member] = await tx.query<QueryResultRow & { role: string }>({
-        name: "channel_sharing_viewer_role_v1",
-        text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-        values: [input.spaceId, input.actorUserId],
+      const [row] = await tx.query<ChannelShareRow & { role: string }>({
+        name: "channel_sharing_authorized_read_v1",
+        text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.public_id,
+            c.public_slug, c.agent_suggest_only, c.updated_at, member.role
+          FROM data.channels c
+          JOIN data.space_members member ON member.space_id = c.space_id AND member.user_id = $3
+          WHERE c.space_id = $1 AND c.channel_id = $2
+            AND ${channelCapabilityPredicate({
+              capability: "sharing_read", channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3",
+            })}
+          LIMIT 1`,
+        values: [input.spaceId, input.channelId, input.actorUserId],
         maxRows: 1,
       });
-      if (!member) throw new SpaceControlError("channel_forbidden", 403, "Not a member of this Space");
-      const row = await loadChannelRow(tx, input.spaceId, input.channelId);
-      const isAdmin = member.role === "owner" || member.role === "admin";
-      const guests = isAdmin ? await listGuests(tx, input.spaceId, input.channelId) : [];
+      if (!row) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
+      const guests = row.role === "owner" || row.role === "admin"
+        ? await listGuests(tx, input.spaceId, input.channelId)
+        : [];
       return serializeSharing(row, guests);
     });
     return this.withPublishedPublicId(input.requestId, state);
@@ -351,7 +354,7 @@ export class PostgresChannelSharingRepository {
       (message) => new SpaceControlError("invalid_public_slug", 400, message),
     );
     const state = await this.run(input.requestId, "channel-sharing.publish", input.spaceId, async (tx) => {
-      await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
+      await requireSharingAdmin(tx, input.spaceId, input.actorUserId);
       const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
       const nextPublished = input.published ?? (row.mode === "open" && row.published_at !== null);
       if (nextPublished && row.mode !== "open") {
@@ -383,23 +386,35 @@ export class PostgresChannelSharingRepository {
     readonly agentSuggestOnly: boolean;
   }): Promise<ChannelSharingState> {
     return this.run(input.requestId, "channel-sharing.suggest-only", input.spaceId, async (tx) => {
-      const { role } = await requireSpaceRole(tx, input.spaceId, input.actorUserId, false);
-      await loadChannelRow(tx, input.spaceId, input.channelId, true);
-      const [updated] = await tx.query<ChannelShareRow>({
-        name: "channel_sharing_set_suggest_only_v2",
-        text: `UPDATE data.channels
+      const capability = "sharing_suggest_only_update";
+      await requireChannelCapability(tx, {
+        capability, spaceId: input.spaceId, channelId: input.channelId,
+        principal: { kind: "user", id: input.actorUserId },
+        error: ({ code, status, message }) => new SpaceControlError(code, status, message),
+      });
+      // Use a fresh snapshot for grants after acquiring the Channel lifecycle lock.
+      const [updated] = await tx.query<ChannelShareRow & { role: string }>({
+        name: "channel_sharing_set_suggest_only_v3",
+        text: `UPDATE data.channels c
           SET agent_suggest_only = $3,
-              version = version + 1,
+              version = c.version + 1,
               updated_at = now()
-          WHERE space_id = $1 AND channel_id = $2
-          RETURNING channel_id, space_id, name, mode, published_at, public_id, public_slug, agent_suggest_only, updated_at`,
-        values: [input.spaceId, input.channelId, input.agentSuggestOnly],
+          FROM data.space_members member
+          WHERE c.space_id = $1 AND c.channel_id = $2
+            AND member.space_id = c.space_id AND member.user_id = $4
+            AND ${channelCapabilityPredicate({
+              capability, channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$4",
+            })}
+          RETURNING c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.public_id,
+            c.public_slug, c.agent_suggest_only, c.updated_at, member.role`,
+        values: [input.spaceId, input.channelId, input.agentSuggestOnly, input.actorUserId],
         maxRows: 1,
       });
-      const guests = (role === "owner" || role === "admin")
+      if (!updated) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
+      const guests = updated.role === "owner" || updated.role === "admin"
         ? await listGuests(tx, input.spaceId, input.channelId)
         : [];
-      return serializeSharing(updated!, guests);
+      return serializeSharing(updated, guests);
     });
   }
 
@@ -420,7 +435,7 @@ export class PostgresChannelSharingRepository {
       throw new SpaceControlError("invalid_email", 400, "Provide at least one valid email address");
     }
     return this.run(input.requestId, "channel-sharing.add-guests", input.spaceId, async (tx) => {
-      await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
+      await requireSharingAdmin(tx, input.spaceId, input.actorUserId);
       const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
       const existing = await listGuests(tx, input.spaceId, input.channelId);
       const existingSet = new Set(existing.map((g) => g.email));
@@ -472,7 +487,7 @@ export class PostgresChannelSharingRepository {
     const email = parseGuestEmail(input.email);
     if (!email) throw new SpaceControlError("invalid_email", 400, "Invalid guest email");
     return this.run(input.requestId, "channel-sharing.remove-guest", input.spaceId, async (tx) => {
-      await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
+      await requireSharingAdmin(tx, input.spaceId, input.actorUserId);
       const row = await loadChannelRow(tx, input.spaceId, input.channelId);
       await tx.query({
         name: "channel_guests_remove_v1",
