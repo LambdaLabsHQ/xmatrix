@@ -149,9 +149,12 @@ export const pageApi = {
       method: "PUT",
       body: input,
     }),
-  publish: (spaceId: string, pageId: string, token: string, published: boolean) =>
+  publish: (spaceId: string, pageId: string, token: string, published: boolean, publicSlug?: string | null) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
-      token, method: "PUT", body: { published } }),
+      token, method: "PUT", body: publicSlug !== undefined ? { published, publicSlug } : { published } }),
+  setPublicSlug: (spaceId: string, pageId: string, token: string, publicSlug: string | null) =>
+    xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
+      token, method: "PUT", body: { publicSlug } }),
   /** Who reads the page, for a Space owner's or admin's Share panel (pages-and-conversations.md §5.5). */
   sharing: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<{ sharing: PageSharing }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/sharing`,
@@ -231,12 +234,19 @@ export const pageApi = {
       token,
       signal,
     }),
-  channelPublish: (channelId: string, token: string, published: boolean) =>
+  channelPublish: (channelId: string, token: string, published: boolean, publicSlug?: string | null) =>
     xmatrixApiRequest<{ sharing: ChannelSharingState }>({
       url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/publication`,
       token,
       method: "PUT",
-      body: { published },
+      body: publicSlug !== undefined ? { published, publicSlug } : { published },
+    }),
+  channelSetPublicSlug: (channelId: string, token: string, publicSlug: string | null) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/publication`,
+      token,
+      method: "PUT",
+      body: { publicSlug },
     }),
   channelSuggestOnly: (channelId: string, token: string, agentSuggestOnly: boolean) =>
     xmatrixApiRequest<{ sharing: ChannelSharingState }>({

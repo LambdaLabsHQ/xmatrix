@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Users } from "lucide-react";
-import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
+import { publicSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
 import { CopyButton, ShareDialog, ShareRow } from "@/components/pages/page-chrome";
 import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-share-readers";
 import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
@@ -56,7 +56,13 @@ export function FlowShareDialog({
   const appLink = absoluteChannelUrl(channel, spaces);
   const readerPath = `/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
   const guestLink = `${appAddressOrigin()}${readerPath}`;
-  const publicLink = `${siteAddressOrigin()}${readerPath}`;
+  const publicLink = state?.publicId
+    ? `${siteAddressOrigin()}${publicSharePath("channel", {
+        publicId: state.publicId,
+        publicSlug: state.publicSlug,
+        title: channel.name,
+      })}`
+    : `${siteAddressOrigin()}${readerPath}`;
   const restricted = (state?.mode ?? channel.mode) === "closed";
   const published = Boolean(state?.published);
 
@@ -94,9 +100,14 @@ export function FlowShareDialog({
             toggleLabel="Anyone with the link can read this flow"
             failureAction="Couldn't change who can read this page"
             publicLink={publicLink}
+            publicId={state?.publicId}
+            publicSlug={state?.publicSlug}
             openTitle="Open the public flow"
             warningText="Public: anyone with the link sees this flow and its updates."
             onToggle={() => pageApi.channelPublish(channel.id, token, !published).then((result) => {
+              settle(result.sharing);
+            })}
+            onSaveSlug={(slug) => pageApi.channelSetPublicSlug(channel.id, token, slug).then((result) => {
               settle(result.sharing);
             })}
           />

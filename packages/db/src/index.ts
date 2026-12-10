@@ -151,6 +151,11 @@ export {
   type SpacePlacement,
 } from "./placement.js";
 export {
+  generatePublicShareId,
+  PostgresPublicShareRouteDirectory,
+  type PublicShareRoute,
+} from "./public-share-routes.js";
+export {
   PostgresSpaceControlRepository,
   SpaceControlError,
   type ChannelCatalogChangeAudience,
