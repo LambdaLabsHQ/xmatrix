@@ -1,7 +1,7 @@
-// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@071ab292601705a832cc3b63c49054a0a0429b24; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { ReportForm } from "../frontend/check/forms.js";
 import { compileAstJson, type Code } from "./code.js";
-import { advance, captureValue, collectEnvironments, resume, resumeThrough, runPure, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
+import { advance, captureValue, collectEnvironments, frameCallStack, resume, resumeThrough, runPure, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
 import { sha256 } from "./sha256.js";
 import { eventKey, show, text, unit, variant, type Value } from "./value.js";
 import type {
@@ -827,6 +827,7 @@ export function* slicesContinuation(
           name: "wait",
           args: [forEachFrame.stream],
           labels: {},
+          ...(forEachFrame.site ? { site: forEachFrame.site } : {}),
           loop: "begins",
           loopKey: forEachFrame.loopKey,
           eachStrategy: forEachFrame.eachStrategy,
@@ -883,19 +884,34 @@ export function* slicesContinuation(
     if (name === "spawn") {
       if (args.length !== 1 || !["closure", "builtin"].includes(args[0]!.type)) throw h.programError("spawn needs a zero-argument function");
       if (labels.key !== undefined && labels.key.type !== "string") throw h.programError("spawn ~key must be a string");
+      const childReqId = nextReqId();
+      const callStack = frameCallStack(fiber.machine);
+      const provenance = {
+        ...(effect.site ? { site: effect.site } : {}),
+        ...(callStack.length ? { callStack } : {}),
+      };
+      const replay = options.replayRequests;
+      if (replay) {
+        const recorded = replay[childReqId];
+        if (!recorded) return null;
+        const restored: LedgerRequest = ledger.requests[childReqId] = { ...structuredClone(recorded), ...provenance };
+        options.onRequest?.(restored);
+        if (restored.reply !== null) return { value: { type: "request", id: childReqId }, at: restored.openedAt };
+      }
       if (!permitted()) return { revoked: true };
       const spawnLabel = labels.key?.type === "string" ? labels.key.value : "$spawn";
-      const childReqId = nextReqId();
       const childFiberId = nextFiberId();
       const childScope = fiber.scope === "root" ? `spawn:${childReqId}` : `${fiber.scope}/spawn:${childReqId}`;
-      const childReq: LedgerRequest = ledger.requests[childReqId] = {
+      const childReq: LedgerRequest = ledger.requests[childReqId] ?? (ledger.requests[childReqId] = {
         id: childReqId, verb: "spawn", holder: "@spawn", candidates: null, excluded: [],
         delegatedBy: null, epoch: 0, text: spawnLabel, conditions: {}, about: null, context: null, options: null, form: null,
         by: clampBy(fiber, null), openedAt: now, reply: null, settledAt: null, detached: false,
         openedBy: options.openedBy ?? fiber.scope, spawnScope: childScope, spawnOwner: fiber.spawnOwner, scope: fiber.scope,
-      };
+        ...provenance,
+      });
+      if (!replay) options.onRequest?.(childReq);
       log.push({ kind: "opened", request: { ...childReq } });
-      const childMachine = startClosure(activeCode, args[0]!, [], fiber.machine, now);
+      const childMachine = startClosure(activeCode, args[0]!, [], fiber.machine, now, effect.site);
       const childFiber: FiberState = cont.fibers[childFiberId] = {
         id: childFiberId,
         owner: { kind: "spawn", requestId: childReqId },
@@ -940,8 +956,21 @@ export function* slicesContinuation(
         }
         action = { app: admitted.action.app, name: admitted.action.name, input: null, prepared: admitted.id };
       }
-      if (!permitted()) return { revoked: true };
       const id = nextReqId();
+      const callStack = frameCallStack(fiber.machine);
+      const provenance = {
+        ...(effect.site ? { site: effect.site } : {}),
+        ...(callStack.length ? { callStack } : {}),
+      };
+      const replay = options.replayRequests;
+      if (replay) {
+        const recorded = replay[id];
+        if (!recorded) return null;
+        const restored: LedgerRequest = ledger.requests[id] = { ...structuredClone(recorded), ...provenance };
+        options.onRequest?.(restored);
+        return { value: { type: "request", id }, at: restored.openedAt };
+      }
+      if (!permitted()) return { revoked: true };
       const request: LedgerRequest = ledger.requests[id] = {
         id, verb, holder: h.appHolder(action.app), candidates: null,
         excluded: [], delegatedBy: null, epoch: 0, text: action.name, conditions: {},
@@ -949,7 +978,9 @@ export function* slicesContinuation(
         options: null, form: null, action,
         by: clampBy(fiber, h.instant(labels.by, now)), openedAt: now, reply: null, settledAt: null, detached: false,
         openedBy: options.openedBy ?? fiber.scope, spawnOwner: fiber.spawnOwner, scope: fiber.scope,
+        ...provenance,
       };
+      options.onRequest?.(request);
       log.push({ kind: "opened", request: { ...request } });
       if (request.reply === null && request.by !== null && request.by <= now) close(request, { tag: "NoReply" }, request.by);
       return { value: { type: "request", id }, at: now };
@@ -966,8 +997,21 @@ export function* slicesContinuation(
         throw h.programError("choose options must be a nonempty list of constructors");
       }
       const nextForm = labels.form?.type === "string" && labels.form.value !== "" ? JSON.parse(labels.form.value) as ReportForm : null;
-      if (!permitted()) return { revoked: true };
       const id = nextReqId();
+      const callStack = frameCallStack(fiber.machine);
+      const provenance = {
+        ...(effect.site ? { site: effect.site } : {}),
+        ...(callStack.length ? { callStack } : {}),
+      };
+      const replay = options.replayRequests;
+      if (replay) {
+        const recorded = replay[id];
+        if (!recorded) return null;
+        const restored: LedgerRequest = ledger.requests[id] = { ...structuredClone(recorded), ...provenance };
+        options.onRequest?.(restored);
+        return { value: { type: "request", id }, at: restored.openedAt };
+      }
+      if (!permitted()) return { revoked: true };
       const initCandidates = name === "judge" ? null : h.candidatesOf(args[0]!, ledger);
       const request: LedgerRequest = ledger.requests[id] = {
         id, verb: name, holder, candidates: initCandidates,
@@ -979,7 +1023,9 @@ export function* slicesContinuation(
         form: nextForm,
         by: clampBy(fiber, h.instant(labels.by, now)), openedAt: now, reply: null, settledAt: null, detached: false,
         openedBy: options.openedBy ?? fiber.scope, spawnOwner: fiber.spawnOwner, scope: fiber.scope,
+        ...provenance,
       };
+      options.onRequest?.(request);
       if (labels.about?.type === "request") {
         const parentReq = ledger.requests[labels.about.id];
         if (parentReq) {
@@ -1302,7 +1348,7 @@ export function* slicesContinuation(
     const sliceSteps = Math.max(1, options.sliceSteps ?? 10_000);
     let budget = Math.ceil((options.steps ?? 5_000_000) / sliceSteps);
     for (;;) {
-      advance(activeCode, fiber.machine, sliceSteps);
+      advance(activeCode, fiber.machine, sliceSteps, options.onTrace);
       const control = fiber.machine.control;
       if (control.kind === "done") return { kind: "done", value: control.value };
       if (control.kind === "error") return { kind: "failed", outcome: null, error: control.message };

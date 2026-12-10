@@ -32,7 +32,7 @@ import { ValueInspector } from "./value-inspector";
 const localTime = (at: string): string =>
   new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-function faceForRequest(request: PageProgramRequest): FaceOf {
+export function faceForProgramRequest(request: PageProgramRequest): FaceOf {
   if (request.effect) {
     return { kind: "app", id: request.effect.appId, name: request.effect.appName };
   }
@@ -72,7 +72,7 @@ function RequestEffectRow({
       data-testid="program-effect-row"
       data-effect-state={step.state}
     >
-      <SmallFace of={faceForRequest(request)} />
+      <SmallFace of={faceForProgramRequest(request)} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
           {effect?.binding && (
@@ -332,7 +332,7 @@ export function ProgramEvaluationPanel({
             </span>
             {firstSettled?.effect && (
               <span className="inline-flex shrink-0 [&_.identity-avatar-face]:!size-3.5 [&_.identity-avatar-face]:!rounded-[3px]">
-                <Face of={faceForRequest(firstSettled)} size="xs" shape="rounded" glass={false} className="size-3.5 rounded-[3px]" />
+                <Face of={faceForProgramRequest(firstSettled)} size="xs" shape="rounded" glass={false} className="size-3.5 rounded-[3px]" />
               </span>
             )}
             <span className="min-w-0 flex-1 truncate">

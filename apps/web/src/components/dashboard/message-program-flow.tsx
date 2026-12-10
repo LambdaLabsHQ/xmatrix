@@ -47,14 +47,19 @@ function NornStartRefusalPanel({ text }: { text: string }) {
  */
 const MessageProgramContext = createContext<MessageProgramContextValue | null>(null);
 
+export function useMessageProgramStatus(language: string, runBlockIndex: number | null): PageProgramStatus | null {
+  const ctx = useContext(MessageProgramContext);
+  if (language !== "norn" || !ctx || !ctx.programs.length) return null;
+  const found = ctx.hasRunBlocks
+    ? (runBlockIndex === null ? undefined : ctx.programs.find((program) => (program.blockIndex ?? 0) === runBlockIndex))
+    : ctx.programs[0];
+  return found ?? null;
+}
+
 export function useMessageProgramFlow(language: string, runBlockIndex: number | null): ReactNode {
   const ctx = useContext(MessageProgramContext);
   if (language !== "norn" || !ctx) return null;
-  const found = ctx.programs.length
-    ? (ctx.hasRunBlocks
-        ? (runBlockIndex === null ? undefined : ctx.programs.find((program) => (program.blockIndex ?? 0) === runBlockIndex))
-        : ctx.programs[0])
-    : undefined;
+  const found = useMessageProgramStatus(language, runBlockIndex);
   if (found) return <ProgramEvaluationPanel program={found} render={ctx.render} />;
   if (ctx.startRefusal && (ctx.hasRunBlocks ? runBlockIndex !== null : runBlockIndex === null)) {
     return <NornStartRefusalPanel text={ctx.startRefusal} />;

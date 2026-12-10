@@ -854,6 +854,43 @@ export interface PageProgramBranchStatus {
   requests: PageProgramRequest[];
 }
 
+/** Execution status of one traced source span in a `norn run` block. */
+export type PageProgramTraceStatus = "done" | "waiting" | "active" | "failed" | "skipped" | "unreached";
+
+/**
+ * Pure read-only execution projection anchored to 1-based AST line numbers in a Norn
+ * block so Flow and Page code surfaces can render inline progress and privacy-safe
+ * call/binding results directly beside the source lines.
+ */
+export interface PageProgramLineTrace {
+  /** 1-based starting line of this statement, branch, or loop in the code block. */
+  readonly startLine: number;
+  /** 1-based ending line (inclusive) of this span in the code block. */
+  readonly endLine: number;
+  /** 1-based line where the inline gutter/result annotation anchors (head line for multi-line statements). */
+  readonly anchorLine: number;
+  /** Semantic category of the traced span. */
+  readonly kind: "binding" | "effect" | "branch" | "loop" | "return";
+  /** Current execution status of this span at the ledger snapshot. */
+  readonly status: PageProgramTraceStatus;
+  /** Optional variable binding name (`let verified = ...`). */
+  readonly binding?: string;
+  /** 0-based index into `PageProgramStatus.requests` when this span opened or waits on a request. */
+  readonly requestIndex?: number;
+  /** Compact zero-data shape (`list<20>`, `record(4)`) for containers or private/tainted values. */
+  readonly shape?: string;
+  /** Compact single-line scalar/summary text (never raw private payloads). */
+  readonly inlineText?: string;
+  /** Bounded structured value preview for non-private values or explicit `Answered(...)` returns. */
+  readonly preview?: EvaluatedValue;
+  /** True when derived from a private app read (`Actions.read`) and raw payload is withheld. */
+  readonly private?: boolean;
+  /** Execution/round count for loops (`sealedRounds`) or repeated call sites. */
+  readonly hits?: number;
+  /** Short wait or failure note (e.g. refusal reason or active wait summary). */
+  readonly note?: string;
+}
+
 /** How one `norn run` block of a Page stands (docs/architecture/norn-host.md). */
 export interface PageProgramStatus {
   /** The block's name: what follows `norn run`, or `main` (`nornRunBlock`). */
@@ -877,6 +914,8 @@ export interface PageProgramStatus {
   branches?: PageProgramBranchStatus[];
   /** Open Norn request cards waiting on the viewer directly under this `norn run` block. */
   openCards?: PageProgramOpenCard[];
+  /** Line-anchored inline execution trace projected purely from `(Code, Ledger)`. */
+  trace?: PageProgramLineTrace[];
   /** 0-based position among the `norn run` blocks of the Channel message that started this program. */
   blockIndex?: number;
 }

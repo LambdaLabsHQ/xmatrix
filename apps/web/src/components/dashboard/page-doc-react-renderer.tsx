@@ -37,7 +37,8 @@ import { MediaLink } from "./media-player";
 import { MentionRichText, NonOperationalMentions, useMarkdownSourceBaseOffset } from "./mention-read-chip";
 import { commentPassageAttribute } from "./mention-source-offsets";
 import { MessageMarkdownImage } from "./message-markdown-image";
-import { useMessageProgramFlow } from "./message-program-flow";
+import { useMessageProgramFlow, useMessageProgramStatus } from "./message-program-flow";
+import { NornTracedCodeBlock } from "./norn-traced-code-block";
 import { attachmentPlaceFromSrc } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
@@ -111,7 +112,9 @@ function MarkdownCodeBlock({
   }
 
   const highlighted = useHighlightedCode(text, language);
+  const programStatus = useMessageProgramStatus(language, runBlockIndex);
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
+  const hasTrace = Boolean(programStatus?.trace?.length);
   return (
     <>
       <div
@@ -130,10 +133,12 @@ function MarkdownCodeBlock({
           {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
         </button>
         <pre
-          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
+          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0" : "px-3.5"} pb-[11px] ${language ? "pt-2" : "pt-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
           tabIndex={0}
         >
-          {highlighted === null ? (
+          {hasTrace && programStatus ? (
+            <NornTracedCodeBlock text={text} highlighted={highlighted} program={programStatus} />
+          ) : highlighted === null ? (
             <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
           ) : (
             <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />

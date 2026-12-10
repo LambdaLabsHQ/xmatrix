@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@071ab292601705a832cc3b63c49054a0a0429b24; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { Argument, AstNode, BinaryOperator, Case, Expression, Lambda, Pattern, Statement, TopLevelItem } from "../frontend/ast.js";
 import type { ReportForm } from "../frontend/check/forms.js";
 import type { Code } from "./code.js";
@@ -15,6 +15,8 @@ import {
 
 export interface Effect {
   name: string; args: Value[]; labels: Record<string, Value>;
+  /** AST node ID of the `Call` or `Pipe` expression that initiated this effect. */
+  site?: string;
   /** On the wait of a `forEach`: the loop begins, or its handler has just finished an occurrence and it continues. */
   loop?: "begins" | "continues";
   /** Explicit key naming this `forEach` loop inside its enclosing scope, or null when unnamed. */
@@ -26,6 +28,17 @@ export interface Effect {
   /** Callback closure on `forEach` (used by `~each=Together` concurrent rounds). */
   callback?: Value;
 }
+/**
+ * Read-only semantic reduction event emitted when an optional observer is supplied
+ * to `advance()`. Omitted during normal execution for zero runtime overhead.
+ */
+export type TraceEvent =
+  | { kind: "bind"; node: string; pattern: string; value: Value; callStack: string[] }
+  | { kind: "branch"; node: string; taken: string | null; skipped: string[]; callStack: string[] }
+  | { kind: "effect"; site?: string; effect: Effect; callStack: string[] }
+  | { kind: "try"; node: string; failed: boolean; value: Value; callStack: string[] }
+  | { kind: "evalEnd"; node?: string; value: Value; failed: boolean };
+export type TraceObserver = (event: TraceEvent) => void;
 type Control =
   | { kind: "eval"; node: string; env: string }
   | { kind: "value"; value: Value }
@@ -34,24 +47,32 @@ type Control =
   | { kind: "done"; value: Value }
   | { kind: "error"; message: string }
   | { kind: "failed"; outcome: Value };
-type Frame =
-  | { kind: "sequence"; rest: string[]; env: string }
-  | { kind: "bind"; pattern: string; env: string }
+export type Frame =
+  | { kind: "sequence"; rest: string[]; env: string; current?: string }
+  | { kind: "bind"; pattern: string; env: string; node?: string }
   | { kind: "collect"; node: string; rest: string[]; values: Value[]; env: string }
   | { kind: "field"; field: string }
   | { kind: "unary"; op: string }
   | { kind: "left"; op: BinaryOperator; right: string; env: string }
   | { kind: "right"; op: BinaryOperator; left: Value }
-  | { kind: "if"; thenNode: string; elseNode: string | null; env: string }
-  | { kind: "switch"; cases: string[]; env: string }
-  | { kind: "guard"; value: Value; remaining: string[]; body: string; env: string; outerEnv: string }
-  | { kind: "try" }
-  | { kind: "return" }
+  | { kind: "if"; thenNode: string; elseNode: string | null; env: string; node?: string }
+  | { kind: "switch"; cases: string[]; env: string; node?: string; allCases?: string[] }
+  | { kind: "guard"; value: Value; remaining: string[]; body: string; env: string; outerEnv: string; node?: string; caseNode?: string; allCases?: string[] }
+  | { kind: "try"; node?: string }
+  | { kind: "return"; site?: string }
   | { kind: "default"; lambda: string; remaining: string[]; env: string; pattern: string }
-  | { kind: "forEach"; stream: Value; callback: Value; loopKey: string | null; eachStrategy: "Queue" | "Latest" | "Restart" | "Together" | "Batch"; perKey: Value | null; stage: "waiting" | "handling" | "reporting" }
-  | { kind: "within"; callback: Value; stage: "entering" | "running" | "exiting"; result?: Value }
+  | { kind: "forEach"; stream: Value; callback: Value; loopKey: string | null; eachStrategy: "Queue" | "Latest" | "Restart" | "Together" | "Batch"; perKey: Value | null; stage: "waiting" | "handling" | "reporting"; site?: string }
+  | { kind: "within"; callback: Value; stage: "entering" | "running" | "exiting"; result?: Value; site?: string }
   | { kind: "through"; steps: Through[] }
   | { kind: "pureReturn" };
+/** Purely reads the active call-site stack (outermost to innermost) from return frames. */
+export function frameCallStack(machine: Pick<Machine, "frames">): string[] {
+  const stack: string[] = [];
+  for (const frame of machine.frames) {
+    if (frame.kind === "return" && frame.site) stack.push(frame.site);
+  }
+  return stack;
+}
 /** What a stream's value passes through on its way to the program: a function given to `map`, or a constructor around it. */
 export type Through = { fn: Value } | { wrap: string };
 export interface Machine {
@@ -147,8 +168,9 @@ function binary(op: BinaryOperator, left: Value, right: Value): Value {
 function sequence(code: Code, machine: Machine, items: (TopLevelItem | Statement)[], env: string): void {
   const statements = items.filter(n => n.kind !== "TypeDecl" && n.kind !== "External" && n.kind !== "Open" && n.kind !== "Needs");
   if (!statements.length) { machine.control = { kind: "value", value: unit }; return; }
-  machine.frames.push({ kind: "sequence", rest: statements.slice(1).map(code.nodeId), env });
-  machine.control = { kind: "eval", node: code.nodeId(statements[0]), env };
+  const first = code.nodeId(statements[0]);
+  machine.frames.push({ kind: "sequence", current: first, rest: statements.slice(1).map(code.nodeId), env });
+  machine.control = { kind: "eval", node: first, env };
 }
 function collect(code: Code, machine: Machine, node: AstNode, expressions: Expression[], env: string): void {
   if (!expressions.length) { finishCollect(code, machine, node, [], env); return; }
@@ -188,11 +210,11 @@ function finishCollect(code: Code, machine: Machine, node: AstNode, values: Valu
       labels: splitArguments(node.args, values).labels }; break;
     case "Call": {
       const fn = values.shift()!, args = splitArguments(node.args, values);
-      invoke(code, machine, fn, args.args, args.labels); return;
+      invoke(code, machine, fn, args.args, args.labels, code.nodeId(node)); return;
     }
     case "Pipe": {
       const first = values.shift()!, fn = values.shift()!, args = splitArguments(node.args, values);
-      invoke(code, machine, fn, [first, ...args.args], args.labels); return;
+      invoke(code, machine, fn, [first, ...args.args], args.labels, code.nodeId(node)); return;
     }
     default: throw new Error(`Invalid collection node ${node.kind}`);
   }
@@ -207,8 +229,8 @@ function enterFunction(code: Code, machine: Machine, lambda: Lambda, env: string
     machine.control = { kind: "eval", node: code.nodeId(parameter.defaultValue), env };
   } else machine.control = { kind: "eval", node: code.nodeId(lambda.body), env };
 }
-function invoke(code: Code, machine: Machine, fn: Value, args: Value[], labels: Record<string, Value>): void {
-  if (fn.type === "builtin") { builtin(code, machine, fn.name, args, labels); return; }
+function invoke(code: Code, machine: Machine, fn: Value, args: Value[], labels: Record<string, Value>, site?: string): void {
+  if (fn.type === "builtin") { builtin(code, machine, fn.name, args, labels, site); return; }
   if (fn.type !== "closure") throw new Error("Attempted to call a non-function");
   const captured = fn.captured === undefined ? fn.environment : importClosure(machine, fn);
   const lambda = code.nodes[fn.node];
@@ -231,12 +253,12 @@ function invoke(code: Code, machine: Machine, fn: Value, args: Value[], labels: 
   const env = environment(machine, captured, bound);
   // Empty sequence frames represent no further work. Discard them for proper tail calls.
   while (machine.frames.at(-1)?.kind === "sequence" && (machine.frames.at(-1) as Extract<Frame, {kind: "sequence"}>).rest.length === 0) machine.frames.pop();
-  if (machine.frames.at(-1)?.kind !== "return") machine.frames.push({ kind: "return" });
+  if (machine.frames.at(-1)?.kind !== "return") machine.frames.push({ kind: "return", ...(site ? { site } : {}) });
   enterFunction(code, machine, lambda, env, defaults);
 }
-function builtin(code: Code, machine: Machine, name: string, args: Value[], labels: Record<string, Value>): void {
+function builtin(code: Code, machine: Machine, name: string, args: Value[], labels: Record<string, Value>, site?: string): void {
   let value: Value;
-  if (effectBuiltins.has(name)) { machine.control = { kind: "effect", effect: { name, args, labels } }; return; }
+  if (effectBuiltins.has(name)) { machine.control = { kind: "effect", effect: { name, args, labels, ...(site ? { site } : {}) } }; return; }
   if (code.sources[name]) {
     value = { type: "source", kind: code.sources[name], name, args, labels };
   } else switch (name) {
@@ -306,8 +328,8 @@ function builtin(code: Code, machine: Machine, name: string, args: Value[], labe
       if (args.length !== 2 || Object.keys(labels).length || !["closure", "builtin"].includes(args[1].type)) {
         throw new Error("within needs a deadline and a zero-argument function");
       }
-      machine.frames.push({ kind: "within", callback: args[1], stage: "entering" });
-      machine.control = { kind: "effect", effect: { name: "withinEnter", args: [args[0]], labels: {} } }; return;
+      machine.frames.push({ kind: "within", callback: args[1], stage: "entering", ...(site ? { site } : {}) });
+      machine.control = { kind: "effect", effect: { name: "withinEnter", args: [args[0]], labels: {}, ...(site ? { site } : {}) } }; return;
     }
     case "Events.kind": {
       if (args.length !== 2 || args[0].type !== "string" || args[1].type !== "string" || Object.keys(labels).length) {
@@ -368,8 +390,8 @@ function builtin(code: Code, machine: Machine, name: string, args: Value[], labe
       }
       const loopKey = key ? key.value : null;
       const perKey = per ?? null;
-      machine.frames.push({ kind: "forEach", stream: args[0], callback: args[1], loopKey, eachStrategy, perKey, stage: "waiting" });
-      machine.control = { kind: "effect", effect: { name: "wait", args: [args[0]], labels: {}, loop: "begins", loopKey, eachStrategy, perKey, callback: args[1] } }; return;
+      machine.frames.push({ kind: "forEach", stream: args[0], callback: args[1], loopKey, eachStrategy, perKey, stage: "waiting", ...(site ? { site } : {}) });
+      machine.control = { kind: "effect", effect: { name: "wait", args: [args[0]], labels: {}, loop: "begins", loopKey, eachStrategy, perKey, callback: args[1], ...(site ? { site } : {}) } }; return;
     }
     default: {
       const modResult = evalBuiltinModule(code, machine, name, args, labels);
@@ -572,16 +594,42 @@ function evalBuiltinModule(code: Code, machine: Machine, name: string, args: Val
   }
 }
 
-function choose(code: Code, machine: Machine, value: Value, cases: string[], env: string): void {
+function choose(
+  code: Code,
+  machine: Machine,
+  value: Value,
+  cases: string[],
+  env: string,
+  switchNode?: string,
+  allCases?: string[],
+  onTrace?: TraceObserver,
+): void {
   for (let i = 0; i < cases.length; i++) {
-    const arm = code.nodes[cases[i]] as Case;
+    const caseId = cases[i]!;
+    const arm = code.nodes[caseId] as Case;
     const found = match(arm.pattern, value);
     if (found === null) continue;
     const local = environment(machine, env, found);
     if (arm.guard) {
-      machine.frames.push({ kind: "guard", value, remaining: cases.slice(i + 1), body: code.nodeId(arm.body), env: local, outerEnv: env });
+      machine.frames.push({
+        kind: "guard",
+        value,
+        remaining: cases.slice(i + 1),
+        body: code.nodeId(arm.body),
+        env: local,
+        outerEnv: env,
+        ...(switchNode ? { node: switchNode } : {}),
+        caseNode: caseId,
+        ...(allCases ? { allCases } : {}),
+      });
       machine.control = { kind: "eval", node: code.nodeId(arm.guard), env: local };
-    } else machine.control = { kind: "eval", node: code.nodeId(arm.body), env: local };
+    } else {
+      if (onTrace && switchNode) {
+        const list = allCases ?? cases;
+        onTrace({ kind: "branch", node: switchNode, taken: caseId, skipped: list.filter(id => id !== caseId), callStack: frameCallStack(machine) });
+      }
+      machine.control = { kind: "eval", node: code.nodeId(arm.body), env: local };
+    }
     return;
   }
   throw new Error(`No switch case matches ${show(value)}`);
@@ -592,7 +640,7 @@ function evaluate(code: Code, machine: Machine, node: AstNode, env: string): voi
   switch (node.kind) {
     case "Program": sequence(code, machine, node.body, env); break;
     case "Block": sequence(code, machine, node.body, environment(machine, env, {})); break;
-    case "Let": machine.frames.push({ kind: "bind", pattern: code.nodeId(node.pattern), env });
+    case "Let": machine.frames.push({ kind: "bind", node: code.nodeId(node), pattern: code.nodeId(node.pattern), env });
       machine.control = { kind: "eval", node: code.nodeId(node.value), env }; break;
     case "LetRec": {
       const local = environment(machine, env, {});
@@ -618,16 +666,19 @@ function evaluate(code: Code, machine: Machine, node: AstNode, env: string): voi
       machine.control = { kind: "eval", node: code.nodeId(node.operand), env }; break;
     case "Binary": machine.frames.push({ kind: "left", op: node.op, right: code.nodeId(node.right), env });
       machine.control = { kind: "eval", node: code.nodeId(node.left), env }; break;
-    case "Try": machine.frames.push({ kind: "try" });
+    case "Try": machine.frames.push({ kind: "try", node: code.nodeId(node) });
       machine.control = { kind: "eval", node: code.nodeId(node.operand), env }; break;
-    case "If": machine.frames.push({ kind: "if", thenNode: code.nodeId(node.thenBranch), elseNode: node.elseBranch ? code.nodeId(node.elseBranch) : null, env });
+    case "If": machine.frames.push({ kind: "if", node: code.nodeId(node), thenNode: code.nodeId(node.thenBranch), elseNode: node.elseBranch ? code.nodeId(node.elseBranch) : null, env });
       machine.control = { kind: "eval", node: code.nodeId(node.condition), env }; break;
-    case "Switch": machine.frames.push({ kind: "switch", cases: node.cases.map(code.nodeId), env });
+    case "Switch": {
+      const caseIds = node.cases.map(code.nodeId);
+      machine.frames.push({ kind: "switch", node: code.nodeId(node), cases: caseIds, allCases: caseIds, env });
       machine.control = { kind: "eval", node: code.nodeId(node.scrutinee), env }; break;
+    }
     default: throw new Error(`Cannot execute AST node ${node.kind}`);
   }
 }
-function accept(code: Code, machine: Machine, value: Value): void {
+function accept(code: Code, machine: Machine, value: Value, onTrace?: TraceObserver): void {
   const frame = machine.frames.pop();
   if (!frame) {
     machine.control = failureOutcome(value) ? { kind: "failed", outcome: value } : { kind: "done", value };
@@ -638,9 +689,12 @@ function accept(code: Code, machine: Machine, value: Value): void {
     case "sequence": {
       if (!frame.rest.length) return;
       const [node, ...rest] = frame.rest;
-      machine.frames.push({ ...frame, rest }); machine.control = { kind: "eval", node, env: frame.env }; break;
+      machine.frames.push({ ...frame, current: node, rest }); machine.control = { kind: "eval", node, env: frame.env }; break;
     }
     case "bind": {
+      if (onTrace && frame.node) {
+        onTrace({ kind: "bind", node: frame.node, pattern: frame.pattern, value, callStack: frameCallStack(machine) });
+      }
       const local = environment(machine, frame.env, bindings(code.nodes[frame.pattern] as Pattern, value));
       const parent = machine.frames.at(-1);
       if (parent?.kind !== "sequence") throw new Error("Bindings must be inside a sequence");
@@ -672,17 +726,34 @@ function accept(code: Code, machine: Machine, value: Value): void {
     }
     case "right": machine.control = { kind: "value", value: binary(frame.op, frame.left, value) }; break;
     case "if": {
-      const branch = bool(value) ? frame.thenNode : frame.elseNode;
+      const cond = bool(value);
+      const branch = cond ? frame.thenNode : frame.elseNode;
+      if (onTrace && frame.node) {
+        const skipped = cond ? (frame.elseNode ? [frame.elseNode] : []) : [frame.thenNode];
+        onTrace({ kind: "branch", node: frame.node, taken: branch, skipped, callStack: frameCallStack(machine) });
+      }
       machine.control = branch === null ? { kind: "value", value: unit } : { kind: "eval", node: branch, env: frame.env }; break;
     }
-    case "switch": choose(code, machine, value, frame.cases, frame.env); break;
-    case "guard": if (bool(value)) machine.control = { kind: "eval", node: frame.body, env: frame.env };
-      else choose(code, machine, frame.value, frame.remaining, frame.outerEnv); break;
+    case "switch": choose(code, machine, value, frame.cases, frame.env, frame.node, frame.allCases ?? frame.cases, onTrace); break;
+    case "guard": if (bool(value)) {
+      if (onTrace && frame.node && frame.caseNode) {
+        const list = frame.allCases ?? [frame.caseNode, ...frame.remaining];
+        onTrace({ kind: "branch", node: frame.node, taken: frame.caseNode, skipped: list.filter(id => id !== frame.caseNode), callStack: frameCallStack(machine) });
+      }
+      machine.control = { kind: "eval", node: frame.body, env: frame.env };
+    } else choose(code, machine, frame.value, frame.remaining, frame.outerEnv, frame.node, frame.allCases, onTrace); break;
     case "return": break;
     case "try": {
       if (value.type !== "variant") throw new Error("? needs a reply, option or result");
-      if (["Answered", "Some", "Ok"].includes(value.name) && value.args.length === 1) machine.control = { kind: "value", value: value.args[0] };
-      else {
+      if (["Answered", "Some", "Ok"].includes(value.name) && value.args.length === 1) {
+        if (onTrace && frame.node) {
+          onTrace({ kind: "try", node: frame.node, failed: false, value: value.args[0]!, callStack: frameCallStack(machine) });
+        }
+        machine.control = { kind: "value", value: value.args[0] };
+      } else {
+        if (onTrace && frame.node) {
+          onTrace({ kind: "try", node: frame.node, failed: true, value, callStack: frameCallStack(machine) });
+        }
         const marker = machine.frames.findLastIndex(f => f.kind === "return");
         if (marker < 0) { machine.frames = []; machine.control = { kind: "failed", outcome: value }; }
         else { machine.frames.length = marker; machine.control = { kind: "value", value }; }
@@ -711,11 +782,11 @@ function accept(code: Code, machine: Machine, value: Value): void {
     }
     case "within": {
       if (frame.stage === "entering") {
-        machine.frames.push({ kind: "within", callback: frame.callback, stage: "running" });
-        invoke(code, machine, frame.callback, [], {});
+        machine.frames.push({ kind: "within", callback: frame.callback, stage: "running", ...(frame.site ? { site: frame.site } : {}) });
+        invoke(code, machine, frame.callback, [], {}, frame.site);
       } else if (frame.stage === "running") {
-        machine.frames.push({ kind: "within", callback: frame.callback, stage: "exiting", result: value });
-        machine.control = { kind: "effect", effect: { name: "withinExit", args: [], labels: {} } };
+        machine.frames.push({ kind: "within", callback: frame.callback, stage: "exiting", result: value, ...(frame.site ? { site: frame.site } : {}) });
+        machine.control = { kind: "effect", effect: { name: "withinExit", args: [], labels: {}, ...(frame.site ? { site: frame.site } : {}) } };
       } else {
         machine.control = { kind: "value", value: frame.result ?? value };
       }
@@ -726,7 +797,7 @@ function accept(code: Code, machine: Machine, value: Value): void {
         // After the callback, wait for another occurrence. A unit callback result
         // is distinguished from an event result by this continuation frame.
         machine.frames.push({ ...frame, stage: "handling" });
-        invoke(code, machine, frame.callback, [value], {});
+        invoke(code, machine, frame.callback, [value], {}, frame.site);
       } else if (frame.stage === "handling" && failureOutcome(value)) {
         machine.frames.push({ ...frame, stage: "reporting" });
         machine.control = { kind: "report", outcome: value };
@@ -734,7 +805,7 @@ function accept(code: Code, machine: Machine, value: Value): void {
         machine.frames.push({ ...frame, stage: "waiting" });
         machine.control = {
           kind: "effect",
-          effect: { name: "wait", args: [frame.stream], labels: {}, loop: "continues", loopKey: frame.loopKey, eachStrategy: frame.eachStrategy, perKey: frame.perKey, callback: frame.callback },
+          effect: { name: "wait", args: [frame.stream], labels: {}, loop: "continues", loopKey: frame.loopKey, eachStrategy: frame.eachStrategy, perKey: frame.perKey, callback: frame.callback, ...(frame.site ? { site: frame.site } : {}) },
         };
       }
       break;
@@ -785,14 +856,44 @@ export function collectEnvironments(machine: Machine): void {
 }
 
 /** A time slice yields a ready machine; it is never a total execution quota. */
-export function advance(code: Code, machine: Machine, steps = 1_000): Machine {
+export function advance(code: Code, machine: Machine, steps = 1_000, onTrace?: TraceObserver): Machine {
   if (!Number.isSafeInteger(steps) || steps < 1) throw new Error("Time slice must have positive integer steps");
   try {
+    let lastTopNode: string | undefined;
     for (let i = 0; i < steps; i++) {
       const control = machine.control;
-      if (control.kind === "eval") evaluate(code, machine, code.nodes[control.node], control.env);
-      else if (control.kind === "value") accept(code, machine, control.value);
-      else break;
+      if (control.kind === "eval") {
+        if (onTrace && machine.frames.length === 1 && machine.frames[0]?.kind === "sequence") {
+          lastTopNode = machine.frames[0].current;
+        }
+        evaluate(code, machine, code.nodes[control.node], control.env);
+      } else if (control.kind === "value") {
+        if (onTrace) {
+          const top = machine.frames.at(-1);
+          if (top?.kind === "sequence" && !top.rest.length && machine.frames.length === 1 && top.current) {
+            lastTopNode = top.current;
+          } else if (top?.kind === "try" && top.node) {
+            lastTopNode = top.node;
+          }
+        }
+        accept(code, machine, control.value, onTrace);
+      } else break;
+
+      if (onTrace) {
+        const next = machine.control;
+        if (next.kind === "effect") {
+          onTrace({
+            kind: "effect",
+            ...(next.effect.site ? { site: next.effect.site } : {}),
+            effect: next.effect,
+            callStack: frameCallStack(machine),
+          });
+        } else if (next.kind === "done") {
+          onTrace({ kind: "evalEnd", ...(lastTopNode ? { node: lastTopNode } : {}), value: next.value, failed: false });
+        } else if (next.kind === "failed") {
+          onTrace({ kind: "evalEnd", ...(lastTopNode ? { node: lastTopNode } : {}), value: next.outcome, failed: true });
+        }
+      }
     }
     collectEnvironments(machine);
   } catch (error) {
@@ -850,7 +951,7 @@ function importClosure(machine: Machine, closure: Closure): string {
 }
 
 /** Starts a sub-machine invoking a closure with captured lexical environments (for `spawn`). */
-export function startClosure(code: Code, fn: Value, args: Value[], envSource: Machine, now: number): Machine {
+export function startClosure(code: Code, fn: Value, args: Value[], envSource: Machine, now: number, site?: string): Machine {
   const sub: Machine = {
     control: { kind: "value", value: unit },
     frames: [],
@@ -858,7 +959,7 @@ export function startClosure(code: Code, fn: Value, args: Value[], envSource: Ma
     nextEnvironment: envSource.nextEnvironment,
     resumedAt: now,
   };
-  invoke(code, sub, fn, args, {});
+  invoke(code, sub, fn, args, {}, site);
   return sub;
 }
 

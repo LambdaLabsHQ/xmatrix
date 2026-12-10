@@ -1,6 +1,7 @@
-import { nornRunBlock, type NornRequestOption, type PageProgramOpenCard, type PageProgramStatus } from "@xmatrix/protocol";
+import { nornRunBlock, type NornRequestOption, type PageProgramLineTrace, type PageProgramOpenCard, type PageProgramRequest, type PageProgramStatus } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { formatInlineTraceSummary, lineRangeOffsets } from "@/lib/norn-trace-lines";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { pressOpens } from "./page-chip-press";
 import { drawProgramBranches, drawProgramFlow } from "./program-flow";
@@ -222,6 +223,36 @@ export function buildProgramsMap(programs: readonly PageProgramStatus[]): Map<st
   return map;
 }
 
+function drawInlineTraceWidget(
+  entry: PageProgramLineTrace,
+  requests: readonly PageProgramRequest[],
+): HTMLElement {
+  const pill = document.createElement("span");
+  pill.className = "page-program-trace-pill";
+  pill.dataset.status = entry.status;
+  pill.dataset.kind = entry.kind;
+  pill.contentEditable = "false";
+  const summary = formatInlineTraceSummary(entry, requests);
+  if (!summary) return pill;
+  const prefix = entry.status === "waiting" || entry.status === "active"
+    ? "● "
+    : entry.status === "failed"
+      ? "✗ "
+      : entry.kind === "return"
+        ? "⇒ "
+        : entry.kind === "loop"
+          ? "↻ "
+          : "✓ ";
+  const parts = [`${prefix}${summary.primary}`];
+  if (summary.shape) parts.push(summary.shape);
+  if (summary.private) parts.push("🔒");
+  if (summary.duration) parts.push(summary.duration);
+  if (summary.hits) parts.push(`×${summary.hits}`);
+  if (summary.note) parts.push(summary.note);
+  pill.textContent = parts.join(" · ");
+  return pill;
+}
+
 function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
   openConversation: (conversationId: string) => void,
   onAnswerOpenCard?: AnswerPageProgramCard): DecorationSet {
@@ -239,6 +270,34 @@ function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
     decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "page-program-code" }));
     const wrong = problemRange(node.textContent, program?.problem);
     if (wrong) decorations.push(Decoration.inline(pos + 1 + wrong.from, pos + 1 + wrong.to, { class: "page-program-wrong" }));
+    if (program?.trace?.length) {
+      for (const entry of program.trace) {
+        const offsets = lineRangeOffsets(node.textContent, entry.startLine, entry.endLine);
+        if (!offsets) continue;
+        if (offsets.to > offsets.from && entry.status !== "done") {
+          decorations.push(Decoration.inline(pos + 1 + offsets.from, pos + 1 + offsets.to, {
+            class: `page-program-line-${entry.status}`,
+          }));
+        }
+        const summary = formatInlineTraceSummary(entry, program.requests);
+        if (summary) {
+          const anchorOffsets = entry.anchorLine === entry.startLine
+            ? offsets
+            : lineRangeOffsets(node.textContent, entry.anchorLine, entry.anchorLine);
+          if (anchorOffsets) {
+            decorations.push(Decoration.widget(
+              pos + 1 + anchorOffsets.anchorEnd,
+              () => drawInlineTraceWidget(entry, program.requests),
+              {
+                side: 1,
+                ignoreSelection: true,
+                key: `trace:${indexKey}:${entry.anchorLine}:${entry.status}:${summary.primary}:${summary.shape ?? ""}:${summary.duration ?? ""}:${summary.note ?? ""}:${summary.hits ?? ""}`,
+              },
+            ));
+          }
+        }
+      }
+    }
     decorations.push(Decoration.widget(pos + node.nodeSize, () => steps(program, openConversation, onAnswerOpenCard),
       { side: -1, ignoreSelection: true, key: `program:${block.name}:${indexKey}:${JSON.stringify(program ?? null)}:${Math.floor(Date.now() / 60_000)}` }));
   });
