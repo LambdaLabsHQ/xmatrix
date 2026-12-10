@@ -384,9 +384,10 @@ function releaseRepository() {
     writeFileSync(path.join(root, "version.json"), `${JSON.stringify({ version }, null, 2)}\n`);
     run(["commit", "--quiet", "--all", "-m", `Release ${version}`]);
     const commit = run(["rev-parse", "HEAD"]);
-    const message = [`xMatrix production xmatrix-v${version}`, "", ...Object.entries(fields).map(([key, value]) => `${key}: ${value}`)];
-    run(["tag", "--annotate", "--message", message.join("\n"), `xmatrix-v${version}`, commit]);
-    run(["push", "--quiet", "origin", `refs/tags/xmatrix-v${version}`]);
+    const tag = fields.wave && Number(fields.wave) > 1 ? `xmatrix-v${version}+wave.${fields.wave}` : `xmatrix-v${version}`;
+    const message = [`xMatrix production ${tag}`, "", ...Object.entries(fields).map(([key, value]) => `${key}: ${value}`)];
+    run(["tag", "--annotate", "--message", message.join("\n"), tag, commit]);
+    run(["push", "--quiet", "origin", `refs/tags/${tag}`]);
     run(["checkout", "--quiet", "main"]);
     return commit;
   };
@@ -644,4 +645,28 @@ test("multi-wave stable ships disjoint components under the same X.Y.Z, allows l
     ),
     /Stable 5\.0\.0 already includes ios; bump patch, minor or major to ship them again/u,
   );
+
+  // If wave 2 failed before publishing, its immutable tag stays consumed, and bump=same retries those
+  // components as wave 3 without weakening per-component immutability for succeeded waves.
+  repo.release(polishedMain, "5.0.0", { scope: "web,cli,desktop", source: polishedMain, channel: "stable", wave: 2 });
+  const retryMain = repo.commitMain("fix wave deploy");
+  const retryBeta = repo.release(retryMain, "5.0.1-beta.2", { scope: "web,cli,desktop", source: retryMain, channel: "beta" });
+  repo.push();
+  states["xmatrix-v5.0.0"] = "success";
+  states["xmatrix-v5.0.0+wave.2"] = "failed";
+  states["xmatrix-v5.0.1-beta.2"] = "success";
+  const tagsAfterFailedWave2 = [...tagsAfterWave1, "xmatrix-v5.0.0+wave.2", "xmatrix-v5.0.1-beta.2"];
+  const wave3 = await checkStable(
+    repo.root,
+    { candidate: "xmatrix-v5.0.1-beta.2", bump: "same", scope: ["web", "cli", "desktop"] },
+    { tagNames: tagsAfterFailedWave2, mainSha: retryMain, productionState },
+  );
+  assert.deepEqual(wave3, {
+    version: "5.0.0",
+    wave: 3,
+    tag: "xmatrix-v5.0.0+wave.3",
+    sourceSha: retryMain,
+    commit: retryBeta,
+    iosReleaseType: "AFTER_APPROVAL",
+  });
 });
