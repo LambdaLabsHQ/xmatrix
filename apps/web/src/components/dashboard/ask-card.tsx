@@ -67,7 +67,7 @@ export function AskCard({
     : undefined;
   return (
     <section
-      className="app-paper-card app-ask-card mt-1.5 w-full min-w-0 transition-[background-color,box-shadow] duration-200"
+      className="app-paper-card app-ask-card mt-1.5 w-full min-w-0 transition-[background-color] duration-300 ease-out before:content-[''] before:pointer-events-none before:absolute before:top-[19px] before:-left-3 md:before:-left-3.5 before:size-[6px] before:rounded-full before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] before:opacity-0 before:transition-opacity before:duration-300 before:ease-out"
       data-ask-card={cardState}
       style={accentStyle}
     >

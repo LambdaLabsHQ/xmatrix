@@ -36,7 +36,7 @@ export type MessageJumpIntent = {
   readonly settleFrames: number;
 };
 
-const MESSAGE_JUMP_HIGHLIGHT_MS = 6_000;
+const MESSAGE_JUMP_HIGHLIGHT_MS = 3_500;
 const NOOP: Disposer = () => {};
 
 /** Document heading jumps navigate cleanly to the heading top without highlighting the host message row. */

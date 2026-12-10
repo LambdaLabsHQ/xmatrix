@@ -35,18 +35,19 @@ export const MESSAGE_ROW_CLASS_NAME =
 export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-2 pb-0.5";
 export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-0.5";
 /** Unified paper-style jump highlight for timeline rows.
-    Prose and folded rows receive a warm rounded walnut wash without a left
-    rail; standalone paper-card rows (`AskCard`, `SettingsCard`, `EventCard`,
-    etc.) keep the outer row transparent so there is never a square grey slab
-    or black left bar wrapping a rounded card. */
+    Prose and folded rows receive a calm rounded warm-paper wash plus a crisp
+    6px brass editorial margin dot aligned to the first line — never a square
+    grey slab, outline border, or left vertical bar. Standalone paper-card rows
+    (`AskCard`, `ProblemCard`, `SettingsCard`, `EventCard`, etc.) keep the outer
+    row transparent and carry the borderless emphasis directly on the card. */
 export const MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME =
-  "scroll-mt-20 message-jump-highlight rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] pb-2.5 -mb-2.5 [box-shadow:none] transition-[background-color] duration-200 has-[>[data-has-card-body]_.app-paper-card]:bg-transparent!";
+  "scroll-mt-20 message-jump-highlight relative rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,transparent)] pb-2.5 -mb-2.5 [box-shadow:none] transition-[background-color] duration-300 ease-out before:content-[''] before:pointer-events-none before:absolute before:top-[15px] before:left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] md:before:left-[calc(var(--app-doc-inset,1.25rem)-0.875rem)] before:size-[6px] before:rounded-full before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] has-[>[data-has-card-body]_.app-paper-card]:bg-transparent! has-[>[data-has-card-body]_.app-paper-card]:before:hidden";
 /** Applied to `.app-message-row` when a standalone card row is jump-highlighted:
-    carries the highlight directly on the card's own rounded paper surface
-    (warm inset hairline + gentle paper-tint deepening) with zero outer box
-    or left highlight rail. */
+    keeps the paper card strictly borderless (`box-shadow: none`) with a calm,
+    luminous paper-tint lift and a crisp 6px brass editorial dot poised in the
+    left paper margin beside the card's title line. */
 export const MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME =
-  "[&_.app-paper-card]:[box-shadow:inset_0_0_0_1.5px_color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_46%,transparent)]! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
+  "[&_.app-paper-card]:relative [&_.app-paper-card]:[box-shadow:none]! [&_.app-paper-card]:before:content-[''] [&_.app-paper-card]:before:pointer-events-none [&_.app-paper-card]:before:absolute [&_.app-paper-card]:before:top-[19px] [&_.app-paper-card]:before:-left-3 [&_.app-paper-card]:md:before:-left-3.5 [&_.app-paper-card]:before:size-[6px] [&_.app-paper-card]:before:rounded-full [&_.app-paper-card]:before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] [&_.app-paper-card]:before:opacity-100! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_16%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_12%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
 /** The head a page's margin thread shows over each comment (see page-document.css). */
 export const MESSAGE_HEAD_CLASS_NAME =
