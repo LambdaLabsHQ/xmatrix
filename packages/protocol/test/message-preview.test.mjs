@@ -109,3 +109,18 @@ test("stripCommentHeaderForPreview strips both multiline and legacy flattened co
     "**批注结论**",
   );
 });
+
+test("message-preview handles table separators, closing ATX hashes, and 25k-tab adversarial lines linearly", () => {
+  assert.equal(compactMessageBodyPreview("Col A | Col B\n:--- | ---: \n| 1 | 2 |"), "Col A | Col B 1 · 2");
+  assert.equal(compactMessageBodyPreview("## Heading ##"), "**Heading**");
+  assert.equal(compactMessageBodyPreview("## C#"), "**C#**");
+
+  const tabs = "\t".repeat(25_000);
+  const start = performance.now();
+  assert.equal(compactMessageBodyPreview(`${tabs}x`), "x");
+  assert.equal(compactMessageBodyPreview(`--- | ---${tabs}x`), "--- | --- x");
+  assert.equal(inlinePreviewSegments(`# ${tabs}x`).length, 1);
+  assert.equal(plainPreviewText(`# a${tabs}x`), "a x");
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 300, `expected linear preview parsing, took ${elapsedMs.toFixed(1)}ms`);
+});

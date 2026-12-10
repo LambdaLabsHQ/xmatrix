@@ -12,18 +12,63 @@ const MAX_PREVIEW_CODE_UNITS = 240;
 const ESCAPED = new Set(["\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#", "+", "-", ".", "!", "~"]);
 const LEADING_MULTILINE_COMMENT_RE = /^```comment[ \t]*\r?\n[\s\S]*?\r?\n```(?:[ \t]*\r?\n|$)/u;
 const LEADING_FLATTENED_COMMENT_RE = /^```comment[ \t]+target:[ \t]+\S[\s\S]*?```(?:[ \t]+|$)/u;
-const ATX_HEADING_RE = /^#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/u;
 const THEMATIC_BREAK_RE = /^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
-const TABLE_SEPARATOR_RE = /^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/u;
-const TABLE_ROW_RE = /^[ \t]*\|(.+)\|[ \t]*$/u;
+const TABLE_SEP_CELL_RE = /^:?-{3,}:?$/u;
 const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})([^\n]*)$/u;
 const TASK_LIST_RE = /^[-*+][ \t]+\[([ xX])\][ \t]+/u;
 const BULLET_LIST_RE = /^[-*+][ \t]+/u;
 const BLOCKQUOTE_PREFIX_RE = /^(?:>[ \t]?)+/u;
 const ALERT_TAG_RE = /^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]+/iu;
-const FLATTENED_HEADING_BREAK_RE = /[ \t]+(?:#{2,6}[ \t]+|`{3,})/u;
 const AUTOLINK_RE = /^<(https?:\/\/[^\s<>]+)>/u;
 const FENCE_LANG_RE = /^[a-zA-Z0-9_+#.-]*[ \t]+/u;
+
+function isAsciiBlank(char: string | undefined): boolean {
+  return char === " " || char === "\t";
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  const withoutLead = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
+  const withoutOuter = withoutLead.endsWith("|") ? withoutLead.slice(0, -1) : withoutLead;
+  const cells = withoutOuter.split("|");
+  return cells.length >= 2 && cells.every((cell) => TABLE_SEP_CELL_RE.test(cell.trim()));
+}
+
+function extractAtxHeading(line: string): string | null {
+  let hashes = 0;
+  while (hashes < line.length && line[hashes] === "#") hashes += 1;
+  if (hashes === 0 || hashes > 6) return null;
+  if (hashes >= line.length || !isAsciiBlank(line[hashes])) return null;
+  let content = line.slice(hashes + 1).trim();
+  if (!content) return null;
+  let end = content.length;
+  while (end > 0 && content[end - 1] === "#") end -= 1;
+  if (end < content.length && end > 0 && isAsciiBlank(content[end - 1])) {
+    content = content.slice(0, end).trimEnd();
+  }
+  return content || null;
+}
+
+function findFlattenedHeadingBreak(body: string): number {
+  for (let i = 1; i < body.length; i += 1) {
+    if (!isAsciiBlank(body[i - 1])) continue;
+    const ch = body[i];
+    if (ch === "#") {
+      let end = i;
+      while (end < body.length && body[end] === "#") end += 1;
+      const count = end - i;
+      if (count >= 2 && count <= 6 && isAsciiBlank(body[end])) return i;
+      i = end - 1;
+    } else if (ch === "`") {
+      let end = i;
+      while (end < body.length && body[end] === "`") end += 1;
+      if (end - i >= 3) return i;
+      i = end - 1;
+    }
+  }
+  return -1;
+}
 
 /** Strips a leading ` ```comment ` metadata header from multiline or flattened previews. */
 export function stripCommentHeaderForPreview(body: string): string {
@@ -98,7 +143,7 @@ function scanPreviewBlocks(source: string, allowSingleLineFence: boolean): { blo
       if (i < rawLines.length - 1) blocks.push({ kind: "blank" });
       continue;
     }
-    if (THEMATIC_BREAK_RE.test(rawLine) || TABLE_SEPARATOR_RE.test(rawLine)) continue;
+    if (THEMATIC_BREAK_RE.test(rawLine) || isTableSeparatorLine(rawLine)) continue;
     blocks.push({ kind: "line", text: rawLine });
   }
 
@@ -170,12 +215,12 @@ function normalizeSingleLine(line: string): string {
   if (BLOCKQUOTE_PREFIX_RE.test(text)) {
     text = text.replace(BLOCKQUOTE_PREFIX_RE, "").trim();
     text = text.replace(ALERT_TAG_RE, "").trim();
-    if (!text || THEMATIC_BREAK_RE.test(text) || TABLE_SEPARATOR_RE.test(text)) return "";
+    if (!text || THEMATIC_BREAK_RE.test(text) || isTableSeparatorLine(text)) return "";
   }
 
-  const heading = ATX_HEADING_RE.exec(text);
+  const heading = extractAtxHeading(text);
   if (heading) {
-    const inner = stripConflictingStrongDelimiters(heading[1]!.trim()).replace(/\s+/gu, " ").trim();
+    const inner = stripConflictingStrongDelimiters(heading).replace(/\s+/gu, " ").trim();
     return inner ? `**${inner}**` : "";
   }
 
@@ -203,7 +248,7 @@ function parsePreviewLine(rawLine: string, singleLine: boolean): PreviewSegment[
   const trimmedStart = line.trimStart();
   if (trimmedStart.startsWith(">")) {
     line = trimmedStart.replace(BLOCKQUOTE_PREFIX_RE, "").replace(ALERT_TAG_RE, "");
-    if (!line.trim() || THEMATIC_BREAK_RE.test(line) || TABLE_SEPARATOR_RE.test(line)) return [];
+    if (!line.trim() || THEMATIC_BREAK_RE.test(line) || isTableSeparatorLine(line)) return [];
   }
 
   if (singleLine && line.trimStart().startsWith("```")) {
@@ -217,14 +262,13 @@ function parsePreviewLine(rawLine: string, singleLine: boolean): PreviewSegment[
     }
   }
 
-  const heading = ATX_HEADING_RE.exec(line.trimStart());
-  if (heading) {
-    const body = heading[1]!.trim();
+  const headingBody = extractAtxHeading(line.trimStart());
+  if (headingBody) {
     if (singleLine) {
-      const breakMatch = FLATTENED_HEADING_BREAK_RE.exec(body);
-      if (breakMatch && breakMatch.index > 0) {
-        const headPart = body.slice(0, breakMatch.index).trimEnd();
-        const restPart = body.slice(breakMatch.index).trimStart();
+      const breakIndex = findFlattenedHeadingBreak(headingBody);
+      if (breakIndex > 0) {
+        const headPart = headingBody.slice(0, breakIndex).trimEnd();
+        const restPart = headingBody.slice(breakIndex).trimStart();
         return [
           ...parseInline(headPart, "strong"),
           { mark: "text", text: " " },
@@ -232,7 +276,7 @@ function parsePreviewLine(rawLine: string, singleLine: boolean): PreviewSegment[
         ];
       }
     }
-    return parseInline(body, "strong");
+    return parseInline(headingBody, "strong");
   }
 
   const task = TASK_LIST_RE.exec(line.trimStart());
@@ -253,9 +297,13 @@ function parsePreviewLine(rawLine: string, singleLine: boolean): PreviewSegment[
 }
 
 function extractTableCells(line: string): string | null {
-  const match = TABLE_ROW_RE.exec(line);
-  if (!match) return null;
-  const rawCells = match[1]!.split("|").map((cell) => cell.trim()).filter((cell) => cell.length > 0 && !/^:?-{3,}:?$/u.test(cell));
+  const trimmed = line.trim();
+  if (trimmed.length < 3 || !trimmed.startsWith("|") || !trimmed.endsWith("|")) return null;
+  const rawCells = trimmed
+    .slice(1, -1)
+    .split("|")
+    .map((cell) => cell.trim())
+    .filter((cell) => cell.length > 0 && !TABLE_SEP_CELL_RE.test(cell));
   return rawCells.length > 0 ? rawCells.join(" · ") : null;
 }
 
