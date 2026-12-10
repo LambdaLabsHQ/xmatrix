@@ -182,7 +182,14 @@ successful build it prunes webpack `*.pack.old` backups, then LRU-trims numbered
 saw warm jobs nuclear-drop the cache and leave every later PR on a stale
 `next-cache-*` seed); only a tree that still cannot fit is dropped.
 `ci-cache-warm.yml` fails the product warm when that directory is missing so an
-empty Actions save cannot silently abandon the last good seed. Production
+empty Actions save cannot silently abandon the last good seed. `apps/web/next.config.ts`
+explicitly enables `experimental.webpackBuildWorker`, `parallelServerCompiles`,
+and `parallelServerBuildTraces` (Next 15 otherwise disables build workers when a
+custom `webpack()` hook is present) and bounds Webpack filesystem cache
+retention to 3 days (`config.cache.maxAge`) so incremental warms garbage-collect
+stale packs before hitting the 5 GiB budget; `turbo.json` also excludes
+Playwright `*.spec.*` files from `@xmatrix/web#e2e:build`/`build` and `e2e/**`
+from `@xmatrix/web#test:ci` while keeping `check:ci` covering `e2e/`. Production
 Web builds (`server-release.yml`) enable `XMATRIX_WEB_SOURCE_MAPS=1`, which
 alters Next.js's webpack cache version, so they keep that separate
 `next-cache-prod-` family, restored by both `web-prebuild` and fallback

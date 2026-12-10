@@ -3,12 +3,12 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "!test/**", "!**/*.test.*", "!**/*.e2e.*"],
+      "inputs": ["$TURBO_DEFAULT$", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
       "outputs": [".next/**", "dist/**", "!.next/cache/**"]
     },
     "@xmatrix/web#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
       "outputs": [".next/**", "dist/**", "!.next/cache/**"]
     },
     "ci:build": {
@@ -27,7 +27,7 @@
     },
     "@xmatrix/web#e2e:build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
       "env": ["XMATRIX_NEXT_BUILD_SKIP_CHECKS"],
       "outputs": [".next/**", "!.next/cache/**"]
     },
@@ -47,7 +47,7 @@
     },
     "@xmatrix/web#test:ci": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!e2e/**"],
       "outputs": []
     },
     "@xmatrix/web#check:ci": {
@@ -82,7 +82,7 @@
     },
     "@xmatrix/web#test": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!e2e/**"],
       "outputs": []
     }
   }

@@ -19,15 +19,15 @@
     "withoutHubActiveP50Sec": 135,
     "withHubActiveP50Sec": 145,
     "jobsP50Sec": {
-      "node-tests": 100,
-      "node-tests (static)": 70,
-      "web-unit": 80,
+      "node-tests": 70,
+      "node-tests (static)": 65,
+      "web-unit": 75,
       "web-build": 155,
       "web-check": 90,
       "rust-clippy": 120,
       "hub (static)": 70,
       "hub (packages)": 120,
-      "hub (tests)": 135
+      "hub (tests)": 120
     }
   },
   "hubTestFileBudget": {
