@@ -1855,3 +1855,34 @@ test "mobile dock exclusivity prevents dual docks across every lifecycle phase" 
   assert_eq(child_exit.start_slide_immediately, false)
   assert_eq(child_exit.wait_for_render_before_slide, true)
 }
+
+test "iOS thermal runtime policy caps clocks, blur, idle animations, and redundant HTTP polling" {
+  // Active iOS pane with live WS push: zero blur, zero idle anim, zero HTTP poll, 5s clock floor, 50ms stream coalesce.
+  let ios_live = @core.ios_thermal_runtime_policy(true, true, true, 1000)
+  assert_eq(ios_live.effective_clock_ms, 5000)
+  assert_eq(ios_live.allow_http_history_poll, false)
+  assert_eq(ios_live.allow_composer_hint_rotation, false)
+  assert_eq(ios_live.stream_coalesce_ms, 50)
+  assert_eq(ios_live.allow_backdrop_blur, false)
+  assert_eq(ios_live.allow_decorative_idle_animation, false)
+
+  // iOS with WS down allows fallback HTTP history poll while active, still enforces thermal caps.
+  let ios_offline = @core.ios_thermal_runtime_policy(true, false, true, 30000)
+  assert_eq(ios_offline.effective_clock_ms, 30000)
+  assert_eq(ios_offline.allow_http_history_poll, true)
+
+  // Inactive pane suspends all clocks, polling, and animations on every platform.
+  let inactive = @core.ios_thermal_runtime_policy(false, false, false, 1000)
+  assert_eq(inactive.effective_clock_ms, 0)
+  assert_eq(inactive.allow_http_history_poll, false)
+  assert_eq(inactive.allow_composer_hint_rotation, false)
+  assert_eq(inactive.allow_decorative_idle_animation, false)
+
+  // Active desktop/browser preserves full clock cadence and visual effects, still skips HTTP poll when WS is live.
+  let desktop = @core.ios_thermal_runtime_policy(false, true, true, 1000)
+  assert_eq(desktop.effective_clock_ms, 1000)
+  assert_eq(desktop.allow_http_history_poll, false)
+  assert_eq(desktop.allow_composer_hint_rotation, true)
+  assert_eq(desktop.allow_backdrop_blur, true)
+  assert_eq(desktop.stream_coalesce_ms, 16)
+}

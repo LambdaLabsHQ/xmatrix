@@ -244,6 +244,8 @@ pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
 
 pub fn instance_deletion_fence(Bool, Bool) -> InstanceDeletionFence
 
+pub fn ios_thermal_runtime_policy(Bool, Bool, Bool, Int32) -> IosThermalRuntimePlan
+
 pub fn iv_burst_velocity_milli(Int64) -> Int32
 
 pub fn iv_double_tap_scale_milli(Int64, Int64) -> Int64
@@ -764,6 +766,15 @@ pub(all) struct InstanceDeletionFence {
   allow_reborn : Bool
   access_allowed : Bool
   process_may_still_run : Bool
+}
+
+pub(all) struct IosThermalRuntimePlan {
+  effective_clock_ms : Int32
+  allow_http_history_poll : Bool
+  allow_composer_hint_rotation : Bool
+  stream_coalesce_ms : Int32
+  allow_backdrop_blur : Bool
+  allow_decorative_idle_animation : Bool
 }
 
 pub struct LiveInsertCommitPlan {

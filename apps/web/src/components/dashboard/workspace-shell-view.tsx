@@ -118,7 +118,6 @@ import { DiagnosticsConsentPrompt } from "./diagnostics-consent-prompt";
 import { markStartup, reportStartupTiming, STARTUP_REPORT_SETTLE_MS } from "@/lib/startup-timing";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { Loader2, Maximize2, X } from "lucide-react";
-import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import {
   decideSpaceJoinRequest,
   spaceJoinRequestsQueryOptions,
@@ -3161,7 +3160,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {desktopFrameClass === "xmatrix-desktop-windows" && (
           <div className="app-windows-caption-band" aria-hidden="true" />
         )}
-        <LiquidGlassFilter />
         <div className="app-ambient pointer-events-none fixed inset-0" />
         {!isMobileViewport && !companion && (
           <WorkspaceRail

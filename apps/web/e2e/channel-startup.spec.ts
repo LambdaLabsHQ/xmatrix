@@ -372,6 +372,35 @@ test.describe("Native startup", () => {
       (window as unknown as Record<string, unknown>).__webDockPaintViolations as Array<Record<string, unknown>>
     ));
     expect(violations).toEqual([]);
+
+    // iOS thermal invariants across workspace screens: zero Web backdrop-filter GPU passes,
+    // zero infinite decorative idle animations locking 120Hz ProMotion, and single SVG filter def.
+    const auditThermal = () => page.evaluate(() => {
+      const blurred: string[] = [];
+      for (const el of document.querySelectorAll(".xmatrix-app, .xmatrix-app *")) {
+        const s = window.getComputedStyle(el);
+        const bf = s.backdropFilter || (s as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter || "none";
+        if (bf !== "none" && s.display !== "none" && s.visibility !== "hidden") {
+          blurred.push(`${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)} => ${bf}`);
+        }
+      }
+      const infiniteAnims = document.getAnimations()
+        .filter((a) => a.playState === "running" && a.effect?.getComputedTiming().iterations === Infinity)
+        .map((a) => a.animationName || "waapi");
+      const filterDefs = document.querySelectorAll("#xm-liquid-glass").length;
+      return { blurred, infiniteAnims, filterDefs };
+    });
+    const flowThermal = await auditThermal();
+    expect(flowThermal.blurred).toEqual([]);
+    expect(flowThermal.infiniteAnims).toEqual([]);
+    expect(flowThermal.filterDefs).toBeLessThanOrEqual(1);
+
+    // Push into a channel (with floating composer) and verify zero backdrop-filter & zero idle infinite anims.
+    await page.locator('[data-mobile-channel-row-id="channel-general"]').tap();
+    await expect(page.getByRole("button", { name: "Back to channels" })).toBeVisible();
+    const channelThermal = await auditThermal();
+    expect(channelThermal.blurred).toEqual([]);
+    expect(channelThermal.infiniteAnims).toEqual([]);
   });
 });
 
