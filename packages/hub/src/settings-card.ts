@@ -78,10 +78,21 @@ export function settingsCardMetadata(asker: SettingsCardAsker, entries: readonly
 }
 
 /** Appends a card the Hub writes and delivers it live, as every message the Hub writes is delivered. */
-export async function appendHubCard(env: Env, channelId: string, append: Record<string, unknown>): Promise<void> {
+export function committedSequence(value: unknown): number | undefined {
+  const num = typeof value === "number" ? value : Number(value);
+  return Number.isSafeInteger(num) && num > 0 ? num : undefined;
+}
+
+export async function appendHubCard(env: Env, channelId: string, append: Record<string, unknown>): Promise<number | undefined> {
   const response = await dispatchProductMessageAppend(env, channelId, append);
-  if (response.ok) return;
-  const answer = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown; retryable?: unknown };
+  const answer = await response.json().catch(() => ({})) as {
+    sequence?: unknown;
+    message?: { sequence?: unknown };
+    error?: unknown;
+    code?: unknown;
+    retryable?: unknown;
+  };
+  if (response.ok) return committedSequence(answer.sequence ?? answer.message?.sequence);
   throw new ControlError(typeof answer.code === "string" ? answer.code : "card_append_failed", response.status,
     typeof answer.error === "string" ? answer.error : "The card could not be posted", answer.retryable === true);
 }

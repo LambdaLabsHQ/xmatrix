@@ -567,8 +567,9 @@ impl CodexRun<'_> {
         )
     }
 
-    /// Submit one turn, restarting the app-server and retrying once when it
-    /// failed before Codex started it.
+    /// Submit one logical turn (restarting the app-server once if it failed
+    /// before starting, and seamlessly continuing in-turn when a non-final
+    /// `⟦doc …⟧` block ended the step without tool calls).
     async fn submit_turn(
         &mut self,
         events: &mut RunLoopEvents<'_>,
@@ -579,64 +580,98 @@ impl CodexRun<'_> {
         status_message_id: Option<&str>,
         native: Option<&CodexNativeTurn>,
     ) -> InterruptibleCodexTurn {
-        let request = CodexTurnRequest {
-            model: self.latest_model.as_deref(),
-            effort: self.latest_effort.as_deref(),
-            models: &self.available_models,
-            attachments,
-            trace_relay: Some(self.relay),
-            trace_channel_id: channel_id,
-            interrupt_history_replay,
-            runtime_state: Some(self.runtime_state),
-            initial_goal: self.latest_goal.as_ref(),
-            native,
-            ..CodexTurnRequest::new(text, self.agent)
-        };
-        let first = submit_codex_turn_interruptible(
-            &mut self.app,
-            &mut events.rx,
-            &mut events.pending,
-            request,
-        )
-        .await;
-        let first = note_turn_end(events, channel_id, first);
-        let retry_error = match &first {
-            InterruptibleCodexTurn::Completed(Err(err))
-                if codex_turn_error_retryable_before_start(&err.to_string()) =>
+        let mut active_text = text.to_string();
+        let mut active_attachments = attachments;
+        let mut active_native = native;
+        let mut non_final_continuations: u8 = 0;
+
+        loop {
+            let request = CodexTurnRequest {
+                model: self.latest_model.as_deref(),
+                effort: self.latest_effort.as_deref(),
+                models: &self.available_models,
+                attachments: active_attachments,
+                trace_relay: Some(self.relay),
+                trace_channel_id: channel_id,
+                interrupt_history_replay,
+                runtime_state: Some(self.runtime_state),
+                initial_goal: self.latest_goal.as_ref(),
+                native: active_native,
+                ..CodexTurnRequest::new(&active_text, self.agent)
+            };
+            let first = submit_codex_turn_interruptible(
+                &mut self.app,
+                &mut events.rx,
+                &mut events.pending,
+                request,
+            )
+            .await;
+            let first = note_turn_end(events, channel_id, first);
+            let outcome = match &first {
+                InterruptibleCodexTurn::Completed(Err(err))
+                    if codex_turn_error_retryable_before_start(&err.to_string()) =>
+                {
+                    let retry_detail = codex_turn_error_message(&err.to_string());
+                    let retry_status_detail = match status_message_id {
+                        Some(message_id) => format!("{message_id}: {retry_detail}"),
+                        None => retry_detail.clone(),
+                    };
+                    write_current_run_status("turn_retrying", false, Some(&retry_status_detail));
+                    eprintln!(
+                        "{} {retry_detail}; restarting app-server and retrying turn once",
+                        "⚠".yellow().bold()
+                    );
+                    if let Err(restart_err) = restart_codex_app_session(
+                        &mut self.app,
+                        self.cmd,
+                        self.cwd,
+                        self.agent,
+                        self.resume_session_key,
+                    )
+                    .await
+                    {
+                        return InterruptibleCodexTurn::Completed(Err(restart_err));
+                    }
+                    let retried = submit_codex_turn_interruptible(
+                        &mut self.app,
+                        &mut events.rx,
+                        &mut events.pending,
+                        request,
+                    )
+                    .await;
+                    note_turn_end(events, channel_id, retried)
+                }
+                _ => first,
+            };
+            let waiting = self.runtime_state.waiting_snapshot().is_some();
+            if let InterruptibleCodexTurn::Completed(Ok(ref result)) = outcome
+                && !result.failed
+                && !result.restart_after_turn
             {
-                err.to_string()
+                let queued = events.has_queued_interactive_channel_delivery();
+                if let Some(continuation) =
+                    crate::runtime_marked_reply::maybe_prepare_non_final_continuation(
+                        channel_id,
+                        "Codex",
+                        &mut non_final_continuations,
+                        waiting,
+                        queued,
+                    )
+                    .await
+                {
+                    self.latest_usage =
+                        merge_llm_usage(self.latest_usage.take(), result.usage.clone());
+                    if let Some(model) = result.model.clone() {
+                        self.latest_model = Some(model);
+                    }
+                    active_text = continuation;
+                    active_attachments = None;
+                    active_native = None;
+                    continue;
+                }
             }
-            _ => return first,
-        };
-        let retry_detail = codex_turn_error_message(&retry_error);
-        let retry_status_detail = match status_message_id {
-            Some(message_id) => format!("{message_id}: {retry_detail}"),
-            None => retry_detail.clone(),
-        };
-        write_current_run_status("turn_retrying", false, Some(&retry_status_detail));
-        eprintln!(
-            "{} {retry_detail}; restarting app-server and retrying turn once",
-            "⚠".yellow().bold()
-        );
-        if let Err(err) = restart_codex_app_session(
-            &mut self.app,
-            self.cmd,
-            self.cwd,
-            self.agent,
-            self.resume_session_key,
-        )
-        .await
-        {
-            return InterruptibleCodexTurn::Completed(Err(err));
+            return outcome;
         }
-        let retried = submit_codex_turn_interruptible(
-            &mut self.app,
-            &mut events.rx,
-            &mut events.pending,
-            request,
-        )
-        .await;
-        note_turn_end(events, channel_id, retried)
     }
 
     /// Close out one turn: fold in its usage, model and goal, record the

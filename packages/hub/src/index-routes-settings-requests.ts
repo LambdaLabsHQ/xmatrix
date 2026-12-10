@@ -9,7 +9,7 @@ import { NO_STORE, readActionBody, refuse } from "./machine-action-routes";
 import { privateRouteResponse } from "./private-route-response";
 import { requestCardAppend } from "./secret-request-card";
 import {
-  answerSettingsCard, appendHubCard, readSettingsCard, SETTINGS_REQUEST_MESSAGE_KIND, settingsCardBody, settingsCardMetadata,
+  answerSettingsCard, appendHubCard, committedSequence, readSettingsCard, SETTINGS_REQUEST_MESSAGE_KIND, settingsCardBody, settingsCardMetadata,
   type SettingsCardRead,
 } from "./settings-card";
 import { SETTING_DOMAIN_RESOLVERS } from "./settings-domains";
@@ -113,8 +113,8 @@ export function registerSettingsRequestRoutes(app: Hono<{ Bindings: Env }>, depe
       body: settingsCardBody(run.agentName, descriptors, reason), messageKind: SETTINGS_REQUEST_MESSAGE_KIND, label: LABEL,
       owner: { id: run.ownerUserId, email: user.email },
       appMetadata: settingsCardMetadata(asker, entries, { ...(reason ? { reason } : {}), ...(requestId ? { requestId } : {}) }) });
-    await port.append(c.env, run.channelId, append);
-    return Response.json({ messageId: append.messageId, askedAt, settings: entries.map((entry) => entry.address),
+    const sequence = committedSequence(await port.append(c.env, run.channelId, append));
+    return Response.json({ messageId: append.messageId, ...(sequence !== undefined ? { sequence } : {}), askedAt, settings: entries.map((entry) => entry.address),
       descriptors: descriptors.map(agentView) }, { headers: NO_STORE });
   }));
 
