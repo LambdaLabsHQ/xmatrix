@@ -216,7 +216,7 @@ test("adjacentInvocationSpanForDelete arms Backspace at right edge and Delete at
 });
 
 test("computeInvocationSpanRemovalRange and removeDeclarationFromMarkdown clean up standalone lines and inline spacing", () => {
-  const multiDoc = markdownToPageDoc("第一段正文\n\n@antigravity:2 machine:srv2018194");
+  const multiDoc = markdownToPageDoc("第一段正文\n\n@antigravity:2 machine:build-box");
   const multiText = editableMarkdownOf(multiDoc);
   const start = multiText.indexOf("@antigravity:2");
   const end = multiText.length;
@@ -227,11 +227,11 @@ test("computeInvocationSpanRemovalRange and removeDeclarationFromMarkdown clean 
   assert.equal(afterRemove, "第一段正文");
 
   assert.equal(
-    removeDeclarationFromMarkdown("第一段正文\n@antigravity:2 machine:srv2018194", "@antigravity:2 machine:srv2018194"),
+    removeDeclarationFromMarkdown("第一段正文\n@antigravity:2 machine:build-box", "@antigravity:2 machine:build-box"),
     "第一段正文",
   );
   assert.equal(
-    removeDeclarationFromMarkdown("请看 @antigravity:2 machine:srv2018194 谢谢", "@antigravity:2 machine:srv2018194"),
+    removeDeclarationFromMarkdown("请看 @antigravity:2 machine:build-box 谢谢", "@antigravity:2 machine:build-box"),
     "请看 谢谢",
   );
 });
@@ -239,7 +239,7 @@ test("computeInvocationSpanRemovalRange and removeDeclarationFromMarkdown clean 
 test("invocationSpanTargetSummary distinguishes live instances from failed/rejected declarations", () => {
   const liveSeg = {
     presentationRef: "launch.v1",
-    text: "@antigravity:2 machine:srv2018194",
+    text: "@antigravity:2 machine:build-box",
     boundOrdinal: 2,
     launch: makeLaunch({ targetName: "antigravity", state: "connected" }),
   };
@@ -247,7 +247,7 @@ test("invocationSpanTargetSummary distinguishes live instances from failed/rejec
 
   const failedSeg = {
     presentationRef: "launch.v1",
-    text: "@antigravity machine:srv2018194",
+    text: "@antigravity machine:build-box",
     launch: makeLaunch({ targetName: "antigravity", state: "failed" }),
   };
   assert.deepEqual(invocationSpanTargetSummary(failedSeg), { stopsInstance: false, targetLabel: "@antigravity" });

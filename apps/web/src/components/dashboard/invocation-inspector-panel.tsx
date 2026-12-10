@@ -21,6 +21,7 @@ import {
   type PresentedRoutingDecision,
 } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { actionClass } from "@/components/ui/action-tone";
 import { Face } from "./face";
 import type {
   InvocationAction,
@@ -342,7 +343,7 @@ export function InvocationInspectorPanel({
                 onClick={onBack}
                 title="Back to details"
                 aria-label="Back to details"
-                className="-ml-1.5 mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className={actionClass({ variant: "quiet", size: "icon-sm" }, "-ml-1.5 mt-0.5 shrink-0")}
               >
                 <ChevronLeft className="size-4" aria-hidden="true" />
               </button>
@@ -364,7 +365,7 @@ export function InvocationInspectorPanel({
                 onClick={onBack}
                 title="Close invocation details"
                 aria-label="Close invocation details"
-                className="-mr-1.5 mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className={actionClass({ variant: "quiet", size: "icon-sm" }, "-mr-1.5 mt-0.5 shrink-0")}
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>

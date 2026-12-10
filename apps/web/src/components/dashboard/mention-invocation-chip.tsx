@@ -736,6 +736,19 @@ function cleanNoticeBody(body: string, locale: ReturnType<typeof useReaderLocale
   return failureReasonCopy(withoutTrailingCode || body, locale).primary;
 }
 
+function NumberedStepLines({ steps }: { readonly steps: readonly string[] }) {
+  return (
+    <>
+      {steps.map((step, index) => (
+        <p key={step} className={INVOCATION_DESC_CLASS}>
+          {steps.length > 1 ? `${index + 1}. ` : ""}
+          {step}
+        </p>
+      ))}
+    </>
+  );
+}
+
 function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; agent?: string }) {
   const locale = useReaderLocale();
   return (
@@ -757,12 +770,7 @@ function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; ag
             </p>
             <p className={INVOCATION_DESC_CLASS}>{words.explanation}</p>
             {cause && <p className={INVOCATION_CODE_CLASS}>{cause}</p>}
-            {words.steps.map((step, index) => (
-              <p key={step} className={INVOCATION_DESC_CLASS}>
-                {words.steps.length > 1 ? `${index + 1}. ` : ""}
-                {step}
-              </p>
-            ))}
+            <NumberedStepLines steps={words.steps} />
           </Fragment>
         );
       })}
@@ -958,12 +966,7 @@ export function MentionRefusedLifecycleChip({
             <p className={INVOCATION_DESC_CLASS}>
               <strong>{chrome.stepsLabel}</strong>
             </p>
-            {words.steps.map((step, index) => (
-              <p key={step} className={INVOCATION_DESC_CLASS}>
-                {words.steps.length > 1 ? `${index + 1}. ` : ""}
-                {step}
-              </p>
-            ))}
+            <NumberedStepLines steps={words.steps} />
           </>
         )}
       </>
@@ -1338,14 +1341,19 @@ export function InvocationChip({
   const inlineActions = useLiveBlockChipActions();
   const { rootProps, portal } = useInvocationPopover();
 
-  const action: InvocationAction | undefined =
-    offered
-    ?? (onRetry && {
-      label: "Retry startup",
-      busyLabel: "Requesting retry…",
-      failure: "The retry was not confirmed. Refresh status before trying again.",
-      run: onRetry,
-    });
+  const action = useMemo<InvocationAction | undefined>(
+    () =>
+      offered
+      ?? (onRetry
+        ? {
+            label: "Retry startup",
+            busyLabel: "Requesting retry…",
+            failure: "The retry was not confirmed. Refresh status before trying again.",
+            run: onRetry,
+          }
+        : undefined),
+    [offered, onRetry],
+  );
   const Icon = invocationStatusIcon(view);
   // A settled success already says everything; restating its last step is noise.
   const focusStep =

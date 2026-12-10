@@ -2585,22 +2585,29 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
     };
 
-    const handleBackspace = (): boolean => {
-      if (isImeBusy()) return false;
-      const { state } = view;
-      const { selection, doc } = state;
+    const handleAdjacentInvocationDelete = (direction: "backward" | "forward"): boolean => {
       if (armedDeleteRef.current) {
         invocationSpanActionsRef.current.onConfirmDelete(armedDeleteRef.current.key);
         return true;
       }
+      const { selection, doc } = view.state;
       if (!selection.empty) return false;
       if (decoCache && decoCache.doc === doc && decoCache.invocationSpans.length > 0) {
-        const adjacent = adjacentInvocationSpanForDelete(decoCache.invocationSpans, selection.from, "backward");
+        const adjacent = adjacentInvocationSpanForDelete(decoCache.invocationSpans, selection.from, direction);
         if (adjacent) {
           setArmedDeleteState({ key: adjacent.key, byKeyboard: true });
           return true;
         }
       }
+      return false;
+    };
+
+    const handleBackspace = (): boolean => {
+      if (isImeBusy()) return false;
+      if (handleAdjacentInvocationDelete("backward")) return true;
+      const { state } = view;
+      const { selection, doc } = state;
+      if (!selection.empty) return false;
       const atStart = selection.from <= Selection.atStart(doc).from;
       if (!atStart || !propsRef.current.onMergeWithPrevious) return false;
       const md = propsRef.current.mode === "insert" && currentMarkdown().trim().length === 0
@@ -2617,20 +2624,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const handleDelete = (): boolean => {
       if (isImeBusy()) return false;
+      if (handleAdjacentInvocationDelete("forward")) return true;
       const { state } = view;
       const { selection, doc } = state;
-      if (armedDeleteRef.current) {
-        invocationSpanActionsRef.current.onConfirmDelete(armedDeleteRef.current.key);
-        return true;
-      }
       if (!selection.empty) return false;
-      if (decoCache && decoCache.doc === doc && decoCache.invocationSpans.length > 0) {
-        const adjacent = adjacentInvocationSpanForDelete(decoCache.invocationSpans, selection.from, "forward");
-        if (adjacent) {
-          setArmedDeleteState({ key: adjacent.key, byKeyboard: true });
-          return true;
-        }
-      }
       const atEnd = selection.to >= Selection.atEnd(doc).to;
       if (!atEnd || !propsRef.current.onMergeWithNext) return false;
       const handled = propsRef.current.onMergeWithNext(currentMarkdown());
