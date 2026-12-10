@@ -342,3 +342,26 @@ test("ProblemCard uses the 5.0 compact rounded warm-paper slip style without a r
   const globalsSrc = strippedOfComments(tree.read(globalsFile[0]));
   assert.doesNotMatch(globalsSrc, /\.app-problem-card[^{]*\{[^}]*border-radius\s*:\s*0/u, "globals.css must not force square corners inside ProblemCard");
 });
+
+test("Flow prose stays free of inline Fresh Ink bars, green edit washes, and top Ripple Receipt pills", () => {
+  /* Product owner ruling (2026-12-10): matching Page #1522, Flow prose always
+     renders current truth with zero inline update markings, green highlight
+     washes, per-block `± 对比` / `已读` action bars, or top green Ripple Receipt
+     pills. Offscreen updates by Agents or collaborators surface solely through
+     the existing `WorkingCursorEdgeCounter` jump pills. */
+  const dashboardFiles = tree.files(/\.tsx?$/);
+  const offenders = findForbiddenMatches(dashboardFiles, [
+    { name: "FreshInkDiffBar component", re: /\bFreshInkDiffBar\b/u },
+    { name: "RippleReceiptPill component", re: /\bRippleReceiptPill\b/u },
+    { name: "fresh-ink-bar testid", re: /\bfresh-ink-bar\b/u },
+    { name: "ripple-receipt-pill testid", re: /\bripple-receipt-pill\b/u },
+    { name: "app-fresh-ink-trace class", re: /\bapp-fresh-ink-trace\b/u },
+    { name: "dataFreshInk attribute", re: /\bdataFreshInk\b/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "Flow prose must stay free of inline Fresh Ink bars/washes and top Ripple Receipt pills:\n" +
+      offenders.join("\n")
+  );
+});
