@@ -48,7 +48,7 @@ export interface CollaborativeSelectionRange {
   readonly actorId?: string;
   readonly actorKind?: "agent" | "user";
   readonly label?: string;
-  readonly kind?: "selection" | "reading" | "coedit" | "anchor" | "fresh_ink";
+  readonly kind?: "selection" | "reading" | "coedit" | "anchor";
   /** For `"anchor"` ranges: comment message ID (or `"__draft__"`) attached to this span. */
   readonly commentId?: string;
   /** For `"anchor"` ranges: whether this comment popover is currently open/focused. */
@@ -479,38 +479,30 @@ export function applyCollaborativeSelectionsToHast(
             const isReading = range.kind === "reading";
             const isCoEdit = range.kind === "coedit";
             const isAnchor = range.kind === "anchor";
-            const isFreshInk = range.kind === "fresh_ink";
             const bg = isReading
               ? (range.fading ? "transparent" : collaborativeSelectionBackground(range.color, READING_SELECTION_ALPHA))
               : isCoEdit
                 ? collaborativeSelectionBackground(range.color, COEDIT_TRACE_ALPHA)
-                : isFreshInk
-                  ? "oklch(0.62 0.14 148 / 0.12)"
-                  : collaborativeSelectionBackground(range.color);
+                : collaborativeSelectionBackground(range.color);
             const style = isReading
               ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
-                : isFreshInk
-                  ? `background-color: ${bg}; border-bottom: 1.5px solid oklch(0.48 0.14 148 / 0.36); border-radius: 2px;`
-                  : isAnchor
-                    ? commentAnchorStyle(range.color, range.active)
-                    : `background-color: ${bg}; border-radius: 2px;`;
+                : isAnchor
+                  ? commentAnchorStyle(range.color, range.active)
+                  : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
               tagName: "span",
               properties: {
                 className: isCoEdit
                   ? ["app-collaborative-selection", "app-coedit-inline-trace"]
-                  : isFreshInk
-                    ? ["app-collaborative-selection", "app-fresh-ink-trace"]
-                    : isAnchor
-                      ? ["app-collaborative-selection", "app-reduction-anchor"]
-                      : ["app-collaborative-selection"],
+                  : isAnchor
+                    ? ["app-collaborative-selection", "app-reduction-anchor"]
+                    : ["app-collaborative-selection"],
                 dataCollaborativeSelection: "true",
                 ...(isReading ? { dataReadingSelection: "true" } : {}),
                 ...(isCoEdit ? { dataCoeditTrace: "true" } : {}),
-                ...(isFreshInk ? { dataFreshInk: "true" } : {}),
                 ...(isAnchor ? { dataReductionAnchor: "true" } : {}),
                 ...(isAnchor && range.commentId ? { dataCommentId: range.commentId } : {}),
                 ...(isAnchor && range.active ? { dataCommentActive: "true" } : {}),
@@ -519,7 +511,6 @@ export function applyCollaborativeSelectionsToHast(
                 ...(range.actorKind ? { dataSelectionActorKind: range.actorKind } : {}),
                 ...(range.label ? { dataSelectionLabel: range.label } : {}),
                 ...(isCoEdit && range.label ? { title: `Edited by ${range.label}` } : {}),
-                ...(isFreshInk && range.label ? { title: `${range.label} 刚刚更新` } : {}),
                 ...(isAnchor && range.label ? { title: `${range.label} 的评论` } : {}),
                 style,
               },

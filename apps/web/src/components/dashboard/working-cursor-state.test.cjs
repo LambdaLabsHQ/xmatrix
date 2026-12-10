@@ -16,6 +16,7 @@ const {
   layoutOffscreenCursorOffsets,
   mapRawRangeToRendered,
   partitionWorkingCursorsByViewport,
+  resolveRecentOffscreenUpdateActor,
   resolveWorkingActorDisplayName,
 } = require("./working-cursor-state.ts");
 const {
@@ -455,4 +456,72 @@ test("unhydrated channel roster (rosterKnown=false) never wipes early authoritat
   }));
   assert.equal(store.records().length, 1);
   assert.equal(store.records()[0]?.actor.kind, "user");
+});
+
+test("resolveRecentOffscreenUpdateActor attributes offscreen edits via editedBy and ignores self-edits", () => {
+  const viewerFace = { kind: "user", id: "user-1", name: "Daniel" };
+  const agentEditOnViewerBlock = resolveRecentOffscreenUpdateActor(
+    {
+      own: true,
+      senderKind: "user",
+      senderId: "user-1",
+      author: "Daniel",
+      face: viewerFace,
+      editedBy: {
+        kind: "agent",
+        instanceId: "ch-1:2",
+        label: "antigravity:2",
+      },
+    },
+    "edited",
+    "user:user-1",
+  );
+  assert.deepEqual(agentEditOnViewerBlock, {
+    actorKey: "agent:ch-1:2",
+    actorKind: "agent",
+    actorId: "ch-1:2",
+    name: "antigravity:2",
+  });
+
+  const selfEdit = resolveRecentOffscreenUpdateActor(
+    {
+      own: true,
+      senderKind: "user",
+      senderId: "user-1",
+      author: "Daniel",
+      face: viewerFace,
+      editedBy: {
+        kind: "user",
+        userId: "user-1",
+        label: "Daniel",
+      },
+    },
+    "edited",
+    "user:user-1",
+  );
+  assert.equal(selfEdit, null);
+
+  const items = buildOffscreenActivityItems({
+    records: [],
+    recentUpdates: [
+      {
+        ...agentEditOnViewerBlock,
+        blockId: "msg-9",
+        direction: "above",
+        kind: "edited",
+        updatedAt: 9_000,
+        anchorX: 48,
+      },
+    ],
+    direction: "above",
+    viewerUserId: "user-1",
+    resolveActor: (actor) => ({
+      name: actor.name || actor.id,
+      face: { kind: "agent", id: actor.id, name: actor.name || actor.id, harness: "antigravity" },
+    }),
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].actorKind, "agent");
+  assert.equal(items[0].face.kind, "agent");
+  assert.equal(items[0].action, "刚改了内容");
 });

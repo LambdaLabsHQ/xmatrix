@@ -770,20 +770,6 @@ export async function syncChannelReadCursor(
   return postChannelReadUpdate(token, channelId, responded ? { sequence, responded } : { sequence });
 }
 
-export async function syncChannelFreshInkSeen(
-  token: string,
-  channelId: string,
-  input: {
-    readonly freshInkSeenAt?: string;
-    readonly freshInkSeenBlocks?: Record<string, string>;
-  },
-): Promise<ChannelReadStateUpdate | undefined> {
-  return postChannelReadUpdate(token, channelId, {
-    ...(input.freshInkSeenAt ? { freshInkSeenAt: input.freshInkSeenAt } : {}),
-    ...(input.freshInkSeenBlocks ? { freshInkSeenBlocks: input.freshInkSeenBlocks } : {}),
-  });
-}
-
 export async function reactToChannelMessage(
   token: string,
   channelId: string,

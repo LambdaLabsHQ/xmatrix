@@ -449,12 +449,105 @@ export interface RecentOffscreenUpdate {
   readonly actorKind: "agent" | "user";
   readonly actorId: string;
   readonly name: string;
-  readonly face: FaceOf;
+  readonly face?: FaceOf;
   readonly blockId: string;
   readonly direction: "above" | "below";
   readonly kind: "sent" | "edited";
   readonly updatedAt: number;
   readonly anchorX: number;
+}
+
+export interface RecentOffscreenUpdateRowInput {
+  readonly own?: boolean;
+  readonly senderKind?: "user" | "agent" | "system" | "app";
+  readonly senderId?: string;
+  readonly senderInstanceId?: string;
+  readonly author: string;
+  readonly face: FaceOf;
+  readonly editedBy?: {
+    readonly kind?: string;
+    readonly userId?: string;
+    readonly identityId?: string;
+    readonly instanceId?: string;
+    readonly label?: string;
+    readonly agentName?: string;
+  };
+}
+
+/**
+ * Resolves the actor responsible for a newly arrived or edited off-viewport block,
+ * preferring `editedBy` on in-place edits so an Agent editing another author's
+ * (including the viewer's own) block surfaces as an offscreen jump pill while
+ * self-edits stay silent.
+ */
+export function resolveRecentOffscreenUpdateActor(
+  row: RecentOffscreenUpdateRowInput,
+  kind: "sent" | "edited",
+  currentUserIdentityId: string,
+): {
+  readonly actorKey: string;
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly name: string;
+  readonly face?: FaceOf;
+} | null {
+  const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+  if (kind === "edited" && row.editedBy) {
+    if (row.editedBy.kind === "agent") {
+      const actorId = (
+        row.editedBy.instanceId
+        || row.editedBy.identityId
+        || row.editedBy.agentName
+        || row.editedBy.label
+        || row.senderInstanceId
+        || row.senderId
+        || row.author
+      ).trim();
+      if (!actorId) return null;
+      const name = (row.editedBy.label || row.editedBy.agentName || row.author || "Agent").trim();
+      const sameAuthor = row.senderKind === "agent" && (row.senderInstanceId === actorId || row.senderId === actorId);
+      return {
+        actorKey: `agent:${actorId}`,
+        actorKind: "agent",
+        actorId,
+        name,
+        ...(sameAuthor ? { face: row.face } : {}),
+      };
+    }
+    if (row.editedBy.kind === "user") {
+      const editorId = (row.editedBy.userId || row.editedBy.identityId || "").replace(/^user:/, "").trim();
+      if (editorId && viewerUserId && editorId === viewerUserId) return null;
+      const actorId = editorId || row.editedBy.label?.trim() || row.author;
+      if (!actorId) return null;
+      const name = (row.editedBy.label || row.author || "Member").trim();
+      const sameAuthor = row.senderKind === "user" && row.senderId?.replace(/^user:/, "") === actorId;
+      return {
+        actorKey: `user:${actorId}`,
+        actorKind: "user",
+        actorId,
+        name,
+        ...(sameAuthor ? { face: row.face } : {}),
+      };
+    }
+  }
+  if (row.own) return null;
+  if (row.senderKind !== "user" && row.senderKind !== "agent") return null;
+  if (row.senderKind === "user") {
+    const senderId = row.senderId?.replace(/^user:/, "");
+    if (senderId && viewerUserId && senderId === viewerUserId) return null;
+  }
+  const actorKind: "agent" | "user" = row.senderKind;
+  const actorId = actorKind === "agent"
+    ? (row.senderInstanceId || row.senderId || row.author)
+    : (row.senderId?.replace(/^user:/, "") || row.author);
+  if (!actorId) return null;
+  return {
+    actorKey: `${actorKind}:${actorId}`,
+    actorKind,
+    actorId,
+    name: row.author,
+    face: row.face,
+  };
 }
 
 /** True when a presence record represents an update/work worth surfacing at the viewport edge. */
@@ -606,8 +699,11 @@ export function buildOffscreenActivityItems(params: {
       if (update.direction !== direction) continue;
       if (update.actorKind === "user" && viewerUserId && update.actorId === viewerUserId) continue;
       if (byActor.has(update.actorKey)) continue;
+      const resolved = update.face
+        ? { name: update.name, face: update.face }
+        : resolveActor({ kind: update.actorKind, id: update.actorId, name: update.name });
       const color = resolveWorkingCursorColor(
-        { kind: update.actorKind, id: update.actorId, name: update.name },
+        { kind: update.actorKind, id: update.actorId, name: resolved.name },
         actorColors,
       );
       byActor.set(update.actorKey, {
@@ -615,8 +711,8 @@ export function buildOffscreenActivityItems(params: {
           actorKey: update.actorKey,
           actorKind: update.actorKind,
           actorId: update.actorId,
-          name: update.name,
-          face: update.face,
+          name: resolved.name,
+          face: resolved.face,
           action: update.kind === "edited" ? "刚改了内容" : "刚发了消息",
           blockId: update.blockId,
           color,
