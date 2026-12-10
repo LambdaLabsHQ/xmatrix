@@ -350,11 +350,13 @@ export function PageListSkeleton({
   label = "Loading memory",
   rows = PAGE_SKELETON_ROWS.length,
   embedded = false,
+  flat = true,
   includeOverview = !embedded,
 }: {
   label?: string;
   rows?: number;
   embedded?: boolean;
+  flat?: boolean;
   includeOverview?: boolean;
 }) {
   return (
@@ -387,11 +389,27 @@ export function PageListSkeleton({
         <ul>
           {PAGE_SKELETON_ROWS.slice(0, rows).map(([title, meta], index) => (
             <li key={index}>
-              <PageTreeRow depth={0} selected={false} open={false} onToggle={NOOP} expandHidden compact={embedded}>
-                {embedded ? (
+              <PageTreeRow depth={0} selected={false} open={false} onToggle={NOOP} expandHidden compact={embedded} flat={flat}>
+                {embedded && !flat ? (
                   <span className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
                     <span className="app-page-row-title app-unified-memory-title flex h-[19px] min-w-0 flex-1 items-center truncate [font-family:var(--font-heading-family)] text-[13.4px] font-[610] leading-[19px]">
                       <SkeletonBar width={title} />
+                    </span>
+                  </span>
+                ) : embedded ? (
+                  <span className="flex min-w-0 flex-1 flex-col text-left">
+                    <span className="app-page-row-title-line flex min-w-0 items-center gap-1.5">
+                      <span className="app-page-row-title app-list-row-title min-w-0 flex-1 truncate [font-family:var(--font-heading-family)]">
+                        <SkeletonBar width={title} />
+                      </span>
+                      <span className="app-channel-row-time ml-auto shrink-0 pl-1.5">
+                        <SkeletonBar width="1.25rem" />
+                      </span>
+                    </span>
+                    <span className="flex h-[17px] min-w-0 items-center gap-1.5">
+                      <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                        <SkeletonBar width={meta} />
+                      </span>
                     </span>
                   </span>
                 ) : (
