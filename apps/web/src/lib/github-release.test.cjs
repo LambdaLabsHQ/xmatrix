@@ -31,10 +31,14 @@ test("public notes resolve an exact published tag, excluding drafts, receipts an
   const notes = "<!-- xmatrix-release-notes:v1 -->\nImproved updates.\n\n## Deployment receipt\n\nEvidence.";
   let payload = { tag_name: "xmatrix-v1.2.0", body: notes };
   global.fetch = async (url) => {
+    if (url.endsWith("/git/matching-refs/tags/xmatrix-v1.2.0%2Bwave.")) return Response.json([]);
     assert.match(url, /\/releases\/tags\/xmatrix-v1\.2\.0$/u);
     return Response.json(payload);
   };
-  assert.equal(await fetchPublishedReleaseNotes("1.2.0"), "Improved updates.");
+  assert.deepEqual(await fetchPublishedReleaseNotes("1.2.0"), {
+    notes: "Improved updates.",
+    tagName: "xmatrix-v1.2.0",
+  });
   payload = { ...payload, draft: true };
   assert.equal(await fetchPublishedReleaseNotes("1.2.0"), undefined);
   payload = { tag_name: "xmatrix-v1.2.1", body: notes };
@@ -44,6 +48,7 @@ test("public notes resolve an exact published tag, excluding drafts, receipts an
   global.fetch = async () => new Response(null, { status: 404 });
   assert.equal(await fetchPublishedReleaseNotes("1.2.0"), undefined);
   global.fetch = async (url) => {
+    if (url.endsWith("/git/matching-refs/tags/xmatrix-v1.2.0%2Bwave.")) return Response.json([]);
     if (url.endsWith("/releases/tags/xmatrix-v1.2.0")) return new Response(null, { status: 404 });
     if (url.endsWith("/contents/docs/releases/1.2.0?ref=xmatrix-v1.2.0")) {
       return Response.json([
@@ -59,9 +64,68 @@ test("public notes resolve an exact published tag, excluding drafts, receipts an
     }
     throw new Error(`Unexpected URL ${url}`);
   };
-  assert.equal(await fetchPublishedReleaseNotes("1.2.0"), "Read these notes before the final receipt.\n\n## Website\n\n- Faster workspace.");
+  assert.deepEqual(await fetchPublishedReleaseNotes("1.2.0"), {
+    notes: "Read these notes before the final receipt.\n\n## Website\n\n- Faster workspace.",
+    tagName: "xmatrix-v1.2.0",
+  });
   global.fetch = async () => new Response(null, { status: 503 });
   await assert.rejects(fetchPublishedReleaseNotes("1.2.0"), /503/u);
+});
+
+test("multi-wave stable notes prefer the highest published +wave.N release and skip failed/draft waves", async (t) => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  const wave1 = "<!-- xmatrix-release-notes:v1 -->\nWave 1 web notes.\n\n## Deployment receipt\n\nWave 1.";
+  const wave2 = "<!-- xmatrix-release-notes:v1 -->\nWave 2 web + iOS + Android notes.\n\n## Deployment receipt\n\nWave 2.";
+  const wave10 = "<!-- xmatrix-release-notes:v1 -->\nWave 10 cumulative notes.\n\n## Deployment receipt\n\nWave 10.";
+  const requested = [];
+  global.fetch = async (url) => {
+    requested.push(url);
+    if (url.endsWith("/git/matching-refs/tags/xmatrix-v5.0.2%2Bwave.")) {
+      return Response.json([
+        { ref: "refs/tags/xmatrix-v5.0.2+wave.1" },
+        { ref: "refs/tags/xmatrix-v5.0.2+wave.02" },
+        { ref: "refs/tags/xmatrix-v5.0.2+wave.2" },
+        { ref: "refs/tags/xmatrix-v5.0.2+wave.10" },
+        { ref: "refs/tags/xmatrix-v5.0.2+wave.11" },
+        { ref: "refs/tags/xmatrix-v5.0.2+wave.12" },
+      ]);
+    }
+    // wave.12 failed before receipt (404), wave.11 is a draft, wave.10 is published and wins over wave.2 and wave 1.
+    if (url.endsWith("/releases/tags/xmatrix-v5.0.2%2Bwave.12")) return new Response(null, { status: 404 });
+    if (url.endsWith("/releases/tags/xmatrix-v5.0.2%2Bwave.11")) {
+      return Response.json({ tag_name: "xmatrix-v5.0.2+wave.11", draft: true, body: wave10 });
+    }
+    if (url.endsWith("/releases/tags/xmatrix-v5.0.2%2Bwave.10")) {
+      return Response.json({ tag_name: "xmatrix-v5.0.2+wave.10", draft: false, body: wave10 });
+    }
+    if (url.endsWith("/releases/tags/xmatrix-v5.0.2%2Bwave.2")) {
+      return Response.json({ tag_name: "xmatrix-v5.0.2+wave.2", draft: false, body: wave2 });
+    }
+    if (url.endsWith("/releases/tags/xmatrix-v5.0.2")) {
+      return Response.json({ tag_name: "xmatrix-v5.0.2", draft: false, body: wave1 });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  assert.deepEqual(await fetchPublishedReleaseNotes("5.0.2"), {
+    notes: "Wave 10 cumulative notes.",
+    tagName: "xmatrix-v5.0.2+wave.10",
+  });
+  assert.equal(requested.some((url) => url.endsWith("%2Bwave.1")), false);
+  assert.equal(requested.some((url) => url.endsWith("%2Bwave.02")), false);
+
+  // Prerelease versions never query wave matching-refs.
+  const betaRequested = [];
+  global.fetch = async (url) => {
+    betaRequested.push(url);
+    assert.match(url, /\/releases\/tags\/xmatrix-v5\.0\.3-beta\.19$/u);
+    return Response.json({ tag_name: "xmatrix-v5.0.3-beta.19", draft: false, body: wave1 });
+  };
+  assert.deepEqual(await fetchPublishedReleaseNotes("5.0.3-beta.19"), {
+    notes: "Wave 1 web notes.",
+    tagName: "xmatrix-v5.0.3-beta.19",
+  });
+  assert.equal(betaRequested.length, 1);
 });
 
 function release(tagName, options = {}) {
