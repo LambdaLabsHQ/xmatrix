@@ -2420,11 +2420,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     /* Wood that floats on the paper (the bar's sign, the +) has one look: a
        lit top and left rim, a dark bottom and right rim, and a shadow cast
        down onto the paper. */
-    --app-wood-plank-cast: inset 0 1px 0 oklch(1 0 0 / 0.45),
+    --app-wood-plank-rim: inset 0 1px 0 oklch(1 0 0 / 0.45),
       inset 1px 0 0 oklch(1 0 0 / 0.18),
       inset 0 -1px 0 oklch(0 0 0 / 0.3),
-      inset -1px 0 0 oklch(0 0 0 / 0.18),
-      0 12px 22px -12px oklch(0 0 0 / 0.5);
+      inset -1px 0 0 oklch(0 0 0 / 0.18);
+    --app-wood-plank-shadow: 0 12px 22px -12px oklch(0 0 0 / 0.5);
+    --app-wood-plank-cast: var(--app-wood-plank-rim), var(--app-wood-plank-shadow);
     /* How much of the bottom of a mobile surface the tab bar covers. Every
        mobile scroller reserves this one value instead of restating a height,
        because which bar is down there depends on the client: mobile web draws
@@ -4373,7 +4374,10 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   }
 
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell:is([data-list-transition], [data-dock-sign-morph]) .app-topbar.app-topbar.app-topbar :is(.app-mobile-back-sign, .app-mobile-title, .app-mobile-space-trigger) {
+    position: relative;
+    z-index: 1;
     overflow: hidden !important;
+    transition: none !important;
   }
 
 }
