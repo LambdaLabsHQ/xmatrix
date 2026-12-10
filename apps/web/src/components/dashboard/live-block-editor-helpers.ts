@@ -16,6 +16,12 @@ import {
   type ComposerInvocationDraft,
 } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
+import {
+  MARKDOWN_CODE_FENCE_CLOSE_RE,
+  MARKDOWN_CODE_FENCE_OPEN_RE,
+  MARKDOWN_CONTAINER_BLOCK_PREFIX_RE,
+  MARKDOWN_HEADING_BLOCK_PREFIX_RE,
+} from "./working-cursor-state";
 
 /** True when the caret sits inside a code block or inline code mark where `@` / `/` completion must stay closed. */
 export function isLiveBlockCodeSelection(state: EditorState): boolean {
@@ -329,9 +335,8 @@ export interface ActiveMentionQuery {
   readonly query: string;
 }
 
-const LINE_BLOCK_PREFIX_RE = /^[ \t]{0,3}(?:(?:>[ \t]*)+|#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\][ \t]+|(?:[-*+]|\d+[.)])[ \t]+)/u;
-const CODE_FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)/u;
-const HORIZONTAL_RULE_RE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?:\n|$)/u;
+const BLOCKQUOTE_STEP_RE = /^[ \t]*>[ \t]?/u;
+const HORIZONTAL_RULE_RE = /^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?:\n|$)/u;
 const BACKSLASH_ESCAPE_RE = /^\\[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/u;
 
 function scanBalancedDelim(text: string, openIndex: number, openChar: string, closeChar: string): number {
@@ -375,7 +380,7 @@ function skipLeadingBlockSyntax(markdown: string): number {
   let r = 0;
   while (r < markdown.length) {
     const rest = markdown.slice(r);
-    const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
+    const fenceMatch = MARKDOWN_CODE_FENCE_OPEN_RE.exec(rest);
     if (fenceMatch) {
       r += fenceMatch[0].length;
       break;
@@ -385,9 +390,14 @@ function skipLeadingBlockSyntax(markdown: string): number {
       r += hrMatch[0].length;
       continue;
     }
-    const prefixMatch = LINE_BLOCK_PREFIX_RE.exec(rest);
-    if (prefixMatch) {
-      r += prefixMatch[0].length;
+    const headingMatch = MARKDOWN_HEADING_BLOCK_PREFIX_RE.exec(rest);
+    if (headingMatch) {
+      r += headingMatch[0].length;
+      break;
+    }
+    const containerMatch = MARKDOWN_CONTAINER_BLOCK_PREFIX_RE.exec(rest);
+    if (containerMatch) {
+      r += containerMatch[0].length;
       continue;
     }
     break;
@@ -415,23 +425,51 @@ function walkMarkdownPlainAlignment(
   let lineStart = !inlineOnly;
   let fenceChar = "";
   let fenceLen = 0;
+  let fenceIndent = 0;
+  let fenceBlockquoteDepth = 0;
+  let lineBlockquoteDepth = 0;
+  let lineAfterBqStart = 0;
   let inlineCodeTicks = 0;
   let linkDepth = 0;
+
+  const advanceLineBreak = (nextR: number) => {
+    lineStart = true;
+    lineBlockquoteDepth = 0;
+    lineAfterBqStart = nextR;
+  };
 
   while ((mode === "plainToMarkdown" ? v : r) < clamped && r < markdown.length && v < plainText.length) {
     if (fenceLen > 0) {
       if (!inlineOnly && lineStart) {
-        const rest = markdown.slice(r);
-        const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?:\n|$)/u.exec(rest);
+        let probe = r;
+        for (let q = 0; q < fenceBlockquoteDepth; q += 1) {
+          const bq = BLOCKQUOTE_STEP_RE.exec(markdown.slice(probe));
+          if (!bq) break;
+          probe += bq[0].length;
+        }
+        const closeMatch = MARKDOWN_CODE_FENCE_CLOSE_RE.exec(markdown.slice(probe));
         if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
-          const skipEnd = r + closeMatch[0].length;
+          const skipEnd = probe + closeMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
           r = skipEnd;
           fenceChar = "";
           fenceLen = 0;
-          lineStart = true;
+          fenceIndent = 0;
+          fenceBlockquoteDepth = 0;
+          advanceLineBreak(r);
           continue;
         }
+        let stripped = 0;
+        while (stripped < fenceIndent && probe < markdown.length && markdown.charCodeAt(probe) === 32) {
+          probe += 1;
+          stripped += 1;
+        }
+        if (probe > r) {
+          if (mode === "markdownToPlain" && clamped < probe) break;
+          r = probe;
+        }
+        lineStart = false;
+        continue;
       }
     } else if (inlineCodeTicks > 0) {
       if (markdown.charCodeAt(r) === 96) {
@@ -448,14 +486,16 @@ function walkMarkdownPlainAlignment(
     } else {
       if (!inlineOnly && lineStart) {
         const rest = markdown.slice(r);
-        const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
+        const fenceMatch = MARKDOWN_CODE_FENCE_OPEN_RE.exec(rest);
         if (fenceMatch) {
           const skipEnd = r + fenceMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          fenceIndent = Math.max(0, r - lineAfterBqStart) + fenceMatch[1]!.length;
+          fenceChar = fenceMatch[2]![0]!;
+          fenceLen = fenceMatch[2]!.length;
+          fenceBlockquoteDepth = lineBlockquoteDepth;
           r = skipEnd;
-          fenceChar = fenceMatch[1]![0]!;
-          fenceLen = fenceMatch[1]!.length;
-          lineStart = true;
+          advanceLineBreak(r);
           continue;
         }
         const hrMatch = HORIZONTAL_RULE_RE.exec(rest);
@@ -463,14 +503,26 @@ function walkMarkdownPlainAlignment(
           const skipEnd = r + hrMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
           r = skipEnd;
-          lineStart = true;
+          advanceLineBreak(r);
           continue;
         }
-        const prefixMatch = LINE_BLOCK_PREFIX_RE.exec(rest);
-        if (prefixMatch) {
-          const skipEnd = r + prefixMatch[0].length;
+        const headingMatch = MARKDOWN_HEADING_BLOCK_PREFIX_RE.exec(rest);
+        if (headingMatch) {
+          const skipEnd = r + headingMatch[0].length;
           if (mode === "markdownToPlain" && clamped < skipEnd) break;
           r = skipEnd;
+          lineStart = false;
+          continue;
+        }
+        const containerMatch = MARKDOWN_CONTAINER_BLOCK_PREFIX_RE.exec(rest);
+        if (containerMatch) {
+          const skipEnd = r + containerMatch[0].length;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          if (containerMatch[0].trimStart().startsWith(">")) {
+            lineBlockquoteDepth += 1;
+            lineAfterBqStart = r;
+          }
           continue;
         }
       }
@@ -520,6 +572,13 @@ function walkMarkdownPlainAlignment(
           continue;
         }
       }
+      if (ch === "\\" && markdown.charAt(r + 1) === "\n") {
+        const skipEnd = r + 1;
+        if (mode === "markdownToPlain" && clamped < skipEnd) break;
+        r = skipEnd;
+        lineStart = false;
+        continue;
+      }
       if (ch === "\\" && BACKSLASH_ESCAPE_RE.test(markdown.slice(r, r + 2))) {
         r += 1;
         lineStart = false;
@@ -533,12 +592,36 @@ function walkMarkdownPlainAlignment(
     if (mc === pc) {
       r += 1;
       v += 1;
-      lineStart = mc === 10;
+      if (mc === 10) advanceLineBreak(r);
+      else lineStart = false;
+    } else if (
+      fenceLen === 0
+      && inlineCodeTicks === 0
+      && (mc === 42 || mc === 95 || mc === 126)
+    ) {
+      r += 1;
+      lineStart = false;
     } else if ((pc === 10 || pc === 32 || pc === 9) && mc !== pc) {
       v += 1;
     } else {
       r += 1;
-      lineStart = mc === 10;
+      if (mc === 10) advanceLineBreak(r);
+      else lineStart = false;
+    }
+  }
+  if (
+    mode === "plainToMarkdown"
+    && !inlineOnly
+    && lineStart
+    && fenceLen === 0
+    && r < markdown.length
+    && plainText.charCodeAt(v) !== 10
+  ) {
+    r += skipLeadingBlockSyntax(markdown.slice(r));
+  }
+  if (mode === "markdownToPlain" && r < markdown.length && markdown.charCodeAt(r) !== 10) {
+    while (v < plainText.length && plainText.charCodeAt(v) === 10) {
+      v += 1;
     }
   }
   const result = mode === "plainToMarkdown" ? r : v;
