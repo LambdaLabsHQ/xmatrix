@@ -310,6 +310,9 @@ export function createLiveBlockWriteLoop(options: {
           await result;
         }
       }
+    } catch {
+      // Caller owns commit rollback/error reporting; keep the serial write loop healthy
+      // and prevent unhandled promise rejections from stranding `inFlight`.
     } finally {
       inFlight = false;
     }
@@ -336,6 +339,9 @@ export function createLiveBlockWriteLoop(options: {
     if (result instanceof Promise) {
       void drainAsync(result);
       return true;
+    }
+    if (result && !lifecycle.signal.aborted && !queued) {
+      options.onIdle();
     }
     return result;
   };

@@ -134,12 +134,24 @@ test("token rotation updates sessions in place while Space or user change clears
   assert.equal(created[0].destroyed, false);
   assert.deepEqual(created[0].setTokenCalls, ["tok-2"]);
 
-  // Switching Space destroys parked sessions
+  // Switching Space destroys parked sessions and clears active tracking
+  pool.acquire(docInput("p-active", "tok-2"));
+  assert.equal(pool.activeSize, 1);
   pool.setScope("s-2", "u-1", "tok-2");
   assert.equal(pool.parkedSize, 0);
+  assert.equal(pool.activeSize, 0);
   assert.equal(created[0].destroyed, true);
 
+  // Clearing scope or destroying all also clears active tracking
+  pool.acquire(docInput("p-active-2", "tok-2", "s-2"));
+  assert.equal(pool.activeSize, 1);
+  pool.setScope(null, null, null);
+  assert.equal(pool.activeSize, 0);
+
+  pool.acquire(docInput("p-active-3", "tok-2", "s-2"));
+  assert.equal(pool.activeSize, 1);
   pool.destroyAll();
+  assert.equal(pool.activeSize, 0);
 });
 
 test("access revocation, session-reset, and explicit evict remove and destroy parked session", () => {

@@ -1564,7 +1564,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     readonly seed: number;
   } | null>(null);
   const tailSeedRef = useRef(0);
-  const tailDraftBodyRef = useRef<{ channelId: string; body: string } | null>(null);
   const selectedChannelKey = selectedChannel ? channelKey(selectedChannel.id) : null;
   const subscribeSelectedChannelDraft = useCallback(
     (listener: () => void) => composerDraftAtom.subscribeChannel(selectedChannelKey, listener),
@@ -1624,12 +1623,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     release: releaseTailInsertClientId,
     runCommit: runTailInsertCommit,
   } = useLiveInsertCommitOwner(tailCommitResetKey);
-  const promotingTailHandoffRef = useRef(false);
-  useEffect(() => {
-    promotingTailHandoffRef.current = false;
-    return () => {
-      composerDraftAtom.flush();
-    };
+  useEffect(() => () => {
+    composerDraftAtom.flush();
   }, [selectedChannelId, composerDraftAtom]);
   const timelineLoading =
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
@@ -1669,7 +1664,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       '[data-testid="document-tail-slot"] [data-live-block-editor]',
     );
     if (el?.composerField) return el.composerField.value;
-    if (tailDraftBodyRef.current?.channelId === channelId) return tailDraftBodyRef.current.body;
     return composerDraftAtom.read(channelKey(channelId)).text;
   });
   const openTailDraft = useStableCallback((options?: {
@@ -1684,7 +1678,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const stored = composerDraftAtom.read(channelKey(id));
     const nextBody = options?.initialBody !== undefined ? options.initialBody : stored.text;
     const nextInvocationDraft = options?.initialInvocationDraft ?? stored.invocationDraft;
-    tailDraftBodyRef.current = { channelId: id, body: nextBody };
     if (options?.initialBody !== undefined || options?.initialInvocationDraft !== undefined) {
       composerDraftAtom.updateChannel(
         channelKey(id),
@@ -1705,7 +1698,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
   });
   const clearTailDraftText = useStableCallback((id: string) => {
-    if (tailDraftBodyRef.current?.channelId === id) tailDraftBodyRef.current = null;
     composerDraftAtom.updateChannel(
       channelKey(id),
       (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
@@ -1754,7 +1746,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       !activeSurfaceChannel ||
       !canUseSelectedChannel ||
       timelineLoading ||
-      !liveInsertWindowKeydownEligible(unifiedTailDraftOpen, inlineDraftActive, promotingTailHandoffRef.current, isMainDraftChannel) ||
+      !liveInsertWindowKeydownEligible(unifiedTailDraftOpen, inlineDraftActive, false, isMainDraftChannel) ||
       workspaceSearchOpen ||
       Boolean(deletingChannel) ||
       typeof window === "undefined"
@@ -1764,7 +1756,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const channelId = activeSurfaceChannel.id;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (!liveInsertWindowKeydownEligible(false, false, promotingTailHandoffRef.current, composingConversationRef.current)) return;
+      if (!liveInsertWindowKeydownEligible(false, false, false, composingConversationRef.current)) return;
       if (shouldIgnoreChannelTailKeydown(event.target)) return;
       const isImeStart = event.isComposing || event.key === "Process";
       const isPrintable = event.key.length === 1 && event.key !== " ";
@@ -2359,7 +2351,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     setNewConversationTitleBody(nextBody);
                   }
                 : (nextBody) => {
-                    tailDraftBodyRef.current = { channelId: boundChannelId, body: nextBody };
                     composerDraftAtom.updateChannel(
                       channelKey(boundChannelId),
                       (current) => editText(current, nextBody),
