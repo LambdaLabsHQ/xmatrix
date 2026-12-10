@@ -1050,15 +1050,30 @@ impl Reporter {
                         if let ReplyEnd::Closed(ref reply) = end
                             && reply.targets_channel(&self.channel_id)
                         {
-                            self.live_sync
-                                .on_channel_say(std::time::Instant::now(), reply.final_reply);
+                            let is_prose_doc = reply.control.is_none();
+                            let yields_turn = reply.wait
+                                || reply.launch
+                                || reply
+                                    .control
+                                    .as_deref()
+                                    .is_some_and(MarkedControl::yields_turn);
+                            self.live_sync.on_channel_say(
+                                std::time::Instant::now(),
+                                reply.final_reply,
+                                is_prose_doc,
+                                yields_turn,
+                            );
                         }
                         ends.push(end);
                     }
                 }
                 SayEvent::Control(control) => {
-                    self.live_sync
-                        .on_channel_say(std::time::Instant::now(), false);
+                    self.live_sync.on_channel_say(
+                        std::time::Instant::now(),
+                        false,
+                        false,
+                        control.yields_turn(),
+                    );
                     self.ensure_work_span();
                     ends.push(ReplyEnd::Closed(
                         self.unplaced_closed(String::new(), Some(control)),
@@ -1806,6 +1821,10 @@ struct Live {
     /// A [`drive`] task is running for this Channel.
     driving: bool,
     last_frame: Option<tokio::time::Instant>,
+    /// Set on `turn_completed` when the runtime requested deferred handling
+    /// (`deferNonFinalContinuation: true`) and the turn ended right after a
+    /// non-final prose `⟦doc …⟧` block without yielding or finalizing.
+    pending_non_final_continuation: bool,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
@@ -1886,6 +1905,7 @@ fn report<T>(
             reporter: Reporter::new(channel_id),
             driving: false,
             last_frame: None,
+            pending_non_final_continuation: false,
         });
         live.reporter.set_use_block_stream(block_stream_enabled);
         let changed = change(&mut live.reporter);
@@ -1980,7 +2000,7 @@ async fn drive(
 /// Do not gate on `runtime_page_output::enabled(channel_id)`: the Hub advertises
 /// `page_assistant_output_v1` for every Channel so it can scan ordinary turns for
 /// inline `⟦write page:...⟧` blocks, and gating on it swallows every `⟦say⟧` reply.
-fn writes_a_page(channel_id: &str) -> bool {
+pub(crate) fn writes_a_page(channel_id: &str) -> bool {
     crate::runtime_page_co_write::answering(channel_id)
 }
 
@@ -2059,6 +2079,21 @@ pub(crate) fn take_live_sync_nudge(channel_id: &str) -> Option<String> {
 pub(crate) fn note_external_steer(channel_id: &str) {
     if let Some(live) = locked(&LIVE).get_mut(channel_id) {
         live.reporter.note_external_steer(std::time::Instant::now());
+    }
+}
+
+/// Consumes whether `channel_id`'s most recent completed turn ended right after
+/// a non-final prose `⟦doc …⟧` block and asked the caller to continue in-turn.
+pub(crate) fn take_pending_non_final_continuation(channel_id: &str) -> bool {
+    locked(&LIVE)
+        .get_mut(channel_id)
+        .map(|live| std::mem::take(&mut live.pending_non_final_continuation))
+        .unwrap_or(false)
+}
+
+fn set_pending_non_final_continuation(channel_id: &str, pending: bool) {
+    if let Some(live) = locked(&LIVE).get_mut(channel_id) {
+        live.pending_non_final_continuation = pending;
     }
 }
 
@@ -2185,6 +2220,7 @@ pub(crate) fn observe_trace(
             _ => {}
         },
         "turn_started" if payload.get("continued").and_then(Value::as_bool) != Some(true) => {
+            set_pending_non_final_continuation(channel_id, false);
             let ends = report(relay, channel_id, Reporter::turn_started);
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
         }
@@ -2195,12 +2231,28 @@ pub(crate) fn observe_trace(
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, completed);
-            if completed
+            let background_work = payload
+                .get("backgroundWork")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let defer_non_final = payload
+                .get("deferNonFinalContinuation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let can_recover_unmarked = completed
                 && !writes_a_page(channel_id)
                 && xmatrix_cli_core::bootstrap::marked_replies_enabled()
-                && summary.needs_recovery()
-            {
+                && !background_work;
+            let pending_non_final = completed
+                && !writes_a_page(channel_id)
+                && !background_work
+                && !(can_recover_unmarked && summary.needs_recovery())
+                && summary.needs_non_final_continuation();
+            set_pending_non_final_continuation(channel_id, pending_non_final && defer_non_final);
+            if can_recover_unmarked && summary.needs_recovery() {
                 crate::runtime_marked_reply::maybe_notify_unmarked_turn(relay, channel_id);
+            } else if pending_non_final && !defer_non_final {
+                crate::runtime_marked_reply::maybe_notify_non_final_turn(relay, channel_id);
             }
             return true;
         }

@@ -1923,6 +1923,8 @@ impl AcpSession {
                     }
                     None => report_runtime_waiting(trace_relay, runtime_state, None),
                 }
+                let completed_cleanly =
+                    cancellation_detail.is_none() && incomplete_detail.is_none();
                 trace
                     .send(
                         if cancellation_detail.is_some() {
@@ -1942,6 +1944,8 @@ impl AcpSession {
                                     .and_then(|meta| meta.get("cancellation_category")
                                         .or_else(|| meta.get("cancellationCategory")))),
                             "goal": latest_goal,
+                            "backgroundWork": self.has_tracked_background_work(),
+                            "deferNonFinalContinuation": completed_cleanly,
                         })),
                     )
                     .await;
@@ -2220,6 +2224,9 @@ const ACP_SESSION_LOAD_TIMEOUT_MARKER: &str = "session/load timed out";
 
 /// Hard upper bound on automatic recovery continuations per logical ACP turn.
 pub(crate) const ACP_MAX_AUTO_RECOVERY_ATTEMPTS: u8 = 1;
+/// Hard upper bound on automatic in-turn continuations when an ACP model emits
+/// a non-final `⟦doc …⟧` progress block without tool calls and triggers `end_turn`.
+pub(crate) const ACP_MAX_NON_FINAL_CONTINUATIONS: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AcpTimeoutCancelOutcome {
@@ -2307,6 +2314,41 @@ pub(crate) fn decide_acp_turn_recovery(
     }
     AcpRecoveryAction::ContinueOnce {
         verify_side_effects: hint.saw_output || hint.saw_tool_call,
+    }
+}
+
+/// Pure, bounded decision for continuing an ACP turn in place when the model
+/// ended a step right after writing a non-final prose `⟦doc …⟧` block without
+/// yielding, opening a question/human card, or leaving active background work.
+pub(crate) fn should_continue_non_final_acp_turn(
+    pending_non_final: bool,
+    continuations_used: u8,
+    has_background_work: bool,
+    has_queued_channel_delivery: bool,
+    writes_page: bool,
+) -> bool {
+    pending_non_final
+        && continuations_used < ACP_MAX_NON_FINAL_CONTINUATIONS
+        && !has_background_work
+        && !has_queued_channel_delivery
+        && !writes_page
+}
+
+pub(crate) fn acp_non_final_continuation_prompt(
+    display_name: &str,
+    receipts: Option<&str>,
+) -> String {
+    match receipts.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(receipts) => format!(
+            "{receipts}\n\n[xMatrix] Your non-final `⟦doc …⟧` call(s) above succeeded (`self` targets your block). \
+Continue your work (pair any further mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response to avoid an extra round-trip). \
+When finished, mark your block `final` (for example `⟦doc patch:self final⟧`) or stop with a short local note if nothing more is needed."
+        ),
+        None => format!(
+            "[xMatrix] Your previous {display_name} response posted a non-final `⟦doc …⟧` block without any tool calls, which ended the turn in this harness. \
+If your work is still in progress, continue executing now (pair any mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response so the turn does not end prematurely). \
+If your work is already complete, mark your block `final` (for example `⟦doc patch:self final⟧`) or stop with a short local note without repeating it."
+        ),
     }
 }
 
