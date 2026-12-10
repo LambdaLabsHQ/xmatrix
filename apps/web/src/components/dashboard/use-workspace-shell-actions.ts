@@ -1466,8 +1466,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   /** Open a destination, on one of its own selections when one is named. */
   function changeAppView(nextView: AppView, selection?: string, extra?: Readonly<Record<string, string>>) {
     const keepSelectedChannel = nextView === "messages" && s.view === "messages" && !s.selectedPageId;
+    // Desktop unifies Flow and Memory in one Workspace destination on the wood rail, so
+    // switching to a tool view (Agents, Apps, Team, Settings) and returning preserves the
+    // open Memory page. Mobile tab switches still reset to the tab root.
+    const keepSelectedPage = !s.isMobileViewportRef.current && nextView !== "messages";
     setView(nextView);
-    s.setSelectedPageId(null);
+    if (!keepSelectedPage) {
+      s.setSelectedPageId(null);
+    }
     if (!keepSelectedChannel) {
       setSelectedChannelId(null);
       setMobileChannelDetailsOpen(false);
