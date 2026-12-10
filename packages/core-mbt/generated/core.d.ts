@@ -955,6 +955,11 @@ export function position_base62_rank(code: MoonBit.Int): MoonBit.Int;
 export function position_clamp_max_len(requested: MoonBit.Int,
                                        hard_max: MoonBit.Int): MoonBit.Int;
 
+export function mobile_dock_tab_switch_policy(tab_root_showing: MoonBit.Bool,
+                                              same_slot: MoonBit.Bool,
+                                              reduced_motion: MoonBit.Bool,
+                                              target_mounted: MoonBit.Bool): any;
+
 export function mobile_dock_transition_is_exclusive(shell_kind: MoonBit.Int,
                                                     phase_from: MoonBit.Int,
                                                     companion_from: MoonBit.Bool,

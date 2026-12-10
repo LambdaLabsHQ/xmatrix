@@ -1839,4 +1839,19 @@ test "mobile dock exclusivity prevents dual docks across every lifecycle phase" 
   // Transitions preserve mutual exclusion across SSR -> loading -> root -> pushed -> swipe.
   assert_eq(@core.mobile_dock_transition_is_exclusive(1, 0, false, false, 2, false, true, true), true)
   assert_eq(@core.mobile_dock_transition_is_exclusive(1, 3, false, true, 4, false, true, true), true)
+
+  // Unconditional immediate dock slide: unmounted first visit slides at 0ms and mounts asynchronously.
+  let first_visit = @core.mobile_dock_tab_switch_policy(true, false, false, false)
+  assert_eq(first_visit.start_slide_immediately, true)
+  assert_eq(first_visit.async_mount_during_slide, true)
+  assert_eq(first_visit.wait_for_render_before_slide, false)
+
+  let cached_visit = @core.mobile_dock_tab_switch_policy(true, false, false, true)
+  assert_eq(cached_visit.start_slide_immediately, true)
+  assert_eq(cached_visit.async_mount_during_slide, false)
+  assert_eq(cached_visit.wait_for_render_before_slide, false)
+
+  let child_exit = @core.mobile_dock_tab_switch_policy(false, false, false, true)
+  assert_eq(child_exit.start_slide_immediately, false)
+  assert_eq(child_exit.wait_for_render_before_slide, true)
 }

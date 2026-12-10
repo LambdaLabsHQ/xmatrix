@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
+import { mobileDockTabSwitchPolicy } from "@xmatrix/core-mbt";
 
 import { animateWoodSignSpring, readWoodSignPair, type WoodSignPose } from "./mobile-wood-sign-morph";
 import { useScreenChangeStore, type ScreenChangeStore } from "./screen-change-store";
@@ -19,8 +20,10 @@ import { DOCK_TAB_VIEWS, type AppView } from "./workspace-shell-navigation";
  * and inner text smoothly morph in place along the same spring curve
  * (mobile-wood-sign-morph.ts).
  *
- * A tap to an already-mounted tab moves first and renders after, as Back to
- * the channel list does, so the slide starts on the compositor at once.
+ * A tap on a dock root tab ALWAYS slides the track on the compositor at once in
+ * lockstep with the bottom dock, whether the target tab's pane is already
+ * mounted or not; an unmounted tab mounts and loads asynchronously while the
+ * slide is already in flight (`onStart`).
  */
 /** `span`: how many tabs along the new one is; `leavingView`: the view left behind when its bar title differs. */
 export type DockTabSlide = { key: number; direction: 1 | -1; span: number; leavingView: AppView };
@@ -32,10 +35,13 @@ export type DockTabSlideStore = ScreenChangeStore<DockTabSlide> & {
   pending: ScreenChangeStore<number>;
   /**
    * Moves to the tab in `slot` now and calls `commit` once the page has landed
-   * there; false when the change has to render first, and the caller commits it now.
+   * there; false only when the current screen is not a dock root (e.g. leaving
+   * a More child screen whose wood plank must morph) or reduced motion is on.
    * `create`: the new tab's screen has the + (the old one's slides out with it).
+   * `onStart`: called on the next frame when the target tab is not mounted yet,
+   * so React mounts and loads it asynchronously while the slide is in flight.
    */
-  slideTo: (slot: number, commit: () => void, options: { create: boolean }) => boolean;
+  slideTo: (slot: number, commit: () => void, options: { create: boolean; onStart?: () => void }) => boolean;
 };
 
 const LIVE_TOP_BAR = ".app-topbar:not(.app-dock-tab-slide-outgoing, .app-dock-tab-slide-incoming, .app-list-transition-target)";
@@ -132,10 +138,12 @@ export function useDockTabSlide({ slot, view, tabRootShowing, tabTapped, rootRef
       }, () => undefined);
     };
 
-    const slideTo: DockTabSlideStore["slideTo"] = (target, commit, { create }) => {
+    const slideTo: DockTabSlideStore["slideTo"] = (target, commit, { create, onStart }) => {
       const track = trackRef.current;
       const root = rootRef.current;
-      if (!track || !root || reducedMotion()) return false;
+      const reduce = reducedMotion();
+      if (!track || !root || reduce) return false;
+      const targetMounted = Boolean(track.children[target]?.firstElementChild);
       const slide = running.current;
       if (slide) {
         if (target === slide.slot) return true;
@@ -148,12 +156,18 @@ export function useDockTabSlide({ slot, view, tabRootShowing, tabTapped, rootRef
         slide.track.cancel();
         Object.assign(slide, { slot: target, commit, from, to, speed, track: moveTrack(track, from, to, speed) });
         pending.set(target);
+        if (!targetMounted && onStart) window.requestAnimationFrame(() => onStart());
         landWhenDone(slide);
         return true;
       }
       const { slot: current, tabRootShowing: showing } = shown.current;
-      // The tab's screen has to be on the track already; one not shown yet renders first.
-      if (!showing || target === current || !track.children[target]?.firstElementChild) return false;
+      const plan = mobileDockTabSwitchPolicy({
+        tabRootShowing: showing,
+        sameSlot: target === current,
+        reducedMotion: reduce,
+        targetMounted,
+      });
+      if (!plan.startSlideImmediately) return false;
       const width = track.getBoundingClientRect().width / track.children.length;
       const from = -current * width;
       const to = -target * width;
@@ -171,6 +185,9 @@ export function useDockTabSlide({ slot, view, tabRootShowing, tabTapped, rootRef
       track.style.willChange = "transform";
       running.current = started;
       pending.set(target);
+      if (plan.asyncMountDuringSlide && onStart) {
+        window.requestAnimationFrame(() => onStart());
+      }
       landWhenDone(started);
       return true;
     };

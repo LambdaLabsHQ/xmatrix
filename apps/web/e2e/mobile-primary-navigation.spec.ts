@@ -511,31 +511,52 @@ test("the page leaves an edge swipe to the app while a layer is open over the co
   await expect(details).toBeVisible();
 });
 
-test("a tab not shown yet renders first, then the page slides while the top wood plank stays fixed", async ({ page }) => {
-  await openGeneralChannelList(page);
-  await expect(generalChannelRow(page)).toBeVisible();
-  const moving = await page.evaluate(async () => {
-    const track = document.querySelector<HTMLElement>(".app-mobile-dock-track");
+async function tapAgentsDockImmediate(page: Page) {
+  return page.evaluate(() => {
+    const track = document.querySelector<HTMLElement>(".app-mobile-dock-track")!;
     const plank = document.querySelector<HTMLElement>(".app-topbar.app-mobile-tab-root-bar :is(.app-mobile-space-trigger, .app-mobile-title)");
     const leftBefore = plank?.getBoundingClientRect().left ?? -1;
-    const slot = () => track?.style.getPropertyValue("--app-mobile-dock-slot");
-    const channels = slot();
+    const slotBefore = track.style.getPropertyValue("--app-mobile-dock-slot");
     document.querySelector<HTMLButtonElement>('nav[aria-label="Primary"] button[aria-label="Agents"]')?.click();
-    for (let frame = 0; frame < 60 && slot() === channels; frame++) await new Promise(requestAnimationFrame);
-    const bar = document.querySelector(".app-mobile-tab-root-bar:not(.app-dock-tab-slide-outgoing)");
+    const bar = document.querySelector(".app-mobile-tab-root-bar:not(.app-dock-tab-slide-outgoing, .app-dock-tab-slide-incoming)");
     const plankNow = document.querySelector<HTMLElement>(".app-topbar.app-mobile-tab-root-bar :is(.app-mobile-space-trigger, .app-mobile-title)");
     return {
-      track: track?.getAnimations().length ?? 0,
-      bar: bar?.getAnimations().length ?? 0,
-      leaving: document.querySelectorAll(".app-dock-tab-slide-outgoing").length,
+      // Moving in the exact same task as the tap (0ms delay); top wood plank stays fixed and uncloned.
+      track: track.getAnimations().length,
+      slotBefore,
+      slotNow: track.style.getPropertyValue("--app-mobile-dock-slot"),
+      copies: document.querySelectorAll(".app-dock-tab-slide-incoming, .app-dock-tab-slide-outgoing").length,
+      bars: bar?.getAnimations().length ?? 0,
       leftDelta: Math.abs((plankNow?.getBoundingClientRect().left ?? -999) - leftBefore),
     };
   });
-  // The track slides by an animation started once the new screen is painted; the wood plank stays fixed.
-  expect(moving.track).toBeGreaterThan(0);
-  expect(moving.bar).toBe(0);
-  expect(moving.leaving).toBe(0);
-  expect(moving.leftDelta).toBeLessThanOrEqual(1);
+}
+
+test("all four dock tabs pre-mount in parallel and the first tap slides at once in sync with the dock", async ({ page }) => {
+  await openGeneralChannelList(page);
+  await expect(generalChannelRow(page)).toBeVisible();
+  // Once startup settles, all four dock panes are mounted on the track in parallel.
+  await expect.poll(() => page.evaluate(() => {
+    const track = document.querySelector<HTMLElement>(".app-mobile-dock-track");
+    if (!track) return 0;
+    return Array.from(track.children).filter((pane) => Boolean(pane.firstElementChild)).length;
+  })).toBe(4);
+  const dock = page.getByRole("navigation", { name: "Primary" });
+  const atTap = await tapAgentsDockImmediate(page);
+  expect(atTap.track).toBeGreaterThan(0);
+  expect(atTap.slotNow).toBe(atTap.slotBefore);
+  expect(atTap.bars).toBe(0);
+  expect(atTap.copies).toBe(0);
+  expect(atTap.leftDelta).toBeLessThanOrEqual(1);
+  // The dock marks Agents immediately from frame 0 while the slide is in flight.
+  await expect(dock.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
+  // Once it lands, Agents has committed its route cleanly.
+  await expect(page).toHaveURL(/\/status$/);
+  await expect.poll(() => page.evaluate(() => ({
+    mountedAfter: Boolean(document.querySelector(".app-mobile-dock-track")?.children[2]?.firstElementChild),
+    slot: document.querySelector<HTMLElement>(".app-mobile-dock-track")?.style.getPropertyValue("--app-mobile-dock-slot"),
+    track: document.querySelector(".app-mobile-dock-track")?.getAnimations().length ?? -1,
+  }))).toEqual({ mountedAfter: true, slot: "2", track: 0 });
 });
 
 test("a tab already shown slides there at once while keeping the top wood plank fixed", async ({ page }) => {
@@ -551,22 +572,7 @@ test("a tab already shown slides there at once while keeping the top wood plank 
   await expect.poll(() => page.evaluate(() =>
     document.querySelector(".app-mobile-dock-track")?.getAnimations().length ?? -1)).toBe(0);
 
-  const atTap = await page.evaluate(() => {
-    const track = document.querySelector<HTMLElement>(".app-mobile-dock-track")!;
-    const plank = document.querySelector<HTMLElement>(".app-topbar.app-mobile-tab-root-bar :is(.app-mobile-space-trigger, .app-mobile-title)");
-    const leftBefore = plank?.getBoundingClientRect().left ?? -1;
-    const slot = track.style.getPropertyValue("--app-mobile-dock-slot");
-    document.querySelector<HTMLButtonElement>('nav[aria-label="Primary"] button[aria-label="Agents"]')?.click();
-    return {
-      // Moving in the same task as the tap, before anything renders; top wood plank stays fixed and uncloned.
-      track: track.getAnimations().length,
-      slotBefore: slot,
-      slotNow: track.style.getPropertyValue("--app-mobile-dock-slot"),
-      copies: document.querySelectorAll(".app-dock-tab-slide-incoming").length,
-      bars: document.querySelector(".app-mobile-tab-root-bar:not(.app-dock-tab-slide-incoming)")?.getAnimations().length ?? 0,
-      leftDelta: Math.abs((plank?.getBoundingClientRect().left ?? -999) - leftBefore),
-    };
-  });
+  const atTap = await tapAgentsDockImmediate(page);
   expect(atTap.track).toBeGreaterThan(0);
   expect(atTap.slotNow).toBe(atTap.slotBefore);
   expect(atTap.copies).toBe(0);

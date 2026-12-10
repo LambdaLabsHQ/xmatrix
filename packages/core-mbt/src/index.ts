@@ -3655,3 +3655,32 @@ export function mobileDockResolve(i: {
     dualDockConflict: raw.dual_dock_conflict,
   };
 }
+
+export interface MobileDockTabSwitchPlan {
+  readonly startSlideImmediately: boolean;
+  readonly asyncMountDuringSlide: boolean;
+  readonly waitForRenderBeforeSlide: boolean;
+}
+
+export function mobileDockTabSwitchPolicy(i: {
+  readonly tabRootShowing: boolean;
+  readonly sameSlot: boolean;
+  readonly reducedMotion: boolean;
+  readonly targetMounted: boolean;
+}): MobileDockTabSwitchPlan {
+  const raw = mbt.mobile_dock_tab_switch_policy(
+    i.tabRootShowing,
+    i.sameSlot,
+    i.reducedMotion,
+    i.targetMounted,
+  ) as {
+    start_slide_immediately: boolean;
+    async_mount_during_slide: boolean;
+    wait_for_render_before_slide: boolean;
+  };
+  return {
+    startSlideImmediately: raw.start_slide_immediately,
+    asyncMountDuringSlide: raw.async_mount_during_slide,
+    waitForRenderBeforeSlide: raw.wait_for_render_before_slide,
+  };
+}

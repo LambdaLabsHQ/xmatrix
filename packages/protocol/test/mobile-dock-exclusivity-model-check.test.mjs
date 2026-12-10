@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   mobile_dock_ios_css_beats_web_rule,
   mobile_dock_resolve,
+  mobile_dock_tab_switch_policy,
   mobile_dock_transition_is_exclusive,
 } from "../../core-mbt/generated/core.js";
 
@@ -107,6 +108,26 @@ test("CSS Cascade Level 5 dominance holds across all valid non-layered-important
     for (const important of layer === 4 ? BOOLS : [false]) {
       for (const webSpec of [100, 400, 600, 700, 701]) {
         assert.equal(mobile_dock_ios_css_beats_web_rule(layer, important, webSpec, 9000, 801, 10), true);
+      }
+    }
+  }
+});
+
+test("exhaustive 16-state dock tab switch policy: unmounted tabs always slide immediately without render delay", () => {
+  for (const tabRootShowing of BOOLS) {
+    for (const sameSlot of BOOLS) {
+      for (const reducedMotion of BOOLS) {
+        for (const targetMounted of BOOLS) {
+          const plan = mobile_dock_tab_switch_policy(tabRootShowing, sameSlot, reducedMotion, targetMounted);
+          if (tabRootShowing && !sameSlot && !reducedMotion) {
+            assert.equal(plan.start_slide_immediately, true);
+            assert.equal(plan.wait_for_render_before_slide, false);
+            assert.equal(plan.async_mount_during_slide, !targetMounted);
+          } else {
+            assert.equal(plan.start_slide_immediately, false);
+            assert.equal(plan.async_mount_during_slide, false);
+          }
+        }
       }
     }
   }

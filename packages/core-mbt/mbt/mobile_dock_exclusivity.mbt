@@ -222,3 +222,64 @@ pub fn mobile_dock_transition_is_exclusive(
   )
   !before.dual_dock_conflict && !after.dual_dock_conflict
 }
+
+///|
+/// Unconditional dock tab switch plan: tapping a dock tab ALWAYS starts the
+/// compositor track slide immediately in lockstep with the bottom dock,
+/// regardless of whether the target tab's React pane has been mounted yet.
+/// Unmounted tabs mount and load asynchronously while the slide is in flight,
+/// never delaying frame 0 of the transition.
+pub(all) struct MobileDockTabSwitchPlan {
+  start_slide_immediately : Bool
+  async_mount_during_slide : Bool
+  wait_for_render_before_slide : Bool
+}
+
+///|
+#export_name("mobile_dock_tab_switch_policy")
+pub fn mobile_dock_tab_switch_policy(
+  tab_root_showing : Bool,
+  same_slot : Bool,
+  reduced_motion : Bool,
+  target_mounted : Bool,
+) -> MobileDockTabSwitchPlan where {
+  // 1. Unconditional first-visit parity: an unmounted tab NEVER waits for
+  //    synchronous render before sliding when a dock root switch can animate.
+  proof_ensure: res => if tab_root_showing && !same_slot && !reduced_motion {
+    res.start_slide_immediately &&
+    !res.wait_for_render_before_slide &&
+    res.async_mount_during_slide == !target_mounted
+  } else {
+    !res.start_slide_immediately && !res.async_mount_during_slide
+  },
+  // 2. Switching to the same slot or with reduced motion never slides.
+  proof_ensure: res => if same_slot || reduced_motion {
+    !res.start_slide_immediately && !res.wait_for_render_before_slide
+  } else {
+    true
+  },
+  // 3. Wait-for-render is only for non-root screens (e.g. More child -> root
+  //    wood-sign morph), never for an unmounted dock root tab.
+  proof_ensure: res => res.wait_for_render_before_slide ==
+    (!tab_root_showing && !same_slot && !reduced_motion),
+} {
+  if same_slot || reduced_motion {
+    {
+      start_slide_immediately: false,
+      async_mount_during_slide: false,
+      wait_for_render_before_slide: false,
+    }
+  } else if tab_root_showing {
+    {
+      start_slide_immediately: true,
+      async_mount_during_slide: !target_mounted,
+      wait_for_render_before_slide: false,
+    }
+  } else {
+    {
+      start_slide_immediately: false,
+      async_mount_during_slide: false,
+      wait_for_render_before_slide: true,
+    }
+  }
+}

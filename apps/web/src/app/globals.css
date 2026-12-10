@@ -2627,22 +2627,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     box-shadow: none !important;
   }
 
-  .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-tab-dock.app-liquid-glass-surface.app-liquid-glass-surface {
-    top: auto !important;
-    right: auto !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
-    display: grid !important;
-    grid-template-columns: repeat(var(--app-mobile-tab-count, 3), minmax(0, 1fr));
-    gap: 0;
-    width: var(--mobile-dock-row-width) !important;
-    flex: none !important;
-    overflow: hidden;
-    /* The chosen tab's capsule floats 4px inside the glass, as in the iOS 26
-       tab bar, instead of running into its rim. */
-    padding: 0.25rem;
-  }
-
   /* Like the dock, the + is inline-flex, which keeps it out of the glass rules
      that pin glass children to position: relative. It is a wood plank — the
      same stock as the top bar — not a second glass capsule. A bright inset
@@ -2672,10 +2656,23 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   /* The dock stays the light glass capsule. The + is not in this rule. */
   .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-tab-dock.app-liquid-glass-surface.app-liquid-glass-surface {
     position: fixed !important;
+    top: auto !important;
+    right: auto !important;
     bottom: var(--mobile-dock-float-offset) !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
     z-index: var(--z-nav) !important;
+    display: grid !important;
+    grid-template-columns: repeat(var(--app-mobile-tab-count, 3), minmax(0, 1fr));
+    gap: 0;
+    width: var(--mobile-dock-row-width) !important;
     height: var(--mobile-dock-height) !important;
     min-height: var(--mobile-dock-height) !important;
+    flex: none !important;
+    overflow: hidden;
+    /* The chosen tab's capsule floats 4px inside the glass, as in the iOS 26
+       tab bar, instead of running into its rim. */
+    padding: 0.25rem;
     border-width: 0;
     border-radius: 999px !important;
     /* The iOS tab bar: the shared glass, bent at the rim by the same lens. */

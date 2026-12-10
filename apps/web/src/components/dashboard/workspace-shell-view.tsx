@@ -19,7 +19,7 @@ import type {
 } from "@/lib/desktop/bridge";
 
 import {
-  memo, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
+  memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -54,7 +54,7 @@ const FrozenDockPane = memo(
   function FrozenDockPane({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
     return <AnimationActivityScope active={active}>{children}</AnimationActivityScope>;
   },
-  (prev, next) => !prev.active && !next.active,
+  (prev, next) => !prev.active && !next.active && Boolean(prev.children) === Boolean(next.children),
 );
 
 import { AttachmentDropZoneProvider, useAttachmentDropSink } from "./composer-attachment-drop-zone";
@@ -725,14 +725,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     || desktopBridge?.client === "android"
     || desktopBridge?.platform === "android";
   // A phone keeps one mounted pane per dock tab, so switching tabs is
-  // orthogonal: each tab's screen stays as it was instead of being rebuilt. A
-  // tab's pane mounts the first time it is shown and then stays. Pages is not
-  // mounted at startup because its tree prefetches page documents.
+  // orthogonal and zero-latency: once startup background work is ready, all
+  // four dock tabs mount in parallel in a transition (inactive panes stay
+  // frozen under content-visibility:hidden, and PageTreePanel gates document
+  // prefetch on paneActive). If the user taps a tab even before startup
+  // settles, `slideTo` still slides unconditionally at 0ms and mounts it
+  // asynchronously while sliding.
   const [mountedDockTabs, setMountedDockTabs] = useState<AppView[]>(() => [dockTabOf(view)]);
   useEffect(() => {
     const tab = dockTabOf(view);
     setMountedDockTabs((current) => current.includes(tab) ? current : [...current, tab]);
   }, [view]);
+  useEffect(() => {
+    if (!mobileDockPager || !startupBackgroundReady) return;
+    startTransition(() => {
+      setMountedDockTabs((current) =>
+        DOCK_TAB_VIEWS.every((tab) => current.includes(tab)) ? current : [...DOCK_TAB_VIEWS],
+      );
+    });
+  }, [mobileDockPager, startupBackgroundReady]);
   const dockTabMounted = (tab: AppView) => tab === dockTabOf(view) || mountedDockTabs.includes(tab);
   const mobileDockView: AppView = isMobileViewport && view === "pages" && selectedPageId === OVERVIEW_PAGE_ID
     ? "messages"
@@ -800,8 +811,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       !agentConfigDialog && !searchSurfaceActive && DOCK_TAB_VIEWS.includes(view),
     rootRef: shellRootRef,
   });
-  // A tab whose screen is already on the track slides there first and renders
-  // once it lands (use-dock-tab-slide); any other renders first and then slides.
+  // Every dock root tap slides immediately on the compositor in lockstep with
+  // the bottom dock (use-dock-tab-slide); an unmounted target tab mounts and
+  // loads asynchronously in a transition while the slide is already in flight.
+  const mountDockTabAsync = useStableCallback((tab: AppView) => {
+    startTransition(() => {
+      setMountedDockTabs((current) => current.includes(tab) ? current : [...current, tab]);
+    });
+  });
   const changeDockTab = useStableCallback((next: AppView) => {
     if (workspaceSearchOpen) setWorkspaceSearchOpen(false);
     if (mobileChannelDetailsOpen) closeMobileChannelDetails();
@@ -835,8 +852,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const nextSlot = DOCK_TAB_VIEWS.indexOf(dockTabOf(next));
     // The new screen's +, as listCreate gives it once that tab renders.
     const create = (next === "messages" && canCreateChannel) || next === "pages";
-    // It lands a moment later: the shell's actions as they are then, not at the tap.
-    if (dockTabSlide.slideTo(nextSlot, () => changeAppViewRef.current(next), { create })) return;
+    // Slide unconditionally at 0ms; if the target pane is not mounted yet, mount it asynchronously during the slide.
+    if (dockTabSlide.slideTo(nextSlot, () => changeAppViewRef.current(next), {
+      create,
+      onStart: () => mountDockTabAsync(dockTabOf(next)),
+    })) return;
     dockTabTapped.current = nextSlot !== mobileDockSlot;
     changeAppView(next);
   });
