@@ -426,8 +426,8 @@ export class ChannelBlockYjsSession {
   }
 
   private readonly handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
-    if (origin === this || this.destroyed || this.draining || this.fallback || this.awaitingEpochCheck) return;
-    if (this.composing) {
+    if (origin === this || this.destroyed || this.draining || this.fallback) return;
+    if (this.composing || this.awaitingEpochCheck) {
       this.pendingLocalUpdates.push(update);
       return;
     }
@@ -599,6 +599,9 @@ export class ChannelBlockYjsSession {
           const socket = this.connection.current;
           if (isSocketOpen(socket)) {
             socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
+            if (!this.composing) {
+              this.flushPendingLocalUpdates();
+            }
             if (!this.parked) {
               socket.send(
                 encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
