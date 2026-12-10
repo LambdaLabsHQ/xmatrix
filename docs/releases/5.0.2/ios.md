@@ -1,0 +1,3 @@
+- **Lower thermal load, battery usage, and bridge IPC overhead.** Switches routine shell bridge dispatches to one-way fire-and-forget IPC, suspends active timers and animations cleanly when backgrounded, and adds thermal and Low Power Mode shell guards so long sessions stay cool and responsive on iPhone and iPad.
+- **Native bottom dock visibility fixes.** Keeps the native bottom dock consistently visible on cold launch and workspace screens, and hides it cleanly when navigating into pushed Flows and Memory pages.
+- **Dual `xmatrix.page` and `xmatrix.sh` session trust.** Trusts both `xmatrix.page` and `xmatrix.sh` origins—including `auth.xmatrix.page`—for seamless native sign-in, bridge communication, and canonical `xmatrix.page` documentation links.
