@@ -31,7 +31,7 @@ import {
 } from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
-import { createDocumentImeGuard, dispatchDeferredImeMetas } from "@/components/document/document-ime-guard";
+import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar } from "@/components/document/document-selection-toolbar";
 import { DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
@@ -1045,6 +1045,10 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     measure();
     ready.current?.();
     return () => {
+      const activeFocusedIme = editor.hasFocus() && (imeGuard.isComposing() || editor.composing);
+      if (!activeFocusedIme) {
+        flushViewDomObserver(editor);
+      }
       imeGuard.destroy();
       pendingEditableSyncRef.current = null;
       resized.disconnect();

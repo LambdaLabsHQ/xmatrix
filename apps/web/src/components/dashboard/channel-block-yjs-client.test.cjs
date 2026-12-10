@@ -378,27 +378,47 @@ test("createChannelBlockLocalUndoManager reverts ONLY local collaborator A's edi
   seed.destroy();
 });
 
-async function openSyncedBlockSession(blockId, initialBody) {
-  const serverDoc = new Y.Doc();
-  const serverFrag = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  prosemirrorToYXmlFragment(markdownToPageDoc(initialBody), serverFrag);
-
-  const socket = createFakeSocket();
+function createReconnectBlockSession({ blockId, entityVersion = 1, ticketTag = `ticket-${blockId}` }) {
+  const sockets = [];
   const session = new ChannelBlockYjsSession({
     channelId: "ch-1",
     blockId,
     token: "tok",
     user: { id: "u1", name: "Daniel", color: "#2563eb" },
     requestTicket: async () => ({
-      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-${blockId}`,
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}${ticketTag}`,
       socketPath: `/ws/channels/ch-1/blocks/${blockId}/yjs`,
       canEdit: true,
-      entityVersion: 1,
+      entityVersion,
       fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
       heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
     }),
-    createSocket: () => socket,
+    createSocket: () => {
+      const sock = createFakeSocket();
+      sockets.push(sock);
+      return sock;
+    },
   });
+  const syncWithServer = (sock, serverDoc, crdtEpoch) => {
+    sock.receiveBinary(encodeNotice({
+      type: "session",
+      channelId: "ch-1",
+      blockId,
+      canEdit: true,
+      entityVersion,
+      crdtEpoch,
+    }));
+    exchangeServerSync(sock, serverDoc);
+  };
+  return { session, sockets, syncWithServer };
+}
+
+async function openSyncedBlockSession(blockId, initialBody) {
+  const serverDoc = new Y.Doc();
+  const serverFrag = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  prosemirrorToYXmlFragment(markdownToPageDoc(initialBody), serverFrag);
+
+  const { session, sockets } = createReconnectBlockSession({ blockId });
 
   const applyClientSyncToServer = (frame) => {
     const dec = decoding.createDecoder(frame);
@@ -411,6 +431,7 @@ async function openSyncedBlockSession(blockId, initialBody) {
 
   session.start();
   await flushMicrotasks();
+  const socket = sockets[0];
   socket.open();
   const step2 = applyClientSyncToServer(socket.sent[0]);
   assert.ok(step2);
@@ -497,39 +518,12 @@ test("ChannelBlockYjsSession refuses SyncStep1 on disjoint crdtEpoch reconnect t
     serverDoc2.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT),
   );
 
-  const sockets = [];
   const events = [];
-  const session = new ChannelBlockYjsSession({
-    channelId: "ch-1",
+  const { session, sockets, syncWithServer } = createReconnectBlockSession({
     blockId: "blk-epoch",
-    token: "tok",
-    user: { id: "u1", name: "Daniel", color: "#2563eb" },
-    requestTicket: async () => ({
-      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-epoch`,
-      socketPath: "/ws/channels/ch-1/blocks/blk-epoch/yjs",
-      canEdit: true,
-      entityVersion: 2,
-      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
-      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-    }),
-    createSocket: () => {
-      const sock = createFakeSocket();
-      sockets.push(sock);
-      return sock;
-    },
+    entityVersion: 2,
+    ticketTag: "ticket-epoch",
   });
-
-  const syncWithServer = (sock, serverDoc, crdtEpoch) => {
-    sock.receiveBinary(encodeNotice({
-      type: "session",
-      channelId: "ch-1",
-      blockId: "blk-epoch",
-      canEdit: true,
-      entityVersion: 2,
-      crdtEpoch,
-    }));
-    exchangeServerSync(sock, serverDoc);
-  };
 
   try {
     session.on((event) => events.push(event));
@@ -755,5 +749,51 @@ test("ChannelBlockYjsSession.flushDelete settles on closed notice while draining
     } finally {
       serverDoc.destroy();
     }
+  }
+});
+
+test("ChannelBlockYjsSession buffers local edits written while awaitingEpochCheck and flushes them once matching epoch confirms", async () => {
+  const serverDoc = new Y.Doc();
+  prosemirrorToYXmlFragment(
+    markdownToPageDoc("第一段正文"),
+    serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT),
+  );
+  const { session, sockets, syncWithServer } = createReconnectBlockSession({
+    blockId: "blk-epoch-buffer",
+    entityVersion: 1,
+    ticketTag: "ticket-epoch-buf",
+  });
+
+  try {
+    session.start();
+    await flushMicrotasks();
+    sockets[0].open();
+    syncWithServer(sockets[0], serverDoc, "epoch-same");
+    assert.equal(session.synced, true);
+
+    // Transient disconnect -> reconnect opens socket 2 in `awaitingEpochCheck = true`.
+    sockets[0].close(1006);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assert.equal(sockets.length, 2);
+    sockets[1].open();
+    assert.equal(sockets[1].sent.length, 0);
+
+    // Voice/typing edit lands during the awaitingEpochCheck window before the session notice arrives.
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "，语音补充内容");
+    }, ySyncPluginKey);
+    assert.equal(sockets[1].sent.length, 0, "must buffer updates until epoch check passes");
+
+    // Server confirms the same crdtEpoch; session must send SyncStep1 AND flush buffered updates.
+    syncWithServer(sockets[1], serverDoc, "epoch-same");
+    assert.equal(
+      fragmentToMarkdown(serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT)),
+      "第一段正文，语音补充内容",
+      "buffered edit during awaitingEpochCheck must converge onto server Y.Doc",
+    );
+  } finally {
+    session.destroy({ drainFlush: false });
+    serverDoc.destroy();
   }
 });
