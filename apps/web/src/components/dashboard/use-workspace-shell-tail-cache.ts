@@ -20,6 +20,7 @@ import {
   type ProductTailCacheMessage,
 } from "@/lib/relay-v2/product-tail-cache";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
+import { closeCachedPagePresentationStore } from "@/lib/pages/page-presentation-cache";
 import {
   openSharedWorkspaceBroadcast,
   type SharedOutgoingMessage,
@@ -339,6 +340,7 @@ export function useWorkspaceShellTailCache(deps: {
     }
     if (previousUserId !== nextUserId) {
       clearChannelContentRevision();
+      closeCachedPagePresentationStore();
     }
     broadcastRef.current?.close();
     broadcastRef.current = null;
@@ -520,6 +522,7 @@ export function useWorkspaceShellTailCache(deps: {
       timers.current.clear();
       storeRef.current?.close();
       storeRef.current = null;
+      closeCachedPagePresentationStore();
     };
   }, []);
 

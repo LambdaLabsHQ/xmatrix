@@ -38,15 +38,10 @@ const EDGE_HUB_PROXY_PREFIX = "/_hub";
 const EDGE_HUB_PROXY_HEADER = "x-xmatrix-edge-hub-proxy";
 
 /**
- * Remembered per page load when running without the Cloudflare Edge Worker
- * (e.g. local `next dev` or rolling deploys before `worker.mjs` mounts `/_hub`).
+ * Remembered per `window` (page load) when running without the Cloudflare Edge
+ * Worker (e.g. local `next dev` or rolling deploys before `worker.mjs` mounts `/_hub`).
  */
-let edgeHubProxyUnavailable = false;
-
-/** Test hook to reset the cached edge proxy availability flag between cases. */
-export function resetEdgeHubProxyAvailabilityForTests(): void {
-  edgeHubProxyUnavailable = false;
-}
+const unavailableEdgeHubProxyWindows = new WeakSet<object>();
 
 /**
  * Routes that can travel through the zero-OpenNext same-origin Edge passthrough
@@ -55,7 +50,7 @@ export function resetEdgeHubProxyAvailabilityForTests(): void {
  * direct Hub origin so the Hub sees the client's own edge connection directly.
  */
 function canUseEdgeHubProxy(hubPath: string): boolean {
-  if (edgeHubProxyUnavailable || typeof window === "undefined") return false;
+  if (typeof window === "undefined" || unavailableEdgeHubProxyWindows.has(window)) return false;
   if (extensionEmbedParent() !== null) return false;
   if (window.location.origin !== appUrl.origin) return false;
   return hubPath.startsWith("/api/") && !hubPath.startsWith("/api/me/diagnostics");
@@ -95,7 +90,7 @@ export async function hubReadResponse(input: { hubPath: string; webUrl: string; 
           });
         }
         if (response.status === 404 || response.status === 405) {
-          edgeHubProxyUnavailable = true;
+          if (typeof window !== "undefined") unavailableEdgeHubProxyWindows.add(window);
         } else if (response.status !== 401 && response.status !== 426) {
           return response;
         }

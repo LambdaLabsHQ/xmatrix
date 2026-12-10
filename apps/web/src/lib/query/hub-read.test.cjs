@@ -6,7 +6,11 @@ installTypeScriptRequire();
 
 const { evaluateClientCompatibility } = require("@xmatrix/protocol");
 const { admitAppCompatibility } = require("../app-client-compatibility.ts");
-const { resetEdgeHubProxyAvailabilityForTests, xmatrixHubRead } = require("./hub-read.ts");
+const { xmatrixHubRead } = require("./hub-read.ts");
+
+function freshWindow(origin = "https://xmatrix.sh") {
+  globalThis.window = { location: { origin }, dispatchEvent: () => true };
+}
 
 const HUB = "https://xmatrix-hub.xmatrix.sh";
 const read = (signal) => xmatrixHubRead({ hubPath: "/api/spaces/s1/pages", webUrl: "/api/xmatrix/spaces/s1/pages",
@@ -25,18 +29,18 @@ function serve(t, answer) {
 }
 
 test.before(() => {
-  globalThis.window = { location: { origin: "https://xmatrix.sh" }, dispatchEvent: () => true };
+  freshWindow();
 });
 
 test("before the app is admitted, a read goes through the Web", async (t) => {
-  resetEdgeHubProxyAvailabilityForTests();
+  freshWindow();
   const requests = serve(t, () => Response.json({ pages: [] }));
   assert.deepEqual(await read(), { pages: [] });
   assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
 });
 
 test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, falling back cleanly to direct Hub and Web", async (t) => {
-  resetEdgeHubProxyAvailabilityForTests();
+  freshWindow();
   const identity = { component: "app", version: "1.1.1", protocolVersion: 2, platform: "web" };
   serve(t, () => Response.json(evaluateClientCompatibility(identity)));
   await admitAppCompatibility(identity);
@@ -113,16 +117,15 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
   assert.equal(requests.length, 1);
 
   // 8. An app shell at another origin reads through the Web.
-  resetEdgeHubProxyAvailabilityForTests();
-  globalThis.window.location.origin = "https://appassets.example";
-  t.after(() => { globalThis.window.location.origin = "https://xmatrix.sh"; });
+  freshWindow("https://appassets.example");
+  t.after(() => { freshWindow(); });
   hub = () => Response.json({ pages: ["from the Hub"] });
   requests.length = 0;
   assert.deepEqual(await read(), { pages: ["from the Web"] });
   assert.deepEqual(requests.map((request) => request.url), ["/api/xmatrix/spaces/s1/pages"]);
 
   // 9. POST tickets travel over /_hub with JSON body and fall back to Web on 401.
-  globalThis.window.location.origin = "https://xmatrix.sh";
+  freshWindow();
   edge = () => Response.json({ protocol: "ticket" }, { headers: { "x-xmatrix-edge-hub-proxy": "1" } });
   const posted = [];
   serve(t, async (url, init) => {
