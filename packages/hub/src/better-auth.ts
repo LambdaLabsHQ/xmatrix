@@ -29,7 +29,7 @@ import { recordSignupDiagnosticsRegime, requestDiagnosticsRegime, requestFromPer
 import { mcpOAuthPlugins } from "./mcp-oauth";
 import { oauthStateDiagnostic } from "./oauth-state-diagnostic";
 import { TWO_FACTOR_REQUIRED, twoFactorPlugins } from "./two-factor";
-import { appOrigin, appOrigins, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, appOrigins, browserAuthBaseUrl, hubAuthBaseUrl } from "./deployment-origins";
 import type { Env } from "./types";
 
 /** The iOS app's bundle id, the audience of the identity tokens its Sign in with Apple returns. */
@@ -247,11 +247,11 @@ function createAuthWithDatabase(
   const stateDiagnostic = socialCallback ? oauthStateDiagnostic() : undefined;
   return betterAuth({
     appName: "xMatrix",
-    baseURL: hubAuthBaseUrl(env),
+    baseURL: browserAuthBaseUrl(env),
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
     database,
-    trustedOrigins: Array.from(new Set([...appOrigins(env), hubAuthBaseUrl(env)])),
+    trustedOrigins: Array.from(new Set([...appOrigins(env), browserAuthBaseUrl(env), hubAuthBaseUrl(env)])),
     socialProviders,
     ...(stateDiagnostic ? { logger: stateDiagnostic.logger } : {}),
     // A missing/consumed state cannot supply the flow's errorCallbackURL.
@@ -739,7 +739,7 @@ async function callBetterAuth(
   let response: Response;
   try {
     response = await createAuth(env).handler(
-      new Request(`${hubAuthBaseUrl(env)}/api/auth${path}`, {
+      new Request(`${browserAuthBaseUrl(env)}/api/auth${path}`, {
         ...init,
         headers: {
           "content-type": "application/json",

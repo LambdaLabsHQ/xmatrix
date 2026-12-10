@@ -10,7 +10,7 @@ import {
 } from "./app-sign-in";
 import { betterAuthUserFromCookies, startBetterAuthSocialRedirect } from "./better-auth";
 import { escapeHtml } from "./email-delivery";
-import { hubAuthBaseUrl } from "./deployment-origins";
+import { browserAuthBaseUrl } from "./deployment-origins";
 import { logAuthMetric } from "./auth-observability";
 import { getDeviceAuthBroker, hubOrigin, internalClientHeaders, requestFailure } from "./index-shared";
 import { failureResponse } from "./error-contract";
@@ -51,7 +51,7 @@ export function registerAppSignInRoutes(app: Hono<{ Bindings: Env }>): void {
       }
       return answerAppSignIn(c, flowId.flowId, existing);
     }
-    const finish = new URL(HUB_ROUTES.app_sign_in_finish, hubAuthBaseUrl(c.env));
+    const finish = new URL(HUB_ROUTES.app_sign_in_finish, browserAuthBaseUrl(c.env));
     finish.searchParams.set("flow", flowId.flowId);
     const failed = new URL(finish);
     failed.searchParams.set("failed", "1");

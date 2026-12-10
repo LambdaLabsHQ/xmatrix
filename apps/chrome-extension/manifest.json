@@ -33,7 +33,9 @@
   "externally_connectable": {
     "matches": [
       "https://xmatrix.sh/*",
-      "https://beta.xmatrix.sh/*"
+      "https://beta.xmatrix.sh/*",
+      "https://xmatrix.page/*",
+      "https://beta.xmatrix.page/*"
     ]
   },
   "commands": {

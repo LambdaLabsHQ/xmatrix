@@ -25,7 +25,12 @@ test("the package is an extension Chrome loads, with the app built into it", asy
   const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
   assert.equal(manifest.version, "9.8.7");
   assert.equal(manifest.key, undefined);
-  assert.deepEqual(manifest.externally_connectable?.matches, ["https://xmatrix.sh/*", "https://beta.xmatrix.sh/*"]);
+  assert.deepEqual(manifest.externally_connectable?.matches, [
+    "https://xmatrix.sh/*",
+    "https://beta.xmatrix.sh/*",
+    "https://xmatrix.page/*",
+    "https://beta.xmatrix.page/*",
+  ]);
   const unpacked = shippedManifest(JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8")),
     { release: "9.8.7-beta.1", unpacked: true });
   assert.ok(unpacked.externally_connectable?.matches.includes("http://localhost/*"));

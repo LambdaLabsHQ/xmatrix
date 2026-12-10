@@ -41,7 +41,18 @@ export function appOrigins(env: Pick<Env, "APP_URL" | "APP_BETA_URL">): string[]
   return origins;
 }
 
-/** The Hub origin: Better Auth base URL and the JWT issuer and audience. */
+/** The Hub origin: API, webhooks, MCP, connectors, and JWT issuer/audience. */
 export function hubAuthBaseUrl(env: Pick<Env, "HUB_URL">): string {
   return deploymentOrigin(env.HUB_URL, "HUB_URL").origin;
+}
+
+/**
+ * Browser authentication origin for Better Auth cookies and social sign-in
+ * callbacks. Uses `AUTH_URL` when the Web app lives on a separate root domain
+ * from `HUB_URL` (e.g. `https://auth.xmatrix.page`), falling back to `HUB_URL`.
+ */
+export function browserAuthBaseUrl(env: Pick<Env, "AUTH_URL" | "HUB_URL">): string {
+  return env.AUTH_URL?.trim()
+    ? deploymentOrigin(env.AUTH_URL, "AUTH_URL").origin
+    : hubAuthBaseUrl(env);
 }

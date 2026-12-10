@@ -83,7 +83,7 @@ const nextConfig: NextConfig = {
     const connectSources = [
       "'self'",
       "https://accounts.google.com/gsi/",
-      ...configuredHubConnectSources(hubOrigin),
+      ...configuredHubConnectSources(hubOrigin, process.env),
       ...(sentryDsn ? [new URL(sentryDsn).origin] : []),
     ];
     const csp = [

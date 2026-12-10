@@ -159,9 +159,15 @@ export interface Env {
   /** Deployment-owned comma-separated Human ids allowed to use this key. */
   HUB_URL?: string;
   /**
-   * Exact shared cookie suffix for APP_URL and HUB_URL. Production and hosted
-   * test deployments must set this explicitly; local development stays
-   * host-only when it is absent.
+   * Optional dedicated browser-auth origin on the App's root domain (e.g.
+   * https://auth.xmatrix.page) when APP_URL lives on a different root domain
+   * from HUB_URL. Unset defaults to HUB_URL.
+   */
+  AUTH_URL?: string;
+  /**
+   * Exact shared cookie suffix for APP_URL and AUTH_URL (or HUB_URL when
+   * AUTH_URL is unset). Production and hosted test deployments must set this
+   * explicitly; local development stays host-only when it is absent.
    */
   AUTH_COOKIE_DOMAIN?: string;
   /** Optional environment-specific Better Auth cookie namespace. */
