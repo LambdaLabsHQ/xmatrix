@@ -79,9 +79,9 @@ test("right-click opens provenance and actions at the pointer without moving tex
   expect(await text.boundingBox()).toEqual(before);
   const menuBox = await menu.boundingBox();
   expect(Math.abs(menuBox!.x - (before!.x + 40))).toBeLessThanOrEqual(2);
-  // Co-editing offers Edit on someone else's block. Recall stays one's own.
+  // Collaborative prose blocks offer both Edit and Recall to co-editors (PR #2971 DO tombstone contract).
   await expect(menu.getByRole("menuitem", { name: "Edit" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Recall/ })).toHaveCount(0);
+  await expect(menu.getByRole("menuitem", { name: "Recall" })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("block-context-menu.png") });
 
   await menu.getByRole("button", { name: "React ✅" }).click();

@@ -783,3 +783,22 @@ test("onScroll does not double-compensate when reader scroll and virtualizer com
   assert.equal(view.scrollTop(), 3_916);
   assert.equal(view.textTop(), 140);
 });
+
+test("downward wheel input preserves prepend echoBudget so delayed virtualizer scrollBy echoes never dip then snap", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(5_998);
+  view.start();
+  view.resize();
+  // Anchor compensates a -187px shrink above, then reader scrolls down +30px before Virtuoso's -10px echo lands.
+  view.growAbove(-187);
+  view.resize();
+  view.scrollBy(30, { input: true, deltaY: 30 });
+  assert.equal(view.scrollTop(), 5_841);
+  assert.equal(view.textTop(), 70);
+  view.virtuosoScrollBy(-10);
+  assert.equal(view.scrollTop(), 5_841);
+  assert.equal(view.textTop(), 70);
+  view.scrollBy(30, { input: true, deltaY: 30 });
+  assert.equal(view.scrollTop(), 5_871);
+  assert.equal(view.textTop(), 40);
+});
