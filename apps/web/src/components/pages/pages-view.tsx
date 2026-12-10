@@ -1836,11 +1836,13 @@ export function PagesSurface({ overview, ...page }: PagesViewProps & { overview:
   const tree = usePageTree(page.spaceId, page.token);
   const [startedEmpty, setStartedEmpty] = useState<string | null>(null);
   const empty = tree.data?.length === 0 ? page.spaceId : page.selectedPageId ? null : startedEmpty;
-  if (empty !== startedEmpty) setStartedEmpty(empty);
+  useEffect(() => {
+    if (empty !== startedEmpty) setStartedEmpty(empty);
+  }, [empty, startedEmpty]);
   const hasPages = tree.data === undefined || tree.data.length > 0;
   const landing = page.layout !== "phone" && page.selectedPageId === null && empty !== page.spaceId && hasPages;
   const land = useRef(overview.onLand);
-  land.current = overview.onLand;
+  useEffect(() => { land.current = overview.onLand; }, [overview.onLand]);
   const landed = landing && tree.data !== undefined;
   useEffect(() => { if (landed) land.current(); }, [landed]);
   if (page.spaceId && hasPages && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {

@@ -1348,21 +1348,31 @@ export const MessageRow = memo(function MessageRow({
     return undefined;
   }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
 
-  const baselineBodyRef = useRef<string | undefined>(undefined);
-  const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
-  const prevActiveCursorRef = useRef<typeof activeInlineCursor>(undefined);
-
-  if (activeInlineCursor && !prevActiveCursorRef.current) {
-    baselineBodyRef.current = writing ? "" : lastIdleBodyRef.current;
-  }
-  if (!activeInlineCursor) {
-    lastIdleBodyRef.current = displayBody;
-    baselineBodyRef.current = undefined;
-  }
-  prevActiveCursorRef.current = activeInlineCursor;
+  const [inlineEditBaseline, setInlineEditBaseline] = useState<{
+    readonly active: boolean;
+    readonly baseline: string | undefined;
+    readonly lastIdle: string;
+  }>(() => ({
+    active: Boolean(activeInlineCursor),
+    baseline: activeInlineCursor ? (writing ? "" : displayBody) : undefined,
+    lastIdle: writing ? "" : displayBody,
+  }));
+  const effectiveInlineBaseline = activeInlineCursor
+    ? (inlineEditBaseline.active ? inlineEditBaseline.baseline : (writing ? "" : inlineEditBaseline.lastIdle))
+    : undefined;
+  useLayoutEffect(() => {
+    setInlineEditBaseline((prev) => {
+      if (activeInlineCursor) {
+        if (prev.active) return prev;
+        return { active: true, baseline: writing ? "" : prev.lastIdle, lastIdle: prev.lastIdle };
+      }
+      if (!prev.active && prev.baseline === undefined && prev.lastIdle === displayBody) return prev;
+      return { active: false, baseline: undefined, lastIdle: displayBody };
+    });
+  }, [activeInlineCursor, displayBody, writing]);
 
   const activeEditRange = activeInlineCursor && !writing
-    ? collaborativeInkRange(baselineBodyRef.current, displayBody)
+    ? collaborativeInkRange(effectiveInlineBaseline, displayBody)
     : undefined;
   const stableReadingFocus = recalled || editing || hasCardBody || writing ? undefined : readingFocus;
   const readingFocusSpan = useMemo(() => {

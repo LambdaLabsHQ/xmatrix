@@ -369,8 +369,12 @@ export class PageLiveSession {
   private close(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    // Clear `parked` before removing local awareness so any residual local state
+    // is never swallowed by the parked-session awareness guard while closing.
+    this.parked = false;
     // Tell the others this person left while the socket is still up.
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
+    this.listeners.clear();
     this.connection.stop();
     this.awareness.destroy();
     this.doc.destroy();

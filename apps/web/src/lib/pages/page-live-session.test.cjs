@@ -327,3 +327,25 @@ test("session-reset notice, 4009 close, and changed docEpoch stop reconnecting a
   assert.ok(notices3.some((n) => n.type === "session-reset" && n.docEpoch === "epoch-2"));
   live3.destroy();
 });
+
+test("destroying a parked session lifts the parked guard before removing awareness", async () => {
+  sockets.length = 0;
+  const live = new PageLiveSession({
+    spaceId: "s",
+    pageId: "p-park-close",
+    token: "t",
+    user: { id: "u-1", name: "Daniel", color: "#123456" },
+    startParked: true,
+  });
+  await settle();
+  const sent = [];
+  sockets[0].send = (data) => sent.push(new Uint8Array(data));
+  sockets[0].open();
+  // Simulate residual local awareness written while parked (which was suppressed by parked guard).
+  live.awareness.setLocalState({ cursor: { anchor: 1, head: 1 } });
+  const beforeCloseSent = sent.length;
+  live.destroy();
+  assert.equal(live.isParked, false);
+  assert.equal(live.awareness.getLocalState(), null);
+  assert.ok(sent.length > beforeCloseSent, "closing must flush awareness removal even if session was parked");
+});

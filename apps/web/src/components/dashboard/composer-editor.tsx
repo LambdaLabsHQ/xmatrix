@@ -120,6 +120,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
   // The props the chips are drawn from. While an IME composes, redrawing a chip or its badge beside the words being
   // composed broke the composition off, so they stay as drawn until it ends (the text itself is always current).
   const drawnRef = useRef(props);
+  // External `props.value` updates that arrive mid-composition are deferred until
+  // ProseMirror finishes settling so we never wipe an active IME/dictation session.
+  const pendingExternalValueRef = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -135,9 +138,20 @@ export function ComposerEditor(props: ComposerEditorProps) {
     const redrawWhenComposed = () => {
       window.clearTimeout(redrawAfterComposition);
       redrawAfterComposition = window.setTimeout(() => {
-        if (view.composing || drawnRef.current === propsRef.current) return;
-        drawnRef.current = propsRef.current;
-        view.setProps({});
+        if (view.composing) return;
+        const pendingExternal = pendingExternalValueRef.current;
+        pendingExternalValueRef.current = null;
+        if (
+          pendingExternal !== null
+          && pendingExternal === propsRef.current.value
+          && composerTextOf(view.state.doc) !== pendingExternal
+        ) {
+          setText(view, pendingExternal, pendingExternal.length, pendingExternal.length, true);
+        }
+        if (drawnRef.current !== propsRef.current) {
+          drawnRef.current = propsRef.current;
+          view.setProps({});
+        }
       }, COMPOSITION_SETTLE_MS);
     };
     // A draft already there when the editor mounts has the caret at its end, as one written from outside does:
@@ -305,9 +319,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
   // A draft written from outside (a channel's restored draft, a send that
   // cleared it, a completion pick) replaces the text and puts the caret at its
   // end, as setting a textarea's value does; a completion then places it.
+  // Never overwrite mid-IME composition; defer and reconcile on compositionend.
   useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || composerTextOf(view.state.doc) === props.value) return;
+    if (!view) return;
+    if (composerTextOf(view.state.doc) === props.value) {
+      pendingExternalValueRef.current = null;
+      return;
+    }
+    if (view.composing) {
+      pendingExternalValueRef.current = props.value;
+      return;
+    }
+    pendingExternalValueRef.current = null;
     setText(view, props.value, props.value.length, props.value.length, true);
   }, [props.value]);
 
