@@ -21,6 +21,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 import {
   browserPageOf,
@@ -38,6 +39,7 @@ import {
   parseAgentControlInvocations,
   parseConnectorInvocation,
   parseConnectorReceipt,
+  parseSupersededBlock,
   playableMediaKind,
   quotaRetryOfferId,
   requestReferenceSpans,
@@ -183,6 +185,8 @@ import {
 collaborativeInkRange,resolveWorkingCursorColor
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges,isPendingHumanCoEdit } from "./coedit-inline-trace";
+import { FreshInkDiffBar, SupersededBlockFold } from "./fresh-ink-controls";
+import { evaluateSwipeCommentGesture, type FreshInkEntry } from "./fresh-ink-state";
 import {
 extractReadingFocusRange,REDUCTION_ANCHOR_COLOR,
 type CollaborativeSelectionRange
@@ -345,6 +349,9 @@ export const MessageRow = memo(function MessageRow({
   collaborativeSelections,
   coEditEditorColor,
   coEditBaselineCache,
+  freshInk,
+  onMarkFreshInkSeen,
+  onQuickCommentBlock,
   openReductionAnchors,
   renderInlineCommentSlot,
   onStartInlineComment,
@@ -422,6 +429,9 @@ export const MessageRow = memo(function MessageRow({
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
+  freshInk?: FreshInkEntry | null;
+  onMarkFreshInkSeen?: (blockId: string) => void;
+  onQuickCommentBlock?: (message: TimelineItem) => void;
   openReductionAnchors?: readonly ReductionAnchorReference[];
   renderInlineCommentSlot?: InlineCommentSlotRenderFn;
   onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
@@ -1427,6 +1437,26 @@ export const MessageRow = memo(function MessageRow({
     () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
     [displayBody, hasCardBody, recalled],
   );
+  const parsedSupersededBlock = useMemo(
+    () => (!recalled && !editing && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
+    [displayBody, editing, hasCardBody, parsedReductionRequest, recalled],
+  );
+  const freshInkSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (!freshInk || editing || recalled || hasCardBody || parsedSupersededBlock || parsedReductionRequest) {
+      return undefined;
+    }
+    const spans = freshInk.previousBody.trim().length > 0
+      ? extractCoEditInsertedRanges(freshInk.previousBody, displayBody)
+      : (displayBody.length > 0 ? [{ start: 0, end: displayBody.length }] : []);
+    if (spans.length === 0) return undefined;
+    return spans.map((span) => ({
+      start: span.start,
+      end: span.end,
+      color: "#2f7d4b",
+      label: freshInk.actorLabel,
+      kind: "fresh_ink" as const,
+    }));
+  }, [displayBody, editing, freshInk, hasCardBody, parsedReductionRequest, parsedSupersededBlock, recalled]);
   const { anchorSelections, matchedAnchors, unmatchedAnchorIds } = useMemo(() => {
     if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
       return {
@@ -1473,10 +1503,11 @@ export const MessageRow = memo(function MessageRow({
     const out: CollaborativeSelectionRange[] = [];
     if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
     if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
+    if (freshInkSelections && freshInkSelections.length > 0) out.push(...freshInkSelections);
     if (activeReadingSelection) out.push(activeReadingSelection);
     if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
     return out.length > 0 ? out : undefined;
-  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
+  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections, freshInkSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
@@ -1617,9 +1648,16 @@ export const MessageRow = memo(function MessageRow({
   }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
   const isActivelyStreaming = writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing;
+  const richMessageBody = hasCardBody
+    ? ""
+    : parsedReductionRequest
+      ? parsedReductionRequest.content
+      : parsedSupersededBlock
+        ? parsedSupersededBlock.originalBody
+        : displayBody;
   const richMessage = useMemo(
     () => prepareRichMessageContent({
-      body: hasCardBody ? "" : (parsedReductionRequest ? parsedReductionRequest.content : displayBody),
+      body: richMessageBody,
       collapsed: false,
       streaming: isActivelyStreaming,
       onOpenInternalAppLink,
@@ -1629,7 +1667,7 @@ export const MessageRow = memo(function MessageRow({
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
       ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
     }),
-    [hasCardBody, parsedReductionRequest, displayBody, isActivelyStreaming, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
+    [richMessageBody, isActivelyStreaming, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
   const renderAttachmentRef = useRef(renderAttachment);
   renderAttachmentRef.current = renderAttachment;
@@ -1687,8 +1725,44 @@ export const MessageRow = memo(function MessageRow({
   const presentedBody = cardBody ?? (
     orphanCommentId && renderInlineCommentSlot
       ? (renderInlineCommentSlot([orphanCommentId]) ?? renderedProseContent)
-      : renderedProseContent
+      : parsedSupersededBlock
+        ? <SupersededBlockFold parsed={parsedSupersededBlock}>{renderedProseContent}</SupersededBlockFold>
+        : renderedProseContent
   );
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
+  const canSwipeComment = Boolean(
+    onQuickCommentBlock && !editing && !recalled && !hasCardBody && !parsedReductionRequest && !parsedSupersededBlock && message.messageId,
+  );
+  const handleProseTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!canSwipeComment || event.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = event.touches[0]!;
+    swipeStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }, [canSwipeComment]);
+  const handleProseTouchMove = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!swipeStartRef.current || event.touches.length !== 1) return;
+    const touch = event.touches[0]!;
+    const dx = touch.clientX - swipeStartRef.current.x;
+    const dy = touch.clientY - swipeStartRef.current.y;
+    const result = evaluateSwipeCommentGesture(dx, dy);
+    if (!result.active) {
+      if (Math.abs(dy) > 14) swipeStartRef.current = null;
+      setSwipeState((prev) => (prev ? null : prev));
+      return;
+    }
+    setSwipeState({ offsetPx: result.offsetPx, triggered: result.triggered });
+  }, []);
+  const handleProseTouchEnd = useCallback(() => {
+    const shouldTrigger = Boolean(swipeState?.triggered);
+    swipeStartRef.current = null;
+    setSwipeState(null);
+    if (shouldTrigger && onQuickCommentBlock) {
+      onQuickCommentBlock(message);
+    }
+  }, [message, onQuickCommentBlock, swipeState?.triggered]);
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
   const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
   const gutterAuthors = useMemo(() => blockAuthorsOfItems([message]), [message]);
@@ -1969,7 +2043,12 @@ export const MessageRow = memo(function MessageRow({
             ref={viewBodyRef}
             {...prewarmHandlers}
             onClick={handleProseClick}
+            onTouchStart={canSwipeComment ? handleProseTouchStart : undefined}
+            onTouchMove={canSwipeComment ? handleProseTouchMove : undefined}
+            onTouchEnd={canSwipeComment ? handleProseTouchEnd : undefined}
+            onTouchCancel={canSwipeComment ? () => { swipeStartRef.current = null; setSwipeState(null); } : undefined}
             data-coeditable-block={canCoEditBlock ? "true" : undefined}
+            style={swipeState ? { transform: `translateX(${swipeState.offsetPx}px)`, transition: "none" } : undefined}
             className={cn(
               "relative",
               canCoEditBlock && "[@media(hover:hover)]:cursor-text",
@@ -1977,7 +2056,26 @@ export const MessageRow = memo(function MessageRow({
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
+            {swipeState && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute -left-8 top-1 inline-flex size-6 items-center justify-center rounded-full border text-xs transition-colors",
+                  swipeState.triggered
+                    ? "border-[var(--m-ink-attention,var(--accent))] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_16%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
+                    : "border-border bg-background/90 text-muted-foreground",
+                )}
+              >
+                <MessageSquare className="size-3.5" />
+              </span>
+            )}
             {presentedBody}
+            {freshInk && !editing && !recalled && !hasCardBody && onMarkFreshInkSeen && (
+              <FreshInkDiffBar
+                entry={freshInk}
+                onMarkSeen={() => onMarkFreshInkSeen(freshInk.blockId)}
+              />
+            )}
             {unmatchedAnchorIds.length > 0 && renderInlineCommentSlot && (
               <div
                 data-inline-comment-slot="true"

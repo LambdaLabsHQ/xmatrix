@@ -294,3 +294,39 @@ test("projectMemoryCursorTrail merges multiple distinct Agent readers on the sam
   assert.deepEqual(slices[0].readers.map((r) => r.label), ["claude:1", "codex:2"]);
   assert.deepEqual(projected.readersByPageId.get("page-shared")?.map((r) => r.label), ["claude:1", "codex:2"]);
 });
+
+test("projectMemoryCursorTrail folds redundant whole-page Memory read when the same message already updates that page", () => {
+  const messages = [
+    { id: "m-read-only", sentAt: "2026-12-08T23:00:10.000Z", body: "Read design", isAgent: true },
+    { id: "m-edit", sentAt: "2026-12-08T23:01:10.000Z", body: "Updated design", isAgent: true },
+  ];
+  const projected = projectMemoryCursorTrail({
+    trailEntries: [
+      makeEntry({
+        pageId: "page-design",
+        pageTitle: "Design",
+        blockId: "",
+        verb: "reading",
+        scope: "full",
+        createdAt: "2026-12-08T23:00:05.000Z",
+      }),
+      makeEntry({
+        pageId: "page-design",
+        pageTitle: "Design",
+        blockId: "",
+        verb: "reading",
+        scope: "full",
+        createdAt: "2026-12-08T23:01:02.000Z",
+      }),
+    ],
+    liveMemoryCursors: [],
+    messages,
+    confirmedPageIds: new Set(["page-design"]),
+    editedWholePageIds: new Set(["page-design"]),
+    editedPageIdsByMessage: new Map([["m-edit", new Set(["page-design"])]]),
+  });
+
+  // Earlier read-only turn retains its Memory read card; the editing turn suppresses the redundant whole-page read.
+  assert.equal((projected.slicesByMessageId.get("m-read-only") ?? []).length, 1);
+  assert.equal((projected.slicesByMessageId.get("m-edit") ?? []).length, 0);
+});

@@ -42,7 +42,7 @@ export interface ChannelBlockRevisionsPayload {
   revisions: readonly ChannelBlockRevisionEntry[];
 }
 
-function normalizeUserActorId(raw: string | undefined): string {
+export function normalizeUserActorId(raw: string | undefined): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return "";
   return trimmed.startsWith("user:") ? trimmed.slice("user:".length).trim() : trimmed;
