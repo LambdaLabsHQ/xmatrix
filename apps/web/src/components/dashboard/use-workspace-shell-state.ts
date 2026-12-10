@@ -42,6 +42,7 @@ import {
   INITIAL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
+import { isMobileThermalShell } from "./mobile-dock-policy";
 import { createChannelLive } from "./channel-live";
 import { useChannelLiveWatch } from "./use-channel-live";
 import { useChannelHistoryWarmup } from "./use-channel-history-warmup";
@@ -1335,6 +1336,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     historyTailContiguous,
     beginHistoryTailRead,
     onWarmed: scheduleProductTailCachePersist,
+    noteAuthoritativeHistoryHead,
   });
 
   useEffect(() => {
@@ -1427,7 +1429,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     outboundClientIdsByMessageIdRef, spacesRef, setView, setSelectedChannelId, setBrowserPath, forgetDeletedChannel,
     applyChannelHistory, recordHistoryTailBase, setHistoryError, setLoadingHistory, lastHumanHistoryResponseRef,
     setOutgoingMessages, broadcastOutgoingRemove, outgoingMessagesRef, outboundPreviewByClientIdRef,
-    nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead, desktopBridgeRef, routeSpaceIdRef, markNativeMessageNotified,
+    nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, getAuthoritativeHistoryHead, noteConsecutiveSequenceHead, desktopBridgeRef, routeSpaceIdRef, markNativeMessageNotified,
     queueChannelTimelineScroll, composerDraftAtom, requestedLiveChannelIdRef, relaySocketRef, scheduleProductTailCachePersist, tokenRef,
     humanConnectionRef, relaySocketProbeRef,
   }), [
@@ -1444,6 +1446,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     mergeAndRememberChannelHistory,
     broadcastOutgoingRemove,
     noteAuthoritativeHistoryHead,
+    getAuthoritativeHistoryHead,
     noteConsecutiveSequenceHead,
     observeChannelReadSequence,
     queueChannelTimelineScroll,
@@ -1493,6 +1496,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   // One still being created has no history and takes no focus yet; both follow once it exists.
   const selectedChannelCreating = Boolean(selectedChannelId && creatingChannelIds.has(selectedChannelId));
+  const lastMobileLeaveReconcileAtRef = useRef(0);
   useEffect(() => {
     const focusedChannelId = conversationViewOpen(view) && !selectedChannelCreating ? selectedChannelId : null;
     const dispatchFocus = () => {
@@ -1508,11 +1512,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         historyChannelIdRef,
         lastHumanFocusRequestRef,
         channelLive,
+        historyBook,
+        getAuthoritativeHistoryHead,
       });
       // Mobile Hub sockets drop unfocused presence while inside a channel so the
-      // radio stays silent; reconcile once on returning to the Flow list.
-      if (leavingFocusedChannel && relayPushConnectedRef.current) {
-        void reconcileInstances();
+      // radio stays silent; reconcile once (throttled) on mobile when returning to Flow list.
+      // Desktop receives live unfocused digests over WS and needs zero HTTP reconcile here.
+      if (leavingFocusedChannel && relayPushConnectedRef.current && isMobileThermalShell()) {
+        const now = Date.now();
+        if (now - lastMobileLeaveReconcileAtRef.current >= 15_000) {
+          lastMobileLeaveReconcileAtRef.current = now;
+          void reconcileInstances();
+        }
       }
     };
     // Focus a channel immediately (0ms) so Hub replays collaborative cursors & history
@@ -1523,7 +1534,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     const timer = window.setTimeout(dispatchFocus, HUMAN_FOCUS_STABILITY_MS);
     return () => window.clearTimeout(timer);
-  }, [channelLive, reconcileInstances, selectedChannelCreating, selectedChannelId, view]);
+  }, [channelLive, getAuthoritativeHistoryHead, historyBook, reconcileInstances, selectedChannelCreating, selectedChannelId, view]);
 
   const workspaceQueriesEnabled = Boolean(token && authenticatedUserId && !mobileListFixture);
   useQuery(spaceLaunchTargetsQuery(authenticatedUserId, token, resolvedSpaceId, workspaceQueriesEnabled && startupBackgroundReady));
@@ -2289,6 +2300,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     preloadChannelHistory,
     warmChannels,
     noteAuthoritativeHistoryHead,
+    getAuthoritativeHistoryHead,
     selectedChannelCreating,
     cachedCatalogChannels,
     requestLiveChannelSnapshot,
