@@ -802,6 +802,35 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // A tab whose screen is already on the track slides there first and renders
   // once it lands (use-dock-tab-slide); any other renders first and then slides.
   const changeDockTab = useStableCallback((next: AppView) => {
+    if (workspaceSearchOpen) setWorkspaceSearchOpen(false);
+    if (mobileChannelDetailsOpen) closeMobileChannelDetails();
+    if (agentConfigDialog) setAgentConfigDialog(null);
+    // Tapping the current tab while inside a pushed screen pops back to that tab's root.
+    if (next === "messages") {
+      if (view === "pages" && selectedPageId === OVERVIEW_PAGE_ID) {
+        closePage({ toFlow: true });
+        return;
+      }
+      if (view === "messages" && composingConversation) {
+        setComposingConversation(false);
+        return;
+      }
+      if (view === "messages" && selectedChannelId) {
+        backToChannelList();
+        return;
+      }
+    }
+    if (next === "pages" && view === "pages" && selectedPageId) {
+      if (selectedPageId === OVERVIEW_PAGE_ID) {
+        changeAppView("pages");
+        return;
+      }
+      setPageFromOverview(null);
+      closePage();
+      return;
+    }
+    if (composingConversation) setComposingConversation(false);
+    if (pageFromOverview) setPageFromOverview(null);
     const nextSlot = DOCK_TAB_VIEWS.indexOf(dockTabOf(next));
     // The new screen's +, as listCreate gives it once that tab renders.
     const create = (next === "messages" && canCreateChannel) || next === "pages";
@@ -1077,10 +1106,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
-  // A conversation, a new one, an open page and open search replace the dock.
-  const nativeMobileTabVisible = !loading && Boolean(user) &&
+  // A conversation, a new one, an open page and open search replace the web
+  // dock and + FAB. The iOS native shell keeps its bottom dock visible from
+  // launch across all workspace screens, hiding it only when signed out.
+  const mobileTabRootVisible = !loading && Boolean(user) &&
     !(view === "messages" && (Boolean(selectedChannelId) || composingConversation)) && !phonePageOpen &&
     !workspaceSearchOpen;
+  const iosNativeDockVisible = loading || Boolean(user);
   /* Someone waiting for approval is invisible until an admin opens the Team
      page, so the count rides the rail. Only the current Space is asked, and
      only when this person administers it: the Hub refuses the rest, and
@@ -1371,7 +1403,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       : null),
     [agentConfigDialog, canCreateChannel, composingConversation, isMobileViewport, startNewConversation, view],
   );
-  const mobileCreate = !nativeMobileTabVisible || agentConfigDialog ? null : listCreate;
+  const mobileCreate = !mobileTabRootVisible || agentConfigDialog ? null : listCreate;
   // The bar a dock tab's own screen shows, for the copies drawn while screens change.
   const tabRootBar = { spaces, currentSpaceId, onOpenSearch: openWorkspaceSearch, onSelectSpace: selectSpace,
     onBack: backToChannelList, onOpenMore: backToMore };
@@ -1398,7 +1430,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (!isIOSNativeShell || !desktopBridge?.setMobileTabState) return;
     void desktopBridge
       .setMobileTabState({
-        visible: nativeMobileTabVisible,
+        visible: iosNativeDockVisible,
         // The tab a slide is going to, before it lands: an older one would take the tab bar back.
         // Phone Overview is hosted under Flow so returning from it never flashes Memory on the native dock.
         activeView: DOCK_TAB_VIEWS[dockTabSlide.pending.get() ?? -1]
@@ -1411,7 +1443,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         ...(!loading ? { userId: user?.id ?? null } : {}),
       })
       .catch(() => undefined);
-  }, [desktopBridge, dockTabSlide.pending, isIOSNativeShell, isMobileViewport, nativeMobileTabVisible, selectedPageId, view, currentSpaceId, statusLive,
+  }, [desktopBridge, dockTabSlide.pending, iosNativeDockVisible, isIOSNativeShell, isMobileViewport, selectedPageId, view, currentSpaceId, statusLive,
     loading, user?.id]);
 
   useEffect(() => {
@@ -3120,7 +3152,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             action={mobileCreate}
             actionForSlot={(slot) => {
               const target = DOCK_TAB_VIEWS[slot];
-              return target && nativeMobileTabVisible && !agentConfigDialog ? createActionForView(target) : null;
+              return target && mobileTabRootVisible && !agentConfigDialog ? createActionForView(target) : null;
             }}
           />
         )}
@@ -3128,7 +3160,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           <SlidingMobileTabDock
             slide={dockTabSlide}
             activeView={view}
-            hidden={!nativeMobileTabVisible}
+            hidden={!mobileTabRootVisible}
             statusLive={statusLive}
             onChangeView={changeDockTab}
           />
@@ -3403,7 +3435,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           <DiagnosticsConsentPrompt
             token={token}
             onOpenSettings={openDiagnosticsSettings}
-            mobileDockVisible={!companion && nativeMobileTabVisible}
+            mobileDockVisible={!companion && (isIOSNativeShell ? iosNativeDockVisible : mobileTabRootVisible)}
             mobileComposerVisible={false}
             mobileFabVisible={!companion && Boolean(mobileCreate)}
           />

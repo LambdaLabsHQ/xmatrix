@@ -1465,12 +1465,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   /** Open a destination, on one of its own selections when one is named. */
   function changeAppView(nextView: AppView, selection?: string, extra?: Readonly<Record<string, string>>) {
+    const keepSelectedChannel = nextView === "messages" && s.view === "messages" && !s.selectedPageId;
     setView(nextView);
-    if (nextView !== "messages") {
+    s.setSelectedPageId(null);
+    if (!keepSelectedChannel) {
       setSelectedChannelId(null);
       setMobileChannelDetailsOpen(false);
     }
-    const viewPath = appViewPath(nextView === "messages" ? s.selectedChannel : null, nextView, s.currentSpaceId, s.spaces);
+    const viewPath = appViewPath(keepSelectedChannel ? s.selectedChannel : null, nextView, s.currentSpaceId, s.spaces);
     const nextPath = selection && isAppSelectionView(nextView)
       ? `${viewPath}?${appViewSelectionQuery(nextView, selection, extra)}` : viewPath;
     pushBrowserPath(nextPath);

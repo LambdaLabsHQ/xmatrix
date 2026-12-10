@@ -2729,7 +2729,7 @@ export const ChannelDetails = memo(function ChannelDetails({
       overlayMode={mobileOverlayMode}
       wideOnly={wideOnly}
       overlayPanelClassName="md:shadow-xl"
-      overlayBodyClassName="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col"
+      overlayBodyClassName="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col pb-[calc(var(--app-native-tab-bar-height,0px)+env(safe-area-inset-bottom,0px))]"
       headerAction={
         !runsOnlyOverlay && onOpenSearch && onCloseMobileOverlay ? (
           <button

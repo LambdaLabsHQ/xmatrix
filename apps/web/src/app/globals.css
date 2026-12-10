@@ -2478,6 +2478,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     --app-mobile-dock-band: calc(
       var(--app-native-tab-bar-height, 49px) + var(--mobile-bottom-safe) + 0.75rem
     );
+    --app-mobile-pushed-bottom-clearance: var(--app-mobile-dock-band);
   }
 
   .xmatrix-app.xmatrix-app-shell .app-main {
@@ -2500,12 +2501,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     scroll-padding-top: var(--mobile-topbar-space);
   }
 
-  /* A page open on a phone is a pushed screen, like a conversation: its back
-     bar sits above it in the flow, and there is no dock below it, only the
-     home indicator. */
+  /* A page open on a phone is a pushed screen, like a conversation: on mobile
+     web only the home indicator sits below it, while the iOS native shell keeps
+     its dock visible and reserves --app-mobile-pushed-bottom-clearance. */
   .xmatrix-app .app-mobile-page-article {
     padding-top: 0.25rem;
-    padding-bottom: calc(env(safe-area-inset-bottom) + 2.5rem);
+    padding-bottom: calc(var(--app-mobile-pushed-bottom-clearance, env(safe-area-inset-bottom)) + 2.5rem);
   }
 
   .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger):not(.app-mobile-collaborators-button) {
@@ -2840,8 +2841,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     position: absolute !important;
     inset-inline: 0 !important;
     top: auto !important;
-    /* Rest cleanly above the mobile safe area now that the floating pill composer is gone. */
-    bottom: calc(var(--mobile-bottom-safe) + 0.75rem) !important;
+    /* Rest cleanly above the persistent iOS native dock when present, or the
+       mobile safe area on mobile web. */
+    bottom: var(--app-mobile-pushed-bottom-clearance, calc(var(--mobile-bottom-safe) + 0.75rem)) !important;
     z-index: 19 !important;
     display: block !important;
     flex: 0 0 auto !important;
