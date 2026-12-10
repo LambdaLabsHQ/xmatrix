@@ -1,3 +1,4 @@
+import { trimTrailingNewlines } from "@xmatrix/core-mbt";
 import {
   isMentionAddressStart,
   isOperationalMentionStart,
@@ -170,7 +171,7 @@ export function removeDeclarationFromMarkdown(body: string, declarationText: str
     const before = body.slice(0, lineStart);
     const after = nextNewline < 0 ? "" : body.slice(nextNewline + 1);
     if (!before) return after.replace(/^\n+/u, "");
-    if (!after) return before.replace(/\n+$/u, "");
+    if (!after) return trimTrailingNewlines(before);
     return `${before}${after}`;
   }
   let removeFrom = start;

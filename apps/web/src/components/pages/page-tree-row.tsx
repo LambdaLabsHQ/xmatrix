@@ -57,7 +57,7 @@ function useLongPress(onLongPress: (() => void) | undefined) {
   };
 }
 
-export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onLongPress, pageId, drop, dragging, compact = false, linkedPeer = false, children }: {
+export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onLongPress, pageId, drop, dragging, compact = false, flat = false, linkedPeer = false, children }: {
   depth: number; selected: boolean; open: boolean; onToggle: () => void;
   expandHidden?: boolean;
   /** Opens the row's actions; only a touch long-presses. */
@@ -65,25 +65,36 @@ export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onL
   pageId?: string;
   drop?: "above" | "below" | null;
   dragging?: boolean;
-  /** Single-line quiet Swiss outline used inside the unified desktop Flow + Memory sidebar. */
+  /** Compact inscription used inside the unified desktop Flow + Memory sidebar. */
   compact?: boolean;
+  /** Flat Recent view: omits the tree expand chevron and indents flush to the list start. */
+  flat?: boolean;
   /** True when the currently open Flow links to this Memory page (ink cue only, no competing row fill). */
   linkedPeer?: boolean;
   children: ReactNode;
 }) {
   const press = useLongPress(onLongPress);
+  const frameClass = compact
+    ? flat
+      ? " [contain-intrinsic-size:auto_54px] app-unified-memory-row [--app-row-min-h:54px] [--app-row-py:7.5px] [--page-row-start:18px] [--page-depth-step:0px] [--page-row-align:flex-start] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-create-mt:2px] [--app-row-title-size:13.4px] [--app-row-title-weight:560] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] gap-1.5"
+      : " [contain-intrinsic-size:auto_34px] app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-start:18px] [--page-depth-step:16px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]"
+    : " [contain-intrinsic-size:auto_56px]";
   return (
-    <div className={`app-page-row app-list-row group flex min-h-8 items-center gap-1 [contain:layout_style] [content-visibility:auto]${compact
-      ? " [contain-intrinsic-size:auto_34px] app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-start:18px] [--page-depth-step:16px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]" : " [contain-intrinsic-size:auto_56px]"}${depth === 0 ? " app-page-row-root" : ""}${selected
+    <div className={`app-page-row app-list-row group flex min-h-8 items-center gap-1 [contain:layout_style] [content-visibility:auto]${frameClass}${!flat && depth === 0 ? " app-page-row-root" : ""}${selected
       ? " app-page-row-selected font-semibold" : ""}`}
-      style={{ "--page-depth": depth } as CSSProperties} {...press}
+      style={{ "--page-depth": flat ? 0 : depth } as CSSProperties} {...press}
       data-page-id={pageId} data-page-drop={drop || undefined} data-page-dragging={dragging ? "" : undefined}
       data-linked-peer={linkedPeer ? "true" : undefined}>
-      <button type="button" aria-label={open ? "Collapse" : "Expand"}
-        className={`app-page-row-chevron flex shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${compact ? "w-[14.5px] h-[18px]" : "size-5"} ${expandHidden ? "invisible" : ""}`}
-        onClick={onToggle}>
-        {open ? <ChevronDown className={compact ? "size-3.5" : "size-4"} /> : <ChevronRight className={compact ? "size-3.5" : "size-4"} />}
-      </button>
+      {flat ? (
+        /* Sentinel keeps the row's label button from matching `.app-page-row > button:first-child` chevron offsets. */
+        <span aria-hidden="true" className="hidden" />
+      ) : (
+        <button type="button" aria-label={open ? "Collapse" : "Expand"}
+          className={`app-page-row-chevron flex shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${compact ? "w-[14.5px] h-[18px]" : "size-5"} ${expandHidden ? "invisible" : ""}`}
+          onClick={onToggle}>
+          {open ? <ChevronDown className={compact ? "size-3.5" : "size-4"} /> : <ChevronRight className={compact ? "size-3.5" : "size-4"} />}
+        </button>
+      )}
       {children}
     </div>
   );
