@@ -1115,11 +1115,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   tailHandedOverRef.current = tailHandedOver;
 
   const jumpAwaitsOpeningRef = useRef(false);
+  const rowsLengthRef = useRef(rows.length);
+  rowsLengthRef.current = rows.length;
   const handleOpeningListLanded = useCallback(() => {
     flushSync(() => setListProgress({ listKey: timelineListKey, step: "settling" }));
   }, [timelineListKey]);
   const handleOpeningSettled = useCallback(() => {
-    if (rows.length > 0 && tailDraftHostRef.current && virtuosoTailSlotRef.current) {
+    if (rowsLengthRef.current > 0 && tailDraftHostRef.current && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
     }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
@@ -1127,7 +1129,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!jumpAwaitsOpeningRef.current) return;
     jumpAwaitsOpeningRef.current = false;
     stableOnJumpCanLand();
-  }, [rows.length, stableOnJumpCanLand, timelineListKey]);
+  }, [stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
     if (rows.length === 0 || initialOpeningAnchor.useTailOpening || listStep === "open") return;
@@ -1222,6 +1224,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
     if (matchedRow.connectorCalls?.length) expandAutoFoldGroup(matchedRow.id);
+    cancelAutoFillPin();
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
     if (opening) {
