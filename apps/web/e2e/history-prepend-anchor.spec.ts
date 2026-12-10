@@ -131,9 +131,10 @@ test("loading an older page keeps the message the reader is looking at in place"
 
 for (const { direction, step, startScrollTop, frames: frameCount } of [
   { direction: "up", step: 40, startScrollTop: 300, frames: 24 },
-  // The ten-row tail has less room below the reader. Stop before its end,
-  // where a legitimate clamp would otherwise look like a stuck anchor.
-  { direction: "down", step: -30, startScrollTop: 60, frames: 10 },
+  // The ten-row tail has less room below the reader (compact document rows leave
+  // ~240–279px below scrollTop=60). Stop before the near-bottom clamp/snap zone,
+  // where reaching the end would otherwise look like a stuck or thrown anchor.
+  { direction: "down", step: -30, startScrollTop: 60, frames: 6 },
 ]) {
   test(`a reader scrolling ${direction} through the prepend is never pulled back or thrown`, async ({ page }) => {
     const frames = await sampleReaderAcrossPrepend(page, { startScrollTop, step, frames: frameCount, cpuRate: 40 });
