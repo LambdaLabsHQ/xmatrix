@@ -92,7 +92,11 @@ import { useFlowAllSelection } from "@/components/document/use-flow-all-selectio
 import { channelMentionCandidates,type MentionLocalContext } from "./mention-complete";
 import { InvocationAccessError } from "./mention-invocation-query";
 import {
-MentionReadChannelScopeProvider,type MentionReadChannelScope
+buildMentionReadMessageScope,
+ChannelBlockInvocationProvider,
+MentionReadChannelScopeProvider,
+type ChannelBlockInvocationSource,
+type MentionReadChannelScope,
 } from "./mention-read-chip";
 import {
 buildMentionReadIndex,
@@ -397,6 +401,25 @@ export const MessageTimeline = memo(function MessageTimeline({
 >) {
   const channel = useChannelForComposer(catalogChannel);
   const rosterKnown = useRealtimeChannelValue(catalogChannel, (live) => Boolean(live?.presence));
+  const unifiedDocumentFlow = !inPageMargin && !compactLayout;
+  const inlineSeedRef = useRef(0);
+  const [activeLiveEdit, setActiveLiveEdit] = useState<{
+    blockId: string;
+    caret?: LiveBlockCaretTarget;
+    initialBodyOverride?: string;
+    initialBaselineBody?: string;
+    seed: number;
+  } | null>(null);
+  const [activeLiveInsert, setActiveLiveInsert] = useState<{
+    anchorChannelId: string;
+    anchorBlockId: string;
+    placement: DocumentInlinePlacement;
+    initialBody?: string;
+    showPlacementToggle?: boolean;
+    draftId: string;
+    seed: number;
+  } | null>(null);
+  const inlineInsertOwner = useLiveInsertCommitOwner(`${channel?.id ?? ""}:${unifiedDocumentFlow ? 1 : 0}`);
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
   const expandedInvocationScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
@@ -404,13 +427,33 @@ export const MessageTimeline = memo(function MessageTimeline({
     const prev = expandedInvocationScopeRef.current.channelId === channel?.id
       ? expandedInvocationScopeRef.current.ids
       : undefined;
-    const next = expandInvocationScope(timeline, visibleInvocationIds, prev);
+    const hasPinned = Boolean(
+      activeLiveEdit?.blockId
+      || (suppressedClientMessageIds && suppressedClientMessageIds.size > 0)
+      || inlineInsertOwner.suppressedIds.size > 0,
+    );
+    const scopedVisibleIds = hasPinned
+      ? [
+          ...(visibleInvocationIds ?? []),
+          ...(activeLiveEdit?.blockId ? [activeLiveEdit.blockId] : []),
+          ...(suppressedClientMessageIds ? [...suppressedClientMessageIds] : []),
+          ...inlineInsertOwner.suppressedIds,
+        ]
+      : visibleInvocationIds;
+    const next = expandInvocationScope(timeline, scopedVisibleIds, prev);
     if (prev && prev.length === next.length && prev.every((id, i) => id === next[i])) {
       return prev;
     }
     expandedInvocationScopeRef.current = { channelId: channel?.id, ids: next };
     return next;
-  }, [channel?.id, timeline, visibleInvocationIds]);
+  }, [
+    channel?.id,
+    timeline,
+    visibleInvocationIds,
+    activeLiveEdit?.blockId,
+    suppressedClientMessageIds,
+    inlineInsertOwner.suppressedIds,
+  ]);
   const agentLaunchQuery = useChannelAgentLaunches(channel, token, timeline, effectiveInvocationIds, currentUserIdentityId);
   const [visibleAgentScope, setVisibleAgentScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const pageEditsByMessage = useMessagePageEdits(
@@ -531,24 +574,6 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const composeContext = useContext(DocumentComposeActionsContext);
   const liveBlockDrafts = useLiveBlockDrafts();
-  const unifiedDocumentFlow = !inPageMargin && !compactLayout;
-  const inlineSeedRef = useRef(0);
-  const [activeLiveEdit, setActiveLiveEdit] = useState<{
-    blockId: string;
-    caret?: LiveBlockCaretTarget;
-    initialBodyOverride?: string;
-    initialBaselineBody?: string;
-    seed: number;
-  } | null>(null);
-  const [activeLiveInsert, setActiveLiveInsert] = useState<{
-    anchorChannelId: string;
-    anchorBlockId: string;
-    placement: DocumentInlinePlacement;
-    initialBody?: string;
-    showPlacementToggle?: boolean;
-    draftId: string;
-    seed: number;
-  } | null>(null);
   const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
   const inlineComments = useMemo(() => collectInlineCommentThreads(timeline), [timeline]);
   const messageById = useMemo(
@@ -561,7 +586,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnInlineDraftStateChange = useStableCallback((state: { readonly editOpen: boolean; readonly insertOpen: boolean }) =>
     onInlineDraftStateChange?.(state),
   );
-  const inlineInsertOwner = useLiveInsertCommitOwner(`${channel?.id ?? ""}:${unifiedDocumentFlow ? 1 : 0}`);
   const prevChannelScopeRef = useRef<{ channelId: string | undefined; unified: boolean }>({
     channelId: channel?.id,
     unified: unifiedDocumentFlow,
@@ -1817,6 +1841,59 @@ export const MessageTimeline = memo(function MessageTimeline({
     ...(currentUserIdentityId ? { currentUserIdentityId } : {}),
     machineOfflineSubjectIds,
   }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds]);
+  const stopReceiptsReady = agentLaunchQuery.data !== undefined || agentLaunchQuery.isError;
+  const channelBlockInvocationSource = useMemo<ChannelBlockInvocationSource>(() => ({
+    resolveScope: ({ blockId, body, localLandedAt }) => {
+      if (!blockId) {
+        if (!localLandedAt) return null;
+        return buildMentionReadMessageScope({
+          displayBody: body,
+          own: true,
+          localLandedAt,
+          launchStatusUnavailable: agentLaunchQuery.isError,
+          onRetryLaunch: retryAgentLaunch,
+          onRunCommand: onRunChannelCommand,
+        });
+      }
+      const message = timelineById.get(blockId);
+      const messageKey = message ? (message.messageId || message.id) : blockId;
+      return buildMentionReadMessageScope({
+        displayBody: body,
+        rawBody: message?.body ?? body,
+        messageId: message?.messageId ?? blockId,
+        own: message ? message.own : true,
+        sentAt: message?.sentAt,
+        editedAt: message?.editedAt,
+        localLandedAt,
+        sequence: message?.sequence,
+        mentionReadStatuses: message?.mentionReadStatuses,
+        commandNotices: message?.commandNotices,
+        interruptedInstances: message?.interruptedInstances,
+        launches: agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES,
+        stops: stopsByMessage.get(messageKey) ?? NO_STOPS,
+        stopReceiptsLoaded: message && isStopCommand(message) ? stopReceiptsReady : true,
+        rejections: invocationRejectionsByMessage.get(messageKey) ?? NO_REJECTIONS,
+        continuations: continuationsByMessage.get(messageKey) ?? NO_CONTINUATIONS,
+        executions: messageTargetEvidence.get(messageKey)?.executions,
+        launchStatusUnavailable: agentLaunchQuery.isError,
+        onRetryLaunch: retryAgentLaunch,
+        onLaunchAnyway: launchAnyway,
+        onRunCommand: onRunChannelCommand,
+      });
+    },
+  }), [
+    timelineById,
+    agentLaunchesByMessage,
+    stopsByMessage,
+    stopReceiptsReady,
+    invocationRejectionsByMessage,
+    continuationsByMessage,
+    messageTargetEvidence,
+    agentLaunchQuery.isError,
+    retryAgentLaunch,
+    launchAnyway,
+    onRunChannelCommand,
+  ]);
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;
@@ -3131,6 +3208,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     <PageReferenceScopeProvider scope={pageReferenceScope}>
       <AnsweredQuestionnairesProvider timeline={timeline}>
         <MentionReadChannelScopeProvider scope={mentionReadScope}>
+          <ChannelBlockInvocationProvider source={channelBlockInvocationSource}>
             <CursorMotionScopeProvider scopeKey={channel?.id ?? null}>
             <div
               data-timeline-frame
@@ -3388,6 +3466,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               )}
             </div>
             </CursorMotionScopeProvider>
+          </ChannelBlockInvocationProvider>
         </MentionReadChannelScopeProvider>
       </AnsweredQuestionnairesProvider>
     </PageReferenceScopeProvider>

@@ -822,6 +822,25 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     );
   }
 
+  // @ invocation Read/Edit parity invariants:
+  // Read (`MessageRow`/`MentionRichText`) and Edit (`LiveBlockEditor`) MUST share
+  // one `buildMentionReadMessageScope` builder and portal Read mode's exact
+  // `InteractionSegmentView` instead of maintaining separate invocation UIs.
+  const invocationWidgetsSrc = readFile("apps/web/src/components/dashboard/live-block-invocation-widgets.tsx");
+  const invocationSpansSrc = readFile("apps/web/src/components/dashboard/live-block-invocation-spans.ts");
+  assert.ok(
+    timelineSrc.includes("buildMentionReadMessageScope(") && timelineSrc.includes("<ChannelBlockInvocationProvider"),
+    "timeline and MessageRow must share buildMentionReadMessageScope and expose ChannelBlockInvocationProvider",
+  );
+  assert.ok(
+    editorSrc.includes("useChannelBlockInvocationScope(") && editorSrc.includes("<LiveBlockInvocationPortals"),
+    "LiveBlockEditor must consume ChannelBlockInvocationProvider and mount LiveBlockInvocationPortals",
+  );
+  assert.ok(
+    invocationWidgetsSrc.includes("<InteractionSegmentView") && /segmentMessageInteraction(?:<[^>]+>)?\(/u.test(invocationSpansSrc),
+    "LiveBlockEditor invocation widgets must reuse Read mode's exact InteractionSegmentView and segmentMessageInteraction",
+  );
+
   // Closed-world single-engine gate:
   // 1. ZERO `react-markdown` imports anywhere in `apps/web/src/components/dashboard/`.
   // 2. Both Read (`workspace-shell-rich-message.tsx`) and Edit (`packages/protocol/src/page-document.ts`)

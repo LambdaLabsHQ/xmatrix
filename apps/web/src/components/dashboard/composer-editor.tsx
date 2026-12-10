@@ -546,11 +546,14 @@ export function buildMentionSpanDecorations(
   posOf: (offset: number) => number,
   inputs: MentionDecorationInputs,
   editing: ReadonlyArray<{ start: number; end: number }> = [],
+  excluded: ReadonlyArray<{ start: number; end: number }> = [],
 ): DecorationSet {
   const decorations: Decoration[] = [];
   const covered = new Set<number>();
   const editingIndexOf = (start: number, end: number) =>
     editing.findIndex((range) => range.start < end && start < range.end);
+  const isExcluded = (start: number, end: number) =>
+    excluded.some((range) => range.start < end && start < range.end);
   const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
   for (const span of draftSpans(text, inputs)) {
     const data = chipData(span);
@@ -560,6 +563,9 @@ export function buildMentionSpanDecorations(
       if (to > from) {
         decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
       }
+      continue;
+    }
+    if (isExcluded(span.start, span.end)) {
       continue;
     }
     const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
