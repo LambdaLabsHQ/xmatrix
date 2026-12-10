@@ -756,3 +756,78 @@ test("collectInlineCommentThreads hosts optimistic pending comments and replies 
   assert.equal(isHostedCommentItem(confirmedComment, replyResult.hostedMessageIds), true);
   assert.equal(isHostedCommentItem(pendingReply, replyResult.hostedMessageIds), true);
 });
+
+test("findAnchorQuoteRange & selectedAnchorQuoteRange match lists, tables, blockquotes, underscore emphasis, escapes, and backtick code", () => {
+  const richCases = [
+    {
+      name: "underscore emphasis",
+      body: "这里是 _重点内容_ 需要确认。\n\n第二段。",
+      quote: "这里是 重点内容 需要确认",
+    },
+    {
+      name: "underscore identifier in code",
+      body: "调用 `__init__` 方法。\n\n第二段。",
+      quote: "__init__",
+    },
+    {
+      name: "cross-bullet selection",
+      body: "- 第一条内容\n- 第二条内容\n- 第三条内容",
+      quote: "第一条内容\n第二条内容",
+    },
+    {
+      name: "cross-table-cell selection",
+      body: "| 项目 | 状态 |\n| --- | --- |\n| 框选评论 | 错位 |\n\n后面的段落。",
+      quote: "框选评论\t错位",
+    },
+    {
+      name: "table header-to-body selection",
+      body: "| 项目 | 状态 |\n| --- | --- |\n| 框选评论 | 错位 |\n\n后面的段落。",
+      quote: "状态\n框选评论",
+    },
+    {
+      name: "cross-blockquote selection",
+      body: "> 引用第一行\n> 引用第二行\n\n后续正文。",
+      quote: "引用第一行\n引用第二行",
+    },
+    {
+      name: "backslash-escaped markdown punctuation",
+      body: "路径 `a_b` 和 foo\\_bar 测试。\n\n第二段。",
+      quote: "foo_bar 测试",
+    },
+    {
+      name: "backtick inside fenced code round-trip",
+      body: "```md\n使用 `code` 语法\n```\n\n第二段。",
+      quote: "使用 `code` 语法",
+    },
+  ];
+
+  for (const tc of richCases) {
+    const selected = selectedAnchorQuoteRange(tc.body, tc.quote, 0, tc.body.length, "");
+    assert.ok(selected, `${tc.name}: selectedAnchorQuoteRange should locate passage`);
+    const formatted = formatReductionRequestBlock({
+      targetMessageId: "m-rich",
+      quote: tc.quote,
+      range: selected,
+      content: "批注",
+    });
+    const parsed = parseReductionRequestBlock(formatted);
+    assert.ok(parsed, `${tc.name}: parseReductionRequestBlock should succeed`);
+    const found = findAnchorQuoteRange(tc.body, parsed.quote, parsed.range);
+    assert.deepEqual(found, selected, `${tc.name}: findAnchorQuoteRange should round-trip exact range`);
+  }
+
+  // Truncated quotes (> MAX_REDUCTION_QUOTE_CHARS) validate their persisted range cleanly.
+  const longPara = "重复段落开头：" + "甲".repeat(MAX_REDUCTION_QUOTE_CHARS + 40);
+  const longBody = `${longPara}\n\n${longPara}`;
+  const secondStart = longBody.lastIndexOf(longPara);
+  const fullRange = { start: secondStart, end: secondStart + longPara.length };
+  const formattedLong = formatReductionRequestBlock({
+    targetMessageId: "m-long",
+    quote: longPara,
+    range: fullRange,
+    content: "长引用批注",
+  });
+  const parsedLong = parseReductionRequestBlock(formattedLong);
+  assert.ok(parsedLong?.quote.endsWith("…"));
+  assert.deepEqual(findAnchorQuoteRange(longBody, parsedLong.quote, parsedLong.range), fullRange);
+});

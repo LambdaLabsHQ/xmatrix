@@ -131,6 +131,15 @@ const nextConfig: NextConfig = {
         { key: "Referrer-Policy", value: "no-referrer" },
         { key: "Cache-Control", value: "private, no-store" },
       ] })),
+      ...[
+        "/api/xmatrix/relay-v2/message-attachments/product-media",
+        "/api/xmatrix/relay-v2/message-attachments/product-media/stream",
+      ].map(source => ({ source, headers: [
+        // Override the app-wide CSP (`script-src 'unsafe-inline'`) so user-uploaded
+        // attachment bytes proxied from Hub can never execute active content on Web.
+        { key: "Content-Security-Policy", value: "default-src 'none'; sandbox" },
+        { key: "Referrer-Policy", value: "no-referrer" },
+      ] })),
     ];
   },
 };

@@ -109,6 +109,7 @@ export function useChannelInlineComments(options: {
         body,
         attachments && attachments.length > 0 ? { attachments } : {},
         {
+          ...(channel?.id ? { channelId: channel.id } : {}),
           ...(placement.placement === "under"
             ? { underMessageId: placement.anchorId }
             : { afterMessageId: placement.anchorId }),

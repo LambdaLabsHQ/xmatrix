@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The Norn type checker (docs/types.md).
  *

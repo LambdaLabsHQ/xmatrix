@@ -84,7 +84,7 @@ test("keyboard activation keeps mention details open past a pending hover close"
   const dialog = page.getByRole("dialog");
   await expect(chip).toContainText("Failed");
   // Freeze only after bootstrap; then put Enter inside the leave-delay window.
-  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1_000));
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
   await chip.hover();
   await page.clock.runFor(300);
   await expect(dialog).toContainText("No new process was started");
@@ -228,7 +228,7 @@ test("a started summon stays started whatever its Run does next", async ({ page 
   expect(chipStyle.backgroundImage).toBe("none");
   expect(chipStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   expect(chipStyle.boxShadow).toBe("none");
-  expect(chipStyle.borderRadius).toBe("7px");
+  expect(chipStyle.borderRadius).toBe("5px");
   await expect(chip.locator(".app-invocation-spinner")).toHaveCount(0);
   await openChip(chip);
   const dialog = page.getByRole("dialog");
@@ -598,8 +598,14 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
     return [...document.querySelectorAll(".rich-message .app-mention-handoff, " +
       ".rich-message .app-mention-invocation:not(.app-mention-handoff .app-mention-invocation)")].map((chip) => {
       const label = firstText(chip.querySelector(".app-mention-chip-label")!)!;
-      // The prose continuing the sentence starts on the chip's own line.
-      let prose: ChildNode | null = chip.nextSibling;
+      // The prose continuing the sentence starts on the chip's own line; step out of
+      // any inline HAST wrapper span (`data-hast-len`) to reach the following prose sibling.
+      let cursor: Node | null = chip;
+      let prose: ChildNode | null = cursor.nextSibling;
+      while (!prose && cursor?.parentElement?.hasAttribute("data-hast-len")) {
+        cursor = cursor.parentElement;
+        prose = cursor.nextSibling;
+      }
       while (prose && !firstText(prose)) prose = prose.nextSibling;
       const name = chip.textContent?.slice(0, 12);
       if (!prose) return { name, offset: "no prose followed this chip" };
@@ -763,6 +769,9 @@ test("a refusal notice hides environments outside explicit constraints", async (
     launches: [], rejections: [], continuations: [], nextCursor: null,
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const proof = page.getByTestId("routing-decision-proof");
+  await expect(proof).toBeVisible();
+  await proof.locator(":scope > summary").click();
   await expect(page.locator(".app-routing-row")).toHaveCount(1);
   await expect(page.getByText("codex-0", { exact: true })).toHaveCount(0);
   await expect(page.getByText("grok-air")).toBeVisible();
@@ -923,7 +932,7 @@ test("a stop's reason stays prose beside the command chip", async ({ page }) => 
   await expect(chip).toContainText("Stopped");
   await expect(chip).toContainText("@claude:1:stop");
   await expect(chip).not.toContainText("two agents took the same work");
-  await expect(chip.locator("xpath=..")).toContainText("two agents took the same work");
+  await expect(chip.locator("xpath=ancestor::p[1]")).toContainText("two agents took the same work");
   await page.screenshot({ path: "test-results/mention-stop-reason.png" });
 });
 

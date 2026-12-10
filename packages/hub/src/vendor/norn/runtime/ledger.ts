@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
@@ -9,6 +9,9 @@ import { mismatch, mismatchAll, type FormPathError } from "./form.js";
 import { advance, captureValue, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
 import { sha256 } from "./sha256.js";
 import { equal, eventKey, show, text, unit, variant, type Json, type Value } from "./value.js";
+import {
+  canCompactOccurrence,
+} from "./generated/stream_core.js";
 import {
   None as CoreNone,
   Some as CoreSome,
@@ -294,10 +297,11 @@ export function arrivedOccurrences(
   return arrived;
 }
 
-function isCompactableOccurrence(occurrence: Ledger["occurrences"][number] & { outsideEventId?: string }): boolean {
-  if (occurrence.outsideEventId !== undefined) return false;
-  if (occurrence.key.includes('"name":"Holds.members"') || occurrence.key.includes('"name":"notes"')) return false;
-  return true;
+function isProtectedOccurrence(occurrence: Ledger["occurrences"][number] & { outsideEventId?: string }): { isHoldsOrNotes: boolean; isOutside: boolean } {
+  return {
+    isHoldsOrNotes: occurrence.key.includes('"name":"Holds.members"') || occurrence.key.includes('"name":"notes"'),
+    isOutside: occurrence.outsideEventId !== undefined,
+  };
 }
 
 /**
@@ -314,9 +318,10 @@ export function compactConsumedOccurrences(
   let dropCount = 0;
   while (dropCount < ledger.occurrences.length) {
     const occurrence = ledger.occurrences[dropCount]!;
-    if (!isCompactableOccurrence(occurrence)) break;
     const minCursor = reachedStreamCursors.get(occurrence.key);
-    if (minCursor === undefined || base + dropCount >= minCursor) break;
+    if (minCursor === undefined) break;
+    const { isHoldsOrNotes, isOutside } = isProtectedOccurrence(occurrence);
+    if (!canCompactOccurrence(base + dropCount, minCursor, isHoldsOrNotes, isOutside)) break;
     dropCount += 1;
   }
   if (dropCount > 0) {
@@ -425,6 +430,8 @@ export interface PassOptions {
   commit?: boolean;
   /** How long a pass may compute without reaching a wait. */
   steps?: number;
+  /** Optional per-slice VM step quantum (defaults to 10_000); useful for slice-invariance testing. */
+  sliceSteps?: number;
   /**
    * The author's current authority for an effect the ledger does not hold yet
    * (spec §10). Without it, a waited request ends `Revoked` and anything else

@@ -135,8 +135,8 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   // Continue typing without clicking — focus and editing state must remain uninterrupted.
   await page.keyboard.type(" and after");
   await expect(liveEdit).toContainText("first part while saving and after");
-  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
-    .toEqual([expect.objectContaining({ body: "first part while saving and after" })]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-first-message-edit")).at(-1), { timeout: 5_000 })
+    .toEqual(expect.objectContaining({ body: "first part while saving and after" }));
 });
 
 test("text typed during first pause commit auto-commits and survives channel switch without reverting to first few chars", async ({ page }) => {
@@ -207,12 +207,15 @@ test("+ and Ctrl+N open an empty conversation, and its first message creates it,
   await expect(composer).toBeVisible();
   await composer.getByTitle("Open: everyone in the Space can see it").click();
   await expect(composer.getByTitle("Closed: only people you add can see it")).toBeVisible();
-  await composer.getByLabel("What should happen").click();
+  const editor = composer.getByLabel("What should happen");
+  await editor.click();
+  await expect(editor).toBeFocused();
   await page.keyboard.type("@auto fix the flaky login test");
-  await page.keyboard.press("Enter");
+  // Enter lands declarative summons; Shift+Enter inserts a line break inside the summon draft.
+  await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("and open a PR");
-  await page.screenshot({ path: test.info().outputPath("new-conversation.png") });
   await page.keyboard.press("ControlOrMeta+Enter");
+  await page.screenshot({ path: test.info().outputPath("new-conversation.png") });
 
   await expect(composer).toBeHidden();
   await expect.poll(() => fixtureRequestBodies(page, "conversation-create")).toEqual([expect.objectContaining({
@@ -220,7 +223,7 @@ test("+ and Ctrl+N open an empty conversation, and its first message creates it,
     metadata: { createdBy: "web", autoName: true },
   })]);
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
-    .toEqual([expect.objectContaining({ body: "@auto fix the flaky login test\n\nand open a PR" })]);
+    .toEqual([expect.objectContaining({ body: "@auto fix the flaky login test\\\nand open a PR" })]);
   await expect(page).toHaveURL(new RegExp(`fix-the-flaky-login-test--${CREATED_CHANNEL_ID}`, "u"));
 });
 

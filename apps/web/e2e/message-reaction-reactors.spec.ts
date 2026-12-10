@@ -68,8 +68,8 @@ test.describe("desktop", () => {
       { message: { ...plain, reactions: [{ emoji: "👍", reactors: [{ identityId: "user:e2e-user", label: "E2E Tester" }] }] } },
       { method: "POST" },
     );
-    await page.locator(".app-message-timeline").getByText(MESSAGE_BODY).hover();
-    await page.getByRole("button", { name: "React 👍" }).click();
+    await page.locator(".app-message-timeline").getByText(MESSAGE_BODY).click({ button: "right" });
+    await page.getByTestId("block-context-menu").getByRole("button", { name: "React 👍" }).click();
     await expect(page.getByRole("button", { name: "You reacted with 👍" })).toBeVisible();
   });
 

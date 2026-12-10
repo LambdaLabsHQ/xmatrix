@@ -172,6 +172,8 @@ test("product-media stream ticket and stream proxy routes forward Range/query al
   assert.equal(streamUrl.searchParams.get("extra"), null);
   assert.equal(calls[1].streamResponse, true);
   assert.equal(calls[1].skipAuthorization, true);
+  assert.ok(calls[1].responseHeaders.includes("content-security-policy"));
+  assert.ok(calls[1].responseHeaders.includes("content-disposition"));
   assert.deepEqual({ ...calls[1].headers }, { range: "bytes=0-1023" });
   assert.equal(calls[2].method, "HEAD");
   assert.equal(calls[2].skipAuthorization, true);

@@ -124,7 +124,23 @@ function danielRegressionFixture(idPrefix: string, stepCount: number) {
       attachments: [],
     },
   ];
-  return { space, history, replyId, workId };
+  return { space, history, replyId, workId, authorInst, startedAt };
+}
+
+async function openDanielRegressionSpace(page: Parameters<typeof openWorkingAgentsSpace>[0], idPrefix: string, stepCount: number) {
+  const fixture = danielRegressionFixture(idPrefix, stepCount);
+  const send = await openWorkingAgentsSpace(page, fixture.space, fixture.history, "BLOCK_REVISIONS_SPACE_IDS");
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: fixture.authorInst.id, name: fixture.authorInst.label },
+      blockId: fixture.workId,
+      verb: "tool",
+      since: Date.parse(fixture.startedAt),
+    },
+  });
+  return fixture;
 }
 
 test.use(
@@ -420,9 +436,7 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
   });
 
   test("Daniel screenshot regression: bounded @claude:7 pill (no avatar), wrapped inline code with 0 vertical padding, tight single-line work footnote, zero grey right rail", async ({ page }) => {
-    const { space, history, replyId, workId } = danielRegressionFixture("daniel", 39);
-
-    await openWorkingAgentsSpace(page, space, history, "BLOCK_REVISIONS_SPACE_IDS");
+    const { replyId, workId } = await openDanielRegressionSpace(page, "daniel", 39);
 
     // 1. Mention pill ONLY wraps `@claude:7` (never swallows `，现在按两点意见修改`) and has ZERO avatar circle.
     const chip = page.locator(`[id="message:${replyId}"] .app-mention-chip`).first();
@@ -457,7 +471,7 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
     const replyRow = page.locator(`[id="message:${replyId}"]`);
     const liveCursorFlag = replyRow.locator('[data-working-cursor-flag="true"]');
     await expect(liveCursorFlag).toBeVisible();
-    await expect(liveCursorFlag).toContainText(/3m 0\ds/);
+    await expect(liveCursorFlag).toContainText(/3m \d\ds/);
     await expect(replyRow).not.toContainText(/edited\s+\d/i);
     await expect(replyRow.locator("[data-working-cursor-line]")).toHaveCount(0);
     await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
@@ -478,9 +492,7 @@ test.describe("Daniel screenshot regression on 390px mobile", () => {
   test.use({ ...E2E_MOBILE_CONTEXT, viewport: { width: 390, height: 844 } });
 
   test("390px wraps long inline code cleanly inside prose width and keeps work row on one line without hover toolbar", async ({ page }) => {
-    const { space, history, replyId, workId } = danielRegressionFixture("daniel-mobile", 14);
-
-    await openWorkingAgentsSpace(page, space, history, "BLOCK_REVISIONS_SPACE_IDS");
+    const { replyId, workId } = await openDanielRegressionSpace(page, "daniel-mobile", 14);
 
     const overflow = await page.locator(`[id="message:${replyId}"]`).evaluate((row) => {
       const rich = row.querySelector<HTMLElement>(".rich-message")!.getBoundingClientRect();

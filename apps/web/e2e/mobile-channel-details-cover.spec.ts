@@ -12,6 +12,19 @@ test("the conversation under the phone's Channel details sheet stops animating a
   const messages = channelHistory(60, "c-message", (row) => `Row ${row}: **status**`);
   const send = await openWorkingAgentsSpace(page, space, messages, "Row 60:");
   await conversationOpened(page);
+  const instance = space.agents[0]!.instances[0]!;
+  send({
+    type: "working_presence",
+    channelId: space.channelId(0),
+    record: {
+      actor: { kind: "agent", id: instance.id, name: instance.label },
+      blockId: "c-message-60",
+      verb: "editing",
+      since: Date.now() - 2_000,
+      selectionStart: 0,
+      selectionEnd: 0,
+    },
+  });
   const surface = page.locator(".app-message-surface");
   const runningUnder = () => surface.evaluate((element) => element.getAnimations({ subtree: true })
     .filter((animation) => animation.playState === "running").length);

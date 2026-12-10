@@ -198,6 +198,15 @@ export function useChannelHistoryWarmup(input: {
               if (pages === null) {
                 batchSupportedRef.current = false;
                 for (const id of batch) queue.attempts.delete(id);
+                const extraLanes = warmupDispatchCount({
+                  eligibleCount: HISTORY_WARMUP_CONCURRENCY,
+                  inFlight: queue.lanes,
+                  maxConcurrency: HISTORY_WARMUP_CONCURRENCY,
+                  maxChannels: HISTORY_WARMUP_CHANNELS,
+                });
+                for (let i = 0; i < extraLanes && !signal.aborted; i += 1) {
+                  void readLane();
+                }
                 continue;
               }
               for (const id of batch) {

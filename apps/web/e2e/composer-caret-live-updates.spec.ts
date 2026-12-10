@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { expectDraft } from "./composer-draft";
+import { fixtureRule } from "./in-page-api-fixtures";
 import { E2E_MOBILE_CONTEXT } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
@@ -36,6 +37,12 @@ test.describe("phone", () => {
     const space = workingAgentsSpace(80, "under");
     const send = await openWorkingAgentsSpace(page, space, channelHistory(3, "under-h", (row) => `history row ${row}`),
       "history row 3");
+    await fixtureRule(page, {
+      id: "caret-hold-send",
+      pattern: "**/api/xmatrix/channels/*/messages",
+      method: "POST",
+      responder: { kind: "deferred", status: 200, body: {} },
+    });
     await page.getByRole("button", { name: "Back to channels" }).tap();
     await page.locator(".app-mobile-chat-row").filter({ hasText: "general" }).first().tap();
     await expect(page.locator(".app-message-timeline").getByText("history row 3")).toBeVisible();

@@ -16,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -291,6 +292,21 @@ export function toCursorFlagActor(cursor: BlockAttachedCursorItem): CursorFlagCl
 
 const NO_STOPS: readonly SerializedAgentStop[] = [];
 
+export const LiveBlockEditorWithCompose = function LiveBlockEditorWithCompose(
+  props: Omit<ComponentProps<typeof LiveBlockEditor>, "completion" | "mentionCandidates" | "onUploadFile" | "onUploadImage">,
+) {
+  const composeContext = useContext(DocumentComposeContext);
+  return (
+    <LiveBlockEditor
+      {...props}
+      completion={composeContext?.completion}
+      mentionCandidates={composeContext?.mentionCandidates}
+      onUploadFile={composeContext?.uploadInlineImage}
+      onUploadImage={composeContext?.uploadInlineImage}
+    />
+  );
+};
+
 export const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
@@ -444,7 +460,6 @@ export const MessageRow = memo(function MessageRow({
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
-  const composeContext = useContext(DocumentComposeContext);
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
@@ -523,12 +538,17 @@ export const MessageRow = memo(function MessageRow({
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
   // Unified `block_stream_v1` monotonic lattice overlay (single-writer DO truth).
-  const blockStreamView = resolveBlockStreamView(
-    useBlockStreamEntry(!liveEditActive ? message.messageId : undefined),
-    message.entityVersion,
-  );
+  const blockStreamEntry = useBlockStreamEntry(!liveEditActive ? message.messageId : undefined);
+  const blockStreamView = resolveBlockStreamView(blockStreamEntry, message.entityVersion);
+  const blockStreamHandoffBody = !blockStreamView
+    && blockStreamEntry?.status === "persisted"
+    && blockStreamEntry.body.length > 0
+    && message.body.length === 0
+    ? blockStreamEntry.body
+    : undefined;
   const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
   const rawMessageBody = blockStreamView?.text
+    ?? blockStreamHandoffBody
     ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
     ?? optimisticCrdtBody
     ?? message.body;
@@ -1800,7 +1820,7 @@ export const MessageRow = memo(function MessageRow({
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
           <div className="relative" {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}>
-            <LiveBlockEditor
+            <LiveBlockEditorWithCompose
               key={`${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
@@ -1822,7 +1842,6 @@ export const MessageRow = memo(function MessageRow({
               }}
               existingAttachments={buildLiveBlockExistingAttachments(message.attachments, mediaStore)}
               renderExistingAttachment={renderInlineAttachment}
-              completion={composeContext?.completion}
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
@@ -1839,12 +1858,9 @@ export const MessageRow = memo(function MessageRow({
                     },
                   }
                 : undefined}
-              mentionCandidates={composeContext?.mentionCandidates}
               readGitHubFile={readGitHubFile}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
-              onUploadFile={composeContext?.uploadInlineImage}
-              onUploadImage={composeContext?.uploadInlineImage}
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);

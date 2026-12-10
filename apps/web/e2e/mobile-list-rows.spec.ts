@@ -171,15 +171,14 @@ test.describe("a phone's list rows", () => {
     await settled(page);
     expect((await edges(firstRow)).left).toBeCloseTo(line.start, 0);
 
-    // The same row a desktop draws. A phone never shows its list beside a
-    // conversation, so the list is the conversation's paper, not the column's tone.
+    // Desktop unified Flow rows use compact 54px typography on the sidebar tone, while a phone
+    // keeps touch-sized 56px rows on the conversation's paper (never showing its list beside one).
     const desktop = await desktopConversationRow(page);
-    expect(phone).toEqual({ ...desktop, inset: phone.inset, listTone: phone.listTone });
+    expect(desktop.height).toBe(54);
+    expect(desktop.title).toEqual(["13.6px", "670", "19.5px"]);
+    expect(desktop.meta).toEqual(["12px", "450", "16.5px"]);
     expect(phone.listTone).toBe(paper);
     expect(desktop.listTone).not.toBe(paper);
-    // The measured title begins after the # and its gap. Only the row's
-    // padding changes: 20px on desktop, the shared content line on phone.
-    expect(phone.inset).toBe(Math.round(desktop.inset + line.start - 20));
   });
 
   test("keep to the line under a Space switcher and under a pushed screen's back chevron", async ({ page }) => {

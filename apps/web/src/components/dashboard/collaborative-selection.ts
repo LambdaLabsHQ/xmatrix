@@ -283,7 +283,21 @@ function collectVisibleRuns(
 ): void {
   if (!Array.isArray(node.children)) return;
   let nextInherited = inheritedRaw;
-  if (node.type === "element" && node.tagName === "code") {
+  if (node.type === "element" && node.tagName === "pre") {
+    const elStart = node.position?.start?.offset;
+    const elEnd = node.position?.end?.offset;
+    if (rawSource && typeof elStart === "number" && typeof elEnd === "number" && elEnd > elStart) {
+      const codeText = collectVisibleHastText(node);
+      if (codeText.length > 0) {
+        const idx = rawSource.indexOf(codeText, elStart);
+        if (idx >= elStart && idx + codeText.length <= elEnd) {
+          nextInherited = { start: idx, end: idx + codeText.length };
+        } else {
+          nextInherited = { start: elStart, end: elEnd };
+        }
+      }
+    }
+  } else if (node.type === "element" && node.tagName === "code") {
     const elStart = node.position?.start?.offset;
     const elEnd = node.position?.end?.offset;
     if (typeof elStart === "number" && typeof elEnd === "number" && elEnd > elStart) {
@@ -330,6 +344,15 @@ function mapRawRangeFromAstRuns(
   return Number.isFinite(mappedStart) && mappedEnd > mappedStart ? { start: mappedStart, end: mappedEnd } : null;
 }
 
+function normalizeRawOffsetForLf(raw: string, offset: number): number {
+  const clamped = Math.max(0, Math.min(raw.length, offset));
+  let crlfCount = 0;
+  for (let i = 0; i < clamped; i += 1) {
+    if (raw.charCodeAt(i) === 13 && raw.charCodeAt(i + 1) === 10) crlfCount += 1;
+  }
+  return clamped - crlfCount;
+}
+
 /**
  * Wraps every rendered text slice covered by one or more non-empty collaborator
  * selections or comment anchors in a translucent `<span>` and injects in-flow
@@ -351,16 +374,28 @@ export function applyCollaborativeSelectionsToHast(
   },
 ): boolean {
   if (selections.length === 0) return false;
+  const rawSourceInput = options?.rawSource;
+  const hasCrlf = Boolean(rawSourceInput && rawSourceInput.includes("\r"));
+  const normalizedRawSource = hasCrlf && rawSourceInput ? rawSourceInput.replace(/\r\n?/gu, "\n") : rawSourceInput;
+  const mapRawToLf = (range: { readonly start: number; readonly end: number }) =>
+    hasCrlf && rawSourceInput
+      ? {
+          start: normalizeRawOffsetForLf(rawSourceInput, range.start),
+          end: normalizeRawOffsetForLf(rawSourceInput, range.end),
+        }
+      : range;
+
   const expectedAnchors: ExpectedCommentAnchor[] = [];
   const seenAnchorIds = new Set<string>();
   for (const selection of selections) {
     if (selection.kind === "anchor" && selection.commentId && !seenAnchorIds.has(selection.commentId)) {
       seenAnchorIds.add(selection.commentId);
       const validRaw = normalizeSelectionRange(selection.start, selection.end);
+      const lfRaw = validRaw ? mapRawToLf(validRaw) : null;
       expectedAnchors.push({
         id: selection.commentId,
-        rawStart: validRaw ? validRaw.start : 0,
-        rawEnd: validRaw ? validRaw.end : 0,
+        rawStart: lfRaw ? lfRaw.start : 0,
+        rawEnd: lfRaw ? lfRaw.end : 0,
       });
     }
   }
@@ -375,19 +410,20 @@ export function applyCollaborativeSelectionsToHast(
   }
 
   const visibleRuns: VisibleHastRun[] = [];
-  collectVisibleRuns(tree, visibleRuns, { offset: 0 }, options?.rawSource);
+  collectVisibleRuns(tree, visibleRuns, { offset: 0 }, normalizedRawSource);
   const hasAstPositions = visibleRuns.some((run) => run.rawStart !== undefined && run.rawEnd !== undefined);
 
   const mappedRanges: CollaborativeSelectionRange[] = [];
   for (const selection of selections) {
     const validRaw = normalizeSelectionRange(selection.start, selection.end);
     if (!validRaw) continue;
-    const astMapped = options?.rawSource && hasAstPositions
-      ? mapRawRangeFromAstRuns(visibleRuns, validRaw.start, validRaw.end)
+    const lfRaw = mapRawToLf(validRaw);
+    const astMapped = normalizedRawSource && hasAstPositions
+      ? mapRawRangeFromAstRuns(visibleRuns, lfRaw.start, lfRaw.end)
       : null;
-    const mapped = astMapped ?? (options?.rawSource && options.mapRawRange
-      ? options.mapRawRange(options.rawSource, renderedText, validRaw.start, validRaw.end)
-      : validRaw);
+    const mapped = astMapped ?? (normalizedRawSource && options?.mapRawRange
+      ? options.mapRawRange(normalizedRawSource, renderedText, lfRaw.start, lfRaw.end)
+      : lfRaw);
     const clamped = normalizeSelectionRange(mapped.start, mapped.end, totalRendered);
     if (!clamped) continue;
     mappedRanges.push({ ...selection, start: clamped.start, end: clamped.end });
