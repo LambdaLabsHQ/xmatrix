@@ -662,6 +662,31 @@ test("GitHub slip folding keeps the newest bottom entries visible and collapses 
   expect(times).toEqual([at(11), at(12), at(13), at(14)]);
 });
 
+async function expectRunningCommitWorkflow(
+  page: Page,
+  commitSha: string,
+  expectedRunRows: number,
+  expectedRunTitle: string,
+) {
+  const run = page.locator("[data-workflow-run='running']");
+  await expect(run).toHaveCount(1);
+  await expect(run).toContainText(`Commit ${commitSha}`);
+  await expect(run).toContainText("运行中");
+  await expect(run.locator("svg[data-ci='running']")).toHaveCount(1);
+  await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
+  await expect(run.locator(".app-connector-receipt-detail")).toContainText(expectedRunTitle);
+  await expect(run.locator(".app-connector-receipt-detail .app-ci-spinner")).toHaveCount(1);
+
+  // Workflow run rows stay single-line aligned (run number and status never wrap below a long workflow title).
+  const singleLineRows = await run.locator(".app-connector-receipt-detail > div").evaluateAll((rows) =>
+    rows.map((row) => row.getBoundingClientRect().height));
+  expect(singleLineRows.length).toBe(expectedRunRows);
+  for (const height of singleLineRows) {
+    expect(height).toBeLessThan(30);
+  }
+  return run;
+}
+
 test("a running commit workflow spins its GitHub slip mark like GitHub's pending check", async ({ page }) => {
   sequence = 0;
   const repo = "LambdaLabsHQ/xmatrix";
@@ -704,22 +729,7 @@ test("a running commit workflow spins its GitHub slip mark like GitHub's pending
     updatedAt: at(11),
   }, messages);
 
-  const run = page.locator("[data-workflow-run='running']");
-  await expect(run).toHaveCount(1);
-  await expect(run).toContainText("Commit f497a8d");
-  await expect(run).toContainText("运行中");
-  await expect(run.locator("svg[data-ci='running']")).toHaveCount(1);
-  await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
-  await expect(run.locator(".app-connector-receipt-detail")).toContainText("Production Release train from f497a8d");
-  await expect(run.locator(".app-connector-receipt-detail .app-ci-spinner")).toHaveCount(1);
-
-  // Workflow run rows stay single-line aligned (run number and status never wrap below a long workflow title).
-  const singleLineRows = await run.locator(".app-connector-receipt-detail > div").evaluateAll((rows) =>
-    rows.map((row) => row.getBoundingClientRect().height));
-  expect(singleLineRows.length).toBe(2);
-  for (const height of singleLineRows) {
-    expect(height).toBeLessThan(30);
-  }
+  await expectRunningCommitWorkflow(page, "f497a8d", 2, "Production Release train from f497a8d");
 });
 
 test("running commit workflow row and attached live status cursor keep crisp alignment and full agent label", async ({ page }) => {
@@ -863,18 +873,12 @@ test("running commit workflow row and attached live status cursor keep crisp ali
     anchorMessageId: "app:github:commit:lambdalabshq/nomadcafe@0bce9ea:channel-general",
   });
 
-  const run = page.locator("[data-workflow-run='running']");
-  await expect(run).toBeVisible();
-  await expect(run).toContainText("Commit 0bce9ea");
-  await expect(run).toContainText("运行中");
-  await expect(run.locator("svg[data-ci='running']")).toHaveCount(1);
-  await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
-
-  // Even with a long commit-titled workflow name, the sub-row stays single-line with no orphaned #1846 line wrap.
-  const subRowHeight = await run.locator(".app-connector-receipt-detail > div").first().evaluate(
-    (el) => el.getBoundingClientRect().height,
+  await expectRunningCommitWorkflow(
+    page,
+    "0bce9ea",
+    1,
+    "feat(photos): auto-queue unreviewed pending photos for AI moderation",
   );
-  expect(subRowHeight).toBeLessThan(30);
 
   // Attached live cursor keeps the full agent label (never crushed to `anti...`) and strips raw `status · ` prefix.
   const flag = page.locator('[data-working-cursor-flag="true"]').first();
