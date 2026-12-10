@@ -133,3 +133,33 @@ test("iOS WKWebView thermal boundaries eliminate backdrop blur, idle 120Hz anima
 
   assert.match(read("components/dashboard/workspace-shell-view.tsx"), /statusLive:\s*statusLive\s*&&\s*allowNativeStatusPulse/u, "WorkspaceShellView must suppress native UITabBar 30Hz status pulse animation on iOS via Z3-proved thermal policy");
 });
+
+test("iOS thermal/bandwidth boundaries eliminate hidden-pane HTTP storms, unviewed connector prefetches, 120Hz stream flushes, and redundant radio pings", () => {
+  const humanRelay = read("components/dashboard/human-relay.ts");
+  assert.match(humanRelay, /refetchType:\s*onFleetView\s*\?\s*"active"\s*:\s*"none"/u, "registration_quota must not trigger active HTTP refetches outside Fleet views");
+  assert.match(humanRelay, /refetchType:\s*onPagesView\s*\?\s*"active"\s*:\s*"none"/u, "page-tree-agents invalidation must not trigger active HTTP refetches outside Pages view");
+  assert.match(humanRelay, /selected\s*&&\s*tokenRef\.current\s*&&\s*hasMissingPrivateConnectorResults/u, "channel_message_received must only prefetch private connector results for the selected channel");
+
+  const pageTree = read("components/pages/page-tree-panel.tsx");
+  assert.match(pageTree, /usePageAgents\(spaceId,\s*token,\s*\{\s*live:\s*paneActive,\s*enabled:\s*paneActive\s*\}\)/u, "PageTreePanel must gate usePageAgents on paneActive");
+
+  const fleetView = read("components/dashboard/fleet-view.tsx");
+  assert.match(fleetView, /useInstalledHarnesses\(spaceId,\s*token,\s*currentUserId,\s*paneActive\)/u, "FleetView must gate useInstalledHarnesses on paneActive");
+  assert.match(fleetView, /useAgentRegistrationCatalog\(spaceId\s*\?\?\s*"",\s*token\s*\?\?\s*"",\s*ready\s*&&\s*paneActive/u, "FleetView must gate useAgentRegistrationCatalog on paneActive");
+
+  const instanceLive = read("components/dashboard/instance-live-store.ts");
+  assert.match(instanceLive, /streamCoalesceMs\s*>\s*16/u, "scheduleAnimationFlush must coalesce iOS streaming flushes instead of waking 120Hz rAF");
+
+  const channelLive = read("components/dashboard/use-channel-live.ts");
+  assert.match(channelLive, /xmatrix:native-suspend/u, "useChannelLiveWatch must pause channel live watch on xmatrix:native-suspend");
+
+  const hubDigest = fs.readFileSync(path.join(webSrc, "../../../packages/hub/src/runtime-transport/human-presence-digest.ts"), "utf8");
+  assert.match(hubDigest, /discard\(socket:\s*WebSocket\)/u, "Hub presence digest must discard pending unfocused timers when mobile focuses a channel");
+
+  const hubPort = fs.readFileSync(path.join(webSrc, "../../../packages/hub/src/runtime-transport/human-port.ts"), "utf8");
+  assert.match(hubPort, /iosHubMobileFanoutPolicy\(/u, "Hub must enforce the Z3-proved iosHubMobileFanoutPolicy for mobile sockets");
+  assert.match(hubPort, /if \(!fanout\.deliverUnfocusedPresence\) continue;/u, "Hub must drop unfocused presence/activity for focused mobile sockets");
+  assert.match(hubPort, /if \(!fanout\.deliverMessageUpdate\) continue;/u, "Hub must drop unfocused edit-only Markdown bodies for mobile sockets");
+
+  assert.match(humanRelay, /patchRegistrationCatalogQuota\(/u, "human-relay must patch agent-registration-catalog in place from WS registration_quota frames (0 HTTP GET)");
+});

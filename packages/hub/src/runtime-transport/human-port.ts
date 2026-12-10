@@ -48,6 +48,7 @@ import {
 import type { HumanProjectionPublishResult, HumanProjectionSender, HumanProjectionSession } from "../connections/human/registry";
 import { publishHumanChannelCatalogChangedToSessions, publishHumanTraceAccessToSessions, publishHumanWorkspaceResourceChangedToSessions } from "../connections/human/registry";
 import { RuntimeSocketState } from "./ordered-socket-dispatch";
+import { iosHubMobileFanoutPolicy } from "@xmatrix/core-mbt";
 import { HumanPresenceDigests } from "./human-presence-digest";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
 import {
@@ -71,6 +72,19 @@ type AuthorityOutput = HumanServerMessage | readonly HumanServerMessage[] | unde
 const TRY_AGAIN_LATER_CLOSE_CODE = 1013;
 /** How long a refused sign-in's socket stays open, bounding how fast a client that redials only on close can retry. */
 const REFUSED_SIGN_IN_CLOSE_DELAY_MS = 30_000;
+
+/** Mobile clients (iOS/Android) show one surface at a time with no desktop sidebar. */
+function isMobileHumanSession(session: HumanRuntimeSession): boolean {
+  return session.platform === "ios" || session.platform === "android";
+}
+
+/** User-level observable events that remain relevant on mobile even outside the focused channel. */
+function isMobileGlobalAttentionEvent(type: string | undefined): boolean {
+  return type === "channel_mention"
+    || type === "channel_attention_updated"
+    || type === "agent_spawn_started"
+    || type === "agent_spawn_finished";
+}
 
 export interface HumanAuthorityAuthentication {
   user: HumanUser;
@@ -341,7 +355,17 @@ export class HumanRuntimeTransport {
         if (card) this.sockets.send(socket, card);
         if (channel && session.presenceCoverage) this.sockets.send(socket, channel);
       } else if (card) {
-        this.presenceDigests.add(socket, card.agent);
+        // Z3-proved mobile fanout policy: drop unfocused presence completely while
+        // focused inside a channel (0 bytes, 0 radio wakeups); coalesce at 5s on Flow list.
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: false,
+          isEditOnlyUpdate: false,
+          isUserAttentionEvent: false,
+        });
+        if (!fanout.deliverUnfocusedPresence) continue;
+        this.presenceDigests.add(socket, card.agent, fanout.digestIntervalMs);
       }
     }
     return delivered;
@@ -369,11 +393,39 @@ export class HumanRuntimeTransport {
       if (session.user.id !== userId || !humanSessionAcceptsFrame(session, message)) continue;
       if (message.type === "instance_activity" && session.presenceDigest) {
         const focused = message.activities.filter(activity => activity.channelId === session.focusedChannelId);
-        for (const activity of message.activities) {
-          if (activity.channelId !== session.focusedChannelId) this.presenceDigests.addActivity(socket, activity);
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: false,
+          isEditOnlyUpdate: false,
+          isUserAttentionEvent: false,
+        });
+        if (fanout.deliverUnfocusedPresence) {
+          for (const activity of message.activities) {
+            if (activity.channelId !== session.focusedChannelId) {
+              this.presenceDigests.addActivity(socket, activity, fanout.digestIntervalMs);
+            }
+          }
         }
-        if (focused.length) this.sockets.send(socket, { type: "instance_activity", activities: focused });
-      } else this.sockets.send(socket, message);
+        if (focused.length) {
+          this.sockets.send(socket, { type: "instance_activity", activities: focused });
+          delivered = true;
+        } else if (fanout.deliverUnfocusedPresence) {
+          delivered = true;
+        }
+        continue;
+      }
+      if (message.type === "observable_event" && message.event.channelId) {
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: message.event.channelId === session.focusedChannelId,
+          isEditOnlyUpdate: false,
+          isUserAttentionEvent: isMobileGlobalAttentionEvent(message.event.type),
+        });
+        if (!fanout.deliverObservableEvent) continue;
+      }
+      this.sockets.send(socket, message);
       delivered = true;
     }
     return delivered;
@@ -423,6 +475,22 @@ export class HumanRuntimeTransport {
       matched += 1;
       try {
         const outbound = humanChannelDeliveryFrame(input, session.user.id)!;
+        // Z3-proved mobile fanout policy: edit/move updates carry zero notifications
+        // and zero unread state, so drop unfocused Markdown edit bodies on mobile.
+        const isEditOnlyUpdate =
+          outbound.type === "channel_message_updated"
+          && !outbound.message.deletedAt
+          && !outbound.message.recalledAt;
+        if (isEditOnlyUpdate) {
+          const fanout = iosHubMobileFanoutPolicy({
+            isMobile: isMobileHumanSession(session),
+            hasFocusedChannel: session.focusedChannelId !== null,
+            sameChannel: outbound.channelId === session.focusedChannelId,
+            isEditOnlyUpdate: true,
+            isUserAttentionEvent: false,
+          });
+          if (!fanout.deliverMessageUpdate) continue;
+        }
         this.sockets.send(socket, outbound);
         delivered += 1;
       } catch {
@@ -586,6 +654,9 @@ export class HumanRuntimeTransport {
       const output = await this.backend.focusChannel(session, message, sendIfCurrent);
       if (!sameFocus) {
         session.focusedChannelId = nextFocusedChannelId;
+        if (isMobileHumanSession(session) && nextFocusedChannelId !== null) {
+          this.presenceDigests.discard(ws);
+        }
         this.dirtyAttachments.add(ws);
       }
       this.sockets.sendOutput(ws, output);

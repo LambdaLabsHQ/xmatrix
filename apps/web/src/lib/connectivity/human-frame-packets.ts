@@ -20,17 +20,38 @@ export function isDeferredHumanFrame(value: unknown): boolean {
 }
 
 export const HUMAN_PACKET_MS = 16;
+/** Z3-proved iOS WS packet coalescing floor (`ws_packet_coalesce_ms >= 100`). */
+export const IOS_HUMAN_PACKET_MS = 100;
 const MAX_PACKET_FRAMES = 256;
 const MAX_PACKET_CHARACTERS = 1_048_576;
+
+/**
+ * Returns the deferred-frame coalescing window for the current JS context
+ * (works both on the main thread and inside Dedicated/Shared Web Workers):
+ * 100 ms (10 Hz) on iOS WKWebView/Safari to cut main-thread & radio wakeups by
+ * 6.25x, 16 ms (60 Hz) on desktop. Control frames and chat messages still flush
+ * immediately at 0 ms.
+ */
+export function resolveHumanPacketMs(explicitMs?: number): number {
+  if (typeof explicitMs === "number" && explicitMs > 0) return explicitMs;
+  if (typeof document !== "undefined" && document.documentElement?.getAttribute("data-desktop-platform") === "ios") {
+    return IOS_HUMAN_PACKET_MS;
+  }
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  if (/\b(iPhone|iPad|iPod)\b/u.test(ua)) return IOS_HUMAN_PACKET_MS;
+  return HUMAN_PACKET_MS;
+}
 
 /** Lossless FIFO packets. A control frame flushes earlier state and itself at once. */
 export function createHumanFramePackets(options: {
   deliver: (frames: ParsedSocketFrame[]) => void;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
+  packetMs?: number;
 }) {
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
   const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+  const packetMs = resolveHumanPacketMs(options.packetMs);
   let frames: ParsedSocketFrame[] = [];
   let characters = 0;
   let timer: unknown = null;
@@ -65,7 +86,7 @@ export function createHumanFramePackets(options: {
         || frames.length >= MAX_PACKET_FRAMES || characters >= MAX_PACKET_CHARACTERS) {
         flush();
       } else if (timer === null) {
-        timer = setTimer(flush, HUMAN_PACKET_MS);
+        timer = setTimer(flush, packetMs);
       }
     },
     flush,
