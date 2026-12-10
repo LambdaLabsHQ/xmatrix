@@ -15,7 +15,9 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   agentFailureEvidence,
+  compactMessageBodyPreview,
   genericConnectorEventCard,
+  inlinePreviewSegments,
   landedCommandProjection,
   launchRejectionNoticeOf,
   legacyConnectorEventCard,
@@ -116,6 +118,8 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   });
   assert.equal(connectorCard.title.en, "Deployment");
   assert.equal(legacyConnectorEventCard("app:vercel", `**Vercel** — ${tabs}a\rx`), undefined);
+  assert.equal(compactMessageBodyPreview(`--- | ---${tabs}x`), "--- | --- x");
+  assert.equal(inlinePreviewSegments(`# a${tabs}x`).length, 1);
   assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
   assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
   assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);
