@@ -35,7 +35,7 @@ function makeLaunch(overrides = {}) {
       runStatus: "starting",
       phase: "spawning",
       updatedAt: "2026-12-10T19:40:01.000Z",
-      hostName: "srv2018194",
+      hostName: "build-box",
     },
     ...overrides,
   };
