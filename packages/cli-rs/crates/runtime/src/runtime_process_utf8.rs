@@ -1011,6 +1011,8 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
                     pull_request,
                     wait: true,
                     timeout,
+                    under,
+                    after,
                 },
         }) => {
             let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
@@ -1023,6 +1025,8 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
                 &channel_id,
                 &pull_request,
                 std::time::Duration::from_secs(timeout.max(1) * 60),
+                under.as_deref(),
+                after.as_deref(),
             )
             .await
         }

@@ -1528,12 +1528,21 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             pull_request,
             wait,
             timeout,
+            under,
+            after,
         } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             if !wait {
-                return cmd_channel_subscribe(hub_url, token, &channel_id, &pull_request)
-                    .await
-                    .map(|_| ());
+                return cmd_channel_subscribe(
+                    hub_url,
+                    token,
+                    &channel_id,
+                    &pull_request,
+                    under.as_deref(),
+                    after.as_deref(),
+                )
+                .await
+                .map(|_| ());
             }
             let token = token.to_string();
             subscription_wait::cmd_channel_subscribe_wait(
@@ -1542,6 +1551,8 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
                 &channel_id,
                 &pull_request,
                 std::time::Duration::from_secs(timeout.max(1) * 60),
+                under.as_deref(),
+                after.as_deref(),
             )
             .await
         }
@@ -1911,14 +1922,57 @@ pub(crate) enum Subscribed {
     Completed(String),
 }
 
+pub(crate) fn build_subscribe_payload(
+    url: &str,
+    under: Option<&str>,
+    after: Option<&str>,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({ "url": url.trim() });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(anchor) = under.map(str::trim).filter(|v| !v.is_empty()) {
+            obj.insert("underMessageId".into(), serde_json::json!(anchor));
+        } else if let Some(anchor) = after.map(str::trim).filter(|v| !v.is_empty()) {
+            obj.insert("afterMessageId".into(), serde_json::json!(anchor));
+        }
+    }
+    payload
+}
+
+pub(crate) fn format_subscription_placement_note(answer: &serde_json::Value) -> String {
+    match (
+        answer["blockMessageId"].as_str().filter(|v| !v.is_empty()),
+        answer["underMessageId"].as_str().filter(|v| !v.is_empty()),
+        answer["afterMessageId"].as_str().filter(|v| !v.is_empty()),
+    ) {
+        (Some(block_id), Some(anchor), _) => {
+            format!(" [block {block_id}, under {anchor}]")
+        }
+        (Some(block_id), None, Some(anchor)) => {
+            format!(" [block {block_id}, after {anchor}]")
+        }
+        (Some(block_id), None, None) => format!(" [block {block_id}]"),
+        _ => String::new(),
+    }
+}
+
 pub(crate) async fn cmd_channel_subscribe(
     hub_url: &str,
     token: &str,
     channel_id: &str,
     pull_request: &str,
+    under: Option<&str>,
+    after: Option<&str>,
 ) -> error::Result<Subscribed> {
     if is_workflow_run_url(pull_request) {
-        return cmd_channel_subscribe_workflow_run(hub_url, token, channel_id, pull_request).await;
+        return cmd_channel_subscribe_workflow_run(
+            hub_url,
+            token,
+            channel_id,
+            pull_request,
+            under,
+            after,
+        )
+        .await;
     }
     let answer: serde_json::Value = http::request_json(
         &with_route(
@@ -1930,7 +1984,7 @@ pub(crate) async fn cmd_channel_subscribe(
         ),
         "POST",
         Some(token),
-        Some(serde_json::json!({ "url": pull_request.trim() })),
+        Some(build_subscribe_payload(pull_request, under, after)),
     )
     .await?;
     let name = format!(
@@ -1938,10 +1992,11 @@ pub(crate) async fn cmd_channel_subscribe(
         answer["repository"].as_str().unwrap_or_default(),
         answer["number"]
     );
+    let placement_note = format_subscription_placement_note(&answer);
     match answer["subscription"].as_str() {
         Some("subscribed") => {
             println!(
-                "{} Subscribed to {name}: its CI verdict, reviews, comments and merge arrive in this conversation",
+                "{} Subscribed to {name}{placement_note}: its CI verdict, reviews, comments and merge arrive in this conversation",
                 "✓".green().bold()
             );
             Ok(Subscribed::Pending)
@@ -1962,6 +2017,8 @@ async fn cmd_channel_subscribe_workflow_run(
     token: &str,
     channel_id: &str,
     run_url: &str,
+    under: Option<&str>,
+    after: Option<&str>,
 ) -> error::Result<Subscribed> {
     let answer: serde_json::Value = http::request_json(
         &with_route(
@@ -1973,7 +2030,7 @@ async fn cmd_channel_subscribe_workflow_run(
         ),
         "POST",
         Some(token),
-        Some(serde_json::json!({ "url": run_url.trim() })),
+        Some(build_subscribe_payload(run_url, under, after)),
     )
     .await?;
     let name = match answer["name"].as_str().filter(|name| !name.is_empty()) {
@@ -1988,10 +2045,11 @@ async fn cmd_channel_subscribe_workflow_run(
             answer["runId"]
         ),
     };
+    let placement_note = format_subscription_placement_note(&answer);
     match answer["subscription"].as_str() {
         Some("subscribed") => {
             println!(
-                "{} Subscribed to {name}: its verdict arrives in this conversation when it completes",
+                "{} Subscribed to {name}{placement_note}: its verdict arrives in this conversation when it completes",
                 "✓".green().bold()
             );
             Ok(Subscribed::Pending)

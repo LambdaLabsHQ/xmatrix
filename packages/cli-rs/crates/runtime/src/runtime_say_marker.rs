@@ -947,14 +947,39 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
     let (action, mut tail) = next_word(rest)?;
     match action {
         "subscribe" => {
-            let (url, channel) = parse_key_and_channel(
-                tail.split_ascii_whitespace(),
-                "url:",
-                |val| val.starts_with("https://"),
-            )?;
+            let mut url = None;
+            let mut channel = None;
+            let mut under = None;
+            let mut after = None;
+            for token in tail.split_ascii_whitespace() {
+                if let Some(val) = token.strip_prefix("url:") {
+                    if url.is_some() || !val.starts_with("https://") {
+                        return None;
+                    }
+                    url = Some(val.to_string());
+                } else if let Some(val) = token.strip_prefix("channel:") {
+                    if channel.is_some() || !is_identifier(val, MAX_CHANNEL_ID) {
+                        return None;
+                    }
+                    channel = Some(val.to_string());
+                } else if let Some(val) = token.strip_prefix("under:") {
+                    if under.is_some() || after.is_some() || !is_message_ref(val) {
+                        return None;
+                    }
+                    under = Some(val.to_string());
+                } else {
+                    let val = token.strip_prefix("after:")?;
+                    if after.is_some() || under.is_some() || !is_message_ref(val) {
+                        return None;
+                    }
+                    after = Some(val.to_string());
+                }
+            }
             Some(MarkedControl::ChannelSubscribe {
                 url: url?,
                 channel,
+                under,
+                after,
             })
         }
         "rename" => Some(MarkedControl::ChannelRename {
@@ -1598,6 +1623,23 @@ mod tests {
                     control: Some(Box::new(MarkedControl::ChannelSubscribe {
                         url: "https://github.com/LambdaLabsHQ/xmatrix/pull/1".into(),
                         channel: None,
+                        under: None,
+                        after: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9 under:#12⟧⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
+                        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
+                        channel: None,
+                        under: Some("#12".into()),
+                        after: None,
                     })),
                     ..SayAttrs::default()
                 }),
