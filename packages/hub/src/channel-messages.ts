@@ -87,10 +87,12 @@ import {
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
   postgresListChannelEvaluationTraces,
+  postgresSettleChannelEvaluationTracesForInstance,
   postgresUpsertChannelEvaluationTrace,
   type ChannelEvaluationTraceUpsertInput,
   postgresMessageRoute,
   postgresMessageUpdateAppFact,
+  postgresMessageUpdateSystemNotice,
   postgresMessageUpdateWorkActivity,
   postgresQuestionnaireState,
   postgresSettleQuestionnaire,
@@ -1120,6 +1122,41 @@ export async function channelBlockUndo(
   });
 }
 
+async function deliverEditedRelayMessage(
+  env: Env,
+  channelId: string,
+  result: Record<string, unknown>,
+  label: string,
+  scope: Parameters<typeof postgresMessageLiveRecipientUserIds>[2],
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<Record<string, unknown>> {
+  const { editedMessage, ...receipt } = result;
+  if (editedMessage && typeof editedMessage === "object" && !Array.isArray(editedMessage)) {
+    try {
+      const recipientUserIds = await postgresMessageLiveRecipientUserIds(env, channelId, scope);
+      const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
+        ...message } = editedMessage as Record<string, unknown>;
+      const contentAuthority = contentAuthorityFromReceipt(receipt);
+      const broadcast = deliverChannelMessage(env, {
+        ...message,
+        deliveryKind: "update",
+        ...(contentAuthority ? { contentAuthority } : {}),
+      }, {
+        recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
+      }).catch((error: unknown) => {
+        console.warn(`${label} live update failed`, { channelId,
+          error: error instanceof Error ? error.message : String(error) });
+      });
+      if (scheduleBackground) scheduleBackground(broadcast);
+      else await broadcast;
+    } catch (error) {
+      console.warn(`${label} live audience lookup failed`, { channelId,
+        error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return receipt;
+}
+
 export async function updateChannelWorkActivity(
   env: Env,
   channelId: string,
@@ -1129,61 +1166,53 @@ export async function updateChannelWorkActivity(
   return withPostgresMessageRequestScope(env, async (scope) => {
     const result = await postgresMessageUpdateWorkActivity(env, { ...input, channelId }, scope);
     if (!result) return null;
-    const { editedMessage, ...receipt } = result;
-    if (editedMessage && typeof editedMessage === "object" && !Array.isArray(editedMessage)) {
-      try {
-        const recipientUserIds = await postgresMessageLiveRecipientUserIds(env, channelId, scope);
-        const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
-          ...message } = editedMessage as Record<string, unknown>;
-        const contentAuthority = contentAuthorityFromReceipt(receipt);
-        const broadcast = deliverChannelMessage(env, {
-          ...message,
-          deliveryKind: "update",
-          ...(contentAuthority ? { contentAuthority } : {}),
-        }, {
-          recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
-        }).catch((error: unknown) => {
-          console.warn("Work activity live update failed", { channelId,
-            error: error instanceof Error ? error.message : String(error) });
-        });
-        if (scheduleBackground) scheduleBackground(broadcast);
-        else await broadcast;
-      } catch (error) {
-        console.warn("Work activity live audience lookup failed", { channelId,
-          error: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    return receipt;
+    return deliverEditedRelayMessage(env, channelId, result, "Work activity", scope, scheduleBackground);
   });
 }
 
-async function publishChannelEvaluationTraceUpdate(
+export async function updateChannelSystemNotice(
   env: Env,
   channelId: string,
-  trace: BlockEvaluationTraceRecord,
+  input: Omit<Parameters<typeof postgresMessageUpdateSystemNotice>[1], "channelId">,
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<Record<string, unknown> | null> {
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    const result = await postgresMessageUpdateSystemNotice(env, { ...input, channelId }, scope);
+    if (!result) return null;
+    return deliverEditedRelayMessage(env, channelId, result, "System notice", scope, scheduleBackground);
+  });
+}
+
+async function publishChannelEvaluationTraceUpdates(
+  env: Env,
+  channelId: string,
+  traces: readonly BlockEvaluationTraceRecord[],
 ): Promise<void> {
+  if (traces.length === 0) return;
   const recipientUserIds = await withPostgresMessageRequestScope(
     env,
     (scope) => postgresMessageLiveRecipientUserIds(env, channelId, scope),
   );
   if (recipientUserIds.length === 0) return;
-  const event: ObservabilityEvent = {
-    id: crypto.randomUUID(),
-    type: "channel_evaluation_trace_updated",
-    workspaceUserId: SYSTEM_ANNOTATION_AUTHOR,
-    channelId,
-    metadata: { trace },
-    timestamp: trace.updatedAt,
-  };
-  await deliverToAudience({
-    env,
-    label: "Channel evaluation trace",
-    audience: { humans: recipientUserIds },
-    request: (share) => runtimeJsonRequest(RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL, {
-      recipientUserIds: [share.owner],
-      event,
-    }),
-  });
+  await Promise.all(traces.map((trace) => {
+    const event: ObservabilityEvent = {
+      id: crypto.randomUUID(),
+      type: "channel_evaluation_trace_updated",
+      workspaceUserId: SYSTEM_ANNOTATION_AUTHOR,
+      channelId,
+      metadata: { trace },
+      timestamp: trace.updatedAt,
+    };
+    return deliverToAudience({
+      env,
+      label: "Channel evaluation trace",
+      audience: { humans: recipientUserIds },
+      request: (share) => runtimeJsonRequest(RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL, {
+        recipientUserIds: [share.owner],
+        event,
+      }),
+    });
+  }));
 }
 
 export async function upsertChannelEvaluationTrace(
@@ -1192,11 +1221,11 @@ export async function upsertChannelEvaluationTrace(
   input: Omit<ChannelEvaluationTraceUpsertInput, "channelId">,
   scheduleBackground?: (task: Promise<unknown>) => void,
 ): Promise<BlockEvaluationTraceRecord> {
-  const trace = await withPostgresMessageRequestScope(
+  const { trace, settledStale } = await withPostgresMessageRequestScope(
     env,
     (scope) => postgresUpsertChannelEvaluationTrace(env, { ...input, channelId }, scope),
   );
-  const broadcast = publishChannelEvaluationTraceUpdate(env, channelId, trace).catch((error: unknown) => {
+  const broadcast = publishChannelEvaluationTraceUpdates(env, channelId, [...settledStale, trace]).catch((error: unknown) => {
     console.warn("Channel evaluation trace broadcast failed", {
       channelId,
       evaluationId: trace.evaluationId,
@@ -1206,6 +1235,30 @@ export async function upsertChannelEvaluationTrace(
   if (scheduleBackground) scheduleBackground(broadcast);
   else await broadcast;
   return trace;
+}
+
+export async function settleChannelEvaluationTracesForInstance(
+  env: Env,
+  channelId: string,
+  input: Omit<Parameters<typeof postgresSettleChannelEvaluationTracesForInstance>[1], "channelId">,
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<BlockEvaluationTraceRecord[]> {
+  const settled = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresSettleChannelEvaluationTracesForInstance(env, { ...input, channelId }, scope),
+  );
+  if (settled.length > 0) {
+    const broadcast = publishChannelEvaluationTraceUpdates(env, channelId, settled).catch((error: unknown) => {
+      console.warn("Settled evaluation trace broadcast failed", {
+        channelId,
+        actorInstanceId: input.actorInstanceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    if (scheduleBackground) scheduleBackground(broadcast);
+    else await broadcast;
+  }
+  return settled;
 }
 
 export async function channelEvaluationTraces(

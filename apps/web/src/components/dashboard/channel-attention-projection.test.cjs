@@ -617,3 +617,83 @@ test("projectChannelAttention routes targetPageId Memory cursors into liveMemory
   assert.equal(projected.liveMemoryCursors[0].blockId, "sec-cursor");
   assert.equal(projected.liveMemoryCursors[0].descriptor.verbText, "在看");
 });
+
+test("projectChannelAttention keeps the newest running trace in DESC order and ignores zombie running traces superseded by newer settled traces", () => {
+  const host = makeRow("block-1");
+  const makeTrace = (evaluationId, status, startedAt, updatedAt, inProgress) => ({
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    evaluationId,
+    subjectBlockId: "block-1",
+    actorInstanceId: "inst-3",
+    actorName: "antigravity:3",
+    status,
+    turns: [{
+      turnId: `turn-${evaluationId}`,
+      startedAt,
+      endedAt: updatedAt,
+      durationMs: 10_000,
+      steps: [{ tool: "Bash", detail: "echo ok", at: startedAt }],
+      ...(inProgress ? { inProgress: true } : {}),
+    }],
+    totalDurationMs: 10_000,
+    actionCount: 1,
+    addedLines: 0,
+    removedLines: 0,
+    createdAt: startedAt,
+    updatedAt,
+  });
+
+  const projectInst3 = (foldedRows, evaluationTraces) => projectChannelAttention({
+    foldedRows,
+    workingCursors: [{ actor: { kind: "agent", id: "inst-3", name: "antigravity:3" }, verb: "thinking", blockId: "block-1", since: 1_000 }],
+    onlineInstances: [makeOnlineInstance("inst-3", "antigravity:3")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    ...(evaluationTraces ? { evaluationTraces } : {}),
+  });
+
+  // Case 1: DESC-ordered [newerRunning, olderZombieRunning] must pick newerRunning, not let older overwrite it.
+  const newerRunning = makeTrace("eval-new", "running", "2026-12-10T13:11:43Z", "2026-12-10T13:12:00Z", true);
+  const olderZombieRunning = makeTrace("eval-zombie", "running", "2026-12-09T21:18:00Z", "2026-12-09T21:18:30Z", true);
+  const projectedDesc = projectInst3([host], [newerRunning, olderZombieRunning]);
+  assert.equal(projectedDesc.persistedWorkStartedAtByInstance.get("inst-3"), "2026-12-10T13:11:43Z");
+  assert.equal(projectedDesc.persistedWorkByInstance.get("inst-3")?.messageId, "eval-new");
+
+  // Case 2: A strictly newer settled trace supersedes an older zombie running trace completely.
+  const newerSettled = makeTrace("eval-settled", "settled", "2026-12-10T12:38:02Z", "2026-12-10T12:44:54Z", false);
+  const projectedSuperseded = projectInst3([host], [newerSettled, olderZombieRunning]);
+  assert.equal(projectedSuperseded.persistedWorkStartedAtByInstance.get("inst-3"), undefined);
+  assert.equal(projectedSuperseded.persistedWorkByInstance.get("inst-3"), undefined);
+
+  // Case 3: A legacy inProgress work row followed by a finalized legacy work row is cleared.
+  const legacyInProgress = makeRow("work-old", {
+    senderKind: "agent",
+    senderInstanceId: "inst-3",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-09T21:18:00Z",
+        endedAt: "2026-12-09T21:18:30Z",
+        steps: [{ tool: "Read", at: "2026-12-09T21:18:10Z" }],
+        inProgress: true,
+      },
+    },
+  });
+  const legacyFinalized = makeRow("work-done", {
+    senderKind: "agent",
+    senderInstanceId: "inst-3",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-10T12:00:00Z",
+        endedAt: "2026-12-10T12:01:00Z",
+        steps: [{ tool: "Read", at: "2026-12-10T12:00:10Z" }],
+      },
+    },
+  });
+  const projectedLegacy = projectInst3([host, legacyInProgress, legacyFinalized]);
+  assert.equal(projectedLegacy.persistedWorkStartedAtByInstance.get("inst-3"), undefined);
+});
