@@ -1685,9 +1685,12 @@ function PagesView({
                 canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
                 onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
                 readers={spaceId && publicUrl && (
-                  <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId} token={token}
+                  <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId}
+                    pageTitle={page.title} token={token}
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
-                    publicLink={`${appAddressOrigin()}${publicUrl}`} published={Boolean(page.publishedAt)}
+                    guestLink={`${appAddressOrigin()}${publicUrl}`}
+                    publicId={page.publicId} publicSlug={page.publicSlug}
+                    published={Boolean(page.publishedAt)}
                     onChanged={invalidateTree} />
                 )} />
               <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>

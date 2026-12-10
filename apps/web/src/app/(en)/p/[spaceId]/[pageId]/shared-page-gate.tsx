@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { siteUrl } from "@/lib/site-url";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import {
   PUBLIC_PAGE_BAR_CLASS,
@@ -56,7 +57,7 @@ export function SharedPageGate({ spaceId, pageId, kind = "page" }: {
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="shared-page-gate">
       <header className={PUBLIC_PAGE_BAR_CLASS}>
         <span />
-        <BrandMark href="https://xmatrix.sh" className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
+        <BrandMark href={siteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
           iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
       </header>
       <main className={PUBLIC_PAGE_SHEET_CLASS} aria-busy={waiting || undefined}>

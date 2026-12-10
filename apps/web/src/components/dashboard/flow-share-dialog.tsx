@@ -2,11 +2,12 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Users } from "lucide-react";
-import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
+import { publicSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
 import { CopyButton, ShareDialog, ShareRow } from "@/components/pages/page-chrome";
 import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-share-readers";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { siteUrl } from "@/lib/site-url";
 import { absoluteChannelUrl } from "./channel-links";
 
 export interface FlowShareDialogProps {
@@ -54,7 +55,14 @@ export function FlowShareDialog({
   const memberCount = space?.members.length ?? 0;
   const appLink = absoluteChannelUrl(channel, spaces);
   const origin = typeof window === "undefined" ? "https://xmatrix.sh" : window.location.origin;
-  const publicLink = `${origin}/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
+  const guestLink = `${origin}/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
+  const publicLink = state?.publicId
+    ? `${siteUrl.origin}${publicSharePath("channel", {
+        publicId: state.publicId,
+        publicSlug: state.publicSlug,
+        title: channel.name,
+      })}`
+    : `${siteUrl.origin}/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
   const restricted = (state?.mode ?? channel.mode) === "closed";
   const published = Boolean(state?.published);
 
@@ -74,7 +82,7 @@ export function FlowShareDialog({
           <ShareGuestSection
             guests={state?.guests ?? []}
             ready={Boolean(state)}
-            publicLink={publicLink}
+            publicLink={guestLink}
             onAdd={(emails) => pageApi.channelAddGuests(channel.id, token, emails).then((result) => {
               settle(result.sharing);
               return result;
@@ -92,9 +100,14 @@ export function FlowShareDialog({
             toggleLabel="Anyone with the link can read this flow"
             failureAction="Couldn't change who can read this page"
             publicLink={publicLink}
+            publicId={state?.publicId}
+            publicSlug={state?.publicSlug}
             openTitle="Open the public flow"
             warningText="Public: anyone with the link sees this flow and its updates."
             onToggle={() => pageApi.channelPublish(channel.id, token, !published).then((result) => {
+              settle(result.sharing);
+            })}
+            onSaveSlug={(slug) => pageApi.channelSetPublicSlug(channel.id, token, slug).then((result) => {
               settle(result.sharing);
             })}
           />

@@ -3,38 +3,41 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  WEB_PROXY_ROUTES, withRoute, type PublicPage,
+  publicSharePath, WEB_PROXY_ROUTES, type PublicPage, type PublicShareKind,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { isShortCell, SHORT_CELL_CLASS } from "@/components/pages/page-table-cells";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
-import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
-import type { PublicPagePresent } from "@/lib/pages/public-page";
+import {
+  buildPublicPageJsonLd,
+  publicPageLanguage,
+  publicPageMediaUrl,
+  publicPageSummary,
+  type PublicPagePresent,
+} from "@/lib/pages/public-page";
+import { appHref, siteUrl } from "@/lib/site-url";
 import { PublicPageFaces } from "./public-page-live";
 import { PublicPageOutline } from "./public-page-outline";
 
-/** The first paragraph of prose, for search results and link previews. */
-export function publicPageSummary(body: string): string {
-  const paragraph = body.split(/\n{2,}/u).map((part) => part.trim())
-    .find((part) => part && !part.startsWith("#") && !part.startsWith("|") && !part.startsWith("```"));
-  return (paragraph ?? "").replace(/[*_`>[\]]/gu, "").slice(0, 200);
-}
+export { publicPageSummary };
 
 /**
  * A file the page embeds links to GitHub here: a public reader is never shown a repository's contents.
  * An image or video pasted into the page is read from the Hub as the public page's own.
  */
-function publicPageUrl(spaceId: string, pageId: string, audience: "public" | "signed-in") {
+function publicPageUrl(
+  page: Pick<PublicPage, "spaceId" | "pageId" | "publicId">,
+  audience: "public" | "signed-in",
+) {
   return (url: string): string => {
     const media = parsePageMedia(url);
     if (media) {
       // A page shared with its signed-in reader is read through the Web, which their session authorizes.
       return audience === "public"
-        ? withRoute(getXMatrixHubUrl(), `/api/public/spaces/${encodeURIComponent(spaceId)}/pages/${
-          encodeURIComponent(pageId)}/media/${media.file}`)
-        : `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/reader/media/${encodeURIComponent(media.file)}`;
+        ? publicPageMediaUrl(page, media.file)
+        : `${WEB_PROXY_ROUTES.space_page(page.spaceId, page.pageId)}/reader/media/${encodeURIComponent(media.file)}`;
     }
     const reference = parseGitHubFileReference(url);
     return reference ? gitHubFileUrl(reference) : defaultUrlTransform(url);
@@ -121,17 +124,19 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, kind = "page" }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
+  kind?: PublicShareKind;
 }) {
-  const { spaceId, pageId } = page;
-  const locale = /[\u3400-\u9fff]/u.test(page.title + page.body.slice(0, 400)) ? "zh" : "en";
+  const { spaceId } = page;
+  const language = publicPageLanguage(page);
+  const locale = language === "zh-CN" ? "zh" : "en";
   const words = BYLINE[locale];
   const { above, title, rest } = splitTitle(page.body, page.title);
   const text = (markdown: string) => <Markdown remarkPlugins={markdownRemarkPlugins}
-    urlTransform={publicPageUrl(spaceId, pageId, signedIn ? "signed-in" : "public")} components={publicPageComponents}>{markdown}</Markdown>;
+    urlTransform={publicPageUrl(page, signedIn ? "signed-in" : "public")} components={publicPageComponents}>{markdown}</Markdown>;
   const working = present.filter((person) => person.activity === "editing");
   const writers = [...present.filter((person) => person.kind === "agent" || person.activity === "editing"),
     ...page.authors.filter((author) => !present.some((person) => person.name === author.label))
@@ -142,6 +147,12 @@ export function PublicPageDocument({ page, present, live, signedIn = false }: {
   const documentClass = "page-document public-page-document pb-0! text-[16px]! whitespace-normal!";
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="public-page">
+      {!signedIn && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: buildPublicPageJsonLd(page, kind) }}
+        />
+      )}
       {live}
       <header className={PUBLIC_PAGE_BAR_CLASS}>
         <nav className="public-page-crumbs flex min-w-0 items-center gap-2 text-[14px] text-muted-foreground" aria-label="Breadcrumb">
@@ -149,10 +160,10 @@ export function PublicPageDocument({ page, present, live, signedIn = false }: {
           <span aria-hidden className="public-page-crumb-gap opacity-50 max-md:hidden">/</span>
           <span className="public-page-crumb truncate font-[550] text-foreground" aria-current="page">{page.title}</span>
         </nav>
-        <BrandMark href="https://xmatrix.sh" className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
+        <BrandMark href={siteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
           iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
       </header>
-      <main className={PUBLIC_PAGE_SHEET_CLASS}>
+      <main className={PUBLIC_PAGE_SHEET_CLASS} lang={language}>
         {above.trim() && <div className={documentClass}>{text(above)}</div>}
         <h1 className={PUBLIC_PAGE_TITLE_CLASS}>{title}</h1>
         {writers.length > 0 && (
@@ -168,15 +179,20 @@ export function PublicPageDocument({ page, present, live, signedIn = false }: {
         <article className={documentClass}>{text(rest)}</article>
         {page.children.length > 0 && (
           <nav className="public-page-children mt-10 flex flex-col gap-[6px] text-[15px] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-[2px]" aria-label="Pages below">
-            {page.children.map((child) => (
-              <Link key={child.pageId} href={`/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`}>
-                {child.title}
-              </Link>
-            ))}
+            {page.children.map((child) => {
+              const childHref = !signedIn && child.publicId
+                ? publicSharePath("page", { publicId: child.publicId, publicSlug: child.publicSlug, title: child.title })
+                : `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`;
+              return (
+                <Link key={child.pageId} href={childHref}>
+                  {child.title}
+                </Link>
+              );
+            })}
           </nav>
         )}
         {page.openToJoin && (
-          <Link className="public-page-join mt-8 inline-block font-semibold text-foreground underline underline-offset-[2px]" href={`/spaces/join/${encodeURIComponent(spaceId)}`}>
+          <Link className="public-page-join mt-8 inline-block font-semibold text-foreground underline underline-offset-[2px]" href={appHref(`/spaces/join/${encodeURIComponent(spaceId)}`)}>
             Take part in this project
           </Link>
         )}

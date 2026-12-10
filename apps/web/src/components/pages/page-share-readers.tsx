@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
-import type { PageSharing, SpaceMember } from "@xmatrix/protocol";
+import { publicSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { actionClass } from "@/components/ui/action-tone";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { siteUrl } from "@/lib/site-url";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
@@ -21,9 +22,9 @@ import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
  * shared with, and anyone with the public link. A Space owner or admin changes each in place; everyone else
  * sees where the page stands.
  */
-export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted, members, pageLink, publicLink,
-  published, onChanged }: {
-  userId: string; spaceId: string; pageId: string; token: string;
+export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
+  guestLink, publicId, publicSlug, published, onChanged }: {
+  userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
   admin: boolean;
   /** Whether it or a page above it is restricted. */
@@ -31,8 +32,12 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
   members: readonly SpaceMember[];
   /** The page in the app, for the people in the Space. */
   pageLink: string;
-  /** Its reader address: what a guest and the public open. */
-  publicLink: string;
+  /** The signed-in reader address for invited email guests (app origin). */
+  guestLink: string;
+  /** Immutable 12-char short id when published. */
+  publicId?: string | null;
+  /** Optional custom ASCII slug chosen by an admin. */
+  publicSlug?: string | null;
   published: boolean;
   /** The page tree has changed (restricted, published): read it again. */
   onChanged: () => Promise<void>;
@@ -57,6 +62,15 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
   if (!admin) return space;
   const state = sharing.data;
   const ownRestriction = state?.accessMode === "restricted";
+  const resolvedPublicId = state?.publicId ?? publicId ?? null;
+  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
+  const canonicalPublicLink = resolvedPublicId
+    ? `${siteUrl.origin}${publicSharePath("page", {
+        publicId: resolvedPublicId,
+        publicSlug: resolvedPublicSlug,
+        title: pageTitle,
+      })}`
+    : `${siteUrl.origin}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
   const setAccess = (access: PageSharing["people"]) =>
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());
@@ -76,7 +90,7 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
       <ShareGuestSection
         guests={state?.guests ?? []}
         ready={Boolean(state)}
-        publicLink={publicLink}
+        publicLink={guestLink}
         onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
           await settle(result.sharing);
           return result;
@@ -91,10 +105,13 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
         restrictedDetail="A restricted page stays in the Space."
         toggleLabel="Anyone with the link can read this page"
         failureAction="Couldn't change who can read this page"
-        publicLink={publicLink}
+        publicLink={canonicalPublicLink}
+        publicId={resolvedPublicId}
+        publicSlug={resolvedPublicSlug}
         openTitle="Open the public page"
         warningText="Public: anyone with the link sees this page and every change to it."
         onToggle={() => pageApi.publish(spaceId, pageId, token, !published).then(() => settle())}
+        onSaveSlug={(slug) => pageApi.setPublicSlug(spaceId, pageId, token, slug).then(() => settle())}
       />
     </>
   );
@@ -259,9 +276,12 @@ export function SharePublicSection({
   toggleLabel,
   failureAction,
   publicLink,
+  publicId,
+  publicSlug,
   openTitle,
   warningText,
   onToggle,
+  onSaveSlug,
 }: {
   readonly published: boolean;
   readonly restricted: boolean;
@@ -269,10 +289,28 @@ export function SharePublicSection({
   readonly toggleLabel: string;
   readonly failureAction: Parameters<typeof userErrorMessage>[1];
   readonly publicLink: string;
+  readonly publicId?: string | null;
+  readonly publicSlug?: string | null;
   readonly openTitle: string;
   readonly warningText: string;
   readonly onToggle: () => Promise<void>;
+  readonly onSaveSlug?: (slug: string | null) => Promise<void>;
 }) {
+  const [slugDraft, setSlugDraft] = useState(publicSlug ?? "");
+  useEffect(() => {
+    setSlugDraft(publicSlug ?? "");
+  }, [publicSlug]);
+  const saveSlug = useMutation({
+    mutationFn: (value: string | null) => onSaveSlug ? onSaveSlug(value) : Promise.resolve(),
+  });
+  const trimmedDraft = slugDraft.trim();
+  const slugChanged = trimmedDraft !== (publicSlug ?? "");
+  const slugError = saveSlug.error ? userErrorMessage(saveSlug.error, failureAction) : null;
+  const submitSlug = (event: FormEvent) => {
+    event.preventDefault();
+    if (!onSaveSlug || !slugChanged) return;
+    saveSlug.mutate(trimmedDraft || null);
+  };
   return (
     <>
       <ShareRow icon={Globe} title="Anyone with the link"
@@ -290,6 +328,31 @@ export function SharePublicSection({
             </a>
             <CopyButton text={publicLink} label="Copy" className="h-6 min-w-0 px-2.5 text-[12px]" />
           </div>
+          {publicId && onSaveSlug && (
+            <form className="flex items-center gap-2" onSubmit={submitSlug}>
+              <Input
+                type="text"
+                autoComplete="off"
+                value={slugDraft}
+                maxLength={64}
+                placeholder="custom-slug (optional)"
+                aria-label="Custom URL slug"
+                className={FIELD}
+                style={FLAT_FIELD}
+                disabled={saveSlug.isPending}
+                onChange={(event) => setSlugDraft(event.target.value)}
+              />
+              <DialogButton
+                type="submit"
+                busy={saveSlug.isPending}
+                disabled={!slugChanged}
+                className="h-8 min-w-0 shrink-0 px-3 text-[13px]"
+              >
+                Save
+              </DialogButton>
+            </form>
+          )}
+          {slugError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{slugError}</p>}
           <p role="note" data-testid="page-share-public-warning" className={cn(NOTE, statusInkClass("attention"))}>
             {warningText}
           </p>

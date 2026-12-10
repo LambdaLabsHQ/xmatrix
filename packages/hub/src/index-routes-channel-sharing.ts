@@ -64,6 +64,8 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
     spaceId: meta.spaceId,
     spaceName: meta.spaceName,
     pageId: meta.channelId,
+    publicId: meta.publicId ?? null,
+    publicSlug: meta.publicSlug ?? null,
     title: meta.title,
     body: parts.join(CHANNEL_DOCUMENT_SEPARATOR),
     headRevision: Math.max(1, parts.length),
@@ -124,9 +126,21 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
   app.put("/api/channels/:channelId/publication", (c) =>
     handleChannelSharing(c, async ({ authUser, spaceId, channelId, repo, requestId }) => {
       const body = await jsonBody(c);
+      const published = typeof body.published === "boolean" ? body.published : undefined;
+      const publicSlug = "publicSlug" in body
+        ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
+        : undefined;
+      if (published === undefined && publicSlug === undefined) {
+        throw new SpaceControlError("invalid_request", 400, "published or publicSlug is required");
+      }
       return {
         sharing: await repo.setPublication({
-          requestId, spaceId, channelId, actorUserId: authUser.id, published: body.published === true,
+          requestId,
+          spaceId,
+          channelId,
+          actorUserId: authUser.id,
+          ...(published !== undefined ? { published } : {}),
+          ...(publicSlug !== undefined ? { publicSlug } : {}),
         }),
       };
     }),
@@ -180,19 +194,30 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
     })),
   );
 
-  // Anonymous public read-only view for published open Flows (`/f/<space>/<channel>`).
-  app.get("/api/public/spaces/:spaceId/channels/:channelId", (c) => jsonErrors(c, async () => {
-    const spaceId = c.req.param("spaceId");
-    const channelId = c.req.param("channelId");
-    const meta = await sharingRepo(c.env).readPublicMeta({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      channelId,
-    });
+  // Anonymous public read-only view for published open Flows (`/f/<space>/<channel>` and `/f/<slug>-<publicId>`).
+  const servePublicChannel = (
+    route: string,
+    loadMeta: (c: Context<{ Bindings: Env }>) => Promise<ChannelReaderMeta | null>,
+  ) => app.get(route, (c) => jsonErrors(c, async () => {
+    const meta = await loadMeta(c);
     if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
-    const page = buildPublicChannelDocument(meta);
-    return c.json({ page, present: [] }, 200, { "cache-control": "public, max-age=15" });
+    return c.json({ page: buildPublicChannelDocument(meta), present: [] }, 200, { "cache-control": "public, max-age=15" });
   }));
+
+  servePublicChannel("/api/public/spaces/:spaceId/channels/:channelId", (c) =>
+    sharingRepo(c.env).readPublicMeta({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId") ?? "",
+      channelId: c.req.param("channelId") ?? "",
+    }),
+  );
+
+  servePublicChannel("/api/public/channels/:publicId", (c) =>
+    sharingRepo(c.env).readPublicMetaByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId") ?? "",
+    }),
+  );
 
   // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).
   app.get("/api/spaces/:spaceId/channels/:channelId/reader", (c) => jsonErrors(c, async () => {

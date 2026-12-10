@@ -16,6 +16,8 @@ test("the site origin serves the site's pages, files and assets", () => {
     "/install.sh", "/_next/static/chunks/main-0123456789abcdef.js", "/brand/xmatrix-share-card.jpg",
     "/fonts/inter.0123456789.woff2", "/icon-192.png", "/api/releases/latest",
     "/71d38a28828cfa8a824127e9320a4668.txt",
+    "/p/k8x4m2n9q7p2", "/p/delaware-llc-2026-k8x4m2n9q7p2", "/p/space-1/page-1",
+    "/f/launch-log-k8x4m2n9q7p2", "/f/space-1/channel-1",
   ]) {
     assert.equal(isSitePath(path), true, path);
     assert.equal(siteOriginRedirect(new URL(`https://site.example${path}`), env), null, path);
@@ -24,7 +26,7 @@ test("the site origin serves the site's pages, files and assets", () => {
 
 test("everything else at the site origin goes to the app origin, path and query kept", () => {
   for (const path of [
-    "/app", "/app/space-1", "/login", "/workspace", "/connect/oauth", "/p/space-1", "/settings", "/docsx",
+    "/app", "/app/space-1", "/login", "/workspace", "/connect/oauth", "/p", "/f", "/settings", "/docsx",
     "/alternatives", "/alternatives/raft", "/loc", "/loc/zh", "/zh/alternatives", "/zh/alternatives/raft", "/zh/terms",
   ]) {
     assert.equal(isSitePath(path), false, path);

@@ -6,12 +6,19 @@ import { agentFaceUrl } from "@xmatrix/protocol";
 
 import type { PublicPagePresent as Present } from "@/lib/pages/public-page";
 
-/** The page re-reads itself while it stays open, so Agent edits appear. */
+/** The page re-reads itself while visible so Agent edits appear without polling hidden tabs. */
 export function PublicPageRefresh() {
   const router = useRouter();
   useEffect(() => {
-    const timer = setInterval(() => router.refresh(), 15_000);
-    return () => clearInterval(timer);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") router.refresh();
+    };
+    const timer = setInterval(refreshIfVisible, 15_000);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+    };
   }, [router]);
   return null;
 }
