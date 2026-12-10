@@ -1,5 +1,5 @@
 import { expectDraft } from "./composer-draft";
-import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
+import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, routeHumanSocket, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
@@ -180,6 +180,131 @@ test("text typed during first pause commit auto-commits and survives channel swi
       expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字，切换频道也要保留" }),
     ]));
 });
+
+for (const { label, disableMoveBefore } of [
+  { label: "with moveBefore (Chromium)", disableMoveBefore: false },
+  { label: "without moveBefore (WebKit/Safari)", disableMoveBefore: true },
+]) {
+  test(`auto-summon arrival and Agent reply never interrupt typing, blur, or reorder the first block in a new channel (${label})`, async ({ page }) => {
+    if (disableMoveBefore) {
+      await page.addInitScript(() => {
+        Object.defineProperty(Element.prototype, "moveBefore", {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+    const socket = await routeHumanSocket(page);
+    await setupSeamlessNewConversation(page, {
+      messageId: "m-autosummon",
+      firstBody: "帮我排查登录偶发超时",
+      editedBody: "帮我排查登录偶发超时，特别是高并发场景",
+      delayMs: 120,
+    });
+
+    const composer = await startNewConversation(page);
+    const draftEditor = composer.getByLabel("What should happen");
+    await expect(draftEditor).toBeFocused();
+    const originalEditor = await draftEditor.elementHandle();
+    await draftEditor.evaluate((node) => {
+      const target = node as HTMLElement & { __e2eBlurCount?: number };
+      target.__e2eBlurCount = 0;
+      target.addEventListener("blur", () => {
+        target.__e2eBlurCount = (target.__e2eBlurCount ?? 0) + 1;
+      });
+    });
+
+    await page.keyboard.type("帮我排查登录偶发超时");
+    await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
+      .toEqual([expect.objectContaining({ body: "帮我排查登录偶发超时", launch: false })]);
+
+    const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-autosummon"]');
+    await expect(liveEdit).toBeVisible({ timeout: 5_000 });
+    await expect(liveEdit).toBeFocused();
+
+    // Wait for calm 1.5s auto-summon settle PATCH with notifyAgents:true.
+    await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
+      .toContainEqual(expect.objectContaining({ body: "帮我排查登录偶发超时", notifyAgents: true }));
+
+    // Resolve the actual created channel ID from the URL and push live auto-summon + Agent presence + Agent reply.
+    const createdChannelId = await page.evaluate(() => {
+      const seg = window.location.pathname.split("/").pop() ?? "";
+      return seg.includes("--") ? seg.slice(seg.lastIndexOf("--") + 2) : seg;
+    });
+    const summonId = "xmatrix-summon:m-autosummon";
+    socket.send({
+      type: "channel_message_received",
+      message: {
+        messageId: summonId,
+        channelId: createdChannelId,
+        sequence: 2,
+        entityVersion: 1,
+        afterMessageId: "m-autosummon",
+        from: E2E_USER_SENDER,
+        body: "@claude machine:Workstation model:claude-opus-4-6",
+        sentAt: "2026-07-01T00:00:02.000Z",
+      },
+    });
+    socket.send({
+      type: "channel_updated",
+      channel: {
+        ...E2E_CHANNEL,
+        id: createdChannelId,
+        name: "排查登录偶发超时",
+        messageCount: 2,
+        historyHeadSequence: 2,
+        memberPresence: {
+          "agent-claude-1": {
+            kind: "agent",
+            id: "agent-claude-1",
+            agentName: "claude",
+            status: "working",
+          },
+        },
+      },
+    });
+    socket.send({
+      type: "channel_message_received",
+      message: {
+        messageId: "m-agent-reply",
+        channelId: createdChannelId,
+        sequence: 3,
+        entityVersion: 1,
+        afterMessageId: summonId,
+        from: { kind: "agent", userId: "agent-claude-1", email: "claude@agent.local", instanceId: "agent-claude-1", label: "claude" },
+        body: "正在检查登录链路超时日志。",
+        sentAt: "2026-07-01T00:00:03.000Z",
+      },
+    });
+
+    const summonRow = page.locator(".app-message-row").filter({ hasText: "@claude" }).first();
+    const replyRow = page.locator(".app-message-row").filter({ hasText: "正在检查登录链路超时日志" }).first();
+    await expect(summonRow).toBeVisible({ timeout: 5_000 });
+    await expect(replyRow).toBeVisible({ timeout: 5_000 });
+
+    // Opening tail overlay must never wedge open when rows transition 0 -> 1 -> 2 on an active new channel.
+    await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
+
+    // Editor DOM identity, focus, and zero-blur invariant hold across the entire summon + reply chain.
+    await expect(liveEdit).toBeFocused();
+    expect(await liveEdit.evaluate((node, original) => node === original, originalEditor)).toBe(true);
+    expect(await liveEdit.evaluate((node) => (node as HTMLElement & { __e2eBlurCount?: number }).__e2eBlurCount)).toBe(0);
+
+    // Document order: user's live first block stays ABOVE auto-summon and Agent reply.
+    const editorBox = (await liveEdit.boundingBox())!;
+    const summonBox = (await summonRow.boundingBox())!;
+    const replyBox = (await replyRow.boundingBox())!;
+    expect(summonBox.y).toBeGreaterThan(editorBox.y);
+    expect(replyBox.y).toBeGreaterThan(summonBox.y);
+
+    // Continued typing without clicking lands seamlessly in the exact same first block.
+    await page.keyboard.type("，特别是高并发场景");
+    await expect(liveEdit).toContainText("帮我排查登录偶发超时，特别是高并发场景");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-first-message-edit")).at(-1), { timeout: 5_000 })
+      .toEqual(expect.objectContaining({ body: "帮我排查登录偶发超时，特别是高并发场景" }));
+  });
+}
 
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });

@@ -183,6 +183,7 @@ import {
   type LiveBlockMediaPortalTarget,
 } from "./live-block-node-views";
 import { MessageMarkdownImage } from "./message-markdown-image";
+import { TIMELINE_HOST_REPARENTING_ATTR } from "./timeline-opening-tail";
 import type { MediaDownloadProgressSnapshot } from "./message-media-frame";
 import {
   channelMentionCandidates,
@@ -3075,6 +3076,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return false;
         },
         blur: (_view, event) => {
+          if (host.closest?.(`[${TIMELINE_HOST_REPARENTING_ATTR}="true"]`)) {
+            return false;
+          }
           const nextFocus = (event as FocusEvent).relatedTarget;
           if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
             return false;

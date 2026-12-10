@@ -53,6 +53,7 @@ import {
   buildInlineBlockCommitInput,
   DocumentComposeActionsContext,
   DocumentJumpToTail,
+  isLeadingSuppressedTailBlock,
   isTimelineItemSuppressedByLiveInsert,
   resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
@@ -1011,7 +1012,52 @@ export const MessageTimeline = memo(function MessageTimeline({
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
 
+  const effectiveTailSlot = activeLiveInsert ? undefined : tailSlot;
+  const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
+  const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
+  const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && (channel || draftChannelMode));
+  if (keepTailDraftHost && typeof document !== "undefined" && !tailDraftHostRef.current) {
+    tailDraftHostRef.current = document.createElement("div");
+  }
+  const tailDraftHost = keepTailDraftHost ? tailDraftHostRef.current : null;
+  const emptyTailSlotRef = useRef<HTMLElement | null>(null);
+  const openingTailSlotRef = useRef<HTMLDivElement | null>(null);
+  const virtuosoTailSlotRef = useRef<HTMLDivElement | null>(null);
+  const leadingSuppressedTail = useMemo(
+    () =>
+      Boolean(tailDraftHost)
+      && isLeadingSuppressedTailBlock({
+        timeline,
+        suppressedTailIds: suppressedClientMessageIds,
+        inlineSuppressedIds: inlineInsertOwner.suppressedIds,
+        continuedTurnFailures,
+        hostedCommentMessageIds: inlineComments.hostedMessageIds,
+      }),
+    [
+      continuedTurnFailures,
+      inlineComments.hostedMessageIds,
+      inlineInsertOwner.suppressedIds,
+      suppressedClientMessageIds,
+      tailDraftHost,
+      timeline,
+    ],
+  );
+
   const timelineListKey = channel?.id || "channel";
+  // Once a channel has settled at 0 visible rows (either genuinely empty or
+  // hosting a bound first-block draft while `<Virtuoso>` is already mounted),
+  // subsequent `0 -> N` arrivals (e.g. `xmatrix-summon:<id>` or replies) are
+  // live updates rather than an initial history open and must skip the opening
+  // tail overlay so active editing is never interrupted or wedged.
+  const settledEmptyListKeyRef = useRef<string | null>(null);
+  if (
+    !draftChannelMode
+    && channel?.id
+    && rows.length === 0
+    && (!loading || hasTimelineContent || hasSuppressedTailBlock)
+  ) {
+    settledEmptyListKeyRef.current = timelineListKey;
+  }
   const openingDecisionRef = useRef<{ listKey: string; anchor: typeof openingAnchor } | null>(null);
   if (rows.length === 0 && openingDecisionRef.current?.listKey === timelineListKey) {
     openingDecisionRef.current = null;
@@ -1024,7 +1070,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
-  const opening = rows.length > 0 && initialOpeningAnchor.useTailOpening && listStep !== "open";
+  const skipTailOpening =
+    leadingSuppressedTail
+    || settledEmptyListKeyRef.current === timelineListKey
+    || !initialOpeningAnchor.useTailOpening;
+  const opening = rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
   const tailMounted = opening || tailHandedOver;
@@ -1098,17 +1148,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     }));
   }, [timelineListKey]);
 
-  const effectiveTailSlot = activeLiveInsert ? undefined : tailSlot;
-  const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
-  const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
-  const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && (channel || draftChannelMode));
-  if (keepTailDraftHost && typeof document !== "undefined" && !tailDraftHostRef.current) {
-    tailDraftHostRef.current = document.createElement("div");
-  }
-  const tailDraftHost = keepTailDraftHost ? tailDraftHostRef.current : null;
-  const emptyTailSlotRef = useRef<HTMLElement | null>(null);
-  const openingTailSlotRef = useRef<HTMLDivElement | null>(null);
-  const virtuosoTailSlotRef = useRef<HTMLDivElement | null>(null);
   const openingRef = useRef(opening);
   openingRef.current = opening;
   const tailHandedOverRef = useRef(tailHandedOver);
@@ -1117,11 +1156,18 @@ export const MessageTimeline = memo(function MessageTimeline({
   const jumpAwaitsOpeningRef = useRef(false);
   const rowsLengthRef = useRef(rows.length);
   rowsLengthRef.current = rows.length;
+  const leadingSuppressedTailRef = useRef(leadingSuppressedTail);
+  leadingSuppressedTailRef.current = leadingSuppressedTail;
   const handleOpeningListLanded = useCallback(() => {
     flushSync(() => setListProgress({ listKey: timelineListKey, step: "settling" }));
   }, [timelineListKey]);
   const handleOpeningSettled = useCallback(() => {
-    if (rowsLengthRef.current > 0 && tailDraftHostRef.current && virtuosoTailSlotRef.current) {
+    if (
+      rowsLengthRef.current > 0
+      && !leadingSuppressedTailRef.current
+      && tailDraftHostRef.current
+      && virtuosoTailSlotRef.current
+    ) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
     }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
@@ -1132,13 +1178,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
-    if (rows.length === 0 || initialOpeningAnchor.useTailOpening || listStep === "open") return;
+    if (rows.length === 0 || !skipTailOpening || listStep === "open") return;
     setListProgress({ listKey: timelineListKey, step: "open" });
     if (jumpAwaitsOpeningRef.current) {
       jumpAwaitsOpeningRef.current = false;
       stableOnJumpCanLand();
     }
-  }, [initialOpeningAnchor.useTailOpening, listStep, rows.length, stableOnJumpCanLand, timelineListKey]);
+  }, [listStep, rows.length, skipTailOpening, stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
     if (hasTimelineContent) return;
@@ -1600,7 +1646,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
-      <div className={cn(TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+      <div className={cn(!leadingSuppressedTail && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
       {error && <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">{error}</div>}
       {hasOlderMessages && (
         <div
@@ -1651,7 +1697,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       />
       </div>
     </div>
-  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
+  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -2346,9 +2392,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, h) => sum + h, 0) / measuredRowHeights.length : 64;
 
-  // A first message still owned by its editor may already be in history.
-  // Keep the focused host in place until there is a separate visible row.
-  const tailInList = Boolean(tailDraftHost && rows.length > 0 && timelineScrollRoot);
+  // A first message still owned by its editor stays pinned in `emptyTailSlotRef`
+  // above `<Virtuoso>` even after `xmatrix-summon:<id>` or early Agent replies
+  // arrive below it, preserving both document order and uninterrupted focus/IME.
+  const tailInList = Boolean(tailDraftHost && rows.length > 0 && !leadingSuppressedTail && timelineScrollRoot);
   const [parkedInEmpty, setParkedInEmpty] = useState(true);
   if (tailInList && parkedInEmpty) {
     setParkedInEmpty(false);
@@ -2411,6 +2458,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       !timelineScrollRoot ||
       opening ||
       settling ||
+      !tailInList ||
       prev.channelId !== channelId ||
       rows.length <= prev.count ||
       !newestRowId ||
@@ -2464,7 +2512,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       window.clearTimeout(timer);
       window.clearTimeout(timer2);
     };
-  }, [channel?.id, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, timelineScrollRef, timelineScrollRoot]);
+  }, [channel?.id, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, tailInList, timelineScrollRef, timelineScrollRoot]);
 
   const jumpToTailDraft = useStableCallback(() => {
     readingAnchor.setReadingMode(false);
@@ -2938,7 +2986,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
                 )}
               >
-                {!draftChannelMode && loading && !hasTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && loading && !hasTimelineContent && (
                   <MessageTimelineSkeleton
                     messageCount={channel?.messageCount}
                     compactLayout={compactLayout}
