@@ -24,29 +24,33 @@ const AGENTS: Writer[] = [
 ];
 const [CLAUDE, CODEX, CURSOR] = AGENTS as [Writer, Writer, Writer];
 
-// One project split four ways: what each owner did, what everyone agreed, and where it stands.
+// One project split four ways in xMatrix 5.0 Memory: Overview briefing, Decisions, and Workstreams.
 // Each workstream is a task: its name in bold, its owner by @, and where it stands, ticked when done.
 const START = {
-  stands: "> Kick-off done. Four workstreams, one owner each.",
-  decided: "- Ship to every Space on Friday, behind one switch.",
-  web: "- [ ] **Web editor** · @claude — login fix, checks 3/5", mobile: "- [ ] **Mobile app** · @codex — build 2.4 at 60%",
-  video: "- [ ] **Launch video** · @cursor — not started", docs: "- [ ] **Docs** · Alex — drafting 2 of 5 pages",
+  stands: "> Kick-off complete. Three Flows active across Web, iOS, and Space Dream.",
+  decided: "- Unify Flow and Memory on one live document engine.",
+  web: "- [ ] **Flow editor** · @claude — borderless blocks, checks 4/5",
+  mobile: "- [ ] **iOS 5.0 shell** · @codex — Flow cold-start at 80%",
+  dream: "- [ ] **Space Dream** · @cursor — indexing Memory tree",
+  docs: "- [ ] **Docs & site** · Alex — updating 5.0 guide",
 };
 type Slots = typeof START;
 // Where a pass ends, which is all a reader who asks for less motion sees.
-const DONE: Slots = { ...START,
-  stands: "> Mobile and video are done. Docs go out Thursday. Launching Friday.",
-  decided: "- Ship to every Space on Friday, behind one switch.\n- Docs stay in plain words.",
-  web: "- [x] **Web editor** · @claude — merged, live in `v1.0.464`",
-  mobile: "- [x] **Mobile app** · @codex — merged, in `TestFlight 2.4`",
-  video: "- [x] **Launch video** · @cursor — done, on the launch page" };
+const DONE: Slots = {
+  ...START,
+  stands: "> Flow, iOS 5.0, and Space Dream are verified. Memory synced. Ready to ship.",
+  decided: "- Unify Flow and Memory on one live document engine.\n- Space Dream runs nightly and isolates restricted pages.",
+  web: "- [x] **Flow editor** · @claude — merged, live in `5.0`",
+  mobile: "- [x] **iOS 5.0 shell** · @codex — verified, submitted `5.0`",
+  dream: "- [x] **Space Dream** · @cursor — consolidated 3 Flows into Memory",
+};
 
 function render(slots: Slots): string {
   return [
-    "# Launch: live docs", "",
-    "## Where it stands", "", slots.stands, "",
+    "# Launch: xMatrix 5.0", "",
+    "## Overview · 24h", "", slots.stands, "",
     "## Decided", "", slots.decided, "",
-    "## Workstreams", "", [slots.web, slots.mobile, slots.video, slots.docs].join("\n"), "",
+    "## Workstreams", "", [slots.web, slots.mobile, slots.dream, slots.docs].join("\n"), "",
   ].join("\n");
 }
 
@@ -139,36 +143,36 @@ async function play(stage: Stage, stopped: () => boolean) {
   };
   const settle = (writer: Writer, line: string) => stage.say(writer, writer.kind === "agent" ? "watching" : "viewing", line.slice(-12));
   stage.reset(START);
-  stage.say(CLAUDE, "thinking", "checks 3/5");
-  stage.say(CODEX, "thinking", "at 60%");
-  stage.say(CURSOR, "thinking", "not started");
+  stage.say(CLAUDE, "thinking", "checks 4/5");
+  stage.say(CODEX, "thinking", "at 80%");
+  stage.say(CURSOR, "thinking", "Memory tree");
   await sleep(1400);
   // Each owner moves its own line forward, at the same time.
-  const claude = stream(CLAUDE, "web", "- [x] **Web editor** · @claude — ", "merged, live in `v1.0.464`", 32);
+  const claude = stream(CLAUDE, "web", "- [x] **Flow editor** · @claude — ", "merged, live in `5.0`", 32);
   await sleep(500);
-  const codex = stream(CODEX, "mobile", "- [ ] **Mobile app** · @codex — ", "in review, PR #566", 34);
+  const codex = stream(CODEX, "mobile", "- [ ] **iOS 5.0 shell** · @codex — ", "TestFlight verified, ready to submit", 34);
   await sleep(700);
-  const cursor = stream(CURSOR, "video", "- [ ] **Launch video** · @cursor — ", "rendering the 1080p cut", 34);
+  const cursor = stream(CURSOR, "dream", "- [ ] **Space Dream** · @cursor — ", "consolidating 3 active Flows", 34);
   await Promise.all([claude, codex, cursor]);
-  settle(CODEX, "PR #566");
-  settle(CURSOR, "1080p cut");
+  settle(CODEX, "to submit");
+  settle(CURSOR, "active Flows");
   await sleep(500);
-  await stream(CLAUDE, "stands", "> ", "Web is live. Mobile is in review and the video is rendering. On track for Friday.", 28);
-  settle(CLAUDE, "for Friday.");
-  // A person settles a question, once, for everyone.
-  stage.say(PERSON, "editing", "one switch.");
+  await stream(CLAUDE, "stands", "> ", "Flow editor is live. iOS 5.0 verified and Space Dream is consolidating Memory.", 28);
+  settle(CLAUDE, "ting Memory.");
+  // A person settles a rule once in Memory; every Flow reads it.
+  stage.say(PERSON, "editing", "ment engine.");
   await sleep(400);
-  await stream(PERSON, "decided", "- Ship to every Space on Friday, behind one switch.\n- ", "Docs stay in plain words.", 60);
-  settle(PERSON, "plain words.");
+  await stream(PERSON, "decided", "- Unify Flow and Memory on one live document engine.\n- ", "Space Dream runs nightly and isolates restricted pages.", 55);
+  settle(PERSON, "cted pages.");
   await sleep(500);
-  const mobile = stream(CODEX, "mobile", "- [x] **Mobile app** · @codex — ", "merged, in `TestFlight 2.4`", 32);
+  const mobile = stream(CODEX, "mobile", "- [x] **iOS 5.0 shell** · @codex — ", "verified, submitted `5.0`", 32);
   await sleep(600);
-  const video = stream(CURSOR, "video", "- [x] **Launch video** · @cursor — ", "done, on the launch page", 32);
-  await Promise.all([mobile, video]);
-  settle(CODEX, "Flight 2.4");
-  settle(CURSOR, "launch page");
-  await stream(CLAUDE, "stands", "> ", "Mobile and video are done. Docs go out Thursday. Launching Friday.", 28);
-  settle(CLAUDE, "ing Friday.");
+  const dream = stream(CURSOR, "dream", "- [x] **Space Dream** · @cursor — ", "consolidated 3 Flows into Memory", 32);
+  await Promise.all([mobile, dream]);
+  settle(CODEX, "mitted `5.0`");
+  settle(CURSOR, "into Memory");
+  await stream(CLAUDE, "stands", "> ", "Flow, iOS 5.0, and Space Dream are verified. Memory synced. Ready to ship.", 28);
+  settle(CLAUDE, "ady to ship.");
   await sleep(7000);
 }
 
