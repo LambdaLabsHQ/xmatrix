@@ -28,7 +28,7 @@ async function pasteClipboardPng(composer: Locator, data: string, name: string) 
 async function openComposer(
   page: Page,
   history: Parameters<typeof openGeneralChannelWithHistory>[2] = [],
-  options?: { holdUploadIntent?: boolean },
+  options?: { holdUploadIntent?: boolean; holdSend?: boolean },
 ) {
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, history);
   await fixtureRule(page, {
@@ -39,7 +39,16 @@ async function openComposer(
   });
   await fixtureJson(page, "picture-ref", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
   await fixtureJson(page, "picture-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
-  await fixtureJson(page, "picture-send", `**/channels/${E2E_CHANNEL.id}/messages`, {}, { method: "POST" });
+  if (options?.holdSend) {
+    await fixtureRule(page, {
+      id: "picture-send",
+      pattern: `**/channels/${E2E_CHANNEL.id}/messages`,
+      method: "POST",
+      responder: { kind: "deferred", status: 200, body: {} },
+    });
+  } else {
+    await fixtureJson(page, "picture-send", `**/channels/${E2E_CHANNEL.id}/messages`, {}, { method: "POST" });
+  }
   if (history.length > 0) {
     await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   }
@@ -60,10 +69,17 @@ test("attaching pictures inserts inline references and sends attachments cleanly
   await expect(composer).not.toContainText("attachment:");
   await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await composer.press("ControlOrMeta+Enter");
-  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
-    body: expect.stringContaining("![red.png](attachment:1)"),
-    attachments: [expect.objectContaining({ name: "red.png" }), expect.objectContaining({ name: "blue.png" })],
-  })]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "picture-send")).length).toBe(1);
+  const sent = (await fixtureRequestBodies(page, "picture-send"))[0] as {
+    body: string;
+    attachments: Array<{ attachmentId: string; name: string }>;
+  };
+  expect(sent.attachments).toEqual([
+    expect.objectContaining({ name: "red.png", attachmentId: expect.any(String) }),
+    expect.objectContaining({ name: "blue.png", attachmentId: expect.any(String) }),
+  ]);
+  expect(sent.body).toContain(`![red.png](attachment:${sent.attachments[0]!.attachmentId})`);
+  expect(sent.body).toContain(`![blue.png](attachment:${sent.attachments[1]!.attachmentId})`);
 });
 
 // A message draws the pictures its words name where they were put, adjacent ones as one row; others stay under it.
@@ -226,7 +242,7 @@ test("pasted in-editor image tiles match uploaded read-mode tiles with zero glas
       size: 68,
       dataUrl: `data:image/png;base64,${RED}`,
     }],
-  }]);
+  }], { holdSend: true });
   await composer.click();
   await pasteClipboardPng(composer, BLUE, "pasted.png");
   const readTile = page.locator("[data-message-body='m-uploaded-parity'] .message-image-attachment").first();

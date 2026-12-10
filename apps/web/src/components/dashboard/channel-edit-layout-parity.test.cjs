@@ -360,7 +360,10 @@ function extractCssModel() {
   const readImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
   assert.ok(readImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_CLASS in message-media-frame.ts");
   const readImageClass = readImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
-  assert.ok(readImageClass.includes("shadow-none!"), "Read image frame must force shadow-none! (beats unlayered glass)");
+  assert.ok(
+    readImageClass.includes("[box-shadow:none]!") || readImageClass.includes("shadow-none!"),
+    "Read image frame must force [box-shadow:none]! (beats unlayered glass)",
+  );
   assert.ok(readImageClass.includes("bg-transparent!"), "Read image frame must force transparent fill");
   const glassApplicator = /background-color:\s*var\(--app-glass-fill-strong\)\s*!important;[\s\S]{0,280}?box-shadow:\s*var\(--app-glass-edge\)\s*!important;/.exec(globalsSrc);
   assert.ok(glassApplicator, "Expected unlayered glass fill+edge applicator in globals.css");
@@ -384,7 +387,10 @@ function extractCssModel() {
   const editImageClass = editImageClassTpl[1]
     .replaceAll("${MESSAGE_IMAGE_ATTACHMENT_CLASS}", readImageClass)
     .replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
-  assert.ok(editImageClass.includes("shadow-none!"), "Edit image frame must inherit shadow-none! from read");
+  assert.ok(
+    editImageClass.includes("[box-shadow:none]!") || editImageClass.includes("shadow-none!"),
+    "Edit image frame must inherit [box-shadow:none]! from read",
+  );
   const readVideoClassMatch = /MESSAGE_VIDEO_ATTACHMENT_CLASS =\s*"([^"]+)"/.exec(mediaFrameSrc);
   assert.ok(readVideoClassMatch, "Expected MESSAGE_VIDEO_ATTACHMENT_CLASS in message-media-frame.ts");
   assert.ok(

@@ -299,9 +299,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowDown");
-    for (let i = 0; i < 12; i += 1) {
-      await page.keyboard.press("ArrowLeft");
-    }
+    await page.keyboard.press("Home");
     await page.keyboard.press("Backspace");
 
     await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
@@ -317,6 +315,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
     await expect(reopenedFirstEditor).toBeVisible();
     await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
+    await page.keyboard.press("End");
     await page.keyboard.type(" 继续写");
     await page.keyboard.press("ControlOrMeta+Enter");
 
@@ -357,6 +356,8 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const row = page.locator(`[id="message:${blockId}"]`);
     const readContainer = row.locator(".rich-message");
     await expect(readContainer).toBeVisible();
+    // Wait for the desktop Collaborators rail to settle so column width does not change between view and edit measurements.
+    await expect(page.getByRole("complementary", { name: "Channel details" })).toBeVisible();
 
     const measureStyles = async (selectorRoot: string) =>
       page.evaluate((rootSel) => {
@@ -475,7 +476,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
     const baseHistory = channelHistory(3, "wysiwyg", (row) => (
       row === 1
-        ? "Zero shift paragraph for clicking into WYSIWYG edit."
+        ? "Zero shift WYSIWYG edit block."
         : row === 2
           ? "- [ ] Toggle me in place"
           : "See image:\n\n![red.png](attachment:1)"
@@ -570,6 +571,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     // 2. Typing ```ts + Enter opens a real code block inside LiveBlockEditor.
     await page.keyboard.press("End");
+    await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "inline");
     await page.keyboard.press("Enter");
     await page.keyboard.type("```ts");
     await page.keyboard.press("Enter");
@@ -587,7 +589,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await imageRow.locator(".rich-message p").first().click({ position: { x: 20, y: 10 } });
     const imgEditor = imageRow.locator('[data-live-block-editor="edit"]');
     await expect(imgEditor).toBeVisible();
-    const inlineImg = imgEditor.locator('[data-testid="live-block-inline-image"] img');
+    const inlineImg = imgEditor.locator('[data-testid="live-block-portal-attachment"] img, [data-testid="live-block-inline-image"] img');
     await expect(inlineImg).toHaveCount(1);
     await expect(inlineImg).toHaveAttribute("src", /^data:image\/png;base64,/u);
   });
