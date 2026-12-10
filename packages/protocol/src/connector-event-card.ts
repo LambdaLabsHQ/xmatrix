@@ -284,7 +284,36 @@ function inferTone(feature: string | undefined, title: string): EventCard["tone"
 }
 
 const FENCED_BLOCK = /^(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1$/u;
-const INLINE_FACT = /^(?:[A-Za-z][A-Za-z0-9 _-]{0,24}:\s+.+|`[^`\n]{1,160}`|[^.\n]{1,60}\s+→\s+[^.\n]{1,60}|By\s+\S.*)$/u;
+const INLINE_KEY_VALUE = /^[A-Za-z][A-Za-z0-9 _-]{0,24}:\s+\S[^\n\r\u2028\u2029]*$/u;
+const INLINE_CODE_FACT = /^`[^`\n]{1,160}`$/u;
+const INLINE_BY_FACT = /^By\s+\S[^\n\r\u2028\u2029]*$/u;
+
+function isInlineTransitionFact(detail: string): boolean {
+  if (detail.includes(".") || detail.includes("\n")) return false;
+  for (let arrowIdx = detail.indexOf("→"); arrowIdx !== -1; arrowIdx = detail.indexOf("→", arrowIdx + 1)) {
+    const leftRaw = detail.slice(0, arrowIdx);
+    const rightRaw = detail.slice(arrowIdx + 1);
+    const left = leftRaw.trimEnd();
+    const right = rightRaw.trimStart();
+    if (
+      left.length > 0 && left.length < leftRaw.length && left.length <= 60 &&
+      right.length > 0 && right.length < rightRaw.length && right.length <= 60
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInlineFact(detail: string): boolean {
+  if (detail.length === 0 || detail.length > 120) return false;
+  return (
+    INLINE_KEY_VALUE.test(detail) ||
+    INLINE_CODE_FACT.test(detail) ||
+    INLINE_BY_FACT.test(detail) ||
+    isInlineTransitionFact(detail)
+  );
+}
 
 function cleanInlineFact(line: string): string {
   const trimmed = line.trim();
@@ -340,7 +369,7 @@ export function genericConnectorEventCard(input: GenericConnectorCardInput): Eve
       bulletLines.push(detail);
       continue;
     }
-    if (INLINE_FACT.test(detail) && detail.length <= 120 && meta.length < 4) {
+    if (detail.length <= 120 && meta.length < 4 && isInlineFact(detail)) {
       meta.push(same(cleanInlineFact(detail)));
       continue;
     }
@@ -375,7 +404,7 @@ export function genericConnectorEventCard(input: GenericConnectorCardInput): Eve
 
 /* ── Legacy text-only event message fallback parser ─────────────────────── */
 
-const LEGACY_EVENT_HEAD = /^\*\*([^*\n]{1,120})\*\*(?:\s+—\s+(.+))?$/u;
+const LEGACY_EVENT_HEAD = /^\*\*([^*\n]{1,120})\*\*(?:\s+—\s+(\S[^\n\r\u2028\u2029]*))?$/u;
 const LEGACY_SKIP_PROVIDERS = new Set(["github", "stripe", "gmail"]);
 const ASC_VERSION_TITLE = /^Version state (?:([A-Z][A-Z0-9_]*) → )?([A-Z][A-Z0-9_]*)$/u;
 const ASC_BUILD_TITLE = /^Build upload ([A-Z][A-Z0-9_]*)$/u;
