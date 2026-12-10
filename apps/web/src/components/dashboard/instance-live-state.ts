@@ -245,3 +245,17 @@ export function instanceLiveLabel(entry: InstanceLive | undefined): string | und
     default: return undefined;
   }
 }
+
+/**
+ * Formats live progress for human-facing cursor pills and popovers.
+ * Hides the internal `status` tool prefix emitted by `⟦status⟧…⟦/status⟧`
+ * when a human-readable detail message is present.
+ */
+export function formatInstanceLiveProgress(
+  progress: Pick<InstanceLiveProgress, "label" | "detail"> | undefined,
+): string | undefined {
+  if (!progress) return undefined;
+  const detail = progress.detail?.trim();
+  if (detail && progress.label.trim().toLowerCase() === "status") return detail;
+  return detail ? `${progress.label} · ${detail}` : progress.label;
+}

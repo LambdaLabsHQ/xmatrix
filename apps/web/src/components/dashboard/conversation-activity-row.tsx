@@ -3,8 +3,8 @@
 import { Fragment, type ReactNode } from "react";
 import { prSlipCollapsedPrefixCount } from "@xmatrix/core-mbt";
 import {
-  ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle,
-  MessageSquare, Timer, type LucideIcon,
+  ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed,
+  MessageSquare, Timer, type LucideIcon, type LucideProps,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -44,7 +44,26 @@ import {
 
 /** Same spin as @-invocation chips: HTML container rotates; SVG stays static for paint cost. */
 const CI_RUNNING_SPINNER_CLASS =
-  "app-ci-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none";
+  "app-ci-spinner animate-[invocation-spin_1.2s_linear_infinite] motion-reduce:animate-none";
+
+/** Warm luminous brass ink for live CI/workflow progress rings on warm paper. */
+const CI_RUNNING_MARK_INK = "text-[oklch(0.64_0.15_72)]";
+
+/** Precision dual-ring + core-dot mark inspired by GitHub's pending check indicator. */
+const CiRunningRingIcon = (({ size = 15, className, ...props }: LucideProps) => (
+  <svg
+    viewBox="0 0 16 16"
+    width={size}
+    height={size}
+    fill="none"
+    className={className}
+    {...props}
+  >
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.6" />
+    <path d="M 8 2 A 6 6 0 0 1 13.2 11" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    <circle cx="8" cy="8" r="2.1" fill="currentColor" />
+  </svg>
+)) as unknown as LucideIcon;
 
 function exhaustive(value: never): never {
   throw new Error(`Unhandled GitHub fact: ${JSON.stringify(value)}`);
@@ -69,10 +88,10 @@ function entryAnchorId(item: TimelineItem): string | undefined {
   return item.messageId ? `message:${item.messageId}` : undefined;
 }
 
-function ExternalLink({ url, label, children }: { url: string; label?: string; children: ReactNode }) {
+function ExternalLink({ url, label, className, children }: { url: string; label?: string; className?: string; children: ReactNode }) {
   return (
     <a href={url} target="_blank" rel="noreferrer" aria-label={label} title={label}
-      className="text-foreground underline-offset-2 hover:underline">
+      className={cn("text-foreground underline-offset-2 hover:underline", className)}>
       {children}
     </a>
   );
@@ -234,7 +253,7 @@ function pullRequestState(items: readonly TimelineItem[]): PullRequestState {
         } else if (fact.state === "ci_passed") {
           state = { icon: CircleCheck, tone: "settled", title, ...extra };
         } else if (fact.state === "ci_running") {
-          state = { icon: LoaderCircle, tone: "attention", title, spinning: true, ...extra };
+          state = { icon: CiRunningRingIcon, tone: "attention", title, spinning: true, ...extra };
         } else {
           state = { icon: GitPullRequest, tone: "settled", title, ...extra };
         }
@@ -270,7 +289,7 @@ function SlipHead({ icon: Icon, tone, children, time, passed, spinning }: {
   /** In-progress CI/workflow: spin like GitHub's pending mark (HTML wrapper, static SVG). */
   spinning?: boolean;
 }) {
-  const ink = passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone);
+  const ink = passed ? "text-[oklch(0.696_0.17_162.48)]" : spinning ? CI_RUNNING_MARK_INK : statusInkClass(tone);
   return (
     <p className={cn(CONNECTOR_RECEIPT_HEAD_CLASS, "items-start")}>
       {spinning ? (
@@ -413,9 +432,10 @@ export function PullRequestSlip({
   const collapsedEntries = collapsedCount > 0 ? entries.slice(0, collapsedCount) : [];
   const visibleEntries = collapsedCount > 0 ? entries.slice(collapsedCount) : entries;
 
-  const renderEntry = (entry: GitHubSlipEntry) => {
+  const renderEntry = (entry: GitHubSlipEntry, index: number) => {
+    const separatorClass = index > 0 ? "border-t border-foreground/[0.06] pt-2" : undefined;
     if (entry.kind === "workflow_run") {
-      return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
+      return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} className={separatorClass} />;
     }
     const { ref, items, title } = entry;
     const state = pullRequestState(items);
@@ -447,7 +467,7 @@ export function PullRequestSlip({
     return (
       <div
         key={`${ref.repository}#${ref.number}`}
-        className="app-connector-receipt-entry"
+        className={cn("app-connector-receipt-entry", separatorClass)}
         data-pull-request={`#${ref.number}`}
         data-pr-review-state={reviewState}
         data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
@@ -560,60 +580,104 @@ function workflowRunPresentation(fact: Exclude<GitHubWorkflowRunFact, { kind: "g
  * A cancelled run handed off to a replacement notes the other run beneath it;
  * when that replacement already finished, its own verdict heads the entry.
  */
-function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean }) {
+function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; timed: boolean; className?: string }) {
   const fact = timelineItemWorkflowRun(item);
   if (!fact) return null;
   if (fact.kind === "group") {
     const passed = fact.state === "passed";
     const failed = fact.state === "failed";
     const running = fact.state === "running";
-    const icon = passed ? CircleCheck : failed ? CircleX : running ? LoaderCircle : CircleDot;
+    const icon = passed ? CircleCheck : failed ? CircleX : running ? CiRunningRingIcon : CircleDot;
     const tone: StatusTone = failed ? "alert" : passed ? "settled" : running ? "attention" : "secondary";
     const stateText = githubWorkflowRunGroupStateLabel(fact.state);
     const primary = fact.runs[fact.runs.length - 1];
+    const showRuns = (fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0;
     return (
-      <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={fact.state}>
+      <div id={entryAnchorId(item)} className={cn("app-connector-receipt-entry", className)} data-workflow-run={fact.state}>
         <SlipHead icon={icon} tone={tone} passed={passed} spinning={running} {...(timed ? { time: item.sentAt } : {})}>
           {fact.commitSha ? (
-            <>Commit <code className="font-mono text-[12px]">{fact.commitSha}</code></>
+            <>
+              Commit{" "}
+              <code className="inline-flex items-center rounded-[5px]! bg-foreground/[0.06] px-1.5 py-[1px] font-mono text-[12px] font-medium leading-[1.35] text-foreground/85">
+                {fact.commitSha}
+              </code>
+            </>
           ) : primary ? (
             <WorkflowRunLink repository={fact.repository} run={primary} />
           ) : (
             <span>工作流</span>
           )}
-          {" · "}
-          <span
-            className={cn(
-              "font-normal",
-              failed ? statusInkClass("alert") : running ? statusInkClass("attention") : "text-muted-foreground",
-            )}
-          >
-            {stateText}
-          </span>
+          {running ? (
+            <span className="ml-1.5 inline-flex items-center rounded-[5px] bg-[color-mix(in_oklch,oklch(0.66_0.13_78)_14%,transparent)] px-1.5 py-[1px] align-baseline text-[11.5px] font-medium leading-[1.35] text-[var(--m-ink-attention,var(--accent))]">
+              {stateText}
+            </span>
+          ) : failed ? (
+            <span className="ml-1.5 inline-flex items-center rounded-[5px] bg-[color-mix(in_oklch,var(--m-ink-alert,var(--destructive))_10%,transparent)] px-1.5 py-[1px] align-baseline text-[11.5px] font-medium leading-[1.35] text-[var(--m-ink-alert,var(--destructive))]">
+              {stateText}
+            </span>
+          ) : (
+            <>
+              {" · "}
+              <span className="font-normal text-muted-foreground">{stateText}</span>
+            </>
+          )}
         </SlipHead>
-        {(fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0 && (
-          <div className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "space-y-0.5 text-[13px] text-muted-foreground")}>
-            {fact.runs.map((entry) => (
-              <p key={entry.runId} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
-                <WorkflowRunLink repository={fact.repository} run={entry} />
-                <span aria-hidden="true">·</span>
-                {entry.status === "running" ? (
-                  <span className={cn("inline-flex items-center gap-1", statusInkClass("attention"))}>
+        {showRuns && (
+          <div className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "mt-1.5 flex flex-col gap-1")}>
+            {fact.runs.map((entry) => {
+              const isRunning = entry.status === "running";
+              const isPassed = entry.status === "passed";
+              const isFailed = entry.status === "failed";
+              const statusLabel = githubWorkflowRunEntryStatusLabel(entry);
+              const fullTitle = `${fact.repository}: ${entry.name}${entry.number ? ` #${entry.number}` : ""}`;
+              return (
+                <div
+                  key={entry.runId}
+                  className="flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[1.45]"
+                >
+                  {isRunning ? (
                     <AnimatedIcon
-                      icon={LoaderCircle}
+                      icon={CiRunningRingIcon}
                       aria-hidden="true"
-                      size={12}
-                      className={CI_RUNNING_SPINNER_CLASS}
+                      size={13}
+                      className={cn(CI_RUNNING_SPINNER_CLASS, CI_RUNNING_MARK_INK)}
                     />
-                    {githubWorkflowRunEntryStatusLabel(entry)}
+                  ) : isPassed ? (
+                    <CircleCheck aria-hidden="true" className="size-[13px] shrink-0 text-[oklch(0.64_0.15_162)]" />
+                  ) : isFailed ? (
+                    <CircleX aria-hidden="true" className={statusInkClass("alert", "size-[13px] shrink-0")} />
+                  ) : (
+                    <CircleDot aria-hidden="true" className="size-[13px] shrink-0 text-muted-foreground/65" />
+                  )}
+                  <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                    <ExternalLink
+                      url={entry.url}
+                      label={fullTitle}
+                      className="min-w-0 truncate text-foreground/85 hover:text-foreground"
+                    >
+                      {entry.name}
+                    </ExternalLink>
+                    {entry.number && (
+                      <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-muted-foreground/75">
+                        #{entry.number}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={cn(
+                      "ml-2 shrink-0 text-[12px] tabular-nums",
+                      isRunning
+                        ? statusInkClass("attention", "font-medium")
+                        : isFailed
+                          ? statusInkClass("alert", "font-medium")
+                          : "text-muted-foreground/80",
+                    )}
+                  >
+                    {statusLabel}
                   </span>
-                ) : (
-                  <span className={entry.status === "failed" ? statusInkClass("alert") : undefined}>
-                    {githubWorkflowRunEntryStatusLabel(entry)}
-                  </span>
-                )}
-              </p>
-            ))}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -623,7 +687,7 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
   const passed = verdict === "passed";
   const failed = verdict === "failed";
   return (
-    <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={verdict}>
+    <div id={entryAnchorId(item)} className={cn("app-connector-receipt-entry", className)} data-workflow-run={verdict}>
       <SlipHead icon={passed ? CircleCheck : failed ? CircleX : CircleDot} tone={failed ? "alert" : passed ? "settled" : "secondary"}
         passed={passed} {...(timed ? { time: item.sentAt } : {})}>
         <WorkflowRunLink repository={fact.repository} run={head} />

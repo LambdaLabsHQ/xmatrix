@@ -130,7 +130,7 @@ const WORKING_CURSOR_PALETTE = [
 
 const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
   [/^claude\b/i, 0],
-  [/^codex\b/i, 1],
+  [/^(?:codex|antigravity)\b/i, 1],
   [/^cursor\b/i, 2],
   [/^gemini\b/i, 3],
   [/^grok\b/i, 4],
