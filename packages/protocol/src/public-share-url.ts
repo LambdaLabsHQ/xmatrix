@@ -1,3 +1,5 @@
+import { trimOuterChar, trimTrailingChar } from "@xmatrix/core-mbt";
+
 /**
  * Public share URL contract for Pages (`/p/<slug>-<shortId>`) and Flows (`/f/<slug>-<shortId>`).
  *
@@ -28,15 +30,15 @@ export function isValidPublicShareId(value: unknown): value is string {
  */
 export function normalizePublicSlug(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
-  const ascii = raw
+  const collapsed = raw
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/gu, "")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "");
+    .replace(/[^a-z0-9]+/gu, "-");
+  const ascii = trimOuterChar(collapsed, "-");
   if (!ascii) return null;
   if (ascii.length <= PUBLIC_SLUG_MAX_LENGTH) return ascii;
-  const truncated = ascii.slice(0, PUBLIC_SLUG_MAX_LENGTH).replace(/-+$/gu, "");
+  const truncated = trimTrailingChar(ascii.slice(0, PUBLIC_SLUG_MAX_LENGTH), "-");
   return truncated || null;
 }
 

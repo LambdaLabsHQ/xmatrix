@@ -146,7 +146,7 @@ export function publicPageMediaUrl(
 export function publicPageOgImage(
   page: Pick<PublicPage, "spaceId" | "pageId" | "publicId" | "title" | "body">,
 ): { url: string; width?: number; height?: number; alt: string } {
-  const imageRe = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu;
+  const imageRe = /!\[([^[\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu;
   for (const match of page.body.matchAll(imageRe)) {
     const alt = match[1]?.trim() || page.title;
     const rawUrl = match[2]?.trim() ?? "";
