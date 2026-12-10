@@ -13,6 +13,7 @@ import { LIVE_DOING, LiveWorkControlsContext, workElapsed } from "./live-work-ma
 import { useRealtimeChannel } from "./realtime-channels";
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
+import { formatInstanceLiveProgress } from "./instance-live-state";
 import { useOwnerHarnessAccount } from "./use-owner-harness-account";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { mergePersistedAndLiveSteps, workTallyLine } from "./work-activity-summary";
@@ -146,9 +147,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
 
   const status = liveInstance?.status ?? details.status;
   const isBusy = status === "busy" || status === "waiting" || Boolean(progress) || Boolean(details.persistedWork?.inProgress && !movedOn);
-  const currentStep = progress
-    ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label)
-    : undefined;
+  const currentStep = formatInstanceLiveProgress(progress);
   const fallbackStatusLine = details.statusText || (status === "busy" ? "Working" : status === "waiting" ? "Waiting" : "Idle");
   const statusLine = currentStep && runningTally
     ? `${currentStep} · ${runningTally}`
