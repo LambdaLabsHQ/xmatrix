@@ -150,6 +150,16 @@ export function useTimelineMemoryEmbeds({
     return ids;
   }, [pageEditsByMessage]);
 
+  const editedPageIdsByMessage = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const [messageId, edits] of pageEditsByMessage) {
+      const ids = new Set<string>();
+      for (const edit of edits) ids.add(edit.pageId);
+      if (ids.size > 0) map.set(messageId, ids);
+    }
+    return map;
+  }, [pageEditsByMessage]);
+
   const confirmedPageIds = useMemo(() => {
     const ids = new Set<string>(editedWholePageIds);
     for (const page of linkedMemoryPages ?? []) {
@@ -195,10 +205,11 @@ export function useTimelineMemoryEmbeds({
       messages: flowMessages,
       confirmedPageIds,
       editedWholePageIds,
+      editedPageIdsByMessage,
       embeddedSectionKeys,
       pageTitleLookup,
     });
-  }, [channelId, confirmedPageIds, editedWholePageIds, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
+  }, [channelId, confirmedPageIds, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
 
   const attributedInlineMemoryEmbedsByMessage = useMemo(() => {
     if (inlineMemoryEmbedsByMessage.size === 0) return inlineMemoryEmbedsByMessage;

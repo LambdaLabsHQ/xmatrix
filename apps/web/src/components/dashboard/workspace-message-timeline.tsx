@@ -147,6 +147,13 @@ resolveWorkingCursorColor,
 collaborativeSelectionsForBlock
 } from "./working-cursor-state";
 import { isPendingHumanCoEdit } from "./coedit-inline-trace";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { RippleReceiptPill } from "./fresh-ink-controls";
+import {
+  buildRippleReceipt,
+  reconcileFreshInkState,
+  type FreshInkEntry,
+} from "./fresh-ink-state";
 import {
 extractWorkingPresenceSelection
 } from "./collaborative-selection";
@@ -988,6 +995,143 @@ export const MessageTimeline = memo(function MessageTimeline({
     redexJumpCursorRef.current = (idx + 1) % openRedexes.length;
     stableOnJumpToMessage(openRedexes[idx]!.blockId);
   }, [openRedexes, stableOnJumpToMessage]);
+
+  const freshInkTrackerRef = useRef<{
+    channelId: string | null;
+    initialized: boolean;
+    bodies: Map<string, { readonly body: string; readonly entityVersion?: number }>;
+  }>({ channelId: null, initialized: false, bodies: new Map() });
+  const [freshInkEntries, setFreshInkEntries] = useState<ReadonlyMap<string, FreshInkEntry>>(() => new Map());
+  const [dismissedRippleWaveKey, setDismissedRippleWaveKey] = useState<string | null>(null);
+  const [rippleStepIndex, setRippleStepIndex] = useState(0);
+  const [undoingRipple, setUndoingRipple] = useState(false);
+
+  useEffect(() => {
+    const activeChannelId = channel?.id ?? null;
+    if (freshInkTrackerRef.current.channelId !== activeChannelId) {
+      freshInkTrackerRef.current = {
+        channelId: activeChannelId,
+        initialized: false,
+        bodies: new Map(),
+      };
+      setFreshInkEntries(new Map());
+      setDismissedRippleWaveKey(null);
+      setRippleStepIndex(0);
+    }
+    if (!activeChannelId || inPageMargin || rows.length === 0) return;
+
+    const snapshots = rows.map((row) => ({
+      id: row.id,
+      messageId: row.messageId,
+      sequence: row.sequence,
+      body: row.body,
+      previousBody: row.previousBody,
+      entityVersion: row.entityVersion,
+      recalled: Boolean(row.recalledAt),
+      senderKind: row.senderKind,
+      senderId: row.senderId,
+      author: row.author,
+      editedAt: row.editedAt,
+      editedBy: row.editedBy,
+      sourceExecutionId: typeof row.metadata?.sourceExecutionId === "string"
+        ? row.metadata.sourceExecutionId
+        : undefined,
+    }));
+
+    const wasInitialized = freshInkTrackerRef.current.initialized;
+    const previousBodies = freshInkTrackerRef.current.bodies;
+    setFreshInkEntries((previousEntries) => {
+      const reconciled = reconcileFreshInkState({
+        previousEntries,
+        previousBodies,
+        messages: snapshots,
+        viewerUserId,
+        nowMs: Date.now(),
+        initialized: wasInitialized,
+      });
+      freshInkTrackerRef.current.bodies = reconciled.bodies;
+      freshInkTrackerRef.current.initialized = true;
+      return reconciled.entries;
+    });
+  }, [channel?.id, inPageMargin, rows, viewerUserId]);
+
+  const activeRippleReceipt = useMemo(() => {
+    const summary = buildRippleReceipt(freshInkEntries);
+    if (!summary || summary.waveKey === dismissedRippleWaveKey) return null;
+    return summary;
+  }, [dismissedRippleWaveKey, freshInkEntries]);
+
+  const handleMarkFreshInkSeen = useCallback((blockId: string) => {
+    setFreshInkEntries((prev) => {
+      if (!prev.has(blockId)) return prev;
+      const next = new Map(prev);
+      next.delete(blockId);
+      return next;
+    });
+  }, []);
+
+  const handleStepRippleReceipt = useCallback(() => {
+    if (!activeRippleReceipt || activeRippleReceipt.items.length === 0) return;
+    const idx = rippleStepIndex % activeRippleReceipt.items.length;
+    const target = activeRippleReceipt.items[idx]!;
+    setRippleStepIndex((idx + 1) % activeRippleReceipt.items.length);
+    stableOnJumpToMessage(target.blockId, target.sequence);
+  }, [activeRippleReceipt, rippleStepIndex, stableOnJumpToMessage]);
+
+  const handleDismissRippleReceipt = useCallback(() => {
+    if (!activeRippleReceipt) return;
+    setDismissedRippleWaveKey(activeRippleReceipt.waveKey);
+  }, [activeRippleReceipt]);
+
+  const handleUndoRippleWave = useCallback(async () => {
+    if (!activeRippleReceipt || !channel?.id || !token || undoingRipple) return;
+    const targets = activeRippleReceipt.undoableBlockIds;
+    if (targets.length === 0) return;
+    setUndoingRipple(true);
+    try {
+      const undoneIds = new Set<string>();
+      for (const blockId of [...targets].reverse()) {
+        try {
+          await xmatrixApiRequest({
+            url: `/api/xmatrix/channels/${encodeURIComponent(channel.id)}/messages/${encodeURIComponent(blockId)}/undo`,
+            token,
+            method: "POST",
+            body: {},
+          });
+          undoneIds.add(blockId);
+        } catch {
+          // Best-effort atomic wave undo: skip blocks already modified or without prior revision.
+        }
+      }
+      if (undoneIds.size > 0) {
+        setFreshInkEntries((prev) => {
+          const next = new Map(prev);
+          for (const id of undoneIds) next.delete(id);
+          return next;
+        });
+      }
+      setDismissedRippleWaveKey(activeRippleReceipt.waveKey);
+    } finally {
+      setUndoingRipple(false);
+    }
+  }, [activeRippleReceipt, channel?.id, token, undoingRipple]);
+
+  const handleQuickCommentBlock = useCallback((target: TimelineItem) => {
+    if (!target.messageId) return;
+    const rawBody = target.body ?? "";
+    const firstNonEmpty = rawBody.split(/\r?\n/u).find((line) => line.trim().length > 0)?.trim() ?? "";
+    const quote = firstNonEmpty.slice(0, 72);
+    if (!quote) return;
+    const start = rawBody.indexOf(quote);
+    const range: CommentDraftAnchor["range"] = start >= 0
+      ? { start, end: start + quote.length }
+      : { start: 0, end: Math.min(rawBody.length, quote.length) };
+    setActiveReductionComposer({
+      targetMessageId: target.messageId,
+      quote,
+      range,
+    });
+  }, []);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
@@ -2119,6 +2263,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           coEditEditorColor={coEditEditorColor}
+          freshInk={freshInkEntries.get(messageKey) ?? null}
+          onMarkFreshInkSeen={handleMarkFreshInkSeen}
+          onQuickCommentBlock={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleQuickCommentBlock : undefined}
           openReductionAnchors={openReductionAnchors}
           renderInlineCommentSlot={openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined}
           onStartInlineComment={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleStartLiveEditorComment : undefined}
@@ -2913,6 +3060,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                     items={aboveOffscreenItems}
                     onJump={stableOnJumpToMessage}
                   />
+                  {activeRippleReceipt && (
+                    <RippleReceiptPill
+                      receipt={activeRippleReceipt}
+                      activeIndex={rippleStepIndex}
+                      undoing={undoingRipple}
+                      onStepNext={handleStepRippleReceipt}
+                      onUndoWave={() => void handleUndoRippleWave()}
+                      onDismiss={handleDismissRippleReceipt}
+                    />
+                  )}
                   {openRedexes.length > 0 && (
                     <button
                       type="button"

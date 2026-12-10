@@ -117,6 +117,7 @@ export function projectMemoryCursorTrail(input: {
   readonly confirmedPageIds?: ReadonlySet<string>;
   readonly editedSectionKeys?: ReadonlySet<string>;
   readonly editedWholePageIds?: ReadonlySet<string>;
+  readonly editedPageIdsByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly embeddedSectionKeys?: ReadonlySet<string>;
   readonly pageTitleLookup?: ReadonlyMap<string, string>;
   readonly excludePageId?: string | null;
@@ -128,6 +129,7 @@ export function projectMemoryCursorTrail(input: {
     confirmedPageIds,
     editedSectionKeys = new Set<string>(),
     editedWholePageIds = new Set<string>(),
+    editedPageIdsByMessage,
     embeddedSectionKeys = new Set<string>(),
     pageTitleLookup,
     excludePageId = null,
@@ -268,6 +270,30 @@ export function projectMemoryCursorTrail(input: {
       }
       if (entry.createdAt > existing.lastSeenAt) {
         existing.lastSeenAt = entry.createdAt;
+      }
+    }
+  }
+
+  // When a message already surfaces an `"updated"` slice (or PageEditCard on that
+  // exact message) for a page, fold any redundant whole-page `"read"` slice for
+  // that page on the same message so mobile 390px timelines do not stack
+  // back-to-back `Memory read` + `Memory updated` cards for one turn.
+  for (const [messageId, bucket] of slicesByMessageMut) {
+    const updatedByPageId = new Map<string, MutableItem>();
+    for (const item of bucket.values()) {
+      if (item.activity === "updated") {
+        updatedByPageId.set(item.pageId, item);
+      }
+    }
+    const editedOnMessage = editedPageIdsByMessage?.get(messageId);
+    for (const [sliceKey, item] of bucket.entries()) {
+      if (item.activity !== "read" || item.blockId !== "") continue;
+      const updatedSibling = updatedByPageId.get(item.pageId);
+      if (updatedSibling) {
+        for (const r of item.readers) upsertTrailReader(updatedSibling.readers, r);
+        bucket.delete(sliceKey);
+      } else if (editedOnMessage?.has(item.pageId)) {
+        bucket.delete(sliceKey);
       }
     }
   }
