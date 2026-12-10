@@ -61,6 +61,13 @@ enum Job {
     Send(Box<Outgoing>),
     /// Answered once every reply queued before it was sent or refused.
     Settled(oneshot::Sender<()>),
+    /// Emits a bounded non-final inline-call execution receipt after all
+    /// preceding `Send` jobs from that turn have settled on this FIFO queue.
+    NotifyNonFinal {
+        relay: Arc<AgentInstanceConnectionClient>,
+        channel_id: String,
+        target_block_id: Option<String>,
+    },
 }
 
 static QUEUE: LazyLock<Mutex<Option<mpsc::UnboundedSender<Job>>>> = LazyLock::new(Default::default);
@@ -77,6 +84,10 @@ static PROGRESS_BLOCKS: LazyLock<Mutex<HashMap<String, ProgressBlock>>> =
 /// unmarked-reply recovery notice so a silent turn can never loop.
 const MAX_RECOVERED_UNMARKED_EXECUTIONS: usize = 64;
 static RECOVERED_UNMARKED_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(Default::default);
+/// Bounded memory of execution references that already received a turn-end
+/// non-final continuation reminder so a finished turn without `final` never loops.
+static RECOVERED_NON_FINAL_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(Default::default);
 
 const MAX_INDEXED_BLOCKS_PER_CHANNEL: usize = 256;
@@ -638,6 +649,7 @@ struct Sent {
     replies: Vec<String>,
     questions: Vec<String>,
     controls: Vec<String>,
+    refused: bool,
 }
 
 /// Actions that reached each Channel since its Agent was last given input.
@@ -658,12 +670,33 @@ fn excerpt(body: &str) -> String {
     format!("{words}{more}")
 }
 
-fn sent(channel_id: &str, message_id: &str, body: &str) {
+fn sent(channel_id: &str, message_id: &str, sequence: Option<u64>, body: &str) {
+    let handle = match sequence {
+        Some(seq) => format!("#{seq} ({message_id})"),
+        None => message_id.to_string(),
+    };
     locked(&SENT)
         .entry(channel_id.to_string())
         .or_default()
         .replies
-        .push(format!("- {message_id}: {}", excerpt(body)));
+        .push(format!("- {handle}: {}", excerpt(body)));
+}
+
+fn record_refusal(channel_id: &str) {
+    locked(&SENT)
+        .entry(channel_id.to_string())
+        .or_default()
+        .refused = true;
+}
+
+fn notify_refusal(
+    relay: &AgentInstanceConnectionClient,
+    channel_id: &str,
+    target: &str,
+    reason: &str,
+) {
+    record_refusal(channel_id);
+    notify(relay, channel_id, refusal_prompt(target, reason));
 }
 
 fn asked(channel_id: &str, who: &str, body: &str) {
@@ -687,11 +720,21 @@ fn controlled(channel_id: &str, summary: &str) {
 /// An Agent's output is confirmed by its input, so a reply it wrote and does
 /// not find here was not sent, however that came about.
 pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
-    let Sent {
+    take_receipts_and_refusal(channel_id).0
+}
+
+/// Drains pending execution receipts for `channel_id` and also reports whether
+/// any inline `⟦doc …⟧` call failed with a refusal notice since the last drain.
+pub(crate) fn take_receipts_and_refusal(channel_id: &str) -> (Option<String>, bool) {
+    let Some(Sent {
         replies,
         questions,
         controls,
-    } = locked(&SENT).remove(channel_id)?;
+        refused,
+    }) = locked(&SENT).remove(channel_id)
+    else {
+        return (None, false);
+    };
     let mut receipt = Vec::new();
     if !replies.is_empty() {
         let (earlier, shown) = receipt_lines(&replies);
@@ -711,10 +754,8 @@ pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
             "[Control] Executed marked control actions since your last input{earlier}:\n{shown}"
         ));
     }
-    if receipt.is_empty() {
-        return None;
-    }
-    Some(receipt.join("\n\n"))
+    let formatted = (!receipt.is_empty()).then(|| receipt.join("\n\n"));
+    (formatted, refused)
 }
 
 fn receipt_lines(lines: &[String]) -> (String, String) {
@@ -747,6 +788,31 @@ fn enqueue(job: Job) {
                 Job::Send(send) => deliver(*send).await,
                 Job::Settled(done) => {
                     let _ = done.send(());
+                }
+                Job::NotifyNonFinal {
+                    relay,
+                    channel_id,
+                    target_block_id,
+                } => {
+                    let (receipts, had_refusal) = take_receipts_and_refusal(&channel_id);
+                    if receipts.is_none() && had_refusal {
+                        // A refusal notice was already delivered by `deliver()`; do not double-wake.
+                        continue;
+                    }
+                    let block_ref = target_block_id
+                        .or_else(|| resolve_known_block_id(&channel_id, SELF_BLOCK_REF));
+                    let final_target = block_ref
+                        .map(|id| format!("`⟦doc patch:{id} final⟧` or `⟦doc edit:{id} final⟧`"))
+                        .unwrap_or_else(|| "`final` on your target `⟦doc …⟧` block".to_string());
+                    let prompt = match receipts {
+                        Some(receipts) => format!(
+                            "{receipts}\n\n[Reply] Your non-final `⟦doc …⟧` call(s) above succeeded. Continue your work (pair any further mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response). If your work is already complete, mark it final with {final_target} or stop without repeating it."
+                        ),
+                        None => format!(
+                            "[Reply] Your previous response posted a non-final `⟦doc …⟧` block without tool calls, which ended the turn. If your work is still in progress, continue executing now (pair any mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response). If your answer is already complete, mark it final with {final_target} or stop without repeating it."
+                        ),
+                    };
+                    notify(&relay, &channel_id, prompt);
                 }
             }
         }
@@ -831,6 +897,37 @@ pub(crate) fn maybe_notify_unmarked_turn(
         channel_id,
         "[Reply] Your turn completed after multi-step tool work with no Channel document block (`⟦doc …⟧`), so nothing reached people in the Channel. Plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` stays local, and `⟦status⟧` is cursor-only. Send your concrete status or result now inside `⟦doc edit:self final⟧ … ⟦/doc⟧` (or `⟦doc under:#seq final⟧ … ⟦/doc⟧`; if you intentionally stayed silent, do nothing).".into(),
     );
+}
+
+/// Feed the execution result back at most once per execution reference if a
+/// turn completed right after executing a non-final prose `⟦doc …⟧` call
+/// without yielding or finalizing (for runtimes without an in-turn ACP loop).
+/// Runs on the FIFO delivery queue strictly after preceding `Job::Send` items
+/// so real `#seq`/`messageId` receipts are settled first and refusals never
+/// double-wake.
+pub(crate) fn maybe_notify_non_final_turn(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    channel_id: &str,
+) {
+    let Some(execution_id) = final_reference(channel_id) else {
+        return;
+    };
+    {
+        let mut recovered = locked(&RECOVERED_NON_FINAL_EXECUTIONS);
+        if recovered.iter().any(|id| id == &execution_id) {
+            return;
+        }
+        if recovered.len() >= MAX_RECOVERED_UNMARKED_EXECUTIONS {
+            recovered.pop_front();
+        }
+        recovered.push_back(execution_id);
+    }
+    let target_block_id = resolve_known_block_id(channel_id, SELF_BLOCK_REF);
+    enqueue(Job::NotifyNonFinal {
+        relay: relay.clone(),
+        channel_id: channel_id.to_string(),
+        target_block_id,
+    });
 }
 
 /// Wait until the replies marked so far were sent or refused, so that what
@@ -1149,7 +1246,7 @@ async fn deliver(send: Outgoing) {
                     execution_id.as_deref(),
                     committed_body,
                 );
-                self::sent(&channel_id, &bs.block_id, &rendered_body);
+                self::sent(&channel_id, &bs.block_id, outcome.sequence, &rendered_body);
                 if let Some(notice) = outcome.notice {
                     notify(&relay, &channel_id, format!("[Reply] {notice}"));
                 }
@@ -1164,7 +1261,7 @@ async fn deliver(send: Outgoing) {
                     {
                         clear_own_channel_block(&channel_id, Some(&bs.block_id));
                     }
-                    notify(&relay, &channel_id, refusal_prompt(&bs.block_id, &error));
+                    notify_refusal(&relay, &channel_id, &bs.block_id, &error);
                     return;
                 }
             }
@@ -1221,7 +1318,7 @@ async fn deliver(send: Outgoing) {
                                 &reply.reply,
                             );
                         }
-                        self::sent(&channel_id, &prev.message_id, &reply.body);
+                        self::sent(&channel_id, &prev.message_id, None, &reply.body);
                         return;
                     }
                     Err(reason) if is_missing_or_uneditable(&reason) => {
@@ -1231,7 +1328,7 @@ async fn deliver(send: Outgoing) {
                     }
                     Err(reason) => {
                         abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
-                        notify(&relay, &channel_id, refusal_prompt(&prev.message_id, &reason));
+                        notify_refusal(&relay, &channel_id, &prev.message_id, &reason);
                         return;
                     }
                 }
@@ -1244,7 +1341,7 @@ async fn deliver(send: Outgoing) {
             Ok(id) => Some(id),
             Err(reason) => {
                 abandon_streamed_preview(&relay, &channel_id, false, &reply);
-                notify(&relay, &channel_id, refusal_prompt(raw, &reason));
+                notify_refusal(&relay, &channel_id, raw, &reason);
                 return;
             }
         },
@@ -1259,20 +1356,18 @@ async fn deliver(send: Outgoing) {
             let id = match resolve_block_ref(target_channel, raw) {
                 Ok(id) => id,
                 Err(reason) => {
-                    notify(&relay, &channel_id, refusal_prompt(raw, &reason));
+                    notify_refusal(&relay, &channel_id, raw, &reason);
                     return;
                 }
             };
             let current = match known_block_body(target_channel, &id) {
                 Some(body) => body,
                 None => {
-                    notify(
+                    notify_refusal(
                         &relay,
                         &channel_id,
-                        refusal_prompt(
-                            &id,
-                            "Current text for this block is not in local context; reread history or use edit:",
-                        ),
+                        &id,
+                        "Current text for this block is not in local context; reread history or use edit:",
                     );
                     return;
                 }
@@ -1280,7 +1375,7 @@ async fn deliver(send: Outgoing) {
             match apply_doc_patch(&current, &rendered_body) {
                 Ok(patched) => Some((id, current, patched)),
                 Err(reason) => {
-                    notify(&relay, &channel_id, refusal_prompt(&id, &reason));
+                    notify_refusal(&relay, &channel_id, &id, &reason);
                     return;
                 }
             }
@@ -1304,11 +1399,7 @@ async fn deliver(send: Outgoing) {
             if local_streamed {
                 crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
             }
-            notify(
-                &relay,
-                &channel_id,
-                refusal_prompt(&reply.reply.message_id, &reason),
-            );
+            notify_refusal(&relay, &channel_id, &reply.reply.message_id, &reason);
             return;
         }
     };
@@ -1406,7 +1497,7 @@ async fn deliver(send: Outgoing) {
                 execution_id.as_deref(),
                 committed_body,
             );
-            self::sent(&channel_id, delivered_id, effective_body);
+            self::sent(&channel_id, delivered_id, None, effective_body);
             if let Some(notice) = notice {
                 notify(&relay, &channel_id, format!("[Reply] {notice}"));
             }
@@ -1419,7 +1510,7 @@ async fn deliver(send: Outgoing) {
                 clear_own_channel_block(target_channel, effective_edit_id);
             }
             abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
-            notify(&relay, &channel_id, refusal_prompt(delivered_id, &reason));
+            notify_refusal(&relay, &channel_id, delivered_id, &reason);
         }
     }
 }
@@ -1522,21 +1613,21 @@ mod tests {
     fn the_next_input_names_each_reply_that_was_sent_once() {
         let channel = "receipts-channel";
         assert_eq!(take_receipts(channel), None, "nothing was sent");
-        sent(channel, "m-1", "On it:\n  reading the dock.");
-        sent(channel, "m-2", &"长".repeat(80));
+        sent(channel, "m-1", None, "On it:\n  reading the dock.");
+        sent(channel, "m-2", Some(6), &"长".repeat(80));
         let receipts = take_receipts(channel).expect("two replies were sent");
         assert!(
             receipts.contains("- m-1: On it: reading the dock.\n"),
             "{receipts}"
         );
         assert!(
-            receipts.contains(&format!("- m-2: {}…", "长".repeat(60))),
+            receipts.contains(&format!("- #6 (m-2): {}…", "长".repeat(60))),
             "{receipts}"
         );
         assert!(receipts.ends_with("was not sent: write it again."));
         assert_eq!(take_receipts(channel), None, "a receipt is given once");
         for index in 0..12 {
-            sent(channel, &format!("m-{index}"), "x");
+            sent(channel, &format!("m-{index}"), None, "x");
         }
         let receipts = take_receipts(channel).unwrap();
         assert!(
@@ -1566,7 +1657,7 @@ mod tests {
         assert!(!receipts.contains("[Reply]"), "{receipts}");
         assert_eq!(take_receipts(channel), None);
 
-        sent(channel, "m-9", "Queued the card.");
+        sent(channel, "m-9", None, "Queued the card.");
         asked(channel, "@Daniel", "Ship beta?");
         controlled(channel, "deleted message m-1");
         let receipts = take_receipts(channel).expect("reply, question, and control");
@@ -1999,6 +2090,73 @@ mod tests {
             events.try_recv().is_err(),
             "recovery notice must fire at most once per execution reference"
         );
+        set_final_reference(None);
+    }
+
+    #[tokio::test]
+    async fn non_final_turn_recovery_notifies_at_most_once_per_execution_and_names_self_block() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
+        let channel = "77777777-7777-4777-8777-777777777778";
+        let exec_id = "55555555-5555-4555-8555-555555555556";
+        let mut client = AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1/ws/agent-instances".into(),
+            "test-token".into(),
+            "claude".into(),
+            "claude".into(),
+            None,
+        );
+        let mut events = client.event_rx.take().expect("event receiver");
+        let relay = Arc::new(client);
+        locked(&RECOVERED_NON_FINAL_EXECUTIONS).clear();
+        set_final_reference(Some((channel.into(), exec_id.into())));
+        remember_own_channel_block(channel, Some(exec_id), "msg-progress-6");
+        sent(channel, "msg-progress-6", Some(6), "Current step: creating branch.");
+
+        maybe_notify_non_final_turn(&relay, channel);
+        settle().await;
+        let first = events
+            .try_recv()
+            .expect("first non-final continuation notice must be delivered");
+        match first {
+            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
+                xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome {
+                    channel_id,
+                    prompt,
+                },
+            ) => {
+                assert_eq!(channel_id, channel);
+                assert!(
+                    prompt.contains("- #6 (msg-progress-6): Current step: creating branch."),
+                    "{prompt}"
+                );
+                assert!(prompt.contains("non-final `⟦doc …⟧`"), "{prompt}");
+                assert!(
+                    prompt.contains("⟦doc patch:msg-progress-6 final⟧"),
+                    "{prompt}"
+                );
+            }
+            other => panic!("expected PageCoWrite::Outcome, got {other:?}"),
+        }
+
+        maybe_notify_non_final_turn(&relay, channel);
+        settle().await;
+        assert!(
+            events.try_recv().is_err(),
+            "second non-final recovery for the same execution must be suppressed"
+        );
+
+        // When the non-final block was refused (and `deliver()` already sent a refusal),
+        // `maybe_notify_non_final_turn` must not stack a duplicate continuation notice.
+        let refused_exec = "55555555-5555-4555-8555-555555555557";
+        set_final_reference(Some((channel.into(), refused_exec.into())));
+        record_refusal(channel);
+        maybe_notify_non_final_turn(&relay, channel);
+        settle().await;
+        assert!(
+            events.try_recv().is_err(),
+            "refusal-only turn must not emit a duplicate non-final continuation notice"
+        );
+        clear_own_channel_block(channel, Some("msg-progress-6"));
         set_final_reference(None);
     }
 

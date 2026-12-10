@@ -561,6 +561,7 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(marked_antigravity_note.contains("⟦doc edit:self⟧"));
     assert!(marked_antigravity_note.contains("⟦doc patch:self⟧"));
     assert!(marked_antigravity_note.contains("⟦doc edit:self final⟧"));
+    assert!(marked_antigravity_note.contains("text-only response without tool calls ends the turn"));
     assert!(marked_antigravity_note.contains("for the reader"));
     assert!(!marked_antigravity_note.contains("problem diagnosis"));
     assert!(!marked_antigravity_note.contains("first 1–2 inspection steps"));
