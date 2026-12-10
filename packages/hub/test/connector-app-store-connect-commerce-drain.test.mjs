@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAuthorityDatabase } from "@xmatrix/db";
 import * as db from "@xmatrix/db";
+import { appStoreConnectEventCard } from "@xmatrix/protocol";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { scheduledTaskFailed } from "../src/scheduled-task-failure.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
@@ -19,7 +20,7 @@ function drainer({ request, stage, finish }) {
   const repository = { claim: async () => [job], current: async () => true, route: async () => null,
     stage: async (...args) => { calls.stage++; return stage(...args); },
     delivered: async () => {}, finish: async (_job, retry) => { calls.finish.push(retry); return finish(); } };
-  const imports = { "@xmatrix/db": db, "./apple-commerce-watch-failure": failure, "./http": { ProviderRequestError },
+  const imports = { "@xmatrix/db": db, "@xmatrix/protocol": { appStoreConnectEventCard }, "./apple-commerce-watch-failure": failure, "./http": { ProviderRequestError },
     "./credentials": { appleCommerceRepository: () => repository, connectorCredentialRepository: () => ({
       resolve: async () => ({ version: 1, connectionGeneration: "generation", values: { privateKey: "private-key" } }) }) },
     "./app-store-connect-api": {
