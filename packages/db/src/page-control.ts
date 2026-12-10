@@ -35,7 +35,7 @@ import {
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
-  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
+  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLatestResult, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
   PageGuest, PageReaderAudience, PageSharing,
   SpaceDreamMetrics, SpaceDreamProposalResolution, SpaceDreamRecord, SpaceDreamReport,
 } from "@xmatrix/protocol";
@@ -984,13 +984,61 @@ export class PostgresPageRepository {
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.tree", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const tree = await this.accessibleTree(tx, spaceId, actor);
+      if (tree.length === 0) return { pages: [] };
+      const pageIds = tree.map((row) => row.page_id);
+      const headRevisions = tree.map((row) => String(row.head_revision));
       // How far a person has read each page is theirs: an Agent Run has none.
       const reads = input.principal.kind !== "user" ? [] : await tx.query<QueryResultRow & { page_id: string; revision: string }>({
         name: "page_tree_reads_v1",
         text: `SELECT page_id, revision::text FROM data.page_reads WHERE space_id=$1 AND user_id=$2 LIMIT ${MAX_PAGES}`,
         values: [spaceId, actor.userId], maxRows: MAX_PAGES });
       const read = new Map(reads.map((row) => [row.page_id, Number(row.revision)]));
-      return { pages: tree.map((row) => ({ ...this.summary(row), readRevision: read.get(row.page_id) ?? null })) };
+      // Head revision timestamp + authors (content freshness immune to reparent/rename, zero body read).
+      const headMetaRows = await tx.query<QueryResultRow & {
+        page_id: string; created_at: Date | string; authors_json: PageAuthor[];
+      }>({
+        name: "page_tree_head_meta_v1",
+        text: `SELECT r.page_id, r.created_at, r.authors_json
+          FROM data.page_revisions r
+          JOIN unnest($2::text[], $3::bigint[]) AS head(page_id, revision)
+            ON r.page_id=head.page_id AND r.revision=head.revision
+          WHERE r.space_id=$1`,
+        values: [spaceId, pageIds, headRevisions], maxRows: tree.length });
+      const headMeta = new Map(headMetaRows.map((row) => [row.page_id, row]));
+      // Latest recorded change outcome per page from `page_results` (already written by Hub page-summary).
+      const resultRows = await tx.query<QueryResultRow & {
+        page_id: string; revision: string; kind: PageResultKind; text: string;
+        block_id: string | null; block_title: string | null; created_at: Date | string;
+      }>({
+        name: "page_tree_latest_results_v1",
+        text: `SELECT DISTINCT ON (r.page_id)
+            r.page_id, r.revision::text, r.kind, r.text, r.block_id, r.block_title, r.created_at
+          FROM data.page_results r
+          JOIN unnest($2::text[], $3::bigint[]) AS head(page_id, revision)
+            ON r.page_id=head.page_id AND r.revision <= head.revision
+          WHERE r.space_id=$1
+          ORDER BY r.page_id, r.revision DESC
+          LIMIT ${MAX_PAGES}`,
+        values: [spaceId, pageIds, headRevisions], maxRows: MAX_PAGES });
+      const latestResultByPage = new Map<string, PageLatestResult>(resultRows.map((row) => [row.page_id, {
+        revision: Number(row.revision),
+        kind: row.kind,
+        text: row.text,
+        block: row.block_id && row.block_title ? { id: row.block_id, title: row.block_title } : null,
+        createdAt: iso(row.created_at),
+      }]));
+      return {
+        pages: tree.map((row) => {
+          const head = headMeta.get(row.page_id);
+          return {
+            ...this.summary(row),
+            readRevision: read.get(row.page_id) ?? null,
+            lastEditedAt: head ? iso(head.created_at) : null,
+            lastEditedBy: head && Array.isArray(head.authors_json) ? head.authors_json : [],
+            latestResult: latestResultByPage.get(row.page_id) ?? null,
+          };
+        }),
+      };
     });
   }
 

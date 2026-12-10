@@ -16,9 +16,22 @@ import { CountPill } from "@/components/dashboard/count-pill";
 import { Face } from "@/components/dashboard/face";
 import { MobileInlineActions } from "@/components/dashboard/mobile-inline-actions";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
-import { formatRelativeAge, mobileChatTimeLabel } from "@/components/dashboard/time-display";
+import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
+import {
+  DEFAULT_MEMORY_LIST_MODE,
+  describePageRowMeta,
+  duplicatePageTitleSet,
+  orderRecentPages,
+  pageActivityAt,
+  pageBreadcrumbPath,
+  pageParentTitleMap,
+  readMemoryListMode,
+  writeMemoryListMode,
+  type MemoryListMode,
+  type PageRowMetaDescriptor,
+} from "./page-list-model";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { NEW_PAGE_ID, type PageCreation } from "./page-creation";
@@ -142,27 +155,265 @@ export function preloadPageChunks() {
   void preloadDocumentEditor().catch(() => undefined);
 }
 
-const names = (agents: readonly PageTreeAgent[]) => {
-  const unique = [...new Set(agents.map((a) => a.name))];
-  return unique.length > 2 ? `${unique.slice(0, 2).join(", ")} +${unique.length - 2}` : unique.join(", ");
-};
-
-function pageRowMeta(
-  page: Pick<PageSummary, "updatedAt" | "summary" | "headRevision">,
-  agents: readonly PageTreeAgent[],
-  latest: PageTreeActivity["discussions"]["latest"] = null,
-  now = Date.now(),
-): ReactNode {
-  const editing = agents.filter((a) => a.activity === "editing");
-  if (editing.length > 0) {
-    const sections = [...new Set(editing.map((a) => a.section).filter(Boolean))];
-    return `${names(editing)} editing${sections.length === 1 ? ` · ${sections[0]}` : ""}`;
+function resultKindToneClass(kind: Extract<PageRowMetaDescriptor, { kind: "result" }>["resultKind"]): string {
+  switch (kind) {
+    case "problem":
+      return "text-[var(--m-ink-attention,oklch(0.44_0.12_64))]";
+    case "shipped":
+    case "fixed":
+      return "text-[oklch(0.40_0.095_152)]";
+    case "decided":
+      return "text-[oklch(0.43_0.10_64)]";
+    case "number":
+      return "text-[var(--app-panel-ink,var(--foreground))]";
   }
-  if (latest) return <>{latest.from.label}: <InlineRowPreview text={latest.bodyPreview} /></>;
-  if (page.summary?.text && page.summary.revision === page.headRevision) return <InlineRowPreview text={page.summary.text} />;
-  if (agents.length > 0) return `${names(agents)} reading`;
-  const age = formatRelativeAge(page.updatedAt, now);
-  return age ? `Edited ${age}` : "";
+}
+
+function PageRowMetaContent({ descriptor }: { descriptor: PageRowMetaDescriptor }): ReactNode {
+  switch (descriptor.kind) {
+    case "editing":
+      return <strong className="font-[600]! text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">{descriptor.text}</strong>;
+    case "discussion":
+      return <>{descriptor.author}: <InlineRowPreview text={descriptor.preview} /></>;
+    case "result":
+      return (
+        <>
+          <strong className={cn("font-[620]!", resultKindToneClass(descriptor.resultKind))}>{descriptor.label}</strong>
+          {" · "}
+          <InlineRowPreview text={descriptor.text} />
+        </>
+      );
+    case "summary":
+      return <InlineRowPreview text={descriptor.text} />;
+    case "reading":
+    case "edited":
+    case "parent":
+      return descriptor.text;
+  }
+}
+
+function MemoryViewToggle({
+  mode,
+  onChange,
+  compact = false,
+}: {
+  mode: MemoryListMode;
+  onChange: (next: MemoryListMode) => void;
+  compact?: boolean;
+}) {
+  const buttonBase = compact
+    ? "border-0! px-1.5 py-0 [font-family:var(--font-heading-family)] text-[11px]! leading-[18px]! whitespace-nowrap [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none!"
+    : "border-0! px-2 py-0.5 text-[12px]! leading-[18px]! whitespace-nowrap [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none!";
+  const activeClass = "rounded-[5px] bg-foreground/[0.085]! font-[640]! text-[var(--app-panel-ink,var(--foreground))]!";
+  const inactiveClass = "rounded-[5px] bg-transparent! font-[520]! text-[var(--app-panel-ink-muted,var(--muted-foreground))]! hover:bg-foreground/[0.045]! hover:text-[var(--app-panel-ink,var(--foreground))]!";
+  return (
+    <div
+      role="group"
+      aria-label="Memory view"
+      data-testid="memory-view-toggle"
+      className="inline-flex shrink-0 items-center gap-0.5"
+    >
+      <button
+        type="button"
+        data-testid="memory-view-recent"
+        aria-pressed={mode === "recent"}
+        onClick={() => onChange("recent")}
+        className={cn(buttonBase, mode === "recent" ? activeClass : inactiveClass)}
+      >
+        Recent
+      </button>
+      <button
+        type="button"
+        data-testid="memory-view-tree"
+        aria-pressed={mode === "tree"}
+        onClick={() => onChange("tree")}
+        className={cn(buttonBase, mode === "tree" ? activeClass : inactiveClass)}
+      >
+        Tree
+      </button>
+    </div>
+  );
+}
+
+const NOOP_TOGGLE = () => {};
+
+function RecentPageRow({
+  page,
+  activity,
+  parentTitle,
+  breadcrumb,
+  showParentTag,
+  selectedPageId,
+  onSelect,
+  onPrefetch,
+  onPointerDownPage,
+  onPointerLeavePage,
+  onCreateChild,
+  compact = false,
+  linkedPageIds,
+}: {
+  page: PageSummary;
+  activity: PageTreeActivities | undefined;
+  parentTitle: string | null;
+  breadcrumb: string;
+  showParentTag: boolean;
+  selectedPageId: string | null;
+  onSelect: (pageId: string) => void;
+  onPrefetch: (pageId: string) => void;
+  onPointerDownPage?: (pageId: string) => void;
+  onPointerLeavePage?: (pageId: string) => void;
+  onCreateChild?: (pageId: string) => void;
+  compact?: boolean;
+  linkedPageIds?: ReadonlySet<string>;
+}) {
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actions = useRef<HTMLDivElement | null>(null);
+  useScopedEffect("visit", "recent-node-actions", (scope) => {
+    if (!actionsOpen) return;
+    const close = () => setActionsOpen(false);
+    scope.defer(listenForOverlayDismissal((e) => {
+      if (!(e.target instanceof Node && actions.current?.contains(e.target))) close();
+    }, close));
+  }, [actionsOpen]);
+  const agents = activity?.agents.get(page.pageId) ?? [];
+  const discussions = activity?.discussions.get(page.pageId);
+  const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
+  const hasFreshActivity = unread > 0 || agents.some((a) => a.activity === "editing");
+  const isLinkedPeer = Boolean(linkedPageIds?.has(page.pageId)) && page.pageId !== selectedPageId;
+  const activityAt = pageActivityAt(page, discussions);
+  const metaDescriptor = describePageRowMeta(page, agents, discussions, { parentTitle });
+  const freshDot = hasFreshActivity ? (
+    <span
+      data-testid="memory-updated-dot"
+      aria-label="Recently updated"
+      title={unread > 0 ? `${unread} changes since you read this page` : "Recently updated"}
+      className="size-1.5 shrink-0 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+    />
+  ) : null;
+  const restrictedIcon = page.accessMode === "restricted" ? <Lock className="size-3 shrink-0 text-muted-foreground" /> : null;
+  const unreadPill = unread > 0 ? (
+    <CountPill count={unread} title="Changes since you read this page" className="shrink-0" />
+  ) : null;
+  const uniqueAgents = agents.length > 0 ? [...new Map(agents.map((a) => [a.name, a])).values()].slice(0, compact ? 2 : 3) : [];
+  return (
+    <li>
+      <PageTreeRow
+        depth={0}
+        flat
+        selected={page.pageId === selectedPageId}
+        open={false}
+        pageId={page.pageId}
+        compact={compact}
+        linkedPeer={isLinkedPeer}
+        onToggle={NOOP_TOGGLE}
+        expandHidden
+        onLongPress={onCreateChild ? () => setActionsOpen(true) : undefined}
+      >
+        <button
+          type="button"
+          title={breadcrumb && breadcrumb !== page.title ? breadcrumb : undefined}
+          className="flex min-w-0 flex-1 flex-col text-left"
+          onClick={() => onSelect(page.pageId)}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") onPrefetch(page.pageId);
+          }}
+          onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
+          onPointerDown={(event) => {
+            if (event.pointerType !== "touch" && event.button === 0) onPointerDownPage?.(page.pageId);
+          }}
+          onFocus={() => onPrefetch(page.pageId)}
+        >
+          {compact ? (
+            <>
+              <span className="app-page-row-title-line flex min-w-0 items-center gap-1.5">
+                <span
+                  className={cn(
+                    "app-page-row-title app-list-row-title min-w-0 truncate [font-family:var(--font-heading-family)]",
+                    hasFreshActivity && "font-[630]!",
+                    page.pageId === selectedPageId && "font-[650]! text-[var(--app-panel-ink,var(--foreground))]!",
+                    isLinkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!",
+                  )}
+                >
+                  {page.title}
+                </span>
+                {showParentTag && parentTitle && (
+                  <span className="max-w-[36%] shrink-0 truncate text-[11px]! font-[450]! text-[var(--app-panel-ink-faint,var(--muted-foreground))]!">
+                    · {parentTitle}
+                  </span>
+                )}
+                {isLinkedPeer && (
+                  <ArrowUpRight className="size-3 shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open flow" />
+                )}
+                {restrictedIcon}
+                <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1.5">
+                  {freshDot}
+                  <span className="[font-family:var(--font-heading-family)] text-[11.3px]! leading-[16px]! font-[540]! whitespace-nowrap tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!">
+                    {mobileChatTimeLabel(activityAt)}
+                  </span>
+                </span>
+              </span>
+              <span className="flex h-[17px] min-w-0 items-center gap-1.5">
+                <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                  <PageRowMetaContent descriptor={metaDescriptor} />
+                </span>
+                {uniqueAgents.length > 0 && (
+                  <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
+                    {uniqueAgents.map((agent) => (
+                      <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
+                        status={agent.status} size="xs" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
+                    ))}
+                  </span>
+                )}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
+                <FileText className="size-4 shrink-0 text-muted-foreground" />
+                <span className="app-page-row-title app-list-row-title min-w-0 truncate">{page.title}</span>
+                {showParentTag && parentTitle && (
+                  <span className="max-w-[32%] shrink-0 truncate text-xs! font-[450]! text-[var(--app-panel-ink-faint,var(--muted-foreground))]!">
+                    · {parentTitle}
+                  </span>
+                )}
+                {freshDot}
+                {restrictedIcon}
+                <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(activityAt)}</span>
+              </span>
+              <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
+                <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                  <PageRowMetaContent descriptor={metaDescriptor} />
+                </span>
+                {uniqueAgents.length > 0 && (
+                  <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
+                    {uniqueAgents.map((agent) => (
+                      <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
+                        status={agent.status} size="sm" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
+                    ))}
+                  </span>
+                )}
+                {unreadPill}
+              </span>
+            </>
+          )}
+        </button>
+        {discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
+        {onCreateChild && (
+          <button type="button" aria-label="New sub-page" title="New sub-page" onClick={() => onCreateChild(page.pageId)}
+            className="app-page-row-create flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-foreground/[0.07] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
+            <Plus className={compact ? "size-3.5" : "size-4"} />
+          </button>
+        )}
+      </PageTreeRow>
+      {actionsOpen && onCreateChild && (
+        <div ref={actions}>
+          <MobileInlineActions label={`Page actions for ${page.title}`} className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
+            actions={[{ key: "new-sub-page", icon: Plus, label: "New sub-page",
+              onSelect: () => { setActionsOpen(false); onCreateChild(page.pageId); } }]} />
+        </div>
+      )}
+    </li>
+  );
 }
 
 function PageDiscussionCount({ open, unread }: { open: number; unread: number }) {
@@ -271,10 +522,12 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
                 <span className="app-page-row-title app-list-row-title min-w-0 truncate">{page.title}</span>
                 {freshDot}
                 {restrictedIcon}
-                <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(page.updatedAt)}</span>
+                <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(pageActivityAt(page, discussions))}</span>
               </span>
               <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
-                <span className="app-list-row-meta min-w-0 flex-1 truncate">{pageRowMeta(page, agents, discussions?.latest)}</span>
+                <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                  <PageRowMetaContent descriptor={describePageRowMeta(page, agents, discussions)} />
+                </span>
                 {agents.length > 0 && (
                   <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
                     {[...new Map(agents.map((a) => [a.name, a])).values()].slice(0, 3).map((agent) => (
@@ -512,11 +765,22 @@ export function PageTreePanel({
   linkedPageIds?: ReadonlySet<string>;
 }) {
   const paneActive = useAnimationActivity();
+  const [viewMode, setViewMode] = useState<MemoryListMode>(DEFAULT_MEMORY_LIST_MODE);
+  useScopedEffect("visit", "memory-list-mode-hydrate", () => {
+    setViewMode(readMemoryListMode());
+  }, []);
+  const handleViewModeChange = useCallback((next: MemoryListMode) => {
+    setViewMode(next);
+    writeMemoryListMode(next);
+  }, []);
   const tree = usePageTree(spaceId, token, { live: paneActive });
   const activity = usePageAgents(spaceId, token, { live: paneActive, enabled: paneActive }).data;
   const queryClient = useQueryClient();
   const userId = useAuth().user?.id ?? null;
   const documentSessionPool = useDocumentSessionPool();
+  const recentPages = useMemo(() => orderRecentPages(tree.data ?? [], activity), [activity, tree.data]);
+  const parentTitleById = useMemo(() => pageParentTitleMap(tree.data ?? []), [tree.data]);
+  const duplicateTitles = useMemo(() => duplicatePageTitleSet(tree.data ?? []), [tree.data]);
 
   const prefetch = useCallback((pageId: string) => {
     preloadPageChunks();
@@ -544,7 +808,7 @@ export function PageTreePanel({
   const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
     if (!paneActive || !spaceId || !tree.data?.length || isUnderThermalPressure()) return;
-    const pages = tree.data.slice(0, prefetchLimit);
+    const pages = (viewMode === "recent" ? recentPages : tree.data).slice(0, prefetchLimit);
     // Defer speculative document prefetches so the primary view (overview, briefing,
     // catalog) settles without competing for bandwidth. Passing `p.headRevision` lets
     // `pageDocumentQuery` short-circuit unchanged IDB-cached pages with 0 HTTP requests.
@@ -558,7 +822,7 @@ export function PageTreePanel({
         }
       });
     }, prefetchDelayMs);
-  }, [paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, queryClient, spaceId, token, tree.data, userId]);
+  }, [paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, queryClient, recentPages, spaceId, token, tree.data, userId, viewMode]);
 
   const moveMutation = useMutation({
     mutationFn: async ({ pageId, drop }: { pageId: string; drop: PageDrop }) => {
@@ -597,6 +861,7 @@ export function PageTreePanel({
           label="Loading memory"
           rows={embedded ? 3 : 6}
           embedded={embedded}
+          flat={viewMode === "recent"}
           includeOverview={!embedded && layout !== "phone" && !hideOverview}
         />
       )}
@@ -616,15 +881,42 @@ export function PageTreePanel({
           <ul><OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} selected={active && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null)} /></ul>
         </section>
       )}
-      {roots.length > 0 && !embedded && <ListSectionHeading label="Memory" mark={{ icon: Layers, tone: "primary" }} />}
+      {roots.length > 0 && !embedded && (
+        <ListSectionHeading
+          label="Memory"
+          mark={{ icon: Layers, tone: "primary" }}
+          trailing={<MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} />}
+        />
+      )}
       {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
-      <ul>{roots.map((page) => (
-        <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
-          selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
-          onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
-          onCreateChild={(pageId) => void creation.create(pageId)} drag={drag}
-          compact={embedded} linkedPageIds={linkedPageIds} />
-      ))}</ul>
+      {viewMode === "recent" ? (
+        <ul>{recentPages.map((page) => (
+          <RecentPageRow
+            key={page.pageId}
+            page={page}
+            activity={activity}
+            parentTitle={parentTitleById.get(page.pageId) ?? null}
+            breadcrumb={pageBreadcrumbPath(tree.data ?? [], page.pageId)}
+            showParentTag={duplicateTitles.has(page.title.trim().toLowerCase())}
+            selectedPageId={highlightedPageId}
+            onSelect={onSelectPage}
+            onPrefetch={prefetch}
+            onPointerDownPage={prewarmImmediate}
+            onPointerLeavePage={cancelHoverPrewarm}
+            onCreateChild={(pageId) => void creation.create(pageId)}
+            compact={embedded}
+            linkedPageIds={linkedPageIds}
+          />
+        ))}</ul>
+      ) : (
+        <ul>{roots.map((page) => (
+          <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
+            selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
+            onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
+            onCreateChild={(pageId) => void creation.create(pageId)} drag={drag}
+            compact={embedded} linkedPageIds={linkedPageIds} />
+        ))}</ul>
+      )}
     </>
   );
 
@@ -633,6 +925,7 @@ export function PageTreePanel({
       <section
         className="app-unified-memory-section flex min-h-0 flex-1 flex-col"
         data-testid="page-tree"
+        data-memory-view={viewMode}
         aria-label="Memory"
       >
         <div
@@ -641,17 +934,20 @@ export function PageTreePanel({
         >
           <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
-          <button
-            type="button"
-            aria-label="New memory"
-            title="New memory"
-            disabled={!spaceId}
-            onClick={() => void creation.create(null)}
-            className="ml-auto inline-flex items-center gap-0.5 border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]! disabled:pointer-events-none disabled:opacity-40"
-          >
-            <Plus className="size-3" aria-hidden="true" />
-            <span>New</span>
-          </button>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />
+            <button
+              type="button"
+              aria-label="New memory"
+              title="New memory"
+              disabled={!spaceId}
+              onClick={() => void creation.create(null)}
+              className="inline-flex items-center gap-0.5 border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]! disabled:pointer-events-none disabled:opacity-40"
+            >
+              <Plus className="size-3" aria-hidden="true" />
+              <span>New</span>
+            </button>
+          </div>
         </div>
         <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
           <div className="app-material-scroll-content min-h-full pb-5">
@@ -669,7 +965,7 @@ export function PageTreePanel({
   );
 
   return layout === "phone" ? (
-    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list">
+    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list" data-memory-view={viewMode}>
       <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <div className="app-material-scroll-content app-mobile-page-list min-h-full shrink-0 pb-1 text-base">{contents}</div>
       </div>
