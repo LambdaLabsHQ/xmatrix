@@ -427,6 +427,29 @@ fn resolve_control_refs(channel_id: &str, control: &MarkedControl) -> Result<Mar
                 channel: channel.clone(),
             })
         }
+        MarkedControl::ChannelSubscribe {
+            url,
+            channel,
+            under,
+            after,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            let resolved_under = match under.as_deref() {
+                Some(anchor) => Some(resolve_block_ref(target_channel, anchor)?),
+                None if after.is_none() => resolve_block_ref(target_channel, "self").ok(),
+                None => None,
+            };
+            let resolved_after = match after.as_deref() {
+                Some(anchor) => Some(resolve_block_ref(target_channel, anchor)?),
+                None => None,
+            };
+            Ok(MarkedControl::ChannelSubscribe {
+                url: url.clone(),
+                channel: channel.clone(),
+                under: resolved_under,
+                after: resolved_after,
+            })
+        }
         other => Ok(other.clone()),
     }
 }
@@ -995,7 +1018,8 @@ async fn deliver(send: Outgoing) {
                     Err(first_err) => {
                         let control_channel = match other {
                             MarkedControl::DeleteMessage { channel, .. }
-                            | MarkedControl::ReactMessage { channel, .. } => {
+                            | MarkedControl::ReactMessage { channel, .. }
+                            | MarkedControl::ChannelSubscribe { channel, .. } => {
                                 channel.as_deref().unwrap_or(&channel_id)
                             }
                             _ => channel_id.as_str(),

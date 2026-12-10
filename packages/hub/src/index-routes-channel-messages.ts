@@ -665,12 +665,27 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         return c.json({ error: `Subscribing to ${subscription.subject} requires an Agent Run`,
           code: "agent_run_required" }, 403);
       }
-      const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as {
+        url?: unknown;
+        underMessageId?: unknown;
+        afterMessageId?: unknown;
+        anchorMessageId?: unknown;
+      };
+      const placement = parsePlacementAnchors(
+        {
+          afterMessageId: body.afterMessageId,
+          underMessageId: body.underMessageId ?? body.anchorMessageId,
+        },
+        false,
+      );
+      if (!placement.ok) return c.json({ error: placement.error, code: "invalid_placement_anchor" }, 400);
       try {
         return c.json({ ok: true, ...await subscription.subscribe(c.env, {
           spaceId: run.spaceId, channelId, ownerUserId: run.ownerUserId, url: body.url,
           subscriberInstanceId: run.instanceId,
           commandId: productCommandId(c.req.raw, subscription.command),
+          ...(placement.underMessageId !== undefined ? { underMessageId: placement.underMessageId } : {}),
+          ...(placement.afterMessageId !== undefined ? { afterMessageId: placement.afterMessageId } : {}),
         }) });
       } catch (error) {
         const invalid = subscription.invalid(error);

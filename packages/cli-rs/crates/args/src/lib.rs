@@ -1466,6 +1466,12 @@ pub enum ChannelCommand {
         /// How long --wait stays, in minutes
         #[arg(long, value_name = "MINUTES", default_value_t = 60, requires = "wait")]
         timeout: u64,
+        /// Anchor the PR / workflow-run fact block directly under this work block ID
+        #[arg(long, value_name = "BLOCK_ID", conflicts_with = "after")]
+        under: Option<String>,
+        /// Anchor the PR / workflow-run fact block immediately after this block ID
+        #[arg(long, value_name = "BLOCK_ID", conflicts_with = "under")]
+        after: Option<String>,
     },
     /// Read immutable title / About revisions
     MetadataHistory {

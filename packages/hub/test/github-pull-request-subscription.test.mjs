@@ -433,7 +433,7 @@ test("an Agent asking for a pull request's subscription is told whether it is su
   const subscription = async (overrides, url = input.url) =>
     (await subscribeRunToPullRequest({}, { ...input, url }, deps(overrides))).subscription;
   assert.deepEqual(await subscribeRunToPullRequest({}, input, deps()),
-    { repository: "Acme/App", number: 7, subscription: "subscribed" });
+    { repository: "Acme/App", number: 7, subscription: "subscribed", blockMessageId: "app:github:pr:acme/app#7:channel-1" });
   assert.equal(commands[0].value.sourceRef, "github:issue:acme/app#7");
   assert.deepEqual(commands[0].value.principal, { kind: "user", id: "user-1" });
   // A closed pull request would never be unsubscribed, and one that cannot be read is not reached.
@@ -443,4 +443,44 @@ test("an Agent asking for a pull request's subscription is told whether it is su
   assert.equal(await subscription({ findConnection: async () => null }), "unreachable");
   assert.equal(commands.length, 1);
   await assert.rejects(subscription({}, "https://github.com/Acme/App/issues/7"), /pull_request_url/u);
+});
+
+test("pull request subscriptions store upfront placement anchors and forward them to initial & webhook fact blocks", async () => {
+  const commands = [];
+  const upserts = [];
+  const connection = { id: "space-1:github", status: "configured" };
+  const result = await subscribeRunToPullRequest({}, {
+    spaceId: "space-1",
+    channelId: "channel-1",
+    ownerUserId: "user-1",
+    url: "https://github.com/Acme/App/pull/7",
+    commandId: "product:pull-request-subscribe:r-anchor",
+    underMessageId: "block-work-1",
+  }, {
+    findConnection: async () => connection,
+    installationFor: async () => "42",
+    pullRequestOpen: async () => true,
+    pullRequestTitle: async () => "Anchor test",
+    command: async (_env, kind, value) => { commands.push({ kind, value }); },
+    upsertFact: async (_env, input) => {
+      upserts.push(input);
+      return { ok: true, mode: "appended", messageId: input.messageId, outcome: input.merge(undefined), wokenLiveInstanceIds: [] };
+    },
+  });
+  assert.deepEqual(result, {
+    repository: "Acme/App",
+    number: 7,
+    subscription: "subscribed",
+    blockMessageId: "app:github:pr:acme/app#7:channel-1",
+    underMessageId: "block-work-1",
+  });
+  assert.ok(commands[0].value.features.includes("anchor:under:block-work-1"));
+  assert.equal(upserts[0].underMessageId, "block-work-1");
+
+  // Webhook delivery carrying the stored anchor token passes it to upsertFact too.
+  const h = harness({ routes: [{ ...issueRoute, features: commands[0].value.features }] });
+  await dispatchProductGitHubWebhook({ env: {}, event: "check_suite", delivery: "d-anchor", payload: {
+    ...base, action: "completed", check_suite: { head_sha: "abcdef1234567", pull_requests: [{ number: 7 }] },
+  } }, h.dependencies);
+  assert.equal(h.upserted[0].underMessageId, "block-work-1");
 });

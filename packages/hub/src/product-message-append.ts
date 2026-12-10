@@ -85,6 +85,8 @@ export async function dispatchProductMessageAppend(
         appAuthorId: String(appendCommand.appAuthorId),
         principal: appendCommand.principal as AuthorityPrincipal,
         includeActivityProvenance: false,
+        ...(typeof appendCommand.underMessageId === "string" ? { underMessageId: appendCommand.underMessageId } : {}),
+        ...(typeof appendCommand.afterMessageId === "string" ? { afterMessageId: appendCommand.afterMessageId } : {}),
         merge: (existingMetadata) => {
           const prevEventId = typeof existingMetadata?.xmatrixFactEventId === "string" ? existingMetadata.xmatrixFactEventId : undefined;
           const nextEventId = typeof appMetadata.xmatrixFactEventId === "string" ? appMetadata.xmatrixFactEventId : undefined;

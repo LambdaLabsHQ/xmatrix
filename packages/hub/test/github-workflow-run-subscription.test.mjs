@@ -197,8 +197,8 @@ test("subscribing tells the Agent whether to wait and records subscriber instanc
   const running = { status: "in_progress", conclusion: "", name: "Release cli", runNumber: 88,
     url: "https://github.com/acme/app/actions/runs/901" };
   assert.deepEqual(await subscribeRunToWorkflowRun({}, subscriber, dependencies(running)), {
-    repository: "acme/app", runId: 901, subscription: "subscribed", name: "Release cli",
-    url: "https://github.com/acme/app/actions/runs/901" });
+    repository: "acme/app", runId: 901, subscription: "subscribed", blockMessageId: "app:github:run:901:channel-1",
+    name: "Release cli", url: "https://github.com/acme/app/actions/runs/901" });
   assert.deepEqual(commands.map(({ kind, input }) => [kind, input.sourceKind, input.sourceRef, input.features]),
     [["put-relation", "workflow_run", "github:run:acme/app#901", ["status", "subscriber:channel-1:8"]]]);
   const done = await subscribeRunToWorkflowRun({}, subscriber,

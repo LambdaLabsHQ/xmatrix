@@ -56,3 +56,22 @@ test('checks that all skip or decline a verdict cannot announce CI passed',async
   {name:'ci',status:'completed',conclusion:'success'},
  ]}),{state:'passed',failed:[],settledAt:completed.updated_at});
 });
+
+test('an empty pull_request_target startup_failure suite does not poison passing PR checks',async()=>{
+ const github=stubGitHubInstallation({checks:'read',pull_requests:'read',metadata:'read'},call=>{
+  if(call.url.endsWith('/pulls/7'))return jsonResponse({head:{sha}});
+  if(call.url.includes('/check-suites?'))return jsonResponse({total_count:2,check_suites:[
+   completed,
+   {id:999,status:'completed',conclusion:'startup_failure',latest_check_runs_count:0,updated_at:completed.updated_at,app:{slug:'github-actions'}},
+  ]});
+  if(call.url.includes('/actions/runs?check_suite_id=999'))return jsonResponse({
+   workflow_runs:[{name:'Close external pull requests',event:'pull_request_target',html_url:'https://github.com/LambdaLabsHQ/xmatrix/actions/runs/999'}],
+  });
+  if(call.url.includes('/check-runs?'))return jsonResponse({total_count:1,check_runs:[{name:'CI',status:'completed',conclusion:'success'}]});
+  return jsonResponse({},404);
+ });
+ try{
+  assert.deepEqual(await githubCommitCheckVerdict(env,'777','LambdaLabsHQ','xmatrix',sha,7),
+   {state:'passed',failed:[],settledAt:completed.updated_at});
+ }finally{github.restore()}
+});
