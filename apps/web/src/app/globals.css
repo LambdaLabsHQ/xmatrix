@@ -731,14 +731,6 @@
   }
 }
 
-:root:not(.dark) .xmatrix-app :is(.app-search, .app-composer-box, .bg-popover),
-:root:not(.dark) .xmatrix-app .app-sidebar :is(button, a).bg-sidebar-accent,
-:root:not(.dark) .xmatrix-app :is(.app-tool-surface, .rounded-lg.border, .rounded-md.border, section.border):not(.message-image-attachment):not(.composer-image-attachment) {
-  background: oklch(1 0 0 / 0.58);
-  -webkit-backdrop-filter: blur(18px) saturate(1.35);
-  backdrop-filter: blur(18px) saturate(1.35);
-}
-
 /* Who is in a row rides its 18px second line, on a phone's list as in the
    sidebar: 20px faces and a 20px +N, so none of them reaches the time above. */
 .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane) .app-channel-agent-avatars :is(.identity-avatar-face, .app-channel-presence-overflow) {
@@ -764,10 +756,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   --app-liquid-backdrop-filter: none;
 }
 
-.xmatrix-app::before {
-  content: none !important;
-}
-
+.xmatrix-app::before,
 .xmatrix-app .app-ambient::before,
 .xmatrix-app .app-ambient::after {
   content: none !important;
@@ -852,19 +841,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
    past its content and show the slab behind it. */
 .xmatrix-app .app-sidebar-pane-body {
   overscroll-behavior-y: none;
-}
-
-/* the blocks FLOAT: rounded slabs with the plain background showing
-   between them — boundaries are intentional gaps, never butt joints */
-/* <768px the sidebar is the mobile drawer: it must keep Tailwind's `absolute`
-   (so it leaves the flex flow) and clip its own texture sheets — unclipped,
-   the offscreen-parked drawer paints the ±560/760px pseudos over the page */
-@media (max-width: 767px) {
-  .xmatrix-app .app-sidebar {
-    overflow: hidden;
-    -webkit-backdrop-filter: blur(8px) saturate(1.2) !important;
-    backdrop-filter: blur(8px) saturate(1.2) !important;
-  }
 }
 
 @media (min-width: 768px) {

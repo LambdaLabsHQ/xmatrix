@@ -1,10 +1,12 @@
 import {
+  iosThermalRuntimePolicy,
   mobileDockResolve,
+  type IosThermalRuntimePlan,
   type MobileDockDecision,
   type MobileDockLifecyclePhase,
   type MobileDockShellKind,
 } from "@xmatrix/core-mbt";
-import type { DesktopBridge } from "@/lib/desktop/bridge";
+import { getDesktopBridge, type DesktopBridge } from "@/lib/desktop/bridge";
 
 /**
  * Classifies the host shell for mobile tab dock ownership:
@@ -46,5 +48,29 @@ export function resolveMobileDockVisibility(input: {
     companion: input.companion,
     signedIn: input.signedIn,
     iosCssHidesWebDock: isIosPrePaintDockSuppressionActive(),
+  });
+}
+
+/** True when running inside the iOS native WKWebView shell. */
+export function isIosThermalShell(): boolean {
+  if (isIosPrePaintDockSuppressionActive()) return true;
+  const bridge = getDesktopBridge();
+  return bridge?.client === "ios" || bridge?.platform === "ios";
+}
+
+/**
+ * Resolves the Z3-proved iOS thermal & runtime energy budget (`ios_thermal_policy.mbt`)
+ * for passive clocks, HTTP fallback polling, composer hint rotation, and streaming coalescing.
+ */
+export function resolveIosThermalPolicy(input: {
+  readonly wsPushLive: boolean;
+  readonly paneActive: boolean;
+  readonly requestedClockMs: number;
+}): IosThermalRuntimePlan {
+  return iosThermalRuntimePolicy({
+    isIos: isIosThermalShell(),
+    wsPushLive: input.wsPushLive,
+    paneActive: input.paneActive,
+    requestedClockMs: input.requestedClockMs,
   });
 }

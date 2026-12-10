@@ -17,6 +17,7 @@ import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
 import type { MobileListFixture } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
+import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
 import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
@@ -366,7 +367,12 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       void readLatestHistory();
     });
     const interval = window.setInterval(() => {
-      if (!document.hidden && !historyRefreshInFlightRef.current) void readLatestHistory();
+      const allowPoll = resolveIosThermalPolicy({
+        wsPushLive: relaySocketLive(),
+        paneActive: !document.hidden,
+        requestedClockMs: HISTORY_REFRESH_INTERVAL_MS,
+      }).allowHttpHistoryPoll;
+      if (allowPoll && !historyRefreshInFlightRef.current) void readLatestHistory();
     }, HISTORY_REFRESH_INTERVAL_MS);
     // historyHeadSequence / readSequence intentionally omitted from deps: realtime
     // sends and WS echoes advance those fields on every message. Live watermarks are

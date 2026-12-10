@@ -3684,3 +3684,44 @@ export function mobileDockTabSwitchPolicy(i: {
     waitForRenderBeforeSlide: raw.wait_for_render_before_slide,
   };
 }
+
+// --- iOS Thermal & Runtime Energy Budget Policy ---
+
+export interface IosThermalRuntimePlan {
+  readonly effectiveClockMs: number;
+  readonly allowHttpHistoryPoll: boolean;
+  readonly allowComposerHintRotation: boolean;
+  readonly streamCoalesceMs: number;
+  readonly allowBackdropBlur: boolean;
+  readonly allowDecorativeIdleAnimation: boolean;
+}
+
+export function iosThermalRuntimePolicy(i: {
+  readonly isIos: boolean;
+  readonly wsPushLive: boolean;
+  readonly paneActive: boolean;
+  readonly requestedClockMs: number;
+}): IosThermalRuntimePlan {
+  const clampedClock = Math.max(100, Math.min(3_600_000, Math.trunc(i.requestedClockMs)));
+  const raw = mbt.ios_thermal_runtime_policy(
+    i.isIos,
+    i.wsPushLive,
+    i.paneActive,
+    clampedClock,
+  ) as {
+    effective_clock_ms: number;
+    allow_http_history_poll: boolean;
+    allow_composer_hint_rotation: boolean;
+    stream_coalesce_ms: number;
+    allow_backdrop_blur: boolean;
+    allow_decorative_idle_animation: boolean;
+  };
+  return {
+    effectiveClockMs: raw.effective_clock_ms,
+    allowHttpHistoryPoll: raw.allow_http_history_poll,
+    allowComposerHintRotation: raw.allow_composer_hint_rotation,
+    streamCoalesceMs: raw.stream_coalesce_ms,
+    allowBackdropBlur: raw.allow_backdrop_blur,
+    allowDecorativeIdleAnimation: raw.allow_decorative_idle_animation,
+  };
+}

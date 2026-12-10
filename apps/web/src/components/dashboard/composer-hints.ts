@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 
 /**
  * What an empty composer says: one of the things typing can open, in turn.
@@ -39,15 +41,21 @@ export function composerHintAt(step: number, scope?: ComposerHintScope): string 
   return hints[step % hints.length]!;
 }
 
-/** The hint to show now; it moves on only while `active` (the draft is empty). */
+/** The hint to show now; it moves on only while `active` (the draft is empty) and thermal policy permits. */
 export function useComposerHint(active: boolean, scope?: ComposerHintScope): string {
+  const paneActive = useAnimationActivity();
   const [step, setStep] = useState(0);
+  const rotate = resolveIosThermalPolicy({
+    wsPushLive: false,
+    paneActive: active && paneActive,
+    requestedClockMs: COMPOSER_HINT_INTERVAL_MS,
+  }).allowComposerHintRotation;
   useEffect(() => {
-    if (!active) return;
+    if (!rotate) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") setStep((current) => current + 1);
     }, COMPOSER_HINT_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [rotate]);
   return composerHintAt(step, scope);
 }

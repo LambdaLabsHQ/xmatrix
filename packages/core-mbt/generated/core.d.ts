@@ -712,6 +712,11 @@ export function iv_double_tap_scale_milli(current_scale_milli: MoonBit.Int64,
 
 export function iv_max_zoom_milli(natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
 
+export function ios_thermal_runtime_policy(is_ios: MoonBit.Bool,
+                                           ws_push_live: MoonBit.Bool,
+                                           pane_active: MoonBit.Bool,
+                                           requested_clock_ms: MoonBit.Int): any;
+
 export function launch_workspace_override_mode(has_repo_override: MoonBit.Bool,
                                                has_pwd_override: MoonBit.Bool): MoonBit.Int;
 

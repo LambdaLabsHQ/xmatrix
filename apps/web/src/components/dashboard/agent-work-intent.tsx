@@ -5,6 +5,7 @@ import { Layers, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { AgentRuntimeWaiting } from "@xmatrix/protocol";
 
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import type { AgentWorkItem } from "./workspace-shell-message-model";
 
 /**
@@ -105,22 +106,27 @@ function readSharedClock(intervalMs: number): number | undefined {
  */
 export function useNow(intervalMs = TICK_MS, active = true): number {
   const paneActive = useAnimationActivity();
-  const ticking = active && paneActive;
+  const effectiveMs = resolveIosThermalPolicy({
+    wsPushLive: false,
+    paneActive: active && paneActive,
+    requestedClockMs: intervalMs,
+  }).effectiveClockMs;
+  const ticking = effectiveMs > 0;
   const heldRef = useRef<number>(0);
   if (heldRef.current === 0) heldRef.current = Date.now();
   const subscribe = useCallback(
-    (notify: () => void) => (ticking ? subscribeSharedClock(intervalMs, notify) : noopClockUnsubscribe),
-    [intervalMs, ticking],
+    (notify: () => void) => (ticking ? subscribeSharedClock(effectiveMs, notify) : noopClockUnsubscribe),
+    [effectiveMs, ticking],
   );
   const getSnapshot = useCallback(() => {
     if (!ticking) return heldRef.current;
-    const shared = readSharedClock(intervalMs);
+    const shared = readSharedClock(effectiveMs);
     if (shared !== undefined) {
       heldRef.current = shared;
       return shared;
     }
     return heldRef.current;
-  }, [intervalMs, ticking]);
+  }, [effectiveMs, ticking]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
