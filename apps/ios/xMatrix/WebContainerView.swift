@@ -149,6 +149,24 @@ struct WebContainerView: UIViewRepresentable {
                 name: UIApplication.willEnterForegroundNotification,
                 object: nil
             )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleDidEnterBackground),
+                name: UIApplication.didEnterBackgroundNotification,
+                object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleThermalOrPowerStateChanged),
+                name: ProcessInfo.thermalStateDidChangeNotification,
+                object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleThermalOrPowerStateChanged),
+                name: .NSProcessInfoPowerStateDidChange,
+                object: nil
+            )
         }
 
         deinit {
@@ -170,12 +188,47 @@ struct WebContainerView: UIViewRepresentable {
         /// page it resumed so it replaces them at once.
         @objc func handleWillEnterForeground() {
             guard let webView else { return }
+            if loadFailureView != nil && loadRetryTimer == nil {
+                startLoadRetryTimer()
+            }
             if pendingReloadOnForeground {
                 pendingReloadOnForeground = false
                 reloadAfterProcessTermination(webView)
                 return
             }
             runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-resume'));")
+            publishThermalState()
+        }
+
+        /// Pause live streaming watches and offline retry timers immediately on
+        /// backgrounding so WKWebView does not wake the cellular/Wi-Fi radio.
+        @objc func handleDidEnterBackground() {
+            loadRetryTimer?.invalidate()
+            loadRetryTimer = nil
+            guard let webView else { return }
+            runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-suspend'));")
+        }
+
+        @objc private func handleThermalOrPowerStateChanged() {
+            publishThermalState()
+        }
+
+        private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+            switch state {
+            case .nominal: return "nominal"
+            case .fair: return "fair"
+            case .serious: return "serious"
+            case .critical: return "critical"
+            @unknown default: return "nominal"
+            }
+        }
+
+        private func publishThermalState() {
+            guard let webView else { return }
+            let info = ProcessInfo.processInfo
+            let stateName = Self.thermalStateName(info.thermalState)
+            let lowPower = info.isLowPowerModeEnabled ? "true" : "false"
+            runScript(webView, "window.__xmatrixThermalState={thermalState:'\(stateName)',lowPowerMode:\(lowPower)};window.dispatchEvent(new CustomEvent('xmatrix:thermal-state',{detail:window.__xmatrixThermalState}));")
         }
 
         /// Handles iOS reclaiming WKWebView's WebContent process without wasting
@@ -376,10 +429,8 @@ struct WebContainerView: UIViewRepresentable {
             }()
             failureView.setOffline(offline)
             containerView.bringSubviewToFront(failureView)
-            if loadRetryTimer == nil {
-                loadRetryTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-                    self?.retryLoad()
-                }
+            if loadRetryTimer == nil && !isBackgrounded() {
+                startLoadRetryTimer()
             }
             if networkMonitor == nil {
                 let monitor = NWPathMonitor()
@@ -399,6 +450,13 @@ struct WebContainerView: UIViewRepresentable {
             networkMonitor = nil
             loadFailureView?.removeFromSuperview()
             loadFailureView = nil
+        }
+
+        private func startLoadRetryTimer() {
+            loadRetryTimer?.invalidate()
+            loadRetryTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                self?.retryLoad()
+            }
         }
 
         private func retryLoad() {
@@ -688,6 +746,7 @@ struct WebContainerView: UIViewRepresentable {
             syncDockVisibility(for: webView?.url ?? lastRequestedURL)
             publishTabBarHeight()
             publishDisplayRadius()
+            publishThermalState()
         }
     }
 
