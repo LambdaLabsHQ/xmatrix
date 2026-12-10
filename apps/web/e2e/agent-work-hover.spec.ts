@@ -214,7 +214,9 @@ test("Reborn asks in place and reconciles declaratively on the second press with
   expect(await fixtureRequestBodies(page, "reborn-send")).toEqual([]);
   expect(await fixtureRequestBodies(page, "reborn-send-reconcile")).toEqual([]);
   // An armed Reborn wears Stop's armed colour, not its own hover tint.
-  const paint = (button: Locator) => button.evaluate((element) => {
+  // Wait for any CSS color transition to finish before sampling computed styles.
+  const paint = (button: Locator) => button.evaluate(async (element) => {
+    await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => {})));
     const style = getComputedStyle(element);
     return [style.color, style.backgroundColor];
   });
