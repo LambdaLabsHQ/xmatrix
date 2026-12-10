@@ -1,7 +1,7 @@
 import { cache } from "react";
 import type { Metadata } from "next";
 import { loadPublicPage } from "@/lib/pages/public-page";
-import { legacyPublicMetadata, renderLegacyPublicRoute } from "./public-page-route";
+import { legacyPublicMetadata, renderLegacyPublicRoute } from "@/lib/pages/public-page-route";
 
 const load = cache(loadPublicPage);
 type Params = { params: Promise<{ spaceId: string; pageId: string }> };

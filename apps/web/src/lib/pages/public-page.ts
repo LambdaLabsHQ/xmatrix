@@ -169,16 +169,23 @@ export function publicPageOgImage(
 
 /** Full SEO + Open Graph + Twitter metadata for a published page or flow. */
 export function buildPublicPageMetadata(page: PublicPage, kind: PublicShareKind = "page"): Metadata {
-  const title = `${page.title} · ${page.spaceName}`;
-  const description = publicPageSummary(page.body);
+  const canonicalPath = publicPageCanonicalPath(page, kind) as `/${string}`;
   const canonical = publicPageCanonicalUrl(page, kind);
+  const base = publicReaderMetadata(
+    canonicalPath,
+    { page },
+    publicPageSummary,
+    kind === "channel" ? "Shared flow · xMatrix" : "Shared page · xMatrix",
+  );
+  const title = typeof base.title === "string" ? base.title : `${page.title} · ${page.spaceName}`;
+  const description = base.description ?? publicPageSummary(page.body);
   const language = publicPageLanguage(page);
   const ogImage = publicPageOgImage(page);
   return {
-    title,
-    description,
+    ...base,
     alternates: { canonical },
     openGraph: {
+      ...base.openGraph,
       title,
       description,
       url: canonical,

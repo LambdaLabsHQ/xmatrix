@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  publicSharePath, WEB_PROXY_ROUTES, type PublicPage, type PublicShareKind,
+  publicSharePath, WEB_PROXY_ROUTES, type PublicPage,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
@@ -11,7 +11,6 @@ import { isShortCell, SHORT_CELL_CLASS } from "@/components/pages/page-table-cel
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import {
-  buildPublicPageJsonLd,
   publicPageLanguage,
   publicPageMediaUrl,
   publicPageSummary,
@@ -124,11 +123,12 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false, kind = "page" }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
-  kind?: PublicShareKind;
+  /** Pre-escaped `schema.org/Article` JSON-LD for public pages. */
+  jsonLd?: string;
 }) {
   const { spaceId } = page;
   const language = publicPageLanguage(page);
@@ -147,10 +147,10 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
   const documentClass = "page-document public-page-document pb-0! text-[16px]! whitespace-normal!";
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="public-page">
-      {!signedIn && (
+      {!signedIn && jsonLd && (
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: buildPublicPageJsonLd(page, kind) }}
+          dangerouslySetInnerHTML={{ __html: jsonLd }}
         />
       )}
       {live}

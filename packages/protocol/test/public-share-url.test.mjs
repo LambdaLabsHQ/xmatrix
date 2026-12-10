@@ -72,5 +72,5 @@ test("parsePublicShareSegment resolves bare IDs, slugged IDs, and rejects malfor
   });
   assert.equal(parsePublicShareSegment("not-a-valid-id"), null);
   assert.equal(parsePublicShareSegment(`-${id}`), null);
-  assert.equal(parsePublicShareSegment("6430eab0-adba-411e-bb17-573afc5c8e8d"), null);
+  assert.equal(parsePublicShareSegment("11111111-2222-3333-4444-555555555555"), null);
 });

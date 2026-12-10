@@ -9,15 +9,16 @@ import {
   type PublicShareKind,
 } from "@xmatrix/protocol";
 import {
+  buildPublicPageJsonLd,
   buildPublicPageMetadata,
   nonPublicReaderAppRedirect,
   requestHost,
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
 import { appUrl, siteUrl } from "@/lib/site-url";
-import { PublicPageRefresh } from "./public-page-live";
-import { PublicPageDocument } from "./public-page-view";
-import { SharedPageGate } from "./shared-page-gate";
+import { PublicPageRefresh } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-live";
+import { PublicPageDocument } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-view";
+import { SharedPageGate } from "@/app/(en)/p/[spaceId]/[pageId]/shared-page-gate";
 
 type LoadedPublicDocument = { page: PublicPage; present: PublicPagePresent[] } | null;
 
@@ -63,7 +64,14 @@ export async function renderCanonicalPublicRoute(
     permanentRedirect(canonicalTarget(`/${sharePrefix(kind)}/${canonicalSegment}`));
   }
 
-  return <PublicPageDocument page={loaded.page} present={loaded.present} live={<PublicPageRefresh />} kind={kind} />;
+  return (
+    <PublicPageDocument
+      page={loaded.page}
+      present={loaded.present}
+      live={<PublicPageRefresh />}
+      jsonLd={buildPublicPageJsonLd(loaded.page, kind)}
+    />
+  );
 }
 
 export async function legacyPublicMetadata(
@@ -98,7 +106,14 @@ export async function renderLegacyPublicRoute(
       });
       permanentRedirect(canonicalTarget(path));
     }
-    return <PublicPageDocument page={loaded.page} present={loaded.present} live={<PublicPageRefresh />} kind={kind} />;
+    return (
+      <PublicPageDocument
+        page={loaded.page}
+        present={loaded.present}
+        live={<PublicPageRefresh />}
+        jsonLd={buildPublicPageJsonLd(loaded.page, kind)}
+      />
+    );
   }
 
   // Non-public pages and flows require app-domain auth cookies; bounce from site-only origin to app origin.

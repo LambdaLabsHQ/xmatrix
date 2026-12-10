@@ -9,8 +9,7 @@
 export const PUBLIC_SHARE_ID_LENGTH = 12;
 export const PUBLIC_SHARE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 export const PUBLIC_SHARE_ID_PATTERN = /^[a-z0-9]{12}$/u;
-export const PUBLIC_SLUG_MAX_LENGTH = 64;
-export const PUBLIC_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+const PUBLIC_SLUG_MAX_LENGTH = 64;
 
 /** Non-Latin scripts whose titles would produce truncated fragments or ugly percent-encoded URLs if auto-slugged. */
 const NON_LATIN_SCRIPT_RE = /[\u3000-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/u;
