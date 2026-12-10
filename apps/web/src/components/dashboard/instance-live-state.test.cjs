@@ -5,6 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyInstanceLive,
   clearLiveWork,
+  formatInstanceLiveProgress,
   instanceLiveLabel,
   instanceLiveProgress,
   isInstanceLiveFrame,
@@ -46,6 +47,21 @@ test("a tool shows its name, and only while the tool runs", () => {
   assert.equal(instanceLiveLabel(after([{ state: "thinking" }]).instances.get("instance-1")), "Thinking");
   assert.equal(instanceLiveLabel(after([{ state: "tool" }]).instances.get("instance-1")), "Using a tool");
   assert.equal(instanceLiveLabel(undefined), undefined);
+});
+
+test("formatInstanceLiveProgress hides internal status tool prefix when detail is present", () => {
+  assert.equal(
+    formatInstanceLiveProgress({ label: "status", detail: "Waiting for master CI + beta deploy" }),
+    "Waiting for master CI + beta deploy",
+  );
+  assert.equal(
+    formatInstanceLiveProgress({ label: "STATUS", detail: "  Checking deployment  " }),
+    "Checking deployment",
+  );
+  assert.equal(formatInstanceLiveProgress({ label: "status" }), "status");
+  assert.equal(formatInstanceLiveProgress({ label: "Bash", detail: "pnpm test" }), "Bash · pnpm test");
+  assert.equal(formatInstanceLiveProgress({ label: "Thinking" }), "Thinking");
+  assert.equal(formatInstanceLiveProgress(undefined), undefined);
 });
 
 test("an Instance that left is dropped while live ones stay", () => {

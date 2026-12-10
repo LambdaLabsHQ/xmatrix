@@ -8,6 +8,7 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useNow } from "../dashboard/agent-work-intent";
 import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
+import { formatInstanceLiveProgress } from "../dashboard/instance-live-state";
 import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
 import { useCursorGlide } from "./cursor-motion";
 import {
@@ -59,9 +60,10 @@ const CURSOR_FLAG_BASE_CLASS = [
   "ProseMirror-yjs-cursor-label",
   "inline-flex",
   "h-[24px]",
+  "min-w-0",
   "items-center",
-  "ml-1",
-  "max-w-[19rem]",
+  "ml-1.5",
+  "max-w-[min(32rem,calc(100vw-3rem))]",
   "whitespace-nowrap",
   "select-none",
   "rounded-full",
@@ -99,9 +101,7 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   const now = useNow(1000, since !== undefined);
   const elapsed = since !== undefined ? workElapsed(now - since) : "";
 
-  const progressText = progress
-    ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label)
-    : undefined;
+  const progressText = formatInstanceLiveProgress(progress);
   const isProseFallback = Boolean(
     fallback && (
       fallback === "正在写" ||
@@ -116,16 +116,18 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
       ? progressText
       : fallback;
   const ariaStatusLabel = (streaming || progress?.label === "Writing") && isProseFallback ? "Writing" : stage;
-  const combined = stage && elapsed ? `${stage} ${elapsed}` : (stage || elapsed);
-  if (!combined) return null;
+  if (!stage && !elapsed) return null;
   return (
     <span
       role={announceStatus && ariaStatusLabel ? "status" : undefined}
       aria-label={announceStatus && ariaStatusLabel ? ariaStatusLabel : undefined}
       data-work-elapsed={elapsed ? "true" : undefined}
-      className={cn("truncate font-medium tabular-nums text-white/95", className)}
+      className={cn("inline-flex min-w-0 items-center gap-1 font-medium tabular-nums text-white/95", className)}
     >
-      · {combined}
+      <span aria-hidden="true" className="shrink-0 text-white/55">·</span>{" "}
+      {stage ? <span className="min-w-0 truncate">{stage}</span> : null}
+      {stage && elapsed ? " " : null}
+      {elapsed ? <span className="shrink-0 text-[11px] text-white/75">{elapsed}</span> : null}
     </span>
   );
 });
@@ -187,10 +189,10 @@ export function PageCollaborativeCursor({
           shape="circle"
           showKindBadge={false}
           glass={false}
-          className="size-5! shrink-0 rounded-full bg-white [&_.identity-avatar-face]:!size-5"
+          className="size-5! shrink-0 rounded-full bg-white ring-1 ring-white/85 [&_.identity-avatar-face]:!size-5"
         />
       )}
-      <span className="truncate">{label}</span>
+      <span className="max-w-[10rem] shrink-0 truncate">{label}</span>
       {live && liveInstanceId ? (
         <LiveAgentCursorStatus
           instanceId={liveInstanceId}
@@ -199,8 +201,9 @@ export function PageCollaborativeCursor({
           streaming={streaming}
         />
       ) : (live || parked) && statusText ? (
-        <span className="truncate font-medium text-white/95">
-          · {statusText}
+        <span className="inline-flex min-w-0 items-center gap-1 font-medium text-white/95">
+          <span aria-hidden="true" className="shrink-0 text-white/55">·</span>{" "}
+          <span className="min-w-0 truncate">{statusText}</span>
         </span>
       ) : null}
     </>
@@ -226,8 +229,8 @@ export function PageCollaborativeCursor({
         ref={caretVisibilityRef}
         aria-hidden="true"
         className={cn(
-          "ProseMirror-yjs-cursor mx-0! inline-block h-[1.25em] w-[2.5px] shrink-0 rounded-full",
-          showFlag && "before:hidden",
+          "ProseMirror-yjs-cursor mx-0! inline-block w-[2.5px] shrink-0 rounded-full",
+          showFlag ? "h-[18px] before:hidden" : "h-[1.25em]",
           !live && "opacity-85",
           ...caretMotionClasses(live && paneActive, typing),
         )}

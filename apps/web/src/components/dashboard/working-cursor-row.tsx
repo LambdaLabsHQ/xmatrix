@@ -201,12 +201,12 @@ function OffscreenEdgeActorPill({
   const solidBg = item.waitingOnViewer ? "#b45309" : item.color;
   const fullLabel = item.action ? `${item.name} · ${item.action}` : item.name;
   const statusClassName = cn(
-    "min-w-0 truncate font-medium text-white/95",
+    "min-w-0 font-medium text-white/95",
     compact
       ? "max-w-[7.5rem]"
       : isPrimaryStatus
-        ? "max-w-[10rem] sm:max-w-[15rem]"
-        : "hidden max-w-[9.5rem] sm:inline",
+        ? "max-w-[10rem] sm:max-w-[16rem]"
+        : "hidden max-w-[9.5rem] sm:inline-flex",
   );
 
   return (
@@ -252,7 +252,7 @@ function OffscreenEdgeActorPill({
           shape="circle"
           showKindBadge={false}
           glass={false}
-          className="size-5! shrink-0 rounded-full bg-white [&_.identity-avatar-face]:!size-5"
+          className="size-5! shrink-0 rounded-full bg-white ring-1 ring-white/85 [&_.identity-avatar-face]:!size-5"
         />
         <Icon className="size-3 shrink-0 text-white" aria-hidden="true" />
         <span className={cn("shrink-0 truncate", compact ? "max-w-[6.5rem]" : "max-w-[8rem]")}>
@@ -268,7 +268,7 @@ function OffscreenEdgeActorPill({
             className={statusClassName}
           />
         ) : item.action ? (
-          <span className={statusClassName}>
+          <span className={cn("truncate", statusClassName)}>
             · {item.action}
           </span>
         ) : null}
@@ -582,7 +582,7 @@ export const BlockAttachedCursors = memo(function BlockAttachedCursors({
   return (
     <div
       data-block-attached-cursors={blockId}
-      className={cn("mt-1.5 flex flex-wrap items-center gap-1.5", className)}
+      className={cn("mt-2 flex flex-wrap items-center gap-1.5", className)}
     >
       {cursors.map((cursor) => {
         const actorKey = `${cursor.actorKind}:${cursor.actorId}`;

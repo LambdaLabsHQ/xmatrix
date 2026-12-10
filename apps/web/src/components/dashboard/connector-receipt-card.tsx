@@ -23,12 +23,12 @@ export const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label:
 const PRIVATE_NOTICE = "Private result: only its owner and the Agent that ran it can see it. The owner can open it for 30 days.";
 
 export const CONNECTOR_RECEIPT_CLASS =
-  "app-connector-receipt mt-0.5 flex max-w-[34rem] flex-col gap-2.5 rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3.5 py-[9px]";
+  "app-connector-receipt mt-0.5 flex max-w-[34rem] flex-col gap-2.5 rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3.5 py-2.5";
 export const CONNECTOR_RECEIPT_HEAD_CLASS =
   "app-connector-receipt-head flex items-center gap-[7px] text-[14px] leading-[1.4]";
 export const CONNECTOR_RECEIPT_ICON_CLASS = "size-[15px] flex-none";
 export const CONNECTOR_RECEIPT_SUBJECT_CLASS =
-  "app-connector-receipt-subject font-[650] [overflow-wrap:anywhere]";
+  "app-connector-receipt-subject font-semibold [overflow-wrap:anywhere]";
 export const CONNECTOR_RECEIPT_DETAIL_CLASS =
   "app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]";
 

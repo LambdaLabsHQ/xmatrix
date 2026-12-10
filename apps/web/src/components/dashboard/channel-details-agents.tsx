@@ -53,6 +53,7 @@ import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { useChannelAgentLaunches } from "./timeline-view-model";
 import { useInstanceLiveProgress } from "./use-channel-live";
+import { formatInstanceLiveProgress } from "./instance-live-state";
 import { useWorkingCursorForAgent, useWorkingCursors } from "./use-working-cursor";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { WorkingCursorRow } from "./working-cursor-row";
@@ -664,9 +665,7 @@ const RailAgentRow = memo(function RailAgentRow({
     run();
   };
 
-  const liveStep = liveProgress
-    ? (liveProgress.detail ? `${liveProgress.label} · ${liveProgress.detail}` : liveProgress.label)
-    : undefined;
+  const liveStep = formatInstanceLiveProgress(liveProgress);
   const liveElapsed = liveProgress ? workElapsed(liveNow - liveProgress.since) : "";
 
   const waitingSubject = waiting ? agentWaitingSubject(waiting) : undefined;
