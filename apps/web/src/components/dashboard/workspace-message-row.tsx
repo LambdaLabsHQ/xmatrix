@@ -36,7 +36,6 @@ import {
   messageExternalAppSource,
   nonOperationalMentionRanges,
   onboardingStageOf,
-  parseAgentControlInvocations,
   parseConnectorInvocation,
   parseConnectorReceipt,
   parseSupersededBlock,
@@ -131,7 +130,7 @@ resolveMessageAttachmentPresentation,
 import { MediaDownloadProgress,MediaPlayer,MessageVideoAttachment } from "./media-player";
 import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import {
-MentionReadMessageScopeProvider,type MentionReadMessageScope
+buildMentionReadMessageScope,MentionReadMessageScopeProvider,type MentionReadMessageScope
 } from "./mention-read-chip";
 import {
 resolvedMessageAttachmentMedia
@@ -569,8 +568,6 @@ export const MessageRow = memo(function MessageRow({
   const nonOperationalRanges = useMemo(() => (/[@＠]/u.test(displayBody) ? nonOperationalMentionRanges(displayBody) : []), [displayBody]);
   const connectorInvocation = useMemo(() => (contextOnly || message.editedAt ? undefined : parseConnectorInvocation(displayBody)),
     [contextOnly, message.editedAt, displayBody]);
-  const controlInvocations = useMemo(() => (contextOnly || message.editedAt ? [] : parseAgentControlInvocations(displayBody)),
-    [contextOnly, message.editedAt, displayBody]);
 
   const nornDelivery = useMemo(() => {
     if (contextOnly || message.editedAt || !message.messageId || typeof answerFrom !== "number" || answerFrom <= 0) return;
@@ -581,26 +578,33 @@ export const MessageRow = memo(function MessageRow({
       target: invocationTargets?.find(target => target.sourceMention === address) };
   }, [answerFrom, contextOnly, displayBody, invocationTargets, message.editedAt, message.messageId]);
 
-  const mentionReadMessageScope = useMemo<MentionReadMessageScope>(() => ({
+  const mentionReadMessageScope = useMemo<MentionReadMessageScope>(() => buildMentionReadMessageScope({
+    contextOnly,
+    displayBody,
+    rawBody: message.body,
+    nonOperationalRanges,
+    messageId: message.messageId,
+    own: message.own,
+    sentAt: message.sentAt,
+    editedAt: message.editedAt,
+    sequence: message.sequence,
+    mentionReadStatuses: message.mentionReadStatuses,
+    commandNotices: message.commandNotices,
+    interruptedInstances: message.interruptedInstances,
     nornDelivery,
-    launches: contextOnly ? [] : agentLaunches,
-    ...(contextOnly || message.editedAt ? {} : { stops: agentStops, stopReceiptsLoaded }),
-    rejections: contextOnly ? [] : invocationRejections,
-    ...(controlInvocations.length ? { controls: controlInvocations } : {}),
-    ...(!contextOnly && message.commandNotices ? { notices: message.commandNotices } : {}),
-    ...(!contextOnly && !message.editedAt && message.interruptedInstances?.length ? { interrupts: message.interruptedInstances } : {}),
-    continuations: contextOnly || message.editedAt ? [] : continuationInvocations,
-    executions: contextOnly ? [] : messageTargetEvidence?.executions,
-    sourceBody: displayBody, nonOperationalRanges, launchStatusUnavailable, onRetryLaunch: onRetryAgentLaunch,
-    ...(!contextOnly && message.own && message.messageId && onLaunchAnyway
-      ? { onLaunchAnyway: (m: string) => onLaunchAnyway(message.messageId!, message.body, m) } : {}),
-    ...(!contextOnly && message.own && onRunCommand ? { onRunCommand } : {}),
-    ...(!contextOnly && !message.editedAt ? { sentAt: message.sentAt } : {}),
-    ...(message.sequence ? { sequence: message.sequence } : {}),
-    ...(message.mentionReadStatuses?.length ? { statuses: message.mentionReadStatuses } : {}),
+    launches: agentLaunches,
+    stops: agentStops,
+    stopReceiptsLoaded,
+    rejections: invocationRejections,
+    continuations: continuationInvocations,
+    executions: messageTargetEvidence?.executions,
+    launchStatusUnavailable,
+    onRetryLaunch: onRetryAgentLaunch,
+    onLaunchAnyway,
+    onRunCommand,
   }), [
     message.mentionReadStatuses, message.sequence, agentLaunches, agentStops, stopReceiptsLoaded, invocationRejections,
-    controlInvocations, message.commandNotices, message.interruptedInstances, continuationInvocations, messageTargetEvidence,
+    message.commandNotices, message.interruptedInstances, continuationInvocations, messageTargetEvidence,
     launchStatusUnavailable, onRetryAgentLaunch, onLaunchAnyway, onRunCommand, contextOnly, displayBody, nonOperationalRanges, nornDelivery,
     message.editedAt, message.own, message.messageId, message.body, message.sentAt,
   ]);
