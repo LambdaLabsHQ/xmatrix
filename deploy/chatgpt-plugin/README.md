@@ -58,4 +58,4 @@ Clients without MCP Apps still receive the current page as text and a link.
 
 The live privacy policy describes outside AI applications, data sent to their
 providers, consent, writes as the person, and the up-to-15-minute access-token
-window after removal. See <https://xmatrix.sh/privacy#agents>.
+window after removal. See <https://xmatrix.page/privacy#agents>.

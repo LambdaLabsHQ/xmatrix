@@ -2,6 +2,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextResponse } from "next/server";
 import { publishedReleaseNotes, releaseNotesPath } from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json";
+import { appUrl, siteUrl } from "./site-url";
 import {
   ReleaseRangeNotSatisfiableError,
   findAndroidReleaseAssetByAlias as findAndroidReleaseAssetByAliasImpl,
@@ -194,13 +195,14 @@ export function selectLatestPublishedGitHubReleaseByTagPrefix(
 
 export function getLatestReleaseManifest(release: GitHubRelease, origin: string, downloadBasePath: string) {
   const releaseVersion = releaseVersionFromTag(release.tag_name);
+  const notesOrigin = origin === appUrl.origin ? siteUrl.origin : origin;
   return {
     version: releaseVersion,
     trainVersion: getRuntimeEnv("XMATRIX_RELEASE_VERSION")?.trim() || XMATRIX_VERSION,
     releaseVersion,
     tag_name: release.tag_name,
     publishedAt: release.publishedAt,
-    releaseNotesUrl: releaseNotesPath(releaseVersion) ? `${origin}${releaseNotesPath(releaseVersion)}` : undefined,
+    releaseNotesUrl: releaseNotesPath(releaseVersion) ? `${notesOrigin}${releaseNotesPath(releaseVersion)}` : undefined,
     assets: release.assets.map((asset) => ({
       name: asset.name,
       browser_download_url: `${origin}${downloadBasePath}/${encodeURIComponent(asset.name)}`,

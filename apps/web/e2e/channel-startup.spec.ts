@@ -116,7 +116,7 @@ test("a build the Hub admitted before opens on the next load while the Hub is as
 
   await fixtureRule(page, { id: "held-compatibility", pattern: /\/api\/(?:xmatrix\/)?client-compatibility(?:\?.*)?$/,
     responder: { kind: "deferred", json: { compatible: true, code: "compatible", protocolVersion: 2,
-      upgradeUrl: "https://xmatrix.sh/download" } } });
+      upgradeUrl: "https://xmatrix.page/download" } } });
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect.poll(async () => (await fixtureRequests(page, "held-compatibility")).length).toBe(1);
   await expect(row).toBeVisible();

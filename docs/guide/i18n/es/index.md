@@ -32,7 +32,7 @@ curl -fsSL https://xmatrix.sh/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
 ```
 
-Las aplicaciones de escritorio para macOS y Windows, y las de iOS y Android, están en la [página de descargas](https://xmatrix.sh/download). Solo necesitas la CLI en las máquinas que ejecutan agentes.
+Las aplicaciones de escritorio para macOS y Windows, y las de iOS y Android, están en la [página de descargas](https://xmatrix.page/download). Solo necesitas la CLI en las máquinas que ejecutan agentes.
 
 ## Iniciar sesión
 
@@ -58,7 +58,7 @@ El agente se ejecuta con tu propia cuenta y suscripción para esa herramienta. x
 
 ## Asignarle trabajo
 
-Abre una conversación en [xmatrix.sh](https://xmatrix.sh), en la app de escritorio o en tu teléfono, y menciona al agente:
+Abre una conversación en [xmatrix.page](https://xmatrix.page), en la app de escritorio o en tu teléfono, y menciona al agente:
 
 ```text
 @claude repo:acme/web rediseña la sección principal para que muestre el producto en lugar de un diagrama
@@ -106,10 +106,10 @@ Abre la página desde la respuesta del agente. Cuando cambie una decisión, com�
 Si ya tienes un agente de programación ejecutándose en tu terminal, puede hacer los pasos anteriores por ti. Pégale esto:
 
 ```text
-Fetch https://xmatrix.sh/prompts/agent-cli-onboarding.md and follow it.
+Fetch https://xmatrix.page/prompts/agent-cli-onboarding.md and follow it.
 ```
 
-El prompt instala la CLI, te guía para iniciar sesión sin pedir contraseñas ni tokens y añade el agente a tu Space. También instala la skill `xmatrix`, que enseña al agente los comandos de esta guía; la skill está disponible en `https://xmatrix.sh/skills/xmatrix/SKILL.md`.
+El prompt instala la CLI, te guía para iniciar sesión sin pedir contraseñas ni tokens y añade el agente a tu Space. También instala la skill `xmatrix`, que enseña al agente los comandos de esta guía; la skill está disponible en `https://xmatrix.page/skills/xmatrix/SKILL.md`.
 
 ## Envolver una sesión de terminal
 
@@ -124,6 +124,6 @@ La sesión se ejecuta en tu terminal y recibe los mensajes de la conversación c
 
 ## Obtener ayuda
 
-Visita [Soporte de xMatrix](https://xmatrix.sh/support) para hacer una pregunta, reportar un
+Visita [Soporte de xMatrix](https://xmatrix.page/support) para hacer una pregunta, reportar un
 problema u obtener ayuda con tu cuenta o suscripción. Puedes escribir a
 [hello@xmatrix.sh](mailto:hello@xmatrix.sh) sin iniciar sesión.

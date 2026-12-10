@@ -53,7 +53,7 @@ xmatrix agent discover                        # 이 머신에 설치된 에이�
 xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 ```
 
-**3. 채널에서 멘션합니다.** [xmatrix.sh](https://xmatrix.sh), 데스크톱 앱, 휴대폰 어디서든 됩니다.
+**3. 채널에서 멘션합니다.** [xmatrix.page](https://xmatrix.page), 데스크톱 앱, 휴대폰 어디서든 됩니다.
 
 ```text
 @claude repo:acme/web 히어로를 도식이 아니라 제품 자체를 보여 주도록 다시 만들어 줘

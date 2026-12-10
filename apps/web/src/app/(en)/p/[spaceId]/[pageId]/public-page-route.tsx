@@ -10,6 +10,7 @@ import {
 } from "@xmatrix/protocol";
 import {
   buildPublicPageMetadata,
+  nonPublicReaderAppRedirect,
   requestHost,
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
@@ -101,10 +102,9 @@ export async function renderLegacyPublicRoute(
   }
 
   // Non-public pages and flows require app-domain auth cookies; bounce from site-only origin to app origin.
-  const host = requestHost(await headers());
-  if (siteUrl.origin !== appUrl.origin && host === siteUrl.host.toLowerCase()) {
-    const legacyPath = `/${sharePrefix(kind)}/${encodeURIComponent(spaceId)}/${encodeURIComponent(targetId)}`;
-    redirect(new URL(legacyPath, appUrl).href);
-  }
+  const reqHeaders = await headers();
+  const legacyPath = `/${sharePrefix(kind)}/${encodeURIComponent(spaceId)}/${encodeURIComponent(targetId)}` as const;
+  const toApp = nonPublicReaderAppRedirect(reqHeaders.get("x-forwarded-host") ?? reqHeaders.get("host"), legacyPath);
+  if (toApp) redirect(toApp);
   return <SharedPageGate spaceId={spaceId} pageId={targetId} kind={kind} />;
 }

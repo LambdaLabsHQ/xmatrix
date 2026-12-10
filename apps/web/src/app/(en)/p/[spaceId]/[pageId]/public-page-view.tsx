@@ -17,7 +17,7 @@ import {
   publicPageSummary,
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
-import { appHref, siteUrl } from "@/lib/site-url";
+import { appHref, publicSiteUrl } from "@/lib/site-url";
 import { PublicPageFaces } from "./public-page-live";
 import { PublicPageOutline } from "./public-page-outline";
 
@@ -160,7 +160,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
           <span aria-hidden className="public-page-crumb-gap opacity-50 max-md:hidden">/</span>
           <span className="public-page-crumb truncate font-[550] text-foreground" aria-current="page">{page.title}</span>
         </nav>
-        <BrandMark href={siteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
+        <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
           iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
       </header>
       <main className={PUBLIC_PAGE_SHEET_CLASS} lang={language}>

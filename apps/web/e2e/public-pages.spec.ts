@@ -45,7 +45,7 @@ test("a published page is server-rendered for anyone and a page that is not publ
     await expect(byline).toContainText("claude is editing now");
     await expect(byline.locator("time")).toHaveAttribute("title", "Sep 27, 2026, 08:00 UTC");
     await expect(view.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Lambda Labs/Roadmap");
-    await expect(view.getByRole("link", { name: "xMatrix home" })).toHaveAttribute("href", "https://xmatrix.sh");
+    await expect(view.getByRole("link", { name: "xMatrix home" })).toHaveAttribute("href", "https://xmatrix.page");
     await expect(view.getByRole("heading", { name: "Status", level: 2 })).toBeVisible();
 
     // A page that is not public says nothing before its reader signs in, and is never listed.

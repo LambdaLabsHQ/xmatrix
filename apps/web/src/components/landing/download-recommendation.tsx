@@ -7,6 +7,7 @@ import { WoodPanel } from "@/components/ui/material-surfaces";
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import { type SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
+import { appHref } from "@/lib/site-url";
 
 export type Channel = "stable" | "dev";
 export type Platform = "macOS" | "Windows" | "Android" | "iOS" | "Linux" | "unknown";
@@ -60,7 +61,7 @@ export const phoneDownloads = (copy: DownloadPageCopy, channel: Channel = "stabl
 });
 
 /** Where the web app of a channel lives: Preview is the beta Web. */
-export const webApp = (channel: Channel) => channel === "stable" ? "/app" : "https://beta.xmatrix.sh/app";
+export const webApp = (channel: Channel) => channel === "stable" ? appHref("/app") : "https://beta.xmatrix.sh/app";
 
 /**
  * The App build for this device, once it is known: `platform` stays "unknown"

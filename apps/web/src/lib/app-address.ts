@@ -1,5 +1,5 @@
 import { extensionEmbedParent } from "./extension-embed";
-import { appUrl } from "./site-url";
+import { appUrl, siteUrl } from "./site-url";
 
 /**
  * The origin this app's addresses are written and read against. It is the
@@ -10,6 +10,17 @@ import { appUrl } from "./site-url";
 export function appAddressOrigin(): string {
   if (typeof window === "undefined" || extensionEmbedParent()) return appUrl.origin;
   return window.location.origin;
+}
+
+/**
+ * The public site origin for shareable links (`/p/…`, `/f/…`, invites).
+ * Maps the deployed app origin (`xmatrix.sh` / `beta.xmatrix.sh`) to its paired
+ * site origin (`xmatrix.page` / `beta.xmatrix.page`) while leaving localhost
+ * and preview origins untouched.
+ */
+export function siteAddressOrigin(): string {
+  if (typeof window === "undefined" || extensionEmbedParent()) return siteUrl.origin;
+  return window.location.origin === appUrl.origin ? siteUrl.origin : window.location.origin;
 }
 
 /** This page's address as anyone else would open it (`appAddressOrigin`). */

@@ -9,9 +9,9 @@ import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { actionClass } from "@/components/ui/action-tone";
 import { Input } from "@/components/ui/input";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { siteUrl } from "@/lib/site-url";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
@@ -23,7 +23,7 @@ import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
  * sees where the page stands.
  */
 export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
-  guestLink, publicId, publicSlug, published, onChanged }: {
+  guestLink, publicLink, publicId, publicSlug, published, onChanged }: {
   userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
   admin: boolean;
@@ -32,8 +32,10 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   members: readonly SpaceMember[];
   /** The page in the app, for the people in the Space. */
   pageLink: string;
-  /** The signed-in reader address for invited email guests (app origin). */
+  /** Its signed-in reader address on the app origin, for invited email guests (avoids a site→app redirect). */
   guestLink: string;
+  /** Fallback public reader address on the site origin before `publicId` is minted. */
+  publicLink: string;
   /** Immutable 12-char short id when published. */
   publicId?: string | null;
   /** Optional custom ASCII slug chosen by an admin. */
@@ -65,12 +67,12 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const resolvedPublicId = state?.publicId ?? publicId ?? null;
   const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
   const canonicalPublicLink = resolvedPublicId
-    ? `${siteUrl.origin}${publicSharePath("page", {
+    ? `${siteAddressOrigin()}${publicSharePath("page", {
         publicId: resolvedPublicId,
         publicSlug: resolvedPublicSlug,
         title: pageTitle,
       })}`
-    : `${siteUrl.origin}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
+    : publicLink;
   const setAccess = (access: PageSharing["people"]) =>
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());

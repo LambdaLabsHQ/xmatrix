@@ -28,7 +28,7 @@ async function caller(c: HubContext) {
 function retired(c: HubContext): Response {
   return c.json({
     error: "Schedule lines are retired: write the work as a `norn run` program on its page "
-      + "(https://xmatrix.sh/docs/programs)",
+      + "(https://xmatrix.page/docs/programs)",
     code: "automations_retired",
   }, 410, NO_STORE);
 }

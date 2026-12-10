@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { CircleArrowUp, RefreshCw } from "lucide-react";
 import { addBounded } from "@/lib/bounded-collection";
 import { getDesktopBridge, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
+import { publicSiteUrl } from "@/lib/site-url";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
@@ -51,7 +52,7 @@ export function DesktopAppBehind({ latestVersion, status, checking, onCheck, onI
   }
   if (!status.enabled || status.state === "disabled") {
     return <NotUpdated label="Update">
-      Automatic updates are off for this App{status.message ? `: ${status.message}` : "."} Download {next} from xmatrix.sh/download.
+      Automatic updates are off for this App{status.message ? `: ${status.message}` : "."} Download {next} from {publicSiteUrl.host}/download.
     </NotUpdated>;
   }
   switch (status.state) {

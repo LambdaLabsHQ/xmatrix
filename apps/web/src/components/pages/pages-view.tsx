@@ -99,7 +99,7 @@ import { usePageSummons, type PageSummon } from "./page-summon-store";
 import { PageFind } from "./page-find";
 import { avatarImageSrc } from "@/components/dashboard/identity-avatar";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
-import { appAddressOrigin } from "@/lib/app-address";
+import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
 import {
   initialPageSession, isPageSessionDrawn, projectPageViewport, stepPageSession, type PageSessionView,
 } from "./page-session-state";
@@ -1689,6 +1689,7 @@ function PagesView({
                     pageTitle={page.title} token={token}
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
                     guestLink={`${appAddressOrigin()}${publicUrl}`}
+                    publicLink={`${siteAddressOrigin()}${publicUrl}`}
                     publicId={page.publicId} publicSlug={page.publicSlug}
                     published={Boolean(page.publishedAt)}
                     onChanged={invalidateTree} />

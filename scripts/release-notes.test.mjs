@@ -39,7 +39,7 @@ test("stable notes live in per-surface files under docs/releases/<version>/ and 
   );
 
   writeFileSync(path.join(dir, "summary.md"), "Live document workspace across mobile and web.\n");
-  writeFileSync(path.join(dir, "ios.md"), "- **Native picker.** Use `<account>` with [docs](https://xmatrix.sh/docs).\n");
+  writeFileSync(path.join(dir, "ios.md"), "- **Native picker.** Use `<account>` with [docs](https://xmatrix.page/docs).\n");
   writeFileSync(path.join(dir, "android.md"), "- Faster APK asset serving and Play Billing cleanup.\n");
   writeFileSync(path.join(dir, "web.md"), "- Cleaner workspace search.\n");
   writeFileSync(path.join(dir, "cli.md"), "- Lighter channel lookup.\n");
@@ -56,10 +56,10 @@ test("stable notes live in per-surface files under docs/releases/<version>/ and 
 
   // iOS App Store surface composes ONLY ios.md + web.md as plain text.
   const iosNotes = appStoreReleaseNotes(root, "1.2.0");
-  assert.match(iosNotes, /^iOS\n\n- Native picker\. Use ‹account› with docs \(https:\/\/xmatrix\.sh\/docs\)\./u);
+  assert.match(iosNotes, /^iOS\n\n- Native picker\. Use ‹account› with docs \(https:\/\/xmatrix\.page\/docs\)\./u);
   assert.match(iosNotes, /Website\n\n- Cleaner workspace search\./u);
   assert.doesNotMatch(iosNotes, /Android|APK|Play Billing|CLI and daemon|Hub and automation|Authenticode-signed|[<>`]|\*\*/u);
-  assert.ok(iosNotes.endsWith("\n\nFull release notes: https://xmatrix.sh/releases/1.2.0"));
+  assert.ok(iosNotes.endsWith("\n\nFull release notes: https://xmatrix.page/releases/1.2.0"));
 
   // Google Play surface composes ONLY android.md + web.md as plain text.
   const playNotes = playStoreReleaseNotes(root, "1.2.0");
@@ -80,7 +80,7 @@ test("stable notes live in per-surface files under docs/releases/<version>/ and 
   writeFileSync(path.join(bigDir, "ios.md"), "界".repeat(5000));
   const storeNotes = appStoreReleaseNotes(root, "1.2.1");
   assert.equal(appleTextLength(storeNotes), 4000);
-  assert.ok(storeNotes.endsWith("…\n\nFull release notes: https://xmatrix.sh/releases/1.2.1"));
+  assert.ok(storeNotes.endsWith("…\n\nFull release notes: https://xmatrix.page/releases/1.2.1"));
 
   writeFileSync(path.join(bigDir, "ios.md"), Array.from({ length: 40 }, () => `Use <account> ${"a".repeat(86)}`).join("\n"));
   const multilineNotes = appStoreReleaseNotes(root, "1.2.1");
