@@ -523,27 +523,6 @@ export function RoutingEvidenceDisclosures({
   );
 }
 
-/**
- * Compact legacy wrapper retained for any direct caller; renders the concise
- * first-screen summary + collapsed candidate/choice disclosures.
- */
-export function JevDecisionSection({
-  decisions,
-  parameters,
-  decision,
-}: {
-  decisions: JevReading[];
-  parameters?: LaunchParameterEvidence;
-  decision?: PresentedRoutingDecision;
-}) {
-  return (
-    <>
-      <RoutingSummaryCard decisions={decisions} parameters={parameters} decision={decision} />
-      <RoutingEvidenceDisclosures decisions={decisions} parameters={parameters} decision={decision} />
-    </>
-  );
-}
-
 export function JevInputDisclosure({ decisions }: { readonly decisions: readonly JevReading[] }) {
   const withInput = decisions.filter((d) => Boolean(d.message) || d.context.length > 0);
   if (withInput.length === 0) return null;
