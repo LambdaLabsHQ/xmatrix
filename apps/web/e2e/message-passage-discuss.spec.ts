@@ -806,7 +806,7 @@ test("child-block inline comment replies stay in chronological order across inve
 
 test("multi-line paragraph inline comment attaches directly below the highlighted visual line with horizontal anchor alignment and upward pointer", async ({ page }) => {
   const quote = "前端状态机";
-  const body = "已定位到 `apps/web/src/components/dashboard/workspace-message-timeline.tsx:1796` 的 `Loading` `earlier messages...` 渲染与加载逻辑。正在排查前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长阻塞的根因，并在验证修复方案后补充完整回归测试以确保不同桌面字体和视口宽度下都能稳定折行出后续行。";
+  const body = "已定位到 `apps/web/src/components/dashboard/workspace-message-timeline.tsx:1796` 的 `Loading` `earlier messages...` 渲染与加载逻辑。当前正在深入排查通道前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长阻塞的根因，并在验证修复方案后补充完整回归测试以确保不同桌面字体和视口宽度下都能稳定折行出后续行。";
   const quoteStart = body.indexOf(quote);
   const quoteEnd = quoteStart + quote.length;
   const t0 = Date.parse(E2E_NOW);
