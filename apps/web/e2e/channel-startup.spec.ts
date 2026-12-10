@@ -188,10 +188,6 @@ test.describe("Native startup", () => {
       await page.addInitScript((platform) => {
         (window as unknown as Record<string, unknown>).__xmatrixDisableMockAuth = true;
         (window as unknown as Record<string, unknown>).__nativeTabStates = [];
-        const mobileTabListeners = new Set<(event: { view: string; spaceId?: string }) => void>();
-        (window as unknown as Record<string, unknown>).__triggerNativeMobileTab = (view: string) => {
-          mobileTabListeners.forEach((listener) => listener({ view }));
-        };
         (window as unknown as Record<string, unknown>).xmatrixDesktop = {
           client: platform, platform,
           getContext: async () => {
@@ -201,10 +197,6 @@ test.describe("Native startup", () => {
           },
           setMobileTabState: async (state: unknown) => {
             ((window as unknown as Record<string, unknown>).__nativeTabStates as unknown[]).push(state);
-          },
-          onMobileTabChange: (listener: (event: { view: string; spaceId?: string }) => void) => {
-            mobileTabListeners.add(listener);
-            return () => mobileTabListeners.delete(listener);
           },
           setBadge: async () => undefined, setTitle: async () => undefined,
           notify: async () => true, openExternal: async () => undefined,
@@ -240,29 +232,17 @@ test.describe("Native startup", () => {
         await expect.poll(lastTabState).toEqual({
           visible: true, activeView: "messages", spaceId: E2E_SPACE.id, userId: "e2e-user", statusLive: false,
         });
-        await page.locator('[data-mobile-channel-row-id="channel-general"]').tap();
-        await expect(page).toHaveURL(/channel-general/u);
-        // The iOS native dock stays visible inside pushed conversations and never hid during loading.
+        // Cold launch and auth loading never hide the iOS native dock on tab roots.
         expect((await allTabStates()).every((state) => state.visible === true)).toBe(true);
+        // Entering a pushed Flow conversation hides the native dock; going back restores it.
+        await page.locator('[data-mobile-channel-row-id="channel-general"]').tap();
+        await expect.poll(lastTabState).toEqual({
+          visible: false, activeView: "messages", spaceId: E2E_SPACE.id, userId: "e2e-user", statusLive: false,
+        });
+        await page.getByRole("button", { name: "Back to channels" }).tap();
         await expect.poll(lastTabState).toEqual({
           visible: true, activeView: "messages", spaceId: E2E_SPACE.id, userId: "e2e-user", statusLive: false,
         });
-        // Tapping Flow on the persistent native dock while inside a Flow pops back to the Flow list.
-        await page.evaluate(() => (
-          window as unknown as { __triggerNativeMobileTab?: (view: string) => void }
-        ).__triggerNativeMobileTab?.("messages"));
-        await expect(page).toHaveURL(/\/channels$/u);
-        // Re-enter the Flow and switch straight to Memory from the persistent native dock.
-        await page.locator('[data-mobile-channel-row-id="channel-general"]').tap();
-        await expect(page).toHaveURL(/channel-general/u);
-        await page.evaluate(() => (
-          window as unknown as { __triggerNativeMobileTab?: (view: string) => void }
-        ).__triggerNativeMobileTab?.("pages"));
-        await expect(page).toHaveURL(/\/pages$/u);
-        await expect.poll(lastTabState).toEqual({
-          visible: true, activeView: "pages", spaceId: E2E_SPACE.id, userId: "e2e-user", statusLive: false,
-        });
-        expect((await allTabStates()).every((state) => state.visible === true)).toBe(true);
       }
     });
   }
