@@ -49,10 +49,15 @@ const UNMARKED_RECOVERY_MIN_BARE_CHARS: usize = 120;
 
 /// Summary returned when a turn finishes, used to detect turns that completed
 /// multi-step work with unmarked local narration or cursor-only `⟦status⟧`
-/// updates and zero Channel document blocks.
+/// updates and zero Channel document blocks, as well as turns that ended right
+/// after posting a non-final prose `⟦doc …⟧` block without yielding or
+/// finalizing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct UnmarkedTurnSummary {
     pub(crate) channel_say_count: usize,
+    pub(crate) prose_doc_count: usize,
+    pub(crate) final_reply_sent: bool,
+    pub(crate) yielded_in_turn: bool,
     pub(crate) total_tools: usize,
     pub(crate) total_bare_chars: usize,
     pub(crate) had_bare_narration_before_tool: bool,
@@ -73,6 +78,17 @@ impl UnmarkedTurnSummary {
             || (self.total_tools >= UNMARKED_RECOVERY_MIN_TOOLS_MULTI_STEP
                 && self.total_bare_chars >= UNMARKED_RECOVERY_MIN_BARE_CHARS)
     }
+
+    /// True when the turn wrote at least one non-control `⟦doc …⟧` prose block
+    /// to this Channel without marking any block `final` and without yielding
+    /// via `wait`, `launch`, or a yielding control (question/human card,
+    /// subscription, collaborator reconcile, etc.). Tool-loop harnesses end a
+    /// turn whenever a model step emits text without tool calls, so a mid-turn
+    /// progress block without a paired tool call would otherwise drop the Run
+    /// into `idle` mid-task.
+    pub(crate) fn needs_non_final_continuation(&self) -> bool {
+        self.prose_doc_count > 0 && !self.final_reply_sent && !self.yielded_in_turn
+    }
 }
 
 /// Per-Channel active-turn sync tracker embedded inside `runtime_live_output::Reporter`.
@@ -82,7 +98,9 @@ pub(crate) struct LiveSyncWatchdog {
     turn_started_at: Option<Instant>,
     last_channel_say_at: Option<Instant>,
     channel_say_count: usize,
+    prose_doc_count: usize,
     final_reply_sent: bool,
+    yielded_in_turn: bool,
     tools_since_say: usize,
     total_tools_in_turn: usize,
     bare_chars_since_say: usize,
@@ -134,17 +152,29 @@ impl LiveSyncWatchdog {
         self.status_updates_in_turn = self.status_updates_in_turn.saturating_add(1);
     }
 
-    pub(crate) fn on_channel_say(&mut self, now: Instant, is_final: bool) {
+    pub(crate) fn on_channel_say(
+        &mut self,
+        now: Instant,
+        is_final: bool,
+        is_prose_doc: bool,
+        yields_turn: bool,
+    ) {
         if !self.active {
             return;
         }
         self.last_channel_say_at = Some(now);
         self.channel_say_count = self.channel_say_count.saturating_add(1);
+        if is_prose_doc {
+            self.prose_doc_count = self.prose_doc_count.saturating_add(1);
+        }
         self.tools_since_say = 0;
         self.bare_chars_since_say = 0;
         self.bare_narration_before_tool = false;
         if is_final {
             self.final_reply_sent = true;
+        }
+        if yields_turn {
+            self.yielded_in_turn = true;
         }
     }
 
@@ -160,6 +190,9 @@ impl LiveSyncWatchdog {
     pub(crate) fn on_turn_ended(&mut self) -> UnmarkedTurnSummary {
         let summary = UnmarkedTurnSummary {
             channel_say_count: self.channel_say_count,
+            prose_doc_count: self.prose_doc_count,
+            final_reply_sent: self.final_reply_sent,
+            yielded_in_turn: self.yielded_in_turn,
             total_tools: self.total_tools_in_turn,
             total_bare_chars: self.total_bare_chars_in_turn,
             had_bare_narration_before_tool: self.had_bare_narration_before_tool,
@@ -321,7 +354,7 @@ mod tests {
         let mut watchdog = LiveSyncWatchdog::default();
         let t0 = Instant::now();
         watchdog.on_turn_started(t0);
-        watchdog.on_channel_say(t0 + Duration::from_secs(10), false);
+        watchdog.on_channel_say(t0 + Duration::from_secs(10), false, true, false);
         for _ in 0..17 {
             watchdog.on_tool();
         }
@@ -355,7 +388,7 @@ mod tests {
         );
 
         // Sending `final` permanently disables further nudges in this turn.
-        watchdog.on_channel_say(t0 + Duration::from_secs(650), true);
+        watchdog.on_channel_say(t0 + Duration::from_secs(650), true, true, false);
         for _ in 0..25 {
             watchdog.on_tool();
         }
@@ -371,7 +404,7 @@ mod tests {
         let mut watchdog = LiveSyncWatchdog::default();
         let mut now = Instant::now();
         watchdog.on_turn_started(now);
-        watchdog.on_channel_say(now, false);
+        watchdog.on_channel_say(now, false, true, false);
         for _ in 0..MAX_NUDGES_PER_TURN {
             for _ in 0..18 {
                 watchdog.on_tool();
@@ -451,7 +484,58 @@ mod tests {
         for _ in 0..5 {
             spoke.on_tool();
         }
-        spoke.on_channel_say(t0 + Duration::from_secs(30), false);
-        assert!(!spoke.on_turn_ended().needs_recovery());
+        spoke.on_channel_say(t0 + Duration::from_secs(30), false, true, false);
+        let spoke_summary = spoke.on_turn_ended();
+        assert!(!spoke_summary.needs_recovery());
+        assert!(spoke_summary.needs_non_final_continuation());
+    }
+
+    #[test]
+    fn non_final_continuation_detects_premature_progress_stop_and_respects_final_and_yields() {
+        let t0 = Instant::now();
+
+        // Non-final prose `⟦doc …⟧` followed by `end_turn` -> must continue.
+        let mut progress_only = LiveSyncWatchdog::default();
+        progress_only.on_turn_started(t0);
+        progress_only.on_tool();
+        progress_only.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
+        assert!(progress_only.on_turn_ended().needs_non_final_continuation());
+
+        // Finalized prose `⟦doc … final⟧` -> never continue.
+        let mut finalized = LiveSyncWatchdog::default();
+        finalized.on_turn_started(t0);
+        finalized.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
+        finalized.on_channel_say(t0 + Duration::from_secs(10), true, true, false);
+        assert!(!finalized.on_turn_ended().needs_non_final_continuation());
+
+        // Non-final prose + yielding control (e.g. question card / channel subscribe / wait / launch) -> never continue.
+        let mut asked_question = LiveSyncWatchdog::default();
+        asked_question.on_turn_started(t0);
+        asked_question.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
+        asked_question.on_channel_say(t0 + Duration::from_secs(6), false, false, true);
+        assert!(!asked_question.on_turn_ended().needs_non_final_continuation());
+
+        // Non-final prose with `wait` or `launch` -> never continue.
+        let mut waited = LiveSyncWatchdog::default();
+        waited.on_turn_started(t0);
+        waited.on_channel_say(t0 + Duration::from_secs(5), false, true, true);
+        assert!(!waited.on_turn_ended().needs_non_final_continuation());
+
+        // Housekeeping control alone (e.g. `react` with zero prose blocks) -> never continue.
+        let mut react_only = LiveSyncWatchdog::default();
+        react_only.on_turn_started(t0);
+        react_only.on_channel_say(t0 + Duration::from_secs(5), false, false, false);
+        assert!(!react_only.on_turn_ended().needs_non_final_continuation());
+
+        // Housekeeping control + non-final prose block -> still continues.
+        let mut react_and_progress = LiveSyncWatchdog::default();
+        react_and_progress.on_turn_started(t0);
+        react_and_progress.on_channel_say(t0 + Duration::from_secs(4), false, false, false);
+        react_and_progress.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
+        assert!(
+            react_and_progress
+                .on_turn_ended()
+                .needs_non_final_continuation()
+        );
     }
 }

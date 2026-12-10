@@ -134,6 +134,28 @@ async function runPrompt(req) {
     await finishTurn(req, ok ? "recovered cleanly" : `unexpected prompt: ${text}`);
     return;
   }
+  if (mode === "non-final-progress-then-final") {
+    if (promptCount === 1) {
+      await finishTurn(
+        req,
+        "⟦doc after:#1⟧\n### Progress\nCurrent step: creating branch and checking backend query.\n⟦/doc⟧",
+      );
+      return;
+    }
+    const text = req.params?.prompt?.[0]?.text ?? "";
+    const ok =
+      text.includes("[Reply] Sent from your ⟦doc⟧ blocks") &&
+      text.includes("#6 (") &&
+      text.includes("[xMatrix]") &&
+      text.includes("non-final");
+    await finishTurn(
+      req,
+      ok
+        ? "⟦doc edit:self final⟧\n### Done\nBranch created and verified.\n⟦/doc⟧"
+        : `unexpected prompt: ${text}`,
+    );
+    return;
+  }
   if (mode === "cursor-background-shell") {
     // Real cursor-agent acp splits Shell into 3 frames, marks background Shell
     // `completed` immediately, then emits ZERO ACP frames while `AwaitShell`
