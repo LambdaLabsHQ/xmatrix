@@ -3816,10 +3816,6 @@ html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row span.app-list
   padding: 0 3px;
 }
 
-.xmatrix-app :is(.app-list-row-meta, .conversation-page-bookmark-detail, .app-page-reference-popup-body) s {
-  opacity: 0.78;
-}
-
 /* The sidebar's own ink rules are !important; a label's tone has to outrank them. */
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app :is(.app-list-section-heading, .app-mention-category) .app-list-section-label.app-list-section-label,
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app :is(.app-list-section-heading, .app-mention-category) .app-list-section-label.app-list-section-label * {
