@@ -5,6 +5,7 @@ import { MessageAuthorityError } from "@xmatrix/db";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "../src/runtime-transport/agent-stalled-turn-notice.ts";
 import { messageCall } from "../src/runtime-transport/runtime-messages.ts";
 import { RuntimeAuthorityOperationError } from "../src/runtime-transport/runtime-operation-failure.ts";
+import { channelInstanceSession, recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
 import { capturingConsole } from "./support/capturing-console.mjs";
 
 const base = { channelId: "ch-1", instanceId: "ch-1:3", address: "@deepseek:3", now: 1_000_000 + 6 * 60_000 };
@@ -71,4 +72,102 @@ test("XMATRIX-HUB-D4: a refused reply target that falls back is not reported as 
   assert.equal(logged.error.length, 0, "the notice was said at the top level; nothing failed");
   assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.status]),
     [["xMatrix runtime authority rejection", "invalid_reply_target", 400]]);
+});
+
+test("consecutive stalled turns without recovery update one living notice in place and settle evaluation traces on idle/disconnect", async () => {
+  const updatedNotices = [];
+  const settledCalls = [];
+  const { port, commands } = recordingAgentInstancePort({
+    respond(family) {
+      if (family === "append-message") return { sequence: 10 };
+      return {};
+    },
+    async updateSystemNotice(input) {
+      updatedNotices.push(input);
+      return { sequence: 10, entityVersion: updatedNotices.length + 1 };
+    },
+    async settleEvaluationTracesForInstance(input) {
+      settledCalls.push(input);
+      return [];
+    },
+  });
+  const session = channelInstanceSession();
+  const baseMs = Date.now() - 18 * 60_000;
+
+  // Turn 1 stalls -> appends a single notice.
+  await port.execute(session, {
+    type: "presence_update",
+    status: "busy",
+    runtimeState: {
+      status: "running",
+      activeChannelId: "channel",
+      activeMessageId: "m-1",
+      issue: { kind: "stalled", sinceMillis: baseMs },
+    },
+  });
+  session.presentation = {
+    runtimeState: {
+      status: "running",
+      activeChannelId: "channel",
+      activeMessageId: "m-1",
+      issue: { kind: "stalled", sinceMillis: baseMs },
+    },
+  };
+
+  // Turn 2 stalls on the next queued message without recovering -> updates the first notice in place!
+  await port.execute(session, {
+    type: "presence_update",
+    status: "busy",
+    runtimeState: {
+      status: "running",
+      activeChannelId: "channel",
+      activeMessageId: "m-2",
+      issue: { kind: "stalled", sinceMillis: baseMs + 6 * 60_000 },
+    },
+  });
+
+  const appends = commands.filter((c) => c.family === "append-message");
+  assert.equal(appends.length, 1, "consecutive stalls never append duplicate notices");
+  assert.equal(updatedNotices.length, 1, "second stall updates the existing notice in place");
+  assert.equal(updatedNotices[0].messageId, appends[0].input.messageId);
+  assert.equal(updatedNotices[0].appMetadata.stalledTurns, 2);
+  assert.match(updatedNotices[0].body, /across 2 turns\./u);
+
+  // Transitioning to idle settles running evaluation traces once (not on repeated idle heartbeats).
+  await port.execute(session, {
+    type: "presence_update",
+    status: "idle",
+    runtimeState: { status: "idle", updatedAtMillis: Date.now() },
+  });
+  await port.execute(session, {
+    type: "presence_update",
+    status: "idle",
+    runtimeState: { status: "idle", updatedAtMillis: Date.now() + 1000 },
+  });
+  assert.equal(settledCalls.length, 1, "idle transition settles running traces once per idle stretch");
+
+  // Posting a real channel message clears the active stall episode so a later stall starts a fresh notice.
+  await port.execute(session, {
+    type: "channel_message",
+    requestId: "req-msg-1",
+    channelId: "channel",
+    body: "Recovered!",
+  });
+  session.presentation = { runtimeState: { status: "idle" } };
+  await port.execute(session, {
+    type: "presence_update",
+    status: "busy",
+    runtimeState: {
+      status: "running",
+      activeChannelId: "channel",
+      activeMessageId: "m-3",
+      issue: { kind: "stalled", sinceMillis: Date.now() - 6 * 60_000 },
+    },
+  });
+  const totalAppends = commands.filter((c) => c.family === "append-message");
+  assert.equal(totalAppends.length, 3, "m-reply-1 plus a fresh stall notice after recovery");
+
+  // Disconnecting also settles any running evaluation traces.
+  await port.disconnected(session);
+  assert.equal(settledCalls.length, 2, "disconnect settles open evaluation traces");
 });

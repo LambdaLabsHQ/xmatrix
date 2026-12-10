@@ -65,15 +65,51 @@ export type TurnFailureSpeaker = {
   metadata?: Record<string, unknown>;
 };
 
+export interface StalledTurnNoticeInfo {
+  readonly instanceId?: string;
+  readonly address?: string;
+  readonly stalledMinutes?: number;
+  readonly stalledTurns?: number;
+}
+
+/** Structured metadata for a Hub `turn_stalled` notice, or null for any other message. */
+export function stalledTurnNoticeInfoOf(
+  metadata: Record<string, unknown> | undefined,
+): StalledTurnNoticeInfo | null {
+  if (metadata?.source !== "turn_stalled") return null;
+  const instanceId = typeof metadata.instanceId === "string" && metadata.instanceId.trim()
+    ? metadata.instanceId.trim()
+    : undefined;
+  const address = typeof metadata.address === "string" && metadata.address.trim()
+    ? metadata.address.trim()
+    : undefined;
+  const stalledMinutes = typeof metadata.stalledMinutes === "number" && Number.isFinite(metadata.stalledMinutes) && metadata.stalledMinutes >= 1
+    ? Math.round(metadata.stalledMinutes)
+    : undefined;
+  const stalledTurns = typeof metadata.stalledTurns === "number" && Number.isSafeInteger(metadata.stalledTurns) && metadata.stalledTurns >= 1
+    ? metadata.stalledTurns
+    : undefined;
+  return {
+    ...(instanceId ? { instanceId } : {}),
+    ...(address ? { address } : {}),
+    ...(stalledMinutes !== undefined ? { stalledMinutes } : {}),
+    ...(stalledTurns !== undefined ? { stalledTurns } : {}),
+  };
+}
+
 /**
- * Turn-failure notices that the same Agent followed with its own later message.
- * A human reply, another failure, or a system notice leaves the card asking for a reply.
+ * Turn-failure and stalled-turn notices that the same Agent followed with its
+ * own later message. A human reply, another failure, or a system notice leaves
+ * the card asking for a reply.
  */
 export function turnFailuresContinuedByLaterSpeech(items: readonly TurnFailureSpeaker[]): ReadonlySet<string> {
   const openByKey = new Map<string, string[]>();
   const continued = new Set<string>();
   const keyOf = (item: TurnFailureSpeaker): string | undefined => {
-    if (item.senderKind !== "agent" || item.recalledAt) return undefined;
+    if (item.recalledAt) return undefined;
+    const stalled = stalledTurnNoticeInfoOf(item.metadata);
+    if (stalled?.instanceId) return `i:${stalled.instanceId}`;
+    if (item.senderKind !== "agent") return undefined;
     if (item.senderInstanceId) return `i:${item.senderInstanceId}`;
     const author = item.author?.trim();
     return author ? `a:${author}` : undefined;
@@ -82,7 +118,7 @@ export function turnFailuresContinuedByLaterSpeech(items: readonly TurnFailureSp
     const key = keyOf(item);
     if (!key) continue;
     if (item.sendStatus === "pending" || item.sendStatus === "unconfirmed" || item.sendStatus === "failed") continue;
-    if (turnFailureEvidenceOf(item.metadata)) {
+    if (turnFailureEvidenceOf(item.metadata) || stalledTurnNoticeInfoOf(item.metadata)) {
       openByKey.set(key, [...(openByKey.get(key) ?? []), item.id]);
       continue;
     }

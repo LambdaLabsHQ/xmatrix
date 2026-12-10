@@ -9,6 +9,8 @@ import {
   committedLiveRouting,
   committedWorkTarget,
   publishChannelLiveDelivery,
+  settleChannelEvaluationTracesForInstance,
+  updateChannelSystemNotice,
   updateChannelWorkActivity,
   upsertChannelEvaluationTrace,
 } from "../channel-messages";
@@ -34,6 +36,17 @@ export interface RuntimeMessages {
     principal: { kind: "agent"; id: string };
     activity: Extract<ChannelActivity, { kind: "work" }>;
   }): Promise<Record<string, unknown> | null>;
+  /** Update an existing Hub system notice in place, or return `null` if it does not exist yet. */
+  updateSystemNotice?(input: {
+    commandId?: string;
+    channelId: string;
+    messageId: string;
+    principal: { kind: "user"; id: string };
+    source: string;
+    instanceId: string;
+    body: string;
+    appMetadata: Record<string, unknown>;
+  }): Promise<Record<string, unknown> | null>;
   /** Upsert a block-level evaluation trace into `data.block_evaluation_traces` (outside `channel_messages`). */
   upsertEvaluationTrace?(input: {
     commandId?: string;
@@ -51,6 +64,13 @@ export interface RuntimeMessages {
       inProgress?: true;
     };
   }): Promise<BlockEvaluationTraceRecord>;
+  /** Settle any open `running` evaluation traces owned by an Agent Instance in a Channel. */
+  settleEvaluationTracesForInstance?(input: {
+    commandId?: string;
+    channelId: string;
+    actorInstanceId: string;
+    principal: { kind: "agent"; id: string };
+  }): Promise<BlockEvaluationTraceRecord[]>;
 }
 
 /** A runtime socket's message commands, against PostgreSQL; failures carry their classification. */
@@ -69,10 +89,20 @@ export function runtimeMessages(
       return messageCall("update-work-activity", () =>
         updateChannelWorkActivity(env, channelId, input, scheduleBackground));
     },
+    async updateSystemNotice(input) {
+      const channelId = requiredChannelId("update-system-notice", input);
+      return messageCall("update-system-notice", () =>
+        updateChannelSystemNotice(env, channelId, input, scheduleBackground));
+    },
     async upsertEvaluationTrace(input) {
       const channelId = requiredChannelId("upsert-evaluation-trace", input);
       return messageCall("upsert-evaluation-trace", () =>
         upsertChannelEvaluationTrace(env, channelId, input, scheduleBackground));
+    },
+    async settleEvaluationTracesForInstance(input) {
+      const channelId = requiredChannelId("settle-evaluation-traces", input);
+      return messageCall("settle-evaluation-traces", () =>
+        settleChannelEvaluationTracesForInstance(env, channelId, input, scheduleBackground));
     },
     async append(input, context) {
       const channelId = requiredChannelId("append-message", input);

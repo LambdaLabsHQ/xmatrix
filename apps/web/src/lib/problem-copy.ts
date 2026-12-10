@@ -121,6 +121,25 @@ const en = {
     continueLabel: "To continue",
     continued: (agent: string) => `${agent} continued afterward`,
   },
+  /* An Agent turn has shown no progress yet (stalled-turn-notice.tsx). */
+  stalledTurn: {
+    title: (agent: string | undefined, minutes: number | undefined, turns: number | undefined) => {
+      const who = agent ?? "This agent";
+      if (minutes !== undefined && turns !== undefined && turns > 1) {
+        return `${who} has shown no progress for ${minutes}m across ${turns} turns`;
+      }
+      if (minutes !== undefined) {
+        return `${who} has shown no progress for ${minutes}m`;
+      }
+      return `${who} may be stuck`;
+    },
+    explanation: "It is still running without new output or tool progress.",
+    stepsLabel: "What you can do",
+    steps: [
+      "Wait a little longer if it is running a slow step.",
+      "Stop it from the Collaborators panel or by removing its declaration, or ask another agent to take over.",
+    ],
+  },
   /* A refused reborn or handoff (mention-invocation-chip.tsx MentionRefusedLifecycleChip);
      its words come from the protocol catalog (problem-catalog.ts), keyed by code. */
   lifecycle: {
@@ -231,6 +250,24 @@ const zh: ProblemCopy = {
     },
     continueLabel: "接着做",
     continued: (agent) => `${agent} 后来继续了`,
+  },
+  stalledTurn: {
+    title: (agent, minutes, turns) => {
+      const who = agent ?? "该 Agent";
+      if (minutes !== undefined && turns !== undefined && turns > 1) {
+        return `${who} 已连续 ${turns} 轮无进展（共 ${minutes} 分钟）`;
+      }
+      if (minutes !== undefined) {
+        return `${who} 已无进展 ${minutes} 分钟`;
+      }
+      return `${who} 可能已卡住`;
+    },
+    explanation: "该 Agent 仍处于运行中，但长时间没有新的输出或工具进展。",
+    stepsLabel: "接下来可以",
+    steps: [
+      "如果正在执行耗时步骤，可以再稍等一会儿。",
+      "在右侧协作者面板停止它（或移除它的声明），或换其他 Agent 接手。",
+    ],
   },
   lifecycle: {
     stepsLabel: "接下来可以",
