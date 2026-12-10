@@ -22,6 +22,7 @@ import {
 } from "./relay-v2-message-record";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { jsonBody } from "./route-json";
+import { etagMatchesHeader, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
 import type { AuthUser } from "./auth";
 import type { Env } from "./types";
 
@@ -194,14 +195,40 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
     })),
   );
 
+  // Lightweight authoritative validator for edge caches: returns 304 on ETag match, 200 with
+  // fresh ETag + canonical segment on change, or 404 immediately on unpublish/restriction.
+  app.on("HEAD", "/api/public/channels/:publicId", (c) => jsonErrors(c, async () => {
+    const startedAt = Date.now();
+    const head = await sharingRepo(c.env).readPublicHeadByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId") ?? "",
+    });
+    if (!head) return new Response(null, { status: 404, headers: NO_STORE });
+    return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
+      etag: head.etag,
+      canonicalSegment: head.canonicalSegment,
+      startedAt,
+    });
+  }));
+
   // Anonymous public read-only view for published open Flows (`/f/<space>/<channel>` and `/f/<slug>-<publicId>`).
   const servePublicChannel = (
     route: string,
     loadMeta: (c: Context<{ Bindings: Env }>) => Promise<ChannelReaderMeta | null>,
   ) => app.get(route, (c) => jsonErrors(c, async () => {
+    const startedAt = Date.now();
     const meta = await loadMeta(c);
-    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
-    return c.json({ page: buildPublicChannelDocument(meta), present: [] }, 200, { "cache-control": "public, max-age=15" });
+    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, NO_STORE);
+    const headers = publicShareHeaders({
+      etag: meta.etag,
+      canonicalSegment: meta.canonicalSegment,
+      stage: "hub-read",
+      startedAt,
+    });
+    if (meta.etag && etagMatchesHeader(c.req.raw.headers.get("if-none-match"), meta.etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+    return c.json({ page: buildPublicChannelDocument(meta), present: [] }, 200, headers);
   }));
 
   servePublicChannel("/api/public/spaces/:spaceId/channels/:channelId", (c) =>

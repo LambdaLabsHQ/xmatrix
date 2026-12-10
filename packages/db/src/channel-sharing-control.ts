@@ -1,9 +1,14 @@
 import type { QueryResultRow } from "pg";
-import type { ChannelGuestRecord, ChannelSharingState } from "@xmatrix/protocol";
+import { canonicalPublicShareSegment, type ChannelGuestRecord, type ChannelSharingState } from "@xmatrix/protocol";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { inActiveSpace } from "./page-control.js";
-import { PostgresPublicShareRouteDirectory, resolvePublicSlugUpdate } from "./public-share-routes.js";
+import {
+  PostgresPublicShareRouteDirectory,
+  buildPublicChannelEtag,
+  resolvePublicSlugUpdate,
+  type PublicShareHead,
+} from "./public-share-routes.js";
 import { SpaceControlError } from "./space-control.js";
 
 export type { ChannelGuestRecord, ChannelSharingState };
@@ -26,6 +31,8 @@ export interface ChannelReaderMeta {
   readonly channelId: string;
   readonly publicId?: string | null;
   readonly publicSlug?: string | null;
+  readonly etag?: string;
+  readonly canonicalSegment?: string;
   readonly spaceName: string;
   readonly title: string;
   readonly updatedAt: string;
@@ -42,6 +49,7 @@ interface ChannelShareRow extends QueryResultRow {
   published_at: Date | string | null;
   public_id?: string | null;
   public_slug?: string | null;
+  version?: string | number;
   agent_suggest_only: boolean;
   updated_at: Date | string;
 }
@@ -71,9 +79,9 @@ async function queryChannelWithSpace(
     ? "c.mode = 'open' AND c.published_at IS NOT NULL"
     : "c.mode <> 'deleted'";
   const rows = await tx.query<ChannelShareRow & { space_name: string }>({
-    name: requirePublic ? "channel_sharing_public_meta_v2" : "channel_sharing_shared_meta_v2",
+    name: requirePublic ? "channel_sharing_public_meta_v3" : "channel_sharing_shared_meta_v3",
     text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.public_id, c.public_slug,
-        c.agent_suggest_only, c.updated_at, s.name AS space_name
+        c.version, c.agent_suggest_only, c.updated_at, s.name AS space_name
       FROM data.channels c
       JOIN data.spaces s ON s.space_id = c.space_id
       WHERE c.space_id = $1 AND c.channel_id = $2 AND ${filter}
@@ -144,6 +152,46 @@ async function listGuests(
     createdAt: toIsoString(row.created_at),
     openedAt: row.opened_at ? toIsoString(row.opened_at) : null,
   }));
+}
+
+interface ChannelMessagesStamp {
+  readonly messageCount: number;
+  readonly versionSum: string;
+  readonly maxSequence: number;
+  readonly maxMessageUpdatedAt: string;
+}
+
+async function readChannelMessagesStamp(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+): Promise<ChannelMessagesStamp> {
+  const [row] = await tx.query<QueryResultRow & {
+    msg_count: string | number;
+    version_sum: string;
+    max_seq: string | number;
+    max_updated: Date | string | null;
+  }>({
+    name: "channel_sharing_messages_stamp_v1",
+    text: `SELECT COUNT(*)::text AS msg_count,
+        COALESCE(SUM(entity_version), 0)::text AS version_sum,
+        COALESCE(MAX(timeline_sequence), 0)::text AS max_seq,
+        MAX(updated_at) AS max_updated
+      FROM data.messages
+      WHERE space_id = $1 AND channel_id = $2
+        AND container_kind = 'channel'
+        AND deleted_at IS NULL AND recalled_at IS NULL
+        AND message_kind = 'xmatrix.message.text'
+        AND payload_bundle_base64 IS NOT NULL`,
+    values: [spaceId, channelId],
+    maxRows: 1,
+  });
+  return {
+    messageCount: Number(row?.msg_count ?? 0),
+    versionSum: String(row?.version_sum ?? "0"),
+    maxSequence: Number(row?.max_seq ?? 0),
+    maxMessageUpdatedAt: row?.max_updated ? toIsoString(row.max_updated) : "",
+  };
 }
 
 async function readChannelBlocks(
@@ -461,15 +509,31 @@ export class PostgresChannelSharingRepository {
     readonly spaceId: string;
     readonly channelId: string;
   }): Promise<ChannelReaderMeta | null> {
-    const meta = await this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
+    const loaded = await this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
       const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, true);
-      return row ? this.assembleReaderMeta(tx, row, "public") : null;
+      if (!row) return null;
+      const meta = await this.assembleReaderMeta(tx, row, "public");
+      const stamp = await readChannelMessagesStamp(tx, row.space_id, row.channel_id);
+      return { meta, version: Number(row.version ?? 0), stamp };
     });
-    if (meta && !meta.publicId) {
-      const publicId = await this.ensureChannelPublicId(input.requestId, input.spaceId, input.channelId);
-      return { ...meta, publicId };
-    }
-    return meta;
+    if (!loaded) return null;
+    const publicId = loaded.meta.publicId
+      ?? await this.ensureChannelPublicId(input.requestId, input.spaceId, input.channelId);
+    const etag = await buildPublicChannelEtag({
+      publicId,
+      publicSlug: loaded.meta.publicSlug ?? null,
+      title: loaded.meta.title,
+      version: loaded.version,
+      updatedAt: loaded.meta.updatedAt,
+      spaceName: loaded.meta.spaceName,
+      ...loaded.stamp,
+    });
+    const canonicalSegment = canonicalPublicShareSegment({
+      publicId,
+      publicSlug: loaded.meta.publicSlug ?? null,
+      title: loaded.meta.title,
+    });
+    return { ...loaded.meta, publicId, etag, canonicalSegment };
   }
 
   async readPublicMetaByPublicId(input: {
@@ -489,6 +553,43 @@ export class PostgresChannelSharingRepository {
     });
     if (!meta || meta.publicId !== route.publicId) return null;
     return meta;
+  }
+
+  /**
+   * Lightweight authoritative metadata check for `HEAD /api/public/channels/:publicId`.
+   * Produces the exact same strong ETag as `readPublicMetaByPublicId` without transferring
+   * or decoding message payload bundles.
+   */
+  async readPublicHeadByPublicId(input: {
+    readonly requestId: string;
+    readonly publicId: string;
+  }): Promise<PublicShareHead | null> {
+    const route = await this.publicShareRoutes.resolve(
+      { requestId: input.requestId, operation: "channel-sharing.public.head.resolve" },
+      "channel",
+      input.publicId,
+    );
+    if (!route) return null;
+    return this.run(input.requestId, "channel-sharing.public-head", route.spaceId, async (tx) => {
+      const row = await queryChannelWithSpace(tx, route.spaceId, route.targetId, true);
+      if (!row || row.public_id !== route.publicId) return null;
+      const stamp = await readChannelMessagesStamp(tx, route.spaceId, route.targetId);
+      const etag = await buildPublicChannelEtag({
+        publicId: row.public_id,
+        publicSlug: row.public_slug ?? null,
+        title: row.name,
+        version: Number(row.version ?? 0),
+        updatedAt: toIsoString(row.updated_at),
+        spaceName: row.space_name,
+        ...stamp,
+      });
+      const canonicalSegment = canonicalPublicShareSegment({
+        publicId: row.public_id,
+        publicSlug: row.public_slug ?? null,
+        title: row.name,
+      });
+      return { publicId: row.public_id, canonicalSegment, etag };
+    });
   }
 
   async readSharedMeta(input: {

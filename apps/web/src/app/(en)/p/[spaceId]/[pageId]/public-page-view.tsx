@@ -123,12 +123,16 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd, publicEtag, canonicalSegment }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
   /** Pre-escaped `schema.org/Article` JSON-LD for public pages. */
   jsonLd?: string;
+  /** Authoritative Hub ETag read and stripped by `worker.mjs` for strict-consistency edge caching. */
+  publicEtag?: string;
+  /** Canonical share URL segment paired with `publicEtag`. */
+  canonicalSegment?: string;
 }) {
   const { spaceId } = page;
   const language = publicPageLanguage(page);
@@ -147,6 +151,8 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
   const documentClass = "page-document public-page-document pb-0! text-[16px]! whitespace-normal!";
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="public-page">
+      {!signedIn && publicEtag && <meta name="xmatrix-public-etag" content={publicEtag} />}
+      {!signedIn && publicEtag && canonicalSegment && <meta name="xmatrix-public-segment" content={canonicalSegment} />}
       {!signedIn && jsonLd && (
         <script
           type="application/ld+json"

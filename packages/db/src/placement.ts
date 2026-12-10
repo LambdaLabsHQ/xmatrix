@@ -27,6 +27,13 @@ export interface ChannelSpaceRoute {
   entityVersion: number;
 }
 
+export interface PublicShareRouteHint {
+  readonly publicId: string;
+  readonly kind: "page" | "channel";
+  readonly spaceId: string;
+  readonly targetId: string;
+}
+
 export interface ChannelSpaceDirectoryMutation extends ChannelSpaceRoute {
   state: "active" | "deleted";
   updatedAt: string | Date;
@@ -55,6 +62,7 @@ function boundedSpaceId(value: unknown): string {
 export class SpacePlacementHints {
   private readonly entries: SettledCache<string, SpacePlacement>;
   private readonly channelRoutes: SettledCache<string, ChannelSpaceRoute>;
+  private readonly publicShareRoutes: SettledCache<string, PublicShareRouteHint>;
 
   constructor(
     maximumEntries = 4_096,
@@ -66,6 +74,7 @@ export class SpacePlacementHints {
     }
     this.entries = new SettledCache(maximumEntries);
     this.channelRoutes = new SettledCache(maximumEntries);
+    this.publicShareRoutes = new SettledCache(maximumEntries);
   }
 
   get(spaceId: string): SpacePlacement | undefined {
@@ -92,6 +101,14 @@ export class SpacePlacementHints {
 
   forgetChannelRoute(channelId: string): void {
     this.channelRoutes.delete(channelId);
+  }
+
+  getPublicShareRoute(kind: PublicShareRouteHint["kind"], publicId: string): PublicShareRouteHint | undefined {
+    return this.publicShareRoutes.get(`${kind}:${publicId}`);
+  }
+
+  rememberPublicShareRoute(route: PublicShareRouteHint): void {
+    this.publicShareRoutes.set(`${route.kind}:${route.publicId}`, route, Date.now() + this.ttlMs);
   }
 }
 

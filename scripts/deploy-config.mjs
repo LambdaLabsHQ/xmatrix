@@ -326,6 +326,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   if (releaseVersion && !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/u.test(releaseVersion)) fail("web releaseVersion must be a valid xMatrix semver");
   const runtimeVars = {
     ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
     ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
@@ -399,6 +400,8 @@ export function profileEnvironment(resolved, web = "web") {
     NEXT_PUBLIC_APP_URL: target.origin,
     // The origin canonical URLs, the sitemap and robots name: this Web's site origin when it has one.
     NEXT_PUBLIC_SITE_URL: (target.site ?? target).origin,
+    // Public share links copied from any Web channel (including beta) point to the production site origin.
+    NEXT_PUBLIC_SHARE_SITE_URL: (resolved.web.site ?? resolved.web).origin,
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: web === "web-beta" ? "beta" : "stable",
     NEXT_PUBLIC_AUTH_BASE_URL: resolved.hub.auth?.origin ?? resolved.hub.origin,
     NEXT_PUBLIC_XMATRIX_HUB_URL: resolved.hub.origin,

@@ -53,7 +53,11 @@ test("production Web serves its custom domain, and the site at xmatrix.page too"
     { pattern: "xmatrix.sh", custom_domain: true },
     { pattern: "xmatrix.page", custom_domain: true },
   ]);
-  assert.deepEqual(web.vars, { XMATRIX_APP_ORIGIN: "https://xmatrix.sh", XMATRIX_SITE_ORIGIN: "https://xmatrix.page" });
+  assert.deepEqual(web.vars, {
+    XMATRIX_APP_ORIGIN: "https://xmatrix.sh",
+    XMATRIX_SITE_ORIGIN: "https://xmatrix.page",
+    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+  });
 });
 
 test("the production beta Web is its own Worker on beta.xmatrix.sh, the site at beta.xmatrix.page too, and no other public host", async () => {
@@ -61,7 +65,11 @@ test("the production beta Web is its own Worker on beta.xmatrix.sh, the site at 
   assert.equal(beta.name, "xmatrix-web-beta");
   assert.deepEqual(beta.routes.map((route) => route.pattern), ["beta.xmatrix.sh", "beta.xmatrix.page"]);
   assert.equal(beta.routes.every((route) => route.custom_domain === true), true);
-  assert.deepEqual(beta.vars, { XMATRIX_APP_ORIGIN: "https://beta.xmatrix.sh", XMATRIX_SITE_ORIGIN: "https://beta.xmatrix.page" });
+  assert.deepEqual(beta.vars, {
+    XMATRIX_APP_ORIGIN: "https://beta.xmatrix.sh",
+    XMATRIX_SITE_ORIGIN: "https://beta.xmatrix.page",
+    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+  });
   assert.equal(beta.workers_dev, false);
   assert.equal(beta.preview_urls, false);
 });

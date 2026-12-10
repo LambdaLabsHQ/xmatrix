@@ -551,6 +551,7 @@ async function runDeployCli(argv) {
             ...env,
             NEXT_PUBLIC_APP_URL: webOrigin,
             NEXT_PUBLIC_SITE_URL: profile.web.beta.siteOrigin ?? webOrigin,
+            NEXT_PUBLIC_SHARE_SITE_URL: profile.web.siteOrigin ?? profile.web.origin,
             NEXT_PUBLIC_XMATRIX_HUB_URL: hubOrigin,
             NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: "beta",
             NEXT_PUBLIC_SENTRY_DSN: env.SENTRY_DSN_WEB ?? "",

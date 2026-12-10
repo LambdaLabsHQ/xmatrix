@@ -889,9 +889,32 @@ integration("public pages: an owner publishes a page every member reads, and any
     );
     await assert.rejects(read(draft.pageId), code("page_not_found"));
 
-    // Short-ID public resolution and optional custom slug validation.
+    // Short-ID public resolution, identical GET/HEAD ETags, and optional custom slug validation.
     const byId = await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    const head1 = await pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId });
     assert.equal(byId.page.pageId, roadmap.pageId);
+    assert.equal(head1.etag, byId.etag, "HEAD and GET must compute identical strong ETags");
+    assert.equal(head1.canonicalSegment, `roadmap-${published.page.publicId}`);
+    assert.equal(byId.canonicalSegment, head1.canonicalSegment);
+
+    // Editing the page body immediately invalidates both GET and HEAD ETags.
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
+      baseRevision: byId.page.headRevision, body: "# Roadmap\n\nUpdated body.\n",
+    });
+    const byIdEdited = await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    const headEdited = await pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    assert.notEqual(headEdited.etag, head1.etag, "body edit must change ETag immediately");
+    assert.equal(headEdited.etag, byIdEdited.etag);
+
+    // Publishing/unpublishing a direct child changes the parent ETag immediately.
+    await publish(owner, q4.pageId, false);
+    const headChildHidden = await pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    const byIdChildHidden = await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    assert.notEqual(headChildHidden.etag, headEdited.etag, "hiding a published child must change parent ETag");
+    assert.equal(headChildHidden.etag, byIdChildHidden.etag);
+    await publish(owner, q4.pageId, true);
+
     await assert.rejects(
       pages.publish({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner, publicSlug: "!!!" }),
       code("invalid_public_slug"),
@@ -901,22 +924,31 @@ integration("public pages: an owner publishes a page every member reads, and any
     });
     assert.equal(slugged.page.publicSlug, "roadmap-2026");
     assert.equal(slugged.page.publicId, published.page.publicId);
-    assert.equal((await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId })).page.publicSlug, "roadmap-2026");
+    const byIdSlugged = await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    const headSlugged = await pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    assert.equal(byIdSlugged.page.publicSlug, "roadmap-2026");
+    assert.equal(headSlugged.canonicalSegment, `roadmap-2026-${published.page.publicId}`);
+    assert.equal(headSlugged.etag, byIdSlugged.etag);
+    assert.notEqual(headSlugged.etag, headEdited.etag, "slug change must change ETag");
 
     // Restricting the page later takes it off the public web without unpublishing it.
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
       accessMode: "restricted" });
     await assert.rejects(read(roadmap.pageId), code("page_not_found"));
     await assert.rejects(pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId }), code("page_not_found"));
+    await assert.rejects(pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId }), code("page_not_found"));
     await assert.rejects(read(q4.pageId), code("page_not_found"), "a restricted page above hides it too");
+    await assert.rejects(pages.publicHeadByPublicId({ requestId: r(), publicId: q4Published.page.publicId }), code("page_not_found"), "HEAD fails closed when ancestor is restricted");
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
       accessMode: "open" });
     assert.equal((await read(roadmap.pageId)).page.title, "Roadmap");
     assert.equal((await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId })).page.title, "Roadmap");
+    assert.equal((await pages.publicHeadByPublicId({ requestId: r(), publicId: q4Published.page.publicId })).publicId, q4Published.page.publicId);
 
     await publish(owner, roadmap.pageId, false);
     await assert.rejects(read(roadmap.pageId), code("page_not_found"), "taken down, it is gone");
     await assert.rejects(pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId }), code("page_not_found"));
+    await assert.rejects(pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId }), code("page_not_found"));
     assert.equal((await read(q4.pageId)).page.title, "Q4", "each page is published on its own");
 
     // Re-publishing preserves the immutable publicId, and legacy null public_id lazily mints on read.

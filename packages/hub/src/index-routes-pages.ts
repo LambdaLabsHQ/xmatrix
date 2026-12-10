@@ -38,6 +38,7 @@ import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
 import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-assistant-output";
+import { etagMatchesHeader, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
 
@@ -298,6 +299,27 @@ async function sessionPresent(env: Env, spaceId: string, pageId: string): Promis
   return pageSession(env, spaceId, pageId).fetch(new Request("https://page-session/internal/presence"))
     .then((response) => response.ok ? response.json() as Promise<{ present: PageSessionPresent[] }> : { present: [] })
     .then((result) => result.present, () => []);
+}
+
+const PUBLIC_SESSION_PRESENCE_TIMEOUT_MS = 120;
+
+/**
+ * Presence lookup for anonymous public reads, capped at 120ms so a hibernating/cold
+ * Durable Object (where nobody is actively editing anyway) never stalls public page TTFB.
+ */
+async function sessionPresentBounded(env: Env, spaceId: string, pageId: string): Promise<PageSessionPresent[]> {
+  if (!env.RELAY_PAGE_SESSION) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      sessionPresent(env, spaceId, pageId),
+      new Promise<PageSessionPresent[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), PUBLIC_SESSION_PRESENCE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
@@ -836,54 +858,116 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   });
 
-  // A public page for anyone, signed in or not. A page that is not public is not found, whatever the reason.
-  const servePublicPage = (
-    route: string,
-    loadPage: (c: Context<{ Bindings: Env }>) => Promise<{ page: PublicPage }>,
-    answer: (c: Context<{ Bindings: Env }>, page: PublicPage) => Promise<Response>,
-  ) => app.get(route, async (c) => {
+  // Lightweight authoritative validator for edge caches: returns 304 on ETag match, 200 with
+  // fresh ETag + canonical segment on change, or 404 immediately on unpublish/restriction.
+  // Registered before `app.get` so Hono routes `HEAD` here instead of running the full body read.
+  app.on("HEAD", "/api/public/pages/:publicId", async (c) => {
+    const startedAt = Date.now();
     try {
-      const { page } = await loadPage(c);
-      return await answer(c, page);
+      const head = await repository(c.env).publicHeadByPublicId({
+        requestId: crypto.randomUUID(),
+        publicId: c.req.param("publicId")!,
+      });
+      return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
+        etag: head.etag,
+        canonicalSegment: head.canonicalSegment,
+        startedAt,
+      });
     } catch (error) {
-      // Not public, missing, or in no such Space: all the same to a reader.
       if (error instanceof PageControlError && error.status === 404) {
-        return c.json({ error: "Page not found", code: "page_not_found" }, 404);
+        return new Response(null, { status: 404, headers: NO_STORE });
       }
       return failure(c, error);
     }
   });
 
-  const publicPageDocument = async (c: Context<{ Bindings: Env }>, page: PublicPage) => {
-    // Names and what they are doing; never their conversations or where they are.
-    const present = (await sessionPresent(c.env, page.spaceId, page.pageId))
-      .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
-    return c.json({ page, present }, 200, { "cache-control": "public, max-age=10" });
+  // A public page for anyone, signed in or not. A page that is not public is not found, whatever the reason.
+  type LoadedPublicPage = {
+    page: PublicPage;
+    etag: string;
+    canonicalSegment: string;
+    presence?: Promise<PageSessionPresent[]>;
   };
 
-  const publicPageMedia = (c: Context<{ Bindings: Env }>, page: PublicPage) =>
+  const servePublicPage = (
+    route: string,
+    loadPage: (c: Context<{ Bindings: Env }>) => Promise<LoadedPublicPage>,
+    answer: (c: Context<{ Bindings: Env }>, loaded: LoadedPublicPage, startedAt: number) => Promise<Response>,
+  ) => app.get(route, async (c) => {
+    const startedAt = Date.now();
+    try {
+      const loaded = await loadPage(c);
+      return await answer(c, loaded, startedAt);
+    } catch (error) {
+      // Not public, missing, or in no such Space: all the same to a reader.
+      if (error instanceof PageControlError && error.status === 404) {
+        return c.json({ error: "Page not found", code: "page_not_found" }, 404, NO_STORE);
+      }
+      return failure(c, error);
+    }
+  });
+
+  const publicPageDocument = async (
+    c: Context<{ Bindings: Env }>,
+    loaded: LoadedPublicPage,
+    startedAt: number,
+  ) => {
+    const headers = publicShareHeaders({
+      etag: loaded.etag,
+      canonicalSegment: loaded.canonicalSegment,
+      stage: "hub-read",
+      startedAt,
+    });
+    if (etagMatchesHeader(c.req.raw.headers.get("if-none-match"), loaded.etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+    // Names and what they are doing; never their conversations or where they are.
+    const rawPresent = await (loaded.presence ?? sessionPresentBounded(c.env, loaded.page.spaceId, loaded.page.pageId));
+    const present = rawPresent.map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
+    return c.json({ page: loaded.page, present }, 200, headers);
+  };
+
+  const publicPageMedia = (c: Context<{ Bindings: Env }>, loaded: LoadedPublicPage) =>
     pageMediaResponse(c, {
-      spaceId: page.spaceId,
-      pageId: page.pageId,
-      body: page.body,
+      spaceId: loaded.page.spaceId,
+      pageId: loaded.page.pageId,
+      body: loaded.page.body,
       unsaved: false,
       cacheControl: "public, max-age=300",
     });
 
-  const loadLegacyPublicPage = (c: Context<{ Bindings: Env }>) => repository(c.env).publicRead({
-    requestId: crypto.randomUUID(),
-    spaceId: c.req.param("spaceId")!,
-    pageId: c.req.param("pageId")!,
-  });
-  const loadShortIdPublicPage = (c: Context<{ Bindings: Env }>) => repository(c.env).publicReadByPublicId({
-    requestId: crypto.randomUUID(),
-    publicId: c.req.param("publicId")!,
-  });
+  const loadLegacyPublicPage = async (c: Context<{ Bindings: Env }>, includePresence: boolean): Promise<LoadedPublicPage> => {
+    const spaceId = c.req.param("spaceId")!;
+    const pageId = c.req.param("pageId")!;
+    const presence = includePresence ? sessionPresentBounded(c.env, spaceId, pageId) : undefined;
+    const loaded = await repository(c.env).publicRead({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      pageId,
+    });
+    return { ...loaded, ...(presence ? { presence } : {}) };
+  };
 
-  servePublicPage("/api/public/spaces/:spaceId/pages/:pageId", loadLegacyPublicPage, publicPageDocument);
-  servePublicPage("/api/public/spaces/:spaceId/pages/:pageId/media/:file", loadLegacyPublicPage, publicPageMedia);
-  servePublicPage("/api/public/pages/:publicId", loadShortIdPublicPage, publicPageDocument);
-  servePublicPage("/api/public/pages/:publicId/media/:file", loadShortIdPublicPage, publicPageMedia);
+  const loadShortIdPublicPage = async (c: Context<{ Bindings: Env }>, includePresence: boolean): Promise<LoadedPublicPage> => {
+    let presence: Promise<PageSessionPresent[]> | undefined;
+    const loaded = await repository(c.env).publicReadByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      ...(includePresence
+        ? {
+            onResolved: (route) => {
+              presence = sessionPresentBounded(c.env, route.spaceId, route.targetId);
+            },
+          }
+        : {}),
+    });
+    return { ...loaded, ...(presence ? { presence } : {}) };
+  };
+
+  servePublicPage("/api/public/spaces/:spaceId/pages/:pageId", (c) => loadLegacyPublicPage(c, true), publicPageDocument);
+  servePublicPage("/api/public/spaces/:spaceId/pages/:pageId/media/:file", (c) => loadLegacyPublicPage(c, false), publicPageMedia);
+  servePublicPage("/api/public/pages/:publicId", (c) => loadShortIdPublicPage(c, true), publicPageDocument);
+  servePublicPage("/api/public/pages/:publicId/media/:file", (c) => loadShortIdPublicPage(c, false), publicPageMedia);
 
   app.get(`${base}/:pageId/media/:file`, async (c) => {
     try {
