@@ -1,0 +1,1 @@
+- **Aligned 5.0.1 live-document workspace.** Keeps the unified Flow and Memory workspace, real-time per-block CRDT collaboration, single-stream Agent presence cursors, Space Dream memory consolidation, and updated 5.0 product guides aligned across all clients.
