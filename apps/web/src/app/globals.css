@@ -2474,7 +2474,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
      indicator (--app-native-tab-bar-height). The 49px fallback is UIKit's own
      default. The capsule's side gap is its own: it grows with the device
      corner, so no web surface takes its inset from it. */
-  .xmatrix-app.xmatrix-app-native-dock.xmatrix-app-shell {
+  .xmatrix-app.xmatrix-app-native-dock.xmatrix-app-shell,
+  html[data-desktop-platform="ios"] .xmatrix-app.xmatrix-app-shell {
     --app-mobile-dock-band: calc(
       var(--app-native-tab-bar-height, 49px) + var(--mobile-bottom-safe) + 0.75rem
     );
@@ -2626,22 +2627,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     box-shadow: none !important;
   }
 
-  .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-tab-dock.app-liquid-glass-surface.app-liquid-glass-surface {
-    top: auto !important;
-    right: auto !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
-    display: grid !important;
-    grid-template-columns: repeat(var(--app-mobile-tab-count, 3), minmax(0, 1fr));
-    gap: 0;
-    width: var(--mobile-dock-row-width) !important;
-    flex: none !important;
-    overflow: hidden;
-    /* The chosen tab's capsule floats 4px inside the glass, as in the iOS 26
-       tab bar, instead of running into its rim. */
-    padding: 0.25rem;
-  }
-
   /* Like the dock, the + is inline-flex, which keeps it out of the glass rules
      that pin glass children to position: relative. It is a wood plank — the
      same stock as the top bar — not a second glass capsule. A bright inset
@@ -2671,10 +2656,23 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   /* The dock stays the light glass capsule. The + is not in this rule. */
   .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-tab-dock.app-liquid-glass-surface.app-liquid-glass-surface {
     position: fixed !important;
+    top: auto !important;
+    right: auto !important;
     bottom: var(--mobile-dock-float-offset) !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
     z-index: var(--z-nav) !important;
+    display: grid !important;
+    grid-template-columns: repeat(var(--app-mobile-tab-count, 3), minmax(0, 1fr));
+    gap: 0;
+    width: var(--mobile-dock-row-width) !important;
     height: var(--mobile-dock-height) !important;
     min-height: var(--mobile-dock-height) !important;
+    flex: none !important;
+    overflow: hidden;
+    /* The chosen tab's capsule floats 4px inside the glass, as in the iOS 26
+       tab bar, instead of running into its rim. */
+    padding: 0.25rem;
     border-width: 0;
     border-radius: 999px !important;
     /* The iOS tab bar: the shared glass, bent at the rim by the same lens. */
@@ -2687,7 +2685,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
 
   /* UIKit reports its bar height; older shells use the existing fallback.
      The band includes the home indicator and 12px of clearance. */
-  .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-native-dock.xmatrix-app-shell .app-mobile-create-fab.app-mobile-create-fab {
+  .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-native-dock.xmatrix-app-shell .app-mobile-create-fab.app-mobile-create-fab,
+  html[data-desktop-platform="ios"] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-create-fab.app-mobile-create-fab {
     bottom: var(--app-mobile-dock-band) !important;
     left: auto !important;
     right: var(--mobile-horizontal-padding) !important;
@@ -3459,6 +3458,18 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
     width: 2.75rem !important;
     height: 2.75rem !important;
   }
+}
+
+/* iOS native shell owns the bottom tab dock (UIKit UITabBar) from frame 0.
+   Even before React hydrates SSR StartupShell HTML (which renders a browser
+   fallback dock), the Web dock must never paint on screen at any viewport.
+   Cascade dominance is Z3-proved in packages/core-mbt/mbt/mobile_dock_exclusivity.mbt
+   and enforced against every stylesheet by mobile-dock-exclusivity-model-check.test.mjs. */
+html[data-desktop-platform="ios"] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-tab-dock.app-mobile-tab-dock.app-mobile-tab-dock,
+html[data-desktop-platform="ios"] .app-mobile-tab-dock {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* Liquid glass is a single surface layer. Any chrome placed inside an existing

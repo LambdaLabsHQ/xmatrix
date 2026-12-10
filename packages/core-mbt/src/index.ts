@@ -3591,3 +3591,96 @@ export function memoryDreamProposalGuard(i: {
   );
   return MEMORY_DREAM_PROPOSAL_GUARDS[code] ?? "block_unauthorized";
 }
+
+// --- Mobile Tab Dock Mutual-Exclusion Algebra ---
+
+export type MobileDockShellKind = "browser" | "ios" | "desktop_or_android";
+
+export type MobileDockLifecyclePhase =
+  | "ssr_pre_hydration"
+  | "hydrated_loading"
+  | "hydrated_tab_root"
+  | "hydrated_pushed_screen"
+  | "swipe_back_transition"
+  | "unauthenticated_gate";
+
+const MOBILE_DOCK_SHELL_CODES: Record<MobileDockShellKind, number> = {
+  browser: 0,
+  ios: 1,
+  desktop_or_android: 2,
+};
+
+const MOBILE_DOCK_PHASE_CODES: Record<MobileDockLifecyclePhase, number> = {
+  ssr_pre_hydration: 0,
+  hydrated_loading: 1,
+  hydrated_tab_root: 2,
+  hydrated_pushed_screen: 3,
+  swipe_back_transition: 4,
+  unauthenticated_gate: 5,
+};
+
+export interface MobileDockDecision {
+  readonly nativeDockVisible: boolean;
+  readonly webDockMounted: boolean;
+  readonly webTransitionDockMounted: boolean;
+  readonly webDockPainted: boolean;
+  readonly dualDockConflict: boolean;
+}
+
+export function mobileDockResolve(i: {
+  readonly shellKind: MobileDockShellKind;
+  readonly phase: MobileDockLifecyclePhase;
+  readonly companion: boolean;
+  readonly signedIn: boolean;
+  readonly iosCssHidesWebDock: boolean;
+}): MobileDockDecision {
+  const raw = mbt.mobile_dock_resolve(
+    MOBILE_DOCK_SHELL_CODES[i.shellKind],
+    MOBILE_DOCK_PHASE_CODES[i.phase],
+    i.companion,
+    i.signedIn,
+    i.iosCssHidesWebDock,
+  ) as {
+    native_dock_visible: boolean;
+    web_dock_mounted: boolean;
+    web_transition_dock_mounted: boolean;
+    web_dock_painted: boolean;
+    dual_dock_conflict: boolean;
+  };
+  return {
+    nativeDockVisible: raw.native_dock_visible,
+    webDockMounted: raw.web_dock_mounted,
+    webTransitionDockMounted: raw.web_transition_dock_mounted,
+    webDockPainted: raw.web_dock_painted,
+    dualDockConflict: raw.dual_dock_conflict,
+  };
+}
+
+export interface MobileDockTabSwitchPlan {
+  readonly startSlideImmediately: boolean;
+  readonly asyncMountDuringSlide: boolean;
+  readonly waitForRenderBeforeSlide: boolean;
+}
+
+export function mobileDockTabSwitchPolicy(i: {
+  readonly tabRootShowing: boolean;
+  readonly sameSlot: boolean;
+  readonly reducedMotion: boolean;
+  readonly targetMounted: boolean;
+}): MobileDockTabSwitchPlan {
+  const raw = mbt.mobile_dock_tab_switch_policy(
+    i.tabRootShowing,
+    i.sameSlot,
+    i.reducedMotion,
+    i.targetMounted,
+  ) as {
+    start_slide_immediately: boolean;
+    async_mount_during_slide: boolean;
+    wait_for_render_before_slide: boolean;
+  };
+  return {
+    startSlideImmediately: raw.start_slide_immediately,
+    asyncMountDuringSlide: raw.async_mount_during_slide,
+    waitForRenderBeforeSlide: raw.wait_for_render_before_slide,
+  };
+}

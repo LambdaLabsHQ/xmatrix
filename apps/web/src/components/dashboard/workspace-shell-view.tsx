@@ -19,7 +19,7 @@ import type {
 } from "@/lib/desktop/bridge";
 
 import {
-  memo, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
+  memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -54,7 +54,7 @@ const FrozenDockPane = memo(
   function FrozenDockPane({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
     return <AnimationActivityScope active={active}>{children}</AnimationActivityScope>;
   },
-  (prev, next) => !prev.active && !next.active,
+  (prev, next) => !prev.active && !next.active && Boolean(prev.children) === Boolean(next.children),
 );
 
 import { AttachmentDropZoneProvider, useAttachmentDropSink } from "./composer-attachment-drop-zone";
@@ -110,6 +110,7 @@ import { channelHasWorkInHand } from "./workspace-shell-chrome";
 import { useBrowserBackEntry, useSystemBackHandler } from "./use-system-back";
 import { useMobileListTransition } from "./use-mobile-list-transition";
 import { DockTabSlideLayer, MobileListTransitionLayer, SlidingCreateFab, SlidingMobileTabDock } from "./mobile-transition-layers";
+import { resolveMobileDockVisibility } from "./mobile-dock-policy";
 import { useDockTabSlide } from "./use-dock-tab-slide";
 import { closeViewSelection } from "./url-query-state";
 import { ConnectionStatus } from "./connection-status";
@@ -724,14 +725,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     || desktopBridge?.client === "android"
     || desktopBridge?.platform === "android";
   // A phone keeps one mounted pane per dock tab, so switching tabs is
-  // orthogonal: each tab's screen stays as it was instead of being rebuilt. A
-  // tab's pane mounts the first time it is shown and then stays. Pages is not
-  // mounted at startup because its tree prefetches page documents.
+  // orthogonal and zero-latency: once startup background work is ready, all
+  // four dock tabs mount in parallel in a transition (inactive panes stay
+  // frozen under content-visibility:hidden, and PageTreePanel gates document
+  // prefetch on paneActive). If the user taps a tab even before startup
+  // settles, `slideTo` still slides unconditionally at 0ms and mounts it
+  // asynchronously while sliding.
   const [mountedDockTabs, setMountedDockTabs] = useState<AppView[]>(() => [dockTabOf(view)]);
   useEffect(() => {
     const tab = dockTabOf(view);
     setMountedDockTabs((current) => current.includes(tab) ? current : [...current, tab]);
   }, [view]);
+  useEffect(() => {
+    if (!mobileDockPager || !startupBackgroundReady) return;
+    startTransition(() => {
+      setMountedDockTabs((current) =>
+        DOCK_TAB_VIEWS.every((tab) => current.includes(tab)) ? current : [...DOCK_TAB_VIEWS],
+      );
+    });
+  }, [mobileDockPager, startupBackgroundReady]);
   const dockTabMounted = (tab: AppView) => tab === dockTabOf(view) || mountedDockTabs.includes(tab);
   const mobileDockView: AppView = isMobileViewport && view === "pages" && selectedPageId === OVERVIEW_PAGE_ID
     ? "messages"
@@ -799,8 +811,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       !agentConfigDialog && !searchSurfaceActive && DOCK_TAB_VIEWS.includes(view),
     rootRef: shellRootRef,
   });
-  // A tab whose screen is already on the track slides there first and renders
-  // once it lands (use-dock-tab-slide); any other renders first and then slides.
+  // Every dock root tap slides immediately on the compositor in lockstep with
+  // the bottom dock (use-dock-tab-slide); an unmounted target tab mounts and
+  // loads asynchronously in a transition while the slide is already in flight.
+  const mountDockTabAsync = useStableCallback((tab: AppView) => {
+    startTransition(() => {
+      setMountedDockTabs((current) => current.includes(tab) ? current : [...current, tab]);
+    });
+  });
   const changeDockTab = useStableCallback((next: AppView) => {
     if (workspaceSearchOpen) setWorkspaceSearchOpen(false);
     if (mobileChannelDetailsOpen) closeMobileChannelDetails();
@@ -834,8 +852,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const nextSlot = DOCK_TAB_VIEWS.indexOf(dockTabOf(next));
     // The new screen's +, as listCreate gives it once that tab renders.
     const create = (next === "messages" && canCreateChannel) || next === "pages";
-    // It lands a moment later: the shell's actions as they are then, not at the tap.
-    if (dockTabSlide.slideTo(nextSlot, () => changeAppViewRef.current(next), { create })) return;
+    // Slide unconditionally at 0ms; if the target pane is not mounted yet, mount it asynchronously during the slide.
+    if (dockTabSlide.slideTo(nextSlot, () => changeAppViewRef.current(next), {
+      create,
+      onStart: () => mountDockTabAsync(dockTabOf(next)),
+    })) return;
     dockTabTapped.current = nextSlot !== mobileDockSlot;
     changeAppView(next);
   });
@@ -1106,16 +1127,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
-  // A conversation, a new one, an open page and open search replace the dock
-  // and + FAB. On iOS the native shell keeps its dock visible from cold launch
-  // through auth loading on tab roots, hiding it only on pushed screens or when
-  // explicitly signed out.
   const onPushedMobileScreen =
     (view === "messages" && (Boolean(selectedChannelId) || composingConversation))
     || phonePageOpen
     || workspaceSearchOpen;
-  const mobileTabRootVisible = !loading && Boolean(user) && !onPushedMobileScreen;
-  const iosNativeDockVisible = (loading || Boolean(user)) && !onPushedMobileScreen;
   /* Someone waiting for approval is invisible until an admin opens the Team
      page, so the count rides the rail. Only the current Space is asked, and
      only when this person administers it: the Hub refuses the rest, and
@@ -1271,6 +1286,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // conversation and nothing else of the workspace; with none, a new conversation about the page.
   const companion = useExtensionCompanion();
   const companionPage = companion?.page ?? null;
+  // A conversation, a new one, an open page and open search replace the dock
+  // and + FAB. All Web vs. iOS native dock visibility decisions flow through
+  // the single Z3-proved `resolveMobileDockVisibility` boundary so native
+  // UIKit UITabBar and Web MobileTabDock are mutually exclusive in every phase.
+  const isCompanionMode = Boolean(companion);
+  const mobileDockPhase = loading
+    ? (onPushedMobileScreen ? "hydrated_pushed_screen" : "hydrated_loading")
+    : (onPushedMobileScreen ? "hydrated_pushed_screen" : "hydrated_tab_root");
+  const mobileDockDecision = resolveMobileDockVisibility({
+    bridge: desktopBridge,
+    phase: mobileDockPhase,
+    companion: isCompanionMode,
+    signedIn: Boolean(user),
+  });
+  const startupMobileDockDecision = resolveMobileDockVisibility({
+    bridge: desktopBridge,
+    phase: "hydrated_loading",
+    companion: isCompanionMode,
+    signedIn: Boolean(user),
+  });
+  const swipeBackDockDecision = resolveMobileDockVisibility({
+    bridge: desktopBridge,
+    phase: "swipe_back_transition",
+    companion: isCompanionMode,
+    signedIn: Boolean(user),
+  });
+  const mobileTabRootVisible = !loading && Boolean(user) && !onPushedMobileScreen;
+  const iosNativeDockVisible = mobileDockDecision.nativeDockVisible;
   // Desktop conversations place the push-down search space at the top of the
   // message column so the details planks stay calm and × lands over 🔍. Every
   // other desktop view and every phone view places it at the top of .app-main.
@@ -2513,7 +2556,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         channels={cachedCatalogChannels}
         view={routeInfo.view}
         desktopFrameClass={desktopFrameClass}
-        showMobileTabDock={!isIOSNativeShell}
+        showMobileTabDock={startupMobileDockDecision.webDockMounted}
       />
     );
   }
@@ -3150,7 +3193,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             }}
           />
         )}
-        {!isIOSNativeShell && !companion && (
+        {mobileDockDecision.webDockMounted && (
           <SlidingMobileTabDock
             slide={dockTabSlide}
             activeView={view}
@@ -3302,7 +3345,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             targetView={mobileDockView}
             bar={tabRootBar}
             listCreate={listTransitionCreate}
-            webDock={!isIOSNativeShell}
+            webDock={swipeBackDockDecision.webTransitionDockMounted}
             statusLive={statusLive}
             onChangeView={changeDockTab}
           />}
