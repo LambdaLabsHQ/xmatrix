@@ -3,7 +3,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { loadTypeScriptModule } = require("./typescript-require.cjs");
 
-const { adoptTimelineRowHost } = loadTypeScriptModule(
+const { adoptTimelineRowHost, TIMELINE_HOST_REPARENTING_ATTR } = loadTypeScriptModule(
   path.join(__dirname, "timeline-opening-tail.tsx"),
   {
     mocks: {
@@ -101,4 +101,86 @@ test("adoptTimelineRowHost skips controls refresh when falling back to appendChi
 
   assert.equal(appended, true);
   assert.equal(queried, false);
+});
+
+function createFocusedHostStub(active, ownerDocument) {
+  const attrs = new Map();
+  const host = {
+    parentElement: null,
+    isConnected: true,
+    ownerDocument,
+    contains: (node) => node === active,
+    querySelectorAll: () => [],
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  return { attrs, host };
+}
+
+test("adoptTimelineRowHost skips setSelectionRange when moveBefore preserves focus so IME/voice composition stays intact", () => {
+  let focusCalls = 0;
+  let selectionCalls = 0;
+  const active = {
+    composerField: {
+      selectionStart: 4,
+      selectionEnd: 4,
+      focus() { focusCalls += 1; },
+      setSelectionRange() { selectionCalls += 1; },
+    },
+  };
+  const ownerDocument = {
+    activeElement: active,
+    defaultView: { getComputedStyle: () => ({ visibility: "visible" }) },
+  };
+  const { attrs, host } = createFocusedHostStub(active, ownerDocument);
+  const slot = {
+    isConnected: true,
+    ownerDocument,
+    moveBefore(node) {
+      assert.equal(attrs.get(TIMELINE_HOST_REPARENTING_ATTR), "true");
+      node.parentElement = slot;
+    },
+  };
+
+  adoptTimelineRowHost(slot, host);
+
+  assert.equal(focusCalls, 0);
+  assert.equal(selectionCalls, 0);
+  assert.equal(attrs.has(TIMELINE_HOST_REPARENTING_ATTR), false);
+});
+
+test("adoptTimelineRowHost marks reparenting attribute across appendChild blur and restores focus/selection when dropped", () => {
+  const events = [];
+  let currentActive = null;
+  const active = {
+    composerField: {
+      selectionStart: 2,
+      selectionEnd: 5,
+      focus() {
+        events.push(`focus:reparenting=${attrs.get(TIMELINE_HOST_REPARENTING_ATTR) ?? "none"}`);
+        currentActive = active;
+      },
+      setSelectionRange(start, end) {
+        events.push(`range:${start}-${end}`);
+      },
+    },
+  };
+  currentActive = active;
+  const ownerDocument = {
+    get activeElement() { return currentActive; },
+  };
+  const { attrs, host } = createFocusedHostStub(active, ownerDocument);
+  const slot = {
+    isConnected: true,
+    appendChild(node) {
+      events.push(`append:reparenting=${attrs.get(TIMELINE_HOST_REPARENTING_ATTR) ?? "none"}`);
+      currentActive = null; // Simulate WebKit/Safari synchronous blur on appendChild
+      node.parentElement = slot;
+    },
+  };
+
+  adoptTimelineRowHost(slot, host);
+
+  assert.deepEqual(events, ["append:reparenting=true", "focus:reparenting=true", "range:2-5"]);
+  assert.equal(attrs.has(TIMELINE_HOST_REPARENTING_ATTR), false);
 });
