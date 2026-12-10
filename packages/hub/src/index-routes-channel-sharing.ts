@@ -195,28 +195,18 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
     })),
   );
 
-  // Lightweight authoritative validator for edge caches: returns 304 on ETag match, 200 with
-  // fresh ETag + canonical segment on change, or 404 immediately on unpublish/restriction.
-  app.on("HEAD", "/api/public/channels/:publicId", (c) => jsonErrors(c, async () => {
-    const startedAt = Date.now();
-    const head = await sharingRepo(c.env).readPublicHeadByPublicId({
-      requestId: crypto.randomUUID(),
-      publicId: c.req.param("publicId") ?? "",
-    });
-    if (!head) return new Response(null, { status: 404, headers: NO_STORE });
-    return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
-      etag: head.etag,
-      canonicalSegment: head.canonicalSegment,
-      startedAt,
-    });
-  }));
-
   // Anonymous public read-only view for published open Flows (`/f/<space>/<channel>` and `/f/<slug>-<publicId>`).
   const servePublicChannel = (
     route: string,
     loadMeta: (c: Context<{ Bindings: Env }>) => Promise<ChannelReaderMeta | null>,
+    handleHead?: (c: Context<{ Bindings: Env }>, startedAt: number) => Promise<Response>,
   ) => app.get(route, (c) => jsonErrors(c, async () => {
     const startedAt = Date.now();
+    // Hono dispatches `HEAD` through `app.get` handlers; branch here so edge revalidation
+    // stays metadata-only without decoding channel message payloads.
+    if (handleHead && c.req.method === "HEAD") {
+      return handleHead(c, startedAt);
+    }
     const meta = await loadMeta(c);
     if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, NO_STORE);
     const headers = publicShareHeaders({
@@ -239,11 +229,25 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
     }),
   );
 
-  servePublicChannel("/api/public/channels/:publicId", (c) =>
-    sharingRepo(c.env).readPublicMetaByPublicId({
-      requestId: crypto.randomUUID(),
-      publicId: c.req.param("publicId") ?? "",
-    }),
+  servePublicChannel(
+    "/api/public/channels/:publicId",
+    (c) =>
+      sharingRepo(c.env).readPublicMetaByPublicId({
+        requestId: crypto.randomUUID(),
+        publicId: c.req.param("publicId") ?? "",
+      }),
+    async (c, startedAt) => {
+      const head = await sharingRepo(c.env).readPublicHeadByPublicId({
+        requestId: crypto.randomUUID(),
+        publicId: c.req.param("publicId") ?? "",
+      });
+      if (!head) return new Response(null, { status: 404, headers: NO_STORE });
+      return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
+        etag: head.etag,
+        canonicalSegment: head.canonicalSegment,
+        startedAt,
+      });
+    },
   );
 
   // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).

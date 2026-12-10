@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Hono } from "hono";
 import {
   etagMatchesHeader,
   publicShareHeadResponse,
@@ -48,4 +49,42 @@ test("publicShareHeaders omits empty canonicalSegment and records stage timing",
   assert.equal(headers.etag, `"f1-aaaaaaaaaaaaaaaaaaaaaaaa"`);
   assert.equal("x-xmatrix-canonical-segment" in headers, false);
   assert.match(headers["server-timing"] ?? "", /^hub-read;dur=\d+$/u);
+});
+
+test("Hono app.get dispatches HEAD to the metadata-only branch without running the GET body loader", async () => {
+  let getCalls = 0;
+  let headCalls = 0;
+  const app = new Hono();
+  app.get("/api/public/pages/:publicId", (c) => {
+    const startedAt = Date.now();
+    if (c.req.method === "HEAD") {
+      headCalls += 1;
+      return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
+        etag: `"p1-0123456789abcdef01234567"`,
+        canonicalSegment: "1s84ff2bfjfv",
+        startedAt,
+      });
+    }
+    getCalls += 1;
+    return c.json({ ok: true }, 200, publicShareHeaders({
+      etag: `"p1-0123456789abcdef01234567"`,
+      canonicalSegment: "1s84ff2bfjfv",
+      stage: "hub-read",
+      startedAt,
+    }));
+  });
+
+  const headRes = await app.request("/api/public/pages/1s84ff2bfjfv", {
+    method: "HEAD",
+    headers: { "if-none-match": `"p1-0123456789abcdef01234567"` },
+  });
+  assert.equal(headRes.status, 304);
+  assert.match(headRes.headers.get("server-timing") ?? "", /^hub-head;dur=\d+$/u);
+  assert.equal(headCalls, 1);
+  assert.equal(getCalls, 0);
+
+  const getRes = await app.request("/api/public/pages/1s84ff2bfjfv", { method: "GET" });
+  assert.equal(getRes.status, 200);
+  assert.match(getRes.headers.get("server-timing") ?? "", /^hub-read;dur=\d+$/u);
+  assert.equal(getCalls, 1);
 });

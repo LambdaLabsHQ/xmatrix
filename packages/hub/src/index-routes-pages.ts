@@ -858,29 +858,6 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   });
 
-  // Lightweight authoritative validator for edge caches: returns 304 on ETag match, 200 with
-  // fresh ETag + canonical segment on change, or 404 immediately on unpublish/restriction.
-  // Registered before `app.get` so Hono routes `HEAD` here instead of running the full body read.
-  app.on("HEAD", "/api/public/pages/:publicId", async (c) => {
-    const startedAt = Date.now();
-    try {
-      const head = await repository(c.env).publicHeadByPublicId({
-        requestId: crypto.randomUUID(),
-        publicId: c.req.param("publicId")!,
-      });
-      return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
-        etag: head.etag,
-        canonicalSegment: head.canonicalSegment,
-        startedAt,
-      });
-    } catch (error) {
-      if (error instanceof PageControlError && error.status === 404) {
-        return new Response(null, { status: 404, headers: NO_STORE });
-      }
-      return failure(c, error);
-    }
-  });
-
   // A public page for anyone, signed in or not. A page that is not public is not found, whatever the reason.
   type LoadedPublicPage = {
     page: PublicPage;
@@ -893,19 +870,39 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     route: string,
     loadPage: (c: Context<{ Bindings: Env }>) => Promise<LoadedPublicPage>,
     answer: (c: Context<{ Bindings: Env }>, loaded: LoadedPublicPage, startedAt: number) => Promise<Response>,
+    handleHead?: (c: Context<{ Bindings: Env }>, startedAt: number) => Promise<Response>,
   ) => app.get(route, async (c) => {
     const startedAt = Date.now();
     try {
+      // Hono dispatches `HEAD` through `app.get` handlers rather than separate `app.on("HEAD")`
+      // routes; branch here so edge revalidation stays metadata-only (no body read, no DO call).
+      if (handleHead && c.req.method === "HEAD") {
+        return await handleHead(c, startedAt);
+      }
       const loaded = await loadPage(c);
       return await answer(c, loaded, startedAt);
     } catch (error) {
       // Not public, missing, or in no such Space: all the same to a reader.
       if (error instanceof PageControlError && error.status === 404) {
-        return c.json({ error: "Page not found", code: "page_not_found" }, 404, NO_STORE);
+        return c.req.method === "HEAD"
+          ? new Response(null, { status: 404, headers: NO_STORE })
+          : c.json({ error: "Page not found", code: "page_not_found" }, 404, NO_STORE);
       }
       return failure(c, error);
     }
   });
+
+  const handleShortIdPublicPageHead = async (c: Context<{ Bindings: Env }>, startedAt: number) => {
+    const head = await repository(c.env).publicHeadByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+    });
+    return publicShareHeadResponse(c.req.raw.headers.get("if-none-match"), {
+      etag: head.etag,
+      canonicalSegment: head.canonicalSegment,
+      startedAt,
+    });
+  };
 
   const publicPageDocument = async (
     c: Context<{ Bindings: Env }>,
@@ -966,7 +963,12 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   servePublicPage("/api/public/spaces/:spaceId/pages/:pageId", (c) => loadLegacyPublicPage(c, true), publicPageDocument);
   servePublicPage("/api/public/spaces/:spaceId/pages/:pageId/media/:file", (c) => loadLegacyPublicPage(c, false), publicPageMedia);
-  servePublicPage("/api/public/pages/:publicId", (c) => loadShortIdPublicPage(c, true), publicPageDocument);
+  servePublicPage(
+    "/api/public/pages/:publicId",
+    (c) => loadShortIdPublicPage(c, true),
+    publicPageDocument,
+    handleShortIdPublicPageHead,
+  );
   servePublicPage("/api/public/pages/:publicId/media/:file", (c) => loadShortIdPublicPage(c, false), publicPageMedia);
 
   app.get(`${base}/:pageId/media/:file`, async (c) => {
