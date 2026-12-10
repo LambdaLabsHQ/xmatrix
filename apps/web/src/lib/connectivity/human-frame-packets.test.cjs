@@ -61,3 +61,22 @@ test("one large snapshot flushes rather than retaining more large snapshots", (t
   assert.equal(received.length, 1);
   assert.equal(received[0].length, 1);
 });
+
+test("iOS thermal packet window coalesces deferred state to 100ms while keeping control frames immediate", (t) => {
+  const { IOS_HUMAN_PACKET_MS, resolveHumanPacketMs } = require("./human-frame-packets.ts");
+  assert.equal(IOS_HUMAN_PACKET_MS, 100);
+  assert.equal(resolveHumanPacketMs(100), 100);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const received = [];
+  const buffer = createHumanFramePackets({ deliver: (frames) => received.push(frames), packetMs: IOS_HUMAN_PACKET_MS });
+  t.after(() => buffer.dispose());
+  buffer.push(JSON.stringify({ type: "presence", sequence: 1 }));
+  buffer.push(JSON.stringify({ type: "instance_live", sequence: 2 }));
+  t.mock.timers.tick(99);
+  assert.equal(received.length, 0, "deferred frames stay coalesced for the 100ms iOS thermal window");
+  t.mock.timers.tick(1);
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0].map((frame) => frame.value.sequence), [1, 2]);
+  buffer.push(JSON.stringify({ type: "message", sequence: 3 }));
+  assert.equal(received.length, 2, "chat messages still flush at 0ms");
+});

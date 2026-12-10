@@ -39,7 +39,11 @@ import {
   type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
-import { patchChannelsRegistrationQuota } from "./registration-quota-patch";
+import {
+  patchChannelsRegistrationQuota,
+  patchRegistrationCatalogQuota,
+  type AgentRegistrationCatalogSnapshot,
+} from "./registration-quota-patch";
 import {
   applyChannelOpenBundleToCaches,
   invalidateChannelOpenBundleSidecars,
@@ -241,9 +245,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       }
       for (const [id, held] of before) refreshEndedWaits(held, realtimeChannels.get(id)?.presence);
       for (const spaceId of touchedPageAgentSpaces) {
+        // Avoid firing background HTTP GET /pages/agents when the user is not
+        // on Memory/Pages (inactive pre-mounted mobile dock pane keeps cache).
+        const onPagesView = viewRef.current === "pages";
         void queryClient.invalidateQueries({
           exact: true,
           queryKey: xmatrixQueryKeys.domain({ userId }, "page-tree-agents", [spaceId]),
+          refetchType: onPagesView ? "active" : "none",
         });
       }
     };
@@ -668,10 +676,30 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         case "registration_quota":
           realtimeChannels.instances.receiveQuota(message.registration, message.usage);
           setChannels((current) => patchChannelsRegistrationQuota(current, message.registration, message.usage));
-          // The Agents page shows the same reading: read its catalog again.
-          // That read asks no provider; only opening the page does.
-          void queryClient.invalidateQueries({
-            queryKey: xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog") });
+          // Patch the cached registration catalog in place directly from the WS frame
+          // (0 HTTP requests). Only mark stale without refetch if unseen in cache.
+          {
+            const catalogPrefix = xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog");
+            let patchedAny = false;
+            queryClient.setQueriesData<AgentRegistrationCatalogSnapshot>(
+              { queryKey: catalogPrefix },
+              (current) => {
+                const { next, matched } = patchRegistrationCatalogQuota(current, message.registration, message.usage);
+                if (matched) patchedAny = true;
+                return next;
+              },
+            );
+            if (!patchedAny) {
+              const onFleetView = viewRef.current === "status"
+                || viewRef.current === "agents"
+                || viewRef.current === "machines"
+                || viewRef.current === "local";
+              void queryClient.invalidateQueries({
+                queryKey: catalogPrefix,
+                refetchType: onFleetView ? "active" : "none",
+              });
+            }
+          }
           break;
         case "channel_created":
           setChannels((current) => replaceChannel(current, message.channel));
@@ -874,7 +902,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (tailContiguity.contiguous(entry.channelId)) {
             noteConsecutiveSequenceHead?.(entry.channelId, entry.sequence);
           }
-          if (tokenRef.current && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])) {
+          if (
+            selected
+            && tokenRef.current
+            && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])
+          ) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: tokenRef.current, channelId: entry.channelId, messages: [entry],
             });

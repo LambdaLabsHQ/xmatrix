@@ -70,11 +70,11 @@ interface PageTreeActivities {
   discussions: Map<string, PageTreeActivity["discussions"]>;
 }
 
-export function usePageAgents(spaceId: string | null, token: string, options: { live?: boolean } = {}) {
+export function usePageAgents(spaceId: string | null, token: string, options: { live?: boolean; enabled?: boolean } = {}) {
   const { user } = useAuth();
   return useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-tree-agents", [spaceId]),
-    enabled: Boolean(spaceId && token && user?.id),
+    enabled: options.enabled !== false && Boolean(spaceId && token && user?.id),
     staleTime: 30_000,
     ...(options.live !== false ? { refetchInterval: () => refetchUnlessHumanPush(15_000) } : {}),
     queryFn: ({ signal }) => pageApi.agents(spaceId!, token, signal).then((r): PageTreeActivities => ({
@@ -496,7 +496,7 @@ export function PageTreePanel({
 }) {
   const paneActive = useAnimationActivity();
   const tree = usePageTree(spaceId, token, { live: paneActive });
-  const activity = usePageAgents(spaceId, token, { live: paneActive }).data;
+  const activity = usePageAgents(spaceId, token, { live: paneActive, enabled: paneActive }).data;
   const queryClient = useQueryClient();
   const userId = useAuth().user?.id ?? null;
   const documentSessionPool = useDocumentSessionPool();

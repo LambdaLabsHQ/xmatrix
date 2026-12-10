@@ -1488,6 +1488,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const socket = relaySocketRef.current;
       const lastRequest = lastHumanFocusRequestRef.current;
       if (lastRequest?.socket === socket && lastRequest.channelId === focusedChannelId) return;
+      const leavingFocusedChannel = lastRequest?.channelId !== null && lastRequest?.channelId !== undefined && focusedChannelId === null;
       sendHumanChannelFocus({
         channelId: focusedChannelId,
         socket,
@@ -1497,6 +1498,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         lastHumanFocusRequestRef,
         channelLive,
       });
+      // Mobile Hub sockets drop unfocused presence while inside a channel so the
+      // radio stays silent; reconcile once on returning to the Flow list.
+      if (leavingFocusedChannel && relayPushConnectedRef.current) {
+        void reconcileInstances();
+      }
     };
     // Focus a channel immediately (0ms) so Hub replays collaborative cursors & history
     // on the very first turn; keep the short stability delay only when unfocusing (`null`).
@@ -1506,7 +1512,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     const timer = window.setTimeout(dispatchFocus, HUMAN_FOCUS_STABILITY_MS);
     return () => window.clearTimeout(timer);
-  }, [channelLive, selectedChannelCreating, selectedChannelId, view]);
+  }, [channelLive, reconcileInstances, selectedChannelCreating, selectedChannelId, view]);
 
   const workspaceQueriesEnabled = Boolean(token && authenticatedUserId && !mobileListFixture);
   useQuery(spaceLaunchTargetsQuery(authenticatedUserId, token, resolvedSpaceId, workspaceQueriesEnabled && startupBackgroundReady));

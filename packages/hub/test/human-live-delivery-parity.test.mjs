@@ -218,3 +218,114 @@ test("background work batches by Instance revision, rather than arrival order, w
   digests.flush(socket);
   assert.equal(frames.length, 1, "a flushed window is not replayed");
 });
+
+test("HumanPresenceDigests supports per-socket mobile digest cadence and discard on channel focus", async () => {
+  const { HumanPresenceDigests } = await import(
+    "../src/runtime-transport/human-presence-digest.ts"
+  );
+  const frames = [];
+  const digests = new HumanPresenceDigests((_socket, frame) => frames.push(frame), 10);
+  const mobileSocket = {};
+  digests.add(mobileSocket, { id: "agent:a", instances: [{ id: "ch:1" }], activity: "working" }, 40);
+  await new Promise((resolve) => setTimeout(resolve, 18));
+  assert.equal(frames.length, 0, "mobile socket respects longer per-socket digest window");
+  digests.discard(mobileSocket);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(frames.length, 0, "discard cancels queued unfocused digest when mobile focuses a channel");
+});
+
+test("HumanRuntimeTransport drops unfocused presence, activity, non-attention events, and edit bodies for focused mobile sockets while preserving desktop and focused delivery", async () => {
+  const { HumanRuntimeTransport } = await import("../src/runtime-transport/human-port.ts");
+  const mobileSent = [];
+  const desktopSent = [];
+  const makeSocket = (sink) => ({
+    readyState: 1,
+    send: (raw) => sink.push(JSON.parse(String(raw))),
+    close: () => {},
+  });
+  const mobileWs = makeSocket(mobileSent);
+  const desktopWs = makeSocket(desktopSent);
+  const port = new HumanRuntimeTransport({
+    authenticate: async (msg) => ({
+      user: { id: "user-1", name: "Daniel", email: "daniel@example.com" },
+      connected: {
+        type: "human_connected",
+        requestId: msg.requestId,
+        user: { id: "user-1", name: "Daniel", email: "daniel@example.com" },
+        spaces: [],
+      },
+    }),
+    focusChannel: async () => undefined,
+    disconnected: async () => {},
+  });
+
+  port.accept(mobileWs);
+  port.accept(desktopWs);
+  const capabilities = ["presence_digest", "presence_coverage", "instance_records"];
+  await port.handleFrame(mobileWs, JSON.stringify({
+    type: "human_connect",
+    token: "t",
+    requestId: "r-mob",
+    device: { client: "ios", platform: "ios", version: "5.0.1", protocolVersion: 2, capabilities },
+  }));
+  await port.handleFrame(desktopWs, JSON.stringify({
+    type: "human_connect",
+    token: "t",
+    requestId: "r-desk",
+    device: { client: "desktop", platform: "macos", version: "5.0.1", protocolVersion: 2, capabilities },
+  }));
+  await port.handleFrame(mobileWs, JSON.stringify({ type: "user_focus_channel", requestId: "f-1", channelId: "ch-focused" }));
+  await port.handleFrame(desktopWs, JSON.stringify({ type: "user_focus_channel", requestId: "f-2", channelId: "ch-focused" }));
+  mobileSent.length = 0;
+  desktopSent.length = 0;
+
+  // 1. Unfocused channel presence & activity: dropped on focused iOS, queued/delivered on desktop.
+  port.deliverAgentPresence("user-1", "ch-other", {
+    type: "enhanced_presence",
+    agent: { id: "a-1", instances: [{ id: "ch-other:1" }] },
+  }, undefined);
+  port.deliverToUser("user-1", {
+    type: "instance_activity",
+    activities: [{ instanceId: "ch-other:1", channelId: "ch-other", revision: { version: 1, sequence: 1 }, intent: "Running" }],
+  });
+  assert.equal(mobileSent.length, 0, "focused mobile receives 0 unfocused presence/activity frames");
+
+  // 2. Unfocused non-attention observable event: dropped on focused iOS, sent to desktop.
+  port.deliverToUser("user-1", {
+    type: "observable_event",
+    event: { id: "e-1", type: "channel_member_read_updated", channelId: "ch-other", timestamp: "2026-12-10T00:00:00Z" },
+  });
+  assert.equal(mobileSent.length, 0);
+  assert.equal(desktopSent.filter((f) => f.type === "observable_event").length, 1);
+
+  // 3. Direct mention event in another channel: STILL delivered to mobile.
+  port.deliverToUser("user-1", {
+    type: "observable_event",
+    event: { id: "e-2", type: "channel_mention", channelId: "ch-other", timestamp: "2026-12-10T00:00:01Z" },
+  });
+  assert.equal(mobileSent.filter((f) => f.type === "observable_event" && f.event.type === "channel_mention").length, 1);
+
+  // 4. Unfocused edit-only channel_message_updated: dropped on mobile, delivered on desktop.
+  port.deliverChannelMessage(deliveryInput({
+    channelId: "ch-other",
+    deliveryKind: "update",
+    entityVersion: 2,
+    editedAt: "2026-12-10T00:00:02.000Z",
+    body: "huge updated markdown body",
+  }));
+  assert.equal(mobileSent.filter((f) => f.type === "channel_message_updated").length, 0, "unfocused edit body skipped on mobile");
+  assert.equal(desktopSent.filter((f) => f.type === "channel_message_updated").length, 1, "desktop still receives unfocused edit");
+
+  // 5. Focused channel edit update: delivered to mobile.
+  port.deliverChannelMessage(deliveryInput({
+    channelId: "ch-focused",
+    deliveryKind: "update",
+    entityVersion: 2,
+    editedAt: "2026-12-10T00:00:03.000Z",
+    body: "focused channel update",
+  }));
+  assert.equal(mobileSent.filter((f) => f.type === "channel_message_updated" && f.channelId === "ch-focused").length, 1);
+
+  await port.handleClose(mobileWs);
+  await port.handleClose(desktopWs);
+});

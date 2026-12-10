@@ -712,6 +712,12 @@ export function iv_double_tap_scale_milli(current_scale_milli: MoonBit.Int64,
 
 export function iv_max_zoom_milli(natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
 
+export function ios_hub_mobile_fanout_policy(is_mobile: MoonBit.Bool,
+                                             has_focused_channel: MoonBit.Bool,
+                                             same_channel: MoonBit.Bool,
+                                             is_edit_only_update: MoonBit.Bool,
+                                             is_user_attention_event: MoonBit.Bool): any;
+
 export function ios_thermal_runtime_policy(is_ios: MoonBit.Bool,
                                            ws_push_live: MoonBit.Bool,
                                            pane_active: MoonBit.Bool,

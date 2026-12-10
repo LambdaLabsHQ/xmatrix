@@ -3692,6 +3692,9 @@ export interface IosThermalRuntimePlan {
   readonly allowHttpHistoryPoll: boolean;
   readonly allowComposerHintRotation: boolean;
   readonly streamCoalesceMs: number;
+  readonly wsPacketCoalesceMs: number;
+  readonly hubPresenceDigestMs: number;
+  readonly allowBackgroundPrefetch: boolean;
   readonly allowBackdropBlur: boolean;
   readonly allowDecorativeIdleAnimation: boolean;
 }
@@ -3713,6 +3716,9 @@ export function iosThermalRuntimePolicy(i: {
     allow_http_history_poll: boolean;
     allow_composer_hint_rotation: boolean;
     stream_coalesce_ms: number;
+    ws_packet_coalesce_ms: number;
+    hub_presence_digest_ms: number;
+    allow_background_prefetch: boolean;
     allow_backdrop_blur: boolean;
     allow_decorative_idle_animation: boolean;
   };
@@ -3721,7 +3727,44 @@ export function iosThermalRuntimePolicy(i: {
     allowHttpHistoryPoll: raw.allow_http_history_poll,
     allowComposerHintRotation: raw.allow_composer_hint_rotation,
     streamCoalesceMs: raw.stream_coalesce_ms,
+    wsPacketCoalesceMs: raw.ws_packet_coalesce_ms,
+    hubPresenceDigestMs: raw.hub_presence_digest_ms,
+    allowBackgroundPrefetch: raw.allow_background_prefetch,
     allowBackdropBlur: raw.allow_backdrop_blur,
     allowDecorativeIdleAnimation: raw.allow_decorative_idle_animation,
+  };
+}
+
+export interface HubMobileFanoutPlan {
+  readonly deliverUnfocusedPresence: boolean;
+  readonly deliverMessageUpdate: boolean;
+  readonly deliverObservableEvent: boolean;
+  readonly digestIntervalMs: number;
+}
+
+export function iosHubMobileFanoutPolicy(i: {
+  readonly isMobile: boolean;
+  readonly hasFocusedChannel: boolean;
+  readonly sameChannel: boolean;
+  readonly isEditOnlyUpdate: boolean;
+  readonly isUserAttentionEvent: boolean;
+}): HubMobileFanoutPlan {
+  const raw = mbt.ios_hub_mobile_fanout_policy(
+    i.isMobile,
+    i.hasFocusedChannel,
+    i.sameChannel,
+    i.isEditOnlyUpdate,
+    i.isUserAttentionEvent,
+  ) as {
+    deliver_unfocused_presence: boolean;
+    deliver_message_update: boolean;
+    deliver_observable_event: boolean;
+    digest_interval_ms: number;
+  };
+  return {
+    deliverUnfocusedPresence: raw.deliver_unfocused_presence,
+    deliverMessageUpdate: raw.deliver_message_update,
+    deliverObservableEvent: raw.deliver_observable_event,
+    digestIntervalMs: raw.digest_interval_ms,
   };
 }

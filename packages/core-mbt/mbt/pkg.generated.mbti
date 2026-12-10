@@ -244,6 +244,8 @@ pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
 
 pub fn instance_deletion_fence(Bool, Bool) -> InstanceDeletionFence
 
+pub fn ios_hub_mobile_fanout_policy(Bool, Bool, Bool, Bool, Bool) -> HubMobileFanoutPlan
+
 pub fn ios_thermal_runtime_policy(Bool, Bool, Bool, Int32) -> IosThermalRuntimePlan
 
 pub fn iv_burst_velocity_milli(Int64) -> Int32
@@ -751,6 +753,13 @@ pub(all) struct HistoryCompactionPlan {
   next_has_older : Bool
 }
 
+pub(all) struct HubMobileFanoutPlan {
+  deliver_unfocused_presence : Bool
+  deliver_message_update : Bool
+  deliver_observable_event : Bool
+  digest_interval_ms : Int32
+}
+
 pub(all) struct InkSpan {
   span_start : Int32
   span_end : Int32
@@ -773,6 +782,9 @@ pub(all) struct IosThermalRuntimePlan {
   allow_http_history_poll : Bool
   allow_composer_hint_rotation : Bool
   stream_coalesce_ms : Int32
+  ws_packet_coalesce_ms : Int32
+  hub_presence_digest_ms : Int32
+  allow_background_prefetch : Bool
   allow_backdrop_blur : Bool
   allow_decorative_idle_animation : Bool
 }
