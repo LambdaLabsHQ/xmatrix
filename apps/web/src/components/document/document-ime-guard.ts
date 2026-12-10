@@ -8,10 +8,12 @@ import {
   shouldDeferLiveBlockCommit,
 } from "@/components/dashboard/live-block-editor-helpers";
 
+export type DeferredImeMetaEntry = readonly [key: unknown, value: unknown];
+
 export interface DocumentImeGuardOptions {
   /** Returns the current live EditorView, or null before mount / after destroy. */
   readonly getView: () => EditorView | null;
-  /** Optional ref mirror kept in sync for React hooks/effects outside ProseMirror. */
+  /** Optional ref mirror kept in sync for legacy callers outside ProseMirror. */
   readonly busyRef?: { current: boolean };
   /** Called immediately when composition starts or continues. */
   readonly onEnterComposition?: () => void;
@@ -20,7 +22,7 @@ export interface DocumentImeGuardOptions {
   /** Called once the bare IME key grace window elapses while idle. */
   readonly onBareImeKeySettled?: (view: EditorView) => void;
   /** Called after `compositionend` settles and `view.composing` is false. */
-  readonly onSettled?: (view: EditorView, deferredMetas: ReadonlyMap<unknown, unknown>) => void;
+  readonly onSettled?: (view: EditorView, deferredMetas: readonly DeferredImeMetaEntry[]) => void;
   /** Override settle delay (ms); defaults to `LIVE_BLOCK_IME_SETTLE_MS`. */
   readonly settleMs?: number;
 }
@@ -80,26 +82,31 @@ export function flushViewDomObserver(view: EditorView | null | undefined): void 
   observer.flush?.();
 }
 
+type DocumentImePhase = "idle" | "composing" | "settling" | "key_grace" | "destroyed";
+
 /**
- * Unified CJK/IME composition guard shared across Memory (`PageEditor`) and Flow
- * (`LiveBlockEditor`). Defers non-document decoration transactions and pauses
- * disruptive UI/sync timers while IME composition is active or settling so
- * `contenteditable` DOM mutations never abort active CJK composition.
+ * Unified single-owner CJK/IME composition FSM shared across Memory (`PageEditor`)
+ * and Flow (`LiveBlockEditor`). Defers non-document decoration transactions in an
+ * ordered non-clobbering queue and pauses disruptive UI/sync timers while IME
+ * composition is active or settling so `contenteditable` DOM mutations never abort
+ * active CJK composition.
  */
 export function createDocumentImeGuard(options: DocumentImeGuardOptions): DocumentImeGuard {
   const settleMs = options.settleMs ?? LIVE_BLOCK_IME_SETTLE_MS;
-  let composing = false;
-  let settling = false;
+  let phase: DocumentImePhase = "idle";
   let pendingSettle = false;
   let staleViewComposing = false;
-  let destroyed = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let keyGraceTimer: ReturnType<typeof setTimeout> | null = null;
-  const deferredMetas = new Map<unknown, unknown>();
+  let deferredMetas: DeferredImeMetaEntry[] = [];
 
   const syncBusyRef = () => {
     if (options.busyRef) {
-      options.busyRef.current = composing || settling || keyGraceTimer !== null;
+      options.busyRef.current =
+        phase === "composing"
+        || phase === "settling"
+        || phase === "key_grace"
+        || keyGraceTimer !== null;
     }
   };
 
@@ -117,31 +124,39 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     }
   };
 
+  const drainDeferredMetas = (): readonly DeferredImeMetaEntry[] => {
+    if (deferredMetas.length === 0) return [];
+    const snapshot = deferredMetas;
+    deferredMetas = [];
+    return snapshot;
+  };
+
   const isBusy = (view?: EditorView | null): boolean => {
-    if (destroyed) return false;
+    if (phase === "destroyed") return false;
     const activeView = view ?? options.getView();
     const rawViewComposing = Boolean(activeView && !activeView.isDestroyed && activeView.composing);
-    if (!rawViewComposing) staleViewComposing = false;
     return (
       shouldDeferLiveBlockCommit({
-        composing,
+        composing: phase === "composing",
         viewComposing: rawViewComposing && !staleViewComposing,
-        settling,
+        settling: phase === "settling",
       })
+      || phase === "key_grace"
       || keyGraceTimer !== null
     );
   };
 
   const flushBareKeySettle = (view: EditorView) => {
-    if (destroyed || view.isDestroyed || composing || settling) return;
+    if (phase === "destroyed" || view.isDestroyed || phase === "composing" || phase === "settling") return;
     if (view.composing && !staleViewComposing) {
       scheduleSettle(0);
       return;
     }
-    const snapshot = new Map(deferredMetas);
-    deferredMetas.clear();
-    const shouldFlushSettle = pendingSettle || snapshot.size > 0;
+    const snapshot = drainDeferredMetas();
+    const shouldFlushSettle = pendingSettle || snapshot.length > 0;
     pendingSettle = false;
+    phase = "idle";
+    syncBusyRef();
     if (shouldFlushSettle) {
       options.onSettled?.(view, snapshot);
     } else {
@@ -150,9 +165,8 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   };
 
   const enterComposition = () => {
-    if (destroyed) return;
-    composing = true;
-    settling = false;
+    if (phase === "destroyed") return;
+    phase = "composing";
     pendingSettle = false;
     staleViewComposing = false;
     clearSettleTimer();
@@ -162,17 +176,16 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   };
 
   const scheduleSettle = (attempt = 0) => {
-    if (destroyed) return;
-    composing = false;
-    settling = true;
+    if (phase === "destroyed") return;
+    phase = "settling";
     syncBusyRef();
     clearSettleTimer();
     settleTimer = setTimeout(() => {
       settleTimer = null;
-      if (destroyed || composing) return;
+      if (phase === "destroyed" || phase === "composing") return;
       const view = options.getView();
       if (!view || view.isDestroyed) {
-        settling = false;
+        phase = "idle";
         pendingSettle = false;
         syncBusyRef();
         return;
@@ -188,31 +201,31 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         flushViewDomObserver(view);
         staleViewComposing = true;
       }
-      settling = false;
-      syncBusyRef();
       if (keyGraceTimer !== null) {
         // A bare IME keydown (e.g. Shift+2 `@` right after compositionend) extended the busy
         // window; hand off the settle callback so it runs once `isBusy()` is actually false.
+        phase = "key_grace";
         pendingSettle = true;
+        syncBusyRef();
         return;
       }
+      phase = "idle";
       pendingSettle = false;
-      const snapshot = new Map(deferredMetas);
-      deferredMetas.clear();
+      syncBusyRef();
+      const snapshot = drainDeferredMetas();
       options.onSettled?.(view, snapshot);
     }, settleMs);
   };
 
   const settleNow = (view?: EditorView | null) => {
-    if (destroyed) return;
+    if (phase === "destroyed") return;
     const activeView = view ?? options.getView();
     const rawViewComposing = Boolean(activeView && !activeView.isDestroyed && activeView.composing);
     const hadPending =
-      composing
-      || settling
+      phase !== "idle"
       || pendingSettle
       || keyGraceTimer !== null
-      || deferredMetas.size > 0
+      || deferredMetas.length > 0
       || (rawViewComposing && !staleViewComposing);
     if (!hadPending) return;
     if (activeView && !activeView.isDestroyed) {
@@ -221,14 +234,12 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         staleViewComposing = true;
       }
     }
-    composing = false;
-    settling = false;
+    phase = "idle";
     pendingSettle = false;
     clearSettleTimer();
     clearKeyGraceTimer();
     syncBusyRef();
-    const snapshot = new Map(deferredMetas);
-    deferredMetas.clear();
+    const snapshot = drainDeferredMetas();
     if (activeView && !activeView.isDestroyed) {
       options.onSettled?.(activeView, snapshot);
     }
@@ -241,10 +252,12 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     } else {
       options.onBareImeKey?.();
       clearKeyGraceTimer();
+      if (phase === "idle") phase = "key_grace";
       keyGraceTimer = setTimeout(() => {
         keyGraceTimer = null;
+        if (phase === "key_grace") phase = "idle";
         syncBusyRef();
-        if (!destroyed && !composing && !settling) {
+        if (phase === "idle") {
           const view = options.getView();
           if (view && !view.isDestroyed) {
             flushBareKeySettle(view);
@@ -266,7 +279,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     for (const key of deferrableKeys) {
       const value = tr.getMeta(key as Parameters<typeof tr.getMeta>[0]);
       if (value !== undefined) {
-        deferredMetas.set(key, value);
+        deferredMetas.push([key, value]);
         captured = true;
       }
     }
@@ -276,9 +289,9 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   const isDirectNonComposingTextInput = (event: InputEvent, view: EditorView): boolean =>
     !isLiveBlockImeInputEvent(event)
     && event.inputType === "insertText"
-    && !composing
-    && !settling
-    && !view.composing;
+    && phase !== "composing"
+    && phase !== "settling"
+    && (!view.composing || staleViewComposing);
 
   const domEvents = {
     beforeinput: (inputView: EditorView, event: Event) => {
@@ -290,6 +303,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         // followed immediately by a plain non-composing `insertText`. Clear the speculative grace
         // window before ProseMirror's transaction so `@` completion opens with zero delay.
         clearKeyGraceTimer();
+        if (phase === "key_grace") phase = "idle";
         syncBusyRef();
       }
       return false;
@@ -298,7 +312,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       const inputEvent = event as InputEvent;
       if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
-      } else if (composing) {
+      } else if (phase === "composing") {
         // Voice dictation / macOS Dictation / IMEs can deliver finalized non-composing
         // `input` (`insertText`, `insertReplacementText`, `insertFromDictation`, etc.)
         // before ProseMirror clears `view.composing` (or without firing `compositionend`).
@@ -306,9 +320,10 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         scheduleSettle();
       } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
         clearKeyGraceTimer();
+        if (phase === "key_grace") phase = "idle";
         syncBusyRef();
         flushBareKeySettle(inputView);
-      } else if ((pendingSettle || deferredMetas.size > 0) && keyGraceTimer === null && isDirectNonComposingTextInput(inputEvent, inputView)) {
+      } else if ((pendingSettle || deferredMetas.length > 0) && keyGraceTimer === null && isDirectNonComposingTextInput(inputEvent, inputView)) {
         flushBareKeySettle(inputView);
       }
       return false;
@@ -328,20 +343,18 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   };
 
   const destroy = () => {
-    destroyed = true;
-    composing = false;
-    settling = false;
+    phase = "destroyed";
     pendingSettle = false;
     staleViewComposing = false;
     clearSettleTimer();
     clearKeyGraceTimer();
-    deferredMetas.clear();
+    deferredMetas = [];
     syncBusyRef();
   };
 
   return {
     isBusy,
-    isComposing: () => composing,
+    isComposing: () => phase === "composing",
     enterComposition,
     scheduleSettle,
     settleNow,
@@ -352,15 +365,35 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   };
 }
 
-/** Dispatches a single combined ProseMirror transaction for all deferred IME meta entries. */
+/**
+ * Dispatches all deferred IME meta entries in exact arrival order. Consecutive
+ * entries with distinct keys are batched into one ProseMirror transaction; when
+ * a key repeats (e.g. `discussionsKey` receiving `{ discussions }` followed by
+ * `{ focused, read }`), a fresh transaction is dispatched so earlier payloads
+ * are never overwritten.
+ */
 export function dispatchDeferredImeMetas(
   view: EditorView,
-  deferredMetas: ReadonlyMap<unknown, unknown>,
+  deferredMetas: readonly DeferredImeMetaEntry[] | ReadonlyMap<unknown, unknown>,
 ): void {
-  if (view.isDestroyed || deferredMetas.size === 0) return;
+  if (view.isDestroyed) return;
+  const entries: readonly DeferredImeMetaEntry[] = Array.isArray(deferredMetas)
+    ? deferredMetas
+    : Array.from((deferredMetas as ReadonlyMap<unknown, unknown>).entries());
+  if (entries.length === 0) return;
   let tr = view.state.tr;
-  for (const [key, value] of deferredMetas) {
+  const batchKeys = new Set<unknown>();
+  for (const [key, value] of entries) {
+    if (batchKeys.has(key)) {
+      view.dispatch(tr);
+      if (view.isDestroyed) return;
+      tr = view.state.tr;
+      batchKeys.clear();
+    }
     tr = tr.setMeta(key as Parameters<typeof tr.setMeta>[0], value);
+    batchKeys.add(key);
   }
-  view.dispatch(tr);
+  if (batchKeys.size > 0) {
+    view.dispatch(tr);
+  }
 }

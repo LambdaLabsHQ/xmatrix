@@ -113,9 +113,6 @@ restoreTableScrollOffsets,
 toggleMarkdownTaskCheckbox,
 } from "./live-block-node-views";
 import {
-resolveOptimisticBlockBody,type OptimisticBlockBodyState
-} from "./live-block-draft-state";
-import {
 parseGoalCommandStatement
 } from "./repl-command-blocks";
 import { CrossSpaceReadCard,crossSpaceReadMetadata } from "./cross-space-read-card";
@@ -166,8 +163,11 @@ import { pageApi } from "@/lib/pages/page-client";
 import { QuestionnaireMessage,questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
-import { resolveBlockStreamView } from "./channel-block-stream-store";
-import { useBlockStreamEntry } from "./use-channel-live";
+import {
+  resolveBlockStreamView,
+  resolveLocalBlockCommitBody,
+} from "./channel-block-stream-store";
+import { ChannelBlockStreamContext, useBlockLocalCommit, useBlockStreamEntry } from "./use-channel-live";
 import {
 type InlineRowCursorDescriptor
 } from "./channel-attention-projection";
@@ -482,23 +482,7 @@ export const MessageRow = memo(function MessageRow({
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
   const [rebornSenderArmed, setRebornSenderArmed] = useState(false);
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
-  const [crdtCommittedBody, setCrdtCommittedBody] = useState<OptimisticBlockBodyState | null>(null);
-  useEffect(() => {
-    setCrdtCommittedBody(null);
-  }, [message.messageId]);
-  useEffect(() => {
-    if (!crdtCommittedBody) return;
-    if (
-      message.body.trim() === crdtCommittedBody.body.trim()
-      || (
-        crdtCommittedBody.entityVersion !== undefined
-        && message.entityVersion !== undefined
-        && message.entityVersion > crdtCommittedBody.entityVersion
-      )
-    ) {
-      setCrdtCommittedBody(null);
-    }
-  }, [crdtCommittedBody, message.body, message.entityVersion]);
+  const blockStreamStore = useContext(ChannelBlockStreamContext);
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -538,8 +522,9 @@ export const MessageRow = memo(function MessageRow({
   const identityShown = !writing || liveIdentityOpen;
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
-  // Unified `block_stream_v1` monotonic lattice overlay (single-writer DO truth).
+  // Unified `block_stream_v1` monotonic lattice + channel-scoped local commit overlay.
   const blockStreamEntry = useBlockStreamEntry(!liveEditActive ? message.messageId : undefined);
+  const blockLocalCommit = useBlockLocalCommit(message.messageId);
   const blockStreamView = resolveBlockStreamView(blockStreamEntry, message.entityVersion);
   const blockStreamHandoffBody = !blockStreamView
     && blockStreamEntry?.status === "persisted"
@@ -547,7 +532,7 @@ export const MessageRow = memo(function MessageRow({
     && message.body.length === 0
     ? blockStreamEntry.body
     : undefined;
-  const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
+  const optimisticCrdtBody = resolveLocalBlockCommitBody(blockLocalCommit, message);
   const rawMessageBody = blockStreamView?.text
     ?? blockStreamHandoffBody
     ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
@@ -1869,14 +1854,6 @@ export const MessageRow = memo(function MessageRow({
                     onAttachAttachments: (attachments) => Promise.resolve(
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
                     ),
-                    onCommitted: (committedBody, entityVersion) => {
-                      setCrdtCommittedBody({
-                        body: committedBody,
-                        entityVersion,
-                        baseEditedAt: message.editedAt,
-                        setAt: Date.now(),
-                      });
-                    },
                   }
                 : undefined}
               readGitHubFile={readGitHubFile}
@@ -1887,13 +1864,14 @@ export const MessageRow = memo(function MessageRow({
                 const hasEditAttachments = Boolean(meta.attachments?.length);
                 const hasEditSelections = Boolean(meta.selections?.length);
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
+                const targetChannelId = channel?.id ?? message.channelId;
                 let pending: void | Promise<void> = undefined;
                 if (meta.crdtFlushed) {
-                  if (trimmed) {
-                    setCrdtCommittedBody({
+                  if (trimmed && targetChannelId && message.messageId) {
+                    blockStreamStore?.recordLocalCommit({
+                      channelId: targetChannelId,
+                      blockId: message.messageId,
                       body: trimmed,
-                      baseEditedAt: message.editedAt,
-                      setAt: Date.now(),
                     });
                   }
                 } else if (
@@ -1903,11 +1881,15 @@ export const MessageRow = memo(function MessageRow({
                     || hasEditSelections
                   )
                 ) {
-                  if (effectiveBody.trim()) {
-                    setCrdtCommittedBody({
+                  const commitToken = effectiveBody.trim() && targetChannelId && message.messageId
+                    ? `http:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+                    : undefined;
+                  if (commitToken && targetChannelId && message.messageId) {
+                    blockStreamStore?.recordLocalCommit({
+                      channelId: targetChannelId,
+                      blockId: message.messageId,
                       body: effectiveBody,
-                      baseEditedAt: message.editedAt,
-                      setAt: Date.now(),
+                      token: commitToken,
                     });
                   }
                   const editResult = onEdit(message, effectiveBody, {
@@ -1918,7 +1900,9 @@ export const MessageRow = memo(function MessageRow({
                   });
                   if (editResult && typeof (editResult as Promise<void>).then === "function") {
                     pending = (editResult as Promise<void>).catch((err) => {
-                      setCrdtCommittedBody((current) => (current?.body === effectiveBody ? null : current));
+                      if (commitToken && message.messageId) {
+                        blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
+                      }
                       throw err;
                     });
                   } else {

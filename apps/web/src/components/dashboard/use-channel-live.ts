@@ -2,7 +2,12 @@
 
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import { isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
-import type { BlockStreamEntry, BlockStreamNewRowRef, ChannelBlockStreamStore } from "./channel-block-stream-store";
+import type {
+  BlockStreamEntry,
+  BlockStreamNewRowRef,
+  ChannelBlockStreamStore,
+  LocalBlockCommitEntry,
+} from "./channel-block-stream-store";
 import type { ChannelLive } from "./channel-live";
 import type { InstanceLiveProgress } from "./instance-live-state";
 import type { InstanceLiveStore } from "./instance-live-store";
@@ -80,5 +85,13 @@ export function useBlockStreamEntry(blockId: string | undefined): BlockStreamEnt
   const store = useContext(ChannelBlockStreamContext);
   const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
   const snapshot = useCallback(() => (store && blockId ? store.entry(blockId) : undefined), [store, blockId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Channel-scoped local commit checkpoint for one block (survives `<Virtuoso>` unmount/remount). */
+export function useBlockLocalCommit(blockId: string | undefined): LocalBlockCommitEntry | undefined {
+  const store = useContext(ChannelBlockStreamContext);
+  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const snapshot = useCallback(() => (store && blockId ? store.localCommit(blockId) : undefined), [store, blockId]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

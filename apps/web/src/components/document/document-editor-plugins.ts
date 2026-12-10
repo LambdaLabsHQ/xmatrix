@@ -383,10 +383,14 @@ function cursorActivity(awareness: Awareness): Plugin {
   return new Plugin({
     view: (view) => {
       const changed = ({ updated, added }: { updated: number[]; added: number[] }) => {
+        if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
         for (const clientId of [...added, ...updated]) {
           for (const cursor of view.dom.querySelectorAll<HTMLElement>(`.ProseMirror-yjs-cursor[data-client="${clientId}"]`)) {
             cursor.classList.remove("is-active");
-            requestAnimationFrame(() => cursor.classList.add("is-active"));
+            requestAnimationFrame(() => {
+              if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
+              cursor.classList.add("is-active");
+            });
           }
         }
       };
@@ -763,7 +767,7 @@ interface RemoteChange {
   readonly at: number;
 }
 
-const remoteChangesKey = new PluginKey<DecorationSet>("document-remote-changes");
+export const remoteChangesKey = new PluginKey<DecorationSet>("document-remote-changes");
 
 type RemoteUser = { color?: string; kind?: string };
 

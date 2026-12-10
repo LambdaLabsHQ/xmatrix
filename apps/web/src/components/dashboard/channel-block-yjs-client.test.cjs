@@ -779,11 +779,19 @@ test("ChannelBlockYjsSession buffers local edits written while awaitingEpochChec
     assert.equal(sockets[1].sent.length, 0);
 
     // Voice/typing edit lands during the awaitingEpochCheck window before the session notice arrives.
+    let imeActive = true;
+    session.bindComposingGate(() => imeActive);
     session.doc.transact(() => {
       const text = session.fragment.get(0).get(0);
       text.insert(text.length, "，语音补充内容");
     }, ySyncPluginKey);
     assert.equal(sockets[1].sent.length, 0, "must buffer updates until epoch check passes");
+
+    // IME settling while awaitingEpochCheck is STILL true must NEVER leak raw Yjs updates before epoch verification!
+    imeActive = false;
+    session.flushPendingIfReady();
+    session.setComposing(false);
+    assert.equal(sockets[1].sent.length, 0, "must NOT flush buffered updates before crdtEpoch is confirmed");
 
     // Server confirms the same crdtEpoch; session must send SyncStep1 AND flush buffered updates.
     syncWithServer(sockets[1], serverDoc, "epoch-same");
@@ -792,6 +800,29 @@ test("ChannelBlockYjsSession buffers local edits written while awaitingEpochChec
       "第一段正文，语音补充内容",
       "buffered edit during awaitingEpochCheck must converge onto server Y.Doc",
     );
+  } finally {
+    session.destroy({ drainFlush: false });
+    serverDoc.destroy();
+  }
+});
+
+test("ChannelBlockYjsSession persistent listeners survive park() and deliver Hub committed notices to channel store", async () => {
+  const { serverDoc, socket, session } = await openSyncedBlockSession("blk-park-commit", "旧正文");
+  const persistentCommits = [];
+  const ephemeralEvents = [];
+  try {
+    session.onPersistent((event) => {
+      if (event.type === "committed") persistentCommits.push(event);
+    });
+    session.on((event) => ephemeralEvents.push(event.type));
+    assert.equal(session.flush({ notifyAgents: false, reason: "blur" }), true);
+    session.park();
+
+    // Ephemeral editor listener is cleared on park(), but persistent pool/channel listener stays attached.
+    socket.receiveBinary(encodeNotice({ type: "committed", body: "新正文", entityVersion: 4 }));
+    assert.equal(ephemeralEvents.length, 0);
+    assert.deepEqual(persistentCommits, [{ type: "committed", body: "新正文", entityVersion: 4 }]);
+    assert.equal(session.hasPendingFlush, false);
   } finally {
     session.destroy({ drainFlush: false });
     serverDoc.destroy();

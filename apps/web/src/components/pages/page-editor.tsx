@@ -31,7 +31,13 @@ import {
 } from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
-import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
+import { remoteChangesKey } from "@/components/document/document-editor-plugins";
+import {
+  createDocumentImeGuard,
+  dispatchDeferredImeMetas,
+  flushViewDomObserver,
+  type DocumentImeGuard,
+} from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar } from "@/components/document/document-selection-toolbar";
 import { DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
@@ -72,6 +78,7 @@ import {
   type PageInlineCommentHandlers,
 } from "./page-inline-comments";
 import { insertReference, triggersKey, type PageTrigger } from "./page-triggers";
+import { syntaxKey } from "./page-editor-syntax";
 import type { WriteAgent } from "./page-writers";
 import { instanceMention, type PageInstance } from "./page-instances";
 import {
@@ -117,7 +124,7 @@ interface Toolbar {
   marks: Record<SelectionFormatMark, boolean>;
 }
 
-function readToolbar(view: EditorView): Toolbar {
+function readToolbar(view: EditorView, composing = view.composing): Toolbar {
   const { state } = view;
   const { from, to, empty } = state.selection;
   const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
@@ -129,7 +136,7 @@ function readToolbar(view: EditorView): Toolbar {
     empty,
     inTable: isInTable(state),
     focused: view.hasFocus(),
-    composing: view.composing,
+    composing,
     whollyInCodeBlock: selCtx.whollyInCodeBlock,
     hasInlineCodeMark: selCtx.hasInlineCodeMark,
     quoteLen: selCtx.quoteLen,
@@ -509,10 +516,9 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     view.current?.dispatch(view.current.state.tr.setMeta("placeholder", placeholder));
   }, [placeholder]);
   const editable = useRef(canEdit);
-  const imeBusyRef = useRef(false);
+  const imeGuardRef = useRef<DocumentImeGuard | null>(null);
   const lastAppliedEditableRef = useRef<boolean | null>(null);
   const pendingEditableSyncRef = useRef<boolean | null>(null);
-  editable.current = canEdit;
   const blockChange = useRef(onBlockChange);
   blockChange.current = onBlockChange;
   const blocksChange = useRef(onBlocks);
@@ -814,7 +820,63 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   sessionChanges.current = onChanges;
   useEffect(() => {
     if (!host.current) return;
+    const PAGE_DEFERRABLE_IME_KEYS: readonly unknown[] = [
+      yCursorPluginKey,
+      discussionsKey,
+      pageInlineCommentsKey,
+      programsKey,
+      referencesKey,
+      remoteChangesKey,
+      suggestionsKey,
+      syntaxKey,
+      "placeholder",
+    ];
+    let editorRef: EditorView | null = null;
+    const clearComposingPlaceholderAttr = (activeView: EditorView | null) => {
+      if (activeView && !activeView.isDestroyed) {
+        delete activeView.dom.dataset.composing;
+      }
+    };
+    const syncAfterIme = (activeView: EditorView) => {
+      clearComposingPlaceholderAttr(activeView);
+      if (pendingEditableSyncRef.current !== null && !activeView.isDestroyed) {
+        const nextEditable = pendingEditableSyncRef.current;
+        pendingEditableSyncRef.current = null;
+        if (lastAppliedEditableRef.current !== nextEditable) {
+          editable.current = nextEditable;
+          lastAppliedEditableRef.current = nextEditable;
+          activeView.setProps({ editable: () => nextEditable });
+          activeView.dom.dataset.editable = nextEditable ? "true" : "false";
+        }
+      }
+      if (!activeView.isDestroyed) {
+        showToolbar(readToolbar(activeView, imeGuard.isBusy(activeView)));
+      }
+      if (pageFieldRef.current) {
+        if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+        else pageComposerCompletionRef.current.setCursor(-1);
+      }
+    };
+    const imeGuard = createDocumentImeGuard({
+      getView: () => editorRef,
+      onEnterComposition: () => {
+        if (!editorRef || editorRef.isDestroyed) return;
+        const at = editorRef.domAtPos(editorRef.state.selection.from).node;
+        const line = (at instanceof Element ? at : at.parentElement)?.closest(".page-placeholder");
+        if (line && editorRef.dom.contains(line)) {
+          editorRef.dom.dataset.composing = "";
+        }
+      },
+      onBareImeKeySettled: syncAfterIme,
+      onSettled: (activeView, deferredMetas) => {
+        dispatchDeferredImeMetas(activeView, deferredMetas);
+        syncAfterIme(activeView);
+      },
+    });
+    imeGuardRef.current = imeGuard;
+
     const handleKeyDown = (_view: EditorView, event: KeyboardEvent) => {
+      if (imeGuard.isBusy(_view)) return false;
       // As in Google Docs: ⌘⌥M comments on the selection, or on the caret's paragraph.
       if (event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && openComment(_view, true)) return true;
       const trigger = menu.current.trigger;
@@ -854,34 +916,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       lastBlocks = key;
       blocksChange.current?.(blocks);
     };
-    const PAGE_DEFERRABLE_IME_KEYS: readonly unknown[] = [
-      yCursorPluginKey, discussionsKey, pageInlineCommentsKey, programsKey, referencesKey, suggestionsKey, "placeholder",
-    ];
-    let editorRef: EditorView | null = null;
-    const syncAfterIme = (activeView: EditorView) => {
-      if (pendingEditableSyncRef.current !== null && !activeView.isDestroyed) {
-        const nextEditable = pendingEditableSyncRef.current;
-        pendingEditableSyncRef.current = null;
-        if (lastAppliedEditableRef.current !== nextEditable) {
-          lastAppliedEditableRef.current = nextEditable;
-          activeView.setProps({ editable: () => nextEditable });
-          activeView.dom.dataset.editable = nextEditable ? "true" : "false";
-        }
-      }
-      if (pageFieldRef.current) {
-        if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
-        else pageComposerCompletionRef.current.setCursor(-1);
-      }
-    };
-    const imeGuard = createDocumentImeGuard({
-      getView: () => editorRef,
-      busyRef: imeBusyRef,
-      onBareImeKeySettled: syncAfterIme,
-      onSettled: (activeView, deferredMetas) => {
-        dispatchDeferredImeMetas(activeView, deferredMetas);
-        syncAfterIme(activeView);
-      },
-    });
 
     const editor = new EditorView(host.current, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
@@ -923,7 +957,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           const nextDoc = this.state.doc;
           startTransition(() => setDrawn({ view: this, doc: nextDoc }));
         }
-        const next = readToolbar(this);
+        const next = readToolbar(this, imeGuard.isBusy(this));
         if (triggerKey(next.trigger) !== triggerKey(menu.current.trigger)) {
           menu.current.index = 0;
           setMenuIndex(0);
@@ -962,11 +996,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           return false;
         },
         ...imeGuard.domEvents,
-        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused)); return false; },
+        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused))); return false; },
         blur: (blurred, event) => {
           // Leaving for the page's own menus keeps them open.
           if (frame.current?.contains(event.relatedTarget as Node | null)) return false;
-          showToolbar(readToolbar(blurred));
+          imeGuard.settleNow(blurred);
+          showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred)));
           return false;
         },
         click: (current, event) => {
@@ -997,7 +1032,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     view.current = editor;
     lastAppliedEditableRef.current = editable.current;
     pendingEditableSyncRef.current = null;
-    imeBusyRef.current = false;
     const adapter: ComposerField = {
       element: editor.dom,
       get value() {
@@ -1036,7 +1070,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     };
     pageFieldRef.current = adapter;
     setDrawn({ view: editor, doc: editor.state.doc });
-    showToolbar(readToolbar(editor));
+    showToolbar(readToolbar(editor, imeGuard.isBusy(editor)));
     readBlocks(editor);
     const resized = new ResizeObserver(() => measure());
     resized.observe(editor.dom);
@@ -1050,6 +1084,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         flushViewDomObserver(editor);
       }
       imeGuard.destroy();
+      if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       pendingEditableSyncRef.current = null;
       resized.disconnect();
       session.awareness.off("change", measure);
@@ -1216,10 +1251,11 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     // `NEW_PAGE_ID -> pageId` materialization never toggles contenteditable mid-composition.
     const current = view.current;
     if (!current || lastAppliedEditableRef.current === canEdit) return;
-    if (imeBusyRef.current || current.composing) {
+    if (imeGuardRef.current?.isBusy(current) ?? current.composing) {
       pendingEditableSyncRef.current = canEdit;
       return;
     }
+    editable.current = canEdit;
     lastAppliedEditableRef.current = canEdit;
     current.setProps({ editable: () => canEdit });
     current.dom.dataset.editable = canEdit ? "true" : "false";
