@@ -4,7 +4,7 @@ import {
   type PageAwareness, type PageBlame, type PageBriefingRead, type PageComment, type PageCommentReply, type PageCommentStatus,
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
-  type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
+  type PageLink, type PageLatestResult, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
   type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
 } from "@xmatrix/protocol";
 
@@ -14,7 +14,7 @@ export type { ChannelSharingState };
 export type PublicPagePresentRow = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
 export type {
-  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
+  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLatestResult, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
   PageRevisionMoment, PageSummary, PageTreeActivity, PageTreeAgent,
 };
 import { xmatrixApiRequest } from "@/lib/query/api-client";

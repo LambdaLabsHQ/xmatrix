@@ -155,13 +155,16 @@ test.describe("a phone's list rows", () => {
     expect(pageMeasure.title).toEqual(phone.title);
     expect(pageMeasure.meta).toEqual(phone.meta);
     await expect(pageRow.locator(".app-list-row-meta")).toHaveText(/^Edited /u);
-    // The page's icon on the line, the chevron hanging left of it; when the page last
-    // changed at the line's end. A touch screen has no hover, so the row's own
-    // + is not drawn there: a long press on the row offers it instead.
+    // In default Recent view, the page's icon sits on the content line with no tree chevron,
+    // and its timestamp aligns to the line's end. Switching to Tree hangs the expand chevron left of it.
     await expect(pageRow.getByRole("button", { name: "New sub-page" })).toBeHidden();
     expect((await edges(pageRow.locator(".app-page-row-title-line svg").first())).left).toBeCloseTo(line.start, 0);
-    expect((await edges(pageRow.locator(":scope > button svg").first())).right).toBeLessThanOrEqual(line.start);
     expect((await edges(pageRow.locator(".app-channel-row-time"), { text: true })).right).toBeCloseTo(line.end, 0);
+    await page.getByTestId("page-list").getByTestId("memory-view-tree").click();
+    const treeRow = page.getByTestId("page-list").locator(".app-page-row", { hasText: "Home" });
+    await expect(treeRow.locator(":scope > button.app-page-row-chevron")).toBeAttached();
+    expect((await edges(treeRow.locator(":scope > button svg").first())).right).toBeLessThanOrEqual(line.start);
+    await page.getByTestId("page-list").getByTestId("memory-view-recent").click();
 
     // Agents renders the avatar matrix aligned to the content line.
     await dock.getByRole("button", { name: "Agents" }).tap();
