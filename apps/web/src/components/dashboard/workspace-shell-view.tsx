@@ -110,7 +110,7 @@ import { channelHasWorkInHand } from "./workspace-shell-chrome";
 import { useBrowserBackEntry, useSystemBackHandler } from "./use-system-back";
 import { useMobileListTransition } from "./use-mobile-list-transition";
 import { DockTabSlideLayer, MobileListTransitionLayer, SlidingCreateFab, SlidingMobileTabDock } from "./mobile-transition-layers";
-import { resolveMobileDockVisibility } from "./mobile-dock-policy";
+import { resolveIosThermalPolicy, resolveMobileDockVisibility } from "./mobile-dock-policy";
 import { useDockTabSlide } from "./use-dock-tab-slide";
 import { closeViewSelection } from "./url-query-state";
 import { ConnectionStatus } from "./connection-status";
@@ -118,7 +118,6 @@ import { DiagnosticsConsentPrompt } from "./diagnostics-consent-prompt";
 import { markStartup, reportStartupTiming, STARTUP_REPORT_SETTLE_MS } from "@/lib/startup-timing";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { Loader2, Maximize2, X } from "lucide-react";
-import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import {
   decideSpaceJoinRequest,
   spaceJoinRequestsQueryOptions,
@@ -1474,6 +1473,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
 
   useEffect(() => {
     if (!isIOSNativeShell || !desktopBridge?.setMobileTabState) return;
+    const allowNativeStatusPulse = resolveIosThermalPolicy({
+      wsPushLive: true,
+      paneActive: iosNativeDockVisible,
+      requestedClockMs: 5_000,
+    }).allowDecorativeIdleAnimation;
     void desktopBridge
       .setMobileTabState({
         visible: iosNativeDockVisible,
@@ -1484,7 +1488,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             ? "messages"
             : isFleetView(view) ? "status" : view),
         spaceId: currentSpaceId,
-        statusLive,
+        // Suppress continuous 30Hz CABasicAnimation mask inside iOS 26 Liquid Glass UITabBar
+        // on all installed iOS builds (prevents idle Metal glass re-compositing heat).
+        statusLive: statusLive && allowNativeStatusPulse,
         // Omit identity while auth is unresolved; null explicitly means signed out.
         ...(!loading ? { userId: user?.id ?? null } : {}),
       })
@@ -3161,7 +3167,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {desktopFrameClass === "xmatrix-desktop-windows" && (
           <div className="app-windows-caption-band" aria-hidden="true" />
         )}
-        <LiquidGlassFilter />
         <div className="app-ambient pointer-events-none fixed inset-0" />
         {!isMobileViewport && !companion && (
           <WorkspaceRail

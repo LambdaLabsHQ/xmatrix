@@ -6,6 +6,7 @@ import {
   upsertByKey,
   type StreamEmit,
 } from "@xmatrix/protocol";
+import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 
 export interface ChannelFrameStreamConfig<TRecord> {
   /** Validates and extracts a typed record for the focused `channelId`, or returns `undefined`. */
@@ -48,11 +49,50 @@ export function createChannelFrameStream<TRecord>(
   let channelId: string | null = null;
   let current: readonly TRecord[] = EMPTY_RECORDS;
   let pruneTimer: ReturnType<typeof setTimeout> | null = null;
+  let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastNotifiedAt = -Infinity;
 
   function clearPruneTimer(): void {
     if (pruneTimer !== null) {
       clearTimeout(pruneTimer);
       pruneTimer = null;
+    }
+  }
+
+  function clearNotifyTimer(): void {
+    if (notifyTimer !== null) {
+      clearTimeout(notifyTimer);
+      notifyTimer = null;
+    }
+  }
+
+  function flushNotify(): void {
+    clearNotifyTimer();
+    lastNotifiedAt = now();
+    for (const notify of listeners) notify();
+  }
+
+  function scheduleNotify(immediate: boolean): void {
+    if (listeners.size === 0) return;
+    if (immediate || typeof window === "undefined") {
+      flushNotify();
+      return;
+    }
+    const coalesceMs = resolveIosThermalPolicy({
+      wsPushLive: true,
+      paneActive: !document.hidden,
+      requestedClockMs: 5_000,
+    }).streamCoalesceMs;
+    const elapsed = now() - lastNotifiedAt;
+    if (elapsed >= coalesceMs) {
+      flushNotify();
+      return;
+    }
+    if (notifyTimer === null) {
+      notifyTimer = setTimeout(() => {
+        notifyTimer = null;
+        flushNotify();
+      }, Math.max(1, coalesceMs - elapsed));
     }
   }
 
@@ -64,11 +104,11 @@ export function createChannelFrameStream<TRecord>(
     const delay = Math.max(50, soonest - now() + 25);
     pruneTimer = setTimeout(() => {
       pruneTimer = null;
-      commit(current);
+      commit(current, true);
     }, delay);
   }
 
-  function commit(next: readonly TRecord[]): void {
+  function commit(next: readonly TRecord[], immediate = false): void {
     const pruned = config.isAlive
       ? filterRecords(next, (record) => config.isAlive!(record, now()))
       : next;
@@ -78,7 +118,7 @@ export function createChannelFrameStream<TRecord>(
     }
     current = pruned.length === 0 ? EMPTY_RECORDS : pruned;
     schedulePrune();
-    for (const notify of listeners) notify();
+    scheduleNotify(immediate);
   }
 
   const buildPipe = (targetChannelId: string): StreamEmit<unknown> =>
@@ -99,18 +139,20 @@ export function createChannelFrameStream<TRecord>(
       if (nextChannelId === channelId) return;
       channelId = nextChannelId;
       pushFrame = nextChannelId ? buildPipe(nextChannelId) : null;
-      commit(EMPTY_RECORDS);
+      clearNotifyTimer();
+      commit(EMPTY_RECORDS, true);
     },
     clear(): void {
       channelId = null;
       pushFrame = null;
-      commit(EMPTY_RECORDS);
+      clearNotifyTimer();
+      commit(EMPTY_RECORDS, true);
     },
     prune(): void {
-      commit(current);
+      commit(current, true);
     },
     transform(fn: (records: readonly TRecord[]) => readonly TRecord[]): void {
-      commit(fn(current));
+      commit(fn(current), true);
     },
     subscribe(listener: () => void): () => void {
       listeners.add(listener);

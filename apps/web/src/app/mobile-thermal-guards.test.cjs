@@ -111,4 +111,25 @@ test("mobile GPU/thermal boundaries stay off Android SVG lens, 24px mobile blur 
   const shellView = read("components/dashboard/workspace-shell-view.tsx");
   assert.doesNotMatch(shellView, /\[&\[inert\]_\*\]/u, "mobile dock panes must not apply universal [inert] * restyle selectors");
   assert.match(shellView, /\(\(canDockDesktopDetails && desktopDetailsOpen\) \|\| mobileChannelDetailsOpen\)/u, "ChannelDetails must stay gated by canDockDesktopDetails on mobile viewports");
+  assert.doesNotMatch(shellView, /<LiquidGlassFilter/u, "WorkspaceShellView must not mount a duplicate <LiquidGlassFilter /> (already in site-document.tsx)");
+  assert.doesNotMatch(read("components/dashboard/workspace-channel-sidebar.tsx"), /<LiquidGlassFilter/u, "StartupShell must not mount a duplicate <LiquidGlassFilter />");
+});
+
+test("iOS WKWebView thermal boundaries eliminate backdrop blur, idle 120Hz animations, redundant HTTP polls, and native 30Hz UITabBar animations", () => {
+  const globals = read("app/globals.css");
+  assert.doesNotMatch(globals, /blur\(18px\)/u, "globals.css must not keep legacy 18px backdrop-filter blur rules");
+  assert.doesNotMatch(globals, /blur\(8px\)/u, "globals.css must not force 8px backdrop-filter blur on mobile sidebar");
+
+  const materials = read("app/themes/materials.css");
+  assert.match(materials, /html\[data-desktop-platform="ios"\]\s*\{[\s\S]*--app-liquid-backdrop-filter:\s*none;/u, "materials.css must zero glass blur tokens on iOS");
+  assert.match(materials, /html\[data-desktop-platform="ios"\]\s+\.xmatrix-app\.xmatrix-app\.xmatrix-app\.xmatrix-app\.xmatrix-app-shell\s+:is\([\s\S]*backdrop-filter:\s*none\s*!important;/u, "materials.css must override backdrop-filter to none on iOS");
+  assert.match(materials, /html\[data-desktop-platform="ios"\]\s+\.xmatrix-app\s+:is\([\s\S]*\.app-live-doing[\s\S]*animation:\s*none\s*!important;/u, "materials.css must disable passive infinite 120Hz animations on iOS");
+
+  assert.match(read("components/dashboard/channel-history-read.ts"), /resolveIosThermalPolicy\([\s\S]*wsPushLive:\s*relaySocketLive\(\)/u, "channel-history-read must skip 30s HTTP fallback polls when WS push is connected");
+  assert.match(read("components/dashboard/composer-hints.ts"), /resolveIosThermalPolicy\(/u, "composer-hints must disable 4s hint rotation timers on iOS and inactive panes");
+  assert.match(read("components/dashboard/agent-work-intent.tsx"), /resolveIosThermalPolicy\(/u, "useNow must enforce the Z3-proved iOS clock floor");
+  assert.match(read("components/dashboard/channel-frame-stream.ts"), /streamCoalesceMs/u, "channel-frame-stream must coalesce burst notifications per thermal policy");
+  assert.doesNotMatch(read("components/dashboard/bring-agents-in.tsx"), /useNow\(1_000\);/u, "BringAgentsIn must gate its 1s timer on active setup intent");
+
+  assert.match(read("components/dashboard/workspace-shell-view.tsx"), /statusLive:\s*statusLive\s*&&\s*allowNativeStatusPulse/u, "WorkspaceShellView must suppress native UITabBar 30Hz status pulse animation on iOS via Z3-proved thermal policy");
 });

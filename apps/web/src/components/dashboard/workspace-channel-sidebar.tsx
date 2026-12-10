@@ -153,7 +153,6 @@ import {
   Waves,
   } from "lucide-react";
 
-import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 
 import { LiquidGlassPill } from "@/components/ui/material-surfaces";
 import { mobileChatTimeLabel } from "./time-display";
@@ -1266,7 +1265,6 @@ export function StartupShell({
       {desktopFrameClass === "xmatrix-desktop-windows" && (
         <div className="app-windows-caption-band" aria-hidden="true" />
       )}
-      <LiquidGlassFilter />
       <div className="app-ambient pointer-events-none fixed inset-0" />
       {showMobileTabDock && <MobileTabDock activeView={dockView} disabled onChangeView={inert} />}
       {/* Rail and sidebar keep the desktop silhouette so the signed-in

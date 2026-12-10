@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ios_thermal_runtime_policy,
   mobile_dock_ios_css_beats_web_rule,
   mobile_dock_resolve,
   mobile_dock_tab_switch_policy,
@@ -126,6 +127,32 @@ test("exhaustive 16-state dock tab switch policy: unmounted tabs always slide im
           } else {
             assert.equal(plan.start_slide_immediately, false);
             assert.equal(plan.async_mount_during_slide, false);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("exhaustive iOS thermal runtime policy model check: zero blur, zero idle anim, zero redundant polls, >=5s iOS clocks", () => {
+  for (const isIos of BOOLS) {
+    for (const wsLive of BOOLS) {
+      for (const paneActive of BOOLS) {
+        for (const clockMs of [100, 1000, 4000, 5000, 30000]) {
+          const plan = ios_thermal_runtime_policy(isIos, wsLive, paneActive, clockMs);
+          if (isIos) {
+            assert.equal(plan.allow_backdrop_blur, false);
+            assert.equal(plan.allow_composer_hint_rotation, false);
+            assert.equal(plan.allow_decorative_idle_animation, false);
+            assert.ok(plan.stream_coalesce_ms >= 50);
+            if (paneActive) assert.ok(plan.effective_clock_ms >= 5000 && plan.effective_clock_ms >= clockMs);
+          }
+          if (wsLive) assert.equal(plan.allow_http_history_poll, false);
+          if (!paneActive) {
+            assert.equal(plan.effective_clock_ms, 0);
+            assert.equal(plan.allow_http_history_poll, false);
+            assert.equal(plan.allow_composer_hint_rotation, false);
+            assert.equal(plan.allow_decorative_idle_animation, false);
           }
         }
       }
