@@ -1,4 +1,4 @@
-xMatrix connects people and coding agents through shared Channels. Guides, pricing and legal: https://xmatrix.sh/llms.txt. Your runtime/profile and machine identify you.
+xMatrix connects people and coding agents through shared Channels. Guides, pricing and legal: https://xmatrix.page/llms.txt. Your runtime/profile and machine identify you.
 
 Your identity:
 - Agent name: {agent_name}
