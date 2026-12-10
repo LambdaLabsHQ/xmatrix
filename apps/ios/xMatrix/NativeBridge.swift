@@ -54,6 +54,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         window.webkit.messageHandlers.xmatrixNative.postMessage({ id, method, payload });
       });
 
+      // One-way fire-and-forget post for high-frequency state sync (tab bar, badge):
+      // avoids Promise tracking and redundant Swift -> JS evaluateJavaScript round-trips.
+      const post = (method, payload) => {
+        window.webkit.messageHandlers.xmatrixNative.postMessage({ method, payload });
+        return Promise.resolve();
+      };
+
       const disabledUpdateStatus = () => ({
         state: "disabled",
         enabled: false,
@@ -89,7 +96,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         applePurchases: (payload) => invoke("applePurchases", payload),
         appleFinish: (transactionId) => invoke("appleFinish", { transactionId }),
         appleManage: () => invoke("appleManage"),
-        setBadge: (state) => invoke("setBadge", { count: typeof state === "number" ? state : (state?.mentionCount ?? 0) }),
+        setBadge: (state) => post("setBadge", { count: typeof state === "number" ? state : (state?.mentionCount ?? 0) }),
         setTitle: () => Promise.resolve(),
         getNotificationSettings: () => invoke("getNotificationSettings"),
         requestNotifications: () => invoke("requestNotifications"),
@@ -106,7 +113,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         nativeAttachmentOpenPanel: true,
         checkCliInstalled: () => invoke("checkCliInstalled"),
         openCliInstall: () => invoke("openCliInstall"),
-        setMobileTabState: (state) => invoke("setMobileTabState", state),
+        setMobileTabState: (state) => post("setMobileTabState", state),
         onMobileTabChange: (listener) => {
           mobileTabListeners.add(listener);
           return () => mobileTabListeners.delete(listener);
@@ -140,20 +147,30 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         guard
             let body = message.body as? [String: Any],
-            let id = body["id"] as? String,
             let method = body["method"] as? String
         else {
             return
         }
 
+        let id = body["id"] as? String
         let payload = body["payload"] as? [String: Any]
+        if id == nil {
+            guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" else {
+                return
+            }
+            Task { @MainActor in
+                _ = try? await handle(method: method, payload: payload)
+            }
+            return
+        }
+        guard let requestId = id else { return }
 
         Task { @MainActor in
             do {
                 let result = try await handle(method: method, payload: payload)
-                resolve(id: id, ok: true, value: result)
+                resolve(id: requestId, ok: true, value: result)
             } catch {
-                resolve(id: id, ok: false, value: Self.failurePayload(error))
+                resolve(id: requestId, ok: false, value: Self.failurePayload(error))
             }
         }
     }

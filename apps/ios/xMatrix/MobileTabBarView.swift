@@ -31,6 +31,13 @@ extension Notification.Name {
     static let xmatrixBackSwipeFollow = Notification.Name("xmatrixBackSwipeFollow")
 }
 
+extension NotificationCenter {
+    func observeThermalAndPowerState(_ observer: Any, selector: Selector) {
+        addObserver(observer, selector: selector, name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        addObserver(observer, selector: selector, name: .NSProcessInfoPowerStateDidChange, object: nil)
+    }
+}
+
 private func screenMetricCacheKey(prefix: String, screenSize: CGSize, scale: CGFloat) -> String? {
     guard screenSize.width > 0, screenSize.height > 0, scale > 0 else { return nil }
     let short = Int(min(screenSize.width, screenSize.height).rounded())
@@ -292,6 +299,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.observeThermalAndPowerState(self, selector: #selector(handleThermalOrPowerStateChanged))
 
         // This controller is layered over the web view only to host the
         // system tab bar. It deliberately has no child content controller:
@@ -492,12 +500,38 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
         applyStatusPulse()
     }
 
+    @objc private func handleThermalOrPowerStateChanged() {
+        applyStatusPulse()
+    }
+
+    /// Defense-in-depth thermal/power gate: never attach a 30 Hz rasterized
+    /// gradient animation inside iOS 26 Liquid Glass under Low Power Mode or
+    /// elevated thermal pressure.
+    static func shouldAnimateStatusPulse(
+        appActive: Bool,
+        visible: Bool,
+        statusLive: Bool,
+        reduceMotion: Bool,
+        lowPowerMode: Bool,
+        thermalState: ProcessInfo.ThermalState
+    ) -> Bool {
+        appActive && visible && statusLive && !reduceMotion && !lowPowerMode && thermalState == .nominal
+    }
+
     /// While an Agent works, a break runs along the Status line left to right,
     /// the web dock's pulse. UITabBar takes no animation for an item, so the
     /// break is a mask swept over the item's symbol; if UIKit's layout hides
     /// the symbol from us, the line just stays whole.
     private func applyStatusPulse(platter: UIView? = nil) {
-        let live = appActive && mobileTabState.visible && mobileTabState.statusLive && !UIAccessibility.isReduceMotionEnabled
+        let info = ProcessInfo.processInfo
+        let live = Self.shouldAnimateStatusPulse(
+            appActive: appActive,
+            visible: mobileTabState.visible,
+            statusLive: mobileTabState.statusLive,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled,
+            lowPowerMode: info.isLowPowerModeEnabled,
+            thermalState: info.thermalState
+        )
         if !live && !pulseAttached {
             return
         }
@@ -610,6 +644,8 @@ private final class TabBarPassthroughView: UIView {
 /// whenever it changes rather than when someone happens to ask; a hidden
 /// dock still keeps this view in the window and laid out.
 private final class DisplayCornerReader: UIView {
+    private var lastMeasuredBounds: CGRect = .zero
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
@@ -638,10 +674,13 @@ private final class DisplayCornerReader: UIView {
     private func reportRadius() {
         guard window != nil else { return }
         guard #available(iOS 26.0, *) else { return }
+        if lastMeasuredBounds.equalTo(bounds) && DisplayCorner.radius > 1 { return }
         let radius = effectiveRadius(corner: .bottomLeft)
         // 0 means "not resolved yet" as often as "square corners"; a square
         // display needs no report, since the web floor already applies.
-        guard radius > 1, abs(radius - DisplayCorner.radius) > 0.5 else { return }
+        guard radius > 1 else { return }
+        lastMeasuredBounds = bounds
+        guard abs(radius - DisplayCorner.radius) > 0.5 else { return }
         DisplayCorner.record(radius, for: window?.windowScene?.screen)
         NotificationCenter.default.post(name: .xmatrixDisplayCornerRadiusChanged, object: nil)
     }
