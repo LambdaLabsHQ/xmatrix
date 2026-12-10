@@ -812,7 +812,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel. On multi-step work, post one structured progress block after your first 1–2 checks (`⟦doc edit:self⟧` or `⟦doc under:#seq⟧`) and synthesize current truth in place on milestones — prefer `⟦doc patch:self⟧` / `patch:#seq` (or retain prior problem diagnosis, root cause, and decisions when using `⟦doc edit:self⟧` / `edit:#seq` while replacing transient status in place; neither overwrite analysis with status-only text nor append a chronological log; `⟦status⟧` is cursor-only and never persists in the document); finish with a reader-complete `final` block (e.g. `⟦doc patch:self final⟧`, `⟦doc edit:self final⟧`, `⟦doc patch:#seq final⟧`, or `⟦doc edit:#seq final⟧`). Bare `⟦doc⟧` without a target is rejected. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel (`⟦status⟧` is cursor-only). Keep the Channel document current for the reader in place (`patch:self` / `edit:self` or `#seq`) as work unfolds, and mark `final` when complete (bare `⟦doc⟧` without a target is rejected). Check your next input's receipt list before resending; do not execute the task again to resend its reply."
             ));
         }
         Some(format!(

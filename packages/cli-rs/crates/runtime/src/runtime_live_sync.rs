@@ -204,7 +204,7 @@ impl LiveSyncWatchdog {
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
-                "[xMatrix live-sync] Your previous assistant text was outside `⟦doc …⟧`, so people in the Channel could not see it. Post or evolve your living progress block in place with `⟦doc patch:self⟧` or `⟦doc edit:self⟧ … ⟦/doc⟧` (keeping earlier problem diagnosis and key findings intact; or use `⟦doc under:#seq⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] Your previous text was outside `⟦doc …⟧`, so people in the Channel could not see it. If it belongs in the Channel document, write or update it in place with `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
                     .to_string(),
             );
         }
@@ -217,7 +217,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no visible progress block in the Channel yet. Post a concise living progress block now with `⟦doc edit:self⟧ … ⟦/doc⟧` (or `⟦doc under:#seq⟧ … ⟦/doc⟧` — what you checked/found and your next step; `⟦status⟧` alone is cursor-only and does not persist in the document), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with nothing written to the Channel document yet. If you have substance worth sharing with the reader, write it via `⟦doc edit:self⟧ … ⟦/doc⟧` or `⟦doc under:#seq⟧ … ⟦/doc⟧` (`⟦status⟧` is cursor-only), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         if self.channel_say_count > 0
@@ -229,7 +229,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. Evolve your living progress block in place with `⟦doc patch:self⟧` (or `⟦doc edit:self⟧ … ⟦/doc⟧` / `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧` while replacing transient status and keeping earlier problem diagnosis and key decisions — neither overwrite prior analysis with status-only text nor append a chronological log) to reflect your latest progress, PR/CI status, or next step, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. If the current state has moved on in a way that matters to the reader, update the document in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (or `#seq`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None
@@ -341,7 +341,8 @@ mod tests {
         assert!(nudge.contains("18 tool steps"));
         assert!(nudge.contains("⟦doc patch:self⟧"));
         assert!(nudge.contains("⟦doc edit:self⟧"));
-        assert!(nudge.contains("neither overwrite prior analysis"));
+        assert!(nudge.contains("matters to the reader"));
+        assert!(!nudge.contains("problem diagnosis"));
 
         // Cooldown prevents immediate repeat.
         for _ in 0..18 {

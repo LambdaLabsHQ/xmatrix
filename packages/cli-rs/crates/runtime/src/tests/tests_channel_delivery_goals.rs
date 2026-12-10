@@ -1844,11 +1844,12 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
         .final_reply_instruction_for(Some("channel"), true)
         .unwrap();
     assert!(marked_instruction.contains(&first.execution_id));
-    assert!(marked_instruction.contains("progress block"));
+    assert!(marked_instruction.contains("Channel document"));
     assert!(marked_instruction.contains("⟦status⟧"));
-    assert!(marked_instruction.contains("neither overwrite analysis"));
-    assert!(marked_instruction.contains("⟦doc patch:#seq final⟧"));
-    assert!(marked_instruction.contains("⟦doc edit:#seq final⟧"));
+    assert!(marked_instruction.contains("patch:self"));
+    assert!(marked_instruction.contains("edit:self"));
+    assert!(marked_instruction.contains("`final`"));
+    assert!(!marked_instruction.contains("problem diagnosis"));
     assert!(!marked_instruction.contains("xmatrix send"));
     assert!(!marked_instruction.contains("--final-for"));
     assert!(tracker.final_reply_instruction(Some("other")).is_none());
