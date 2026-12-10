@@ -15,8 +15,10 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   agentFailureEvidence,
+  genericConnectorEventCard,
   landedCommandProjection,
   launchRejectionNoticeOf,
+  legacyConnectorEventCard,
   replacePageSection,
   slugifyChannelDocumentHeading,
 } from "../dist/index.js";
@@ -106,6 +108,14 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(landedCommandProjection("", `hello${tabs}@codex model:opus`), "hello");
   assert.equal(launchRejectionNoticeOf(undefined, `Agent launch failed:\t${tabs}`), null);
   assert.equal(launchRejectionNoticeOf(undefined, `Agent launch failed: Not allowed (bad_code)`)?.code, "bad_code");
+  const connectorCard = genericConnectorEventCard({
+    providerId: "vercel",
+    providerLabel: "Vercel",
+    title: "Deployment",
+    details: [`Key:${tabs}\n`, `A${tabs}→${tabs}B`],
+  });
+  assert.equal(connectorCard.title.en, "Deployment");
+  assert.equal(legacyConnectorEventCard("app:vercel", `**Vercel** — ${tabs}a\rx`), undefined);
   assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
   assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
   assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);

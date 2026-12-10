@@ -149,4 +149,19 @@ test("genericConnectorEventCard and legacyConnectorEventCard unify all connector
   assert.equal(legacyConnectorEventCard("app:stripe", "**Stripe** — Payment succeeded"), undefined);
   assert.equal(legacyConnectorEventCard("app:gmail", "**Gmail** — New message"), undefined);
   assert.equal(legacyConnectorEventCard("app:vercel", "Plain message without header"), undefined);
+
+  // Inline facts (key-value, code, transition, attribution) populate meta while long adversarial details stay linear.
+  const withFacts = genericConnectorEventCard({
+    providerId: "vercel",
+    providerLabel: "Vercel",
+    title: "Deployment updated",
+    details: [
+      "Branch: main",
+      "`prod-build`",
+      "BUILDING → READY",
+      "By Daniel",
+      `Status:${"\t".repeat(25_000)}\n`,
+    ],
+  });
+  assert.deepEqual(withFacts.meta.map((item) => item.en), ["Branch: main", "prod-build", "BUILDING → READY", "By Daniel"]);
 });

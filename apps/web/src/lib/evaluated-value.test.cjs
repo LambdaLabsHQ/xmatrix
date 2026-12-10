@@ -118,3 +118,17 @@ test("parseConnectorReceiptValue parses uniform fenced TSV into tabular Evaluate
   assert.equal(parsedSpace.evaluated, undefined);
   assert.match(parsedSpace.strippedText, /```/u);
 });
+
+test("parseConnectorReceiptValue escapes backslashes and pipes in sectioned TSV Markdown tables", () => {
+  const sectioned = [
+    "Audit report:",
+    "```",
+    "entries",
+    "path\tpattern",
+    "C:\\tmp\\\tfoo\\|bar|baz",
+    "```",
+  ].join("\n");
+  const parsed = parseConnectorReceiptValue(sectioned);
+  assert.equal(parsed.evaluated, undefined);
+  assert.match(parsed.strippedText, /\| C:\\\\tmp\\\\ \| foo\\\\\\\|bar\\\|baz \|/u);
+});
