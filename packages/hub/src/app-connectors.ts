@@ -643,8 +643,38 @@ export async function githubCommitCheckVerdict(env: AppConnectorEnv, installatio
     if (Number(suite.latest_check_runs_count) === 0 && githubObject(suite.app).slug !== "github-actions") continue;
     if (suite.status !== "completed") return { state: "pending" };
     if (Number(suite.latest_check_runs_count) === 0 && FAILED_CHECK_CONCLUSIONS.has(githubString(suite.conclusion) ?? "")) {
-      const url = githubString(suite.html_url);
-      failed.push({ name: "GitHub Actions", ...(url ? { url } : {}) });
+      const suiteId = Number(suite.id);
+      let suiteFailedName = "GitHub Actions";
+      let suiteFailedUrl = githubString(suite.html_url);
+      let ignorePullRequestTargetOnly = false;
+      if (Number.isSafeInteger(suiteId) && suiteId > 0) {
+        try {
+          const suiteRunsRes = githubObject(await fetchGitHubJson(
+            env,
+            `${repositoryPath}/actions/runs?check_suite_id=${suiteId}&per_page=10`,
+            auth.token,
+          ));
+          const suiteRuns = Array.isArray(suiteRunsRes.workflow_runs)
+            ? suiteRunsRes.workflow_runs.map(githubObject)
+            : [];
+          if (suiteRuns.length > 0) {
+            if (suiteRuns.every((wf) => githubString(wf.event) === "pull_request_target")) {
+              // Base-branch `pull_request_target` housekeeping workflows (e.g. fork closer)
+              // never gate PR head CI in GitHub's own PR Checks UI.
+              ignorePullRequestTargetOnly = true;
+            } else {
+              const first = suiteRuns[0]!;
+              suiteFailedName = githubString(first.name) ?? suiteFailedName;
+              suiteFailedUrl = githubString(first.html_url) ?? suiteFailedUrl;
+            }
+          }
+        } catch {
+          // Fail closed on API errors: retain the generic empty-suite failure so real CI failures are never hidden.
+        }
+      }
+      if (!ignorePullRequestTargetOnly) {
+        failed.push({ name: suiteFailedName, ...(suiteFailedUrl ? { url: suiteFailedUrl } : {}) });
+      }
     }
     const updated = githubString(suite.updated_at) ?? "";
     if (updated > settledAt) settledAt = updated;

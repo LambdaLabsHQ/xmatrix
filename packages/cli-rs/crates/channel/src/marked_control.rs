@@ -71,6 +71,8 @@ pub enum MarkedControl {
     ChannelSubscribe {
         url: String,
         channel: Option<String>,
+        under: Option<String>,
+        after: Option<String>,
     },
     ChannelRename {
         channel: Option<String>,
@@ -459,7 +461,12 @@ pub async fn execute_marked_control(
                 settings.join(", ")
             ))
         }
-        MarkedControl::ChannelSubscribe { url, channel } => {
+        MarkedControl::ChannelSubscribe {
+            url,
+            channel,
+            under,
+            after,
+        } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
             let is_workflow =
                 url.starts_with("https://github.com/") && url.contains("/actions/runs/");
@@ -469,11 +476,12 @@ pub async fn execute_marked_control(
                 "pull-requests"
             };
             let route = format!("/api/channels/{}/{suffix}", enc(target));
+            let payload = crate::build_subscribe_payload(url, under.as_deref(), after.as_deref());
             let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
-                Some(json!({ "url": url })),
+                Some(payload),
             )
             .await?;
             if !is_workflow && answer["subscription"].as_str() != Some("subscribed") {
@@ -482,7 +490,8 @@ pub async fn execute_marked_control(
                     answer["subscription"].as_str().unwrap_or("unsubscribed")
                 ));
             }
-            Ok(format!("subscribed {url} in channel {target}"))
+            let block_note = crate::format_subscription_placement_note(&answer);
+            Ok(format!("subscribed {url} in channel {target}{block_note}"))
         }
         MarkedControl::ChannelRename { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);

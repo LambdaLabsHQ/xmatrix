@@ -201,7 +201,8 @@ export interface PostgresAgentInstancePortDependencies {
   runInBackground?(task: Promise<unknown>): void;
   /** Subscribe the conversation to a pull request its Run opened (conversation-activity.md §3.6). */
   pullRequestOpened?(input: { spaceId: string; channelId: string; ownerUserId: string; repository: string;
-    number: number; commandId: string; subscriberInstanceId?: string }): Promise<unknown>;
+    number: number; commandId: string; subscriberInstanceId?: string;
+    underMessageId?: string; afterMessageId?: string }): Promise<unknown>;
   turnRetry?(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"agent_turn_retry">): Promise<AuthorityOutput>;
   /** A turn its program refused as signed out: what its notice offers (signedOutTurn). */
   signedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<SignedOutRefusal | undefined>;
@@ -1413,7 +1414,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }
     }
     const runtimeState = session.presentation?.runtimeState;
-    const inferredAfterMessageId = activity.kind === "work"
+    const inferredAfterMessageId = (activity.kind === "work" || activity.kind === "pull_request")
       && explicitAfterMessageId === undefined
       && explicitUnderMessageId === undefined
       && (runtimeState?.activeChannelId === undefined || runtimeState.activeChannelId === message.channelId)
@@ -1458,10 +1459,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
     if (activity.kind === "pull_request" && this.dependencies.pullRequestOpened) {
       /* The entry is recorded either way; a subscription that cannot be made is logged, not refused. */
+      const prAnchorUnder = explicitUnderMessageId ?? effectiveAfterMessageId;
       const subscribed = this.dependencies.pullRequestOpened({ spaceId: session.principal.spaceId,
         channelId: message.channelId, ownerUserId: session.principal.ownerUserId,
         repository: activity.repository, number: activity.number, commandId: messageId,
         subscriberInstanceId: session.run.instanceId,
+        ...(prAnchorUnder ? { underMessageId: prAnchorUnder } : {}),
       }).catch((error: unknown) => {
         reportPullRequestSubscriptionFailure("subscribe", error);
       });

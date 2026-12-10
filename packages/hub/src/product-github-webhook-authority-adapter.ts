@@ -46,13 +46,16 @@ import {
 import {
   githubDeliveryExcepted,
   githubFeatureForWebhookEvent,
+  githubSubscriptionAnchor,
   githubSubscriptionExceptions,
   githubSubscriptionSubscribers,
   githubRepositoryIsPublic,
   githubWebhookRepositoryIdentity,
   githubWebhookMessageBody,
   text,
+  withGitHubSubscriptionAnchor,
   withGitHubSubscriptionSubscribers,
+  type GitHubSubscriptionPlacement,
 } from "./github-subscription-domain";
 
 function record(value: unknown): Record<string, unknown> {
@@ -254,6 +257,7 @@ function upsertPullRequestStatusBlock(input: {
   messageId: string;
   principal: { kind: "user"; id: string };
   subscriberInstanceIds?: string[];
+  placement?: GitHubSubscriptionPlacement;
   update: Parameters<typeof mergeGitHubPullRequestStatusFact>[1];
   allowTerminal?: boolean;
 }) {
@@ -263,6 +267,8 @@ function upsertPullRequestStatusBlock(input: {
     messageId: input.messageId,
     principal: input.principal,
     ...(input.subscriberInstanceIds ? { subscriberInstanceIds: input.subscriberInstanceIds } : {}),
+    ...(input.placement?.underMessageId ? { underMessageId: input.placement.underMessageId } : {}),
+    ...(input.placement?.afterMessageId ? { afterMessageId: input.placement.afterMessageId } : {}),
     merge: (existing) => {
       const merged = mergeGitHubPullRequestStatusFact(existing, input.update);
       return {
@@ -347,6 +353,7 @@ export async function dispatchProductGitHubWebhook(input: {
           if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
             userId: route.authorityRootUserId })) return 0;
           const subscribers = githubSubscriptionSubscribers(route.features);
+          const anchorPlacement = githubSubscriptionAnchor(route.features);
           const overrideBlockMessageId = githubSubscriptionBlockMessageId(route.features);
           const blockMessageId = workflowRunBlockMessageId({
             repository: repositoryName,
@@ -381,7 +388,10 @@ export async function dispatchProductGitHubWebhook(input: {
                 ...(successorVerdict ? { verdict: successorVerdict } : {}),
               };
               if (!successorCompleted) {
-                const carriedFeatures = withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers);
+                const carriedFeatures = withGitHubSubscriptionAnchor(
+                  withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers),
+                  anchorPlacement,
+                );
                 const blockTag = !ctx.commitSha ? githubSubscriptionBlockToken(blockMessageId) : undefined;
                 await command(input.env, "put-relation", {
                   commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
@@ -399,6 +409,8 @@ export async function dispatchProductGitHubWebhook(input: {
             messageId: blockMessageId,
             principal,
             subscriberInstanceIds: subscribers,
+            ...(anchorPlacement?.underMessageId ? { underMessageId: anchorPlacement.underMessageId } : {}),
+            ...(anchorPlacement?.afterMessageId ? { afterMessageId: anchorPlacement.afterMessageId } : {}),
             merge: (existing) => {
               const merged = mergeGitHubWorkflowRunGroupFact(existing, {
                 repository: repositoryName,
@@ -489,6 +501,7 @@ export async function dispatchProductGitHubWebhook(input: {
       const prUrl = text(subject.html_url) || `${repository.url}/pull/${number!}`;
       const blockMessageId = pullRequestStatusBlockKey(repositoryName, number!, route.channelId);
       const subscribers = githubSubscriptionSubscribers(route.features);
+      const prAnchorPlacement = githubSubscriptionAnchor(route.features);
       const prBase = { repository: repositoryName, number: number!, url: prUrl, ...(prTitle ? { title: prTitle } : {}) };
       const upsertPr = (
         commandId: string,
@@ -501,6 +514,7 @@ export async function dispatchProductGitHubWebhook(input: {
         channelId: route.channelId,
         messageId: blockMessageId,
         principal,
+        ...(prAnchorPlacement ? { placement: prAnchorPlacement } : {}),
         update,
         ...options,
       });

@@ -22,7 +22,7 @@ import {
   MemoryDiffStats,
 } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
-import { usePageReferenceScope } from "./page-reference-chip";
+import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
 /** Where a page opened from a message's edit card: the message to go back to and optional focus snippets. */
@@ -243,7 +243,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
         <MemoryActivityBadge activity="updated" testId="page-edit-memory-badge" />
-        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{edit.title}</span>
+        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{sanitizePageChipTitle(edit.title)}</span>
         {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
         <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
         <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
