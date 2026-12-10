@@ -453,11 +453,10 @@ mod tests {
         assert!(taught.contains("invisible to people in the Channel"));
         assert!(taught.contains("live-evaluated document"));
         assert!(taught.contains("cursor already shows"));
-        assert!(taught.contains("Prefer `patch:` over full-block `edit:`"));
+        assert!(taught.contains("current truth for someone reading it"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
         assert!(turn_taught.contains("stays local"));
-        assert!(turn_taught.contains("reconcile in place"));
-        assert!(turn_taught.contains("neither overwrite analysis nor append a log"));
+        assert!(turn_taught.contains("current for the reader in place"));
         assert!(
             turn_taught.len() < 400,
             "marked turn reminder has {} bytes",
@@ -492,11 +491,7 @@ mod tests {
             "⟦doc confirm @person⟧",
             "⟦doc choose @person option:\"Label :: Desc\"⟧",
             "⟦doc choose-many @person header:\"...\" other⟧",
-            "living progress block",
             "cursor-only",
-            "neither a status ticker nor an append-only log",
-            "durable substance",
-            "never overwrite problem diagnosis or decisions",
             "xmatrix channel subscribe channel-1",
             "skip context-only messages and others' progress",
         ] {
@@ -505,6 +500,20 @@ mod tests {
                     .to_ascii_lowercase()
                     .contains(&kept.to_ascii_lowercase()),
                 "{kept}"
+            );
+        }
+        for prescriptive in [
+            "living progress block",
+            "durable substance",
+            "problem diagnosis",
+            "first 1–2 inspection steps",
+            "neither a status ticker",
+        ] {
+            assert!(
+                !taught
+                    .to_ascii_lowercase()
+                    .contains(&prescriptive.to_ascii_lowercase()),
+                "channel contract must stay principle-driven rather than prescriptive (`{prescriptive}`)"
             );
         }
         for retired in [
