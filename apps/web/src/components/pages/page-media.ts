@@ -1,14 +1,14 @@
 import { PAGE_MEDIA_TYPES, pageMediaReference, parsePageMedia } from "@xmatrix/protocol";
 import { RELAY_V2_BLOB_MAX_BYTES } from "@xmatrix/protocol/relay-v2/message-attachment";
 import { pageSchema } from "@xmatrix/protocol/page-document";
-import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
+import type { Node as DocNode } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { sha256BlobWithPartStates, type PreparedBlobHash } from "@/lib/relay-v2/message-attachment-upload-client";
 import { releaseMediaElement } from "../dashboard/live-block-node-views";
 import {
-  dropOwnedMedia, pageMediaOwnKey, pageMediaOwnSpec, releasePageMedia, rememberOwnedImages, retainPageMedia,
-  type LocalMedia,
+  buildPageMediaInsertTransaction, dropOwnedMedia, pageMediaOwnKey, pageMediaOwnSpec, releasePageMedia, rememberOwnedImages,
+  retainPageMedia, type LocalMedia,
 } from "./page-media-own";
 
 export type { LocalMedia };
@@ -248,22 +248,8 @@ export async function insertPageMediaFiles(
     releasePlaced();
     return;
   }
-  const inlineContent = Fragment.from(placed.map(({ file, src }) => pageSchema.nodes.image.create({ src, alt: file.name || "" })));
-  const selection = { from: view.state.selection.from, to: view.state.selection.to };
-  let tr;
-  let range: { from: number; to: number };
-  if (at === "end") {
-    const endPos = view.state.doc.content.size;
-    const paragraph = pageSchema.nodes.paragraph.create(null, inlineContent);
-    tr = view.state.tr.insert(endPos, paragraph);
-    range = { from: endPos, to: endPos + paragraph.nodeSize };
-  } else {
-    const insertAt = at === null ? null : Math.min(at, view.state.doc.content.size);
-    tr = insertAt === null
-      ? view.state.tr.replaceSelection(new Slice(inlineContent, 0, 0))
-      : view.state.tr.insert(insertAt, inlineContent);
-    range = insertAt === null ? selection : { from: insertAt, to: insertAt };
-  }
+  const imageNodes = placed.map(({ file, src }) => pageSchema.nodes.image.create({ src, alt: file.name || "" }));
+  const { tr, range } = buildPageMediaInsertTransaction(view.state, imageNodes, at);
   rememberOwnedImages(tr, range, placed);
   view.dispatch(tr.scrollIntoView());
   for (const { id, file, local, name, precomputedHash } of placed) {

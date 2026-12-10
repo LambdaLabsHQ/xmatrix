@@ -1,6 +1,6 @@
-import { PostgresPageRepository, type PagePrincipal, type PageSummary } from "@xmatrix/db";
+import { PostgresPageRepository, UNNAMED_PAGE, type PagePrincipal, type PageSummary } from "@xmatrix/db";
 import { createJevClient } from "@xmatrix/decision-model";
-import { utf8ByteLength } from "@xmatrix/protocol";
+import { sanitizePageTitle, stripMarkdownImages, stripSummonMentions, utf8ByteLength } from "@xmatrix/protocol";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import type { Env } from "./types";
 import { meterJev } from "./usage-cost-metering";
@@ -25,14 +25,24 @@ export type PageAttachmentEvaluate = (input: {
   questions: Record<string, { type: "choice"; instructions: string; criteria: Record<string, string> }>;
 }) => Promise<{ answers: Record<string, { type: string; choice?: string }> }>;
 
+function attachmentPageTitle(title: string | null | undefined): string {
+  return sanitizePageTitle(title) ?? UNNAMED_PAGE;
+}
+
 function pagePath(page: PageSummary, byId: Map<string, PageSummary>): string {
   const names: string[] = [];
   let current: PageSummary | undefined = page;
   for (let depth = 0; current && depth < 12; depth++) {
-    names.unshift(current.title);
+    names.unshift(attachmentPageTitle(current.title));
     current = current.parentPageId ? byId.get(current.parentPageId) : undefined;
   }
   return names.join(" › ");
+}
+
+function cleanAttachmentText(value: string): string {
+  return stripMarkdownImages(stripSummonMentions(value))
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 export async function attachConversationToPage(input: {
@@ -44,6 +54,13 @@ export async function attachConversationToPage(input: {
   evaluate?: PageAttachmentEvaluate;
   pages?: Pick<PostgresPageRepository, "spaceOfConversation" | "links" | "tree" | "link">;
 }): Promise<{ attachedPageId: string | null; reason: string }> {
+  const cleanedMessage = cleanAttachmentText(input.body);
+  const cleanedConversationName = input.conversationName
+    ? stripMarkdownImages(input.conversationName).replace(/\s+/gu, " ").trim()
+    : "";
+  if (!cleanedMessage && !cleanedConversationName) {
+    return { attachedPageId: null, reason: "no_text" };
+  }
   const pages = input.pages ?? new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
     applicationName: "xmatrix-page-attachment", statementTimeoutMs: 5_000,
     transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
@@ -60,12 +77,16 @@ export async function attachConversationToPage(input: {
   // Each page is put as its path and the one line saying how it stands: a title alone does not say
   // what a page is about. The tree is in sibling order, so when a Space outgrows the questions it is
   // the pages changed longest ago that go unasked, not whichever a parent's id sorts last.
+  // Skip unnamed draft pages that also have no summary so Jev cannot match noise against "Untitled".
   const described = [...tree].sort((left, right) => left.updatedAt < right.updatedAt ? 1 : left.updatedAt > right.updatedAt ? -1 : 0)
-    .map((page) => {
+    .flatMap((page) => {
+      const title = attachmentPageTitle(page.title);
       const about = page.summary?.text.replace(/\s+/gu, " ").trim();
+      if (title === UNNAMED_PAGE && !about) return [];
       const text = `${pagePath(page, byId)}${about ? ` — ${[...about].slice(0, MAX_SUMMARY_CHARS).join("")}` : ""}`;
-      return { page, text, bytes: utf8ByteLength(text) + 16 };
+      return [{ page, text, bytes: utf8ByteLength(text) + 16 }];
     });
+  if (described.length === 0) return { attachedPageId: null, reason: "no_candidates" };
   const batches: Array<typeof described> = [];
   let size = 0;
   for (const candidate of described) {
@@ -83,8 +104,8 @@ export async function attachConversationToPage(input: {
     : undefined);
   if (!evaluate) return { attachedPageId: null, reason: "jev_unavailable" };
   const state = {
-    message: input.body.slice(0, MAX_MESSAGE_CHARS),
-    ...(input.conversationName ? { conversation: input.conversationName } : {}),
+    message: cleanedMessage.slice(0, MAX_MESSAGE_CHARS),
+    ...(cleanedConversationName ? { conversation: cleanedConversationName } : {}),
   };
   /** The page Jev chooses among `candidates`, null for none, undefined for an answer that names no candidate. */
   const choose = async (candidates: typeof described): Promise<PageSummary | null | undefined> => {
