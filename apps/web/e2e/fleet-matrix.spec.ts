@@ -333,10 +333,10 @@ test.describe("mobile agents grid and bottom sheets", () => {
     const machine = matrix.getByRole("region", { name: "Workbench" });
     await expect(machine).toBeVisible();
 
-    // Attention is summarized in the compact header and explained inline beside the machine name; tapping the avatar opens its Bottom Sheet.
+    // Attention is summarized in the compact header and explained on a full-width sub-line under the machine name; tapping the avatar opens its Bottom Sheet.
     await expect(page.getByTestId("status-attention")).toHaveCount(0);
     await expect(page.getByTestId("fleet-attention-count")).toHaveText("1 needs attention");
-    await expect(machine.getByTestId("machine-row")).toContainText("codex needs sign-in");
+    await expect(machine.getByTestId("fleet-machine-exception")).toContainText("codex needs sign-in");
     await machine.locator('[data-testid="agent-row"][data-state="attention"]').click();
     const sheet = page.getByTestId("fleet-cell-editor").filter({ visible: true });
     await expect(sheet).toContainText("Codex on Workbench");

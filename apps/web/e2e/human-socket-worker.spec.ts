@@ -112,7 +112,8 @@ test("native Worker preserves state before live messages and control frames", as
   const owner = await openNativeWorker(page);
   const other = owner.space.channels[1]!;
   const row = page.locator(`[data-channel-row-id="${other.id}"]`);
-  await expect(row.getByTitle(`Unread messages in #${other.name}`)).toHaveText("2");
+  await expect(row).toBeVisible();
+  await expect(row.locator(".app-count-pill-value")).toHaveCount(0);
   // Keep HTTP repairs pending: the final badge/topic must come from these
   // ordered socket frames, even if a catalog invalidation starts a read.
   await fixtureRule(page, {
@@ -126,7 +127,7 @@ test("native Worker preserves state before live messages and control frames", as
   owner.send({ type: "channel_message_received", message: incoming,
     notification: { reason: "mention", attention: attention(other.id, 3, 41) } });
   await expect(row.getByTitle(`Unread mention in #${other.name}`)).toHaveText("3");
-  await expect(row).toContainText(incoming.body);
+  await expect(row).toContainText("待处理 3 项");
 
   const stateTopic = "Deferred state before the topic control";
   const controlTopic = "The later topic control wins";

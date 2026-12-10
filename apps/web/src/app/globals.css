@@ -1041,8 +1041,8 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   box-shadow: none !important;
 }
 
-.xmatrix-app :is(.app-topbar, .app-panel-header, .app-message-timeline, .app-composer, .app-details)::before,
-.xmatrix-app :is(.app-topbar, .app-panel-header, .app-message-timeline, .app-composer, .app-details)::after {
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-composer, .app-details)::before,
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-composer, .app-details)::after {
   content: none !important;
   display: none !important;
 }
@@ -1679,8 +1679,8 @@ html[data-app-theme] .xmatrix-app .app-mobile-channel-details-surface .app-mater
    enlarge the "+N" presence chip, which is also a span inside the row. */
 .xmatrix-app .app-sidebar .app-channel-row,
 .xmatrix-app .app-sidebar .app-channel-row span:not(.app-count-pill-value),
-.xmatrix-app .app-page-row,
-.xmatrix-app .app-page-row > button > span {
+.xmatrix-app .app-page-row:not(.app-unified-memory-row),
+.xmatrix-app .app-page-row:not(.app-unified-memory-row) > button > span {
   font-size: 16px !important;
 }
 
@@ -2245,7 +2245,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(
   .app-ability-button,
   .app-composer-box:not(.app-composer-box-paper),
   .app-search,
-  .bg-popover
+  .bg-popover:not(.app-admin-view .app-glass-select-list)
 ):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *)) {
   --app-liquid-surface-bg: var(--app-liquid-shared-surface-bg);
   position: relative !important;
@@ -2257,7 +2257,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(
   background-image: none !important;
   @apply app-liquid-material-recipe;
 }
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-liquid-glass-fill, .app-sidebar .app-sidebar-glass-item, .app-space-switcher-shell-open, .app-space-switcher-edit-form, .app-ability-button, .app-composer-box:not(.app-composer-box-paper), .app-search, .bg-popover):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *))::before {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-liquid-glass-fill, .app-sidebar .app-sidebar-glass-item, .app-space-switcher-shell-open, .app-space-switcher-edit-form, .app-ability-button, .app-composer-box:not(.app-composer-box-paper), .app-search, .bg-popover:not(.app-admin-view .app-glass-select-list)):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *))::before {
   @apply app-glass-caustic-recipe;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -2277,7 +2277,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-liquid-glass-
    opaque with the theme's popover tone, adds a hairline ring in the foreground
    ink, and casts a real drop shadow. The open space switcher is excluded: it
    merges into its shell on purpose (next rules). */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover:not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *)) {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover:not(.app-admin-view .app-glass-select-list):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *)) {
   --app-liquid-surface-bg: color-mix(in oklch, var(--popover) 94%, transparent);
   box-shadow:
     var(--app-glass-edge),

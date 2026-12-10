@@ -65,16 +65,18 @@ html[data-app-theme] .xmatrix-app .app-admin-view input:focus {
   box-shadow: none !important;
 }
 
-html[data-app-theme] .xmatrix-app .app-admin-view .app-glass-select-list {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-glass-select-list.app-glass-select-list.bg-popover {
   border-radius: 0 !important;
   background: transparent !important;
+  background-color: transparent !important;
   box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-  border-block: 1px solid var(--border);
+  border-block: 1px solid var(--border) !important;
 }
 
-html[data-app-theme] .xmatrix-app .app-admin-view .app-glass-select-list::before,
-html[data-app-theme] .xmatrix-app .app-admin-view .app-glass-select-list::after {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-glass-select-list.app-glass-select-list.bg-popover::before,
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-glass-select-list.app-glass-select-list.bg-popover::after {
   content: none !important;
 }
 

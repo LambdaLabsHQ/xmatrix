@@ -1908,8 +1908,9 @@ test("two people co-edit a page live: each sees the other's typing and cursor, a
       const avatarCenterX = avatarRect.left + avatarRect.width / 2;
       const avatarCenterY = avatarRect.top + avatarRect.height / 2;
       return {
-        borderLeftWidth: cursorStyle.borderLeftWidth,
+        borderLeftStyle: cursorStyle.borderLeftStyle,
         beforeContent: beforeStyle.content,
+        beforeWidth: beforeStyle.width,
         flagHeight: flagRect.height,
         flagColor: flagStyle.color,
         avatarWidth: avatarRect.width,
@@ -1919,10 +1920,12 @@ test("two people co-edit a page live: each sees the other's typing and cursor, a
         dy: Math.abs(avatarCenterY - arcCenterY),
       };
     });
-    // Chromium floors CSS border-width to whole device pixels (`2px` at 1x DPR, `2.5px` at 2x DPR).
-    expect(Number.parseFloat(pageCursorGeom.borderLeftWidth)).toBeGreaterThanOrEqual(2);
-    expect(Number.parseFloat(pageCursorGeom.borderLeftWidth)).toBeLessThanOrEqual(2.5);
-    expect(pageCursorGeom.beforeContent).toBe("none");
+    // Pages' unified caret renders its 2.5px breathing vertical bar on `::before` (with
+    // `border-left-style: none` on the host) so the solid pill stays 100% opaque.
+    expect(pageCursorGeom.borderLeftStyle).toBe("none");
+    expect(pageCursorGeom.beforeContent).toBe('""');
+    expect(Number.parseFloat(pageCursorGeom.beforeWidth)).toBeGreaterThanOrEqual(2);
+    expect(Number.parseFloat(pageCursorGeom.beforeWidth)).toBeLessThanOrEqual(2.5);
     expect(Math.abs(pageCursorGeom.flagHeight - 24)).toBeLessThanOrEqual(1);
     expect(pageCursorGeom.flagColor).toBe("rgb(255, 255, 255)");
     expect(Math.abs(pageCursorGeom.avatarWidth - 20)).toBeLessThanOrEqual(1);
@@ -2100,7 +2103,7 @@ test("on a long page, what an Agent writes is highlighted as its own and its uni
   await expect(editor.locator(".page-agent-ink")).toHaveCount(0);
 
   // Jumping from PageDetailsDrawer Collaborators scrolls smoothly to the Agent's section.
-  await browser.getByTestId("page-details-drawer").getByRole("button", { name: /claude:2/u }).click();
+  await browser.getByTestId("page-details-drawer").getByRole("button", { name: /^claude:2/u }).click();
   await expect(editor.getByText("none yet, shipping Friday")).toBeInViewport();
 
   // The brief tint fades cleanly back to paper once a few seconds have elapsed (no lingering highlight).

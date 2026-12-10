@@ -114,50 +114,76 @@ test("the guide is a paper document: no wood or glass around its text, and a pho
   }
 });
 
-for (const width of [393, 820, 1440]) {
-  test(`navigation glass follows scrolling at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto("/");
-    const glass = page.locator(".site-navbar-glass");
-    // The glass surface fades, never its wrapper: a translucent wrapper would
-    // cut the glass off the page it blurs, so it would paint grey and then
-    // flash white (themes/site.css).
-    const surface = glass.locator('[data-material="liquid-glass-pill"]');
-    await expect(surface).toHaveCSS("opacity", "0");
-    await expect(glass).toHaveCSS("opacity", "1");
+for (const [width, mobile] of [[393, true], [820, false], [1440, false]] as const) {
+  test.describe(`navigation glass at ${width}px`, () => {
+    test.use(mobile
+      ? { viewport: { width, height: 900 }, isMobile: true, hasTouch: true }
+      : { viewport: { width, height: 900 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 
-    // The final small scroll back to zero must not retain partial opacity.
-    await page.evaluate(() => window.scrollTo(0, 2));
-    await expect.poll(() => surface.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0);
-    await expect(glass).toHaveCSS("opacity", "1");
-    await page.evaluate(() => window.scrollTo(0, 1));
-    await expect.poll(() => surface.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeCloseTo(1 / 120, 5);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(surface).toHaveCSS("opacity", "0");
+    test(`navigation glass follows scrolling at ${width}px`, async ({ page }) => {
+      await page.goto("/");
+      // Wait for fonts and initial dynamic landing sections to settle so scroll
+      // anchoring cannot shift `window.scrollY` away from 1px/2px mid-assertion.
+      await page.evaluate(() => document.fonts.ready);
+      await expect.poll(async () => {
+        const before = await page.evaluate(() => document.documentElement.scrollHeight);
+        await page.waitForTimeout(80);
+        const after = await page.evaluate(() => document.documentElement.scrollHeight);
+        return before > 900 && before === after;
+      }).toBe(true);
+      const glass = page.locator(".site-navbar-glass");
+      // The glass surface fades, never its wrapper: a translucent wrapper would
+      // cut the glass off the page it blurs, so it would paint grey and then
+      // flash white (themes/site.css).
+      const surface = glass.locator('[data-material="liquid-glass-pill"]');
+      await expect(surface).toHaveCSS("opacity", "0");
+      await expect(glass).toHaveCSS("opacity", "1");
 
-    await page.evaluate(() => window.scrollTo(0, 600));
-    await expect(surface).toHaveCSS("opacity", "1");
-    // Finish the smooth scroll initiated by this test before navigating home.
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(600);
-    await expect(surface).toBeVisible();
-    await expect.poll(() => surface.evaluate((element) => getComputedStyle(element).backdropFilter)).toContain("url(");
-    const logo = page.getByRole("link", { name: "xMatrix home", exact: true });
-    const logoBounds = (await logo.boundingBox())!;
-    const glassBounds = (await glass.boundingBox())!;
-    expect(glassBounds.x).toBeLessThanOrEqual(logoBounds.x);
-    expect(glassBounds.y).toBeLessThanOrEqual(logoBounds.y);
-    expect(glassBounds.x + glassBounds.width).toBeGreaterThanOrEqual(logoBounds.x + logoBounds.width);
-    expect(glassBounds.y + glassBounds.height).toBeGreaterThanOrEqual(logoBounds.y + logoBounds.height);
-    await expect(logo).toBeVisible();
-    await logo.click();
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-    await expect(surface).toHaveCSS("opacity", "0");
+      // The final small scroll back to zero must not retain partial opacity.
+      await page.evaluate(() => window.scrollTo({ top: 2, behavior: "instant" }));
+      await expect.poll(() => surface.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0);
+      await expect(glass).toHaveCSS("opacity", "1");
+      await page.evaluate(() => window.scrollTo({ top: 1, behavior: "instant" }));
+      await expect.poll(() => surface.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeCloseTo(1 / 120, 5);
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await expect(surface).toHaveCSS("opacity", "0");
 
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.evaluate(() => window.scrollTo(0, 25));
-    await expect(surface).toHaveCSS("opacity", "1");
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(surface).toHaveCSS("opacity", "0");
+      await page.evaluate(() => window.scrollTo({ top: 600, behavior: "instant" }));
+      await expect(surface).toHaveCSS("opacity", "1");
+      // Finish any scroll-anchoring settlement before navigating home.
+      await expect.poll(async () => {
+        const first = await page.evaluate(() => window.scrollY);
+        await page.waitForTimeout(50);
+        const second = await page.evaluate(() => window.scrollY);
+        return first >= 600 && first === second;
+      }).toBe(true);
+      await expect(surface).toBeVisible();
+      // Desktop Chromium bends the backdrop through the SVG displacement lens;
+      // touch/mobile keeps the lightweight CSS frost filter for GPU headroom.
+      if (mobile) {
+        await expect.poll(() => surface.evaluate((element) => getComputedStyle(element).backdropFilter)).toContain("blur(");
+        expect(await surface.evaluate((element) => getComputedStyle(element).backdropFilter)).not.toContain("url(");
+      } else {
+        await expect.poll(() => surface.evaluate((element) => getComputedStyle(element).backdropFilter)).toContain("url(");
+      }
+      const logo = page.getByRole("link", { name: "xMatrix home", exact: true });
+      const logoBounds = (await logo.boundingBox())!;
+      const glassBounds = (await glass.boundingBox())!;
+      expect(glassBounds.x).toBeLessThanOrEqual(logoBounds.x);
+      expect(glassBounds.y).toBeLessThanOrEqual(logoBounds.y);
+      expect(glassBounds.x + glassBounds.width).toBeGreaterThanOrEqual(logoBounds.x + logoBounds.width);
+      expect(glassBounds.y + glassBounds.height).toBeGreaterThanOrEqual(logoBounds.y + logoBounds.height);
+      await expect(logo).toBeVisible();
+      await logo.click();
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      await expect(surface).toHaveCSS("opacity", "0");
+
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.evaluate(() => window.scrollTo({ top: 25, behavior: "instant" }));
+      await expect(surface).toHaveCSS("opacity", "1");
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await expect(surface).toHaveCSS("opacity", "0");
+    });
   });
 }
 
