@@ -284,6 +284,8 @@ export type TimelineItem = {
   questionnaireState?: QuestionnaireState;
   /** Live Instances whose running turn this message's `@` interrupted. */
   interruptedInstances?: readonly import("@xmatrix/protocol").CommandResultInterrupt[];
+  /** App connector receipts owned directly by this invocation message via `commandResult`. */
+  ownedConnectorReceipts?: readonly import("@xmatrix/protocol").CommandResultConnectorReceipt[];
   /**
    * Connector receipts answering the connector command this message wrote, oldest first: the
    * command draws them after its `@` instead of each taking a row (conversation-activity-rows.ts).

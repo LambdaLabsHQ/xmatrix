@@ -231,11 +231,50 @@ test("Hub instructions to one Agent Instance are recognized; notices people read
   const notice = { xmatrixSystemNotice: true, xmatrixProvenance: "system_fact" };
   assert.equal(isAgentInstruction({ ...notice, xmatrixSwitchContinuation: { version: 1 } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixPageCoWrite: { version: 1 } }), true);
+  assert.equal(isAgentInstruction({ ...notice, xmatrixNornEndWake: { version: 1, programId: "m1" } }), true);
+  assert.equal(isAgentInstruction({ xmatrixProvenance: "system_fact", xmatrixConnectorReceiptWake: { version: 1, commandMessageId: "m1", receiptId: "system:m1:sentry" } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixTurnRetry: { version: 1, state: "issued" } }), true);
   // The people-facing retry notice and a caller's look-alike metadata are not instructions.
   assert.equal(isAgentInstruction({ ...notice, xmatrixTurnRetry: { state: "waiting", attempt: 1 } }), false);
   assert.equal(isAgentInstruction({ xmatrixPageCoWrite: { version: 1 } }), false);
+  assert.equal(isAgentInstruction({ xmatrixNornEndWake: { version: 1 } }), false);
+  assert.equal(isAgentInstruction({ xmatrixConnectorReceiptWake: { version: 1 } }), false);
   assert.equal(isAgentInstruction(undefined), false);
+});
+
+test("commandResult owns connector receipts (with private owner and fixes) and supports clearing diagnostic notes", async () => {
+  const { COMMAND_RESULT_ANNOTATION_NAMESPACE, SYSTEM_ANNOTATION_AUTHOR, commandResultOf, mergeCommandResult } = await import("../dist/index.js");
+  const hub = (id, payload) => ({ id, namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, authorUserId: SYSTEM_ANNOTATION_AUTHOR, payload });
+  const initial = commandResultOf([
+    hub("r:norn-start", { note: { text: "The program was not started:\n\n```text\n1:1 error\n```", code: "norn_start_refused", at: "2026-12-10T08:00:00Z" } }),
+    hub("r:conn-1", {
+      connectorReceipt: {
+        id: "system:m1:gmail",
+        appId: "gmail",
+        appName: "Gmail",
+        body: "App connector command status:\n- Gmail read: completed; ok.",
+        at: "2026-12-10T08:00:01Z",
+        privateOwnerUserId: "user:owner",
+        fixes: [{ providerId: "gmail", actionId: "read", executionId: "exec-1", remedy: { kind: "reconnect" } }],
+      },
+    }),
+  ]);
+  assert.equal(initial.notes.length, 1);
+  assert.equal(initial.notes[0].code, "norn_start_refused");
+  assert.equal(initial.connectorReceipts.length, 1);
+  assert.equal(initial.connectorReceipts[0].privateOwnerUserId, "user:owner");
+  assert.equal(initial.connectorReceipts[0].fixes.length, 1);
+
+  const cleared = mergeCommandResult(initial, "r:norn-start", {
+    note: { text: "", code: "norn_start_refused", cleared: true, at: "2026-12-10T08:00:05Z" },
+  });
+  assert.equal(cleared.notes[0].cleared, true);
+  assert.equal(cleared.notes[0].text, "");
+  // Out-of-order older refusal cannot resurrect over a newer clear.
+  const stale = mergeCommandResult(cleared, "r:norn-start", {
+    note: { text: "old error", code: "norn_start_refused", at: "2026-12-10T08:00:02Z" },
+  });
+  assert.equal(stale.notes[0].cleared, true);
 });
 
 // The real App Store catalog crossed 64 commands. Its tail must remain routable,

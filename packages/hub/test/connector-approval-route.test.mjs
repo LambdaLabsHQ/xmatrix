@@ -30,6 +30,7 @@ function fixture({ denied = false, providerId = "gmail", actionId = "send", held
     "./app-connectors": { getAppConnectorProvider: () => ({ id: "gmail", name: "Gmail" }) },
     "./connectors/command-support": loadSupport(name => {
       if (name === "@xmatrix/protocol") return protocol;
+      if (name === "../command-result") return { recordCommandResult: async () => {} };
       if (name === "./agent-caller") return { callingAgentOf: async () => ({ name: "claude", harness: "claude" }) };
       if (name === "../product-message-append") return { dispatchProductMessageAppend: async (_env, _channelId, input) => {
         receipts.push(input);

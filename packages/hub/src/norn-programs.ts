@@ -1,9 +1,11 @@
 import { nornMultiBlockPartition } from "@xmatrix/core-mbt";
 import { ControlError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
+import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
+import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { markCardAnswered } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
+import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
@@ -83,22 +85,32 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   /** The people what is said waits on: it shows where what needs them shows, until they respond. */
   waitsOn?: string[];
   /** A request of an Agent: where in the body the holder's own part begins. A person reads only what comes before it. */
-  answerFrom?: number }): Promise<{ wakeRefusedPermanent?: boolean } | void> {
+  answerFrom?: number;
+  /** Durable Agent-only terminal wake (`NORN_END_WAKE_MESSAGE_KIND`); invisible in the Channel document for people. */
+  nornEndWake?: { programId: string } }): Promise<{ wakeRefusedPermanent?: boolean } | void> {
   const response = await dispatchProductMessageAppend(env, input.channelId, {
     commandId: `norn-message:${input.messageId}`.slice(0, 200), messageId: input.messageId, channelId: input.channelId,
     body: input.body, principal: { kind: "user", id: input.authorityUserId }, xmatrixAuthor: true,
-    ...(input.onlyInstanceId || input.quiet ? {} : { launch: true }),
-    ...(input.card && input.card.holderUserId ? { messageKind: NORN_REQUEST_MESSAGE_KIND, waitsOnUserIds: [input.card.holderUserId] }
+    ...(input.onlyInstanceId || input.quiet || input.nornEndWake ? {} : { launch: true }),
+    ...(input.nornEndWake ? { messageKind: NORN_END_WAKE_MESSAGE_KIND }
+      : input.card && input.card.holderUserId ? { messageKind: NORN_REQUEST_MESSAGE_KIND, waitsOnUserIds: [input.card.holderUserId] }
       : input.waitsOn?.length ? { waitsOnUserIds: input.waitsOn } : {}),
-    ...(input.replyTo || input.card || input.answerFrom ? { residual: { ...(input.replyTo ? { replyToMessageId: input.replyTo } : {}),
-      ...(input.card ? { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, nornRequest: input.card } }
+    ...(input.replyTo || input.card || input.answerFrom || input.nornEndWake ? { residual: {
+      ...(input.replyTo ? { replyToMessageId: input.replyTo } : {}),
+      ...(input.nornEndWake ? { appMetadata: {
+        xmatrixProvenance: "system_fact",
+        xmatrixSystemNotice: true,
+        ...(input.onlyInstanceId ? { [REQUESTER_INSTANCE_KEY]: input.onlyInstanceId } : {}),
+        xmatrixNornEndWake: { version: 1, programId: input.nornEndWake.programId },
+      } }
+        : input.card ? { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, nornRequest: input.card } }
         // Not a system fact: that would make the request context to the Instance it is work for.
         : input.answerFrom ? { appMetadata: { nornAnswerFrom: input.answerFrom, ...(input.agentCard ? { nornRequest: input.agentCard } : {}) } } : {}) } } : {}),
   });
   // Someone to be waited on can no longer read the conversation: what is said is said all the same, to whoever can.
   if (!response.ok && input.waitsOn?.length && !input.card) return say(env, postCommit, { ...input, waitsOn: [] });
   if (!response.ok) throw new Error(`Norn message append failed (${response.status})`);
-  if (input.quiet) return;
+  if (input.quiet || input.nornEndWake) return;
   if (input.onlyInstanceId) {
     // Live, it has the message already. Interpreting the message as any other would wake every resting Instance here.
     const wake = await wakeRestingInstances(env, { commandId: `norn-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
@@ -471,15 +483,26 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     // the people it worked for, and the Agent that stayed takes what they say next.
     const page = report.onPage ? nornPageEnd({ ended, requests: report.requests as Record<string, LedgerRequest> | null,
       people: report.people, authority: { userId: report.authorityUserId, name: report.authorityName } }) : undefined;
-    // End reports never registration-launch: Answered payloads can embed harness launcher
-    // tokens (e.g. `@agent` → cursor), which would hit invocation_source_unavailable on the
-    // norn-end message id (XMATRIX-HUB-FJ). Wake the author Instance directly when one wrote it.
-    await say(env, postCommit, { channelId, messageId: `norn-end:${report.programId}`.slice(0, 300),
-      ...nornEndDelivery(report, page),
-      ...(page ? {} : replyTo(report)),
-      authorityUserId: report.authorityUserId,
-      // An Agent that started the program is told by its address, so it wakes to read the result.
-      body: page?.body ?? `${report.authorMention ? `${report.authorMention} ` : ""}${nornEndBody(ended)}` });
+    const delivery = nornEndDelivery(report, page);
+    if (report.onPage) {
+      await say(env, postCommit, { channelId, messageId: `norn-end:${report.programId}`.slice(0, 300),
+        ...delivery,
+        authorityUserId: report.authorityUserId,
+        body: page?.body ?? nornEndBody(ended, true) });
+    } else {
+      // Channel `norn run` blocks own their terminal evaluation state via `PageProgramStatus`;
+      // push an invocation refresh for Web clients, and only append an invisible durable Agent
+      // wake (`NORN_END_WAKE_MESSAGE_KIND`) when an Agent Instance authored the program.
+      await publishChannelInvocationsChanged(env, channelId);
+      if (delivery.onlyInstanceId) {
+        await say(env, postCommit, { channelId, messageId: `norn-end:${report.programId}`.slice(0, 300),
+          ...delivery,
+          ...replyTo(report),
+          authorityUserId: report.authorityUserId,
+          nornEndWake: { programId: report.programId },
+          body: `${report.authorMention ? `${report.authorMention} ` : ""}${nornEndBody(ended)}` });
+      }
+    }
     // An approval the program asked for and never used is void with it.
     if (report.appRefs.length) await withdrawNornAppRequests(env, { spaceId: programs.spaceId, prepareRefs: report.appRefs, ended: true });
     await programs.reported({ requestId, channelId, programId: report.programId });

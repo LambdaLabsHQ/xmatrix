@@ -146,6 +146,41 @@ test("all terminal norn-end notices fold into their loaded norn run source messa
   assert.deepEqual([...folded].sort(), ["norn-end:prog-1", "norn-end:prog-1#norn:1"]);
 });
 
+test("recalled-source norn orphans fold unless a comment is anchored on them, and edited norn_start_refused notes stay until cleared", () => {
+  const recalledProg = human("recalled-1", "(recalled)", { recalledAt: sentAt });
+  const recalledWithComment = human("recalled-2", "(recalled)", { recalledAt: sentAt });
+  const editedProg = human("edited-1", "```norn 1 run demo\nbad\n```", {
+    editedAt: sentAt,
+    commandResult: {
+      notes: [
+        { id: "norn-start", text: "The program was not started:\n\n```text\n1:1 syntax\n```", at: sentAt, code: "norn_start_refused" },
+      ],
+    },
+  });
+  const fixedProg = human("fixed-1", "```norn 1 run demo\nAnswered(1)\n```", {
+    editedAt: sentAt,
+    commandResult: {
+      notes: [
+        { id: "norn-start", text: "", at: sentAt, code: "norn_start_refused", cleared: true },
+      ],
+    },
+  });
+  const { folded, noticesBySource } = foldCommandNotices([
+    recalledProg,
+    { messageId: "norn-end:recalled-1", channelId: "c", body: "@antigravity:1 The program stopped: boom", sentAt, from: { kind: "user", label: "xMatrix" } },
+    { messageId: "system:recalled-1:abc", channelId: "c", replyToMessageId: "recalled-1", body: "The program was not started:\n\n```text\n1:1 err\n```", sentAt, from: { kind: "user", label: "xMatrix" } },
+    recalledWithComment,
+    { messageId: "norn-end:recalled-2", channelId: "c", body: "@antigravity:1 The program stopped: e26", sentAt, from: { kind: "user", label: "xMatrix" } },
+    human("comment-on-orphan", "```comment\ntarget: norn-end:recalled-2\n```\nbug?", { parentMessageId: "norn-end:recalled-2" }),
+    editedProg,
+    fixedProg,
+  ]);
+  assert.deepEqual([...folded].sort(), ["norn-end:recalled-1", "system:recalled-1:abc"]);
+  assert.equal(noticesBySource.get("edited-1")?.length, 1);
+  assert.equal(noticesBySource.get("edited-1")?.[0]?.code, "norn_start_refused");
+  assert.equal(noticesBySource.has("fixed-1"), false);
+});
+
 test("a switch written to a resting Instance waits for its wake", () => {
   const [switching] = parseAgentControlInvocations("@claude:3 /model fable");
   const view = controlView(switching, { kind: "model", target: "claude:3", status: "switched", selected: "claude-fable-5-2", onWake: true },
