@@ -10,18 +10,30 @@
 // Usage: node scripts/next-build-cache.mjs -- <command> [args...]
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { isCliMain } from "./cli-entrypoint.mjs";
 import { rootDir } from "./repository-paths.mjs";
 
-// Beyond this the cache is dropped and rebuilt, so it cannot grow without bound.
-// Production builds with browser source maps write ~1.3 GiB of uncompressed
-// webpack packs (~136 MiB zstd-compressed in Actions cache); 3 GiB leaves room
-// for incremental delta packs without false drops.
-const MAX_CACHE_BYTES = 3 * 1024 ** 3;
+// Beyond this the cache is trimmed (then dropped only if still over), so it
+// cannot grow without bound. Hosted `web-build` packs compress to ~330 MiB in
+// Actions cache; after a burst of Web main merges the uncompressed tree tipped
+// past the old 3 GiB cap, nuclear-dropped, and left every later warm/PR stuck
+// on a stale seed (CI Budget `web-build` P50 96s→132s). 5 GiB leaves room for
+// incremental delta packs while still forcing a trim before Actions' 10 GiB
+// repo budget is threatened.
+const MAX_CACHE_BYTES = 5 * 1024 ** 3;
 
 const LOCKFILE_MARKER = ".xmatrix-lockfile-sha256";
 
@@ -112,10 +124,80 @@ export function pruneWebpackOldPacks(appCacheDir) {
   return removed;
 }
 
+function listWebpackPackFiles(webpackDir) {
+  const files = [];
+  if (!existsSync(webpackDir)) return files;
+  for (const target of readdirSync(webpackDir, { withFileTypes: true })) {
+    if (!target.isDirectory()) continue;
+    const targetDir = path.join(webpackDir, target.name);
+    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".pack") || entry.name.endsWith(".pack.old")) continue;
+      const filePath = path.join(targetDir, entry.name);
+      const stat = lstatSync(filePath);
+      files.push({
+        filePath,
+        bytes: stat.size,
+        mtimeMs: stat.mtimeMs,
+        // Keep the pack catalog until numbered delta packs are gone.
+        protect: entry.name === "index.pack",
+      });
+    }
+  }
+  return files;
+}
+
+/**
+ * When incremental webpack packs tip the carried cache over budget, evict the
+ * oldest numbered `*.pack` files first (then `index.pack`) so a trimmed seed
+ * can still be saved. Only a cache that cannot fit even after eviction is
+ * dropped — a full drop leaves every later `main` warm and PR stuck on a
+ * stale Actions entry because Save then finds no path.
+ */
+export function trimNextBuildCacheToBudget(appCacheDir, {
+  maxBytes = MAX_CACHE_BYTES,
+  measureBytes = directoryBytes,
+} = {}) {
+  if (!appCacheDir || !existsSync(appCacheDir)) {
+    return { bytes: 0, removedFiles: 0, freedBytes: 0, dropped: false };
+  }
+  let bytes = measureBytes(appCacheDir);
+  if (bytes <= maxBytes) {
+    return { bytes, removedFiles: 0, freedBytes: 0, dropped: false };
+  }
+
+  const packs = listWebpackPackFiles(path.join(appCacheDir, "webpack"))
+    .sort((left, right) => {
+      if (left.protect !== right.protect) return left.protect ? 1 : -1;
+      if (left.mtimeMs !== right.mtimeMs) return left.mtimeMs - right.mtimeMs;
+      return left.filePath.localeCompare(right.filePath);
+    });
+
+  let removedFiles = 0;
+  let freedBytes = 0;
+  for (const pack of packs) {
+    if (bytes <= maxBytes) break;
+    rmSync(pack.filePath, { force: true });
+    removedFiles += 1;
+    freedBytes += pack.bytes;
+    bytes = Math.max(0, bytes - pack.bytes);
+  }
+
+  // Re-measure after deletions: `du` can disagree slightly with summed sizes
+  // (sparse files / directory metadata), and other non-pack paths may remain.
+  bytes = measureBytes(appCacheDir);
+  if (bytes <= maxBytes) {
+    return { bytes, removedFiles, freedBytes, dropped: false };
+  }
+
+  rmSync(appCacheDir, { recursive: true, force: true });
+  return { bytes: 0, removedFiles, freedBytes, dropped: true };
+}
+
 export function runWithNextBuildCache(command, args, {
   cacheDir = nextBuildCacheDir(),
   appCacheDir = path.join(rootDir, "apps/web/.next/cache"),
   maxBytes = MAX_CACHE_BYTES,
+  measureBytes = directoryBytes,
   run = (file, argv) => spawnSync(file, argv, { stdio: "inherit", shell: process.platform === "win32" }),
 } = {}) {
   if (cacheDir && existsSync(cacheDir) && !existsSync(appCacheDir)) {
@@ -128,15 +210,20 @@ export function runWithNextBuildCache(command, args, {
       const removed = pruneWebpackOldPacks(appCacheDir);
       if (removed > 0) console.log(`[next-cache] pruned ${removed} stale webpack .old backup(s)`);
     }
-    if (directoryBytes(appCacheDir) > maxBytes) {
-      rmSync(appCacheDir, { recursive: true, force: true });
+    const trim = trimNextBuildCacheToBudget(appCacheDir, { maxBytes, measureBytes });
+    if (trim.removedFiles > 0) {
+      console.log(
+        `[next-cache] trimmed ${trim.removedFiles} webpack pack(s) (~${(trim.freedBytes / (1024 ** 2)).toFixed(1)} MiB) to fit ${(maxBytes / (1024 ** 3)).toFixed(1)} GiB budget`,
+      );
+    }
+    if (trim.dropped) {
       console.log("[next-cache] cache exceeded its budget; dropped it");
       if (process.env.GITHUB_ACTIONS === "true") {
         console.log(
-          `::warning title=Next.js build cache dropped::Uncompressed cache exceeded ${(maxBytes / (1024 ** 3)).toFixed(1)} GiB budget and was dropped; subsequent builds will cold-compile until re-seeded.`
+          `::warning title=Next.js build cache dropped::Uncompressed cache exceeded ${(maxBytes / (1024 ** 3)).toFixed(1)} GiB budget after pack trim and was dropped; subsequent builds will cold-compile until re-seeded.`,
         );
       }
-    } else if (move(appCacheDir, cacheDir)) {
+    } else if (existsSync(appCacheDir) && move(appCacheDir, cacheDir)) {
       writeNextBuildCacheLockfileMarker(cacheDir);
       console.log(`[next-cache] saved ${cacheDir}`);
     }
