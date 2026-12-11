@@ -293,7 +293,126 @@ test("X publish_video takes one account, one exact text and one attachment of th
   for (const target of ["*", "company", "@company/1"]) assert.equal(typeof parse(target, { text: "Hello", video: "message-1/video-1" }), "string");
   for (const body of ["Hello", { text: "Hello" }, { video: "message-1/video-1" }, { text: "", video: "message-1/video-1" },
     { text: "Hello", video: "https://example.com/video.mp4" }, { text: "Hello", video: "message-1/video-1", mediaId: "303" },
+    { text: "Hello", video: "message-1/video-1", replyTo: "not-a-number" },
     { text: "x".repeat(281), video: "message-1/video-1" }]) {
     assert.equal(typeof parse("@company", body), "string", JSON.stringify(body));
   }
+  assert.deepEqual(parse("@company", { text: "Hello", video: "message-1/video-1", replyTo: "777" }),
+    { account: "@company", text: "Hello", messageId: "message-1", attachmentId: "video-1", replyTo: "777" });
+});
+
+test("X upload_media supports PNG/JPEG/WebP images and GIFs with category-specific size limits and synchronous image readiness", async () => {
+  const png = fixture({ name: "chart.png", mimeType: "image/png", bytes: new Uint8Array([137, 80, 78, 71]), processing: undefined });
+  const prepared = await png.media.prepareUpload(account, { messageId: "m1", attachmentId: "img1" }, { allow: "any" });
+  assert.equal(prepared.sourceMimeType, "image/png");
+  const uploaded = await png.media.upload(account, prepared);
+  assert.equal(uploaded.kind, "image");
+  assert.equal(uploaded.mediaCategory, "tweet_image");
+  assert.equal(uploaded.state, "succeeded");
+  assert.deepEqual(png.calls[0].body, { media_type: "image/png", media_category: "tweet_image", total_bytes: 4 });
+  const callsBeforeReady = png.calls.length;
+  const info = await png.media.readyInfo(account, uploaded.receipt);
+  assert.deepEqual(info, { mediaId: "303", kind: "image", mediaCategory: "tweet_image" });
+  assert.equal(png.calls.length, callsBeforeReady, "static images finalize synchronously without polling command=STATUS");
+
+  const gif = fixture({ name: "demo.gif", mimeType: "image/gif", bytes: new Uint8Array([71, 73, 70, 56]), processing: { state: "succeeded" } });
+  const gifPrepared = await gif.media.prepareUpload(account, { messageId: "m1", attachmentId: "gif1" }, { allow: "any" });
+  const gifUploaded = await gif.media.upload(account, gifPrepared);
+  assert.equal(gifUploaded.kind, "gif");
+  assert.equal(gifUploaded.mediaCategory, "tweet_gif");
+  assert.deepEqual(gif.calls[0].body, { media_type: "image/gif", media_category: "tweet_gif", total_bytes: 4 });
+
+  const bigPng = fixture({ name: "huge.png", mimeType: "image/png", size: 5 * 1024 * 1024 + 1 });
+  await assert.rejects(bigPng.media.prepareUpload(account, sourceRef, { allow: "any" }), /PNG\/JPEG\/WebP/u);
+  const bigGif = fixture({ name: "huge.gif", mimeType: "image/gif", size: 15 * 1024 * 1024 + 1 });
+  await assert.rejects(bigGif.media.prepareUpload(account, sourceRef, { allow: "any" }), /GIF/u);
+});
+
+test("X publish_media uploads up to 4 images with optional replyTo and rejects mixed media at prepare time", async () => {
+  const f = publishing({ name: "shot.png", mimeType: "image/png", bytes: new Uint8Array([1, 2, 3, 4]), processing: undefined });
+  let nextMediaId = 500;
+  const origRequest = f.dependencies.x.request;
+  f.dependencies.x.request = async (selected, method, path, body) => {
+    if (path.endsWith("/initialize")) {
+      const id = String(++nextMediaId);
+      f.state.providerId = id;
+      f.calls.push({ account: selected, method, path, body });
+      return { data: { id, expires_after_secs: 3600 } };
+    }
+    return origRequest(selected, method, path, body);
+  };
+  const parsed = f.actions.publish_media.parse({
+    target: "@company",
+    text: JSON.stringify({ text: "Two architecture screenshots", media: ["m1/img1", "m1/img2"], replyTo: "888" }),
+  });
+  const prepared = await f.actions.publish_media.prepare(f.context, parsed);
+  assert.equal(prepared.mediaCount, "2");
+  const result = await f.actions.publish_media.execute(f.context, prepared);
+  assert.deepEqual(f.posts, [{ account, text: "Two architecture screenshots", mediaIds: ["501", "502"], replyToPostId: "888" }]);
+  assert.match(result.summary, /Posted with 2 media attachments as @company/u);
+  assert.equal(result.url, "https://x.com/company/status/909");
+
+  // Mixing image + MP4 fails closed at prepare time before any approval is created
+  const mixed = publishing({ name: "shot.png", mimeType: "image/png", bytes: new Uint8Array([1, 2]) });
+  const origAuth = mixed.dependencies.attachmentAuthority;
+  mixed.dependencies.attachmentAuthority = async req => {
+    mixed.state.mimeType = req.attachmentId === "vid1" ? "video/mp4" : "image/png";
+    mixed.state.name = req.attachmentId === "vid1" ? "clip.mp4" : "shot.png";
+    return origAuth(req);
+  };
+  const mixedParsed = mixed.actions.publish_media.parse({
+    target: "@company",
+    text: JSON.stringify({ text: "Mixed", media: ["m1/img1", "m1/vid1"] }),
+  });
+  await assert.rejects(mixed.actions.publish_media.prepare(mixed.context, mixedParsed), /cannot be mixed/u);
+});
+
+test("X thread uploads all media before post #1, chains replyTo IDs, and reports partial posts on mid-thread failure", async () => {
+  const f = publishing({ name: "chart.png", mimeType: "image/png", bytes: new Uint8Array([1, 2, 3]), processing: undefined });
+  let postSeq = 1000;
+  let failOnPost = 0;
+  const actions = createXMediaActions({
+    prepareAccount: async (_ctx, input) => ({ ...input, accountId: account.id, accountGeneration: account.generation, accountUsername: account.username }),
+    frozenAccount: async () => account,
+    postText: value => typeof value === "string" && value.trim().length > 0 && value.length <= 25_000,
+    publish: async (_ctx, selected, post) => {
+      const idx = f.posts.length + 1;
+      if (idx === failOnPost) throw new Error("X rate limit exceeded");
+      const id = String(++postSeq);
+      f.posts.push({ account: selected, ...post });
+      return { id, url: `https://x.com/company/status/${id}` };
+    },
+    pause: async () => undefined,
+  });
+
+  const parsed = actions.thread.parse({
+    target: "@company",
+    text: JSON.stringify({
+      posts: [
+        { text: "Main post with chart", media: ["m1/chart1"] },
+        { text: "Reference link: https://example.com" },
+      ],
+    }),
+  });
+  const prepared = await actions.thread.prepare(f.context, parsed);
+  const done = await actions.thread.execute(f.context, prepared);
+  assert.equal(f.posts.length, 2);
+  assert.deepEqual(f.posts[0], { account, text: "Main post with chart", mediaIds: ["303"] });
+  assert.deepEqual(f.posts[1], { account, text: "Reference link: https://example.com", replyToPostId: "1001" });
+  assert.equal(done.url, "https://x.com/company/status/1001");
+  assert.match(done.summary, /Published thread \(2 posts\)/u);
+
+  // If post #2 fails after post #1 succeeded, error reports post #1 ID/URL and does not retry
+  f.posts.length = 0;
+  failOnPost = 2;
+  await assert.rejects(actions.thread.execute(f.context, prepared),
+    error => /Thread stopped at post #2.*Already published: #1 1003/u.test(error.message));
+  assert.equal(f.posts.length, 1);
+
+  // If media fails before post #1, zero posts are created
+  f.posts.length = 0;
+  failOnPost = 0;
+  f.state.allowed = false;
+  await assert.rejects(actions.thread.execute(f.context, prepared));
+  assert.equal(f.posts.length, 0);
 });

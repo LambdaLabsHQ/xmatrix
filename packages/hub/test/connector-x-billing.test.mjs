@@ -37,6 +37,12 @@ test("X tariff metadata recognizes bare links and quote links without exporting 
     assert.deepEqual(xCallPrice("posts_create", { text }), { kind: "x_post", maximumUnits: 1 });
   }
   assert.deepEqual(xCallPrice("posts_create", { text: "A quote", quote_tweet_id: "123" }), { kind: "x_post_url", maximumUnits: 1 });
+  assert.deepEqual(xCallPrice("posts_create", { text: "With images", media: { media_ids: ["1", "2"] } }), { kind: "x_post_url", maximumUnits: 1 });
+  assert.deepEqual(xCallPrice("posts_create", { text: "Edited text", edit_options: { previous_post_id: "123" } }), { kind: "x_post", maximumUnits: 1 });
+  assert.deepEqual(xCallPrice("posts_create", { text: "Reply text", reply: { in_reply_to_tweet_id: "123" } }), { kind: "x_post", maximumUnits: 1 });
+  assert.deepEqual(xCallPrice("posts_delete"), { kind: "x_post", maximumUnits: 1 });
+  assert.deepEqual(xCallPrice("articles_draft"), { kind: "x_post", maximumUnits: 1 });
+  assert.deepEqual(xCallPrice("articles_publish"), { kind: "x_post_url", maximumUnits: 1 });
   assert.deepEqual(xCallPrice("user_posts_read"), { kind: "x_post_read", maximumUnits: 10 });
   assert.equal(xCallPrice("oauth_token"), undefined);
   assert.throws(() => xCallPrice("unknown"), /no configured credit price/u);
