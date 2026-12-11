@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { argumentValue, runCliMain } from "./cli-entrypoint.mjs";
 import { currentLedgerKey, HUB_SUITE_LEDGER_JOB, ledgerRef, remoteCommits } from "./ci-ledger.mjs";
 import { createCloudflareWorkersApi, extractUploadedVersionId } from "./cloudflare-workers-api.mjs";
-import { loadProfile, renderComponent, renderedConfigPath, resolveProfile } from "./deploy-config.mjs";
+import { loadProfile, profileEnvironment, renderComponent, renderedConfigPath, resolveProfile } from "./deploy-config.mjs";
 import { createHealthChecker, createWranglerRunner, DEFAULT_HOLD_SECONDS, deployWithCanary } from "./hub-canary-deploy.mjs";
 import { buildProductionHubSecrets } from "./hub-production-secrets.mjs";
 import { computeHubContentKey, restoreHubContentHandoff } from "./hub-release-handoff.mjs";
@@ -95,6 +95,17 @@ export function resolveInlineWebSkipChecks({
   } catch {
     return false;
   }
+}
+
+/** Canonical build env for inline beta Web fallback (SSOT with `web-beta-prebuild.yml` so Webpack cache stays warm). */
+export function inlineWebBuildEnv({ profile, env = process.env, skipWebChecks = false }) {
+  return {
+    ...env,
+    ...profileEnvironment(profile, "web-beta"),
+    NEXT_PUBLIC_SENTRY_DSN: env.SENTRY_DSN_WEB ?? "",
+    XMATRIX_WEB_SOURCE_MAPS: env.SENTRY_AUTH_TOKEN ? "1" : "",
+    XMATRIX_NEXT_BUILD_SKIP_CHECKS: skipWebChecks ? "1" : "",
+  };
 }
 
 /** Builds the canonical annotated tag body read by `scripts/release-train.mjs` (`tagRecord`). */
@@ -579,17 +590,7 @@ async function runDeployCli(argv) {
         await runAsync(process.execPath, [
           "scripts/next-build-cache.mjs", "--", "pnpm", "--filter", "@xmatrix/web", "build:cloudflare",
         ], {
-          env: {
-            ...env,
-            NEXT_PUBLIC_APP_URL: webOrigin,
-            NEXT_PUBLIC_SITE_URL: profile.web.beta.siteOrigin ?? webOrigin,
-            NEXT_PUBLIC_SHARE_SITE_URL: profile.web.siteOrigin ?? profile.web.origin,
-            NEXT_PUBLIC_XMATRIX_HUB_URL: hubOrigin,
-            NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: "beta",
-            NEXT_PUBLIC_SENTRY_DSN: env.SENTRY_DSN_WEB ?? "",
-            XMATRIX_WEB_SOURCE_MAPS: env.SENTRY_AUTH_TOKEN ? "1" : "",
-            XMATRIX_NEXT_BUILD_SKIP_CHECKS: skipWebChecks ? "1" : "",
-          },
+          env: inlineWebBuildEnv({ profile, env, skipWebChecks }),
         });
         return { prebuiltHit: false, contentKey };
       }
