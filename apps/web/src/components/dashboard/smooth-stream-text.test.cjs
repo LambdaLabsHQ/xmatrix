@@ -3,25 +3,27 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   STREAM_DRAIN_MS,
-  advanceStreamReveal,
+  advanceStreamRevealWithVelocity,
   atSafeRevealBoundary,
   reconcileSmoothStreamTarget,
   retargetStreamReveal,
 } = require("./smooth-stream-text.ts");
 
-function runFor(reveal, ms, frameMs = 16) {
-  let current = reveal;
-  for (let t = 0; t < ms; t += frameMs) current = advanceStreamReveal(current, frameMs);
-  return current;
+function runFor(reveal, ms, frameMs = 16, velocity) {
+  let state = { reveal, carry: 0 };
+  for (let t = 0; t < ms; t += frameMs) {
+    state = advanceStreamRevealWithVelocity(state.reveal, frameMs, velocity, state.carry);
+  }
+  return state.reveal;
 }
 
 test("a burst comes out over frames instead of all at once", () => {
   const burst = "x".repeat(400);
   const start = retargetStreamReveal({ target: "", shown: 0 }, burst);
   assert.equal(start.shown, 0);
-  const oneFrame = advanceStreamReveal(start, 16);
+  const oneFrame = advanceStreamRevealWithVelocity(start, 16, undefined, 0).reveal;
   assert.ok(oneFrame.shown > 0 && oneFrame.shown < burst.length / 4, `shown ${oneFrame.shown}`);
-  const drained = runFor(start, STREAM_DRAIN_MS * 4);
+  const drained = runFor(start, STREAM_DRAIN_MS * 5);
   assert.equal(drained.shown, burst.length);
 });
 
@@ -40,16 +42,16 @@ test("a text that no longer continues what was shown keeps only how far behind i
 
 test("a reveal never stops between the halves of a surrogate pair", () => {
   const text = "😀".repeat(50);
-  let reveal = { target: text, shown: 0 };
-  for (let i = 0; i < 200 && reveal.shown < text.length; i += 1) {
-    reveal = advanceStreamReveal(reveal, 3);
-    assert.equal(reveal.shown % 2, 0);
+  let state = { reveal: { target: text, shown: 0 }, carry: 0 };
+  for (let i = 0; i < 200 && state.reveal.shown < text.length; i += 1) {
+    state = advanceStreamRevealWithVelocity(state.reveal, 3, 0.4, state.carry);
+    assert.equal(state.reveal.shown % 2, 0);
   }
 });
 
 test("a long pause between frames does not make the words leap", () => {
   const reveal = { target: "y".repeat(10_000), shown: 0 };
-  const afterHiddenTab = advanceStreamReveal(reveal, 5_000);
+  const afterHiddenTab = advanceStreamRevealWithVelocity(reveal, 5_000, undefined, 0).reveal;
   assert.ok(afterHiddenTab.shown < 3_000, `shown ${afterHiddenTab.shown}`);
 });
 
@@ -62,6 +64,26 @@ test("atSafeRevealBoundary avoids pausing mid-delimiter or mid-link URL when buf
   const midUrl = linked.indexOf("github.com");
   const afterLink = linked.indexOf(") now") + 1;
   assert.equal(atSafeRevealBoundary(linked, midUrl), afterLink);
+
+  const taskLine = "- [x] Done step";
+  assert.equal(atSafeRevealBoundary(taskLine, 3), 6);
+});
+
+test("advanceStreamRevealWithVelocity locks to real model velocity via fractional carry without sprint-and-freeze", () => {
+  // At 30 chars/sec (0.03 chars/ms) on a 120Hz display (8ms/frame), an intra-burst
+  // 8-char buffer glides smoothly at ~3 chars per 96ms instead of sprinting 1 char/frame (125 c/s).
+  let state = { reveal: { target: "a".repeat(8), shown: 0 }, carry: 0 };
+  for (let i = 0; i < 12; i += 1) {
+    state = advanceStreamRevealWithVelocity(state.reveal, 8, 0.03, state.carry);
+  }
+  assert.ok(state.reveal.shown >= 2 && state.reveal.shown <= 4, `expected ~3 chars in 96ms at 0.03 c/ms, got ${state.reveal.shown}`);
+
+  // When a large backlog arrives, velocity pacing smoothly catches up without lagging far behind.
+  let burst = { reveal: { target: "b".repeat(400), shown: 0 }, carry: 0 };
+  for (let i = 0; i < 80; i += 1) {
+    burst = advanceStreamRevealWithVelocity(burst.reveal, 16, 0.04, burst.carry);
+  }
+  assert.equal(burst.reveal.shown, 400);
 });
 
 test("reconcileSmoothStreamTarget drains monotonically across streaming -> persisted handoff without jumping or replaying", () => {
