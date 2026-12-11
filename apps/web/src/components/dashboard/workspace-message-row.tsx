@@ -2065,7 +2065,8 @@ export const MessageRow = memo(function MessageRow({
                           },
                           {
                             text: rejectedIncomingBody ?? effectiveBody,
-                            currentBody: currentBody ?? message.body,
+                            baseBody: meta.baseBody ?? message.body,
+                            ...(currentBody !== undefined ? { currentBody } : {}),
                             ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
                           },
                         );

@@ -31,6 +31,7 @@ export interface ChannelBlockYjsPoolRejectedEvent {
   readonly message: string;
   readonly settledRecoveryOpIds?: readonly string[];
   readonly rejectedIncomingBody?: string;
+  readonly baseBody?: string;
   readonly currentBody?: string;
 }
 
@@ -129,6 +130,7 @@ export class ChannelBlockYjsPool {
           message: event.message,
           ...(event.settledRecoveryOpIds ? { settledRecoveryOpIds: event.settledRecoveryOpIds } : {}),
           ...(event.rejectedIncomingBody !== undefined ? { rejectedIncomingBody: event.rejectedIncomingBody } : {}),
+          ...(event.baseBody !== undefined ? { baseBody: event.baseBody } : {}),
           ...(event.currentBody !== undefined ? { currentBody: event.currentBody } : {}),
         });
       }

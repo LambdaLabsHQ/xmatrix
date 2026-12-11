@@ -45,7 +45,7 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
             entityVersion,
           });
         },
-        onSessionRejected: ({ channelId, blockId, rejectedIncomingBody, currentBody, settledRecoveryOpIds }) => {
+        onSessionRejected: ({ channelId, blockId, rejectedIncomingBody, baseBody, currentBody, settledRecoveryOpIds }) => {
           const cur = latestRef.current;
           preserveRejectedEditDraft(
             {
@@ -55,6 +55,7 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
             },
             {
               text: rejectedIncomingBody ?? "",
+              ...(baseBody !== undefined ? { baseBody } : {}),
               ...(currentBody !== undefined ? { currentBody } : {}),
               ...(settledRecoveryOpIds?.length ? { settledRecoveryOpIds } : {}),
             },

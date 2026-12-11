@@ -1983,13 +1983,16 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     text.delete(3, 2);
   });
   await h3.session.receive(peer3.id, partialDel);
+  // #123-2: even a LATE FLUSH still carrying the invalidated "orph-part" MUST NOT resurrect it!
+  await h3.session.receive(peer3.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-part"] }));
   await h3.session.disconnect(peer3.id);
   peer3.destroy();
   assert.equal(commits3.length, 1);
   assert.equal(commits3[0].body, "a你好b");
-  assert.equal(commits3[0].recoveryOpIds, undefined, "partially deleted recovery text must NOT settle original opId");
+  assert.equal(commits3[0].recoveryOpIds, undefined, "late FLUSH after partial delete must NOT resurrect invalidated opId");
 
-  // 4) #121-2: Two windows open on same block; Window A triggers 409 -> ONLY Window A receives error notice!
+  // 4) #121-2 + #123-4: Two windows open on same block; Window A triggers 409 (both explicit FLUSH AND automatic idle flush)
+  //    -> ONLY Window A receives error notices; sibling Window B receives ZERO error notices!
   const h4 = createHarness({
     initialBody: "base",
     initialVersion: 1,
@@ -2009,8 +2012,40 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   await h4.session.receive(winA.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
   assert.equal(winA.notices.filter((n) => n.type === "error").length, 1, "initiating Window A must receive 409 notice");
   assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "sibling Window B must NOT receive Window A's 409 notice");
+  // Automatic idle flush without explicit initiatorConnectionId still unicasts to lastEditorConnectionId (Window A):
+  await h4.session.receive(winA.id, replacePeerMarkdown(winA, "winA edit 2"));
+  await h4.session.flush({ notifyAgents: true, reason: "idle" });
+  assert.equal(winA.notices.filter((n) => n.type === "error").length, 2, "automatic flush 409 must unicast to lastEditorConnectionId");
+  assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "automatic flush 409 must NEVER broadcast to sibling Window B");
   await h4.session.disconnect(winA.id);
   await h4.session.disconnect(winB.id);
   winA.destroy();
   winB.destroy();
+
+  // 5) #125-1: Formatted Y.XmlText (`a**字**b` with strong mark) MUST verify plain text "字", NEVER XML tag "<"!
+  const commits5 = [];
+  const h5 = createHarness({
+    initialBody: "ab",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits5.push(input);
+      return { entityVersion: 2, editedAt: "2026-12-11T05:00:00.000Z", body: input.body };
+    },
+  });
+  const peer5 = makeYjsPeer("c-fmt-anchor", { id: "u-daniel", label: "Daniel" });
+  await h5.join(peer5);
+  const fmtUpdate = peer5.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "字", { strong: {} });
+    doc.getMap("xmatrix_recovery_ops").set("orph-bold", {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 2, -1))),
+      text: "字",
+    });
+  });
+  await h5.session.receive(peer5.id, fmtUpdate);
+  await h5.session.disconnect(peer5.id);
+  peer5.destroy();
+  assert.equal(commits5.length, 1);
+  assert.deepEqual(commits5[0].recoveryOpIds, ["orph-bold"], "formatted bold anchor must read plain text '字', never '<strong>'");
 });

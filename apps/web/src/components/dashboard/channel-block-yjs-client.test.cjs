@@ -911,4 +911,27 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     pool.destroyAll({ drainFlush: false });
     serverDoc.destroy();
   }
+
+  // 3) #123-1: Multi-paragraph recordYjsRecoveryOp aligns 1:1 with ProseMirror flat offsets (no +1 per paragraph!)
+  const { recordYjsRecoveryOp } = require("./channel-block-yjs-client.ts");
+  const multiDoc = new Y.Doc();
+  try {
+    const frag = multiDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+    prosemirrorToYXmlFragment(markdownToPageDoc("abc\n\nx字yz"), frag);
+    // ProseMirror flat text is "abcx字yz": "字" sits at flat offset [4, 5), "x" at [3, 4).
+    assert.equal(recordYjsRecoveryOp(multiDoc, frag, "op-p2-zi", 4, 5, "字"), true);
+    const rec = multiDoc.getMap("xmatrix_recovery_ops").get("op-p2-zi");
+    const absStart = Y.createAbsolutePositionFromRelativePosition(
+      Y.decodeRelativePosition(Uint8Array.from(rec.startRel)),
+      multiDoc,
+    );
+    const absEnd = Y.createAbsolutePositionFromRelativePosition(
+      Y.decodeRelativePosition(Uint8Array.from(rec.endRel)),
+      multiDoc,
+    );
+    assert.equal(absStart.type, absEnd.type);
+    assert.equal(absStart.type.toString().slice(absStart.index, absEnd.index), "字", "second-paragraph anchor must point to '字', never 'x'");
+  } finally {
+    multiDoc.destroy();
+  }
 });

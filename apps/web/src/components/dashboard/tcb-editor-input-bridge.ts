@@ -816,6 +816,129 @@ export function extractRejectedEditDetails(error: unknown): {
  *   or overlapping edits (e.g. `alpha\nA` -> `alpha\nB`), preserving the full snapshot +
  *   baseline so recovery replaces cleanly instead of duplicating the whole line at cursor.
  */
+interface CharEditOp {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+const MAX_CHAR_LCS_CELLS = 262_144;
+
+/**
+ * Computes minimal character-level edit operations transforming `base` -> `target`
+ * using prefix/suffix trimming + exact LCS DP (bounded to avoid O(n*m) blowup on huge docs).
+ */
+function computeCharEditOps(base: string, target: string): CharEditOp[] | null {
+  if (base === target) return [];
+  let p = 0;
+  const minLen = Math.min(base.length, target.length);
+  while (p < minLen && base[p] === target[p]) p += 1;
+  let s = 0;
+  while (s < minLen - p && base[base.length - 1 - s] === target[target.length - 1 - s]) s += 1;
+  const a = base.slice(p, base.length - s);
+  const b = target.slice(p, target.length - s);
+  const m = a.length;
+  const n = b.length;
+  if (m === 0 || n === 0) {
+    return [{ start: p, end: p + m, text: b }];
+  }
+  if ((m + 1) * (n + 1) > MAX_CHAR_LCS_CELLS) {
+    return null;
+  }
+  const cols = n + 1;
+  const dp = new Uint32Array((m + 1) * cols);
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i * cols + j] = a[i] === b[j]
+        ? dp[(i + 1) * cols + (j + 1)]! + 1
+        : Math.max(dp[(i + 1) * cols + j]!, dp[i * cols + (j + 1)]!);
+    }
+  }
+  const ops: CharEditOp[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m || j < n) {
+    if (i < m && j < n && a[i] === b[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    const startI = i;
+    const startJ = j;
+    while (i < m || j < n) {
+      if (i < m && j < n && a[i] === b[j]) break;
+      if (i < m && (j >= n || dp[(i + 1) * cols + j]! >= dp[i * cols + (j + 1)]!)) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    ops.push({ start: p + startI, end: p + i, text: b.slice(startJ, j) });
+  }
+  return ops;
+}
+
+function charOpsOverlap(opA: CharEditOp, opB: CharEditOp): boolean {
+  if (opA.start === opA.end && opB.start === opB.end) {
+    return opA.start === opB.start && opA.text !== opB.text;
+  }
+  if (opA.start === opA.end) {
+    return opA.start > opB.start && opA.start < opB.end;
+  }
+  if (opB.start === opB.end) {
+    return opB.start > opA.start && opB.start < opA.end;
+  }
+  return opA.start < opB.end && opB.start < opA.end;
+}
+
+/**
+ * Pure 3-way merge for recovering a preserved full-document draft (`rejected`)
+ * against the live editor text (`live`) relative to the saved baseline (`base`).
+ *
+ * - Non-overlapping concurrent edits (e.g. `base="abcde"`, `live="abcdeZ"`,
+ *   `rejected="aXbcYde"`) merge cleanly to `"aXbcYdeZ"` (preserving BOTH scattered
+ *   insertions AND newer `"Z"`!).
+ * - Any overlapping edit fails closed (`kind: "conflict"`) so recovery NEVER
+ *   silently overwrites newer live text!
+ */
+export function mergeThreeWayRejectedDraft(
+  baseText: string,
+  liveText: string,
+  rejectedText: string,
+): { readonly kind: "merged"; readonly text: string } | { readonly kind: "conflict" } {
+  const base = baseText.replace(/\r\n?/gu, "\n");
+  const live = liveText.replace(/\r\n?/gu, "\n");
+  const rejected = rejectedText.replace(/\r\n?/gu, "\n");
+  if (live === rejected) return { kind: "merged", text: live };
+  if (live === base) return { kind: "merged", text: rejected };
+  if (rejected === base) return { kind: "merged", text: live };
+
+  const opsLive = computeCharEditOps(base, live);
+  const opsRejected = computeCharEditOps(base, rejected);
+  if (!opsLive || !opsRejected) return { kind: "conflict" };
+
+  const combined: CharEditOp[] = [...opsLive];
+  for (const opR of opsRejected) {
+    let identicalInLive = false;
+    for (const opL of opsLive) {
+      if (opL.start === opR.start && opL.end === opR.end && opL.text === opR.text) {
+        identicalInLive = true;
+        break;
+      }
+      if (charOpsOverlap(opL, opR)) {
+        return { kind: "conflict" };
+      }
+    }
+    if (!identicalInLive) combined.push(opR);
+  }
+  combined.sort((x, y) => y.start - x.start || y.end - x.end);
+  let out = base;
+  for (const op of combined) {
+    out = out.slice(0, op.start) + op.text + out.slice(op.end);
+  }
+  return { kind: "merged", text: out };
+}
+
 export function extractIncrementalUnsavedDelta(
   authoritativeText: string,
   rejectedDraftText: string,
@@ -856,6 +979,9 @@ export function preserveRejectedEditDraft(
   },
   input: {
     readonly text: string;
+    /** User's ORIGINAL edit-start baseline (used for 3-way merge; NEVER substitute a newer `currentBody`!). */
+    readonly baseBody?: string;
+    /** Newer authoritative server body at 409 time (used ONLY to detect unambiguous pure single-hunk insertions). */
     readonly currentBody?: string;
     readonly settledRecoveryOpIds?: readonly string[];
   },
@@ -870,8 +996,9 @@ export function preserveRejectedEditDraft(
       }
     }
   }
-  const classified = input.currentBody !== undefined
-    ? extractIncrementalUnsavedDelta(input.currentBody, input.text)
+  const compareTarget = input.currentBody ?? input.baseBody;
+  const classified = compareTarget !== undefined
+    ? extractIncrementalUnsavedDelta(compareTarget, input.text)
     : { kind: "replace_document" as const, text: input.text };
   if (classified.kind === "noop") return { persisted: true };
   const preservedText = classified.text;
@@ -894,7 +1021,9 @@ export function preserveRejectedEditDraft(
     recoveryOpId: entryId,
     text: preservedText,
     rejectedFullBody: input.text,
-    ...(input.currentBody !== undefined ? { rejectedBaseBody: input.currentBody } : {}),
+    // Store ONLY the user's true edit-start `baseBody` for 3-way merge (#125-2),
+    // NEVER a newer `currentBody` that arrived concurrently before the 409!
+    ...(input.baseBody !== undefined ? { rejectedBaseBody: input.baseBody } : {}),
     applyMode,
     txToken: 0,
     reason: "save_conflict_rejected",
@@ -1567,8 +1696,9 @@ export function attachTcbDomInputEnvelope(
       const liveAuth = callbacks.readAuthoritativeText();
 
       // For rejected multi-hunk or overlapping full drafts (`applyMode === "replace_document"`),
-      // check whether the live document still reduces to a single contiguous insertion; if not,
-      // apply the full preserved draft cleanly over the whole document instead of duplicating it at cursor!
+      // ALWAYS 3-way merge against `rejectedBaseBody` + `liveAuth` (#123-3) so newer edits
+      // landed after the 409 (e.g. `base="abcde"`, `live="abcdeZ"`, `rejected="aXbcYde"` ->
+      // `"aXbcYdeZ"`) are NEVER overwritten, and overlapping conflicts fail closed keeping the draft!
       let replaceWholeDoc = false;
       let textToInsert = entry.text;
       if (entry.reason === "save_conflict_rejected") {
@@ -1584,8 +1714,24 @@ export function attachTcbDomInputEnvelope(
           textToInsert = computed.text;
           replaceWholeDoc = false;
         } else if (entry.applyMode === "replace_document") {
-          textToInsert = candidateFull;
-          replaceWholeDoc = true;
+          if (entry.rejectedBaseBody !== undefined) {
+            const merged = mergeThreeWayRejectedDraft(entry.rejectedBaseBody, liveAuth, candidateFull);
+            if (merged.kind === "conflict") {
+              // Fail closed: newer live text overlaps the preserved draft, so keep BOTH safe!
+              putDurableEntry(entry);
+              return false;
+            }
+            if (merged.text === liveAuth) {
+              removeDurableEntries(new Set([entry.entryId]));
+              return true;
+            }
+            textToInsert = merged.text;
+            replaceWholeDoc = true;
+          } else {
+            // No recorded baseline -> fail closed instead of blindly overwriting live text!
+            putDurableEntry(entry);
+            return false;
+          }
         }
       }
 

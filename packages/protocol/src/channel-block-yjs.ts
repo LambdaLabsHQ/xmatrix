@@ -89,6 +89,7 @@ export type ChannelBlockYjsNotice =
       readonly message: string;
       readonly settledRecoveryOpIds?: readonly string[];
       readonly rejectedIncomingBody?: string;
+      readonly baseBody?: string;
       readonly currentBody?: string;
     };
 

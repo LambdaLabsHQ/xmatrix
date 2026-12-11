@@ -92,6 +92,7 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
 function locateXmlTextOffset(
   fragment: Y.XmlFragment,
   flatOffset: number,
+  preferNextAtBoundary: boolean,
 ): { readonly node: Y.XmlText; readonly index: number } | null {
   const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [];
   for (let i = fragment.length - 1; i >= 0; i -= 1) {
@@ -105,10 +106,15 @@ function locateXmlTextOffset(
     if (next instanceof Y.XmlText) {
       lastText = next;
       const len = next.length;
-      if (flatOffset <= cursor + len) {
+      // ProseMirror's flat text offset (`doc.textContent`) concatenates text nodes with NO extra
+      // separator between paragraphs (#123-1), so advance `cursor` by exact `len` (never `len + 1`).
+      const inRange = preferNextAtBoundary
+        ? flatOffset < cursor + len
+        : flatOffset <= cursor + len;
+      if (inRange) {
         return { node: next, index: Math.max(0, flatOffset - cursor) };
       }
-      cursor += len + 1;
+      cursor += len;
     } else if (next instanceof Y.XmlElement) {
       for (let i = next.length - 1; i >= 0; i -= 1) {
         const child = next.get(i);
@@ -134,8 +140,8 @@ export function recordYjsRecoveryOp(
   text: string,
 ): boolean {
   if (!opId || !text || toOffset <= fromOffset) return false;
-  const startLoc = locateXmlTextOffset(fragment, fromOffset);
-  const endLoc = locateXmlTextOffset(fragment, toOffset);
+  const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
+  const endLoc = locateXmlTextOffset(fragment, toOffset, false);
   if (!startLoc || !endLoc) return false;
   const startRel = Y.encodeRelativePosition(
     Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),

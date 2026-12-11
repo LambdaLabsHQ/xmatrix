@@ -2161,7 +2161,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               resolveOrphanedScope(),
               {
                 text: rejectedIncomingBody ?? wireBody,
-                currentBody: currentBody ?? lastConfirmedServerBody,
+                baseBody: httpBaseBody,
+                ...(currentBody !== undefined ? { currentBody } : {}),
                 ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
               },
             );
@@ -3956,6 +3957,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             if (event.rejectedIncomingBody) {
               preserveRejectedEditDraft(resolveOrphanedScope(), {
                 text: event.rejectedIncomingBody,
+                baseBody: event.baseBody ?? lastConfirmedServerBody,
                 ...(event.currentBody !== undefined ? { currentBody: event.currentBody } : {}),
                 ...(event.settledRecoveryOpIds?.length ? { settledRecoveryOpIds: event.settledRecoveryOpIds } : {}),
               });

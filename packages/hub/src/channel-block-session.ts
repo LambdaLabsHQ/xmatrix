@@ -229,6 +229,14 @@ function collectYjsXmlTextNodes(
   }
 }
 
+function plainTextOfYjsXmlText(node: Y.XmlText): string {
+  let out = "";
+  for (const op of node.toDelta() as ReadonlyArray<{ insert?: unknown }>) {
+    if (typeof op.insert === "string") out += op.insert;
+  }
+  return out;
+}
+
 function readYjsRangeText(
   fragment: Y.XmlFragment,
   startType: Y.AbstractType<unknown>,
@@ -238,14 +246,14 @@ function readYjsRangeText(
 ): string | null {
   if (startType === endType && startType instanceof Y.XmlText) {
     if (endIndex < startIndex) return null;
-    return startType.toString().slice(startIndex, endIndex);
+    return plainTextOfYjsXmlText(startType).slice(startIndex, endIndex);
   }
   const nodes: Y.XmlText[] = [];
   collectYjsXmlTextNodes(fragment, nodes);
   let collecting = false;
   const parts: string[] = [];
   for (const node of nodes) {
-    const raw = node.toString();
+    const raw = plainTextOfYjsXmlText(node);
     if (node === startType) {
       collecting = true;
       parts.push(raw.slice(startIndex));
@@ -254,7 +262,7 @@ function readYjsRangeText(
     if (!collecting) continue;
     if (node === endType) {
       parts.push(raw.slice(0, endIndex));
-      return parts.join("\n");
+      return parts.join("");
     }
     parts.push(raw);
   }
@@ -270,21 +278,32 @@ function toUint8Array(raw: unknown): Uint8Array | null {
 }
 
 /**
- * Reads the exact set of `recoveryOpId`s whose inserted text is STILL 100% intact
- * inside `doc`'s `Y.XmlFragment` (verified via Yjs `RelativePosition` anchors AND
- * exact content equality so partial deletions or undos never settle the op).
+ * Classifies every `recoveryOpId` recorded in `doc`'s `Y.Map("xmatrix_recovery_ops")`
+ * into `live` (anchor intact AND exact text equality) vs `invalidated` (deleted,
+ * undone, or partially deleted so `liveText !== rec.text`). A late out-of-band `FLUSH`
+ * carrying an `invalidated` opId MUST NEVER resurrect it (#123-2)!
  */
-export function readLiveYjsRecoveryOpIds(doc: Y.Doc, fragment: Y.XmlFragment): string[] {
+function classifyYjsRecoveryOps(
+  doc: Y.Doc,
+  fragment: Y.XmlFragment,
+): { readonly live: string[]; readonly invalidated: ReadonlySet<string> } {
   const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
-  if (map.size === 0) return [];
   const live: string[] = [];
+  const invalidated = new Set<string>();
+  if (map.size === 0) return { live, invalidated };
   map.forEach((rawValue, opId) => {
     if (!opId || typeof rawValue !== "object" || rawValue === null) return;
     const rec = rawValue as { startRel?: unknown; endRel?: unknown; text?: unknown };
-    if (typeof rec.text !== "string" || rec.text.length === 0) return;
+    if (typeof rec.text !== "string" || rec.text.length === 0) {
+      invalidated.add(opId);
+      return;
+    }
     const startBytes = toUint8Array(rec.startRel);
     const endBytes = toUint8Array(rec.endRel);
-    if (!startBytes || !endBytes) return;
+    if (!startBytes || !endBytes) {
+      invalidated.add(opId);
+      return;
+    }
     try {
       const absStart = Y.createAbsolutePositionFromRelativePosition(
         Y.decodeRelativePosition(startBytes),
@@ -294,16 +313,21 @@ export function readLiveYjsRecoveryOpIds(doc: Y.Doc, fragment: Y.XmlFragment): s
         Y.decodeRelativePosition(endBytes),
         doc,
       );
-      if (!absStart || !absEnd) return;
+      if (!absStart || !absEnd) {
+        invalidated.add(opId);
+        return;
+      }
       const liveText = readYjsRangeText(fragment, absStart.type, absStart.index, absEnd.type, absEnd.index);
       if (liveText === rec.text) {
         live.push(opId);
+      } else {
+        invalidated.add(opId);
       }
     } catch {
-      // Ignore malformed relative position.
+      invalidated.add(opId);
     }
   });
-  return live;
+  return { live, invalidated };
 }
 
 function clearYjsRecoveryOps(doc: Y.Doc, opIds: readonly string[]): void {
@@ -335,6 +359,7 @@ export class ChannelBlockSession {
   private unnotifiedCommit = false;
   private editEpoch = 0;
   private lastEditor: ChannelBlockSessionPrincipal | undefined;
+  private lastEditorConnectionId: string | undefined;
   private pendingFlushRecoveryOps: ChannelBlockPendingFlushRecoveryOps | null = null;
   private loading: Promise<void> | null = null;
   private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
@@ -1047,6 +1072,7 @@ export class ChannelBlockSession {
         this.dirty = true;
         this.editEpoch += 1;
         this.lastEditor = client.principal;
+        this.lastEditorConnectionId = client.id;
         return this.persistSnapshot();
       }
     }
@@ -1206,14 +1232,14 @@ export class ChannelBlockSession {
 
     // Combine live atomic Yjs-embedded recovery ops (which survive disconnect before FLUSH
     // and automatically drop on undo OR partial deletion!) with body-bound FLUSH recoveryOpIds
-    // (which survive 503 retries of the exact same body, but NEVER leak onto a later undone body!).
-    const liveYjsOpIds = readLiveYjsRecoveryOpIds(this.doc, this.fragment);
+    // (strictly filtering out any opId whose Yjs anchor was already invalidated in `this.doc`!).
+    const { live: liveYjsOpIds, invalidated: invalidatedYjsOpIds } = classifyYjsRecoveryOps(this.doc, this.fragment);
     const mergedOpSet = new Set<string>(liveYjsOpIds);
     if (options.recoveryOpIds !== undefined) {
       const normalizedFlushOps: string[] = [];
       for (const id of options.recoveryOpIds) {
         const trimmed = id.trim();
-        if (trimmed) {
+        if (trimmed && !invalidatedYjsOpIds.has(trimmed)) {
           mergedOpSet.add(trimmed);
           normalizedFlushOps.push(trimmed);
         }
@@ -1223,7 +1249,9 @@ export class ChannelBlockSession {
         : null;
     } else if (this.pendingFlushRecoveryOps && this.pendingFlushRecoveryOps.body === body) {
       for (const id of this.pendingFlushRecoveryOps.opIds) {
-        mergedOpSet.add(id);
+        if (!invalidatedYjsOpIds.has(id)) {
+          mergedOpSet.add(id);
+        }
       }
     }
     const effectiveRecoveryOpIds = Array.from(mergedOpSet);
@@ -1330,6 +1358,7 @@ export class ChannelBlockSession {
       const settledIds = Array.isArray(errDetails?.settledRecoveryOpIds)
         ? errDetails.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
         : [];
+      const preConflictBaseBody = this.committedBody;
       const serverCurrentBody = typeof errDetails?.currentBody === "string"
         ? normalizeBlockBody(errDetails.currentBody)
         : this.committedBody;
@@ -1367,13 +1396,16 @@ export class ChannelBlockSession {
         code,
         message,
         ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
-        ...(isFailClosedConflict ? { rejectedIncomingBody: body, currentBody: serverCurrentBody } : {}),
+        ...(isFailClosedConflict
+          ? { rejectedIncomingBody: body, baseBody: preConflictBaseBody, currentBody: serverCurrentBody }
+          : {}),
       });
-      // Unicast commit errors strictly to the connection that initiated this save (#121)
+      // Unicast commit errors strictly to the connection that initiated/authored this save (#121/#123)
       // so sibling windows open on the same block NEVER absorb another tab's rejected draft!
-      if (options.initiatorConnectionId) {
-        this.ports.send(options.initiatorConnectionId, errFrame);
-      } else {
+      const targetConnectionId = options.initiatorConnectionId ?? this.lastEditorConnectionId;
+      if (targetConnectionId) {
+        this.ports.send(targetConnectionId, errFrame);
+      } else if (!isFailClosedConflict) {
         this.ports.broadcast(errFrame);
       }
       return null;
@@ -1577,12 +1609,17 @@ export class ChannelBlockSession {
       }
     }
 
-    await this.settleSessionLifecycle({ tombstoned: false, leavingPrincipal: leaving?.principal });
+    await this.settleSessionLifecycle({
+      tombstoned: false,
+      leavingPrincipal: leaving?.principal,
+      leavingConnectionId: connectionId,
+    });
   }
 
   private async settleSessionLifecycle(input: {
     readonly tombstoned: boolean;
     readonly leavingPrincipal?: ChannelBlockSessionPrincipal;
+    readonly leavingConnectionId?: string;
   }): Promise<void> {
     const action = blockSessionDisconnectPlan({
       remainingClients: this.clients.size,
@@ -1595,6 +1632,7 @@ export class ChannelBlockSession {
     } else if (action === "flush_persist_and_hibernate") {
       await this.flush({
         principal: input.leavingPrincipal ?? this.lastEditor,
+        ...(input.leavingConnectionId ? { initiatorConnectionId: input.leavingConnectionId } : {}),
         notifyAgents: !this.hasIncompleteDeclaration(),
         reason: "disconnect",
       });
@@ -1631,6 +1669,7 @@ export class ChannelBlockSession {
     this.unnotifiedCommit = false;
     this.editEpoch = 0;
     this.lastEditor = undefined;
+    this.lastEditorConnectionId = undefined;
     this.pendingFlushRecoveryOps = null;
     this.loading = null;
   }

@@ -1530,25 +1530,32 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     const { preserveRejectedEditDraft, extractIncrementalUnsavedDelta } = loadTsModule(
       "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
     );
-    // (a) Same-person dual-window overlapping 409: preserves full snapshot + baseline with
-    //     `applyMode: "replace_document"` so recovering replaces cleanly without duplicating unchanged lines.
+    // (a) Same-person dual-window overlapping 409: preserves full snapshot + edit-start baseline;
+    //     when live text overlaps the preserved draft relative to base, recovery FAILS CLOSED
+    //     (preserving both live text AND draft) rather than silently overwriting the other window!
     const conflictScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-409" };
     const preservedDualWin = preserveRejectedEditDraft(conflictScope, {
       text: "alpha\nwindow-B-edit",
+      baseBody: "alpha\noriginal",
       currentBody: "alpha\nwindow-A-edit",
     });
     assert.equal(preservedDualWin.persisted, true);
     assert.equal(preservedDualWin.entry?.reason, "save_conflict_rejected");
     assert.equal(preservedDualWin.entry?.applyMode, "replace_document");
     assert.equal(preservedDualWin.entry?.rejectedFullBody, "alpha\nwindow-B-edit");
-    assert.equal(preservedDualWin.entry?.rejectedBaseBody, "alpha\nwindow-A-edit");
+    assert.equal(preservedDualWin.entry?.rejectedBaseBody, "alpha\noriginal");
     const winReopenConflict = createPmEnvelopeHarness("alpha\nwindow-A-edit", 0, 0, {
       orphanedPendingStore: createScopedOrphanedPendingStore(conflictScope),
     });
     const dualWinEntry = winReopenConflict.ctrl.getOrphanedPending()[0];
     assert.equal(dualWinEntry.applyMode, "replace_document");
-    assert.equal(winReopenConflict.ctrl.resolveOrphanedPendingInsert(dualWinEntry.entryId, 0, 0), true);
-    assert.equal(winReopenConflict.getState().doc.textContent, "alpha\nwindow-B-edit");
+    assert.equal(
+      winReopenConflict.ctrl.resolveOrphanedPendingInsert(dualWinEntry.entryId, 0, 0),
+      false,
+      "overlapping dual-window recovery must fail closed and keep both live text and preserved draft",
+    );
+    assert.equal(winReopenConflict.getState().doc.textContent, "alpha\nwindow-A-edit");
+    assert.equal(winReopenConflict.ctrl.getOrphanedPending().length, 1);
     winReopenConflict.ctrl.destroy();
 
     // (b) Codex #115-3 exact repro: authoritative body is "ab字ef", mixed 409 snapshot is "ab字ef新输入"
@@ -1593,9 +1600,10 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(winNoBase.getState().doc.textContent, "ab字ef新输入");
     winNoBase.ctrl.destroy();
 
-    // (d) Codex #118-3a: ZERO text-guessing dedup!
+    // (d) Codex #118-3a + #123-3 + #125-2: ZERO text-guessing dedup + true edit-start baseline 3-way merge!
     //     1. Saved "a字bc" + user legitimately typed a second "字" ("a字字bc") MUST yield insert_delta "字" (NEVER noop!).
-    //     2. Scattered two-point insertion ("abcde" -> "aXbcYde") MUST use replace_document (NEVER insert whole line "aXbcYde" at cursor!).
+    //     2. User started from baseBody="abcde", typed "aXbcYde", while another window ALREADY saved currentBody="abcdeZ"
+    //        before 409 -> recovery 3-way merges ("abcde", "abcdeZ", "aXbcYde") -> "aXbcYdeZ" (NEVER wipes "Z"!).
     assert.deepEqual(
       extractIncrementalUnsavedDelta("a字bc", "a字字bc"),
       { kind: "insert_delta", text: "字" },
@@ -1604,20 +1612,21 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     const scatteredScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-scattered-409" };
     const preservedScattered = preserveRejectedEditDraft(scatteredScope, {
       text: "aXbcYde",
-      currentBody: "abcde",
+      baseBody: "abcde",
+      currentBody: "abcdeZ",
     });
     assert.equal(preservedScattered.entry?.applyMode, "replace_document");
     assert.equal(preservedScattered.entry?.rejectedFullBody, "aXbcYde");
-    assert.equal(preservedScattered.entry?.rejectedBaseBody, "abcde");
-    const winScattered = createPmEnvelopeHarness("abcde", 5, 5, {
+    assert.equal(preservedScattered.entry?.rejectedBaseBody, "abcde", "must store user's original edit-start baseBody, never newer currentBody");
+    const winScattered = createPmEnvelopeHarness("abcdeZ", 6, 6, {
       orphanedPendingStore: createScopedOrphanedPendingStore(scatteredScope),
     });
     const scatEntry = winScattered.ctrl.getOrphanedPending()[0];
-    assert.equal(winScattered.ctrl.resolveOrphanedPendingInsert(scatEntry.entryId, 5, 5), true);
+    assert.equal(winScattered.ctrl.resolveOrphanedPendingInsert(scatEntry.entryId, 6, 6), true);
     assert.equal(
       winScattered.getState().doc.textContent,
-      "aXbcYde",
-      "scattered multi-hunk recovery must produce aXbcYde, NEVER abcdeaXbcYde",
+      "aXbcYdeZ",
+      "scattered multi-hunk 3-way recovery must produce aXbcYdeZ preserving newer Z!",
     );
     winScattered.ctrl.destroy();
 
@@ -1904,7 +1913,10 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
 
     // 6. Real Chromium CJK keyboard.type (CDP Input.insertText without keydown):
     //    ControlOrMeta+a + typing "我已经打的新消息" MUST survive through DOMObserver without being swallowed!
+    await page.evaluate(() => window.__pmView.focus());
+    await page.waitForTimeout(30);
     await page.keyboard.press("ControlOrMeta+a");
+    await page.waitForTimeout(30);
     await page.keyboard.type("我已经打的新消息");
     await page.waitForTimeout(80);
     const afterCjkType = await page.evaluate(() => window.__pmView.state.doc.textContent);
