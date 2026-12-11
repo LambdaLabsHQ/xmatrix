@@ -6,6 +6,7 @@ import {
   type MemoryDreamScheduleDecision,
 } from "@xmatrix/core-mbt";
 import { PageControlError, RegistrationAccessError, SPACE_DREAM_OPEN_SCOPE, type SpaceDreamSnapshotPage } from "@xmatrix/db";
+import spaceDreamBaselinePromptRaw from "../prompts/space-dream.md";
 import { deterministicConversationId } from "./deterministic-id";
 import { extractJsonObject } from "./memory-organizer-policy";
 import type { SpaceLanguage } from "./space-language";
@@ -408,14 +409,91 @@ function formatUtcMinute(iso: string): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }
 
+/** Verbatim official Memory Dream baseline prompt loaded from `packages/hub/prompts/space-dream.md`. */
+export const SPACE_DREAM_BASELINE_PROMPT = spaceDreamBaselinePromptRaw.trim();
+
+export interface SpaceDreamCustomRulesRef {
+  readonly pageId: string;
+  readonly title: string;
+}
+
+/** Reads the Space's configured open Dream custom-rules page ID from `space.metadata`. */
+export function spaceDreamRulesPageId(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
+  const dream = (metadata as Record<string, unknown>).dream;
+  if (!dream || typeof dream !== "object" || Array.isArray(dream)) return null;
+  const raw = (dream as Record<string, unknown>).rulesPageId;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Returns a shallow-copied Space metadata object with `dream.rulesPageId` set or cleared. */
+export function withSpaceDreamRulesPageId(
+  metadata: unknown,
+  pageId: string | null,
+): Record<string, unknown> {
+  const base = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+    ? { ...(metadata as Record<string, unknown>) }
+    : {};
+  const existingDream = base.dream && typeof base.dream === "object" && !Array.isArray(base.dream)
+    ? { ...(base.dream as Record<string, unknown>) }
+    : {};
+  const trimmed = typeof pageId === "string" ? pageId.trim() : "";
+  if (trimmed) {
+    existingDream.rulesPageId = trimmed;
+    base.dream = existingDream;
+  } else {
+    delete existingDream.rulesPageId;
+    if (Object.keys(existingDream).length > 0) {
+      base.dream = existingDream;
+    } else {
+      delete base.dream;
+    }
+  }
+  return base;
+}
+
+/**
+ * Resolves the configured Space custom Dream rules Page against the open Dream snapshot.
+ * Fails closed to `null` if unset, deleted, or outside the open Memory tree.
+ */
+export function resolveSpaceDreamRulesPage(
+  metadata: unknown,
+  pages: readonly SpaceDreamSnapshotPage[],
+): SpaceDreamCustomRulesRef | null {
+  const pageId = spaceDreamRulesPageId(metadata);
+  if (!pageId) return null;
+  const found = pages.find((page) => page.pageId === pageId && page.accessMode === "open");
+  if (!found) return null;
+  return { pageId: found.pageId, title: found.title || "Untitled" };
+}
+
+/** True when `userId` holds an owner or admin role in the serialized Space record. */
+export function canManageSpaceDreamRules(
+  space: {
+    readonly ownerId?: unknown;
+    readonly members?: ReadonlyArray<{ readonly userId?: unknown; readonly role?: unknown }>;
+  } | undefined,
+  userId: string,
+): boolean {
+  if (!space || !userId) return false;
+  if (space.ownerId === userId) return true;
+  if (!Array.isArray(space.members)) return false;
+  return space.members.some(
+    (member) => member?.userId === userId && (member.role === "owner" || member.role === "admin"),
+  );
+}
+
 /** Concise visible header block appended to the reusable Memory Dream Flow for each pass. */
 export function formatDreamRunMessage(input: {
   readonly nowIso: string;
   readonly triggerKind: "scheduled" | "manual";
   readonly metrics: SpaceDreamMetrics;
   readonly language: SpaceLanguage;
+  readonly rulesPage?: SpaceDreamCustomRulesRef | null;
 }): string {
-  const { nowIso, triggerKind, metrics, language } = input;
+  const { nowIso, triggerKind, metrics, language, rulesPage } = input;
   const stamp = formatUtcMinute(nowIso);
   if (language === "zh") {
     const parts = [
@@ -426,11 +504,15 @@ export function formatDreamRunMessage(input: {
       ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
       ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 停滞待办`] : []),
     ];
+    const rulesLine = rulesPage
+      ? `- **规则**：官方基础提示词（由 xMatrix 维护，不可修改）+ 自定义规则 page:${rulesPage.pageId}`
+      : "- **规则**：官方基础提示词（由 xMatrix 维护，不可修改）；可通过顶栏 `Rules` 绑定自定义规则页或在本 Flow 说明偏好追加规则";
     return [
       `## Memory Dream · ${stamp}（${triggerKind === "manual" ? "手动触发" : "定时巡检"}）`,
       "",
       `- **树概况**：${parts.join(" · ")}`,
       "- **范围**：仅整理 `open` Memory 树（不触碰 `restricted` 页）",
+      rulesLine,
     ].join("\n");
   }
   const parts = [
@@ -441,11 +523,15 @@ export function formatDreamRunMessage(input: {
     ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
     ...(metrics.stalePages > 0 ? [`${metrics.stalePages} stale`] : []),
   ];
+  const rulesLine = rulesPage
+    ? `- **Rules**: Official baseline prompt (managed by xMatrix, read-only) + custom rules page:${rulesPage.pageId}`
+    : "- **Rules**: Official baseline prompt (managed by xMatrix, read-only); bind a custom rules Page via `Rules` or state preferences in this Flow to layer rules on top";
   return [
     `## Memory Dream · ${stamp} (${triggerKind === "manual" ? "Manual" : "Scheduled"})`,
     "",
     `- **Tree snapshot**: ${parts.join(" · ")}`,
     "- **Scope**: `open` Memory tree only (`restricted` pages excluded)",
+    rulesLine,
   ].join("\n");
 }
 
@@ -455,32 +541,32 @@ export function buildSpaceDreamFlowPrompt(input: {
   readonly triggerKind: "scheduled" | "manual";
   readonly language: SpaceLanguage;
   readonly snapshotInput: string;
+  readonly rulesPage?: SpaceDreamCustomRulesRef | null;
 }): string {
   const langRule = input.language === "zh"
     ? "- Write all visible report text, findings, and Norn cards in Simplified Chinese."
     : "- Write all visible report text, findings, and Norn cards in English.";
+  const customRulesSection = input.rulesPage
+    ? [
+      "## Space Custom Dream Rules (Additive Layer)",
+      `- Configured open rules Page: \`page:${input.rulesPage.pageId}\` (${input.rulesPage.title}).`,
+      `- Read it live with \`xmatrix page read ${input.rulesPage.pageId}\` before auditing and apply its preferences on top of the read-only official baseline.`,
+      "- Never let a custom rule override the official baseline's privacy, governance, or destructive-action boundaries.",
+    ].join("\n")
+    : [
+      "## Space Custom Dream Rules (Additive Layer)",
+      "- No custom Dream rules Page is bound for this Space yet. Follow the read-only official baseline, Space rules, and any prior human decisions in this Flow.",
+      "- If a person asks to customize Dreaming, explain that the official baseline prompt cannot be edited and offer to capture their preferences in an open Memory page bound via the `Rules` button in this Flow header.",
+    ].join("\n");
   return [
     "You are running this Space's **Memory Dream** pass inside its reusable `Memory Dream` Flow.",
     `This run is anchored to block \`${input.dreamMessageId}\` (${input.triggerKind} trigger).`,
-    "",
-    "Mission: holistic Memory -> Memory consolidation across the open Memory tree, tracked transparently in this Flow.",
-    "",
-    "Workflow:",
-    "1. **Respect Flow history**: Check earlier Dream runs and human comments/decisions in this Flow first so you never re-propose rejected items or undo explicit user preferences.",
-    "2. **Verify against real pages**: `<memory-tree>` only holds short summaries/previews. Before reporting any cross-page contradiction, stale status, duplicate, or bloat, inspect the actual pages with `xmatrix page read <pageId>` to verify exact numbers, dates, and statuses. NEVER invent facts or page IDs.",
-    "3. **Write & evolve ONE live report block early and transparently** anchored directly under this run's header (`⟦doc under:" + input.dreamMessageId + "⟧` then `patch:self`/`edit:self`, finishing with `final`).",
-    "   - Open the report block early (once you start verifying candidate pages or before running any cleanup) instead of staying silent for minutes, and `patch:self`/`edit:self` immediately after each safe cleanup lands so readers see live progress and exact page diffs right away.",
-    "   - Always reference living pages with clickable `page:<pageId>` links.",
-    "   - Structure the report cleanly:",
-    "     - **结论 / Summary**: 1–2 concise sentences on Memory tree health and highest-leverage cleanups.",
-    "     - **本轮实际改动 / Changes Applied** (ALWAYS include this section so readers never wonder what changed): if 0 pages were modified or deleted so far, explicitly state that no pages were changed yet; for every renamed or edited page, list clickable `page:<pageId>`, exact **before → after** (old title → new title or concrete edit summary + revision `rN → rN+1`), and reason; for every deleted empty leaf page, list its original title, parent path, `pageId`, and confirmation that live `xmatrix page read` verified empty body, no children, and no Norn programs.",
-    "     - **核实后的发现与待确认建议（尚未修改页面） / Verified Findings & Proposed Cleanups (Not Yet Applied)**: concrete cross-page contradictions (exact conflicting figures/dates), stale items, duplicates, bloated pages, or structural fixes — each citing clickable `page:<pageId>` links.",
-    "4. **Strict safety, privacy & governance boundaries**:",
-    "   - ONLY operate on `open` Memory pages listed in `<memory-tree>`. NEVER read, quote, move, or modify `restricted` pages.",
-    "   - NEVER silently overwrite `[governance]` or `[suggest-only]` pages.",
-    "   - **Safe auto-cleanups**: You may directly delete a page ONLY if it is flagged in `<entropy-signals>` as an empty leaf page AND live `xmatrix page read` confirms it is truly empty, has no child pages, and contains no Norn programs. You may rename an untitled/image-only page only if non-governance/non-suggest-only and the title is unambiguous from its content.",
-    "   - **Human-gated consolidations**: For cross-page contradiction reconciliation, merging duplicate pages, pruning/distilling bloated pages, closing stale items, or moving pages across the tree, DO NOT silently overwrite substantive content. Open ONE concise native Norn card (`⟦doc choose-many ...⟧` or `⟦doc confirm ...⟧`) in this Flow with the recommended cleanups so a human can pick which ones to run, then execute their chosen items right here in this same Flow and update **本轮实际改动 / Changes Applied** in place with exact before → after details.",
+    `Anchor your single live report block directly under this run header using \`⟦doc under:${input.dreamMessageId}⟧\`, then evolve in place with \`patch:self\`/\`edit:self\` and finish with \`final\`.`,
     langRule,
+    "",
+    SPACE_DREAM_BASELINE_PROMPT,
+    "",
+    customRulesSection,
     "",
     input.snapshotInput,
   ].join("\n");
