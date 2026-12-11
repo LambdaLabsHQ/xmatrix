@@ -33,6 +33,7 @@ export function PageDocumentStatic({
   onAnchorOffsets,
   canEdit = false,
   onClickProse,
+  onOpenInternalLink,
   focusTarget = null,
   onFocusApplied,
   recentDiffBaseline = null,
@@ -48,6 +49,8 @@ export function PageDocumentStatic({
   canEdit?: boolean;
   /** Captures a click during cold preview before the live editor swaps in, so edit intent is never dropped. */
   onClickProse?: (coords: { readonly left: number; readonly top: number }) => void;
+  /** Intercepts clicks on internal xMatrix links (`/p/…`, `/f/…`, `/app/…`) before browser navigation. */
+  onOpenInternalLink?: (href: string) => boolean;
   /** Section/line focus target positioned synchronously before first paint. */
   focusTarget?: PageFocusTarget | null;
   onFocusApplied?: (seq: number) => void;
@@ -199,6 +202,11 @@ export function PageDocumentStatic({
       onClick={(event) => {
         const target = event.target as HTMLElement | null;
         if (target?.tagName === "INPUT") {
+          event.preventDefault();
+          return;
+        }
+        const anchor = target?.closest<HTMLAnchorElement>("a[href]");
+        if (anchor && event.button === 0 && onOpenInternalLink?.(anchor.href)) {
           event.preventDefault();
           return;
         }

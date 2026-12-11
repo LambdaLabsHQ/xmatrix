@@ -3,6 +3,63 @@
 //! Space, `c` for a Channel link). The token survives a rename, so a pasted
 //! link resolves by it.
 
+/// Extracts the trailing 12-character lowercase base36 `publicId` from a single-segment
+/// unified share link (`/p/<seg>` or `/f/<seg>`), whether given as a full URL or relative path.
+/// Rejects legacy two-segment paths (`/p/<space>/<page>`) and standard UUIDs.
+pub fn share_short_id(raw: &str, prefix: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_query_or_hash = trimmed.split(['?', '#']).next().unwrap_or_default();
+    let path = if let Some(after_scheme) = without_query_or_hash.split_once("://") {
+        let rest = after_scheme.1;
+        let slash = rest.find('/')?;
+        &rest[slash..]
+    } else if without_query_or_hash.starts_with('/') {
+        without_query_or_hash
+    } else {
+        return None;
+    };
+    let mut segments = path.split('/').filter(|part| !part.is_empty());
+    let first = segments.next()?;
+    let second = segments.next()?;
+    if first != prefix || segments.next().is_some() {
+        return None;
+    }
+    let decoded = urlencoding::decode(second).ok()?.into_owned();
+    let normalized = decoded.trim().to_ascii_lowercase();
+    if normalized.is_empty() || is_uuid_shape(&normalized) {
+        return None;
+    }
+    if is_public_share_id(&normalized) {
+        return Some(normalized);
+    }
+    let (slug, id) = normalized.rsplit_once('-')?;
+    if slug.is_empty() || !is_public_share_id(id) {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+fn is_public_share_id(value: &str) -> bool {
+    value.len() == 12
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+fn is_uuid_shape(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(idx, &byte)| match idx {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => byte.is_ascii_hexdigit(),
+    })
+}
+
 /// The last path segment of a pasted link or key, without query or fragment.
 pub fn last_segment(raw: &str) -> Option<String> {
     let path = raw.trim().split(['?', '#']).next().unwrap_or_default();
@@ -89,5 +146,28 @@ mod tests {
             Some("a b-c1")
         );
         assert_eq!(slug("  #Hello, World!! "), "hello-world");
+    }
+
+    #[test]
+    fn parses_unified_share_short_ids() {
+        assert_eq!(
+            share_short_id("https://xmatrix.page/f/a1b2c3d4e5f6#doc:m1", "f").as_deref(),
+            Some("a1b2c3d4e5f6")
+        );
+        assert_eq!(
+            share_short_id("https://xmatrix.page/f/launch-log-A1B2C3D4E5F6?preview=1", "f").as_deref(),
+            Some("a1b2c3d4e5f6")
+        );
+        assert_eq!(
+            share_short_id("/p/agent-setup-k8x4m2n9q7p2#section:intro", "p").as_deref(),
+            Some("k8x4m2n9q7p2")
+        );
+        // Reject legacy 2-segment paths, mismatched prefixes, and UUIDs.
+        assert_eq!(share_short_id("https://xmatrix.page/p/space/page", "p"), None);
+        assert_eq!(share_short_id("https://xmatrix.page/p/a1b2c3d4e5f6", "f"), None);
+        assert_eq!(
+            share_short_id("https://xmatrix.page/p/11111111-2222-3333-4444-555555555555", "p"),
+            None
+        );
     }
 }

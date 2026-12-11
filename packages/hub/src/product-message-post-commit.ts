@@ -33,7 +33,7 @@ import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, mes
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
-import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
+import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, pageShortIdReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
@@ -476,20 +476,23 @@ export async function dispatchProductMessagePostCommit(
     }));
   }
   const pageReferences = pageReferencesIn(input.body);
-  if (pageReferences.length > 0) {
+  const shortPageReferences = pageShortIdReferencesIn(input.body);
+  if (pageReferences.length > 0 || shortPageReferences.length > 0) {
     // A message that refers to a page links it to this conversation, as its author.
     sideTasks.push(new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
       applicationName: "xmatrix-page-references", statementTimeoutMs: 5_000,
       transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
     })).linkReferences({ requestId: crypto.randomUUID(), conversationId: input.channelId,
-      principal: { kind: "user", id: input.actorUserId }, pageIds: pageReferences,
+      principal: { kind: "user", id: input.actorUserId },
+      pageIds: pageReferences,
+      shortPageIds: shortPageReferences,
     }).catch((error) => {
       logPostCommitFailure("post_commit.page_references", input, error);
     }));
   }
   // Jev attaches a new conversation to the page it is about, from its first human messages.
   if (input.senderKind === "user" && input.sequence !== undefined && input.sequence <= 3 &&
-      pageReferences.length === 0) {
+      pageReferences.length === 0 && shortPageReferences.length === 0) {
     sideTasks.push(attachConversationToPage({ env: input.env, conversationId: input.channelId,
       body: input.body, actorUserId: input.actorUserId,
     }).catch((error) => {
@@ -700,7 +703,9 @@ export async function dispatchProductMessageEditPostCommit(
   }
   const prevPageReferences = new Set(pageReferencesIn(input.previousBody));
   const addedPageReferences = pageReferencesIn(input.body).filter((pageId) => !prevPageReferences.has(pageId));
-  if (addedPageReferences.length > 0) {
+  const prevShortPageReferences = new Set(pageShortIdReferencesIn(input.previousBody));
+  const addedShortPageReferences = pageShortIdReferencesIn(input.body).filter((publicId) => !prevShortPageReferences.has(publicId));
+  if (addedPageReferences.length > 0 || addedShortPageReferences.length > 0) {
     tasks.push(
       new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
         applicationName: "xmatrix-page-references", statementTimeoutMs: 5_000,
@@ -710,6 +715,7 @@ export async function dispatchProductMessageEditPostCommit(
         conversationId: input.channelId,
         principal: { kind: "user", id: input.actorUserId },
         pageIds: addedPageReferences,
+        shortPageIds: addedShortPageReferences,
       }).catch((error) => {
         logPostCommitFailure("edit_post_commit.page_references", baseInput, error);
       }),
