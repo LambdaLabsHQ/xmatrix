@@ -323,6 +323,24 @@ test("channel-scoped localCommit overlay survives row unmount, rolls back by tok
     sequence: 2,
   });
   assert.equal(store.localCommit("m-2"), undefined);
+
+  // Local commits recorded before WS focus (focusedChannelId === null) persist across matching focus
+  // and only apply to their own channel.
+  const { store: unfocusedStore } = createSyncStore();
+  unfocusedStore.recordLocalCommit({ channelId: "ch-2", blockId: "m-9", body: "注意 #general", token: "tok-9" });
+  assert.equal(unfocusedStore.localCommit("m-9")?.body, "注意 #general");
+  assert.equal(
+    resolveLocalBlockCommitBody(unfocusedStore.localCommit("m-9"), { channelId: "ch-other", body: "注意。" }),
+    undefined,
+  );
+  assert.equal(
+    resolveLocalBlockCommitBody(unfocusedStore.localCommit("m-9"), { channelId: "ch-2", body: "注意。" }),
+    "注意 #general",
+  );
+  unfocusedStore.focus("ch-2");
+  assert.equal(unfocusedStore.localCommit("m-9")?.body, "注意 #general");
+  unfocusedStore.focus("ch-other");
+  assert.equal(unfocusedStore.localCommit("m-9"), undefined);
 });
 
 test("resolveBlockStreamProjection and isStreaming track in-place streams and persisted handoffs unidirectionally", () => {

@@ -380,6 +380,8 @@ test("desktop search folds the whole drawer, field row included, so the conversa
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await stubMessageSearch(page);
   await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+  const control = page.locator("[data-search-anchor]").filter({ visible: true }).first();
+  await expect(control).toBeVisible();
   const header = page.locator(".app-main .app-panel-header").first();
   await expect(header).toBeVisible();
   const headerBefore = (await header.boundingBox())!;
@@ -412,7 +414,6 @@ test("desktop search folds the whole drawer, field row included, so the conversa
     return Math.abs(samples[edge].y - samples[edge - 1].y);
   };
 
-  const control = page.locator("[data-search-anchor]").filter({ visible: true }).first();
   const openSampler = sampleFramesAfterClick(control, 900);
   await control.click();
   const openSamples = await openSampler;

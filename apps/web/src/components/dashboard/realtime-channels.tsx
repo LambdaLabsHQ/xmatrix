@@ -201,9 +201,15 @@ export function useLiveChannelsSelection<T>(
   active = true,
 ): T {
   const store = useContext(RealtimeChannelsContext);
-  const held = useRef<{ has: boolean; channels: readonly LiveChannel[] | null; value: T }>({
+  const held = useRef<{
+    has: boolean;
+    channels: readonly LiveChannel[] | null;
+    select: ((channels: readonly LiveChannel[]) => T) | null;
+    value: T;
+  }>({
     has: false,
     channels: null,
+    select: null,
     value: undefined as T,
   });
   const subscribe = useCallback((notify: () => void) => (
@@ -212,13 +218,13 @@ export function useLiveChannelsSelection<T>(
   const snapshot = useCallback(() => {
     if (!active && held.current.has) return held.current.value;
     const channels = store ? store.getSnapshot() : NO_CHANNELS;
-    if (held.current.has && held.current.channels === channels) return held.current.value;
+    if (held.current.has && held.current.channels === channels && held.current.select === select) return held.current.value;
     const next = select(channels);
     if (held.current.has && equal(held.current.value, next)) {
-      held.current = { has: true, channels, value: held.current.value };
+      held.current = { has: true, channels, select, value: held.current.value };
       return held.current.value;
     }
-    held.current = { has: true, channels, value: next };
+    held.current = { has: true, channels, select, value: next };
     return next;
   }, [active, store, select, equal]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);

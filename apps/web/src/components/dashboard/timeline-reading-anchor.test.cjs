@@ -802,3 +802,46 @@ test("downward wheel input preserves prepend echoBudget so delayed virtualizer s
   assert.equal(view.scrollTop(), 5_871);
   assert.equal(view.textTop(), 40);
 });
+
+test("continuous reading mode corrects residual drift when virtualizer scrollBy overshoots or top slot shifts at rest", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(4_000);
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // A row above grows +200px while Virtuoso's at-rest scrollBy overshoots to +274px
+  // (e.g. another unmeasured row above shrinks -74px in the same commit).
+  view.growAbove(200);
+  view.virtuosoScrollBy(274);
+  view.scrollBy(0);
+  assert.equal(view.scrollTop(), 4_200);
+  assert.equal(view.textTop(), 100);
+
+  // Top-slot banner collapses (-44px rootTop) in the same frame Virtuoso compensates +300px in-list growth.
+  view.growAbove(300);
+  view.shiftRootTop(-44);
+  view.virtuosoScrollBy(300);
+  view.resize();
+  assert.equal(view.scrollTop(), 4_456);
+  assert.equal(view.textTop() + (-44), 100);
+});
+
+test("prepend anchor suppresses duplicate negative shrink echoes even during upward wheel scroll", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(5_000);
+  view.start();
+  view.resize();
+
+  // Anchor synchronously compensates a -120px shrink above before Virtuoso's delayed echo.
+  view.growAbove(-120);
+  view.resize();
+  assert.equal(view.scrollTop(), 4_880);
+  assert.equal(view.textTop(), 100);
+
+  // Reader wheels up -40px, then Virtuoso fires its stale -120px echo; echo must be suppressed.
+  view.scrollBy(-40, { input: true, deltaY: -40 });
+  assert.equal(view.scrollTop(), 4_840);
+  view.virtuosoScrollBy(-120);
+  assert.equal(view.scrollTop(), 4_840);
+  assert.equal(view.textTop(), 140);
+});

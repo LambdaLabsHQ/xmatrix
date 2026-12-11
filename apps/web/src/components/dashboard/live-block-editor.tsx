@@ -60,6 +60,7 @@ import {
   pinTokenAnchor,
   preserveRejectedEditDraft,
   proseMirrorPosOfFlatTextOffset,
+  readEditableDomText,
   sealKernelTransaction,
   sealKeymapCommands,
   type DomEnvelopeController,
@@ -2095,8 +2096,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         try {
           const receipt = await commitPromise;
           const opening = receipt && typeof receipt === "object" ? receipt : null;
+          const isOpeningReplayReceipt = Boolean(opening && propsRef.current.mode === "insert" && !isBoundInsert);
           const committedId = opening?.blockId ?? receipt;
-          if (opening) {
+          if (isOpeningReplayReceipt && opening) {
             landBaseline(opening.body);
             openingCommitNeedsRetry = false;
           }
@@ -2104,7 +2106,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             latestResolvedBlockId = committedId;
           }
           preHttpCommitServerBody = httpBaseBody;
-          lastConfirmedServerBody = normalizeAttachmentRefs(opening?.body ?? wireBody, opening?.attachments ?? attachments);
+          lastConfirmedServerBody = normalizeAttachmentRefs(
+            isOpeningReplayReceipt && opening ? opening.body : wireBody,
+            isOpeningReplayReceipt && opening?.attachments ? opening.attachments : attachments,
+          );
           // Fail-closed (#93): ONLY clear preserved conflict drafts when the server
           // receipt explicitly returns authoritative `settledRecoveryOpIds` (NEVER
           // substitute client-side `commitRecoveryOpIds` on a plain receipt!).
@@ -4056,7 +4061,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         // Verify pending DOM batch against the captured trusted `beforeinput` envelope
         // before reading `DOMObserver`, purging any untrusted DOM tamper while preserving
         // finalized trusted user edits.
-        tcbDomEnvelope?.verifyDomBatchOrRecover(view.dom.textContent ?? "");
+        tcbDomEnvelope?.verifyDomBatchOrRecover(readEditableDomText(view.dom));
         flushViewDomObserver(view);
       }
       const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();
@@ -4287,7 +4292,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             onRun={(command) => {
               const current = viewRef.current;
               if (!current || current.isDestroyed) return;
-              command(current.state, current.dispatch, current);
+              command(current.state, (tr) => current.dispatch(sealKernelTransaction(tr)), current);
               current.focus();
               syncSelectionBarRef.current(current);
             }}
@@ -4302,7 +4307,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             onApply={() => {
               const current = viewRef.current;
               if (current && !current.isDestroyed) {
-                setLink(linkDraft)(current.state, current.dispatch, current);
+                setLink(linkDraft)(current.state, (tr) => current.dispatch(sealKernelTransaction(tr)), current);
                 current.focus();
               }
               setLinkDraft(null);
@@ -4310,7 +4315,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             onRemove={() => {
               const current = viewRef.current;
               if (current && !current.isDestroyed) {
-                setLink("")(current.state, current.dispatch, current);
+                setLink("")(current.state, (tr) => current.dispatch(sealKernelTransaction(tr)), current);
                 current.focus();
               }
               setLinkDraft(null);
@@ -4332,7 +4337,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               onToggleMark: (mark) => {
                 const current = viewRef.current;
                 if (!current || current.isDestroyed) return;
-                toggleMark(pageSchema.marks[mark])(current.state, current.dispatch, current);
+                toggleMark(pageSchema.marks[mark])(current.state, (tr) => current.dispatch(sealKernelTransaction(tr)), current);
                 current.focus();
                 syncSelectionBarRef.current(current);
               },
