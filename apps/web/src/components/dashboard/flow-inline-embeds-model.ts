@@ -5,6 +5,7 @@ import {
   messageReferenceSpans,
   parseConnectorInvocation,
   parseLegacyGitHubWorkflowRunBody,
+  trimEnd,
   type GitHubWorkflowRunFact,
   type PageDocumentJsonNode,
   type PageMessageEdit,
@@ -37,7 +38,7 @@ export function parseConnectorEmbedCode(text: string): string | null {
 }
 
 export function normalizeEmbedUrl(raw: string): string | null {
-  const trimmed = raw.trim().replace(/[.,;:!?。，；：！？）】』》]+$/u, "");
+  const trimmed = trimEnd(raw.trim(), ".,;:!?。，；：！？）】』》");
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);

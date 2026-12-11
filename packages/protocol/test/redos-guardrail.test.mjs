@@ -16,6 +16,7 @@ import {
 import {
   agentFailureEvidence,
   compactMessageBodyPreview,
+  extractShareShortLinkMatches,
   genericConnectorEventCard,
   inlinePreviewSegments,
   landedCommandProjection,
@@ -78,6 +79,10 @@ const BANNED_REDOS_PATTERNS = [
     name: "Polynomial `\\s+[\\s\\S]+?\\s+` sandwiched quantifier regex (use linear prefix/suffix parsing)",
     pattern: /\\s[+*][^/\n]*\[\\s\\S\][+*]\?[^/\n]*\\s[+*]/u,
   },
+  {
+    name: "Unanchored trailing character-class regex `/[...]+$/` (use linear trimEnd from @xmatrix/protocol)",
+    pattern: /(?<![^(\s,=:;])\/\[[^\]/\n]+\][+*]\$\/[dgimsuvy]*/u,
+  },
 ];
 
 test("protocol, hub, and web source files do not re-introduce banned polynomial ReDoS regex patterns", () => {
@@ -120,6 +125,7 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(legacyConnectorEventCard("app:vercel", `**Vercel** — ${tabs}a\rx`), undefined);
   assert.equal(compactMessageBodyPreview(`--- | ---${tabs}x`), "--- | --- x");
   assert.equal(inlinePreviewSegments(`# a${tabs}x`).length, 1);
+  assert.equal(extractShareShortLinkMatches(`https://xmatrix.page/p/abc123def456${".".repeat(25_000)}x`, "page").length, 0);
   assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
   assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
   assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);
