@@ -1,7 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
-  closeChannelDetails,
   codexInstanceRecord,
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -282,12 +281,10 @@ test.describe("desktop document channel layout", () => {
     const prose = row.locator(".rich-message").first();
     await expect(prose).toBeVisible();
 
-    // Docked right details drawer is open by default on 1440px desktop; wait for
-    // the live drawer (not the aria-hidden skeleton) before collapsing it so the
-    // adaptive reading column centers symmetrically.
+    // Docked right details rail stays permanently visible on xl+ desktop; widen
+    // to 1680px so the reading column has symmetric breathing room beside the rail.
     await expect(page.getByRole("complementary", { name: "Channel details" })).toBeVisible();
-    await closeChannelDetails(page);
-    await expect(page.locator('[data-details-drawer="docked"]')).toHaveCount(0);
+    await page.setViewportSize({ width: 1680, height: 900 });
 
     const tailTrigger = page.getByTestId("document-tail-trigger");
     await expect(tailTrigger).toBeVisible();
@@ -327,7 +324,7 @@ test.describe("desktop document channel layout", () => {
     expect(Math.abs(at1440.tailBox.width - at1440.rowBox.width)).toBeLessThanOrEqual(1);
 
     // Simulating zoom-out / wide desktop viewport: the reading column must expand proportionally (~82%) rather than freezing at 48rem (768px).
-    await page.setViewportSize({ width: 2240, height: 1100 });
+    await page.setViewportSize({ width: 2400, height: 1100 });
     await expect.poll(async () => (await prose.boundingBox())?.width ?? 0).toBeGreaterThan(at1440.proseBox.width + 400);
     const at2240 = await measure();
     const expected2240Row = at2240.timelineBox.width * 0.82;

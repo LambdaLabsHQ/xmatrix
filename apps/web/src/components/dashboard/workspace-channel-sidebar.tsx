@@ -39,7 +39,6 @@ import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_H
 import {
   ChannelPinState,
   type ChannelPinLookup,
-  readStoredDesktopChannelDetailsOpen,
   readStoredDesktopSidebarWidth,
   usePointerFirstSelect,
   useStableCallback,
@@ -1235,10 +1234,8 @@ export function StartupShell({
      when the shell lands. The server cannot read it: the first frame uses the
      default and the stored width replaces it before the hydrated paint. */
   const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   useLayoutEffect(() => {
     setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
-    setDesktopDetailsOpen(readStoredDesktopChannelDetailsOpen());
   }, []);
   if (isExtensionCompanion()) {
     return (
@@ -1364,12 +1361,7 @@ export function StartupShell({
               {/* The desktop Channel shell, matching WorkspaceShellView's own header,
                   reading column skeleton and docked details drawer so nothing jumps
                   when the signed-in shell lands. */}
-              <div
-                className={cn(
-                  "hidden min-h-0 min-w-0 flex-1 overflow-hidden md:flex",
-                  desktopDetailsOpen && "app-has-details-rail",
-                )}
-              >
+              <div className="app-has-details-rail hidden min-h-0 min-w-0 flex-1 overflow-hidden md:flex">
                 <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
                   <ChannelHeaderSkeleton />
                   <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col">
@@ -1381,7 +1373,7 @@ export function StartupShell({
                     <StartupStatus />
                   </div>
                 </section>
-                {desktopDetailsOpen && <ChannelDetailsSkeleton />}
+                <ChannelDetailsSkeleton />
               </div>
             </>
           ) : view === "pages" ? (

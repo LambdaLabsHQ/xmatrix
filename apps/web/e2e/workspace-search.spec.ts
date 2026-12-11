@@ -193,8 +193,11 @@ test("conversation actions sit beside its name and borderless search aligns righ
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const header = page.locator(".app-main .app-panel-header").first();
   const name = header.getByText(E2E_CHANNEL.name, { exact: true });
-  const actions = header.getByRole("button", { name: "Copy channel link" });
+  const actions = header.getByRole("button", { name: `Delete #${E2E_CHANNEL.name}…` });
   const search = header.getByRole("button", { name: "Search", exact: true });
+  await expect(header.getByRole("button", { name: "Copy channel link" })).toHaveCount(0);
+  await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
+  await expect(header.getByTestId("channel-share-button")).toBeVisible();
   await expect(search).toBeVisible();
   await expect(page.locator(".app-global-bar")).toHaveCount(0);
   const [nameBox, actionsBox, searchBox] = await Promise.all([name.boundingBox(), actions.boundingBox(), search.boundingBox()]);
@@ -262,8 +265,9 @@ test("a long conversation name keeps its search and actions visible without a de
   await expect(header).toBeVisible();
   const search = header.getByRole("button", { name: "Search", exact: true });
   await expect(search).toBeInViewport();
-  await expect(header.getByRole("button", { name: "Copy channel link" })).toBeInViewport();
-  await expect(header.getByRole("button", { name: "Channel details" })).toBeInViewport();
+  await expect(header.getByTestId("channel-share-button")).toBeInViewport();
+  await expect(header.getByRole("button", { name: "Copy channel link" })).toHaveCount(0);
+  await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
   await search.click();
   await expect(page.getByRole("dialog", { name: "Search workspace" })).toBeVisible();
 });
@@ -444,7 +448,7 @@ test.describe("on a phone", () => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await stubMessageSearch(page);
     await page.goto(`/app/${E2E_SPACE.id}/channels`, { waitUntil: "domcontentloaded" });
-    const listPane = page.locator(".app-mobile-channel-list-pane");
+    const listPane = page.getByTestId("mobile-flow-list");
     const firstRow = listPane.locator(".app-list-row").first();
     const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
     await expect(firstRow).toBeVisible();

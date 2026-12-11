@@ -109,9 +109,9 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
     (window as unknown as { __renderCounts: { workDocks: number; workAvatars: number } }).__renderCounts);
   expect(taskCounts.workDocks).toBeGreaterThan(0);
   expect(taskCounts.workAvatars).toBeGreaterThan(0);
-  // Channel details toggle stays an icon-only button without an unexplained online/total fraction.
+  // Desktop ChannelHeader no longer renders a Channel details drawer toggle button.
   const header = page.locator(".app-main .app-panel-header").first();
-  await expect(header.getByTitle("Channel details", { exact: true })).toHaveText("");
+  await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
   send({ type: "instance_records", records: [{ ...agent.instances[0], agentName: agent.name,
     registration: FIXTURE_AGENT_REGISTRATION, status: "offline", revision: { version: 2, sequence: 0 } }] });
   const row40 = page.locator('[id="message:current-message-40"]');

@@ -27,10 +27,8 @@ import {
   liveInsertWindowKeydownEligible,
 } from "@xmatrix/core-mbt";
 import {
-  readStoredDesktopChannelDetailsOpen,
   scrollTimelineToBottom,
   useStableCallback,
-  writeStoredDesktopChannelDetailsOpen,
 } from "./workspace-shell-helpers";
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
 import { CompanionHeader } from "./companion-header";
@@ -267,7 +265,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [deletingChannel, setDeletingChannel] = useState<typeof model.selectedChannel>(null);
   const [desktopUpdateConfirmOpen, setDesktopUpdateConfirmOpen] = useState(false);
   const [pageConversationDocked, setPageConversationDocked] = useState(false);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
   const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
   const [channelShareAnchor, setChannelShareAnchor] = useState<HTMLElement | null>(null);
@@ -2185,13 +2182,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const ensureDetailsVisibleForInspector = useStableCallback(() => {
     const canDockNow = !companion && isDesktopDetailsRailViewport;
-    if (canDockNow) {
-      if (!desktopDetailsOpen) {
-        setDesktopDetailsOpen(true);
-        writeStoredDesktopChannelDetailsOpen(true);
-      }
-      return;
-    }
+    if (canDockNow) return;
     if (!mobileChannelDetailsOpen) {
       inspectorOpenedOverlayRef.current = true;
       setMobileDetailsOverlayMode("details");
@@ -2204,32 +2195,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       closeMobileChannelDetails();
     }
   });
-  const toggleSelectedMembers = useStableCallback(() => {
-    if (mobileChannelDetailsOpen) closeMobileChannelDetails();
-    else openMobileDetailsOverlay();
-  });
-  const toggleDesktopDetailsDrawer = useStableCallback(() => {
-    if (mobileChannelDetailsOpen) closeMobileChannelDetails();
-    setDesktopDetailsOpen((current) => {
-      const next = !current;
-      writeStoredDesktopChannelDetailsOpen(next);
-      return next;
-    });
-  });
-  const toggleMainChannelDetails = useStableCallback(() => {
-    if (
-      !companion &&
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(min-width: 1280px)").matches
-    ) {
-      toggleDesktopDetailsDrawer();
-      return;
-    }
-    toggleSelectedMembers();
-  });
   useEffect(() => {
-    setDesktopDetailsOpen(readStoredDesktopChannelDetailsOpen());
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(min-width: 1280px)");
     const syncViewport = () => setIsDesktopDetailsRailViewport(query.matches);
@@ -2240,8 +2206,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (!isDesktopDetailsRailViewport || !mobileChannelDetailsOpen || view !== "messages") return;
     closeMobileChannelDetails();
-    setDesktopDetailsOpen(true);
-    writeStoredDesktopChannelDetailsOpen(true);
   }, [closeMobileChannelDetails, isDesktopDetailsRailViewport, mobileChannelDetailsOpen, view]);
   const sendSelectedChannelCommand = useStableCallback(async (body: string): Promise<void> => {
     await sendChannelMessage({ body });
@@ -2851,7 +2815,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // the page it is about (on a phone, pushed over the page).
   const renderConversationSurface = (placement: "main" | "beside-page") => {
     const canDockDesktopDetails = !companion && placement === "main" && isDesktopDetailsRailViewport;
-    const channelDetailsOpen = canDockDesktopDetails ? desktopDetailsOpen : mobileChannelDetailsOpen;
     const isDraftSurface = placement === "main" && isMainDraftChannel;
     const showingChannelHistory = Boolean(!companion && placement === "main" && !isDraftSurface && channelHistoryOpen && selectedChannel && token);
     const draftHeadingLabel = newConversationTitleBody.trim()
@@ -2866,7 +2829,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       "overflow-hidden",
       placement === "main" ? "flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
-      !companion && placement === "main" && (selectedChannel || isDraftSurface) && desktopDetailsOpen && "app-has-details-rail",
+      !companion && placement === "main" && (selectedChannel || isDraftSurface) && "app-has-details-rail",
       !selectedChannel && !isDraftSurface && "hidden md:flex"
     )}
     testId={placement === "main" ? undefined : "page-conversation"}
@@ -2877,13 +2840,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainInert={mobileChannelDetailsOpen}
     detailsDrawer={
       <>
-        {!companion && isDraftSurface && canDockDesktopDetails && desktopDetailsOpen && (
+        {!companion && isDraftSurface && canDockDesktopDetails && (
           <DraftFlowDetailsDrawer
             mode={newConversationMode}
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
           />
         )}
-        {!companion && !isDraftSurface && ((canDockDesktopDetails && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
+        {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
           channel={deferredDetailsChannel}
           space={currentSpace}
           workspaces={projects}
@@ -2950,7 +2913,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           draftKey={draftChannelSession?.key ?? "draft-new-flow"}
           hasDraftText={Boolean(newConversationTitleBody.trim())}
           disabled={newConversationLocked}
-          detailsOpen={desktopDetailsOpen}
           spaceId={currentSpaceId}
           showVoice={!isMobileViewport}
           onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
@@ -2958,7 +2920,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onOpenAttachPicker={currentSpace && token
             ? () => tailUploadHandleRef.current?.openPicker()
             : undefined}
-          onToggleDetails={toggleMainChannelDetails}
           onOpenSearch={openWorkspaceSearch}
         />
       )}
@@ -2988,8 +2949,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onDelete={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
           renaming={renamingChannelId === selectedChannel.id}
           updatingVisibility={updatingChannelVisibilityId === selectedChannel.id}
-          onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
-          detailsOpen={channelDetailsOpen}
           showVoice={!isMobileViewport && placement === "main"}
           onRunSpaceDream={!isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
           dreamTriggering={dreamTriggering}

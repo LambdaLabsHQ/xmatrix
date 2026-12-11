@@ -10,7 +10,7 @@ import type {
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
-import { ArrowDown, Check, FileText, Hash, ImagePlus, Loader2, Lock, PanelRightClose, PanelRightOpen, Target, Users } from "lucide-react";
+import { ArrowDown, Check, FileText, Hash, ImagePlus, Loader2, Lock, Target, Users } from "lucide-react";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -96,13 +96,11 @@ export function DraftChannelHeaderBar({
   draftKey = "draft-new-flow",
   hasDraftText,
   disabled,
-  detailsOpen = false,
   spaceId,
   showVoice = false,
   onToggleMode,
   onCustomTitleChange,
   onOpenAttachPicker,
-  onToggleDetails,
   onOpenSearch,
 }: {
   readonly mode: "open" | "closed";
@@ -112,13 +110,11 @@ export function DraftChannelHeaderBar({
   readonly draftKey?: string;
   readonly hasDraftText: boolean;
   readonly disabled: boolean;
-  readonly detailsOpen?: boolean;
   readonly spaceId?: string | null;
   readonly showVoice?: boolean;
   readonly onToggleMode: () => void;
   readonly onCustomTitleChange?: (nextTitle: string) => void;
   readonly onOpenAttachPicker?: () => void;
-  readonly onToggleDetails?: () => void;
   readonly onOpenSearch?: () => void;
 }) {
   const effectiveDisplay = customTitle.trim() || headingLabel;
@@ -191,24 +187,6 @@ export function DraftChannelHeaderBar({
             </button>
           )}
           {showVoice && spaceId && <CodexVoiceControl spaceId={spaceId} />}
-          {onToggleDetails && (
-            <button
-              type="button"
-              title="Flow details"
-              aria-label="Channel details"
-              aria-expanded={detailsOpen}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={onToggleDetails}
-              className={cn(
-                "relative hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground xl:flex",
-                detailsOpen && "text-foreground",
-              )}
-            >
-              {detailsOpen
-                ? <PanelRightClose className="size-4" aria-hidden="true" />
-                : <PanelRightOpen className="size-4" aria-hidden="true" />}
-            </button>
-          )}
           {onOpenSearch && (
             <button
               type="button"
