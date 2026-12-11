@@ -26,7 +26,7 @@
   font-size: 0.86em;
   border-radius: 4px;
   background: color-mix(in oklch, var(--foreground) 5.5%, transparent);
-  padding: 0.06em 0.35em;
+  padding: 0 0.35em;
 }
 .page-document pre {
   font-family: var(--font-mono, ui-monospace, monospace);

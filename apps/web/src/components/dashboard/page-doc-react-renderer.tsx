@@ -146,8 +146,6 @@ function MarkdownCodeBlock({
         data-language={language || undefined}
       >
         <div
-          data-inline-edit-bypass="true"
-          onClick={(event) => event.stopPropagation()}
           className="flex min-h-[30px] min-w-0 items-center justify-between gap-2 bg-transparent px-3.5 py-1 [box-shadow:inset_0_-1px_0_color-mix(in_oklch,var(--foreground)_5.5%,transparent)]"
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -173,7 +171,11 @@ function MarkdownCodeBlock({
               </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div
+            data-inline-edit-bypass="true"
+            onClick={(event) => event.stopPropagation()}
+            className="flex shrink-0 items-center gap-0.5"
+          >
             {!hasTrace ? (
               <button
                 type="button"
