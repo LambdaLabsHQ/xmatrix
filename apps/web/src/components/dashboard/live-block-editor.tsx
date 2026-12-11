@@ -69,6 +69,7 @@ import {
 import { planStaleSafeCompletionPatch } from "./tcb-editor-pure-reducers";
 import { buildProgramsMap, programChips, programsKey, type AnswerPageProgramCard } from "@/components/pages/page-program-chips";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
+import type { DocumentBlockFoldStore } from "@/components/document/block-fold-store";
 import {
   buildSharedFormattingBindings,
   buildSharedMarkdownPlugins,
@@ -224,6 +225,11 @@ import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
 import { isSafeMessageImageSrc } from "./attachment-media-type";
+import {
+  flowInlineEmbedsKey,
+  flowInlineEmbedsPlugin,
+  type FlowEditInlineEmbedsConfig,
+} from "./flow-inline-embeds";
 import {
   attachmentIdFromImageSrc,
   captureTableScrollOffsets,
@@ -440,6 +446,10 @@ export interface LiveBlockEditorProps {
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
   /** Live read-through loader for `xmatrix:github-file/…` embeds inside Flow blocks. */
   readonly readGitHubFile?: ReadGitHubFile;
+  /** Persistent paragraph-level Memory/PageEdit/GitHub/Connector inline embeds shared with Read mode. */
+  readonly inlineEmbeds?: FlowEditInlineEmbedsConfig;
+  /** Shared per-block code-block & task-card fold/wrap state preserved across Read <-> Edit. */
+  readonly blockFoldStore?: DocumentBlockFoldStore;
   /** Live Hub status for `norn run` blocks so the flow bar stays visible while editing. */
   readonly programs?: readonly PageProgramStatus[];
   readonly onOpenConversation?: (conversationId: string) => void;
@@ -657,16 +667,13 @@ function mediaPortalTargetKey(target: LiveBlockMediaPortalTarget): string {
 }
 
 // Prose typography (`h1..h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `a`, `s`, `hr`, inline `code`, `table`/`th`/`td`,
-// first-child resets) comes from the single shared `DOCUMENT_PROSE_CONTAINER_CLASS` inside `RICH_MESSAGE_CLASS_NAME`.
-// This constant holds ONLY ProseMirror-editor-specific rules (focus outline, picture-row separator, editable `<pre>`).
+// first-child resets) comes from the single shared `DOCUMENT_PROSE_CONTAINER_CLASS` inside `RICH_MESSAGE_CLASS_NAME`,
+// and fenced code blocks use the shared `code-block-frame.ts` wrapper via `LiveBlockCodeBlockNodeView`.
+// This constant holds ONLY ProseMirror-editor-specific rules (focus outline & picture-row separator).
 const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "app-live-block-editor outline-none pb-0 whitespace-normal [font-variant-ligatures:normal] [font-feature-settings:normal]",
   // Horizontal multi-attachment picture row (matches read-mode `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
   "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment,.message-picture)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
-  // Fenced code blocks (matches MarkdownCodeBlock height, radius & formatted label)
-  "[&_pre]:mt-2 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
-  "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
-  "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
 );
 
 /**
@@ -3122,6 +3129,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         postMarkdownPlugins: [
           liveBlockPictureRowDecorations(),
           githubFileEmbeds(() => propsRef.current.readGitHubFile),
+          flowInlineEmbedsPlugin(() => propsRef.current.inlineEmbeds),
           programChips(
             (conversationId) => propsRef.current.onOpenConversation?.(conversationId),
             () => {},
@@ -3410,17 +3418,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ...(propsRef.current.afterBlockId ? { "data-live-after-block-id": propsRef.current.afterBlockId } : {}),
         ...(propsRef.current.underBlockId ? { "data-live-under-block-id": propsRef.current.underBlockId } : {}),
       },
-      nodeViews: createSharedDocumentNodeViews({
-        image: liveBlockImageView(
-          () => imageResolverRef.current,
-          imageViewsRef.current,
-          {
-            mount: (element, target) => attachmentPortals.mount(element, target),
-            unmount: (element) => attachmentPortals.unmount(element),
-          },
-        ),
-        code_block: liveBlockCodeBlockView(),
-      }),
+      nodeViews: createSharedDocumentNodeViews(
+        {
+          image: liveBlockImageView(
+            () => imageResolverRef.current,
+            imageViewsRef.current,
+            {
+              mount: (element, target) => attachmentPortals.mount(element, target),
+              unmount: (element) => attachmentPortals.unmount(element),
+            },
+          ),
+          code_block: liveBlockCodeBlockView(() => propsRef.current.blockFoldStore),
+        },
+        { getBlockFoldStore: () => propsRef.current.blockFoldStore },
+      ),
       decorations(state) {
         const mentions = mentionDecorations(state);
         const comments = commentDecorationsRef.current(state.doc);
@@ -3561,7 +3572,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
       // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
       dispatchTransaction(this: EditorView, transaction: Transaction) {
-        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey])) {
+        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey, flowInlineEmbedsKey])) {
           return;
         }
         const applied = applyLiveBlockTransaction(this, transaction);
@@ -4220,6 +4231,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     // Routed through dispatchTransaction -> imeGuard.deferTransaction so IME never drops a refresh.
     view.dispatch(view.state.tr.setMeta(referencesKey, true));
   }, [referenceTargets]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.isDestroyed) return;
+    view.dispatch(view.state.tr.setMeta(flowInlineEmbedsKey, true));
+  }, [props.inlineEmbeds]);
 
   useEffect(() => {
     if (!completion.isCompletionOpen && !completion.isCompletionLoading) {

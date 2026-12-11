@@ -47,6 +47,9 @@ export const CALLOUT_CARD_BASE_CLASS =
 export const CALLOUT_HEADER_BASE_CLASS =
   "mb-1 flex items-center gap-1.5 text-[12px] font-medium tracking-[0.01em] select-none";
 
+export const CALLOUT_BODY_CLASS =
+  "[&>*:first-child]:mt-0 [&>.hidden:first-child+*]:mt-0";
+
 /**
  * Parses a leading GitHub-style `[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` /
  * `[!WARNING]` / `[!CAUTION]` callout marker from the first text leaf of a

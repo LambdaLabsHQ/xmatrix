@@ -67,6 +67,7 @@ function parseTwDecl(util) {
     "pl-0": [["padding-left", "0px"]],
     "pr-0": [["padding-right", "0px"]],
     "py-0": [["padding-top", "0px"], ["padding-bottom", "0px"]],
+    "py-2.5": [["padding-top", "10px"], ["padding-bottom", "10px"]],
     "pt-2": [["padding-top", "8px"]],
     "pt-2.5": [["padding-top", "10px"]],
     "pb-[11px]": [["padding-bottom", "11px"]],
@@ -431,6 +432,14 @@ function extractCssModel() {
   assert.ok(imgClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile img classes");
   addImageTokens("(= tag 18)", imgClassTernary[1], "display");
   addImageTokens("(= tag 19)", imgClassTernary[2], "width");
+  // Extract shared code block pre classes directly from code-block-frame.ts (used verbatim by BOTH Read & Edit)
+  const codeBlockFrameSrc = readFile("apps/web/src/components/document/code-block-frame.ts");
+  const codePreBaseMatch = /export const CODE_BLOCK_PRE_BASE_CLASS =\s*"([^"]+)"/.exec(codeBlockFrameSrc);
+  const codePrePadMatch = /export const CODE_BLOCK_PRE_PADDING_NORMAL =\s*"([^"]+)"/.exec(codeBlockFrameSrc);
+  const codeUnwrappedMatch = /export const CODE_BLOCK_CODE_UNWRAPPED_CLASS =\s*"([^"]+)"/.exec(codeBlockFrameSrc);
+  assert.ok(codePreBaseMatch && codePrePadMatch && codeUnwrappedMatch, "code-block-frame.ts must export shared pre/code classes");
+  const sharedCodePreClass = `${codePreBaseMatch[1]} ${codePrePadMatch[1]} ${codeUnwrappedMatch[1]}`;
+  addImageTokens("(= tag 12)", sharedCodePreClass);
   // Extract shared table & table-scroll wrapper classes from LiveBlockTableNodeView (used by both Read & Edit)
   const tableScrollMatch = /export const MESSAGE_TABLE_SCROLL_CLASS_NAME =\s*"([^"]+)"/.exec(nodeViewsSrc);
   assert.ok(tableScrollMatch, "Expected MESSAGE_TABLE_SCROLL_CLASS_NAME in live-block-node-views.ts");
@@ -524,7 +533,7 @@ function extractCssModel() {
   }
   readRules.push({ pred: "(and (or (= tag 15) (= tag 16)) is_last)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "padding-right", val: "0px" });
   readRules.push({ pred: "(and (= tag 16) is_last_row)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "border-bottom-width", val: "0px" });
-  addReadTokens("(= tag 12)", "mt-2 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
+  addReadTokens("(= tag 12)", sharedCodePreClass);
   const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
   addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
   // Extract actual read-mode attachment button + img classes from workspace-message-timeline.tsx
@@ -923,5 +932,94 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     schemaMarks,
     ["code", "em", "link", "strike", "strong"],
     "pageSchema.marks changed without updating Read/Edit parity manifest & Z3 proof",
+  );
+
+  // Closed-world rich-component & stateful-fold Read/Edit parity gates (prevents silent rot):
+  // 1. Inline paragraph embeds (Memory windows, PageEdit cards, GitHub slips, Connector groups)
+  //    MUST stay in place across Read <-> Edit via persistent portals — NEVER gated on `!editing`.
+  const messageRowSrc = readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
+  const flowEmbedsSrc = readFile("apps/web/src/components/dashboard/flow-inline-embeds.tsx");
+  const flowEmbedsModelSrc = readFile("apps/web/src/components/dashboard/flow-inline-embeds-model.ts");
+  assert.doesNotMatch(
+    messageRowSrc,
+    /const inlineEmbedLayout = useMemo\([\s\S]{0,200}?!editing\b/u,
+    "inlineEmbedLayout must NEVER be gated on !editing (causes inline Memory/PageEdit/GitHub/Connector embeds to teleport to footer and jump layout on click)",
+  );
+  assert.ok(
+    messageRowSrc.includes("useFlowInlineEmbedPortals(") && messageRowSrc.includes("inlineEmbeds={editInlineEmbedsConfig}"),
+    "MessageRow must own persistent inline-embed portals outside the Read/Edit branch and pass editInlineEmbedsConfig into LiveBlockEditor",
+  );
+  assert.ok(
+    editorSrc.includes("flowInlineEmbedsPlugin(") && flowEmbedsSrc.includes("planProseMirrorParagraphEmbeds("),
+    "LiveBlockEditor must mount flowInlineEmbedsPlugin sharing planParagraphEmbedsFromRefs with Read mode",
+  );
+  assert.ok(
+    flowEmbedsModelSrc.includes("export const CONNECTOR_EMBED_LINK_CLASS =")
+      && readFile("apps/web/src/components/dashboard/page-doc-react-renderer.tsx").includes("CONNECTOR_EMBED_LINK_CLASS")
+      && flowEmbedsSrc.includes("CONNECTOR_EMBED_LINK_CLASS"),
+    "xmatrix:connector/ links must share CONNECTOR_EMBED_LINK_CLASS across Read and Edit",
+  );
+
+  // 2. Host row chrome (BlockAttachedCursors, GoalCommandReceiptBar) MUST be hoisted once outside
+  //    the Read/Edit JSX branch — never duplicated into asymmetric Read vs Edit branches.
+  assert.equal(
+    (messageRowSrc.match(/<GoalCommandReceiptBar\b/gu) ?? []).length,
+    1,
+    "GoalCommandReceiptBar must appear exactly once (hoisted outside Read/Edit branch)",
+  );
+  assert.equal(
+    (messageRowSrc.match(/channelEditRowSlotVisible\(\s*"attached_cursors"/gu) ?? []).length,
+    1,
+    "BlockAttachedCursors must be gated once outside the Read/Edit branch (never split with asymmetric predicates)",
+  );
+
+  // 3. Fenced code blocks MUST share one single frame/header/collapse contract across Read & Edit.
+  const pageDocRendererSrc = readFile("apps/web/src/components/dashboard/page-doc-react-renderer.tsx");
+  const codeFrameSrc = readFile("apps/web/src/components/document/code-block-frame.ts");
+  assert.ok(
+    codeFrameSrc.includes("channelEditCodeBlockCollapsed(")
+      && pageDocRendererSrc.includes("CODE_BLOCK_CARD_BASE_CLASS")
+      && pageDocRendererSrc.includes("shouldCollapseLongCode(")
+      && nodeViewsSrc.includes("CODE_BLOCK_CARD_BASE_CLASS")
+      && nodeViewsSrc.includes("shouldCollapseLongCode("),
+    "MarkdownCodeBlock (Read) and LiveBlockCodeBlockNodeView (Edit) must share code-block-frame.ts + Z3-proved channelEditCodeBlockCollapsed",
+  );
+  assert.doesNotMatch(
+    editorSrc,
+    /\[&_pre\[data-language-label\]\]:before/u,
+    "LiveBlockEditor must not keep a duplicate ::before code-block stylesheet diverging from code-block-frame.ts",
+  );
+
+  // 4. GFM Callouts (> [!NOTE] etc.) MUST share callout-model.ts across Read, Static, and Edit.
+  const docPluginsSrc = readFile("apps/web/src/components/document/document-editor-plugins.ts");
+  const calloutDomSrc = readFile("apps/web/src/components/document/callout-dom.ts");
+  assert.ok(
+    calloutDomSrc.includes("CALLOUT_CARD_BASE_CLASS")
+      && calloutDomSrc.includes("parseCalloutMarker(")
+      && docPluginsSrc.includes("BlockquoteCalloutView")
+      && docPluginsSrc.includes("calloutMarkerPlugin()"),
+    "Document editor plugins must register BlockquoteCalloutView and calloutMarkerPlugin sharing callout-model.ts with Read mode",
+  );
+
+  // 5. Per-block fold state (code blocks & TaskPlanCard) MUST be preserved across Read <-> Edit
+  //    in both MessageRow and MemoryLiveBlockWindow, and MemoryLiveBlockWindow header controls
+  //    must not unmount on edit entry.
+  const taskCardSrc = readFile("apps/web/src/components/document/task-plan-card.tsx");
+  const memoryWindowSrc = readFile("apps/web/src/components/dashboard/memory-live-block-window.tsx");
+  assert.ok(
+    taskCardSrc.includes("useDocumentBlockFoldStore()") && docPluginsSrc.includes("taskListFoldKey("),
+    "TaskPlanCard (Read) and BulletListView (Edit) must share DocumentBlockFoldStore collapse state",
+  );
+  assert.ok(
+    messageRowSrc.includes("DocumentBlockFoldProvider")
+      && messageRowSrc.includes("blockFoldStore={blockFoldStore}")
+      && memoryWindowSrc.includes("DocumentBlockFoldProvider")
+      && memoryWindowSrc.includes("blockFoldStore={blockFoldStore}"),
+    "MessageRow and MemoryLiveBlockWindow must share DocumentBlockFoldStore across Read and Edit",
+  );
+  assert.doesNotMatch(
+    memoryWindowSrc,
+    /collapsible\s*&&\s*!editing|previousRevision\s*!==\s*null\s*&&\s*!editing/u,
+    "MemoryLiveBlockWindow must keep Diff/Collapse header buttons in layout during editing so narrow headers never re-wrap",
   );
 });

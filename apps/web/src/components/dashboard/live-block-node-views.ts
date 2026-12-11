@@ -13,6 +13,27 @@ import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
+import { codeBlockFoldKey, type DocumentBlockFoldStore } from "@/components/document/block-fold-store";
+import {
+  CODE_BLOCK_CARD_BASE_CLASS,
+  CODE_BLOCK_CARD_STANDALONE_RADIUS,
+  CODE_BLOCK_CODE_BASE_CLASS,
+  CODE_BLOCK_CODE_UNWRAPPED_CLASS,
+  CODE_BLOCK_CODE_WRAPPED_CLASS,
+  CODE_BLOCK_COLLAPSED_WRAP_CLASS,
+  CODE_BLOCK_FADE_CLASS,
+  CODE_BLOCK_PRE_BASE_CLASS,
+  CODE_BLOCK_PRE_PADDING_NORMAL,
+  countCodeLines,
+  createCodeBlockExpandDom,
+  createCodeBlockHeaderDom,
+  LONG_CODE_LINE_THRESHOLD,
+  shouldCollapseLongCode,
+  syncCodeBlockExpandDom,
+  syncCodeBlockHeaderDom,
+  type CodeBlockExpandDomRefs,
+  type CodeBlockHeaderDomRefs,
+} from "@/components/document/code-block-frame";
 import {
   formatMediaDownloadProgress,
   MEDIA_DOWNLOAD_PROGRESS_BAR_CLASS,
@@ -615,42 +636,201 @@ export function liveBlockImageView(
 }
 
 class LiveBlockCodeBlockNodeView implements NodeView {
-  dom: HTMLPreElement;
+  dom: HTMLDivElement;
   contentDOM: HTMLElement;
   private node: DocNode;
+  private headerRefs: CodeBlockHeaderDomRefs;
+  private bodyWrap: HTMLDivElement;
+  private preEl: HTMLPreElement;
+  private fadeEl: HTMLDivElement | null = null;
+  private expandRefs: CodeBlockExpandDomRefs | null = null;
+  private foldKey: string;
+  private wrapped: boolean;
+  private expanded: boolean;
+  private copied = false;
+  private copiedTimer: number | null = null;
+  private getFoldStore?: () => DocumentBlockFoldStore | undefined;
 
-  constructor(node: DocNode) {
+  constructor(
+    node: DocNode,
+    getFoldStore?: () => DocumentBlockFoldStore | undefined,
+  ) {
     this.node = node;
-    this.dom = document.createElement("pre");
+    this.getFoldStore = getFoldStore;
+    const language = this.normalizedLanguage(node);
+    const text = (node.textContent ?? "").replace(/\n$/u, "");
+    this.foldKey = codeBlockFoldKey(language, text);
+    const store = this.getFoldStore?.();
+    this.wrapped = Boolean(store?.wrappedCodeBlocks.has(this.foldKey));
+    this.expanded = Boolean(store?.expandedCodeBlocks.has(this.foldKey));
+
+    this.dom = document.createElement("div");
+    this.dom.className = `${CODE_BLOCK_CARD_BASE_CLASS} ${CODE_BLOCK_CARD_STANDALONE_RADIUS}`;
+
+    this.headerRefs = createCodeBlockHeaderDom(document, {
+      onToggleWrap: () => {
+        this.wrapped = !this.wrapped;
+        const currentStore = this.getFoldStore?.();
+        if (currentStore) {
+          if (this.wrapped) currentStore.wrappedCodeBlocks.add(this.foldKey);
+          else currentStore.wrappedCodeBlocks.delete(this.foldKey);
+        }
+        this.syncPresentation();
+      },
+      onCopy: () => {
+        const raw = (this.node.textContent ?? "").replace(/\n$/u, "");
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(raw).catch(() => undefined);
+        }
+        this.copied = true;
+        this.syncPresentation();
+        if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
+        this.copiedTimer = window.setTimeout(() => {
+          this.copiedTimer = null;
+          this.copied = false;
+          this.syncPresentation();
+        }, 1400);
+      },
+    });
+
+    this.bodyWrap = document.createElement("div");
+    this.preEl = document.createElement("pre");
+    this.preEl.className = `${CODE_BLOCK_PRE_BASE_CLASS} ${CODE_BLOCK_PRE_PADDING_NORMAL}`;
     this.contentDOM = document.createElement("code");
-    this.dom.append(this.contentDOM);
-    this.syncLanguage(node);
+    this.preEl.append(this.contentDOM);
+    this.bodyWrap.append(this.preEl);
+
+    this.dom.append(this.headerRefs.header, this.bodyWrap);
+    this.syncPresentation();
   }
 
-  private syncLanguage(node: DocNode): void {
-    const language = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+  private normalizedLanguage(node: DocNode): string {
+    const rawInfo = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+    return /^([A-Za-z0-9_+-]+)/u.exec(rawInfo)?.[1] ?? "";
+  }
+
+  private syncPresentation(): void {
+    const language = this.normalizedLanguage(this.node);
+    const text = (this.node.textContent ?? "").replace(/\n$/u, "");
+    const lineCount = countCodeLines(text);
+    const label = codeLanguageLabel(language);
     if (language) {
       this.dom.dataset.language = language;
-      this.dom.dataset.languageLabel = codeLanguageLabel(language).name;
+      this.dom.dataset.languageLabel = label.name;
     } else {
       delete this.dom.dataset.language;
       delete this.dom.dataset.languageLabel;
+    }
+
+    syncCodeBlockHeaderDom(this.headerRefs, {
+      language,
+      displayName: label.name,
+      kind: label.kind,
+      lineCount,
+      wrapped: this.wrapped,
+      copied: this.copied,
+    });
+
+    this.contentDOM.className = `${CODE_BLOCK_CODE_BASE_CLASS} ${
+      this.wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS
+    }`;
+
+    const isCollapsibleLong = lineCount > LONG_CODE_LINE_THRESHOLD;
+    const isCollapsedLong = shouldCollapseLongCode({
+      lineCount,
+      hasTrace: false,
+      userExpanded: this.expanded,
+      caretInside: false,
+    });
+
+    this.bodyWrap.className = isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : "";
+    if (isCollapsedLong) {
+      if (!this.fadeEl) {
+        const fade = document.createElement("div");
+        fade.setAttribute("aria-hidden", "true");
+        fade.contentEditable = "false";
+        fade.className = CODE_BLOCK_FADE_CLASS;
+        this.bodyWrap.append(fade);
+        this.fadeEl = fade;
+      }
+    } else if (this.fadeEl) {
+      this.fadeEl.remove();
+      this.fadeEl = null;
+    }
+
+    if (isCollapsibleLong) {
+      if (!this.expandRefs) {
+        this.expandRefs = createCodeBlockExpandDom(document, () => {
+          this.expanded = !this.expanded;
+          const store = this.getFoldStore?.();
+          if (store) {
+            if (this.expanded) store.expandedCodeBlocks.add(this.foldKey);
+            else store.expandedCodeBlocks.delete(this.foldKey);
+          }
+          this.syncPresentation();
+        });
+        this.dom.append(this.expandRefs.button);
+      }
+      syncCodeBlockExpandDom(this.expandRefs, lineCount, this.expanded);
+    } else if (this.expandRefs) {
+      this.expandRefs.button.remove();
+      this.expandRefs = null;
     }
   }
 
   update(node: DocNode): boolean {
     if (node.type !== this.node.type) return false;
-    const prevLang = this.node.attrs.language;
     this.node = node;
-    if (prevLang !== node.attrs.language) {
-      this.syncLanguage(node);
+    const nextKey = codeBlockFoldKey(
+      this.normalizedLanguage(node),
+      (node.textContent ?? "").replace(/\n$/u, ""),
+    );
+    if (nextKey !== this.foldKey) {
+      const store = this.getFoldStore?.();
+      if (store) {
+        if (this.expanded) {
+          store.expandedCodeBlocks.delete(this.foldKey);
+          store.expandedCodeBlocks.add(nextKey);
+        }
+        if (this.wrapped) {
+          store.wrappedCodeBlocks.delete(this.foldKey);
+          store.wrappedCodeBlocks.add(nextKey);
+        }
+      }
+      this.foldKey = nextKey;
     }
+    this.syncPresentation();
     return true;
+  }
+
+  destroy(): void {
+    if (this.copiedTimer !== null) {
+      window.clearTimeout(this.copiedTimer);
+      this.copiedTimer = null;
+    }
+  }
+
+  stopEvent(event: Event): boolean {
+    const target = event.target instanceof Node ? event.target : null;
+    if (!target) return false;
+    if (this.headerRefs.header.contains(target)) return true;
+    if (this.expandRefs?.button.contains(target)) return true;
+    return false;
+  }
+
+  ignoreMutation(mutation: MutationRecord | { type: string; target: Node }): boolean {
+    const target = mutation.target;
+    if (this.headerRefs.header === target || this.headerRefs.header.contains(target)) return true;
+    if (this.expandRefs && (this.expandRefs.button === target || this.expandRefs.button.contains(target))) return true;
+    if (this.fadeEl && (this.fadeEl === target || this.fadeEl.contains(target))) return true;
+    return mutation.type === "attributes" && (target === this.dom || target === this.bodyWrap || target === this.preEl || target === this.contentDOM);
   }
 }
 
-export function liveBlockCodeBlockView(): (node: DocNode) => NodeView {
-  return (node) => new LiveBlockCodeBlockNodeView(node);
+export function liveBlockCodeBlockView(
+  getFoldStore?: () => DocumentBlockFoldStore | undefined,
+): (node: DocNode) => NodeView {
+  return (node) => new LiveBlockCodeBlockNodeView(node, getFoldStore);
 }
 
 const PICTURE_ROW_KEY = new PluginKey<DecorationSet>("live-block-picture-row");

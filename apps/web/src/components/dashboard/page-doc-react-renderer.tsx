@@ -32,7 +32,11 @@ import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
 import { INLINE_COMMENT_SLOT_TAG, type SelectionHastNode } from "./collaborative-selection";
 import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
 import { FlowParagraphInlineEmbeds } from "./flow-inline-embeds";
-import { CONNECTOR_EMBED_SCHEME, parseConnectorEmbedHref } from "./flow-inline-embeds-model";
+import {
+  CONNECTOR_EMBED_LINK_CLASS,
+  CONNECTOR_EMBED_SCHEME,
+  parseConnectorEmbedHref,
+} from "./flow-inline-embeds-model";
 import { MessagePicture } from "./inline-pictures";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { MediaLink } from "./media-player";
@@ -46,6 +50,31 @@ import { attachmentPlaceFromSrc } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
 import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
+import { codeBlockFoldKey, useDocumentBlockFoldStore } from "../document/block-fold-store";
+import {
+  CODE_BLOCK_CARD_BASE_CLASS,
+  CODE_BLOCK_CARD_PROGRAM_RADIUS,
+  CODE_BLOCK_CARD_STANDALONE_RADIUS,
+  CODE_BLOCK_CODE_BASE_CLASS,
+  CODE_BLOCK_CODE_UNWRAPPED_CLASS,
+  CODE_BLOCK_CODE_WRAPPED_CLASS,
+  CODE_BLOCK_COLLAPSED_WRAP_CLASS,
+  CODE_BLOCK_COPY_BUTTON_CLASS,
+  CODE_BLOCK_EXPAND_BUTTON_CLASS,
+  CODE_BLOCK_FADE_CLASS,
+  CODE_BLOCK_HEADER_CLASS,
+  CODE_BLOCK_LANGUAGE_CLASS,
+  CODE_BLOCK_LINE_COUNT_CLASS,
+  CODE_BLOCK_PRE_BASE_CLASS,
+  CODE_BLOCK_PRE_PADDING_NORMAL,
+  CODE_BLOCK_PRE_PADDING_TRACE,
+  CODE_BLOCK_WRAP_BUTTON_ACTIVE_CLASS,
+  CODE_BLOCK_WRAP_BUTTON_BASE_CLASS,
+  CODE_BLOCK_WRAP_BUTTON_IDLE_CLASS,
+  countCodeLines,
+  LONG_CODE_LINE_THRESHOLD,
+  shouldCollapseLongCode,
+} from "../document/code-block-frame";
 import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
 import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
 import { STREAM_CHUNK_CLASS, taskCheckboxClass } from "../document/task-card-classes";
@@ -85,13 +114,11 @@ function CommentPassage<T extends CommentPassageTag>({
   return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
 }
 
-const LONG_CODE_LINE_THRESHOLD = 26;
-
-function MarkdownCodeLanguage({ language, compact = false }: { readonly language: string; readonly compact?: boolean }) {
+function MarkdownCodeLanguage({ language }: { readonly language: string }) {
   const label = codeLanguageLabel(language);
   const Icon = CODE_LANGUAGE_ICONS[label.kind];
   return (
-    <div className={`message-code-language flex min-w-0 items-center gap-1.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground ${compact ? "p-0" : "pt-2.5 pr-12 pb-0 pl-3.5"}`}>
+    <div className={CODE_BLOCK_LANGUAGE_CLASS}>
       <Icon aria-hidden className="size-3.5 shrink-0 opacity-80" />
       <span className="truncate">{language ? label.name : "Code"}</span>
     </div>
@@ -110,9 +137,11 @@ function MarkdownCodeBlock({
   readonly node: SelectionHastNode;
 }) {
   const passageProps = useCommentPassageProps(node);
+  const foldStore = useDocumentBlockFoldStore();
+  const foldKey = codeBlockFoldKey(language, text);
   const [codeCopied, setCodeCopied] = useState(false);
-  const [wrapped, setWrapped] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [wrapped, setWrapped] = useState(() => Boolean(foldStore?.wrappedCodeBlocks.has(foldKey)));
+  const [expanded, setExpanded] = useState(() => Boolean(foldStore?.expandedCodeBlocks.has(foldKey)));
 
   useEffect(() => {
     if (!codeCopied) return;
@@ -125,13 +154,40 @@ function MarkdownCodeBlock({
     setCodeCopied(true);
   }
 
+  function toggleWrapped() {
+    setWrapped((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.wrappedCodeBlocks.add(foldKey);
+        else foldStore.wrappedCodeBlocks.delete(foldKey);
+      }
+      return next;
+    });
+  }
+
+  function toggleExpanded() {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.expandedCodeBlocks.add(foldKey);
+        else foldStore.expandedCodeBlocks.delete(foldKey);
+      }
+      return next;
+    });
+  }
+
   const highlighted = useHighlightedCode(text, language);
   const programExec = useMessageProgramExecution(language, runBlockIndex);
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
   const hasTrace = Boolean(programExec?.program.trace?.length);
-  const lineCount = text ? text.split("\n").length : 0;
+  const lineCount = countCodeLines(text);
   const isCollapsibleLong = !hasTrace && lineCount > LONG_CODE_LINE_THRESHOLD;
-  const isCollapsedLong = isCollapsibleLong && !expanded;
+  const isCollapsedLong = shouldCollapseLongCode({
+    lineCount,
+    hasTrace,
+    userExpanded: expanded,
+    caretInside: false,
+  });
   const traceStamp = hasTrace && programExec ? summarizeTraceHeader(programExec.program) : null;
   const stampClass = traceStamp?.tone === "failed"
     ? "border-destructive/25 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive"
@@ -142,18 +198,14 @@ function MarkdownCodeBlock({
     <>
       <div
         {...passageProps}
-        className={`app-paper-card message-code-block group/code relative mt-2.5 w-full min-w-0 max-w-full overflow-hidden border-0! shadow-none! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! first:mt-0`}
+        className={`${CODE_BLOCK_CARD_BASE_CLASS} ${programFlow ? CODE_BLOCK_CARD_PROGRAM_RADIUS : CODE_BLOCK_CARD_STANDALONE_RADIUS}`}
         data-language={language || undefined}
       >
-        <div
-          data-inline-edit-bypass="true"
-          onClick={(event) => event.stopPropagation()}
-          className="flex min-h-[30px] min-w-0 items-center justify-between gap-2 bg-transparent px-3.5 py-1 [box-shadow:inset_0_-1px_0_color-mix(in_oklch,var(--foreground)_5.5%,transparent)]"
-        >
+        <div className={CODE_BLOCK_HEADER_CLASS}>
           <div className="flex min-w-0 items-center gap-2">
-            <MarkdownCodeLanguage language={language} compact />
+            <MarkdownCodeLanguage language={language} />
             {!hasTrace && lineCount >= 12 ? (
-              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground/75 select-none">
+              <span className={CODE_BLOCK_LINE_COUNT_CLASS}>
                 {lineCount} lines
               </span>
             ) : null}
@@ -173,15 +225,19 @@ function MarkdownCodeBlock({
               </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div
+            data-inline-edit-bypass="true"
+            onClick={(event) => event.stopPropagation()}
+            className="flex shrink-0 items-center gap-0.5"
+          >
             {!hasTrace ? (
               <button
                 type="button"
                 title={wrapped ? "Disable line wrap" : "Wrap long lines"}
                 aria-label={wrapped ? "Disable line wrap" : "Wrap long lines"}
                 aria-pressed={wrapped}
-                onClick={() => setWrapped((prev) => !prev)}
-                className={`inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px]! transition ${wrapped ? "bg-foreground/[0.09] text-foreground" : "text-muted-foreground/75 hover:bg-foreground/[0.07] hover:text-foreground"}`}
+                onClick={toggleWrapped}
+                className={`${CODE_BLOCK_WRAP_BUTTON_BASE_CLASS} ${wrapped ? CODE_BLOCK_WRAP_BUTTON_ACTIVE_CLASS : CODE_BLOCK_WRAP_BUTTON_IDLE_CLASS}`}
               >
                 <WrapText className="size-3.5" />
               </button>
@@ -191,7 +247,7 @@ function MarkdownCodeBlock({
               title={codeCopied ? "Copied" : "Copy code"}
               aria-label={codeCopied ? "Copied" : "Copy code"}
               onClick={() => void copyCodeBlock()}
-              className="message-code-copy inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[5px]! px-1.5 text-[11px] font-medium text-muted-foreground/85 transition hover:bg-foreground/[0.07] hover:text-foreground"
+              className={CODE_BLOCK_COPY_BUTTON_CLASS}
             >
               {codeCopied ? (
                 <>
@@ -204,9 +260,9 @@ function MarkdownCodeBlock({
             </button>
           </div>
         </div>
-        <div className={isCollapsedLong ? "relative max-h-[26rem] overflow-hidden" : undefined}>
+        <div className={isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : undefined}>
           <pre
-            className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0 py-1.5" : "px-3.5 py-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
+            className={`${CODE_BLOCK_PRE_BASE_CLASS} ${hasTrace ? CODE_BLOCK_PRE_PADDING_TRACE : CODE_BLOCK_PRE_PADDING_NORMAL}`}
             tabIndex={0}
           >
             {hasTrace && programExec ? (
@@ -222,16 +278,13 @@ function MarkdownCodeBlock({
                 onProgramMutated={programExec.onProgramMutated}
               />
             ) : highlighted === null ? (
-              <code className={`block border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono ${wrapped ? "whitespace-pre-wrap break-words" : "min-w-max whitespace-pre"}`}>{text}</code>
+              <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`}>{text}</code>
             ) : (
-              <code className={`block border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono ${wrapped ? "whitespace-pre-wrap break-words" : "min-w-max whitespace-pre"}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
+              <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
             )}
           </pre>
           {isCollapsedLong ? (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[color-mix(in_oklch,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))] to-transparent"
-            />
+            <div aria-hidden="true" className={CODE_BLOCK_FADE_CLASS} />
           ) : null}
         </div>
         {isCollapsibleLong ? (
@@ -240,9 +293,9 @@ function MarkdownCodeBlock({
             data-inline-edit-bypass="true"
             onClick={(event) => {
               event.stopPropagation();
-              setExpanded((prev) => !prev);
+              toggleExpanded();
             }}
-            className="flex w-full cursor-pointer items-center justify-center gap-1.5 bg-transparent py-1.5 text-[11.5px] font-medium text-muted-foreground transition hover:bg-[color-mix(in_oklch,var(--foreground)_3%,transparent)] hover:text-foreground [box-shadow:inset_0_1px_0_color-mix(in_oklch,var(--foreground)_5.5%,transparent)]"
+            className={CODE_BLOCK_EXPAND_BUTTON_CLASS}
           >
             <ChevronDown className={`size-3.5 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`} />
             <span>{expanded ? "Collapse code" : `Show all ${lineCount} lines`}</span>
@@ -747,7 +800,7 @@ function renderHastNode(
           <span
             key={key}
             data-connector-embed-ref={parseConnectorEmbedHref(href) ?? undefined}
-            className="inline-flex items-center rounded-[5px] bg-foreground/[0.055] px-1.5 py-[0.5px] text-[0.92em] font-medium text-foreground/85"
+            className={CONNECTOR_EMBED_LINK_CLASS}
           >
             {children}
           </span>

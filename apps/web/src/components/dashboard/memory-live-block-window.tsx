@@ -27,6 +27,11 @@ import { statusInkClass } from "@/components/ui/status-tone";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { DocumentComposeContext } from "./document-block-controls";
+import {
+  createDocumentBlockFoldStore,
+  DocumentBlockFoldProvider,
+  type DocumentBlockFoldStore,
+} from "@/components/document/block-fold-store";
 import type { InlineRowCursorDescriptor } from "./channel-attention-projection";
 import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
@@ -233,6 +238,11 @@ export function MemoryLiveBlockWindow({
 
   const savedNoticeTimerRef = useRef<number | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
+  const blockFoldStoreRef = useRef<DocumentBlockFoldStore | null>(null);
+  if (!blockFoldStoreRef.current) {
+    blockFoldStoreRef.current = createDocumentBlockFoldStore();
+  }
+  const blockFoldStore = blockFoldStoreRef.current;
   const sessionDocRef = useRef<ActiveEditDocSession | null>(null);
   const placedVersionRef = useRef<number>(placedBlock?.entityVersion ?? 1);
   const lastCommittedVisibleRef = useRef<string>("");
@@ -818,13 +828,16 @@ export function MemoryLiveBlockWindow({
           {(diffOpen || effectiveActivity === "updated") && latestDiff && (diffAddedCount > 0 || diffRemovedCount > 0) && (
             <MemoryDiffStats added={diffAddedCount} removed={diffRemovedCount} className="mr-0.5" />
           )}
-          {previousRevision !== null && !editing && slice && (
+          {previousRevision !== null && slice && (
             <button
               type="button"
               data-testid="memory-live-window-diff-toggle"
               aria-pressed={diffOpen}
+              aria-hidden={editing || undefined}
+              tabIndex={editing ? -1 : undefined}
               title={diffOpen ? "Show live editable section" : "Show latest revision diff"}
               onClick={() => {
+                if (editing) return;
                 setCollapsed(false);
                 setDiffOverride(!diffOpen);
               }}
@@ -833,6 +846,7 @@ export function MemoryLiveBlockWindow({
                 diffOpen
                   ? "bg-foreground/[0.08] text-foreground"
                   : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
+                editing && "invisible pointer-events-none",
               )}
             >
               <FileDiff className="size-3" aria-hidden="true" />
@@ -851,15 +865,20 @@ export function MemoryLiveBlockWindow({
               Read-only
             </span>
           )}
-          {collapsible && !editing && (
+          {collapsible && (
             <button
               type="button"
               data-testid="memory-live-window-collapse"
               aria-expanded={!collapsed}
+              aria-hidden={editing || undefined}
+              tabIndex={editing ? -1 : undefined}
               aria-label={collapsed ? "Expand Memory slice" : "Collapse Memory slice"}
               title={collapsed ? "Expand Memory slice" : "Collapse Memory slice"}
-              onClick={() => setCollapsed((was) => !was)}
-              className={iconButtonClass}
+              onClick={() => {
+                if (editing) return;
+                setCollapsed((was) => !was);
+              }}
+              className={cn(iconButtonClass, editing && "invisible pointer-events-none")}
             >
               <ChevronDown
                 aria-hidden="true"
@@ -972,6 +991,7 @@ export function MemoryLiveBlockWindow({
                     mode="edit"
                     initialBody={activeEditSnapshot.initialBody}
                     initialCaret={editCaret}
+                    blockFoldStore={blockFoldStore}
                     initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
                     onCaptureTableScrollOffsets={(offsets) => {
                       tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
@@ -996,7 +1016,9 @@ export function MemoryLiveBlockWindow({
                     editAuthority === "direct_edit" && "[@media(hover:hover)]:cursor-text",
                   )}
                 >
-                  <RichMessageContent body={displayMarkdown} />
+                  <DocumentBlockFoldProvider value={blockFoldStore}>
+                    <RichMessageContent body={displayMarkdown} />
+                  </DocumentBlockFoldProvider>
                 </div>
               )}
               {saveMutation.isError && (

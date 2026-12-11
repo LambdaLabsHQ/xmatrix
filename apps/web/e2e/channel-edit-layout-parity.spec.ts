@@ -15,6 +15,36 @@ const SQUARE_SVG =
   `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="#779955"/></svg>`;
 const SQUARE_SVG_DATA_URL = `data:image/svg+xml;base64,${Buffer.from(SQUARE_SVG).toString("base64")}`;
 
+async function stubSpacePageFixture(page: Page, pageId: string, title: string, body: string) {
+  await fixtureJson(page, "space-pages-list", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+    pages: [{
+      pageId,
+      parentPageId: null,
+      title,
+      position: "V",
+      accessMode: "open",
+      headRevision: 1,
+      agentSuggestOnly: false,
+      canEdit: true,
+      updatedAt: E2E_NOW,
+    }],
+  });
+  await fixtureJson(page, "space-page-detail", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`, {
+    page: {
+      pageId,
+      spaceId: E2E_SPACE.id,
+      parentPageId: null,
+      title,
+      body,
+      revision: 1,
+      headRevision: 1,
+      canEdit: true,
+      updatedAt: E2E_NOW,
+      createdAt: E2E_NOW,
+    },
+  });
+}
+
 async function openParityChannel(
   page: Page,
   history: ReadonlyArray<Record<string, unknown>>,
@@ -237,35 +267,9 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       },
     ];
 
-    const socket = await openParityChannel(page, history, async () => {
-      await fixtureJson(page, "space-pages-list", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-        pages: [{
-          pageId,
-          parentPageId: null,
-          title: "设计规范",
-          position: "V",
-          accessMode: "open",
-          headRevision: 1,
-          agentSuggestOnly: false,
-          canEdit: true,
-          updatedAt: E2E_NOW,
-        }],
-      });
-      await fixtureJson(page, "space-page-detail", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`, {
-        page: {
-          pageId,
-          spaceId: E2E_SPACE.id,
-          parentPageId: null,
-          title: "设计规范",
-          body: "# 设计规范\n",
-          revision: 1,
-          headRevision: 1,
-          canEdit: true,
-          updatedAt: E2E_NOW,
-          createdAt: E2E_NOW,
-        },
-      });
-    });
+    const socket = await openParityChannel(page, history, () =>
+      stubSpacePageFixture(page, pageId, "设计规范", "# 设计规范\n"),
+    );
     await expect(page.locator('[id="message:p-sentinel"]')).toBeVisible();
     await expect.poll(socket.connections).toBeGreaterThan(0);
 
@@ -425,6 +429,153 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
     expect(tailAfter.tailVisible).toBe(true);
     expect(Math.abs(tailAfter.scrollHeight - tailBefore.scrollHeight)).toBeLessThanOrEqual(1);
     expect(Math.abs(tailAfter.scrollTop - tailBefore.scrollTop)).toBeLessThanOrEqual(1);
+  });
+
+  test("keeps inline Memory windows, collapsed long code blocks, GFM callouts, and collapsed TaskPlanCard stable at <=1px shift with exact caret landing", async ({ page }) => {
+    const memPageId = "22222222-2222-2222-2222-222222222222";
+    const longCode = [
+      "```typescript",
+      ...Array.from({ length: 34 }, (_, i) => `export const line_${i + 1} = "long code block row ${i + 1}";`),
+      "```",
+    ].join("\n");
+    const complexBody = [
+      `先看关联记忆块 \`page:${memPageId}#架构\` 以及连接器 [App Store Connect](xmatrix:connector/appstoreconnect)。`,
+      "",
+      "> [!NOTE]",
+      "> 这是一段 GFM Callout 提示卡片，阅读态与编辑态必须共享同一卡片结构与高度。",
+      "",
+      "- [x] 第一步：分析复杂 Flow 布局跳变根因",
+      "- [ ] 第二步：收口阅读态与编辑态单一组件实现",
+      "- [ ] 第三步：补齐闭世界形式化门禁与浏览器回归",
+      "",
+      longCode,
+      "",
+      "目标点击段落：光标必须精准落在这里，不能因为上方记忆块或代码块跳变而错位。",
+      "",
+      "末尾收尾段落：用于验证点击目标段落后下方文本也不发生跳变。",
+    ].join("\n");
+
+    const history = [
+      {
+        messageId: "p-complex-flow",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: complexBody,
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "p-complex-tail",
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: "复杂消息后的下一条消息。",
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+    ];
+
+    await openParityChannel(page, history, () =>
+      stubSpacePageFixture(
+        page,
+        memPageId,
+        "Flow 架构记忆",
+        [
+          "# Flow 架构记忆",
+          "",
+          "## 架构",
+          "",
+          "阅读态与编辑态必须共享同一份组件与状态，不允许进入编辑态时卸载重挂载记忆块。",
+          "",
+          "- 段落内嵌卡片跨态保活",
+          "- 长代码块默认 26 行折叠跨态一致",
+        ].join("\n"),
+      ),
+    );
+
+    const row = page.locator('[id="message:p-complex-flow"]');
+    await expect(row).toBeVisible();
+    await expect(row.locator('[data-testid="flow-paragraph-inline-embeds"] [data-testid="memory-live-window"]')).toBeVisible();
+    await expect(row.locator('[data-callout="note"]')).toBeVisible();
+    await expect(row.locator('[data-task-card="true"]')).toBeVisible();
+    await expect(row.locator("button", { hasText: "Show all 34 lines" })).toBeVisible();
+    await page.evaluate(() => document.fonts?.ready);
+    await page.waitForTimeout(200);
+
+    const assertZeroJumpClick = async (label: string) => {
+      const targetPara = row.locator(".rich-message p", { hasText: "目标点击段落：光标必须精准落在这里" });
+      await targetPara.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(80);
+      const before = await page.evaluate(() => {
+        const scroller = document.querySelector(".app-message-timeline") as HTMLElement;
+        const rowEl = document.getElementById("message:p-complex-flow")!;
+        const prose = rowEl.querySelector<HTMLElement>(".rich-message")!;
+        const target = Array.from(prose.querySelectorAll("p")).find((p) => p.textContent?.includes("目标点击段落"))!;
+        const memWin = prose.querySelector<HTMLElement>('[data-testid="flow-paragraph-inline-embeds"] [data-testid="memory-live-window"]');
+        return {
+          scrollTop: scroller.scrollTop,
+          scrollHeight: scroller.scrollHeight,
+          rowHeight: rowEl.getBoundingClientRect().height,
+          proseHeight: prose.getBoundingClientRect().height,
+          targetTop: target.getBoundingClientRect().top,
+          memInline: Boolean(memWin),
+          memTop: memWin ? memWin.getBoundingClientRect().top : -1,
+        };
+      });
+      expect(before.memInline, `${label}: Memory window must be inline in Read mode`).toBe(true);
+
+      await targetPara.click({ position: { x: 48, y: 12 } });
+      await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
+      await page.waitForTimeout(120);
+
+      const after = await page.evaluate(() => {
+        const scroller = document.querySelector(".app-message-timeline") as HTMLElement;
+        const rowEl = document.getElementById("message:p-complex-flow")!;
+        const editor = rowEl.querySelector<HTMLElement>('[data-live-block-editor="edit"]')!;
+        const target = Array.from(editor.querySelectorAll("p")).find((p) => p.textContent?.includes("目标点击段落"))!;
+        const memWin = editor.querySelector<HTMLElement>('[data-testid="flow-paragraph-inline-embeds"] [data-testid="memory-live-window"]');
+        const sel = window.getSelection();
+        const anchorNode = sel?.anchorNode ?? null;
+        const anchorEl = anchorNode ? (anchorNode.nodeType === 1 ? (anchorNode as Element) : anchorNode.parentElement) : null;
+        const caretParagraphText = anchorEl?.closest("p")?.textContent ?? "";
+        return {
+          scrollTop: scroller.scrollTop,
+          scrollHeight: scroller.scrollHeight,
+          rowHeight: rowEl.getBoundingClientRect().height,
+          proseHeight: editor.getBoundingClientRect().height,
+          targetTop: target.getBoundingClientRect().top,
+          memInline: Boolean(memWin),
+          memTop: memWin ? memWin.getBoundingClientRect().top : -1,
+          caretParagraphText,
+          hasCallout: Boolean(editor.querySelector('[data-callout="note"]')),
+          hasCodeExpandBtn: Boolean(editor.querySelector("button")?.textContent) || Array.from(editor.querySelectorAll("button")).some((b) => b.textContent?.includes("Show all 34 lines")),
+        };
+      });
+
+      expect(after.memInline, `${label}: Memory window must stay inline in Edit mode (never teleported to footer)`).toBe(true);
+      expect(after.hasCallout, `${label}: GFM Callout must render as data-callout in Edit mode`).toBe(true);
+      expect(after.hasCodeExpandBtn, `${label}: Long code block must stay collapsed in Edit mode`).toBe(true);
+      expect(Math.abs(after.scrollTop - before.scrollTop), `${label}: scrollTop jump`).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.scrollHeight - before.scrollHeight), `${label}: scrollHeight jump`).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.rowHeight - before.rowHeight), `${label}: rowHeight jump`).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.proseHeight - before.proseHeight), `${label}: proseHeight jump`).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.targetTop - before.targetTop), `${label}: clicked paragraph top jump`).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.memTop - before.memTop), `${label}: inline Memory window top jump`).toBeLessThanOrEqual(1);
+      expect(after.caretParagraphText, `${label}: caret must land inside clicked target paragraph`).toContain("目标点击段落：光标必须精准落在这里");
+
+      await page.keyboard.press("Escape");
+      await expect(row.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    };
+
+    // Case 1: Expanded inline Memory window + expanded TaskPlanCard + default-collapsed 34-line code block + Callout.
+    await assertZeroJumpClick("expanded-memory");
+
+    // Case 2: Collapse BOTH the inline Memory window AND the TaskPlanCard in Read mode, then click below —
+    // neither may spontaneously expand or jump when entering Edit mode!
+    await row.locator('[data-testid="memory-live-window-collapse"]').click();
+    await row.locator('[data-task-card="true"] button[aria-label="Collapse steps"]').click();
+    await expect(row.locator('[data-testid="memory-live-window-body"]')).toHaveCount(0);
+    await expect(row.locator('[data-task-card="true"][data-collapsed="true"]')).toBeVisible();
+    await assertZeroJumpClick("collapsed-memory-and-task");
   });
 });
 
