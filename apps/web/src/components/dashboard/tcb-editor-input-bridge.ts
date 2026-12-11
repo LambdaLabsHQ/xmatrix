@@ -295,6 +295,7 @@ interface PendingTrustedNativeInput {
   readonly data: string | null;
   readonly isComposing: boolean;
   readonly hasExplicitRange: boolean;
+  readonly fromKeydown: boolean;
   readonly preEditText: string;
   readonly selFrom: number;
   readonly selTo: number;
@@ -350,7 +351,7 @@ function matchBoundedDictationReplacementStart(
   data: string,
   observed: string,
 ): number | null {
-  if (data.length <= 1 || flatFrom !== flatTo) return null;
+  if (data.length === 0 || flatFrom !== flatTo) return null;
   if (minReplaceStart < 0 || minReplaceStart >= flatFrom) return null;
   const tail = preEditText.slice(flatTo);
   if (!observed.endsWith(tail)) return null;
@@ -361,6 +362,12 @@ function matchBoundedDictationReplacementStart(
   if (headObserved.slice(0, replaceStart) !== preEditText.slice(0, replaceStart)) return null;
   const replacedLower = preEditText.slice(replaceStart, flatFrom).toLowerCase();
   const dataLower = data.toLowerCase();
+  // Single-character dictation shrink (e.g. "还发现" -> "还") requires replacing a
+  // multi-character span from the active dictation session that already contains `data`,
+  // keeping normal single-character typing tamper checks strict.
+  if (data.length === 1) {
+    return replacedLower.length > 1 && replacedLower.includes(dataLower) ? replaceStart : null;
+  }
   if (
     replacedLower.length > 0
     && (replacedLower[0] === dataLower[0]
@@ -389,10 +396,13 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
   let trustedSyncEventDepth = 0;
   let beforeInputConsumedInTurn = false;
   let activeView: EditorView | null = null;
-  // Tracks the contiguous flat text span written during an ongoing insert/dictation
-  // turn sequence (`start..end`), so WebKit collapsed/empty `getTargetRanges()` updates
-  // can replace ONLY text produced by this session and NEVER pre-existing text before it.
+  // Tracks the contiguous flat text span written during an ongoing non-keydown
+  // dictation turn sequence (`start..end`), so WebKit collapsed/empty `getTargetRanges()`
+  // updates can replace ONLY text produced by this dictation session and NEVER
+  // pre-existing text before it. Cleared on keydown typing, compositionend, blur, or tamper.
   let activeDictationSpan: { start: number; end: number } | null = null;
+  let endDictationOnTurnComplete = false;
+  let sawPlainKeydownInTurn = false;
 
   // Use macrotask `setTimeout(..., 0)` (NEVER `Promise.resolve().then(...)`) so the
   // trusted browser envelope stays alive through DOM mutation and ProseMirror's
@@ -405,8 +415,13 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     pendingClearTimer = setTimeout(() => {
       pendingClearTimer = null;
       beforeInputConsumedInTurn = false;
+      if (endDictationOnTurnComplete) {
+        endDictationOnTurnComplete = false;
+        activeDictationSpan = null;
+      }
       if (pendingTrusted === captured && trustedSyncEventDepth === 0) {
         pendingTrusted = null;
+        sawPlainKeydownInTurn = false;
       }
     }, 0);
   };
@@ -421,7 +436,12 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       ? resolveBeforeInputProseMirrorRange(liveView, ie)
       : { from: 1, to: 1, hasExplicitRange: false };
     const inputType = ie.inputType ?? "insertText";
-    if (inputType !== "insertText" && inputType !== "insertReplacementText" && inputType !== "insertCompositionText") {
+    const fromKeydown = sawPlainKeydownInTurn || trustedSyncEventDepth > 0;
+    sawPlainKeydownInTurn = false;
+    if (
+      fromKeydown
+      || (inputType !== "insertText" && inputType !== "insertReplacementText" && inputType !== "insertCompositionText")
+    ) {
       activeDictationSpan = null;
     }
     const captured: PendingTrustedNativeInput = {
@@ -429,6 +449,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       data: ie.data ?? null,
       isComposing: Boolean(ie.isComposing),
       hasExplicitRange: range.hasExplicitRange,
+      fromKeydown,
       preEditText: liveView ? liveView.state.doc.textContent : "",
       selFrom: range.from,
       selTo: range.to,
@@ -439,10 +460,33 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
 
   const onBlurResetDictation = () => {
     activeDictationSpan = null;
+    endDictationOnTurnComplete = false;
   };
 
   const onTrustedEvent = (event: Event) => {
     if (!event.isTrusted) return;
+    if (event.type === "keydown") {
+      const ke = event as KeyboardEvent;
+      if (!ke.isComposing && ke.key !== "Process") {
+        sawPlainKeydownInTurn = true;
+        setTimeout(() => {
+          sawPlainKeydownInTurn = false;
+        }, 0);
+      }
+    }
+    if (event.type === "compositionend") {
+      endDictationOnTurnComplete = true;
+      if (!pendingTrusted) {
+        // Composition already committed before `compositionend`: close dictation session on macrotask
+        // (and immediately if no pending transaction is expected).
+        setTimeout(() => {
+          if (endDictationOnTurnComplete) {
+            endDictationOnTurnComplete = false;
+            activeDictationSpan = null;
+          }
+        }, 0);
+      }
+    }
     // If the `beforeinput` for this exact browser input turn ALREADY produced and applied
     // its ProseMirror transaction, do NOT re-open `pendingTrusted` on the trailing `input`
     // event — otherwise a rogue `input` listener mutating DOM would bypass the tamper gate!
@@ -461,6 +505,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           ? Boolean((event as InputEvent).isComposing)
           : event.type === "compositionupdate",
         hasExplicitRange: false,
+        fromKeydown: event.type === "keydown" || trustedSyncEventDepth > 0,
         preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
         selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
         selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
@@ -500,6 +545,8 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           activeView = null;
           pendingTrusted = null;
           activeDictationSpan = null;
+          endDictationOnTurnComplete = false;
+          sawPlainKeydownInTurn = false;
           trustedSyncEventDepth = 0;
           beforeInputConsumedInTurn = false;
           dom.removeEventListener("beforeinput", onBeforeInput, true);
@@ -530,7 +577,30 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       // 2. Authorized Yjs CRDT synchronization or Yjs undo/redo via imported PluginKey objects
       const ySyncMeta = tr.getMeta(ySyncPluginKey);
       if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) {
-        activeDictationSpan = null;
+        if (activeDictationSpan && tr.docs.length > 0) {
+          const prevDoc = tr.docs[0];
+          const prevPmStart = proseMirrorPosOfFlatTextOffset(
+            prevDoc,
+            activeDictationSpan.start,
+            activeDictationSpan.start < activeDictationSpan.end,
+          );
+          const prevPmEnd = proseMirrorPosOfFlatTextOffset(prevDoc, activeDictationSpan.end, false);
+          const mappedStart = tr.mapping.mapResult(prevPmStart, 1);
+          const mappedEnd = tr.mapping.mapResult(prevPmEnd, -1);
+          const prevSpanText = prevDoc.textBetween(prevPmStart, prevPmEnd, "\n", "\n");
+          if (
+            mappedStart.deleted
+            || mappedEnd.deleted
+            || mappedStart.pos > mappedEnd.pos
+            || tr.doc.textBetween(mappedStart.pos, mappedEnd.pos, "\n", "\n") !== prevSpanText
+          ) {
+            activeDictationSpan = null;
+          } else {
+            const nextStart = flatTextOffsetOfProseMirrorPos(tr.doc, mappedStart.pos);
+            const nextEnd = Math.max(nextStart, flatTextOffsetOfProseMirrorPos(tr.doc, mappedEnd.pos));
+            activeDictationSpan = { start: nextStart, end: nextEnd };
+          }
+        }
         if (pendingTrusted && tr.docs.length > 0) {
           const nextSelFrom = tr.mapping.map(pendingTrusted.selFrom, 1);
           const nextSelTo = Math.max(nextSelFrom, tr.mapping.map(pendingTrusted.selTo, -1));
@@ -627,7 +697,10 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             return false;
           }
           const nextEnd = boundedReplaceStart + trusted.data.length;
-          if (
+          if (trusted.fromKeydown || endDictationOnTurnComplete) {
+            activeDictationSpan = null;
+            endDictationOnTurnComplete = false;
+          } else if (
             activeDictationSpan !== null
             && flatFrom >= activeDictationSpan.start
             && flatTo <= activeDictationSpan.end
@@ -637,8 +710,12 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           } else {
             activeDictationSpan = { start: boundedReplaceStart, end: nextEnd };
           }
-        } else if (trusted && trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText") {
+        } else if (
+          endDictationOnTurnComplete
+          || (trusted && (trusted.fromKeydown || (trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText")))
+        ) {
           activeDictationSpan = null;
+          endDictationOnTurnComplete = false;
         }
         // Tag this verified native browser transaction with the exact active input / IME
         // session identity so `markTransactionApplied(tr)` NEVER mistakes unrelated
