@@ -278,6 +278,8 @@ test("avatar status stays still while live work and rest states change", async (
   };
 
   await expect(dot).toBeVisible();
+  await expect(face).toHaveCSS("box-shadow", "none");
+  await expect(face).toHaveCSS("backdrop-filter", "none");
   await expect(avatar).toHaveAttribute("aria-label", /busy/);
   await expect(dot).toHaveCSS("background-color", "oklch(0.769 0.188 70.08)");
   await still();
@@ -347,7 +349,7 @@ test("desktop moves waiting plaques and controls into the right-side Agents rail
 test.describe("narrow viewport agents drawer", () => {
   test.use({ viewport: { width: 1024, height: 900 } });
 
-  test("narrow viewport drops bottom capsules, surfaces attention on Channel details, and shows waiting & limit plaques in the drawer", async ({ page }, testInfo) => {
+  test("narrow desktop drops bottom capsules and auto-hides the docked rail with no header drawer button, while mobile More surfaces attention and opens waiting & limit plaques", async ({ page }, testInfo) => {
     await openWaitingChannel(page, {
       kind: "tool",
       label: "Wait for CI on PR #3781",
@@ -361,11 +363,14 @@ test.describe("narrow viewport agents drawer", () => {
     await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
     await expect(page.locator(".app-agent-work-island")).toHaveCount(0);
     await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
+    await expect(page.locator(".app-details")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Channel details" })).toHaveCount(0);
 
-    const detailsTrigger = page.getByRole("button", { name: "Channel details" });
-    await expect(detailsTrigger).toBeVisible();
-    await expect(detailsTrigger).toHaveAttribute("data-agent-attention", "1");
-    await detailsTrigger.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const moreTrigger = page.locator("button.app-mobile-channel-more-button");
+    await expect(moreTrigger).toBeVisible();
+    await expect(moreTrigger).toHaveAttribute("data-agent-attention", "1");
+    await moreTrigger.click();
 
     const drawer = page.locator(".app-details");
     await drawer.locator('[data-rail-agent-details-trigger]').first().click();

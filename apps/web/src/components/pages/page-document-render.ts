@@ -2,6 +2,23 @@ import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { markdownToPageDoc, pageDiffSchema, pageDocBlocks, pageSchema, type PageDocHunk } from "@xmatrix/protocol/page-document";
 import { DOMSerializer, type Node as DocNode, type Schema } from "prosemirror-model";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
+import {
+  resolveTaskHeaderTone,
+  summarizeTaskItems,
+} from "@/components/document/task-list-model";
+import {
+  CALLOUT_CARD_BASE_CLASS,
+  CALLOUT_CARD_TONE_CLASS,
+  CALLOUT_HEADER_BASE_CLASS,
+  CALLOUT_HEADER_TONE_CLASS,
+  parseCalloutMarker,
+} from "@/components/document/callout-model";
+import {
+  TASK_CARD_CLASS,
+  TASK_LIST_CLASS,
+  TASK_SUBLIST_CLASS,
+} from "@/components/document/task-card-classes";
+import { createTaskCardHeaderDom } from "@/components/document/task-card-dom";
 import { pageMediaElement, type PageMediaUrl } from "./page-media";
 import { drawPageReferences, type PageReferenceTargets } from "./page-reference-chips";
 import { markShortCells } from "./page-table-cells";
@@ -21,8 +38,8 @@ function serializerOf(schema: Schema): DOMSerializer {
       const change = node.attrs.change ? { "data-change": String(node.attrs.change) } : {};
       return node.attrs.checked === null
         ? ["li", { class: "", "data-checked": "", ...change }, ["div", 0]]
-        : ["li", { class: "page-task", "data-checked": String(node.attrs.checked), ...change },
-          ["input", { type: "checkbox", tabindex: "-1", ...(node.attrs.checked ? { checked: "" } : {}) }], ["div", 0]];
+        : ["li", { class: "page-task", "data-checked": String(node.attrs.checked), "data-step-state": node.attrs.checked ? "done" : "pending", ...change },
+          ["input", { type: "checkbox", tabindex: "-1", "data-step-state": node.attrs.checked ? "done" : "pending", ...(node.attrs.checked ? { checked: "" } : {}) }], ["div", 0]];
     },
     table: () => {
       const tabIndex = tableScrollWrapperTabIndex(false);
@@ -40,6 +57,69 @@ function serializerOf(schema: Schema): DOMSerializer {
 const serializer = serializerOf(pageSchema);
 let diffSerializer: DOMSerializer | null = null;
 
+function decorateStaticTaskLists(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  const lists = Array.from(target.querySelectorAll("ul"));
+  for (const ul of lists) {
+    if (ul.parentElement?.classList.contains("page-task-card")) continue;
+    const directItems = Array.from(ul.children).filter((child): child is HTMLLIElement => child.tagName === "LI");
+    const states = directItems.map((li) => {
+      if (!li.classList.contains("page-task")) return null;
+      return li.dataset.checked === "true" ? true : li.dataset.checked === "false" ? false : null;
+    });
+    const nested = Boolean(ul.parentElement?.closest("li"));
+    const summary = summarizeTaskItems(states, { nested });
+    if (!summary.isTaskList) continue;
+    if (nested) {
+      ul.className = TASK_SUBLIST_CLASS;
+      continue;
+    }
+    const tone = resolveTaskHeaderTone(summary);
+    const card = doc.createElement("div");
+    card.className = TASK_CARD_CLASS;
+    card.dataset.taskCard = "true";
+    card.dataset.taskTone = tone;
+    if (summary.showHeader) {
+      card.append(createTaskCardHeaderDom(doc, summary).header);
+    }
+    ul.className = TASK_LIST_CLASS;
+    ul.parentNode?.insertBefore(card, ul);
+    card.append(ul);
+  }
+}
+
+function decorateStaticCallouts(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const bq of Array.from(target.querySelectorAll("blockquote"))) {
+    const firstP = bq.firstElementChild;
+    if (!firstP || firstP.tagName !== "P") continue;
+    const firstNode = firstP.firstChild;
+    if (!firstNode || firstNode.nodeType !== 3) continue;
+    const parsed = parseCalloutMarker(firstNode.textContent ?? "");
+    if (!parsed) continue;
+    if (parsed.remainder) {
+      firstNode.textContent = parsed.remainder;
+    } else {
+      firstNode.remove();
+      if (firstP.firstChild instanceof HTMLElement && firstP.firstChild.tagName === "BR") {
+        firstP.firstChild.remove();
+      }
+      if (!firstP.firstChild) firstP.remove();
+    }
+    const aside = doc.createElement("aside");
+    aside.dataset.callout = parsed.kind;
+    aside.className = `${CALLOUT_CARD_BASE_CLASS} ${CALLOUT_CARD_TONE_CLASS[parsed.kind]}`;
+    const header = doc.createElement("div");
+    header.className = `${CALLOUT_HEADER_BASE_CLASS} ${CALLOUT_HEADER_TONE_CLASS[parsed.kind]}`;
+    header.textContent = parsed.label;
+    const body = doc.createElement("div");
+    body.className = "[&>*:first-child]:mt-0";
+    while (bq.firstChild) body.append(bq.firstChild);
+    aside.append(header, body);
+    bq.replaceWith(aside);
+  }
+}
+
 /** Draws a document into `target`, each of its top-level blocks one child, as the editor draws a page. */
 function draw(
   doc: DocNode,
@@ -50,6 +130,7 @@ function draw(
   options?: {
     readonly deferCodeHighlight?: boolean;
     readonly recentDiff?: { readonly hunks: readonly PageDocHunk[]; readonly current: number };
+    readonly compactTasks?: boolean;
   },
 ) {
   const fragment = options?.recentDiff && options.recentDiff.hunks.length > 0
@@ -65,6 +146,10 @@ function draw(
   for (const image of target.querySelectorAll("img")) {
     const media = pageMediaElement(image.getAttribute("src") ?? "", image.alt, mediaUrl ? { url: mediaUrl } : undefined);
     if (media) image.replaceWith(media);
+  }
+  if (!options?.compactTasks) {
+    decorateStaticTaskLists(target);
+    decorateStaticCallouts(target);
   }
   markShortCells(target);
   if (options?.deferCodeHighlight && typeof requestAnimationFrame === "function") {
@@ -97,6 +182,7 @@ export function renderPageDocument(
     readonly deferCodeHighlight?: boolean;
     readonly parsedDoc?: DocNode | null;
     readonly recentDiff?: { readonly hunks: readonly PageDocHunk[]; readonly current: number };
+    readonly compactTasks?: boolean;
   },
 ): Map<string, Element> {
   const doc = options?.parsedDoc ?? markdownToPageDoc(markdown);

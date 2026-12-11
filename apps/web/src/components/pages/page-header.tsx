@@ -12,7 +12,6 @@ import {
   Lock,
   MessageSquare,
   MoreHorizontal,
-  PanelRight,
   Play,
   Share,
   Trash2,
@@ -69,8 +68,6 @@ export interface PageHeaderProps {
   readonly conversationCount: number;
   readonly hasUnreadConversations: boolean;
   readonly shareOpen: boolean;
-  readonly docked: boolean;
-  readonly detailsExpanded: boolean;
   readonly backToLabel: string | null;
   readonly historyBar: ReactNode;
   readonly onReturnToMessage?: () => void;
@@ -83,14 +80,13 @@ export interface PageHeaderProps {
   readonly onReplay: () => void;
   readonly onToggleShare: (anchor: HTMLElement) => void;
   readonly onRequestDelete: () => void;
-  readonly onToggleDetails: () => void;
+  readonly onOpenDetails?: () => void;
 }
 
 /**
  * Unified sticky top header for Pages (`Memory`), aligned with `ChannelHeader`:
  * clickable ancestor breadcrumbs, always-visible inline-editable Page Title synced
- * with the leading `# H1`, restrained right controls, overflow `…` menu, and
- * always-available `Page details` drawer toggle.
+ * with the leading `# H1`, restrained right controls, and overflow `…` menu.
  */
 export function PageHeader(props: PageHeaderProps) {
   const {
@@ -113,8 +109,6 @@ export function PageHeader(props: PageHeaderProps) {
     conversationCount,
     hasUnreadConversations,
     shareOpen,
-    docked,
-    detailsExpanded,
     backToLabel,
     historyBar,
     onReturnToMessage,
@@ -127,7 +121,7 @@ export function PageHeader(props: PageHeaderProps) {
     onReplay,
     onToggleShare,
     onRequestDelete,
-    onToggleDetails,
+    onOpenDetails,
   } = props;
 
   const [moreOpen, setMoreOpen] = useState(false);
@@ -398,6 +392,21 @@ export function PageHeader(props: PageHeaderProps) {
                         <span>Replay while you were away</span>
                       </button>
                     )}
+                    {onOpenDetails && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label="Page details"
+                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onOpenDetails();
+                        }}
+                      >
+                        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span>Page details</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -436,19 +445,6 @@ export function PageHeader(props: PageHeaderProps) {
                   </PaperPopover>
                 )}
               </div>
-
-            {!docked && (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label="Page details"
-                title="Page details"
-                aria-expanded={detailsExpanded}
-                onClick={onToggleDetails}
-              >
-                <PanelRight />
-              </Button>
-            )}
         </>
       }
     />

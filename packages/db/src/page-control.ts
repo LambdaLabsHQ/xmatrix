@@ -810,17 +810,28 @@ export class PostgresPageRepository {
       if (tree.size === 0) return { spaceId, edits: [] };
       const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
         based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null }>({
-        name: "page_message_edits_v2",
+        name: "page_message_edits_v3",
         text: `WITH sent AS (
-            SELECT message_id, author_id, sent_at FROM data.messages
+            SELECT message_id, author_id, sent_at, edited_at FROM data.messages
             WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
               AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
           ), spans AS (
-            SELECT sent.*, (SELECT before.sent_at FROM data.messages before
+            SELECT sent.message_id, sent.author_id,
+              (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
+                FROM data.messages before
                 WHERE before.space_id=$1 AND before.author_kind='agent' AND before.author_id=sent.author_id
                   AND before.sent_at < sent.sent_at AND before.channel_id=$2
                   AND before.message_kind='xmatrix.message.text' AND before.deleted_at IS NULL
-                ORDER BY before.sent_at DESC LIMIT 1) AS since
+                ORDER BY before.sent_at DESC LIMIT 1) AS since,
+              COALESCE(
+                (SELECT LEAST(GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at)), after.sent_at)
+                  FROM data.messages after
+                  WHERE after.space_id=$1 AND after.author_kind='agent' AND after.author_id=sent.author_id
+                    AND after.sent_at > sent.sent_at AND after.channel_id=$2
+                    AND after.message_kind='xmatrix.message.text' AND after.deleted_at IS NULL
+                  ORDER BY after.sent_at ASC LIMIT 1),
+                GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
+              ) AS until
             FROM sent
           )
           SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
@@ -828,7 +839,7 @@ export class PostgresPageRepository {
           FROM spans JOIN data.page_revisions r ON r.space_id=$1 AND r.page_id = ANY($4::text[])
             AND $2 = ANY(r.conversation_ids) AND r.kind IN ('edit', 'accepted', 'restore')
             AND r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
-            AND r.created_at <= spans.sent_at AND (spans.since IS NULL OR r.created_at > spans.since)
+            AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
             LEFT JOIN data.page_results pr
               ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
           ORDER BY spans.message_id, r.page_id, r.revision

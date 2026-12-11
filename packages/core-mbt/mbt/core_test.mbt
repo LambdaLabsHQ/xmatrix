@@ -1001,10 +1001,22 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
 
 ///|
 test "channel_edit_layout: zero-collapse surface, chrome conservation, tail preservation, and CSS cascade" {
-  // Never collapses to a loading stub while chunk is loading.
-  assert_eq(@core.channel_edit_surface_mode(false, false), 0)
-  assert_eq(@core.channel_edit_surface_mode(true, false), 0)
-  assert_eq(@core.channel_edit_surface_mode(true, true), 1)
+  // Never collapses to a loading stub while chunk is loading, and locks streaming blocks in Read unless already editing.
+  assert_eq(@core.channel_edit_stream_surface_mode(false, false, false, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, false, false, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, true), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, false, true, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, true), 1)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, false, false, false), 1)
+  // Edit-entry seed plan refuses active streams and seeds persisted overlays cleanly.
+  assert_eq(@core.channel_edit_seed_plan(true, false, false, true, false, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, true, false, false, true, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, false, true, true, false, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, true, false, true), 2)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, false, true, true), 3)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, true, false, false), 1)
 
   // Every row sibling slot has identical visibility across read and edit modes.
   assert_eq(@core.channel_edit_row_slot_visible(0, true, false, true), true)
@@ -1833,19 +1845,30 @@ test "memory organizer guardrails and scheduling" {
   assert_eq(@core.memory_organizer_write_guard(true, false, false, false, true), 3)
   assert_eq(@core.memory_organizer_write_guard(false, true, false, false, true), 3)
 
-  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=run_organizer
-  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, false, false), 0)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, false, true), 0)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, true, false), 1)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, false, false), 2)
-  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, false, false), 3)
+  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=defer_cooldown, 4=run_organizer
+  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, 60000L, 30000L, false, false, false), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, 60000L, 30000L, false, false, true), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, 60000L, 30000L, true, false, false), 1)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, 60000L, 30000L, false, true, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, 60000L, 30000L, false, false, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, 10000L, 30000L, false, false, false), 3)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, 30000L, 30000L, false, false, false), 4)
 
-  // Action gate: 0=noop_skip, 1=reject_invalid, 2=apply_update_section, 3=apply_create_page
+  // Action gate: 0=noop_skip, 1=reject_invalid, 2=reconcile_page, 3=apply_create_page, 4=apply_reconcile_sections
   assert_eq(@core.memory_organizer_action_gate(0, false, false, false, false), 0)
-  assert_eq(@core.memory_organizer_action_gate(1, true, true, false, true), 2)
-  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, false), 2)
+  assert_eq(@core.memory_organizer_action_gate(1, false, false, false, false), 1)
   assert_eq(@core.memory_organizer_action_gate(2, false, false, true, true), 3)
   assert_eq(@core.memory_organizer_action_gate(2, false, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(3, false, true, false, false), 4)
+  assert_eq(@core.memory_organizer_action_gate(3, false, false, false, false), 1)
+
+  // Create guard: 0=block_invalid_parent, 1=block_root_drift, 2=block_duplicate_page, 3=allow_create
+  assert_eq(@core.memory_organizer_create_guard(true, false, true, false), 0)
+  assert_eq(@core.memory_organizer_create_guard(false, false, true, false), 1)
+  assert_eq(@core.memory_organizer_create_guard(true, true, true, true), 2)
+  assert_eq(@core.memory_organizer_create_guard(true, true, true, false), 3)
+  assert_eq(@core.memory_organizer_create_guard(false, false, false, false), 3)
 }
 
 test "mobile dock exclusivity prevents dual docks across every lifecycle phase" {

@@ -1,34 +1,47 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  STREAM_DEFAULT_VELOCITY_CHARS_PER_MS,
+  STREAM_MIN_VELOCITY_CHARS_PER_MS,
+  computeStreamFadeDurationMs,
+  computeStreamFadeFloor,
+  updateStreamVelocity,
+  type StreamVelocitySample,
+} from "./stream-reveal-chunks";
 
 /* A reply being written arrives in bursts: a frame carries whatever the Agent
-   wrote since the last one, a few words or a whole paragraph at once, and the
-   row drew each burst in the frame it came. The words now come out at an even
-   pace instead (user 2026-12-02: "把流式的那个东西做丝滑就可以了"): each
-   animation frame shows a little more of what has arrived, fast enough that
-   what is still to show is gone in about STREAM_DRAIN_MS, never slower than
-   STREAM_MIN_CHARS_PER_MS, so the pace follows the Agent's own and the words
-   never lag far behind it.
+   wrote since the last one, a few words or a whole paragraph at once. Instead
+   of snapping each burst or sprinting through it and freezing until the next
+   packet, we track the real incoming token velocity (EWMA `chars/ms`) and drain
+   with a sub-character fractional accumulator locked to that true speed (only
+   gently accelerating when a large backlog builds up). Newly emerging segments
+   at the reveal frontier receive a velocity-coupled GPU `opacity: 0 -> 1` fade.
 
    Because Channels carry an inline collaborative caret at the writing tip,
    `useSmoothStreamState` also reports `advancing`: true while characters are
    actively emerging (plus a brief grace window across consecutive 80–120ms
    network bursts) so the caret stays steady while moving instead of strobing. */
 
-/** About how long what has arrived and is not shown yet takes to come out. */
+/** About how long a large burst backlog takes to catch up so display never lags far behind. */
 export const STREAM_DRAIN_MS = 240;
-/** The slowest the words come out, per ms: a short burst still reads as typing, not as a crawl. */
-export const STREAM_MIN_CHARS_PER_MS = 0.1;
 /** A frame further apart than this (a hidden tab) is counted as this long, so nothing leaps. */
 const STREAM_LONGEST_FRAME_MS = 64;
 /** Keep the caret solid across consecutive network frames so it never strobes while writing. */
 export const STREAM_TYPING_GRACE_MS = 200;
 /** Max lookahead/lookbehind when avoiding a mid-URL markdown link flash. */
 const LINK_DESTINATION_LOOKAHEAD = 140;
+/** Small initial burst threshold below which even the very first tokens fade in gently. */
+const INITIAL_FADE_BURST_CHARS = 24;
+/** When backlog stays within this many milliseconds of true velocity, glide at true velocity. */
+const VELOCITY_HORIZON_MS = 280;
 
 export type StreamReveal = Readonly<{ target: string; shown: number }>;
 export type SmoothStreamState = Readonly<{
   text: string | undefined;
   advancing: boolean;
+  /** Velocity-coupled opacity fade duration (`ms`) for emerging frontier chunks. */
+  fadeDurationMs?: number;
+  /** UTF-16 offset floor below which already-settled text renders without fade spans. */
+  fadeFloorOffset?: number;
 }>;
 
 /** Where `shown` may stop in `text` without splitting a surrogate pair. */
@@ -52,6 +65,18 @@ export function atSafeRevealBoundary(text: string, rawShown: number): number {
   const curr = text.charCodeAt(shown);
   if ((prev === 42 /* * */ || prev === 95 /* _ */ || prev === 126 /* ~ */) && curr === prev) {
     shown = atCharBoundary(text, shown + 1);
+  }
+  if (shown >= text.length) return shown;
+
+  // If `shown` landed inside a buffered GFM task prefix (`- [ ] ` / `- [x] `), step past it
+  // so raw `[x` never flashes before rendering as a checklist step.
+  const lineStart = text.lastIndexOf("\n", shown - 1) + 1;
+  const lineOffset = shown - lineStart;
+  if (lineOffset > 0 && lineOffset < 8) {
+    const taskPrefix = /^[ \t]{0,3}[-*+][ \t]+\[[ xX]\][ \t]/u.exec(text.slice(lineStart, Math.min(text.length, lineStart + 12)));
+    if (taskPrefix && lineOffset < taskPrefix[0].length) {
+      shown = atCharBoundary(text, lineStart + taskPrefix[0].length);
+    }
   }
   if (shown >= text.length) return shown;
 
@@ -89,15 +114,52 @@ export function retargetStreamReveal(reveal: StreamReveal, next: string): Stream
   return { target: next, shown: atCharBoundary(next, Math.max(0, next.length - behind)) };
 }
 
-/** The reveal `elapsedMs` later. */
-export function advanceStreamReveal(reveal: StreamReveal, elapsedMs: number): StreamReveal {
+export interface VelocityAdvanceResult {
+  readonly reveal: StreamReveal;
+  readonly carry: number;
+}
+
+/**
+ * Velocity-locked sub-character reveal advancement:
+ * glides at the model's real EWMA output speed (`velocityCharsPerMs`) using a
+ * fractional accumulator (`carry`) so 60Hz/120Hz displays never sprint-and-freeze
+ * on small network bursts, while smoothly accelerating to `backlog / STREAM_DRAIN_MS`
+ * whenever a large burst arrives so display never falls far behind.
+ */
+export function advanceStreamRevealWithVelocity(
+  reveal: StreamReveal,
+  elapsedMs: number,
+  velocityCharsPerMs: number | undefined,
+  carry = 0,
+): VelocityAdvanceResult {
   const backlog = reveal.target.length - reveal.shown;
-  if (backlog <= 0) return reveal;
+  if (backlog <= 0) return { reveal, carry: 0 };
   const elapsed = Math.min(Math.max(elapsedMs, 0), STREAM_LONGEST_FRAME_MS);
-  const rate = Math.max(STREAM_MIN_CHARS_PER_MS, backlog / STREAM_DRAIN_MS);
-  const step = Math.max(1, Math.round(rate * elapsed));
-  const nextShown = atSafeRevealBoundary(reveal.target, Math.min(reveal.target.length, reveal.shown + step));
-  return { target: reveal.target, shown: nextShown };
+  const baseVelocity = Math.max(
+    STREAM_MIN_VELOCITY_CHARS_PER_MS,
+    velocityCharsPerMs ?? STREAM_DEFAULT_VELOCITY_CHARS_PER_MS,
+  );
+  // Glide ~6% above measured velocity to drain intra-burst buffering cleanly,
+  // and blend up to catch-up rate whenever backlog exceeds VELOCITY_HORIZON_MS.
+  const velocityPace = baseVelocity * 1.06;
+  const catchUpPace = backlog / STREAM_DRAIN_MS;
+  const effectiveRate = backlog > velocityPace * VELOCITY_HORIZON_MS
+    ? Math.max(velocityPace, catchUpPace)
+    : velocityPace;
+  const totalBudget = Math.max(0, carry) + effectiveRate * elapsed;
+  const wholeChars = Math.floor(totalBudget);
+  if (wholeChars < 1) {
+    return { reveal, carry: totalBudget };
+  }
+  const nextCarry = totalBudget - wholeChars;
+  const nextShown = atSafeRevealBoundary(
+    reveal.target,
+    Math.min(reveal.target.length, reveal.shown + wholeChars),
+  );
+  return {
+    reveal: { target: reveal.target, shown: nextShown },
+    carry: nextShown >= reveal.target.length ? 0 : nextCarry,
+  };
 }
 
 const IDLE_SMOOTH_STREAM_STATE: SmoothStreamState = {
@@ -148,16 +210,43 @@ export function reconcileSmoothStreamTarget(
 }
 
 /**
- * Smoothly paces live-streaming text and drains monotonically through the
- * `streaming -> persisted` checkpoint boundary so prose never jumps or replays.
+ * Smoothly paces live-streaming text locked to the model's real incoming token
+ * velocity and drains monotonically through the `streaming -> persisted` boundary
+ * so prose emerges with a liquid opacity frontier and never jumps or replays.
  */
 export function useSmoothStreamState(text: string | undefined, active = true): SmoothStreamState {
   const revealRef = useRef<StreamReveal | null>(null);
+  const velocityRef = useRef<StreamVelocitySample | null>(null);
+  const carryRef = useRef(0);
+  const originRef = useRef<number | null>(null);
   const [typingGrace, setTypingGrace] = useState(false);
   const [, setFrame] = useState(0);
 
   const reduced = text === undefined ? false : motionReduced();
-  revealRef.current = reconcileSmoothStreamTarget(revealRef.current, text, active, reduced);
+  const prevReveal = revealRef.current;
+  const nextReveal = reconcileSmoothStreamTarget(prevReveal, text, active, reduced);
+
+  if (!nextReveal) {
+    velocityRef.current = null;
+    carryRef.current = 0;
+    originRef.current = null;
+  } else {
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (!prevReveal) {
+      // Fresh stream open: small initial burst fades gently from 0; mid-stream reload
+      // starts its fade origin at the already-present length so old text never replays.
+      originRef.current = nextReveal.target.length <= INITIAL_FADE_BURST_CHARS ? 0 : nextReveal.shown;
+      velocityRef.current = updateStreamVelocity(null, nextReveal.target.length, nowMs);
+      carryRef.current = 0;
+    } else if (nextReveal.target.length > prevReveal.target.length) {
+      velocityRef.current = updateStreamVelocity(
+        velocityRef.current,
+        nextReveal.target.length - prevReveal.target.length,
+        nowMs,
+      );
+    }
+  }
+  revealRef.current = nextReveal;
 
   const reveal = revealRef.current;
   const behind = reveal ? reveal.target.length - reveal.shown : 0;
@@ -169,10 +258,18 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
     let frame = requestAnimationFrame(function step(now) {
       const current = revealRef.current;
       if (!current) return;
-      const advanced = advanceStreamReveal(current, now - last);
+      const { reveal: advanced, carry } = advanceStreamRevealWithVelocity(
+        current,
+        now - last,
+        velocityRef.current?.velocity,
+        carryRef.current,
+      );
       last = now;
+      carryRef.current = carry;
       revealRef.current = advanced;
-      setFrame((count) => count + 1);
+      if (advanced.shown !== current.shown) {
+        setFrame((count) => count + 1);
+      }
       if (advanced.shown < advanced.target.length) {
         frame = requestAnimationFrame(step);
       }
@@ -196,8 +293,16 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
   }, [active, typingGrace, behind > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!reveal) return IDLE_SMOOTH_STREAM_STATE;
+  const advancing = !reduced && (behind > 0 || (active && typingGrace));
+  const originOffset = originRef.current ?? reveal.shown;
   return {
     text: reveal.target.slice(0, reveal.shown),
-    advancing: !reduced && (behind > 0 || (active && typingGrace)),
+    advancing,
+    ...(active || behind > 0
+      ? {
+          fadeDurationMs: computeStreamFadeDurationMs(velocityRef.current?.velocity),
+          fadeFloorOffset: computeStreamFadeFloor(reveal.shown, originOffset),
+        }
+      : {}),
   };
 }

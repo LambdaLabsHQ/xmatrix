@@ -122,8 +122,6 @@ export const AGENT_BUSY_TRACE_STALE_MS = 5 * 60 * 1000;
 
 export const DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY = "xmatrix:desktop-sidebar-width";
 
-export const DESKTOP_CHANNEL_DETAILS_OPEN_STORAGE_KEY = "xmatrix:desktop-channel-details-open";
-
 /**
  * A desktop row is not just a name: it carries agent presence chips, an unread
  * count and a create action, so the name gets whatever is left. Measured on

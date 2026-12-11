@@ -1130,7 +1130,7 @@ export const SPACE_DREAM_CHANNEL_CREATED_BY = "space-dream";
 /** Default title of a Space's reusable Memory Dream Flow channel. */
 export const SPACE_DREAM_CHANNEL_TITLE = "Memory Dream";
 
-/** Shared Flow linkage metadata attached to every SpaceDreamRead variant. */
+/** Shared Flow linkage and prompt-layer metadata attached to every SpaceDreamRead variant. */
 export interface SpaceDreamFlowLink {
   /** Deterministic reusable Memory Dream Flow channel ID for this Space. */
   channelId?: string;
@@ -1138,6 +1138,17 @@ export interface SpaceDreamFlowLink {
   channelExists?: boolean;
   /** Number of currently active/working Agent instances in the Memory Dream Flow. */
   activeAgentCount?: number;
+  /**
+   * Verbatim official Memory Dream baseline prompt managed by xMatrix.
+   * Always read-only to Spaces; custom rules layer additively on top of it.
+   */
+  baselinePrompt?: string;
+  /** Configured open Memory Page ID holding this Space's custom Dream rules, or null when unset. */
+  rulesPageId?: string | null;
+  /** Title of the configured open Memory Dream rules Page when readable, or null when unset. */
+  rulesPageTitle?: string | null;
+  /** Whether the authenticated caller is a Space owner or admin allowed to change the rules Page binding. */
+  canManageRules?: boolean;
 }
 
 /** Current Space Dream state for a Space Overview / Memory Dream reader. */

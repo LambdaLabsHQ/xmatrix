@@ -328,11 +328,13 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   });
   await expect(pageOutlineItems.nth(0)).toHaveAttribute("data-active", "true");
 
-  // Toggling Page details hides and restores the outer drawer cleanly
-  const detailsBtn = page.getByRole("button", { name: "Page details" });
-  await detailsBtn.click();
-  await expect(pageDetails).toHaveCount(0);
-  await detailsBtn.click();
+  // Desktop PageHeader renders no Page details toggle button; the docked rail stays visible on xl+ and hides automatically when narrow.
+  await expect(page.getByRole("button", { name: "Page details" })).toHaveCount(0);
+  await expect(pageDetails).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(pageDetails).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "Page details" })).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(pageDetails).toBeVisible();
 });
 
@@ -461,9 +463,13 @@ test.describe("Mobile Page details overlay", () => {
     await list.getByRole("button", { name: "Release Guide" }).click();
     await expect(page.locator(".page-document").first()).toBeVisible({ timeout: 20_000 });
 
-    const detailsBtn = page.getByRole("button", { name: "Page details" });
-    await expect(detailsBtn).toBeVisible();
-    await detailsBtn.click();
+    // Mobile PageHeader has no standalone PanelRight icon; Page details opens from the overflow `…` menu.
+    await expect(page.getByRole("button", { name: "Page details" })).toHaveCount(0);
+    const openMobilePageDetails = async () => {
+      await page.getByTestId("page-more-menu").click();
+      await page.getByRole("menuitem", { name: "Page details" }).click();
+    };
+    await openMobilePageDetails();
 
     const overlay = page.getByTestId("page-details-drawer");
     await expect(overlay).toBeVisible();
@@ -477,7 +483,7 @@ test.describe("Mobile Page details overlay", () => {
     await expect(overlay).toHaveCount(0);
 
     // Re-opening and tapping Back to page closes cleanly
-    await detailsBtn.click();
+    await openMobilePageDetails();
     await expect(overlay).toBeVisible();
     await overlay.getByRole("button", { name: "Back to page" }).click();
     await expect(overlay).toHaveCount(0);

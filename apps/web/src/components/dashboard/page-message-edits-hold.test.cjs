@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
@@ -15,4 +17,21 @@ test("nothing is held when no message from the last read is still asked about", 
   assert.equal(heldPageMessageEdits({ edits: [edit("m1")] }, ["m9"]), undefined);
   assert.equal(heldPageMessageEdits({ edits: [] }, ["m1"]), undefined);
   assert.equal(heldPageMessageEdits(undefined, ["m1"]), undefined);
+});
+
+test("human-relay invalidates page-message-edits and cursor-trail when live Agent blocks update in place", () => {
+  const humanRelay = fs.readFileSync(path.join(__dirname, "human-relay.ts"), "utf8");
+  const updatedIdx = humanRelay.indexOf('case "channel_message_updated":');
+  assert.ok(updatedIdx > 0, "expected channel_message_updated handler");
+  const updatedSection = humanRelay.slice(updatedIdx, updatedIdx + 900);
+  assert.match(
+    updatedSection,
+    /xmatrixQueryKeys\.domain\(\{ userId \}, "page-message-edits", \[message\.channelId\]\)/u,
+    "in-place Agent block updates must invalidate active page-message-edits queries",
+  );
+  assert.match(
+    updatedSection,
+    /xmatrixQueryKeys\.domain\(\{ userId \}, "conversation-memory-cursor-trail", \[message\.channelId\]\)/u,
+    "in-place Agent block updates must invalidate active conversation-memory-cursor-trail queries",
+  );
 });

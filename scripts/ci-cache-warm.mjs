@@ -57,6 +57,38 @@ const RUST_CACHE_PATHS = [
   ".github/workflows/ci-cache-warm.yml",
 ];
 
+// Inputs that invalidate `turbo-Linux-hub-*`, `pg17-seeded-*`, or
+// `test-pass-cache-Linux-hub-packages-*` on `refs/heads/main`.
+const HUB_PACKAGES_CACHE_PATHS = [
+  ...SHARED_CONFIG_PATHS,
+  "packages/core-mbt",
+  "packages/protocol",
+  "packages/billing",
+  "packages/billing-official",
+  "packages/db",
+  "packages/hub/test/connector-dingtalk-crossdb.test.mjs",
+  "packages/hub/src/connectors/dingtalk-cross-database-effects.ts",
+  "packages/hub/src/postgres-message-authority.ts",
+  "scripts/run-auto-routing-repro.mjs",
+  "scripts/test-content-cache.mjs",
+  "scripts/test-postgres-tools.mjs",
+  "scripts/setup-test-postgres.sh",
+  "scripts/test-postgres-apt.conf",
+  "scripts/turbo-cache.mjs",
+  "scripts/ci.mjs",
+  ".github/actions/hub-caches-restore",
+  ".github/actions/hub-caches-save",
+  ".github/actions/scoped-turbo-cache-restore",
+  ".github/actions/scoped-turbo-cache-save",
+];
+
+// Inputs that invalidate `test-pass-cache-Linux-hub-files-*` (or the seeded
+// PostgreSQL 17 template cluster) on `refs/heads/main`.
+const HUB_FILES_CACHE_PATHS = [
+  ...HUB_PACKAGES_CACHE_PATHS,
+  "packages/hub",
+];
+
 function normalizePath(file) {
   return String(file).replaceAll("\\", "/").replace(/^\.\//u, "").trim();
 }
@@ -68,9 +100,9 @@ function touches(files, roots) {
 }
 
 /**
- * Pure: returns `{ node, web, rust }` indicating which `refs/heads/main`
- * fast-tier cache scopes need incremental warming for the given changed
- * repository paths.
+ * Pure: returns `{ node, web, rust, hubPackages, hubFiles }` indicating which
+ * `refs/heads/main` fast-tier cache scopes need incremental warming for the
+ * given changed repository paths.
  */
 export function cacheWarmTargets(changedFiles) {
   const files = (changedFiles ?? []).map(normalizePath).filter(Boolean);
@@ -78,12 +110,28 @@ export function cacheWarmTargets(changedFiles) {
     node: touches(files, NODE_CACHE_PATHS),
     web: touches(files, WEB_CACHE_PATHS),
     rust: touches(files, RUST_CACHE_PATHS),
+    hubPackages: touches(files, HUB_PACKAGES_CACHE_PATHS),
+    hubFiles: touches(files, HUB_FILES_CACHE_PATHS),
   };
+}
+
+export function hubWarmMatrix({ hubPackages, hubFiles }) {
+  const entries = [];
+  if (hubPackages) {
+    entries.push({ partition: "hub-packages", save_turbo: "true", save_pg_seed: "false" });
+  }
+  if (hubFiles) {
+    entries.push({ partition: "hub-files", save_turbo: "false", save_pg_seed: "true" });
+  }
+  return entries;
 }
 
 if (isCliMain(import.meta.url)) {
   const raw = fs.readFileSync(0, "utf8");
   const changedFiles = raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/u);
-  const { node, web, rust } = cacheWarmTargets(changedFiles);
-  console.log(`node=${node}\nweb=${web}\nrust=${rust}`);
+  const { node, web, rust, hubPackages, hubFiles } = cacheWarmTargets(changedFiles);
+  const hubMatrix = hubWarmMatrix({ hubPackages, hubFiles });
+  console.log(
+    `node=${node}\nweb=${web}\nrust=${rust}\nhub_packages=${hubPackages}\nhub_files=${hubFiles}\nhub_matrix=${JSON.stringify(hubMatrix)}`,
+  );
 }

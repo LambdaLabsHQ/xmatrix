@@ -110,9 +110,9 @@ pub fn channel_edit_row_chrome_delta(Bool, Bool, Int32, Bool, Int32, Bool, Int32
 
 pub fn channel_edit_row_slot_visible(Int32, Bool, Bool, Bool) -> Bool
 
-pub fn channel_edit_seed_from_display(Bool, Bool) -> Bool
+pub fn channel_edit_seed_plan(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
-pub fn channel_edit_surface_mode(Bool, Bool) -> Int32
+pub fn channel_edit_stream_surface_mode(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> Int32
 
@@ -402,7 +402,9 @@ pub fn memory_norn_auto_retire_decision(Bool, Bool, Bool, Bool, Bool, Bool, Int6
 
 pub fn memory_organizer_action_gate(Int32, Bool, Bool, Bool, Bool) -> Int32
 
-pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
+pub fn memory_organizer_create_guard(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Int64, Int64, Bool, Bool, Bool) -> Int32
 
 pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
 

@@ -303,8 +303,12 @@ export function css_edit_override_beats_prosemirror(pm_spec: MoonBit.Int,
                                                     override_spec: MoonBit.Int,
                                                     override_order: MoonBit.Int): MoonBit.Bool;
 
-export function channel_edit_seed_from_display(has_live_display_override: MoonBit.Bool,
-                                               display_differs_from_committed: MoonBit.Bool): MoonBit.Bool;
+export function channel_edit_seed_plan(is_writing_new: MoonBit.Bool,
+                                       is_stream_active: MoonBit.Bool,
+                                       is_smooth_draining: MoonBit.Bool,
+                                       has_persisted_overlay: MoonBit.Bool,
+                                       has_remote_draft: MoonBit.Bool,
+                                       seed_differs_from_history: MoonBit.Bool): MoonBit.Int;
 
 export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
                                                       is_request_ref: MoonBit.Bool,
@@ -363,8 +367,12 @@ export function channel_edit_row_slot_visible(slot_kind: MoonBit.Int,
                                               has_card_body: MoonBit.Bool,
                                               slot_eligible: MoonBit.Bool): MoonBit.Bool;
 
-export function channel_edit_surface_mode(edit_requested: MoonBit.Bool,
-                                          editor_chunk_ready: MoonBit.Bool): MoonBit.Int;
+export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
+                                                 editor_chunk_ready: MoonBit.Bool,
+                                                 is_writing_new: MoonBit.Bool,
+                                                 is_stream_active: MoonBit.Bool,
+                                                 is_smooth_draining: MoonBit.Bool,
+                                                 was_already_editing: MoonBit.Bool): MoonBit.Int;
 
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
@@ -974,16 +982,24 @@ export function memory_dream_schedule_decision(has_pages: MoonBit.Bool,
                                                max_attempts: MoonBit.Int,
                                                retry_backoff_elapsed: MoonBit.Bool): MoonBit.Int;
 
+export function memory_organizer_create_guard(has_parent_id: MoonBit.Bool,
+                                              parent_valid_and_compatible: MoonBit.Bool,
+                                              space_has_hierarchy: MoonBit.Bool,
+                                              has_duplicate_page: MoonBit.Bool): MoonBit.Int;
+
 export function memory_organizer_action_gate(action_kind: MoonBit.Int,
                                              has_target_page: MoonBit.Bool,
-                                             has_section_id: MoonBit.Bool,
+                                             has_section_updates: MoonBit.Bool,
                                              has_title: MoonBit.Bool,
                                              has_non_empty_body: MoonBit.Bool): MoonBit.Int;
 
 export function memory_organizer_run_eligibility(has_new_messages: MoonBit.Bool,
                                                  quiet_elapsed_ms: MoonBit.Int64,
                                                  quiet_threshold_ms: MoonBit.Int64,
+                                                 cooldown_elapsed_ms: MoonBit.Int64,
+                                                 cooldown_ms: MoonBit.Int64,
                                                  has_in_flight: MoonBit.Bool,
+                                                 has_active_agent: MoonBit.Bool,
                                                  watermark_current: MoonBit.Bool): MoonBit.Int;
 
 export function memory_organizer_write_guard(flow_is_closed: MoonBit.Bool,

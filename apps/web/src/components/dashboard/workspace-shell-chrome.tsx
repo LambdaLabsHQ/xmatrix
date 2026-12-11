@@ -28,7 +28,7 @@ import {
   MOBILE_SPACE_SHEET_HEADER_CLASS,
 } from "./workspace-shell-constants";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
-import { DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
+import { DreamFlowRulesButton, DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
 
 
@@ -91,8 +91,6 @@ import {
   LogOut,
   MessageSquareText,
   MoreHorizontal,
-  PanelRightClose,
-  PanelRightOpen,
   FileText,
   PlugZap,
   Plus,
@@ -200,6 +198,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({
           of={{ kind: "user", id: profile.userId, name: profile.displayName }}
           size="md"
           showKindBadge={false}
+          glass
           className="app-rail-user-avatar"
         />
       </button>
@@ -602,6 +601,8 @@ export function TopWorkspaceBar({
   showVoice = false,
   onRunSpaceDream,
   dreamTriggering = false,
+  dreamRulesOpen = false,
+  onToggleDreamRules,
   searching = false,
   ghost,
   companion,
@@ -626,6 +627,10 @@ export function TopWorkspaceBar({
   onRunSpaceDream?: () => void;
   /** True while a Memory Dream trigger request is in flight. */
   dreamTriggering?: boolean;
+  /** True while the Memory Dream rules popover is open. */
+  dreamRulesOpen?: boolean;
+  /** Toggles the Memory Dream rules popover anchored to its button. */
+  onToggleDreamRules?: (anchor: HTMLElement) => void;
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
@@ -901,6 +906,13 @@ export function TopWorkspaceBar({
         )}
       >
         {companion && <CompanionActions companion={companion} />}
+        {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onToggleDreamRules && (
+          <DreamFlowRulesButton
+            open={dreamRulesOpen}
+            variant="mobile-topbar"
+            onToggle={onToggleDreamRules}
+          />
+        )}
         {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
           <DreamFlowRunButton
             channel={channel}
@@ -1421,10 +1433,12 @@ export function ChannelVisibilityGlyph({
 export function ChannelTitleActions({
   channel,
   shareUrl,
+  showCopyLink = true,
   onDelete,
 }: {
   channel: ChannelSnapshot;
   shareUrl: string;
+  showCopyLink?: boolean;
   onDelete?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1435,6 +1449,8 @@ export function ChannelTitleActions({
     const timeout = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timeout);
   }, [copied]);
+
+  if (!showCopyLink && !onDelete) return null;
 
   async function handleCopy() {
     try {
@@ -1448,10 +1464,12 @@ export function ChannelTitleActions({
   const copyLabel = copied ? "Copied link" : "Copy channel link";
   return (
     <>
-      <button type="button" title={copyLabel} aria-label={copyLabel} aria-live="polite"
-        onClick={() => void handleCopy()} className={channelTitleIconClassName}>
-        {copied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
-      </button>
+      {showCopyLink && (
+        <button type="button" title={copyLabel} aria-label={copyLabel} aria-live="polite"
+          onClick={() => void handleCopy()} className={channelTitleIconClassName}>
+          {copied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
+        </button>
+      )}
       {onDelete && (
         <button type="button" title="Delete Channel…" aria-label={`Delete #${title}…`}
           onClick={onDelete} className={cn(channelTitleIconClassName, "hover:text-destructive")}>
@@ -1471,8 +1489,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   onDelete,
   renaming,
   updatingVisibility,
-  onToggleMembers,
-  detailsOpen = false,
   onOpenHistory,
   shareOpen = false,
   onToggleShare,
@@ -1480,6 +1496,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   showVoice = true,
   onRunSpaceDream,
   dreamTriggering = false,
+  dreamRulesOpen = false,
+  onToggleDreamRules,
   actions,
 }: {
   channel: ChannelSnapshot | null;
@@ -1490,9 +1508,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   onDelete?: () => void;
   renaming: boolean;
   updatingVisibility: boolean;
-  onToggleMembers: () => void;
-  /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
-  detailsOpen?: boolean;
   onOpenHistory?: () => void;
   shareOpen?: boolean;
   onToggleShare?: (anchor: HTMLElement) => void;
@@ -1503,6 +1518,10 @@ export const ChannelHeader = memo(function ChannelHeader({
   onRunSpaceDream?: () => void;
   /** True while a Memory Dream trigger request is in flight. */
   dreamTriggering?: boolean;
+  /** True while the Memory Dream rules popover is open. */
+  dreamRulesOpen?: boolean;
+  /** Toggles the Memory Dream rules popover anchored to its button. */
+  onToggleDreamRules?: (anchor: HTMLElement) => void;
   /** Controls of where the conversation is shown, such as closing it beside a page. */
   actions?: React.ReactNode;
 }) {
@@ -1511,7 +1530,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   const channelSpace = channel
     ? spaces.find((space) => space.id === channel.spaceId) || null
     : null;
-  const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
@@ -1520,6 +1538,7 @@ export const ChannelHeader = memo(function ChannelHeader({
     channel &&
       (channel.createdBy === currentUserId || currentUserRole === "owner" || currentUserRole === "admin")
   );
+  const showTitleCopyLink = !onToggleShare;
 
   useEffect(() => {
     if (!renaming) setOptimisticName(null);
@@ -1573,11 +1592,12 @@ export const ChannelHeader = memo(function ChannelHeader({
               )
             }
             afterTitle={
-              channel ? (
+              channel && (showTitleCopyLink || onDelete) ? (
                 <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
                   <ChannelTitleActions
                     channel={channel}
                     shareUrl={absoluteChannelUrl(channel, spaces)}
+                    showCopyLink={showTitleCopyLink}
                     onDelete={onDelete}
                   />
                 </div>
@@ -1593,6 +1613,12 @@ export const ChannelHeader = memo(function ChannelHeader({
       }
       actions={
         <>
+          {channel && isSpaceDreamChannel(channel) && onToggleDreamRules && (
+            <DreamFlowRulesButton
+              open={dreamRulesOpen}
+              onToggle={onToggleDreamRules}
+            />
+          )}
           {channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
             <DreamFlowRunButton
               channel={channel}
@@ -1636,28 +1662,6 @@ export const ChannelHeader = memo(function ChannelHeader({
               <Share className="size-4" aria-hidden="true" />
             </button>
           )}
-          <button
-            type="button"
-            title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
-            aria-label="Channel details"
-            aria-expanded={detailsOpen}
-            data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
-            onClick={onToggleMembers}
-            className={cn(
-              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-              detailsOpen && "text-foreground"
-            )}
-          >
-            {detailsOpen
-              ? <PanelRightClose className="size-4" aria-hidden="true" />
-              : <PanelRightOpen className="size-4" aria-hidden="true" />}
-            {agentAttentionCount > 0 && (
-              <span
-                aria-hidden="true"
-                className={statusInkClass("attention", "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-current")}
-              />
-            )}
-          </button>
           {actions}
           {channel && (
             <button

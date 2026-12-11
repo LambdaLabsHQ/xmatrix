@@ -345,10 +345,21 @@ test("pinned conversations sit above unpinned conversations in unified Flow", as
     channelViewPreference: { pinnedChannelIds: [pinned.id] },
   });
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
-  await expect(sidebar.locator(`[data-channel-row-id="${pinned.id}"]`)).toBeVisible();
+  const pinnedRow = sidebar.locator(`[data-channel-row-id="${pinned.id}"]`);
+  const otherRow = sidebar.locator(`[data-channel-row-id="${other.id}"]`);
+  await expect(pinnedRow).toBeVisible();
   const order = await sidebar.locator("[data-channel-row-id]").evaluateAll((nodes) =>
     nodes.map((node) => (node as HTMLElement).dataset.channelRowId));
   expect(order).toEqual([pinned.id, other.id]);
+  // Unified desktop keeps pinned Flows clearly marked with a gutter pin mark, a visible
+  // Pinned pill, and an inset boundary hairline before unpinned Flows.
+  await expect(pinnedRow).toHaveAttribute("data-pinned", "true");
+  await expect(pinnedRow).toHaveAttribute("data-pinned-boundary", "true");
+  await expect(pinnedRow.locator('[data-channel-pin-mark="true"]')).toBeVisible();
+  await expect(pinnedRow.locator('[data-channel-pin-divider="true"]')).toBeVisible();
+  await expect(pinnedRow.getByText("Pinned", { exact: true })).toBeVisible();
+  await expect(otherRow).not.toHaveAttribute("data-pinned", "true");
+  await expect(otherRow.locator('[data-channel-pin-divider="true"]')).toHaveCount(0);
 });
 
 test("a conversation waiting on the reader sits above pins with Needs you status", async ({ page }) => {

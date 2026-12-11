@@ -15,18 +15,19 @@
    read as double spacing here. Avoid universal `+ *` so Blink never marks unrelated scroll lists as
    direct-adjacent-affected. */
 .page-document > :where(:not(:first-child)) { margin-top: 8px; }
-.page-document h1 { font-size: 1.75em; font-weight: 800; line-height: 1.3; margin-top: 1.2em; }
-.page-document h2 { font-size: 1.35em; font-weight: 750; line-height: 1.35; margin-top: 1.1em; }
-.page-document h3 { font-size: 1.12em; font-weight: 700; margin-top: 1em; }
-.page-document h4, .page-document h5, .page-document h6 { font-weight: 700; margin-top: 0.9em; }
+.page-document h1 { font-size: 1.75em; font-weight: 800; line-height: 1.3; letter-spacing: -0.02em; margin-top: 1.35em; }
+.page-document h2 { font-size: 1.35em; font-weight: 750; line-height: 1.35; letter-spacing: -0.015em; margin-top: 1.3em; }
+.page-document h3 { font-size: 1.12em; font-weight: 700; letter-spacing: -0.01em; margin-top: 1.1em; }
+.page-document h4, .page-document h5, .page-document h6 { font-weight: 700; margin-top: 0.95em; }
 .page-document > :first-child { margin-top: 0; }
 .page-document a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
 .page-document code {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.9em;
+  font-size: 0.86em;
   border-radius: 4px;
-  background: var(--muted);
-  padding: 0.1em 0.3em;
+  background: color-mix(in oklch, var(--foreground) 5.5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 7%, transparent);
+  padding: 0.06em 0.35em;
 }
 .page-document pre {
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -155,49 +156,65 @@
 .xmatrix-app .rich-message .message-code-block .hljs-pipe,
 .xmatrix-app .app-live-block-editor pre .hljs-pipe,
 .page-document pre .hljs-pipe { margin-inline: 1ch; }
-/* A quote is a piece of tinted paper, as an ask is in a conversation: no rule beside it, its words in full ink,
-   the place a page keeps a summary such as where it stands. */
+/* Editorial blockquote: pure flat warm-tinted paper slip (no left highlight rail), visually distinct from framed code blocks. */
 .page-document blockquote {
-  padding: 0.6em 0.9em;
+  padding: 0.65em 1em;
   border-radius: 10px;
-  background: color-mix(in oklch, var(--foreground) 4.5%, transparent);
+  background: color-mix(in oklch, var(--foreground) 3.2%, transparent);
+  color: color-mix(in oklch, var(--foreground) 82%, transparent);
 }
 .page-document ul { list-style: disc; padding-left: 1.5em; }
 .page-document ol { list-style: decimal; padding-left: 1.5em; }
-.page-document li + li { margin-top: 4px; }
-.page-document li > :is(ul, ol) { margin-top: 4px; }
-:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task { list-style: none; margin-left: -1.5em; display: flex; gap: 0.5em; align-items: flex-start; }
+.page-document li + li { margin-top: 6px; }
+.page-document li > :is(ul, ol) { margin-top: 6px; }
+:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task {
+  --task-done-ink: var(--code-ink-string, oklch(0.45 0.1 145));
+  list-style: none;
+  margin-left: -1.5em;
+  display: flex;
+  gap: 0.6em;
+  align-items: flex-start;
+}
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > input {
   appearance: none;
   flex: none;
-  margin-top: 0.32em;
-  width: 1.05em;
-  height: 1.05em;
-  border: 1.5px solid color-mix(in oklch, var(--foreground) 38%, transparent);
-  border-radius: 0.3em;
-  background: transparent center / 72% no-repeat;
+  margin-top: 0.25em;
+  width: 1.12em;
+  height: 1.12em;
+  border: 1.5px solid color-mix(in oklch, var(--foreground) 28%, transparent);
+  border-radius: 9999px;
+  background: var(--app-panel-paper, var(--background)) center / 62% no-repeat;
   cursor: pointer;
+  transition: border-color 140ms ease, background-color 160ms ease, transform 140ms ease;
 }
-/* A done task is ticked in ink and its words step back; they stay legible, with their chips, rather than struck. */
+/* A done task is ticked in calm sage ink and its words step back; they stay legible, with their chips, rather than struck. */
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > input:checked {
-  border-color: var(--foreground);
-  background-color: var(--foreground);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  border-color: var(--task-done-ink);
+  background-color: var(--task-done-ink);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 /* The app's field and background resets reach every input with !important (globals.css); a task's box outranks
-   them so it keeps its own paper box and ink tick. */
+   them so it keeps its own circular paper ring and sage tick. */
 html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-document-prose.app-document-prose, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input {
-  border-color: color-mix(in oklch, var(--foreground) 38%, transparent) !important;
-  background-color: transparent !important;
+  border-radius: 9999px !important;
+  border-color: color-mix(in oklch, var(--foreground) 28%, transparent) !important;
+  background-color: var(--app-panel-paper, var(--background)) !important;
   background-image: none !important;
 }
 html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-document-prose.app-document-prose, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input:checked {
-  border-color: var(--foreground) !important;
-  background-color: var(--foreground) !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  border-color: var(--task-done-ink) !important;
+  background-color: var(--task-done-ink) !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
 }
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > div { flex: 1; min-width: 0; }
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task[data-checked="true"] > div { color: var(--muted-foreground); }
+@keyframes page-task-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes xmatrix-stream-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .page-document hr { border: none; border-top: 1px solid var(--border); margin: 1.5em 0; }
 .page-document img { max-width: 100%; border-radius: 6px; }
 /* An image or video pasted into the page (page-media.ts). */
