@@ -23,6 +23,7 @@
       "CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE": "1",
       "RELAY_POSTGRES_SHARD_1_ID": "shard-1",
       "AUTH_COOKIE_DOMAIN": ".xmatrix.sh",
+      "XMATRIX_EMAIL_FROM": "noreply@xmatrix.sh",
       "GITHUB_APP_CLIENT_ID": "Iv23limvMtfVQPAwswdX",
       "PLATFORM_ADMIN_EMAILS": {
         "env": "XMATRIX_PLATFORM_ADMIN_EMAILS"
