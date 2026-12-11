@@ -302,6 +302,8 @@ struct EditResponse {
     removed_sections: Vec<String>,
     #[serde(default)]
     merged_conflicts: u64,
+    #[serde(default)]
+    hygiene_warnings: Vec<String>,
 }
 
 /// A `norn run` block that does not run as written; the wire field keeps its
@@ -334,6 +336,9 @@ fn render_edit_effects(page: &str, base: u64, edited: &EditResponse) -> String {
             "⚠ This does not run as written: {}\n    {}\n",
             program.problem, program.source
         ));
+    }
+    for warning in &edited.hygiene_warnings {
+        out.push_str(&format!("⚠ {warning}\n"));
     }
     out
 }
