@@ -1372,6 +1372,8 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
             AND p.reported_at IS NOT NULL
             AND p.retired_from_page_at IS NULL
             AND COALESCE(p.ledger_json->'ended'->>'error', '') = ''
+            AND COALESCE(pg.governance, false) = false
+            AND COALESCE(pg.agent_suggest_only, false) = false
             AND p.updated_at <= now() - make_interval(secs => $2::double precision)
             AND NOT EXISTS (
               SELECT 1 FROM data.norn_programs newer
