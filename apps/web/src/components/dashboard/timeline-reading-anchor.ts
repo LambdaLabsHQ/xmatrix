@@ -37,10 +37,22 @@ function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | n
   return (row.lastElementChild as HTMLElement | null) ?? row;
 }
 
-function captureReadingAnchor(root: HTMLElement): ReadingAnchor | null {
+interface ReadingFallbackAnchor {
+  rowId: string;
+  viewportTop: number;
+  heldDocumentTop: number;
+}
+
+const READING_FALLBACK_ANCHOR_LIMIT = 6;
+
+function captureReadingAnchorSnapshot(root: HTMLElement): {
+  anchor: ReadingAnchor;
+  fallbacks: ReadingFallbackAnchor[];
+} | null {
   const rootRect = root.getBoundingClientRect();
   const rootTop = rootRect.top;
   const rootBottom = typeof rootRect.bottom === "number" ? rootRect.bottom : Number.POSITIVE_INFINITY;
+  const scrollTop = root.scrollTop;
   const activeElement = root.ownerDocument?.activeElement as HTMLElement | null | undefined;
   const focusedRow = activeElement && typeof activeElement.closest === "function"
     ? activeElement.closest<HTMLElement>("[id^='message:']")
@@ -49,22 +61,43 @@ function captureReadingAnchor(root: HTMLElement): ReadingAnchor | null {
     const content = (focusedRow.lastElementChild as HTMLElement | null) ?? focusedRow;
     const rect = content.getBoundingClientRect();
     if (rect.bottom > rootTop && rect.top < rootBottom) {
-      return { rowId: focusedRow.id, offset: rect.top - rootTop };
+      return { anchor: { rowId: focusedRow.id, offset: rect.top - rootTop }, fallbacks: [] };
     }
   }
+  let chosen: ReadingAnchor | null = null;
   let clippedFallback: ReadingAnchor | null = null;
+  let clippedFallbackPrecedingCount = 0;
+  const preceding: ReadingFallbackAnchor[] = [];
   for (const row of root.querySelectorAll<HTMLElement>("[id^='message:']")) {
     const content = (row.lastElementChild as HTMLElement | null) ?? row;
     const rect = content.getBoundingClientRect();
-    if (rect.bottom <= rootTop) continue;
+    const offset = rect.top - rootTop;
+    if (rect.bottom <= rootTop) {
+      preceding.push({ rowId: row.id, viewportTop: rootTop + offset, heldDocumentTop: scrollTop + offset });
+      continue;
+    }
     if (rect.top >= rootTop - 1) {
-      return { rowId: row.id, offset: rect.top - rootTop };
+      chosen = { rowId: row.id, offset };
+      break;
     }
     if (!clippedFallback) {
-      clippedFallback = { rowId: row.id, offset: rect.top - rootTop };
+      clippedFallback = { rowId: row.id, offset };
+      clippedFallbackPrecedingCount = preceding.length;
     }
+    preceding.push({ rowId: row.id, viewportTop: rootTop + offset, heldDocumentTop: scrollTop + offset });
   }
-  return clippedFallback;
+  const anchor = chosen ?? clippedFallback;
+  if (!anchor) return null;
+  const precedingEnd = chosen ? preceding.length : clippedFallbackPrecedingCount;
+  const fallbacks: ReadingFallbackAnchor[] = [];
+  for (let i = precedingEnd - 1; i >= 0 && fallbacks.length < READING_FALLBACK_ANCHOR_LIMIT; i -= 1) {
+    fallbacks.push(preceding[i]!);
+  }
+  return { anchor, fallbacks };
+}
+
+function captureReadingAnchor(root: HTMLElement): ReadingAnchor | null {
+  return captureReadingAnchorSnapshot(root)?.anchor ?? null;
 }
 
 /* Everything whose size places the timeline's rows. Border boxes, three layout
@@ -232,6 +265,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       heldScrollTop: number;
       heldDocumentTop: number;
       heldRootTop: number;
+      fallbacks: ReadingFallbackAnchor[];
     } | null = null;
     let pointerHeld = false;
     let touchHeld = false;
@@ -257,19 +291,20 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
 
     const captureCurrent = () => {
       clearIdleRecapture();
-      const captured = captureReadingAnchor(root);
-      if (!captured) {
+      const snapshot = captureReadingAnchorSnapshot(root);
+      if (!snapshot) {
         state = null;
         return null;
       }
       const rootTop = root.getBoundingClientRect().top;
       lastObservedScrollTop = root.scrollTop;
       state = {
-        rowId: captured.rowId,
-        viewportTop: rootTop + captured.offset,
+        rowId: snapshot.anchor.rowId,
+        viewportTop: rootTop + snapshot.anchor.offset,
         heldScrollTop: root.scrollTop,
-        heldDocumentTop: root.scrollTop + captured.offset,
+        heldDocumentTop: root.scrollTop + snapshot.anchor.offset,
         heldRootTop: rootTop,
+        fallbacks: snapshot.fallbacks,
       };
       return state;
     };
@@ -299,7 +334,21 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         captureCurrent();
         return null;
       }
-      const relativeTop = readingAnchorTop(root, state.rowId);
+      let relativeTop = readingAnchorTop(root, state.rowId);
+      if (relativeTop === null && state.fallbacks.length > 0) {
+        for (let i = 0; i < state.fallbacks.length; i += 1) {
+          const fallback = state.fallbacks[i]!;
+          const fallbackTop = readingAnchorTop(root, fallback.rowId);
+          if (fallbackTop !== null) {
+            state.rowId = fallback.rowId;
+            state.viewportTop = fallback.viewportTop;
+            state.heldDocumentTop = fallback.heldDocumentTop;
+            state.fallbacks = state.fallbacks.slice(i + 1);
+            relativeTop = fallbackTop;
+            break;
+          }
+        }
+      }
       if (relativeTop === null) {
         captureCurrent();
         return null;
@@ -311,7 +360,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const docTopDelta = docTop - state.heldDocumentTop;
       const rootTopDelta = rootTop - state.heldRootTop;
       const layoutDelta = docTopDelta + rootTopDelta;
-      return { viewportTop, rootTop, docTop, scrollDelta, layoutDelta };
+      return { viewportTop, rootTop, docTop, docTopDelta, rootTopDelta, scrollDelta, layoutDelta };
     };
 
     const settleHeldState = (rowId: string) => {
@@ -352,9 +401,18 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       const sample = inspectAnchor();
       if (!sample || !state) return;
+      // Virtuoso's `scrollBy` only compensates in-list growth (`docTopDelta`), never an external
+      // container-top shift (`rootTopDelta`, e.g. top-slot banner collapsing). When Virtuoso has
+      // already matched `docTopDelta` while `rootTopDelta` shifts in the same frame, plan against
+      // the remaining `rootTopDelta` so opposite signs never cancel out the top-slot correction.
+      const virtuosoMatchedDocWithRootShift =
+        !userScrolling
+        && Math.abs(sample.docTopDelta) >= 0.5
+        && Math.abs(sample.scrollDelta - sample.docTopDelta) <= 2
+        && Math.abs(sample.rootTopDelta) >= 0.5;
       const plan = scrollPlanReadingCompensate({
-        layoutDelta: sample.layoutDelta,
-        scrollDelta: sample.scrollDelta,
+        layoutDelta: virtuosoMatchedDocWithRootShift ? sample.rootTopDelta : sample.layoutDelta,
+        scrollDelta: virtuosoMatchedDocWithRootShift ? 0 : sample.scrollDelta,
         viewportDrift: sample.viewportTop - state.viewportTop,
         isUserScrolling: userScrolling,
         noWriteDuringScroll: SCROLLING_MOVES_NO_ROWS || scrollingUp,
@@ -374,9 +432,16 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           return;
         case "apply_correction":
           root.scrollTop += plan.correction;
-          if (plan.recordEcho) {
-            echoBudget.pending += plan.correction;
-            echoBudget.until = now + 200;
+          if (plan.recordEcho && !virtuosoMatchedDocWithRootShift) {
+            // Virtuoso can only echo in-list growth (`docTopDelta`), never external `rootTopDelta`.
+            const echoable =
+              Math.sign(sample.docTopDelta) === Math.sign(plan.correction)
+                ? Math.sign(plan.correction) * Math.min(Math.abs(plan.correction), Math.abs(sample.docTopDelta))
+                : 0;
+            if (Math.abs(echoable) >= 0.5) {
+              echoBudget.pending += echoable;
+              echoBudget.until = now + 200;
+            }
           } else {
             clearVirtuosoEcho();
           }

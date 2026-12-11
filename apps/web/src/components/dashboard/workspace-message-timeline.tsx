@@ -1082,11 +1082,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   // live updates rather than an initial history open and must skip the opening
   // tail overlay so active editing is never interrupted or wedged.
   const settledEmptyListKeyRef = useRef<string | null>(null);
+  if (settledEmptyListKeyRef.current !== null && settledEmptyListKeyRef.current !== timelineListKey) {
+    settledEmptyListKeyRef.current = null;
+  }
   if (
     !draftChannelMode
     && channel?.id
     && rows.length === 0
-    && (!loading || hasTimelineContent || hasSuppressedTailBlock)
+    && (hasSuppressedTailBlock || (!loading && (channel.messageCount ?? 0) === 0))
   ) {
     settledEmptyListKeyRef.current = timelineListKey;
   }

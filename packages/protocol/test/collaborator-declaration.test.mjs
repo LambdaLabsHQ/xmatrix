@@ -624,6 +624,11 @@ test("resolveBlockFlushPlan makes non-shortcut command landing unrepresentable a
 
   assert.equal(resolveBlockFlushPlan("shortcut", landed, "修 bug @antigravity model: 详情").action, "reject_incomplete");
 
+  // Duplicate condition errors consume trailing field:value tokens on the same line so pause
+  // flushes hold instead of leaking the duplicate field as prose.
+  assert.equal(resolveBlockFlushPlan("pause", "", "@auto effort:high effort:low").action, "hold");
+  assert.equal(resolveBlockFlushPlan("shortcut", "", "@auto effort:high effort:low").action, "reject_incomplete");
+
   // Single diffBlockCommands source of truth keeps pending/deleted/nonShortcutBody consistent.
   const diff = diffBlockCommands(landed, "修 bug");
   assert.equal(diff.deleted.length, 1);

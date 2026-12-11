@@ -1176,7 +1176,8 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure of
   const activeFlag = activeRow.locator('[data-working-cursor-flag="true"]');
   await expect(activeFlag).toBeVisible();
   await expect(activeFlag).toContainText(i0.label);
-  await expect(activeFlag).toContainText(/Thinking \d+s/);
+  // `working_presence` starts at `now - 65_000`, and the unified phase clock honors that authoritative origin.
+  await expect(activeFlag).toContainText(/Thinking 1m \d{2}s/);
   await expect(activeFlag.locator(".identity-avatar")).toHaveCount(1);
 
   const cjkRow = page.locator('[id="message:unify-cjk-block"]');

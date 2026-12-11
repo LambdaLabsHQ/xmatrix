@@ -48,7 +48,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
 
 const MOBILE_DOCK_PAGE_CLASS =
-  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]]:[content-visibility:hidden] group-data-[dock-sliding=true]/dock-track:[&[inert]]:[content-visibility:visible]";
+  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]]:invisible [&[inert]]:[content-visibility:hidden] group-data-[dock-sliding=true]/dock-track:[&[inert]]:visible group-data-[dock-sliding=true]/dock-track:[&[inert]]:[content-visibility:visible]";
 
 const FrozenDockPane = memo(
   function FrozenDockPane({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
@@ -2449,7 +2449,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         } else if (silentPending) {
           throw new UserFacingProblem(
             firstSaveFailure
-              ? `${firstSaveFailure} Press ⌘/Ctrl+Enter to retry.`
+              ? `${firstSaveFailure} Press ⌘/Ctrl+Enter to retry the first save.`
               : "Press ⌘/Ctrl+Enter to retry the first save.",
           );
         }
@@ -2988,7 +2988,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
           detailsOpen={channelDetailsOpen}
           showVoice={!isMobileViewport && placement === "main"}
-          onRunSpaceDream={placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+          onRunSpaceDream={!isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
           dreamTriggering={dreamTriggering}
           actions={placement === "beside-page" ? (
             <>
@@ -3539,7 +3539,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onOpenChannelDetails={openMobileDetailsOverlay}
               onSelectSpace={selectSpace}
               showVoice={isMobileViewport}
-              onRunSpaceDream={selectedChannel && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+              onRunSpaceDream={isMobileViewport && selectedChannel && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
               dreamTriggering={dreamTriggering}
               searching={workspaceSearchOpen}
               companion={companionBar}
@@ -3606,6 +3606,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     mobileDockCovered && "invisible absolute inset-0 [content-visibility:hidden]"
                   )}
                   inert={mobileDockCovered}
+                  aria-hidden={mobileDockCovered || undefined}
                 >
                   <AnimationActivityScope active={!mobileDockCovered}>
                   <div
@@ -3616,16 +3617,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     {/* One pane per dock tab, in DOCK_TAB_VIEWS order: Flow,
                         Memory, Agents, More. Each is independent; nothing is
                         swapped in place, so a tab's screen never rebuilds. */}
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0} aria-hidden={mobileDockSlot !== 0 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 0}>{mobileChannelListPane}</FrozenDockPane>
                     </div>
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1} aria-hidden={mobileDockSlot !== 1 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 1}>{pagesDockPane}</FrozenDockPane>
                     </div>
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2} aria-hidden={mobileDockSlot !== 2 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 2}>{statusSurface}</FrozenDockPane>
                     </div>
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 3}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 3} aria-hidden={mobileDockSlot !== 3 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 3}>{moreSurface}</FrozenDockPane>
                     </div>
                   </div>

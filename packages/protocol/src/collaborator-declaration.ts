@@ -1507,18 +1507,62 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
   const handoffs = parseHandoffInstanceMentions(markdown);
   // A field still being typed right after the command (`model:`, `pwd:"/wo`
   // anywhere on the line, or a trailing field prefix word like `m` at block end)
-  // belongs to its command, never to the prose.
-  const typedEnd = (end: number) => {
-    const immediateLen = scanImmediateIncompleteFieldLength(markdown, end);
-    if (immediateLen > 0) return end + immediateLen;
-    const tail = markdown.slice(end).trimEnd();
-    if (!tail) return end;
-    if (hasTrailingIncompleteFieldWord(markdown, end)) return end + tail.length;
+  // belongs to its command, never to the prose. When a command already carries
+  // a parse error (e.g. a duplicate condition like `@auto effort:high effort:low`),
+  // also consume any immediately following `field:value` launch tokens on the
+  // same line so pause auto-commit never leaks the rejected condition as prose.
+  const scanTrailingErrorFields = (afterOffset: number): number => {
+    let cursor = afterOffset;
+    const len = markdown.length;
+    while (cursor < len) {
+      let i = cursor;
+      while (i < len && isHorizontalAsciiSpace(markdown.charCodeAt(i))) i += 1;
+      if (i === cursor || i >= len) break;
+      let keyEnd = i;
+      while (keyEnd < len && isFieldNameChar(markdown.charCodeAt(keyEnd))) keyEnd += 1;
+      if (keyEnd === i || keyEnd >= len || markdown.charCodeAt(keyEnd) !== 0x3a) break;
+      const key = markdown.slice(i, keyEnd).toLowerCase();
+      if (!isLaunchFieldPrefixWord(key)) break;
+      let valEnd = keyEnd + 1;
+      if (valEnd < len && markdown.charCodeAt(valEnd) === 0x22) {
+        valEnd += 1;
+        while (valEnd < len && markdown.charCodeAt(valEnd) !== 0x0a && markdown.charCodeAt(valEnd) !== 0x0d) {
+          if (markdown.charCodeAt(valEnd) === 0x22) {
+            if (valEnd + 1 < len && markdown.charCodeAt(valEnd + 1) === 0x22) {
+              valEnd += 2;
+              continue;
+            }
+            valEnd += 1;
+            break;
+          }
+          valEnd += 1;
+        }
+      } else {
+        while (
+          valEnd < len
+          && !isHorizontalAsciiSpace(markdown.charCodeAt(valEnd))
+          && markdown.charCodeAt(valEnd) !== 0x0a
+          && markdown.charCodeAt(valEnd) !== 0x0d
+        ) {
+          valEnd += 1;
+        }
+      }
+      cursor = valEnd;
+    }
+    return cursor;
+  };
+  const typedEnd = (end: number, hasError = false) => {
+    const baseEnd = hasError ? scanTrailingErrorFields(end) : end;
+    const immediateLen = scanImmediateIncompleteFieldLength(markdown, baseEnd);
+    if (immediateLen > 0) return baseEnd + immediateLen;
+    const tail = markdown.slice(baseEnd).trimEnd();
+    if (!tail) return baseEnd;
+    if (hasTrailingIncompleteFieldWord(markdown, baseEnd)) return baseEnd + tail.length;
     const field = /^[ \t]+([A-Za-z][A-Za-z0-9_.-]*):(?:"[^"]*)?$/u.exec(tail);
-    return field && isLaunchFieldPrefixWord(field[1]!) ? end + tail.length : end;
+    return field && isLaunchFieldPrefixWord(field[1]!) ? baseEnd + tail.length : baseEnd;
   };
   for (const item of handoffs) {
-    const end = typedEnd(item.end);
+    const end = typedEnd(item.end, Boolean(item.error));
     commands.push({
       kind: "handoff",
       start: item.start,
@@ -1529,12 +1573,12 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
   const autoMentions = parseAutoLaunchMentions(markdown);
   for (const item of autoMentions) {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
-    const end = typedEnd(item.end);
+    const end = typedEnd(item.end, Boolean(item.error));
     commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
   }
   for (const decl of parseBoundCollaboratorDeclarations(markdown)) {
     if (commands.some((existing) => decl.start >= existing.start && decl.start < existing.end)) continue;
-    const end = typedEnd(decl.end);
+    const end = typedEnd(decl.end, Boolean(decl.parsed.error));
     const hasConditionsOrTyping = decl.parsed.conditions.length > 0 || Boolean(decl.parsed.error) || end > decl.end;
     if (!hasConditionsOrTyping) continue;
     commands.push({
