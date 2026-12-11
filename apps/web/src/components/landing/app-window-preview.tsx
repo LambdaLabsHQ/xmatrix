@@ -368,7 +368,6 @@ export function AppWindowPreview({
                 onVisibilityChange={noop}
                 renaming={false}
                 updatingVisibility={false}
-                onToggleMembers={noop}
                 onOpenSearch={noop}
               />
               <MessageTimeline
