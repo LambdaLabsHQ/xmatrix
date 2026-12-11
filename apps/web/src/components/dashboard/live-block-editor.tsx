@@ -48,6 +48,8 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import { githubFileEmbeds, type ReadGitHubFile } from "@/components/pages/page-github-file-embeds";
+import { dispatchPinnedCompletion, sealKernelTransaction } from "./tcb-editor-input-bridge";
+import { planStaleSafeCompletionPatch } from "./tcb-editor-pure-reducers";
 import { buildProgramsMap, programChips, programsKey, type AnswerPageProgramCard } from "@/components/pages/page-program-chips";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import {
@@ -1098,7 +1100,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       refreshImageViews();
     },
   };
-  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number) => string | null>(() => null);
+  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number, baseDraft?: string) => string | null>(() => null);
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
   const completionEnabled = Boolean(props.completion?.enabled);
@@ -1214,14 +1216,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     draft: draftText,
     landedDraft,
     onDraftChange: (next, nextCursor) => {
-      const applied = applyExternalDraftRef.current(next, nextCursor) ?? next;
+      const applied = applyExternalDraftRef.current(next, nextCursor, draftText) ?? draftText;
       updatePicks(updateComposerInvocationDraft(picksRef.current, applied));
       setDraftText(applied);
     },
     onInvocationSelect: (next, selected, label) => {
-      updatePicks(selectComposerInvocation(picksRef.current, next, selected, label));
-      setDraftText(next);
-      applyExternalDraftRef.current(next);
+      const applied = applyExternalDraftRef.current(next, undefined, draftText) ?? draftText;
+      updatePicks(selectComposerInvocation(picksRef.current, applied, selected, label));
+      setDraftText(applied);
     },
     channel: liveChannel,
     space: props.completion?.space ?? null,
@@ -3569,15 +3571,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     fieldRef.current = fieldAdapter;
     (view.dom as HTMLElement & { composerField?: ComposerField }).composerField = fieldAdapter;
 
-    applyExternalDraftRef.current = (next: string, nextCursor?: number): string | null => {
+    applyExternalDraftRef.current = (next: string, nextCursor?: number, baseDraft?: string): string | null => {
       if (view.isDestroyed) return null;
       const cur = editableMarkdownOf(view.state.doc);
       if (cur === next) return cur;
-      const patch = minimalTextPatch(cur, next);
+      const patch = baseDraft !== undefined
+        ? planStaleSafeCompletionPatch(cur, baseDraft, next)
+        : { ...minimalTextPatch(cur, next), allowed: true as const };
+      if (!patch.allowed) {
+        return cur;
+      }
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, cur);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, cur);
-      const tr = view.state.tr.insertText(patch.insert, pmFrom, pmTo);
-      if (nextCursor !== undefined) {
+      const tr = sealKernelTransaction(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
+      if (nextCursor !== undefined && (baseDraft === undefined || cur === baseDraft)) {
         const cursorDelta = nextCursor - (patch.start + patch.insert.length);
         const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
         tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
@@ -3592,10 +3599,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const active = mentionQueryRef.current;
       if (!active || view.isDestroyed) return;
       const insertText = `@${candidate.token} `;
-      view.dispatch(view.state.tr.insertText(insertText, active.from, active.to));
+      const result = dispatchPinnedCompletion(
+        view,
+        {
+          itemDeleted: false,
+          startPos: active.from,
+          endPos: active.to,
+          firstItemMatches: true,
+          expectedTriggerText: `@${active.query}`,
+        },
+        insertText,
+      );
       setMentionQuery(null);
       view.focus();
-      scheduleAutoCommit();
+      if (result.allowed) scheduleAutoCommit();
     };
 
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);

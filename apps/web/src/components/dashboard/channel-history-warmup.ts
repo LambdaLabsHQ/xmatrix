@@ -1,3 +1,5 @@
+import { ifcHistoryRowMergeDecision } from "@xmatrix/core-mbt";
+
 /** How many of a Space's first Channels get their latest page read ahead for 0-RTT switching. */
 export const HISTORY_WARMUP_CHANNELS = 64;
 /** Channels warmed per single `POST /api/channels/tails` batch round trip. */
@@ -40,25 +42,59 @@ export function channelsToWarmHistory(input: {
   now: number;
   limit?: number;
 }): string[] {
-  const targets: string[] = [];
   const limit = input.limit ?? HISTORY_WARMUP_CHANNELS;
-  let considered = 0;
-  for (const channel of input.channels) {
-    if (channel.spaceId !== input.spaceId) continue;
-    if (considered >= limit) break;
-    considered += 1;
-    if (channel.id === input.selectedChannelId) continue;
-    const head = channel.historyHeadSequence ?? channel.messageCount ?? 0;
-    if (head <= 0) continue;
-    if (input.hasCurrentHistory(channel.id, head)) continue;
-    const attemptedAt = input.lastAttemptAt(channel.id, head);
-    if (attemptedAt !== undefined && input.now - attemptedAt < HISTORY_WARMUP_RETRY_MS) continue;
-    targets.push(channel.id);
-  }
-  return targets;
+  return input.channels
+    .filter((channel) => channel.spaceId === input.spaceId)
+    .slice(0, limit)
+    .filter((channel) => {
+      if (channel.id === input.selectedChannelId) return false;
+      const head = channel.historyHeadSequence ?? channel.messageCount ?? 0;
+      if (head <= 0) return false;
+      if (input.hasCurrentHistory(channel.id, head)) return false;
+      const attemptedAt = input.lastAttemptAt(channel.id, head);
+      if (attemptedAt !== undefined && input.now - attemptedAt < HISTORY_WARMUP_RETRY_MS) return false;
+      return true;
+    })
+    .map((channel) => channel.id);
 }
 
-type WarmupMessage = { messageId: string; sequence?: number };
+type WarmupMessage = {
+  messageId: string;
+  sequence?: number;
+  entityVersion?: number;
+  editedAt?: string | null;
+  recalledAt?: string | null;
+  deletedAt?: string | null;
+};
+
+/** Pure deterministic ISO-8601 timestamp comparator key (milliseconds since Unix epoch, UTC). */
+function parseIsoUtcMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/u.exec(raw.trim());
+  if (!m) return 0;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+  // Howard Hinnant's pure civil-from-days formula (zero ambient Date / timezone calls).
+  const y = month <= 2 ? year - 1 : year;
+  const era = Math.floor(y / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  const days = era * 146097 + doe - 719468;
+  const totalMs = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + ms;
+  return Number.isFinite(totalMs) && totalMs > 0 ? totalMs : 0;
+}
+
+function rowEntityVersion(row: WarmupMessage): number {
+  return typeof row.entityVersion === "number" && Number.isSafeInteger(row.entityVersion) && row.entityVersion >= 0
+    ? row.entityVersion
+    : 0;
+}
 
 /** The newest sequence a window holds; 0 for none. */
 export function newestSequence(messages: readonly { sequence?: number }[]): number {
@@ -66,12 +102,30 @@ export function newestSequence(messages: readonly { sequence?: number }[]): numb
 }
 
 /**
- * The window a warm-up read leaves: the latest page, plus any held row newer
- * than it — a live message that landed while the read was on its way. Older
- * held rows may sit behind a gap the page does not bridge, so they go.
+ * The window a warm-up read leaves: the latest page merged monotonically with
+ * held rows via Z3-proved `ifcHistoryRowMergeDecision` (so a late warmup v4
+ * NEVER regresses a held v5 edit or resurrects a recalled/deleted block), plus
+ * any held row newer than the page head.
  */
 export function warmedHistoryWindow<T extends WarmupMessage>(page: readonly T[], held: readonly T[]): T[] {
   const newest = newestSequence(page);
+  const heldById = new Map<string, T>(held.map((message) => [message.messageId, message]));
   const inPage = new Set(page.map((message) => message.messageId));
-  return [...page, ...held.filter((message) => (message.sequence ?? 0) > newest && !inPage.has(message.messageId))];
+  const mergedPage = page.map((incoming) => {
+    const existing = heldById.get(incoming.messageId);
+    if (!existing) return incoming;
+    const decision = ifcHistoryRowMergeDecision({
+      heldRecalled: Boolean(existing.recalledAt || existing.deletedAt),
+      incomingRecalled: Boolean(incoming.recalledAt || incoming.deletedAt),
+      heldVersion: rowEntityVersion(existing),
+      incomingVersion: rowEntityVersion(incoming),
+      heldEditedAt: parseIsoUtcMs(existing.editedAt),
+      incomingEditedAt: parseIsoUtcMs(incoming.editedAt),
+    });
+    return decision === "take_incoming" ? incoming : existing;
+  });
+  return [
+    ...mergedPage,
+    ...held.filter((message) => (message.sequence ?? 0) > newest && !inPage.has(message.messageId)),
+  ];
 }

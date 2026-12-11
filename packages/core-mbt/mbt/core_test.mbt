@@ -1946,3 +1946,94 @@ test "iOS thermal runtime policy caps clocks, blur, idle animations, bandwidth, 
   assert_eq(desktop_other.deliver_observable_event, true)
   assert_eq(desktop_other.digest_interval_ms, 1000)
 }
+
+test "unidirectional ifc dsl non-interference, op ledger, rebase, pin, ime, history gates" {
+  let s1 : @core.IfcDocState = {
+    authored_body_hash: 101L,
+    pending_op_count: 1,
+    active_ticket_id: 7L,
+    committed_body_hash: 99L,
+    committed_version: 4L,
+    settled_op_count: 3,
+    preview_body_hash: 111L,
+    warmup_version: 2L,
+    acked_hint_seq: 1L,
+    runtime_chip_tag: 1,
+    low_branch_flag: false,
+    ime_candidate_hash: 0L,
+  }
+  let s2 : @core.IfcDocState = {
+    authored_body_hash: 101L,
+    pending_op_count: 1,
+    active_ticket_id: 7L,
+    committed_body_hash: 99L,
+    committed_version: 4L,
+    settled_op_count: 3,
+    preview_body_hash: 999L,
+    warmup_version: 50L,
+    acked_hint_seq: 88L,
+    runtime_chip_tag: 9,
+    low_branch_flag: true,
+    ime_candidate_hash: 777L,
+  }
+  // Goguen-Meseguer inductive lemmas
+  assert_eq(@core.ifc_dsl_ni_high_step_holds(s1, s2, 202L, true), true)
+  assert_eq(@core.ifc_dsl_ni_high_step_holds(s1, s2, 202L, false), true)
+  assert_eq(@core.ifc_dsl_ni_low_perturbation_holds(s1, 555L, 99L, 42L, 3, true, 888L), true)
+
+  // U1: FIFO + exact OpId ledger (no frontier hole, permanent Applied across Undo)
+  assert_eq(@core.ifc_op_fifo_can_commit(true, 4), false)
+  assert_eq(@core.ifc_op_fifo_can_commit(true, 1), true)
+  assert_eq(@core.ifc_op_fifo_can_commit(true, 3), true)
+  assert_eq(@core.ifc_op_ledger_replay_decision(1, true, true), 0)
+  assert_eq(@core.ifc_op_ledger_replay_decision(4, true, false), 2)
+  assert_eq(@core.ifc_op_ledger_replay_decision(0, true, false), 2)
+
+  // U2: Cross-base OT rebase ("abc" + Insert(1,"L") over Insert(0,"x") -> 2) & orphaned predecessor
+  assert_eq(@core.ifc_rebase_insert_pos(1, 0, 1), 2)
+  assert_eq(@core.ifc_rebase_insert_pos(1, 3, 1), 1)
+  assert_eq(@core.ifc_resolve_anchor_decision(true, true, true, true, false), 2)
+  assert_eq(@core.ifc_resolve_anchor_decision(false, false, true, true, false), 2)
+  assert_eq(@core.ifc_resolve_anchor_decision(false, true, true, true, false), 0)
+
+  // U3: 4-part LiveTokenPin rejects deleted token collapse (0..0)
+  assert_eq(@core.ifc_validate_live_token_pin(true, 0, 0, true, true), 1)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 0, 0, true, true), 2)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 2, 8, false, true), 3)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 2, 8, true, false), 4)
+  assert_eq(@core.ifc_validate_live_token_pin(false, 2, 8, true, true), 0)
+
+  // U4: Pure IME reducer (untrusted compositionend -> UncertainCandidate, programmatic blur -> no write, cancel -> Idle)
+  let c0 = @core.ifc_ime_reduce(0, 0, false, false, 0, true, true, false, false)
+  assert_eq(c0.next_phase, 1)
+  assert_eq(c0.emit_write, false)
+  let c1 = @core.ifc_ime_reduce(c0.next_phase, c0.next_session_id, c0.next_session_committed, c0.next_has_candidate, 1, true, true, true, false)
+  assert_eq(c1.next_phase, 1)
+  assert_eq(c1.emit_write, false)
+  // Fake or Blink untrusted compositionend -> UncertainCandidate, ZERO write
+  let c2 = @core.ifc_ime_reduce(c1.next_phase, c1.next_session_id, c1.next_session_committed, c1.next_has_candidate, 2, false, false, true, false)
+  assert_eq(c2.next_phase, 2)
+  assert_eq(c2.emit_write, false)
+  // Programmatic editor.blur() without user focus gesture -> ZERO write
+  let c2_blur = @core.ifc_ime_reduce(c2.next_phase, c2.next_session_id, c2.next_session_committed, c2.next_has_candidate, 5, true, false, false, false)
+  assert_eq(c2_blur.next_phase, 2)
+  assert_eq(c2_blur.emit_write, false)
+  // Cancel -> Idle, ZERO write
+  let c3_cancel = @core.ifc_ime_reduce(c2.next_phase, c2.next_session_id, c2.next_session_committed, c2.next_has_candidate, 3, true, false, false, false)
+  assert_eq(c3_cancel.next_phase, 0)
+  assert_eq(c3_cancel.emit_write, false)
+  // Independent trusted non-composing input confirms UncertainCandidate ONCE
+  let c3_confirm = @core.ifc_ime_reduce(c2.next_phase, c2.next_session_id, c2.next_session_committed, c2.next_has_candidate, 4, true, false, false, false)
+  assert_eq(c3_confirm.emit_write, true)
+  assert_eq(c3_confirm.next_session_committed, true)
+  // Replay confirm on already-committed session -> ZERO write
+  let c4_dup = @core.ifc_ime_reduce(c3_confirm.next_phase, c3_confirm.next_session_id, c3_confirm.next_session_committed, true, 4, true, false, false, false)
+  assert_eq(c4_dup.emit_write, false)
+
+  // U5: History warmup & versionless stream-store gates
+  assert_eq(@core.ifc_history_row_merge_decision(true, false, 5L, 4L, 100L, 200L), 0)
+  assert_eq(@core.ifc_history_row_merge_decision(false, false, 5L, 4L, 100L, 200L), 0)
+  assert_eq(@core.ifc_history_row_merge_decision(false, false, 4L, 5L, 100L, 200L), 1)
+  assert_eq(@core.ifc_stream_persisted_merge_decision(true, 4L, 1L, false, 0L, false), 0)
+  assert_eq(@core.ifc_stream_persisted_merge_decision(true, 4L, 1L, true, 5L, false), 1)
+}

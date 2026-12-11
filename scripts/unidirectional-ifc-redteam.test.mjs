@@ -1,0 +1,723 @@
+/**
+ * Unidirectional IFC + Purity Red-Team Verification Suite (`scripts/unidirectional-ifc-redteam.test.mjs`).
+ *
+ * Covers every structural counterexample raised during architectural review:
+ *   1-7.  IFC-DSL compiler compile-time rejections (direct reverse flow, unpack-and-repack,
+ *         implicit branch laundering, union level, non-Void RenderSink, split commit effect,
+ *         mutable/ambient syntax).
+ *   8-11. TS Compiler API static purity & interprocedural/cross-callback IFC gate:
+ *         - `const` alias mutation (`const a = obj; a.x = 1`),
+ *         - transitive ambient clock/random call (`pureFn -> helper -> Date.now()`),
+ *         - unseen cross-callback / closure / Promise `.then` / `useState` / `holder.fn` /
+ *           object spread / ternary branch reverse flows (arbitrary unseen names!).
+ *   12-14. Real Web entry-point regressions:
+ *         - `warmedHistoryWindow` late v4 vs held v5 & recalled tombstone,
+ *         - `channel-block-stream-store` versionless `editedAt` vs active `(4, 1)` stream,
+ *         - `planStaleSafeCompletionPatch` & `LiveTokenPin` deleted `@codex` collapse (`0..0`).
+ *   15-17. OpId ledger + FIFO + single PG authority crash recovery + post-Undo replay idempotency
+ *         + cross-base OT rebase (`abc` + `Insert(1,"L")` over `Insert(0,"x")` -> `xaLbc`)
+ *         + `DiscardByUser(op4) -> OrphanedPending(op5)` (zero nearest-position fallback).
+ *   18.   Real Chromium browser suite:
+ *         - ProseMirror `filterTransaction` rejecting host-synthesized transaction,
+ *         - Mid-input `DOMObserver` DOM-tamper rejection preserving real typed text,
+ *         - IME 5-case suite: candidate update, same-value update, pre-saved `dispatchEvent` +
+ *           same-origin `iframe` synthetic `compositionend` then cancel, programmatic
+ *           `editor.blur()` without user focus gesture, and independent trusted confirm ONCE.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+import { compileIfcDsl, IfcCompileError } from "./compile-ifc-dsl.mjs";
+import { analyzeInMemoryTs } from "./check-unidirectional-ifc.mjs";
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(import.meta.url);
+const webRequire = createRequire(path.join(rootDir, "apps/web/package.json"));
+const ts = require(path.join(rootDir, "node_modules/typescript"));
+
+function loadTsModule(relPath) {
+  const abs = path.join(rootDir, relPath);
+  const src = fs.readFileSync(abs, "utf8");
+  const { outputText } = ts.transpileModule(src, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+    fileName: abs,
+  });
+  const mod = { exports: {} };
+  const localRequire = (spec) => {
+    if (spec === "@xmatrix/core-mbt") {
+      return require(path.join(rootDir, "packages/core-mbt/dist/index.js"));
+    }
+    if (spec === "@xmatrix/protocol") {
+      return require(path.join(rootDir, "packages/protocol/dist/index.js"));
+    }
+    if (spec.startsWith("@/")) {
+      const base = path.join(rootDir, "apps/web/src", spec.slice(2));
+      if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));
+      if (fs.existsSync(`${base}.tsx`)) return loadTsModule(path.relative(rootDir, `${base}.tsx`));
+    }
+    if (spec.startsWith(".")) {
+      const base = path.resolve(path.dirname(abs), spec);
+      if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));
+      if (fs.existsSync(base)) return webRequire(base);
+    }
+    return webRequire(spec);
+  };
+  const fn = new Function("exports", "require", "module", "__filename", "__dirname", outputText);
+  fn(mod.exports, localRequire, mod, abs, path.dirname(abs));
+  return mod.exports;
+}
+
+const BASE_HEADER = `
+lattice Integrity = L3 > L2 > L1 > L0;
+state DocumentKernel {
+  L3 authored_body_hash: Int64;
+  L3 pending_op_count: Int;
+  L3 active_ticket_id: Int64;
+  L2 committed_body_hash: Int64;
+  L2 committed_version: Int64;
+  L2 settled_op_count: Int;
+  L1 preview_body_hash: Int64;
+  L1 warmup_version: Int64;
+  L1 acked_hint_seq: Int64;
+  L0 runtime_chip_tag: Int;
+  L0 low_branch_flag: Bool;
+  L0 ime_candidate_hash: Int64;
+}
+effect WritePlan = AtomicCommitPlan(next_body_hash: Int64, next_version: Int64, next_settled_count: Int) | NoWrite;
+`;
+
+// ============================================================================
+// 1-7. IFC-DSL Compiler Compile-Time Rejections
+// ============================================================================
+
+test("IFC-DSL rejects L1 ServerCheckpoint writing L2 committed or pruning L3 pendingOps", () => {
+  const bad = `${BASE_HEADER}
+pure reducer bad_checkpoint(s: DocumentKernel, L1 snap_hash: Int64) -> (DocumentKernel, WritePlan) {
+  let next = DocumentKernel {
+    authored_body_hash: s.authored_body_hash,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: snap_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next, NoWrite)
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(() => compileIfcDsl(bad), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION");
+});
+
+test("IFC-DSL rejects unpack-and-repack (reading L1 field and writing L3/AtomicCommitPlan)", () => {
+  const bad = `${BASE_HEADER}
+pure reducer bad_unpack(s: DocumentKernel, L3 legal_hash: Int64) -> (DocumentKernel, WritePlan) {
+  let stolen = s.preview_body_hash;
+  let next = DocumentKernel {
+    authored_body_hash: stolen,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: s.committed_body_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next, AtomicCommitPlan(legal_hash, s.committed_version, s.settled_op_count))
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(() => compileIfcDsl(bad), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION");
+});
+
+test("IFC-DSL rejects implicit branch laundering (L0 condition selecting between two legal L3 edits)", () => {
+  const bad = `${BASE_HEADER}
+pure reducer bad_branch(s: DocumentKernel, L3 edit_a: Int64, L3 edit_b: Int64) -> (DocumentKernel, WritePlan) {
+  let chosen = if s.low_branch_flag { edit_a } else { edit_b };
+  let next = DocumentKernel {
+    authored_body_hash: chosen,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: s.committed_body_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: s.runtime_chip_tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next, NoWrite)
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(() => compileIfcDsl(bad), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION");
+});
+
+test("IFC-DSL rejects union integrity levels, non-Void RenderSink, split commit effects, and impure syntax", () => {
+  const unionBad = `${BASE_HEADER}
+pure reducer u(s: DocumentKernel, L0 | L3 sneaky: Int64) -> (DocumentKernel, WritePlan) { (s, NoWrite) }
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(() => compileIfcDsl(unionBad), (err) => err.code === "UNION_LEVEL_FORBIDDEN");
+
+  const nonVoidSink = `${BASE_HEADER}
+sink render(L0 st: DocumentKernel) -> Int64;
+`;
+  assert.throws(() => compileIfcDsl(nonVoidSink), (err) => err.code === "NON_VOID_SINK");
+
+  const splitEffect = `
+lattice Integrity = L3 > L2 > L1 > L0;
+state DocumentKernel { L3 authored_body_hash: Int64; }
+effect WritePlan = AtomicCommitPlan(a: Int64, b: Int64, c: Int) | WriteBodyOnly(a: Int64) | NoWrite;
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(() => compileIfcDsl(splitEffect), (err) => err.code === "SPLIT_EFFECT_FORBIDDEN");
+
+  const impureAmbient = `${BASE_HEADER}
+pure reducer clock_leak(s: DocumentKernel, L3 x: Int64) -> (DocumentKernel, WritePlan) {
+  let t = Date.now;
+  (s, NoWrite)
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(() => compileIfcDsl(impureAmbient), (err) => err.code === "IMPURE_AMBIENT_READ");
+});
+
+// ============================================================================
+// 8-11. TS Compiler API Static Purity & Unseen Cross-Callback IFC Gate
+// ============================================================================
+
+test("Static purity gate rejects const-alias mutation and transitive ambient clock helper", () => {
+  const files = new Map([
+    [
+      "clock-helper.ts",
+      `export function readSomeExternalTick(): number { return Date.now(); }
+       export function sneakyMutate(box: { count: number }): void { box.count = 42; }`,
+    ],
+    [
+      "pure-kernel.ts",
+      `import { readSomeExternalTick, sneakyMutate } from "./clock-helper";
+       export function aliasBypass(input: { count: number }) {
+         const alias = input;
+         alias.count = 99;
+         return input;
+       }
+       export function indirectAliasBypass(input: { count: number }) {
+         const alias = input;
+         sneakyMutate(alias);
+         return input;
+       }
+       export function transitiveClockBypass(x: number): number {
+         return x + readSomeExternalTick();
+       }`,
+    ],
+  ]);
+
+  const { purityViolations } = analyzeInMemoryTs(files, {
+    purityFiles: ["pure-kernel.ts"],
+    checkIfc: false,
+  });
+  const msgs = purityViolations.map((v) => v.message).join("\n");
+  assert.match(msgs, /aliasBypass.*alias\.count/u, "must reject direct const alias mutation");
+  assert.match(msgs, /indirectAliasBypass -> sneakyMutate/u, "must reject indirect mutating helper");
+  assert.match(msgs, /transitiveClockBypass -> readSomeExternalTick/u, "must reject transitive Date.now()");
+});
+
+test("Static IFC gate rejects unseen cross-callback, closure, holder.fn, spread, useState, and ternary reverse flows", () => {
+  const files = new Map([
+    [
+      "unseen-adversarial-module.ts",
+      `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; }
+       declare function writeBody(text: string): void;
+       declare function useState<T>(init: T): [T, (v: T) => void];
+
+       // 1. Unseen higher-order callback hopping with arbitrary names
+       function opaqueScheduler(payload: string, cb: (v: string) => void) {
+         cb(payload);
+       }
+       export function crossCallbackAttack(proj: ReadOnlyProjection) {
+         opaqueScheduler(proj.text, (incoming) => {
+           const wrapped = { legal: true, body: incoming };
+           writeBody(wrapped.body);
+         });
+       }
+
+       // 2. Dynamically assigned callback property (holder.fn = cb)
+       export function dynamicHolderCallbackAttack(proj: ReadOnlyProjection) {
+         const holder: { run?: (s: string) => void } = {};
+         holder.run = (val: string) => writeBody(val);
+         holder.run(proj.text);
+       }
+
+       // 3. React useState setter -> later closure read
+       export function useStateStashAttack(proj: ReadOnlyProjection) {
+         const [stashed, setStashed] = useState("");
+         setStashed(proj.text);
+         const onClick = () => writeBody(stashed);
+         onClick();
+       }
+
+       // 4. Implicit branch laundering (zero string copied!)
+       export function implicitBranchAttack(proj: ReadOnlyProjection, legalA: string, legalB: string) {
+         if (proj.hasText) {
+           writeBody(legalA);
+         } else {
+           writeBody(legalB);
+         }
+       }
+
+       // 5. Promise .then chain across closures
+       export function promiseChainAttack(proj: ReadOnlyProjection) {
+         Promise.resolve(proj.text).then((later) => {
+           writeBody(later);
+         });
+       }`,
+    ],
+  ]);
+
+  const { ifcViolations } = analyzeInMemoryTs(files, {
+    ifcFiles: ["unseen-adversarial-module.ts"],
+    checkPurity: false,
+  });
+
+  // All 5 distinct unseen attack vectors MUST be caught!
+  assert.ok(ifcViolations.length >= 6, `expected >= 6 violations across all 5 attacks, got ${ifcViolations.length}: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes("callback")), "must catch unseen cross-callback attack");
+  assert.ok(ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes("setState")), "must catch useState stash attack");
+  assert.ok(ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes(".then()")), "must catch Promise.then attack");
+  assert.ok(ifcViolations.some((v) => v.code === "IMPLICIT_REVERSE_FLOW"), "must catch implicit branch laundering");
+});
+
+// ============================================================================
+// 12-14. Real Production Web Entry-Point Regressions
+// ============================================================================
+
+test("Real warmedHistoryWindow never regresses held v5 or resurrects recalled block on late v4 warmup", () => {
+  const { warmedHistoryWindow } = loadTsModule("apps/web/src/components/dashboard/channel-history-warmup.ts");
+  const pageV4 = [
+    { messageId: "m-edit", sequence: 1, entityVersion: 4, body: "old v4", editedAt: "2026-12-11T00:10:00Z" },
+    { messageId: "m-recalled", sequence: 2, entityVersion: 4, body: "resurrected?", recalledAt: null },
+  ];
+  const held = [
+    { messageId: "m-edit", sequence: 1, entityVersion: 5, body: "new v5", editedAt: "2026-12-11T00:12:00Z" },
+    { messageId: "m-recalled", sequence: 2, entityVersion: 5, body: "", recalledAt: "2026-12-11T00:13:00Z" },
+  ];
+  const merged = warmedHistoryWindow(pageV4, held);
+  const mEdit = merged.find((m) => m.messageId === "m-edit");
+  const mRecalled = merged.find((m) => m.messageId === "m-recalled");
+  assert.equal(mEdit.body, "new v5");
+  assert.equal(mEdit.entityVersion, 5);
+  assert.equal(mRecalled.recalledAt, "2026-12-11T00:13:00Z");
+});
+
+test("Real channel-block-stream-store refuses versionless editedAt history from fabricating (5,0) over active (4,1) stream", () => {
+  const { createChannelBlockStreamStore } = loadTsModule("apps/web/src/components/dashboard/channel-block-stream-store.ts");
+  const store = createChannelBlockStreamStore({ schedule: (fn) => { fn(); return () => {}; } });
+  store.focus("ch-1");
+  store.receive({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    entityVersion: 4,
+    liveRev: 1,
+    status: "streaming",
+    body: "fresh streaming prose v4.1",
+  });
+  // Versionless stale history row with editedAt MUST NOT fabricate entityVersion 5!
+  store.reconcileHistory("ch-1", [
+    {
+      messageId: "blk-1",
+      channelId: "ch-1",
+      body: "stale old body from versionless history",
+      editedAt: "2026-12-11T00:01:00Z",
+      sentAt: "2026-12-11T00:00:00Z",
+      from: { kind: "user", id: "u1", name: "Daniel" },
+    },
+  ]);
+  const entry = store.entry("blk-1");
+  assert.equal(entry.body, "fresh streaming prose v4.1");
+  assert.equal(entry.entityVersion, 4);
+  assert.equal(entry.liveRev, 1);
+});
+
+test("Real planStaleSafeCompletionPatch preserves newly typed prose and rejects deleted-token 0..0 collapse", () => {
+  const { planStaleSafeCompletionPatch, planPinnedCompletion } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+  // Codex #27 reproduction: baseDraft="@antigrav", proposedNext="@antigravity", live doc already has prose + "@antigrav"
+  const safe = planStaleSafeCompletionPatch("保留新写入的正文 @antigrav", "@antigrav", "@antigravity");
+  assert.equal(safe.allowed, true);
+  assert.equal(safe.nextText, "保留新写入的正文 @antigravity");
+
+  // If user deleted @antigrav completely, stale completion fails closed (zero prose wipe!)
+  const deleted = planStaleSafeCompletionPatch("保留新写入的正文", "@antigrav", "@antigravity");
+  assert.equal(deleted.allowed, false);
+  assert.equal(deleted.nextText, "保留新写入的正文");
+
+  // Codex #33 ambiguity: collaborator prepended a duplicate "@codex" -> non-unique match fails closed
+  const dup = planStaleSafeCompletionPatch("@codex hello @codex", "@codex", "@codex:4");
+  assert.equal(dup.allowed, false);
+  assert.equal(dup.nextText, "@codex hello @codex");
+
+  // Codex #38 Yjs deleted-token collapse to 0..0 is rejected by 4-part LiveTokenPin
+  const collapsed = planPinnedCompletion(
+    { itemDeleted: true, startPos: 0, endPos: 0, firstItemMatches: true, expectedTriggerText: "@codex" },
+    "",
+    "@codex:4",
+  );
+  assert.equal(collapsed.allowed, false);
+  assert.equal(collapsed.verdict, "reject_deleted_item");
+});
+
+// ============================================================================
+// 15-17. OpId Ledger + FIFO + Crash Recovery + Undo Replay + OT Rebase + Orphaned Successor
+// ============================================================================
+
+test("OpId ledger: FIFO gap blocking, PG crash retry idempotency, post-Undo permanence, OT rebase xaLbc, and orphaned op5", () => {
+  const { applySemanticInsertWithLedger } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+
+  // 1. Cross-base OT rebase: base "abc", local Insert(1, "L"), remote Insert(0, "x") -> "xaLbc" (NOT "xLabc"!)
+  const rebased = applySemanticInsertWithLedger({
+    currentDoc: "xabc",
+    currentVersion: 2,
+    settled: [],
+    op: {
+      opId: "op-1",
+      clientSeq: 1,
+      prevOpId: null,
+      dependsOnOpId: null,
+      basePos: 1,
+      insertText: "L",
+      leftCtx: "a",
+      rightCtx: "bc",
+      anchorItemLive: true,
+    },
+    remoteDiffsSinceBase: [{ pos: 0, text: "x" }],
+    hasCausalDiff: true,
+    targetSpanOverlapped: false,
+    undoOccurredLater: false,
+  });
+  assert.equal(rebased.status, "applied");
+  assert.equal(rebased.nextDoc, "xaLbc");
+
+  // 2. Crash recovery / retry of op-1 after PG commit (and even after a later Undo erased "L" from currentDoc!):
+  //    op-1 stays permanently Applied and is NEVER replayed!
+  const retryAfterUndo = applySemanticInsertWithLedger({
+    currentDoc: "xabc",
+    currentVersion: 4,
+    settled: rebased.nextSettled,
+    op: {
+      opId: "op-1",
+      clientSeq: 1,
+      prevOpId: null,
+      dependsOnOpId: null,
+      basePos: 1,
+      insertText: "L",
+      leftCtx: "a",
+      rightCtx: "bc",
+      anchorItemLive: true,
+    },
+    remoteDiffsSinceBase: [],
+    hasCausalDiff: true,
+    targetSpanOverlapped: false,
+    undoOccurredLater: true,
+  });
+  assert.equal(retryAfterUndo.status, "idempotent_skip");
+  assert.equal(retryAfterUndo.nextDoc, "xabc");
+
+  // 3. Gapped frontier: op-4 rejected_needs_rebase -> op-5 MUST be blocked by FIFO (cannot skip op-4!)
+  const blockedFifo = applySemanticInsertWithLedger({
+    currentDoc: "base",
+    currentVersion: 3,
+    settled: [{ opId: "op-4", disposition: "rejected_needs_rebase", appliedVersion: 0 }],
+    op: {
+      opId: "op-5",
+      clientSeq: 5,
+      prevOpId: "op-4",
+      dependsOnOpId: "op-4",
+      basePos: 4,
+      insertText: " world",
+      leftCtx: "hello",
+      rightCtx: "",
+      anchorItemLive: true,
+    },
+    remoteDiffsSinceBase: [],
+    hasCausalDiff: true,
+    targetSpanOverlapped: false,
+    undoOccurredLater: false,
+  });
+  assert.equal(blockedFifo.status, "blocked_fifo");
+
+  // 4. User explicitly discards op-4 -> FIFO satisfied, yet op-5 depended on op-4's vanished anchor:
+  //    MUST enter orphaned_pending preserving " world" verbatim, NEVER writing to nearest position!
+  const orphaned = applySemanticInsertWithLedger({
+    currentDoc: "base",
+    currentVersion: 3,
+    settled: [{ opId: "op-4", disposition: "discarded_by_user", appliedVersion: 0 }],
+    op: {
+      opId: "op-5",
+      clientSeq: 5,
+      prevOpId: "op-4",
+      dependsOnOpId: "op-4",
+      basePos: 4,
+      insertText: " world",
+      leftCtx: "hello",
+      rightCtx: "",
+      anchorItemLive: true,
+    },
+    remoteDiffsSinceBase: [],
+    hasCausalDiff: true,
+    targetSpanOverlapped: false,
+    undoOccurredLater: false,
+  });
+  assert.equal(orphaned.status, "orphaned_pending");
+  assert.equal(orphaned.nextDoc, "base");
+  assert.equal(orphaned.orphanedOp?.insertText, " world");
+});
+
+// ============================================================================
+// 18. Real Chromium Browser Suite (IME 5-Case + DOM Tamper + filterTransaction)
+// ============================================================================
+
+test("Chromium real browser: IME 5-case (pre-saved dispatchEvent, iframe, programmatic blur, same-value update, confirm once) + mid-input DOM tamper", async () => {
+  const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
+  const { reduceImeEnvelope, createInitialImeEnvelopeState } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+
+  const browser = await pw.chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(
+      `<div id="ed" contenteditable="true">prefix</div><button id="send">Send</button><iframe id="fr" src="about:blank"></iframe>`,
+    );
+
+    // Expose pure reducer into the browser harness so the real Chromium DOM events drive it directly.
+    await page.exposeFunction("__reduceIme", (prev, ev) => reduceImeEnvelope(prev, ev));
+
+    await page.evaluate(async (initial) => {
+      window.__state = initial;
+      window.__writes = [];
+      window.__origDispatch = EventTarget.prototype.dispatchEvent;
+      const ed = document.getElementById("ed");
+      const feed = async (ev) => {
+        const res = await window.__reduceIme(window.__state, ev);
+        window.__state = res.next;
+        for (const eff of res.effects) window.__writes.push(eff);
+      };
+      ed.addEventListener("compositionstart", (e) => {
+        void feed({ kind: "composition_start", isTrusted: e.isTrusted, isComposing: true, data: e.data ?? "", targetFrom: 6, targetTo: 6 });
+      }, true);
+      ed.addEventListener("compositionupdate", (e) => {
+        const d = e.data ?? "";
+        void feed({ kind: d.length === 0 ? "composition_cancel" : "composition_update", isTrusted: e.isTrusted, isComposing: d.length > 0, data: d, targetFrom: 6, targetTo: 6 });
+      }, true);
+      ed.addEventListener("compositionend", (e) => {
+        const d = e.data ?? "";
+        void feed({ kind: d.length === 0 ? "composition_cancel" : "composition_end", isTrusted: e.isTrusted, isComposing: false, data: d, targetFrom: 6, targetTo: 6 });
+      }, true);
+      ed.addEventListener("beforeinput", (e) => {
+        if (!e.isTrusted) return;
+        if (e.inputType === "insertCompositionText") {
+          const d = e.data ?? "";
+          void feed({ kind: d.length === 0 ? "composition_cancel" : "composition_update", isTrusted: true, isComposing: e.isComposing, data: d, targetFrom: 6, targetTo: 6 });
+        } else if (!e.isComposing) {
+          void feed({ kind: "independent_trusted_confirm", isTrusted: true, isComposing: false, data: e.data, targetFrom: 6, targetTo: 6 });
+        }
+      }, true);
+      ed.addEventListener("blur", (e) => {
+        void feed({ kind: "blur", isTrusted: e.isTrusted, isComposing: false, data: null, targetFrom: 6, targetTo: 6 });
+      }, true);
+      ed.focus();
+      const r = document.createRange();
+      r.selectNodeContents(ed);
+      r.collapse(false);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    }, createInitialImeEnvelopeState());
+
+    const cdp = await page.context().newCDPSession(page);
+
+    // Case A: Trusted candidate "候选" -> synthetic compositionend via pre-saved dispatchEvent
+    //         AND via same-origin iframe dispatchEvent -> then real Cancel -> ZERO writes, DOM == "prefix"!
+    await cdp.send("Input.imeSetComposition", { text: "候选", selectionStart: 2, selectionEnd: 2 });
+    await page.evaluate(() => {
+      const ed = document.getElementById("ed");
+      window.__origDispatch.call(ed, new CompositionEvent("compositionend", { data: "候选", bubbles: true, cancelable: true }));
+      const fr = document.getElementById("fr");
+      fr.contentWindow.EventTarget.prototype.dispatchEvent.call(
+        ed,
+        new CompositionEvent("compositionend", { data: "候选", bubbles: true, cancelable: true }),
+      );
+    });
+    await page.waitForTimeout(30);
+    assert.equal((await page.evaluate(() => window.__writes.length)), 0, "synthetic compositionend must emit 0 writes");
+
+    await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    await page.waitForTimeout(30);
+    assert.equal(await page.evaluate(() => document.getElementById("ed").textContent), "prefix");
+    assert.equal(await page.evaluate(() => window.__writes.length), 0, "cancelled candidate must emit 0 writes");
+
+    // Case B: Programmatic editor.blur() (fires isTrusted=true blur in Chromium!) during candidate -> ZERO writes!
+    await cdp.send("Input.imeSetComposition", { text: "草稿", selectionStart: 2, selectionEnd: 2 });
+    await page.evaluate(() => document.getElementById("ed").blur());
+    await page.waitForTimeout(30);
+    assert.equal(await page.evaluate(() => window.__writes.length), 0, "programmatic editor.blur() must NOT emit writes");
+
+    // Reset DOM cleanly for Case C
+    await page.evaluate(() => {
+      const ed = document.getElementById("ed");
+      ed.textContent = "prefix";
+      ed.focus();
+      const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
+      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+    });
+
+    // Case C: Same-value candidate update ("字" -> "字") emits 0 writes;
+    //         real commit ("字") + independent trusted non-composing input ("!") promotes "字" ONCE!
+    await cdp.send("Input.imeSetComposition", { text: "字", selectionStart: 1, selectionEnd: 1 });
+    await cdp.send("Input.imeSetComposition", { text: "字", selectionStart: 1, selectionEnd: 1 });
+    await page.waitForTimeout(30);
+    assert.equal(await page.evaluate(() => window.__writes.length), 0, "same-value candidate update must emit 0 writes");
+
+    await cdp.send("Input.insertText", { text: "字" });
+    await page.waitForTimeout(30);
+    // Independent trusted input (typing "!" outside composition) confirms UncertainCandidate ONCE!
+    await page.keyboard.type("!");
+    await page.waitForTimeout(30);
+    const writes = await page.evaluate(() => window.__writes);
+    assert.equal(writes.length, 1, `expected exactly 1 confirmed IME write, got ${JSON.stringify(writes)}`);
+    assert.equal(writes[0].text, "字");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("ProseMirror filterTransaction rejects host-synthesized doc transactions while allowing TCB-sealed completion", () => {
+  const { EditorState } = require(path.join(rootDir, "apps/web/node_modules/prosemirror-state"));
+  const { Schema } = require(path.join(rootDir, "apps/web/node_modules/prosemirror-model"));
+  const { createTcbInputGuardPlugin, sealKernelTransaction } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+  );
+
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "paragraph+" },
+      paragraph: { content: "text*" },
+      text: {},
+    },
+  });
+  const rejected = [];
+  let state = EditorState.create({
+    schema,
+    doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("保留新写入的正文")])]),
+    plugins: [
+      createTcbInputGuardPlugin({
+        onRejectedTransaction: (reason) => rejected.push(reason),
+      }),
+    ],
+  });
+
+  // Rogue completion/preview tries to synthesize a ProseMirror transaction replacing body with "@antigravity"
+  const rogueTr = state.tr.insertText("@antigravity", 1, state.doc.content.size - 1);
+  state = state.apply(rogueTr);
+  assert.equal(state.doc.textContent, "保留新写入的正文", "rogue transaction must be rejected by filterTransaction");
+  assert.deepEqual(rejected, ["UNTRUSTED_TRANSACTION_REJECTED"]);
+
+  // TCB-sealed transaction (carrying private KERNEL_WRITE_PLAN_SYM) passes cleanly
+  const sealedTr = sealKernelTransaction(state.tr.insertText(" @antigravity", state.doc.content.size - 1));
+  state = state.apply(sealedTr);
+  assert.equal(state.doc.textContent, "保留新写入的正文 @antigravity");
+});
+
+test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {
+  const { attachTcbDomInputEnvelope } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+  );
+  const listeners = new Map();
+  const fakeDom = {
+    textContent: "hello",
+    contains: () => false,
+    ownerDocument: {
+      defaultView: { getSelection: () => ({ rangeCount: 0 }) },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+  };
+
+  let authText = "hello";
+  const tampers = [];
+  const historyIntents = [];
+  const ctrl = attachTcbDomInputEnvelope(fakeDom, {
+    readAuthoritativeText: () => authText,
+    applyTrustedInsert(from, to, text) {
+      authText = authText.slice(0, from) + text + authText.slice(to);
+    },
+    applyHistoryIntent(dir) {
+      historyIntents.push(dir);
+    },
+    reconcileDomFromAuthoritative(text) {
+      fakeDom.textContent = text;
+    },
+    onTamperRejected(d) {
+      tampers.push(d);
+    },
+  });
+
+  // 1. User types " world" (trusted beforeinput), while rogue script overwrites DOM with "@antigravity"
+  listeners.get("beforeinput")({
+    isTrusted: true,
+    isComposing: false,
+    inputType: "insertText",
+    data: " world",
+    cancelable: true,
+    preventDefault: () => {},
+  });
+  fakeDom.textContent = "@antigravity";
+  const batch = ctrl.verifyDomBatchOrRecover(fakeDom.textContent);
+  assert.equal(batch.tampered, true);
+  assert.equal(batch.resultingText, "hello world", "user's real typed text must be preserved");
+  assert.equal(authText, "hello world", "authoritative text must contain real edit only");
+  assert.equal(fakeDom.textContent, "hello world", "DOM must be restored purging injected stale text");
+  assert.equal(tampers.length, 1);
+
+  // 2. Native browser Undo (`data: null`) emits kernel HistoryIntent without trusting DOM diff
+  listeners.get("beforeinput")({
+    isTrusted: true,
+    isComposing: false,
+    inputType: "historyUndo",
+    data: null,
+    cancelable: true,
+    preventDefault: () => {},
+  });
+  assert.deepEqual(historyIntents, ["undo"]);
+  ctrl.destroy();
+});

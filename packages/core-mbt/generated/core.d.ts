@@ -1361,3 +1361,84 @@ export function collaborator_fence_step(open_kind: MoonBit.Int,
                                         line_is_collab_info: MoonBit.Bool): any;
 
 export function markdown_parse_fence_line(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
+export function ifc_stream_persisted_merge_decision(has_local: MoonBit.Bool,
+                                                    local_entity: MoonBit.Int64,
+                                                    local_live: MoonBit.Int64,
+                                                    has_explicit_entity: MoonBit.Bool,
+                                                    incoming_entity: MoonBit.Int64,
+                                                    is_tombstone: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_history_row_merge_decision(held_recalled: MoonBit.Bool,
+                                               incoming_recalled: MoonBit.Bool,
+                                               held_version: MoonBit.Int64,
+                                               incoming_version: MoonBit.Int64,
+                                               held_edited_at: MoonBit.Int64,
+                                               incoming_edited_at: MoonBit.Int64): MoonBit.Int;
+
+export function ifc_ime_reduce(prev_phase: MoonBit.Int,
+                               session_id: MoonBit.Int,
+                               session_committed: MoonBit.Bool,
+                               has_candidate: MoonBit.Bool,
+                               event_kind: MoonBit.Int,
+                               is_trusted: MoonBit.Bool,
+                               is_composing: MoonBit.Bool,
+                               has_data: MoonBit.Bool,
+                               has_user_focus_gesture: MoonBit.Bool): any;
+
+export function ifc_validate_live_token_pin(item_deleted: MoonBit.Bool,
+                                            start_pos: MoonBit.Int,
+                                            end_pos: MoonBit.Int,
+                                            first_item_matches: MoonBit.Bool,
+                                            trigger_text_matches: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_resolve_anchor_decision(predecessor_discarded: MoonBit.Bool,
+                                            anchor_item_live: MoonBit.Bool,
+                                            has_causal_diff: MoonBit.Bool,
+                                            context_unique_and_matched: MoonBit.Bool,
+                                            target_span_overlapped: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_rebase_insert_pos(local_pos: MoonBit.Int,
+                                      remote_pos: MoonBit.Int,
+                                      remote_len: MoonBit.Int): MoonBit.Int;
+
+export function ifc_op_ledger_replay_decision(op_disposition: MoonBit.Int,
+                                              higher_seq_settled: MoonBit.Bool,
+                                              undo_occurred_later: MoonBit.Bool): MoonBit.Int;
+
+export function ifc_op_fifo_can_commit(has_prev: MoonBit.Bool,
+                                       prev_disposition: MoonBit.Int): MoonBit.Bool;
+
+export function ifc_dsl_ni_low_perturbation_holds(s: any,
+                                                  page_body_hash: MoonBit.Int64,
+                                                  page_version: MoonBit.Int64,
+                                                  ack_seq: MoonBit.Int64,
+                                                  chip_tag: MoonBit.Int,
+                                                  branch_flag: MoonBit.Bool,
+                                                  candidate_hash: MoonBit.Int64): MoonBit.Bool;
+
+export function ifc_dsl_ni_high_step_holds(s1: any,
+                                           s2: any,
+                                           op_body_hash: MoonBit.Int64,
+                                           op_commit_now: MoonBit.Bool): MoonBit.Bool;
+
+export function ifc_dsl_ingest_runtime_projection(s: any,
+                                                  chip_tag: MoonBit.Int,
+                                                  branch_flag: MoonBit.Bool,
+                                                  candidate_hash: MoonBit.Int64): any;
+
+export function ifc_dsl_ingest_persistence_ack(s: any,
+                                               ack_seq: MoonBit.Int64): any;
+
+export function ifc_dsl_ingest_history_warmup(s: any,
+                                              page_body_hash: MoonBit.Int64,
+                                              page_version: MoonBit.Int64): any;
+
+export function ifc_dsl_apply_verified_checkpoint(s: any,
+                                                  checkpoint_body_hash: MoonBit.Int64,
+                                                  checkpoint_version: MoonBit.Int64,
+                                                  checkpoint_settled_count: MoonBit.Int): any;
+
+export function ifc_dsl_apply_authored_op(s: any,
+                                          op_body_hash: MoonBit.Int64,
+                                          op_commit_now: MoonBit.Bool): any;
