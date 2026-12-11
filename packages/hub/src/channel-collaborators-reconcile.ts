@@ -12,8 +12,6 @@ import {
   extractCollaboratorDeclarationBlocks,
   hasBirthplaceDeclarationCandidates,
   parseCollaboratorDeclaration,
-  planBirthplaceStopMutation,
-  rewriteBirthplaceSummonExpression,
   type AutoLaunchTags,
   type BirthplaceLiveInstance,
   type BirthplaceRewriteMode,
@@ -25,10 +23,8 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { channelMessageCommand } from "./channel-messages";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
-import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
@@ -1127,65 +1123,6 @@ export function createChannelCollaboratorReconcilePort(input: {
       }
     },
 
-    async syncBirthplace({ instanceId, target, ordinal, mode }) {
-      const birthplace = await runtimeRepository(env).findInstanceBirthplace({
-        requestId: `collab-birthplace-find:${requestId}:${ordinal}`.slice(0, 200),
-        channelId,
-        ...(instanceId ? { instanceId } : {}),
-        ordinal,
-      });
-      if (!birthplace) return null;
-      const block = await postgresReadCollaborativeChannelBlock(env, {
-        channelId,
-        blockId: birthplace.sourceMessageId,
-        principal,
-      }).catch(() => null);
-      if (!block) return null;
-      const agentName = birthplace.agentName ?? target.replace(/:[1-9]\d*$/u, "");
-      if (mode.kind === "remove") {
-        const stopPlan = planBirthplaceStopMutation(block.body, {
-          ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
-          agentName,
-          ordinal,
-        });
-        if (stopPlan.kind === "keep_unchanged") {
-          return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-        }
-        // Never auto-delete the host document block: surgically remove only the declaration span in place.
-        await channelMessageCommand(env, channelId, "edit-message", {
-          commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-          messageId: birthplace.sourceMessageId,
-          channelId,
-          body: stopPlan.body,
-          baseBody: block.body,
-          notifyAgents: false,
-          skipLaunchDispatch: true,
-          principal,
-        });
-        return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-      }
-      const nextBody = rewriteBirthplaceSummonExpression(block.body, {
-        ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
-        agentName,
-        ordinal,
-        mode,
-      });
-      if (nextBody === null) {
-        return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-      }
-      await channelMessageCommand(env, channelId, "edit-message", {
-        commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-        messageId: birthplace.sourceMessageId,
-        channelId,
-        body: nextBody,
-        baseBody: block.body,
-        notifyAgents: false,
-        skipLaunchDispatch: true,
-        principal,
-      });
-      return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-    },
-
     async listBirthplaceInstances(birthplaceMessageId) {
       return runtimeRepository(env).listBirthplaceInstances({
         requestId: `collab-birthplace-list:${requestId}`.slice(0, 200),
@@ -1195,48 +1132,3 @@ export function createChannelCollaboratorReconcilePort(input: {
     },
   };
 }
-
-/**
- * Materializes `:N` (`@agent:N`) onto the instance's birthplace declaration
- * once the Agent Instance connects and becomes live (`Runtime -> Doc`).
- * Idempotent on reconnects and loop-free (`notifyAgents: false`, `skipLaunchDispatch: true`).
- */
-export async function bindBirthplaceInstanceOnConnect(input: {
-  readonly env: Env;
-  readonly channelId: string;
-  readonly instanceId: string;
-  readonly ordinal: number;
-  readonly actorUserId: string;
-  readonly agentName?: string;
-  readonly requestId?: string;
-}): Promise<{ sourceMessageId: string; updated: boolean } | null> {
-  if (!input.channelId || !input.instanceId || !input.actorUserId) {
-    return null;
-  }
-  const port = createChannelCollaboratorReconcilePort({
-    env: input.env,
-    channelId: input.channelId,
-    actorUserId: input.actorUserId,
-    requestId: input.requestId ?? `bind:${input.instanceId}:${input.ordinal}`,
-  });
-  const plan = collaboratorBirthplaceSyncPlan({
-    origin: "reconcile_api",
-    actionKind: "bind_ordinal",
-    actionSucceeded: Number.isInteger(input.ordinal) && input.ordinal >= 1,
-    hasBirthplace: typeof port.syncBirthplace === "function",
-  });
-  if (plan.rewriteMode !== "bind") return null;
-  const agent = input.agentName?.trim().replace(/:[1-9]\d*$/u, "") || undefined;
-  return await port.syncBirthplace?.({
-    instanceId: input.instanceId,
-    target: agent ? `${agent}:${input.ordinal}` : `agent:${input.ordinal}`,
-    ordinal: input.ordinal,
-    mode: {
-      kind: "bind",
-      ...(agent ? { agent } : {}),
-      ordinal: input.ordinal,
-    },
-  }) ?? null;
-}
-
-export { applyResolvedLaunchConditionsToBody } from "./channel-messages";

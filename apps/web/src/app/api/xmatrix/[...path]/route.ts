@@ -189,6 +189,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/messages/:messageId/launch-choice", P, (p) => HUB_ROUTES.channel_message_launch_choice(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/reactions", P, (p) => HUB_ROUTES.channel_message_reactions(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/revisions", G, picked((p) => HUB_ROUTES.channel_message_revisions(p.channelId, p.messageId), ["limit"])],
+  ["channels/:channelId/messages/:messageId/settled-ops", G, picked((p) => HUB_ROUTES.channel_message_settled_ops(p.channelId, p.messageId), ["opIds"])],
   ["channels/:channelId/messages/:messageId/undo", P, (p) => HUB_ROUTES.channel_message_undo(p.channelId, p.messageId)],
   ["channels/:channelId/blocks/:blockId/yjs", P, (p) => HUB_ROUTES.channel_block_yjs(p.channelId, p.blockId)],
   ["channels/:channelId/collaborators/reconcile", P, (p) => HUB_ROUTES.channel_collaborators_reconcile(p.channelId)],
