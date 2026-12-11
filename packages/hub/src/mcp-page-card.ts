@@ -4,8 +4,12 @@ export const PAGE_CARD_URI = "ui://xmatrix/page-card-v1.html";
 export const PAGE_CARD_MIME = "text/html;profile=mcp-app";
 
 /** A static MCP Apps view. Private page data only arrives in the authorized tool result. */
-export function pageCardResource(appUrl: string): McpResourceContent {
+export function pageCardResource(appUrl: string, shareSiteUrl?: string): McpResourceContent {
   const origin = new URL(appUrl).origin;
+  const allowedOrigins = Array.from(new Set([
+    origin,
+    ...(shareSiteUrl ? [new URL(shareSiteUrl).origin] : []),
+  ]));
   return {
     uri: PAGE_CARD_URI, mimeType: PAGE_CARD_MIME,
     _meta: { ui: { domain: origin, prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
@@ -21,7 +25,19 @@ button:disabled{opacity:.5;cursor:default}
 </style></head><body><p>xMatrix page</p><h1 id="title">Loading page…</h1>
 <p id="revision" aria-live="polite"></p><pre id="body"></pre><button id="open" disabled>Open in xMatrix</button>
 <script>
-const allowedOrigin = ${JSON.stringify(origin).replace(/</gu, "\\u003c")};
+const allowedOrigins = new Set(${JSON.stringify(allowedOrigins).replace(/</gu, "\\u003c")});
+const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const shortIdRe = /^[a-z0-9]{12}$/;
+function isAllowedPagePath(url) {
+  if (/^\\/app\\/[^/]+\\/pages$/.test(url.pathname) && url.searchParams.has("page")) return true;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length !== 2 || parts[0] !== "p") return false;
+  const seg = parts[1].toLowerCase();
+  if (uuidRe.test(seg)) return false;
+  if (shortIdRe.test(seg)) return true;
+  const dash = seg.lastIndexOf("-");
+  return dash > 0 && shortIdRe.test(seg.slice(dash + 1));
+}
 const title = document.getElementById("title");
 const revision = document.getElementById("revision");
 const body = document.getElementById("body");
@@ -38,8 +54,7 @@ function render(data) {
   pageUrl = undefined;
   try {
     const url = new URL(data.url);
-    if (url.origin === allowedOrigin && !url.username && !url.password && /^\\/app\\/[^/]+\\/pages$/.test(url.pathname)
-      && url.searchParams.has("page")) pageUrl = url.href;
+    if (allowedOrigins.has(url.origin) && !url.username && !url.password && isAllowedPagePath(url)) pageUrl = url.href;
   } catch {}
   open.disabled = !pageUrl;
 }

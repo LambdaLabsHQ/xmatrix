@@ -1,11 +1,75 @@
-import type { AgentInvocationSelection, ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
+import {
+  parseShareShortLink,
+  type AgentInvocationSelection,
+  type ChannelSnapshot,
+  type SerializedSpace,
+} from "@xmatrix/protocol";
 import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
 import { isVirtualPageId, OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
+import { allowedInternalShareOrigins } from "@/lib/app-address";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
+
+export type InternalPageLink = {
+  spaceKey: string | null;
+  pageId: string | null;
+  /** Opaque 12-char `publicId` when parsed from a unified `/p/<seg>` short link. */
+  publicId?: string;
+  /** Preserved `#block` / `#section:` fragment, including the leading `#`. */
+  hash?: string;
+};
+
+/**
+ * Parses either a workspace Page URL (`/app/<space>/pages?page=<id>(#hash)`) or a
+ * unified short Page URL (`/p/<seg>(#hash)`) on an allowed internal share origin.
+ */
+export function parseInternalPageLink(
+  href: string,
+  base: string,
+  allowedOrigins?: readonly string[],
+): InternalPageLink | null {
+  let url: URL;
+  let currentUrl: URL;
+  try {
+    currentUrl = new URL(base);
+    url = new URL(href, currentUrl);
+  } catch {
+    return null;
+  }
+
+  const shareOrigins = allowedOrigins ?? allowedInternalShareOrigins(currentUrl.origin);
+  const shortPage = parseShareShortLink(href, { base, allowedOrigins: shareOrigins });
+  if (shortPage?.kind === "page") {
+    return {
+      spaceKey: null,
+      pageId: null,
+      publicId: shortPage.publicId,
+      ...(shortPage.hash ? { hash: shortPage.hash } : {}),
+    };
+  }
+
+  if (url.origin !== currentUrl.origin) return null;
+  const match = /^\/app\/([^/]+)\/pages\/?$/u.exec(url.pathname);
+  if (!match) return null;
+  const pageId = pagesViewSelection(url.href).pageId;
+  if (!pageId) return null;
+  let spaceKey: string | null = match[1] ?? null;
+  if (spaceKey) {
+    try {
+      spaceKey = decodeURIComponent(spaceKey);
+    } catch {
+      // keep raw spaceKey
+    }
+  }
+  return {
+    spaceKey,
+    pageId,
+    ...(url.hash ? { hash: url.hash } : {}),
+  };
+}
 
 /** How the workspace shell opens pages and starts conversations about them. */
 export function pageShellActions(input: {
@@ -25,6 +89,9 @@ export function pageShellActions(input: {
   setSelectedPageId: (pageId: string | null) => void;
   setSelectedChannelId: (channelId: string | null) => void;
   setBrowserPath: (path: string) => void;
+  setBrowserHash?: (hash: string) => void;
+  setWorkingSpaceId?: (spaceId: string) => void;
+  setPendingExplicitSpaceId?: (spaceId: string) => void;
   /** Puts the cursor in the conversation's composer. */
   focusComposer: (channelId: string) => void;
   /**
@@ -42,25 +109,33 @@ export function pageShellActions(input: {
    */
   deliver: (channel: ChannelSnapshot, body: string, selections?: AgentInvocationSelection[]) => Promise<string | null>;
 }) {
-  const pagesPath = (pageId: string | null, conversationId: string | null) =>
-    pagesViewPath(appViewPath(null, "pages", input.currentSpaceId, input.spaces), pageId, conversationId);
+  const pagesPath = (pageId: string | null, conversationId: string | null, spaceId = input.currentSpaceId) =>
+    pagesViewPath(appViewPath(null, "pages", spaceId, input.spaces), pageId, conversationId);
 
   /** Opens a page in the Pages view; the URL names it so the link can be shared. */
-  function openPage(pageId: string, options: { replace?: boolean } = {}) {
+  function openPage(pageId: string, options: { replace?: boolean; spaceId?: string; hash?: string } = {}) {
+    const targetSpaceId = options.spaceId || input.currentSpaceId;
+    const hash = options.hash ? (options.hash.startsWith("#") ? options.hash : `#${options.hash}`) : "";
     // Opening a page from the list (a phone's), or from the Overview, is a step Back returns from;
     // moving between pages replaces it, and so does landing on the Overview.
     const step = !options.replace && (input.view !== "pages" || !input.selectedPageId
-      || (isVirtualPageId(input.selectedPageId) && pageId !== input.selectedPageId));
+      || (isVirtualPageId(input.selectedPageId) && pageId !== input.selectedPageId)
+      || (Boolean(options.spaceId) && options.spaceId !== input.currentSpaceId));
     const pushFromList = !options.replace
       && (!input.selectedPageId || (input.view !== "pages" && pageId === OVERVIEW_PAGE_ID));
     const commit = () => {
+      if (options.spaceId && options.spaceId !== input.currentSpaceId) {
+        input.setPendingExplicitSpaceId?.(options.spaceId);
+        input.setWorkingSpaceId?.(options.spaceId);
+      }
       input.setSelectedPageId(pageId);
       input.setView("pages");
       input.setSelectedChannelId(null);
-      const nextPath = pagesPath(pageId, null);
+      const nextPath = `${pagesPath(pageId, null, targetSpaceId)}${hash}`;
       if (step) pushBrowserPath(nextPath);
       else replaceBrowserPath(nextPath);
       input.setBrowserPath(nextPath);
+      if (hash) input.setBrowserHash?.(hash);
     };
     if (pushFromList && input.runMobileScreenTransition) {
       input.runMobileScreenTransition("forward", commit);

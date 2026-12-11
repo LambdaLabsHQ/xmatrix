@@ -413,6 +413,14 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     shared_memory: `${api}/shared-memory` as const,
     channel_annotations: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/annotations`,
+    share_resolve: (kind: "page" | "channel", publicId: string) =>
+    `${api}/share/resolve/${kind}/${encodeURIComponent(publicId)}`,
+    page_short_reader: (publicId: string) =>
+    `${api}/pages/${encodeURIComponent(publicId)}/reader`,
+    page_short_reader_media: (publicId: string, file: string) =>
+    `${api}/pages/${encodeURIComponent(publicId)}/reader/media/${encodeURIComponent(file)}`,
+    channel_short_reader: (publicId: string) =>
+    `${api}/channels/${encodeURIComponent(publicId)}/reader`,
   };
 }
 

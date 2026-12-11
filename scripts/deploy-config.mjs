@@ -39,7 +39,7 @@ const WEB_KEYS = new Set([
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "AUTH_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -293,6 +293,7 @@ export function renderHubConfig(base, resolved, options = {}) {
     ...hub.vars,
     APP_URL: resolved.web.origin,
     ...(resolved.web.beta ? { APP_BETA_URL: resolved.web.beta.origin } : {}),
+    ...(resolved.web.site ? { SHARE_SITE_URL: resolved.web.site.origin } : {}),
     ...(hub.auth ? { AUTH_URL: hub.auth.origin } : {}),
     HUB_URL: hub.origin,
     ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),

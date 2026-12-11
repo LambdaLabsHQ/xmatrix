@@ -184,6 +184,7 @@ test("a site origin is the stable Web's second domain, outside the cookie domain
   assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_SITE_URL, "https://beta.acme.example");
   assert.equal(profileEnvironment(resolveProfile(profile(), env)).NEXT_PUBLIC_SITE_URL, "https://acme.example");
   assert.equal(renderHubConfig(hubBase, resolved).vars.APP_URL, "https://acme.example", "the Hub trusts only the app");
+  assert.equal(renderHubConfig(hubBase, resolved).vars.SHARE_SITE_URL, "https://acme-site.example", "the Hub learns the canonical share site origin");
 
   for (const origin of ["https://acme.example", "https://hub.acme.example", "https://beta.acme.example"]) {
     assert.throws(() => resolveProfile(profile({ web: { siteOrigin: origin, beta } }), env), /must be its own origin/u);
