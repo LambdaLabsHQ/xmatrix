@@ -569,14 +569,15 @@ test.describe("on a phone", () => {
     await expect(composer).toBeVisible();
     await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
     await expect(composer.getByText(/to paste images/u)).toHaveCount(0);
-    // Paper canvas stays pure: no floating visibility pill or Photo / Video row inside the blank document.
-    await expect(composer.getByTestId("live-block-attach-button")).toHaveCount(0);
+    // Paper canvas stays pure: no floating visibility pill or Photo / Video label;
+    // the inline attach icon reuses LiveBlockEditor's single unified attachment path.
+    await expect(composer.getByTestId("live-block-attach-button")).toBeVisible();
     await expect(composer.getByTestId("mobile-new-conversation-visibility")).toHaveCount(0);
     await expect(composer).not.toContainText("Photo / Video");
     await expect(composer).not.toContainText("Open");
-    // Attach and visibility controls sit cleanly as quiet icons in the top bar right slot.
+    // Top bar holds only the visibility toggle (no duplicate topbar attach button).
     const topbar = page.locator(".app-topbar:not([aria-hidden=true])");
-    await expect(topbar.getByTestId("mobile-new-conversation-attach")).toBeVisible();
+    await expect(topbar.getByTestId("mobile-new-conversation-attach")).toHaveCount(0);
     const visibilityButton = topbar.getByTestId("mobile-new-conversation-visibility");
     await expect(visibilityButton).toBeVisible();
     await expect(visibilityButton).toHaveAttribute("aria-pressed", "false");

@@ -15,8 +15,7 @@ import {
   type DocumentAttachmentUploadOptions,
 } from "./workspace-shell-recovered";
 
-import type {
-} from "@/lib/desktop/bridge";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 
 import {
   memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
@@ -60,6 +59,7 @@ const FrozenDockPane = memo(
 
 import { AttachmentDropZoneProvider, useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { extractTransferFiles } from "./composer-attachment-drop";
+import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
@@ -86,6 +86,7 @@ import {
   LazyLiveBlockEditor as LiveBlockEditor,
   preloadLiveBlockEditor,
   type LiveBlockCompletionContext,
+  type LiveBlockUploadHandle,
 } from "./lazy-live-block-editor";
 import {
   resolveConversationSurfaceTarget,
@@ -1245,12 +1246,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     attachments: readonly ChannelAttachment[];
   } | null>(null);
   const [draftChannelSession, setDraftChannelSession] = useState<DraftChannelSessionState | null>(null);
+  const [pendingDraftFiles, setPendingDraftFiles] = useState<readonly File[]>([]);
   const draftSessionSeedRef = useRef(0);
   const resetDraftChannelSession = useStableCallback((initialBody = "") => {
     setNewConversationMode("open");
     setNewConversationTitleBody(initialBody);
     setNewConversationCustomName("");
     setNewConversationLocked(false);
+    setPendingDraftFiles([]);
     newConversationCreateRef.current = null;
     newConversationCreatedChannelRef.current = null;
     openingSendRef.current = null;
@@ -1260,6 +1263,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     });
   });
   const startNewConversation = useStableCallback(() => {
+    void preloadLiveBlockEditor();
     setNewConversationDraft("");
     setNewConversationError(null);
     resetDraftChannelSession("");
@@ -1808,11 +1812,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       field.setSelectionRange(end, end);
     }
   });
-  const tailUploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
+  const tailUploadHandleRef = useRef<LiveBlockUploadHandle | null>(null);
+  const attachFilesToDraftFlow = useStableCallback((files: readonly File[]) => {
+    if (files.length === 0) return;
+    if (tailUploadHandleRef.current) {
+      tailUploadHandleRef.current.uploadFiles(files);
+      return;
+    }
+    setPendingDraftFiles((current) => [...current, ...files]);
+  });
   const attachFilesToChannelTail = useStableCallback((channelId: string, files: File[]) => {
     if (files.length === 0) return;
     if (tailUploadHandleRef.current) {
-      tailUploadHandleRef.current(files);
+      tailUploadHandleRef.current.uploadFiles(files);
       return;
     }
     openTailDraft({ channelId, initialFiles: files });
@@ -1901,7 +1913,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (!channelMediaIntakeActive || typeof window === "undefined") return;
     const channelId = selectedChannel?.id ?? null;
     const onPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || !event.clipboardData) return;
+      if (event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (
         target?.closest(
@@ -1911,18 +1923,32 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         return;
       }
       if (document.querySelector("[role='dialog'], [role='alertdialog']")) return;
+      const deliver = (files: File[]) => {
+        if (files.length === 0) return;
+        if (isMainDraftChannel) {
+          attachFilesToDraftFlow(files);
+        } else if (channelId) {
+          attachFilesToChannelTail(channelId, files);
+        }
+      };
       const files = extractTransferFiles(event.clipboardData);
-      if (files.length === 0) return;
-      event.preventDefault();
-      if (isMainDraftChannel) {
-        tailUploadHandleRef.current?.(files);
-      } else if (channelId) {
-        attachFilesToChannelTail(channelId, files);
+      if (files.length > 0) {
+        event.preventDefault();
+        deliver(files);
+        return;
       }
+      const bridge = getDesktopBridge();
+      if (!bridge?.getClipboardImages || !shouldQueryNativeClipboardImages(event.clipboardData)) {
+        return;
+      }
+      event.preventDefault();
+      void readNativeClipboardImageFiles(bridge).then(({ files: nativeFiles }) => {
+        deliver(nativeFiles);
+      });
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [attachFilesToChannelTail, channelMediaIntakeActive, isMainDraftChannel, selectedChannel]);
+  }, [attachFilesToChannelTail, attachFilesToDraftFlow, channelMediaIntakeActive, isMainDraftChannel, selectedChannel]);
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
   const handleDocumentComposeMention = useStableCallback((mention: string) => {
     const tokenText = mention.startsWith("@") ? mention : `@${mention}`;
@@ -2442,7 +2468,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               draftId={tailDraftKey}
               mode="insert"
               startsConversation={isDraftTarget}
-              showAttachButton={isDraftTarget && !companion ? false : undefined}
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
               placeholder="Write, or @agent…"
               autoFocus={
@@ -2454,7 +2479,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               initialInvocationDraft={initialDraft.invocationDraft}
               initialCaret={isDraftTarget && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
               initialDirty={Boolean(!isDraftTarget && activeTailDraft?.initialDirty)}
-              initialFiles={!isDraftTarget ? activeTailDraft?.initialFiles : undefined}
+              initialFiles={isDraftTarget ? (pendingDraftFiles.length > 0 ? pendingDraftFiles : undefined) : activeTailDraft?.initialFiles}
               shouldCommitOnUnmount={() => (
                 boundChannelId !== null
                 && !composingConversationRef.current
@@ -2601,6 +2626,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainSurfaceTarget,
     newConversationDraft,
     newConversationError,
+    pendingDraftFiles,
     releaseTailInsertClientId,
     rememberBoundTailChannel,
     runTailInsertCommit,
@@ -2710,7 +2736,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       // As an opened conversation: a phone raises the keyboard when the field is tapped.
       autoFocus={!isMobileViewport}
       error={newConversationError}
-      onCreate={companion ? createCompanionConversation : createConversationFromComposer}
+      onCreate={createCompanionConversation}
       onSend={sendNewConversationMessage}
       onEditBoundBlock={(channel, blockId, body, meta) => handleTimelineEdit(
         resolveBoundTimelineItem(timeline, blockId, channel.id, `user:${user?.id ?? ""}`),
@@ -2721,9 +2747,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCancel={() => setComposingConversation(false)}
       onOpenAppsForSpace={openAppsForSpace}
       onEditHarnessProfile={openHarnessProfile}
-      onOpenSearch={openWorkspaceSearch}
       allowance={composerAllowance}
-      companion={Boolean(companion)}
     />
   );
 
@@ -2875,10 +2899,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           showVoice={!isMobileViewport}
           onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
           onCustomTitleChange={setNewConversationCustomName}
-          onAttachFiles={currentSpace && token
-            ? (files) => {
-                if (files.length > 0) tailUploadHandleRef.current?.(files);
-              }
+          onOpenAttachPicker={currentSpace && token
+            ? () => tailUploadHandleRef.current?.openPicker()
             : undefined}
           onToggleDetails={toggleMainChannelDetails}
           onOpenSearch={openWorkspaceSearch}
@@ -3179,7 +3201,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       label={isMainDraftChannel ? "New flow" : selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
       onDropFiles={(files) => {
         if (isMainDraftChannel) {
-          tailUploadHandleRef.current?.(files);
+          attachFilesToDraftFlow(files);
         } else if (selectedChannel) {
           attachFilesToChannelTail(selectedChannel.id, files);
         }
@@ -3403,11 +3425,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               draftMode={newConversationMode}
               draftModeDisabled={newConversationLocked}
               onToggleDraftMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
-              onAttachDraftFiles={currentSpace && token
-                ? (files) => {
-                    if (files.length > 0) tailUploadHandleRef.current?.(files);
-                  }
-                : undefined}
               channel={composingConversation ? null : selectedChannel}
               hasConversationHead={hasMobileConversationHead}
               spaces={spaces}
@@ -3474,8 +3491,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 openLocalAgentDiscovery();
               } : undefined}
             />
-          ) : companion && composingConversation && view === "messages" && !mobileDockPager ? (
-            newConversationSurface
           ) : (view === "messages" && (Boolean(selectedChannel) || composingConversation)) || mobileDockPager ? (
             // The conversation stays at a fixed position, so a viewport change
             // keeps it mounted instead of rebuilding it.
@@ -3540,11 +3555,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   <div className="flex min-h-0 min-w-0 flex-1">{pagesViewSurface}</div>
                 </div>
               )}
-              {view === "messages" && companion && composingConversation && newConversationSurface}
               {/* The conversation surface stays mounted across New Conversation ->
                   persisted Channel and while no channel is open, so the editor DOM
                   never unmounts when a new conversation materializes. */}
-              {view === "messages" && (!companion || !composingConversation) && channelConversationSurface}
+              {view === "messages" && channelConversationSurface}
             </>
           ) : view === "pages" ? (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">

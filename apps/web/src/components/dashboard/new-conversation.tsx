@@ -1,50 +1,46 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent,
+} from "react";
 import { Lock, LockOpen } from "lucide-react";
 import { liveInsertCommitStart, liveInsertNewConversationCancelAction } from "@xmatrix/core-mbt";
 import {
-  automaticConversationName,
   spaceVisibilityScope,
   type ChannelAttachment,
   type ChannelSnapshot,
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { cn } from "@/lib/utils";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import type { ComposerField } from "./composer-editor";
-import { DraftChannelHeaderBar, prepareNewConversationSendSnapshot } from "./document-block-controls";
+import { prepareNewConversationSendSnapshot } from "./document-block-controls";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
   type LiveBlockCommitMeta,
   type LiveBlockCompletionContext,
+  type LiveBlockUploadHandle,
 } from "./lazy-live-block-editor";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
-import {
-  DOCUMENT_COLUMN_CLASS_NAME,
-  MESSAGE_COLUMN_CLASS_NAME,
-  MESSAGE_ROW_CLASS_NAME,
-  MESSAGE_ROW_HEADED_CLASS_NAME,
-  TIMELINE_TOP_PADDING_CLASS_NAME,
-} from "./row-frames";
+import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
+import { MESSAGE_COLUMN_CLASS_NAME } from "./row-frames";
 import { SpaceAllowanceNotice } from "./space-allowance-notice";
 import { useSystemBackDismiss } from "./use-system-back";
 import type { ComposerSendSnapshot } from "./workspace-shell-message-model";
 import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
 /**
- * A new conversation opens as the exact same borderless WYSIWYG document page
- * it becomes once written: no starter pills, no desktop media bar, and no
- * layout jump on first commit. Pause auto-commit creates the channel in place
- * while keeping focus unbroken, then promotes directly into live block edit mode.
+ * Companion-only new conversation surface ("Ask about this page" inside the
+ * Chrome extension side panel). Full-app New Flow renders directly inside the
+ * unified `WorkspaceShellView` document surface (`mainSurfaceTarget = draft_new_flow`).
  */
 export function NewConversation({
   space, token, workspaces, localContext, autoFocus, onCreate, onSend, onEditBoundBlock, onActivateCreatedChannel, onCancel, onOpenAppsForSpace,
-  onEditHarnessProfile, onOpenSearch, initialDraft = "",
-  error = null, allowance, companion = false,
+  onEditHarnessProfile, initialDraft = "",
+  error = null, allowance,
 }: {
   /** What the blank paper opens holding, for the person to continue or commit. */
   initialDraft?: string;
@@ -72,18 +68,13 @@ export function NewConversation({
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
   onEditHarnessProfile?: (harness: string) => void;
-  onOpenSearch?: () => void;
   /** Says, under the conversation, how close this Space is to having its writes refused. */
   allowance?: { userId: string; onOpenBilling?: () => void };
-  /** Rendered inside the Chrome extension side panel, which provides its own bar above this surface. */
-  companion?: boolean;
 }) {
   const [mode, setMode] = useState<"open" | "closed">("open");
   const [sending, setSending] = useState(false);
-  const [draftBody, setDraftBody] = useState(initialDraft);
-  const [customTitle, setCustomTitle] = useState("");
   const editorWrapRef = useRef<HTMLDivElement | null>(null);
-  const uploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
+  const uploadHandleRef = useRef<LiveBlockUploadHandle | null>(null);
   const lastCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
   // Created once, by the first send or closed-channel file upload, so a retry
   // after a failed send never creates a second conversation.
@@ -94,14 +85,14 @@ export function NewConversation({
   const conversation = useCallback((body: string) => {
     if (!created.current) {
       setLocked(true);
-      created.current = onCreate(body, mode, customTitle.trim() || undefined).catch((err: unknown) => {
+      created.current = onCreate(body, mode).catch((err: unknown) => {
         created.current = null;
         setLocked(false);
         throw err;
       });
     }
     return created.current;
-  }, [customTitle, mode, onCreate]);
+  }, [mode, onCreate]);
 
   const completionContext = useMemo<LiveBlockCompletionContext>(
     () => ({
@@ -133,7 +124,7 @@ export function NewConversation({
     label: "New flow",
     onCandidates: (candidates) => {
       const files = candidates.filter((candidate) => !candidate.isDirectory).map((candidate) => candidate.file);
-      if (files.length > 0) uploadHandleRef.current?.(files);
+      if (files.length > 0) uploadHandleRef.current?.uploadFiles(files);
     },
   });
 
@@ -144,9 +135,17 @@ export function NewConversation({
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest("input, textarea, select, [contenteditable='true'], [role='textbox']")) return;
       const files = extractTransferFiles(event.clipboardData);
-      if (files.length === 0) return;
+      if (files.length > 0) {
+        event.preventDefault();
+        uploadHandleRef.current?.uploadFiles(files);
+        return;
+      }
+      const bridge = getDesktopBridge();
+      if (!bridge?.getClipboardImages || !shouldQueryNativeClipboardImages(event.clipboardData)) return;
       event.preventDefault();
-      uploadHandleRef.current?.(files);
+      void readNativeClipboardImageFiles(bridge).then(({ files: nativeFiles }) => {
+        if (nativeFiles.length > 0) uploadHandleRef.current?.uploadFiles(nativeFiles);
+      });
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
@@ -221,54 +220,37 @@ export function NewConversation({
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
   const ModeIcon = mode === "closed" ? Lock : LockOpen;
-  const headingLabel = draftBody.trim() ? automaticConversationName(draftBody) : "New flow";
 
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="new-conversation">
-      {!companion && (
-        <DraftChannelHeaderBar
-          mode={mode}
-          modeLabel={modeLabel}
-          headingLabel={headingLabel}
-          customTitle={customTitle}
-          hasDraftText={Boolean(draftBody.trim())}
-          disabled={locked || sending}
-          onToggleMode={() => setMode(mode === "closed" ? "open" : "closed")}
-          onCustomTitleChange={setCustomTitle}
-          onAttachFiles={space && token ? (files) => uploadHandleRef.current?.(files) : undefined}
-          onOpenSearch={onOpenSearch}
-        />
-      )}
       <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col">
         <div
           className="app-message-timeline min-h-0 flex-1 cursor-text overflow-y-auto"
           onClick={handlePaperCanvasClick}
         >
-          <div className={cn(!companion && TIMELINE_TOP_PADDING_CLASS_NAME, !companion && DOCUMENT_COLUMN_CLASS_NAME, companion && "pt-2")}>
-            {companion && (
-              <div className="mb-4 px-4">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
-                    Ask about this page
-                  </p>
-                  <button
-                    type="button"
-                    title={modeLabel}
-                    aria-label={modeLabel}
-                    disabled={locked || sending}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-                    className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-                  >
-                    <ModeIcon className="size-3.5" />
-                  </button>
-                </div>
-                <p className="mt-1 text-[13px] leading-[1.55] text-muted-foreground">
-                  Your Agents read the page as you see it. Select text on it to ask about that part.
+          <div className="pt-2">
+            <div className="mb-4 px-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                  Ask about this page
                 </p>
+                <button
+                  type="button"
+                  title={modeLabel}
+                  aria-label={modeLabel}
+                  disabled={locked || sending}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setMode(mode === "closed" ? "open" : "closed")}
+                  className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <ModeIcon className="size-3.5" />
+                </button>
               </div>
-            )}
-            <div className={cn(companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME))}>
+              <p className="mt-1 text-[13px] leading-[1.55] text-muted-foreground">
+                Your Agents read the page as you see it. Select text on it to ask about that part.
+              </p>
+            </div>
+            <div className="px-4 py-2">
               <div ref={editorWrapRef} className={MESSAGE_COLUMN_CLASS_NAME}>
                 {error && <p className="mb-3 text-sm font-medium text-destructive">{error}</p>}
                 <LiveBlockEditor
@@ -276,7 +258,6 @@ export function NewConversation({
                   draftId="new-conversation"
                   mode="insert"
                   startsConversation
-                  showAttachButton={!companion ? false : undefined}
                   ariaLabel="What should happen"
                   placeholder="Write, or @agent…"
                   autoFocus={autoFocus}
@@ -285,7 +266,6 @@ export function NewConversation({
                   initialDirty={false}
                   uploadHandleRef={uploadHandleRef}
                   completion={completionContext}
-                  onBodyChange={setDraftBody}
                   onUploadFile={uploadFile}
                   onUploadImage={uploadFile}
                   onCommit={commitDraft}

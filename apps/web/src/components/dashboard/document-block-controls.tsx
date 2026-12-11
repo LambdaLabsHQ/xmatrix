@@ -17,7 +17,6 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
-import { openBrowserFileInput } from "./composer-attachment-picker";
 import { Face } from "./face";
 import { DetailBlock } from "./workspace-admin-views";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
@@ -102,7 +101,7 @@ export function DraftChannelHeaderBar({
   showVoice = false,
   onToggleMode,
   onCustomTitleChange,
-  onAttachFiles,
+  onOpenAttachPicker,
   onToggleDetails,
   onOpenSearch,
 }: {
@@ -118,11 +117,10 @@ export function DraftChannelHeaderBar({
   readonly showVoice?: boolean;
   readonly onToggleMode: () => void;
   readonly onCustomTitleChange?: (nextTitle: string) => void;
-  readonly onAttachFiles?: (files: readonly File[]) => void;
+  readonly onOpenAttachPicker?: () => void;
   readonly onToggleDetails?: () => void;
   readonly onOpenSearch?: () => void;
 }) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const effectiveDisplay = customTitle.trim() || headingLabel;
   const effectiveValue = customTitle.trim() || (hasDraftText ? headingLabel : "");
   const isPlaceholderTitle = !customTitle.trim() && !hasDraftText;
@@ -177,33 +175,20 @@ export function DraftChannelHeaderBar({
       }
       actions={
         <>
-          {onAttachFiles && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                data-testid="draft-channel-file-input"
-                onChange={(event) => {
-                  const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
-                  event.currentTarget.value = "";
-                  if (picked.length > 0) onAttachFiles(picked);
-                }}
-              />
-              <button
-                type="button"
-                title="Attach photo, video, or file"
-                aria-label="Attach photo or video"
-                data-testid="draft-channel-attach"
-                disabled={disabled}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => openBrowserFileInput(fileInputRef.current)}
-                className="hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 md:flex"
-              >
-                <ImagePlus className="size-4" aria-hidden="true" />
-              </button>
-            </>
+          {onOpenAttachPicker && (
+            <button
+              type="button"
+              title="Attach photo, video, or file"
+              aria-label="Attach photo or video"
+              data-testid="draft-channel-attach"
+              data-live-block-attach-trigger="true"
+              disabled={disabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onOpenAttachPicker}
+              className="hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 md:flex [@media(hover:none)]:hidden"
+            >
+              <ImagePlus className="size-4" aria-hidden="true" />
+            </button>
           )}
           {showVoice && spaceId && <CodexVoiceControl spaceId={spaceId} />}
           {onToggleDetails && (
