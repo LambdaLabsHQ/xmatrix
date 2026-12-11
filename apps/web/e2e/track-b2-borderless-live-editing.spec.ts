@@ -373,8 +373,13 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const row = page.locator(`[id="message:${blockId}"]`);
     const readContainer = row.locator(".rich-message");
     await expect(readContainer).toBeVisible();
-    // Wait for the desktop Collaborators rail to settle so column width does not change between view and edit measurements.
+    // Wait for the desktop Collaborators rail and webfonts to settle so column width
+    // and glyph metrics cannot shift between view and edit measurements.
     await expect(page.getByRole("complementary", { name: "Channel details" })).toBeVisible();
+    await page.evaluate(async () => {
+      await document.fonts?.ready;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
 
     const measureStyles = async (selectorRoot: string) =>
       page.evaluate((rootSel) => {
