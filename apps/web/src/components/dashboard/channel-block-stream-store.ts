@@ -1,4 +1,4 @@
-import { blockStreamMergeAction } from "@xmatrix/core-mbt";
+import { blockStreamMergeAction, ifcStreamPersistedMergeDecision } from "@xmatrix/core-mbt";
 import {
   parseHumanChannelBlockStateMessage,
   type BlockStreamPlacement,
@@ -227,16 +227,24 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       && message.entityVersion >= 1
       ? message.entityVersion
       : undefined;
-    const isMutatedMessage = Boolean(
-      message.editedAt || message.recalledAt || message.deletedAt || message.movedAt,
-    );
-    const incomingEntity = explicitEntity
-      ?? (isMutatedMessage
-        ? (local && local.entityVersion >= 1 && local.liveRev > 0
-            ? local.entityVersion + 1
-            : Math.max(1, local?.entityVersion ?? 1))
-        : 1);
+    const isTombstone = Boolean(message.recalledAt || message.deletedAt);
+    const persistedGate = ifcStreamPersistedMergeDecision({
+      hasLocal: local !== undefined,
+      localEntity: local?.entityVersion ?? 0,
+      localLive: local?.liveRev ?? 0,
+      hasExplicitEntity: explicitEntity !== undefined,
+      incomingEntity: explicitEntity ?? 0,
+      isTombstone,
+    });
+    const incomingEntity = explicitEntity ?? (isTombstone ? (local?.entityVersion ?? 0) + 1 : 1);
     const localCommitCleared = reconcileLocalCommit(message, incomingEntity);
+    if (persistedGate === "ignore_stale") {
+      if (local && (local.wasUnpersistedNew || local.awaitingHistorySync) && explicitEntity !== undefined && explicitEntity >= local.entityVersion) {
+        entries.set(message.messageId, { ...local, wasUnpersistedNew: false, awaitingHistorySync: false });
+        return true;
+      }
+      return localCommitCleared;
+    }
     const action = blockStreamMergeAction({
       hasLocal: local !== undefined,
       localEntity: local?.entityVersion ?? 0,
