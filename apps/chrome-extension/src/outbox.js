@@ -337,19 +337,29 @@ export function createOutbox({
       let merged = incoming;
       if (index >= 0) {
         const existing = entries[index];
+        // Phase 3: user-authored payload fields AND already-bound destination channel/space are
+        // immutable once registered for a clientMessageId. Re-registration may only bind a missing
+        // channelId/spaceId (e.g. after channelCreate completes) and enrich transport progress.
         merged = {
           ...existing,
-          ...incoming,
-          // Preserve original createdAt, attempts, channelCreate, and channelCreated progress.
+          ...(incoming.tabId !== undefined ? { tabId: incoming.tabId } : {}),
           createdAt: existing.createdAt,
           notBeforeAt: Math.min(existing.notBeforeAt, incoming.notBeforeAt),
           attempts: existing.attempts,
-          channelId: incoming.channelId ?? existing.channelId,
-          spaceId: incoming.spaceId ?? existing.spaceId,
+          channelId: existing.channelId ?? incoming.channelId,
+          spaceId: existing.spaceId ?? incoming.spaceId,
           channelCreate: existing.channelCreate ?? incoming.channelCreate,
-          ...(existing.channelCreated ? { channelCreated: true } : {}),
-          ...(incoming.appMentions?.length ? { appMentions: incoming.appMentions } : existing.appMentions ? { appMentions: existing.appMentions } : {}),
-          ...(incoming.metadata ? { metadata: incoming.metadata } : existing.metadata ? { metadata: existing.metadata } : {}),
+          ...(existing.channelCreated || incoming.channelCreated ? { channelCreated: true } : {}),
+          ...(existing.appMentions?.length
+            ? { appMentions: existing.appMentions }
+            : incoming.appMentions?.length
+              ? { appMentions: incoming.appMentions }
+              : {}),
+          ...(existing.metadata
+            ? { metadata: incoming.metadata ? { ...incoming.metadata, ...existing.metadata } : existing.metadata }
+            : incoming.metadata
+              ? { metadata: incoming.metadata }
+              : {}),
         };
         entries[index] = merged;
       } else {
