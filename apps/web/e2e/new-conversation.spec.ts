@@ -50,6 +50,34 @@ test("a new conversation opens as borderless WYSIWYG paper identical to the crea
   expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
 });
 
+test("a new flow allows an optional custom title, desktop media attach, and renders calm draft details", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "Launch checklist" });
+  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: { messageId: "m-custom-title" } }, { method: "POST" });
+
+  const composer = await startNewConversation(page);
+  await expect(page.getByTestId("draft-channel-attach")).toBeVisible();
+  await expect(page.getByTestId("draft-flow-details")).toContainText("Durable decisions automatically crystallize into Memory.");
+
+  // Click header title to assign an explicit custom name before sending the first message.
+  await composer.getByTestId("draft-flow-title").click();
+  const titleInput = composer.getByRole("textbox", { name: "Flow title" });
+  await expect(titleInput).toBeFocused();
+  await titleInput.fill("Launch checklist");
+  await titleInput.press("Enter");
+  await expect(composer.getByTestId("draft-flow-title")).toHaveText("Launch checklist");
+
+  const editor = composer.getByLabel("What should happen");
+  await editor.click();
+  await page.keyboard.type("Verify beta release notes");
+  await page.keyboard.press("ControlOrMeta+Enter");
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-create")).length).toBe(1);
+  const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
+  expect(createdPayload).toMatchObject({ name: "Launch checklist" });
+});
+
 async function setupSeamlessNewConversation(
   page: import("@playwright/test").Page,
   opts: {
@@ -526,7 +554,7 @@ test.describe("on a phone", () => {
     // Back from the conversation its first message made is its Space's list, not the conversation again.
     await page.goBack();
     await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/channels$/);
-    await expect(page.locator(".app-mobile-channel-list-pane")).toBeVisible();
+    await expect(page.getByTestId("mobile-flow-list")).toBeVisible();
   });
 
   test("new conversation opens as a clean document surface on mobile with topbar controls and seamless paper", async ({ page }) => {

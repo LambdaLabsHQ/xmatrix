@@ -2177,14 +2177,24 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    * The conversation a first message starts. It opens with that message pending
    * at once; if it could not be made, `failed` hears why.
    */
-  async function createNewConversation(body: string, mode: "open" | "closed", failed?: (error: unknown) => void) {
+  async function createNewConversation(
+    body: string,
+    mode: "open" | "closed",
+    failed?: (error: unknown) => void,
+    customName?: string,
+  ) {
     if (!s.token || !s.user || !s.currentSpaceId) throw new UserFacingProblem("Choose a Space first");
+    const explicitName = customName?.trim() || "";
+    const extensionMeta: Record<string, string | boolean> = isExtensionCompanion()
+      ? { createdBy: "chrome-extension" }
+      : {};
     const { channel, created } = await beginConversation({
       spaceId: s.currentSpaceId,
       memberName: s.user.name || s.user.email || "Human",
-      body,
       mode,
-      ...(isExtensionCompanion() ? { metadata: { createdBy: "chrome-extension" } } : {}),
+      ...(explicitName
+        ? { name: explicitName, metadata: extensionMeta }
+        : { body, ...(isExtensionCompanion() ? { metadata: extensionMeta } : {}) }),
     });
     created.catch((error: unknown) => {
       if (!retryChannelCreateRef.current.has(channel.id)) failed?.(error);
