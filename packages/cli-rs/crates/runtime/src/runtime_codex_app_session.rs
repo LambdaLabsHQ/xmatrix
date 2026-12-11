@@ -821,27 +821,46 @@ impl AgentRuntimeStateTracker {
     }
 
     /// A message steered into the running turn becomes one of its sources, so
-    /// the turn's execution answers for it too. Returns the final-reply line
-    /// that message's input carries, or `None` with no execution running.
+    /// the turn's execution answers for it too. Returns `(final_reply_line,
+    /// newly_added)`. If `(channel_id, message_id)` is already bound (for
+    /// example, an in-place edit of a source message mid-turn), preserves the
+    /// initially bound `(entity_version, body_hash, sequence)` so outbox
+    /// validation and DB `preservesPriorSources` stay valid, returning
+    /// `newly_added = false` so steer rollback never drops the original source.
     fn join_message_turn_source(
         &self,
         source: protocol::AgentRuntimeMessageSource,
-    ) -> Option<String> {
+    ) -> (Option<String>, bool) {
         let channel_id = source.channel_id.clone();
-        {
-            let mut inner = self.inner.lock().ok()?;
+        let added = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return (None, false);
+            };
             let now = unix_millis_now();
-            let execution = inner.execution.as_mut()?;
-            if execution.sources.len() < 100 {
-                execution.sources.push(source);
+            let Some(execution) = inner.execution.as_mut() else {
+                return (None, false);
+            };
+            let already_bound = execution.sources.iter().any(|existing| {
+                existing.channel_id == source.channel_id
+                    && existing.message_id == source.message_id
+            });
+            if already_bound {
+                false
+            } else {
+                if execution.sources.len() < 100 {
+                    execution.sources.push(source);
+                }
+                execution.source_count = execution.source_count.saturating_add(1).min(100);
+                execution.revision += 1;
+                execution.updated_at_millis = now.max(execution.started_at_millis);
+                inner.updated_at_millis = now;
+                true
             }
-            execution.source_count = execution.source_count.saturating_add(1).min(100);
-            execution.revision += 1;
-            execution.updated_at_millis = now.max(execution.started_at_millis);
-            inner.updated_at_millis = now;
+        };
+        if added {
+            self.persist();
         }
-        self.persist();
-        self.final_reply_instruction(Some(&channel_id))
+        (self.final_reply_instruction(Some(&channel_id)), added)
     }
 
     /// Undo a `join_message_turn_source` when an ACP agent rejects a mid-turn

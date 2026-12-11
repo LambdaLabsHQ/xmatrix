@@ -99,9 +99,13 @@ export function isOperationalMentionStart(start: number, ranges: readonly NonOpe
   return low === 0 || start >= ranges[low - 1]!.end;
 }
 
-export function filterOperationalMentions<T extends { start: number }>(body: string, matches: readonly T[]): T[] {
+export function filterOperationalMentions<T extends { start: number }>(
+  body: string,
+  matches: readonly T[],
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): T[] {
   if (!matches.length) return [];
-  const ranges = nonOperationalMentionRanges(body);
+  const ranges = excludedRanges ?? nonOperationalMentionRanges(body);
   return matches.filter(match => isOperationalMentionStart(match.start, ranges));
 }
 

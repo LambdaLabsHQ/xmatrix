@@ -766,9 +766,9 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   const domHelpersSrc = readFile("apps/web/src/components/dashboard/live-block-dom-helpers.ts");
   const refsSrc = readFile("apps/web/src/components/pages/page-reference-chips.ts");
 
-  assert.ok(timelineSrc.includes("channelEditSurfaceMode("), "timeline must gate editor swap on channelEditSurfaceMode");
+  assert.ok(timelineSrc.includes("channelEditStreamSurfaceMode("), "timeline must gate editor swap on Z3-proved channelEditStreamSurfaceMode");
   assert.ok(timelineSrc.includes('channelEditRowSlotVisible('), "timeline must gate row sibling chrome via channelEditRowSlotVisible");
-  assert.ok(timelineSrc.includes("channelEditSeedFromDisplay("), "timeline must preserve remote/streaming displayBody on edit entry");
+  assert.ok(timelineSrc.includes("channelEditSeedPlan("), "timeline must enforce Z3-proved channelEditSeedPlan on edit entry");
   assert.ok(shellSrc.includes("channelEditTailSlotOpen("), "shell must preserve open tail slot via channelEditTailSlotOpen");
   assert.ok(editorSrc.includes("channelEditFocusPreventScroll("), "editor must prevent focus auto-scroll via channelEditFocusPreventScroll");
   assert.ok(editorSrc.includes("liveBlockPictureRowDecorations()"), "editor must preserve horizontal multi-attachment picture rows");
