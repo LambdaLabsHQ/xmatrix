@@ -87,6 +87,7 @@ struct WebContainerView: UIViewRepresentable {
         private var processTerminationDates: [Date] = []
         private let now: () -> Date
         private let isBackgrounded: () -> Bool
+        private var thermalPowerObserver: NotificationObserverBag?
 
         func attach(to containerView: UIView) {
             self.containerView = containerView
@@ -155,7 +156,9 @@ struct WebContainerView: UIViewRepresentable {
                 name: UIApplication.didEnterBackgroundNotification,
                 object: nil
             )
-            NotificationCenter.default.observeThermalAndPowerState(self, selector: #selector(handleThermalOrPowerStateChanged))
+            thermalPowerObserver = NotificationCenter.default.observeThermalAndPowerState { [weak self] in
+                self?.publishThermalState()
+            }
         }
 
         deinit {
@@ -196,10 +199,6 @@ struct WebContainerView: UIViewRepresentable {
             loadRetryTimer = nil
             guard let webView else { return }
             runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-suspend'));")
-        }
-
-        @objc private func handleThermalOrPowerStateChanged() {
-            publishThermalState()
         }
 
         private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
