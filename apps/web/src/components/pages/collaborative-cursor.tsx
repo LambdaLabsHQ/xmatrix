@@ -66,10 +66,12 @@ const CURSOR_FLAG_BASE_CLASS = [
   "whitespace-nowrap",
   "select-none",
   "rounded-full",
-  "text-[12px]",
+  "text-[11.5px]",
   "font-semibold",
+  "tracking-[0.005em]",
   "leading-none",
   "not-italic",
+  "[box-shadow:0_1px_2.5px_oklch(0_0_0/0.14)]",
   "transition-opacity",
   "duration-200",
 ] as const;
