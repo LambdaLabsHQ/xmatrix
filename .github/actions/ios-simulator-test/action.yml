@@ -1,18 +1,18 @@
 name: Test iOS on an installed simulator
-description: Select Xcode and an available iOS 26 iPhone for the simulator gate.
+description: Select Xcode 26+ and the newest available iOS 26+ iPhone simulator for the simulator gate.
 runs:
   using: composite
   steps:
-    - name: Select Xcode 26
+    - name: Select Xcode 26+
       shell: bash
       run: |
         set -euo pipefail
         XCODE_APP="/Applications/Xcode.app"
         if [[ ! -d "$XCODE_APP" ]]; then
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -v beta | sort -r | head -n 1 || true)"
+          XCODE_APP="$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | grep -v beta | sort -Vr | head -n 1 || true)"
         fi
         if [[ -z "$XCODE_APP" || ! -d "$XCODE_APP" ]]; then
-          echo "Xcode 26 is required." >&2
+          echo "Xcode 26 or newer is required." >&2
           ls -1 /Applications | grep '^Xcode' || true
           exit 1
         fi
@@ -25,16 +25,26 @@ runs:
       run: |
         set -euo pipefail
         UDID="$(xcrun simctl list devices available -j | python3 -c '
-        import json, sys
+        import json, re, sys
         devices = json.load(sys.stdin)["devices"]
-        for runtime in sorted(devices, reverse=True):
-            if "iOS-26" not in runtime:
+        candidates = []
+        for runtime, entries in devices.items():
+            m = re.search(r"iOS-(\d+)(?:-(\d+))?", runtime)
+            if not m:
                 continue
-            for device in devices[runtime]:
+            major, minor = int(m.group(1)), int(m.group(2) or 0)
+            if major < 26:
+                continue
+            candidates.append(((major, minor), runtime, entries))
+        for _, runtime, entries in sorted(candidates, reverse=True):
+            for device in entries:
                 if device["name"].startswith("iPhone"):
+                    name = device["name"]
+                    print(f"Selected simulator: {name} ({runtime})", file=sys.stderr)
                     print(device["udid"])
                     sys.exit(0)
-        sys.exit("No iPhone simulator on an iOS 26 runtime")
+        print("Available runtimes:", sorted(devices.keys()), file=sys.stderr)
+        sys.exit("No iPhone simulator on an iOS 26+ runtime")
         ')"
         xcodebuild \
           -project apps/ios/xMatrix.xcodeproj \

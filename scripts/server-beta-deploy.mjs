@@ -81,6 +81,22 @@ export function verifyCiLedgerForScope({
   };
 }
 
+/** Fail-closed lookup of auxiliary `web-check` or full `web` ledger proof to skip redundant lint/tsc during inline Web builds. */
+export function resolveInlineWebSkipChecks({
+  treeKey,
+  cwd = REPOSITORY_ROOT,
+  remoteCommitsImpl = remoteCommits,
+}) {
+  if (!treeKey) return false;
+  const refs = ["web-check", "web"].map((job) => ledgerRef(job, treeKey));
+  try {
+    const commits = remoteCommitsImpl(refs, { cwd });
+    return refs.some((ref) => commits.has(ref));
+  } catch {
+    return false;
+  }
+}
+
 /** Builds the canonical annotated tag body read by `scripts/release-train.mjs` (`tagRecord`). */
 export function serverBetaTagMessage({ tag, scope, sha, runId }) {
   const scopeText = parseServerBetaScope(Array.isArray(scope) ? scope.join(",") : scope).join(",");
@@ -532,6 +548,18 @@ async function runDeployCli(argv) {
       });
       rmSync(webHandoffDir, { recursive: true, force: true });
       rmSync(path.join(REPOSITORY_ROOT, "apps/web/.open-next"), { recursive: true, force: true });
+      const precheckedHandoffDir = env.XMATRIX_SERVER_BETA_WEB_HANDOFF_DIR || "";
+      if (precheckedHandoffDir && existsSync(precheckedHandoffDir)) {
+        try {
+          await restoreWebContentHandoff(precheckedHandoffDir, path.join(REPOSITORY_ROOT, "apps/web"), "beta", contentKey);
+          rmSync(precheckedHandoffDir, { recursive: true, force: true });
+          console.log(`[server-beta] reusing pre-fetched verified beta Web bundle (${contentKey})`);
+          return { prebuiltHit: true, contentKey };
+        } catch {
+          rmSync(precheckedHandoffDir, { recursive: true, force: true });
+          rmSync(path.join(REPOSITORY_ROOT, "apps/web/.open-next"), { recursive: true, force: true });
+        }
+      }
       try {
         await downloadR2Bundle(`handoffs/web-content/beta/${contentKey}`, webHandoffDir);
         await restoreWebContentHandoff(webHandoffDir, path.join(REPOSITORY_ROOT, "apps/web"), "beta", contentKey);
@@ -540,7 +568,11 @@ async function runDeployCli(argv) {
         return { prebuiltHit: true, contentKey };
       } catch {
         rmSync(webHandoffDir, { recursive: true, force: true });
-        console.log(`[server-beta] prebuilt beta Web miss (${contentKey}); building inline`);
+        const skipWebChecks = resolveInlineWebSkipChecks({ treeKey: ledger.treeKey, cwd: REPOSITORY_ROOT });
+        console.log(
+          `[server-beta] prebuilt beta Web miss (${contentKey}); building inline ` +
+          `(skipChecks=${skipWebChecks}, cacheDir=${env.XMATRIX_NEXT_CACHE_DIR || "(default)"})`,
+        );
         await runAsync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline", "--filter", "@xmatrix/web..."], {
           env: { ...env, ELECTRON_SKIP_BINARY_DOWNLOAD: "1" },
         });
@@ -556,6 +588,7 @@ async function runDeployCli(argv) {
             NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: "beta",
             NEXT_PUBLIC_SENTRY_DSN: env.SENTRY_DSN_WEB ?? "",
             XMATRIX_WEB_SOURCE_MAPS: env.SENTRY_AUTH_TOKEN ? "1" : "",
+            XMATRIX_NEXT_BUILD_SKIP_CHECKS: skipWebChecks ? "1" : "",
           },
         });
         return { prebuiltHit: false, contentKey };
