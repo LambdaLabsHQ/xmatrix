@@ -67,8 +67,10 @@ function parseTwDecl(util) {
     "pl-0": [["padding-left", "0px"]],
     "pr-0": [["padding-right", "0px"]],
     "py-0": [["padding-top", "0px"], ["padding-bottom", "0px"]],
+    "pt-0": [["padding-top", "0px"]],
     "pt-2": [["padding-top", "8px"]],
     "pt-2.5": [["padding-top", "10px"]],
+    "pb-2.5": [["padding-bottom", "10px"]],
     "pb-[11px]": [["padding-bottom", "11px"]],
     "px-3.5": [["padding-left", "14px"], ["padding-right", "14px"]],
     "pr-3.5": [["padding-right", "14px"]],
@@ -524,7 +526,7 @@ function extractCssModel() {
   }
   readRules.push({ pred: "(and (or (= tag 15) (= tag 16)) is_last)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "padding-right", val: "0px" });
   readRules.push({ pred: "(and (= tag 16) is_last_row)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "border-bottom-width", val: "0px" });
-  addReadTokens("(= tag 12)", "mt-2 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
+  addReadTokens("(= tag 12)", "mt-2.5 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! shadow-none! px-3.5 pt-0 pb-2.5 text-xs leading-5 whitespace-pre first:mt-0");
   const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
   addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
   // Extract actual read-mode attachment button + img classes from workspace-message-timeline.tsx
