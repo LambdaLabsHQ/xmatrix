@@ -424,9 +424,11 @@ function findOwningSlotBlock(anchorEl: Element, rootEl: HTMLElement): SlotBlockO
       return { blockEl: cursor as HTMLElement, canSplit: true, slotParentIsSelf: false };
     }
     if (tag === "table") {
-      const scrollWrapper = cursor.parentElement?.classList.contains("message-table-scroll")
-        ? cursor.parentElement
-        : cursor;
+      const scrollWrapper =
+        cursor.parentElement?.classList.contains("message-table-scroll")
+        || cursor.parentElement?.classList.contains("page-table-scroll")
+          ? cursor.parentElement
+          : cursor;
       return { blockEl: scrollWrapper as HTMLElement, canSplit: false, slotParentIsSelf: false };
     }
     if (

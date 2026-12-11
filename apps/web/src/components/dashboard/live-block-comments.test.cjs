@@ -7,6 +7,22 @@ const { editableMarkdownOf, markdownCursorOffsetsOf } = require("./live-block-ed
 const { findAnchorQuoteRange } = require("./reduction-request.ts");
 const { liveBlockCommentDecorationList } = require("./live-block-comments.tsx");
 
+function buildCommentDecorations(doc, anchor, visualLinePosById) {
+  const decs = DecorationSet.create(
+    doc,
+    liveBlockCommentDecorationList(
+      doc,
+      [{ anchor, element: { nodeType: 1 } }],
+      { current: null },
+      visualLinePosById,
+    ),
+  ).find();
+  return {
+    highlight: decs.find((d) => d.from < d.to),
+    widget: decs.find((d) => d.from === d.to),
+  };
+}
+
 test("cached comment decorations can be applied twice on the same doc (WEB-18)", () => {
   const doc = markdownToPageDoc("hello world");
   const body = editableMarkdownOf(doc);
@@ -163,16 +179,7 @@ test("inline comments after numbered/bulleted headings and inside deep nested li
     assert.ok(range, `findAnchorQuoteRange failed for ${needle}`);
     assert.equal(body.slice(range.start, range.end), needle);
 
-    const decs = DecorationSet.create(
-      doc,
-      liveBlockCommentDecorationList(
-        doc,
-        [{ anchor: { commentMessageId: "__draft__", quote: needle, range }, element: { nodeType: 1 } }],
-        { current: null },
-      ),
-    ).find();
-    const highlight = decs.find((d) => d.from < d.to);
-    const widget = decs.find((d) => d.from === d.to);
+    const { highlight, widget } = buildCommentDecorations(doc, { commentMessageId: "__draft__", quote: needle, range });
     assert.ok(highlight, `expected inline highlight decoration for ${needle}`);
     assert.equal(highlight.from, from);
     assert.equal(highlight.to, to);
@@ -183,4 +190,140 @@ test("inline comments after numbered/bulleted headings and inside deep nested li
     );
     assert.ok(widget.from >= to, `comment widget must mount after highlighted passage for ${needle}`);
   }
+});
+
+test("table header/body cell comments mount outside the enclosing table node, never inside table_row or table_cell", () => {
+  const {
+    resolveProseMirrorCommentHost,
+    resolveProseMirrorCommentSlotContainer,
+    resolveProseMirrorInlineCommentPlacement,
+  } = require("./prosemirror-inline-comment-layout.ts");
+
+  const md = [
+    "| 公章编码（13 位） | 公章类型 | 当前状态 |",
+    "| --- | --- | --- |",
+    "| `3101040363511` | 单位公章 | 已备案 |",
+    "| `3101040363513` | 发票专用章 | 已备案（待本人确认是否随同遗失） |",
+    "",
+    "- **招行开户支行**：招商银行上海分行上海徐家汇支行。",
+  ].join("\n");
+  const doc = markdownToPageDoc(md);
+  const body = editableMarkdownOf(doc);
+
+  let tableAfterPos = -1;
+  doc.descendants((node, pos) => {
+    if (node.type.name === "table") {
+      tableAfterPos = pos + node.nodeSize;
+      return false;
+    }
+  });
+  assert.ok(tableAfterPos > 0 && tableAfterPos < doc.content.size);
+
+  for (const needle of ["当前状态", "（待本人确认是否随同遗失）"]) {
+    const start = body.indexOf(needle);
+    assert.ok(start >= 0, `expected ${needle} in markdown body`);
+    const end = start + needle.length;
+    const { highlight, widget } = buildCommentDecorations(
+      doc,
+      { commentMessageId: `c-${needle}`, quote: needle, range: { start, end } },
+      new Map([[`c-${needle}`, 1]]),
+    );
+    assert.ok(highlight, `expected inline highlight for ${needle}`);
+    assert.ok(widget, `expected comment widget for ${needle}`);
+    assert.equal(
+      widget.from,
+      tableAfterPos,
+      `table cell comment for ${needle} must mount directly after the table (${tableAfterPos}), not inside tr/td (${widget.from})`,
+    );
+    assert.equal(
+      doc.resolve(widget.from).parent.type.name,
+      "doc",
+      `comment widget parent for ${needle} must be doc, never table_row or table`,
+    );
+
+    // Direct PageEditor placement contract (same shared resolver).
+    const host = resolveProseMirrorCommentHost(doc, highlight.from, highlight.to);
+    assert.ok(host);
+    assert.equal(host.inTable, true);
+    assert.equal(host.canSplit, false);
+    assert.equal(host.hostAfterPos, tableAfterPos);
+    const placement = resolveProseMirrorInlineCommentPlacement(
+      doc,
+      { from: highlight.from, to: highlight.to },
+      highlight.to,
+    );
+    assert.equal(placement.mode, "inline_passage");
+    assert.equal(placement.splitInline, false);
+    assert.equal(placement.slotPos, tableAfterPos);
+  }
+
+  // Table nested inside a blockquote must hoist out of the table into the blockquote, not into table_row.
+  const nestedDoc = markdownToPageDoc("> | Col |\n> | --- |\n> | Cell text |\n>\n> Trailing quote line.");
+  let nestedTableAfter = -1;
+  let cellFrom = -1;
+  let cellTo = -1;
+  nestedDoc.descendants((node, pos) => {
+    if (node.type.name === "table") nestedTableAfter = pos + node.nodeSize;
+    if (node.isText && node.text?.includes("Cell text")) {
+      cellFrom = pos;
+      cellTo = pos + node.text.length;
+    }
+  });
+  assert.ok(nestedTableAfter > 0 && cellFrom > 0 && cellTo > cellFrom);
+  const nestedHost = resolveProseMirrorCommentHost(nestedDoc, cellFrom, cellTo);
+  assert.ok(nestedHost);
+  assert.equal(nestedHost.inTable, true);
+  assert.equal(nestedHost.hostAfterPos, nestedTableAfter);
+  assert.equal(nestedDoc.resolve(nestedHost.hostAfterPos).parent.type.name, "blockquote");
+
+  // Container frame resolution for scrolled tables (top-level, inside blockquote, and inside list item).
+  const makeNode = (tagName, classList = [], parentElement = null) => {
+    const classSet = new Set(classList);
+    const node = {
+      tagName: tagName.toUpperCase(),
+      parentElement,
+      classList: { contains: (cls) => classSet.has(cls) },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === node) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest(selector) {
+        const tags = selector.split(",").map((s) => s.trim().toUpperCase());
+        let cur = node;
+        while (cur) {
+          if (tags.includes(cur.tagName)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+    };
+    return node;
+  };
+
+  const viewDom = makeNode("div", ["ProseMirror"]);
+  const topScroll = makeNode("div", ["message-table-scroll"], viewDom);
+  const topTable = makeNode("table", ["message-table"], topScroll);
+  const topSpan = makeNode("span", [], makeNode("td", [], makeNode("tr", [], makeNode("tbody", [], topTable))));
+  assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, topSpan, false), viewDom);
+
+  const ul = makeNode("ul", [], viewDom);
+  const li = makeNode("li", [], ul);
+  const liContent = makeNode("div", [], li);
+  const liScroll = makeNode("div", ["message-table-scroll"], liContent);
+  const liTable = makeNode("table", ["message-table"], liScroll);
+  const liSpan = makeNode("span", [], makeNode("td", [], makeNode("tr", [], makeNode("tbody", [], liTable))));
+  assert.equal(
+    resolveProseMirrorCommentSlotContainer(viewDom, liSpan, false),
+    liContent,
+    "table inside list_item must align against list_item content div, not ul",
+  );
+
+  const p = makeNode("p", [], viewDom);
+  const pSpan = makeNode("span", [], p);
+  assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, pSpan, true), p);
+  assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, pSpan, false), viewDom);
 });

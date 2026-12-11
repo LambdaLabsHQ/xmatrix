@@ -2,7 +2,7 @@
 
 import type { Node as DocNode, ResolvedPos } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
-import { commentVisualLineSlotPos } from "@xmatrix/core-mbt";
+import { commentSlotPlacementDecision, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
 import {
   compareVisualLineBoxes,
   computeInlineCommentAlignment,
@@ -48,6 +48,34 @@ export function resolveEndTextblockForRange(
   return null;
 }
 
+export interface ProseMirrorCommentHost {
+  readonly resolved: ResolvedPos;
+  readonly inTable: boolean;
+  /** End position inside the owning textblock (used for mid-paragraph visual-line splitting). */
+  readonly textblockEndPos: number;
+  /**
+   * Position directly after the atomic block host where an unsplit inline comment
+   * widget mounts. For textblocks inside a table (`table_cell` / `table_header`),
+   * this hoists out to the enclosing `table` node's `.after()` so the comment
+   * slot mounts cleanly beneath the table wrapper instead of inside `<tr>` / `<tbody>`.
+   */
+  readonly hostAfterPos: number;
+  readonly canSplit: boolean;
+}
+
+export type ProseMirrorInlineCommentPlacement =
+  | {
+      readonly mode: "inline_passage";
+      readonly highlightFrom: number;
+      readonly highlightTo: number;
+      readonly slotPos: number;
+      readonly splitInline: boolean;
+    }
+  | {
+      readonly mode: "end_fallback";
+      readonly widgetPos: number;
+    };
+
 /**
  * Only normal paragraphs split mid-block at a visual line wrap inside
  * ProseMirror; headings and code blocks stay intact with the comment mounted
@@ -55,6 +83,113 @@ export function resolveEndTextblockForRange(
  */
 export function canSplitProseMirrorTextblock(nodeTypeName: string): boolean {
   return nodeTypeName === "paragraph";
+}
+
+/**
+ * Resolves the atomic ProseMirror host block owning the inline comment range
+ * `[from, to)`. Textblocks inside a table (`table_cell` / `table_header`) hoist
+ * their unsplit slot anchor to the outermost enclosing `table` node so widgets
+ * never mount as invalid direct children of `<tr>` or `<tbody>`.
+ */
+export function resolveProseMirrorCommentHost(
+  doc: DocNode,
+  from: number,
+  to: number,
+): ProseMirrorCommentHost | null {
+  const resolved = resolveEndTextblockForRange(doc, from, to);
+  if (!resolved || !resolved.parent.isTextblock) return null;
+  let tableDepth = -1;
+  for (let depth = resolved.depth; depth >= 1; depth -= 1) {
+    const ancestor = resolved.node(depth);
+    if (ancestor.type.spec.tableRole === "table" || ancestor.type.name === "table") {
+      tableDepth = depth;
+    }
+  }
+  const inTable = tableDepth >= 1;
+  return {
+    resolved,
+    inTable,
+    textblockEndPos: resolved.end(),
+    hostAfterPos: inTable ? resolved.after(tableDepth) : resolved.after(),
+    canSplit: !inTable && canSplitProseMirrorTextblock(resolved.parent.type.name),
+  };
+}
+
+/**
+ * Shared placement resolver for ProseMirror inline comments (`PageEditor` and
+ * `LiveBlockEditor`), pairing `resolveProseMirrorCommentHost` with Z3-proved
+ * `commentSlotPlacementDecision` and `commentVisualLineSlotPos`.
+ */
+export function resolveProseMirrorInlineCommentPlacement(
+  doc: DocNode,
+  range: { readonly from: number; readonly to: number } | null,
+  measuredLineEnd?: number,
+): ProseMirrorInlineCommentPlacement {
+  const hasInlineRange = range !== null;
+  const from = range?.from ?? 0;
+  const to = range?.to ?? 0;
+  const host = hasInlineRange && from < to ? resolveProseMirrorCommentHost(doc, from, to) : null;
+  const placement = commentSlotPlacementDecision({
+    hasInlineRange,
+    fromPos: from,
+    toPos: to,
+    inTextblock: host !== null,
+    textblockAfter: host ? host.hostAfterPos : doc.content.size,
+    docEnd: doc.content.size,
+  });
+  if (placement.mode !== "inline_passage") {
+    return { mode: "end_fallback", widgetPos: placement.widgetPos };
+  }
+  const canSplitBlock = Boolean(host?.canSplit && measuredLineEnd !== undefined);
+  const textblockEnd = host ? host.textblockEndPos : placement.widgetPos;
+  const anchorEndInBlock = Math.min(placement.highlightTo, textblockEnd);
+  const visualSlot = commentVisualLineSlotPos({
+    canSplitBlock,
+    anchorEndPos: anchorEndInBlock,
+    lineEndPos: measuredLineEnd ?? textblockEnd,
+    blockEndPos: textblockEnd,
+    blockAfterPos: placement.widgetPos,
+  });
+  return {
+    mode: "inline_passage",
+    highlightFrom: placement.highlightFrom,
+    highlightTo: placement.highlightTo,
+    slotPos: visualSlot.slotPos,
+    splitInline: visualSlot.splitInline,
+  };
+}
+
+/**
+ * Resolves the exact CSS containing block where `<div data-inline-comment-slot>`
+ * mounts for `lastSpan` so horizontal card/pointer offsets match the slot's real
+ * coordinate frame across paragraphs, lists, blockquotes, and scrolled tables.
+ */
+export function resolveProseMirrorCommentSlotContainer(
+  viewDom: Element,
+  lastSpan: Element,
+  splitInline: boolean,
+): Element {
+  const tableEl = lastSpan.closest("table");
+  if (tableEl && viewDom.contains(tableEl)) {
+    const parent = tableEl.parentElement;
+    const tableHostEl =
+      parent
+      && viewDom.contains(parent)
+      && (parent.classList.contains("message-table-scroll")
+        || parent.classList.contains("page-table-scroll"))
+        ? parent
+        : tableEl;
+    return tableHostEl.parentElement && viewDom.contains(tableHostEl.parentElement)
+      ? tableHostEl.parentElement
+      : viewDom;
+  }
+
+  const rawBlockEl = lastSpan.closest("p, h1, h2, h3, h4, h5, h6, pre, li, blockquote");
+  const blockEl = rawBlockEl && viewDom.contains(rawBlockEl) ? rawBlockEl : null;
+  if (splitInline) return blockEl ?? viewDom;
+  return blockEl?.parentElement && viewDom.contains(blockEl.parentElement)
+    ? blockEl.parentElement
+    : (blockEl ?? viewDom);
 }
 
 function safeCoordsBoxAtPos(view: EditorView, pos: number, side: -1 | 1 = 1): VisualBox | null {
@@ -169,11 +304,11 @@ export function measureProseMirrorInlineCommentLayout(
       }
 
       const range = target.resolveRange(view);
-      const resolved = range ? resolveEndTextblockForRange(view.state.doc, range.from, range.to) : null;
+      const host = range ? resolveProseMirrorCommentHost(view.state.doc, range.from, range.to) : null;
       let splitInline = false;
 
-      if (range && resolved && canSplitProseMirrorTextblock(resolved.parent.type.name)) {
-        const textblockEnd = resolved.end();
+      if (range && host?.canSplit) {
+        const textblockEnd = host.textblockEndPos;
         const anchorEndInBlock = Math.min(range.to, textblockEnd);
         const lineEndPos = findProseMirrorVisualLineEndPos(
           view,
@@ -186,7 +321,7 @@ export function measureProseMirrorInlineCommentLayout(
           anchorEndPos: anchorEndInBlock,
           lineEndPos,
           blockEndPos: textblockEnd,
-          blockAfterPos: resolved.after(),
+          blockAfterPos: host.hostAfterPos,
         });
         if (visualSlot.splitInline) {
           splitInline = true;
@@ -194,12 +329,7 @@ export function measureProseMirrorInlineCommentLayout(
         }
       }
 
-      const blockEl = lastSpan.closest("p, h1, h2, h3, h4, h5, h6, pre, li, blockquote");
-      const slotContainerEl = splitInline
-        ? (blockEl ?? view.dom)
-        : (blockEl?.parentElement && view.dom.contains(blockEl.parentElement)
-            ? blockEl.parentElement
-            : (blockEl ?? view.dom));
+      const slotContainerEl = resolveProseMirrorCommentSlotContainer(view.dom, lastSpan, splitInline);
       const measuredContainer = measureElementContentBox(slotContainerEl);
       const containerBox = measuredContainer.width > 0 ? measuredContainer : editorBox;
 
