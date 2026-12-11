@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, listPageNornRunNames, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, listPageNornRunNames, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -2819,8 +2819,8 @@ export class PostgresPageRepository {
    * the page is gone), whether it is closed to some members, and the Space
    * owner, whose GitHub connection publishes the review. Null when the Space is gone.
    */
-  async pullRequestPage(input: { requestId: string; spaceId: string; pageId: string }):
-    Promise<{ spaceOwnerUserId: string; pageTitle: string | null; restricted: boolean } | null> {
+  async pullRequestPage(input: { requestId: string; spaceId: string; pageId: string; blockId?: string }):
+    Promise<{ spaceOwnerUserId: string; pageTitle: string | null; restricted: boolean; blockId?: string } | null> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     return this.inSpace(bounded(input.requestId, "requestId"), "page.pull_request", spaceId, async (tx) => {
@@ -2828,14 +2828,36 @@ export class PostgresPageRepository {
         name: "page_pull_request_space_v1", text: "SELECT owner_user_id FROM data.spaces WHERE space_id=$1",
         values: [spaceId], maxRows: 1 });
       if (!space[0]) return null;
-      const pages = await tx.query<QueryResultRow & Pick<PageRow, "page_id" | "parent_page_id" | "access_mode" | "title">>({
-        name: "page_pull_request_tree_v2",
-        text: `SELECT p.page_id,p.parent_page_id,p.access_mode,data.page_title(r.body) AS title
+      const pages = await tx.query<QueryResultRow & Pick<PageRow, "page_id" | "parent_page_id" | "access_mode" | "title" | "storage_mode">>({
+        name: "page_pull_request_tree_v3",
+        text: `SELECT p.page_id,p.parent_page_id,p.access_mode,p.storage_mode,data.page_title(r.body) AS title
           FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1
           ORDER BY p.page_id LIMIT ${MAX_PAGES + 1}`, values: [spaceId], maxRows: MAX_PAGES + 1 });
       const page = pages.find((row) => row.page_id === pageId);
-      return { spaceOwnerUserId: space[0].owner_user_id, pageTitle: page ? resolvedPageTitle(page.title) : null,
-        restricted: !openToEveryMember(pages, pageId) };
+      let resolvedBlockId = input.blockId;
+      if (page && resolvedBlockId && resolvedBlockId.startsWith("section:")) {
+        let body: string | null = null;
+        if (page.storage_mode === "blocks") {
+          body = await assemblePageHeadBody(tx, spaceId, pageId);
+        } else {
+          const [rev] = await tx.query<QueryResultRow & { body: string | null }>({
+            name: "page_pull_request_head_body_v1",
+            text: `SELECT r.body FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1 AND p.page_id=$2 LIMIT 1`,
+            values: [spaceId, pageId],
+            maxRows: 1,
+          });
+          body = rev?.body ?? null;
+        }
+        if (body !== null) {
+          resolvedBlockId = resolvePageBlockIdForHash(body, resolvedBlockId);
+        }
+      }
+      return {
+        spaceOwnerUserId: space[0].owner_user_id,
+        pageTitle: page ? resolvedPageTitle(page.title) : null,
+        restricted: !openToEveryMember(pages, pageId),
+        ...(resolvedBlockId !== undefined ? { blockId: resolvedBlockId } : {}),
+      };
     });
   }
 

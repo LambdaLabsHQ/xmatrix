@@ -224,6 +224,7 @@ export {
   pageMediaRefId, parsePageMedia,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
   pageOutline, pageReferencesIn, pageShortIdReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
+  resolvePageBlockIdForHash,
   replacePageSection, sanitizePageTitle,
   parseGitHubFileReference,
 } from "./page-markdown.js";

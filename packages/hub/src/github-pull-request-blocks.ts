@@ -39,13 +39,16 @@ function normalizePullRequestBlockFragment(rawFragment: string | undefined): str
   } catch {
     decoded = rawFragment;
   }
-  // Support section anchors emitted by document outline copy (`#section:<slug>` or `#section:<slug>~2`),
-  // mapping 1-based `~N` disambiguators to `pageBlocks()` 0-based `-1`, `-2` block IDs.
-  const parsedDocHash = parseChannelDocumentHash(`#${decoded}`);
+  const cleaned = decoded.replace(/[,.;:!?。，；：！？、》」）】]+$/u, "").trim();
+  // Preserve `#section:<slug>[~N]` verbatim here so `onPullRequestNamingBlocks` resolves it
+  // against the target page's actual outline headings (`resolvePageBlockIdForHash`).
+  const parsedDocHash = parseChannelDocumentHash(`#${cleaned}`);
   if (parsedDocHash?.kind === "section") {
-    return parsedDocHash.occurrence > 0 ? `${parsedDocHash.slug}-${parsedDocHash.occurrence}` : parsedDocHash.slug;
+    return parsedDocHash.occurrence > 0
+      ? `section:${parsedDocHash.slug}~${parsedDocHash.occurrence + 1}`
+      : `section:${parsedDocHash.slug}`;
   }
-  return decoded.replace(/[,.;:!?。，；：！？、》」）】]+$/u, "").trim();
+  return cleaned;
 }
 
 /** Page block links in a pull request's text: `/app/<space>/pages?page=<page>#<block>` or `/p/<space>/<page>#<block>`. */
@@ -179,12 +182,13 @@ export async function onPullRequestNamingBlocks(env: Env, payload: Record<string
     // One pre-review per Space, on the first block it names on a page that is still there.
     for (const reference of references.filter((item) => item.spaceId === spaceId)) {
       const named = await pages(env).pullRequestPage({ requestId: crypto.randomUUID(), spaceId,
-        pageId: reference.pageId });
+        pageId: reference.pageId, blockId: reference.blockId });
       if (!named?.pageTitle) continue;
+      const resolvedBlockId = named.blockId ?? reference.blockId;
       const blockLink = `${appOrigin(env)}/app/${encodeURIComponent(spaceId)}/pages?page=${
-        encodeURIComponent(reference.pageId)}${reference.blockId ? `#${reference.blockId}` : ""}`;
+        encodeURIComponent(reference.pageId)}${resolvedBlockId ? `#${resolvedBlockId}` : ""}`;
       await startPreReview(env, { spaceId, spaceOwnerUserId: named.spaceOwnerUserId, connection,
-        pull: { url, owner, repo, number }, pageId: reference.pageId, blockId: reference.blockId,
+        pull: { url, owner, repo, number }, pageId: reference.pageId, blockId: resolvedBlockId,
         restricted: named.restricted, author: login, blockLink });
       break;
     }

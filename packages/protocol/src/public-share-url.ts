@@ -198,7 +198,7 @@ export function parseShareShortLink(
 // Trailing ASCII sentence punctuation or CJK punctuation that often immediately follows a pasted URL.
 const TRAILING_PROSE_PUNCTUATION_RE = /[,.;:!?。，；：！？、》」）】]+$/u;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>()[\]"'`。，；：！？、》」）】]+/gu;
-const RELATIVE_SHORT_LINK_RE = /(^|[\s([<"'`])(\/(p|f)\/[A-Za-z0-9-]+\/?(?:\?[^\s<>()[\]"'`#。，；：！？、》」）】]*)?(?:#[^\s<>()[\]"'`。，；：！？、》」）】]*)?)/gu;
+const RELATIVE_SHORT_LINK_RE = /(^|[\s([<"'`])(\/(p|f)\/[^\s<>()[\]"'`#?。，；：！？、》」）】]+(?:\?[^\s<>()[\]"'`#。，；：！？、》」）】]*)?(?:#[^\s<>()[\]"'`。，；：！？、》」）】]*)?)/gu;
 
 /**
  * Finds single-segment `/p/<seg>` or `/f/<seg>` share links inside free-form Markdown or

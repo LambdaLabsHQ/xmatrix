@@ -214,7 +214,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
           </Link>
         )}
       </main>
-      <PublicPageOutline />
+      <PublicPageOutline body={page.body} />
     </div>
   );
 }

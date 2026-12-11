@@ -129,18 +129,34 @@ test("public page Open in App preserves hashes and read-only outline resolves du
     "https://xmatrix.sh/app/s-1/pages?page=p-1",
   );
 
-  const titleHeading = { id: "title", text: "Unified Spec", level: 1 };
+  const body = [
+    "# Overview",
+    "## Overview",
+    "## 已确认的交互规范",
+    "## Overview",
+    "## [Docs](https://example.com) Guide",
+    "#### Schedule",
+    "## Schedule",
+  ].join("\n\n");
   const headings = [
+    { id: "title", text: "Overview", level: 1 },
     { id: "h1", text: "Overview", level: 2 },
     { id: "h2", text: "已确认的交互规范", level: 2 },
-    { id: "h3", text: "Overview", level: 3 },
+    { id: "h3", text: "Overview", level: 2 },
+    { id: "h4", text: "Docs Guide", level: 2 },
+    { id: "h5", text: "Schedule", level: 4 },
+    { id: "h6", text: "Schedule", level: 2 },
   ];
-  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:overview~2", titleHeading)?.id, "h3");
-  assert.equal(resolvePublicDocumentHashTarget(headings, "#overview-1", titleHeading)?.id, "h3");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:overview", body)?.id, "title");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:overview~2", body)?.id, "h1");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:overview~3", body)?.id, "h3");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#overview-1", body)?.id, "h1");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#overview-2", body)?.id, "h3");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:docs-guide", body)?.id, "h4");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:schedule", body)?.id, "h6");
   assert.equal(
-    resolvePublicDocumentHashTarget(headings, "#%E5%B7%B2%E7%A1%AE%E8%AE%A4%E7%9A%84%E4%BA%A4%E4%BA%92%E8%A7%84%E8%8C%83", titleHeading)?.id,
+    resolvePublicDocumentHashTarget(headings, "#%E5%B7%B2%E7%A1%AE%E8%AE%A4%E7%9A%84%E4%BA%A4%E4%BA%92%E8%A7%84%E8%8C%83", body)?.id,
     "h2",
   );
-  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:unified-spec", titleHeading)?.id, "title");
-  assert.equal(resolvePublicDocumentHashTarget(headings, "#doc:m42", titleHeading), null);
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#doc:m42", body), null);
 });

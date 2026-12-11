@@ -28,12 +28,12 @@ test("shortPageReferences extracts /p/<shortId> and /p/<slug>-<shortId> with Uni
     `and [Plan](https://xmatrix.page/p/roadmap-2026-${b}#section:overview~2)`,
     `and https://beta.xmatrix.page/p/${d}#section:%E8%A7%84%E8%8C%83~2`,
     `and https://xmatrix.sh/p/${c}#现状。`,
-    `ignores https://example.org/p/${ext}#external`,
+    `ignores https://example.org/p/${ext}#external and /p/${ext}/legacy-page#intro`,
     `ignores https://xmatrix.page/p/s-1/p-2#legacy and https://xmatrix.page/p/11111111-2222-3333-4444-555555555555#uuid`,
   ].join("\n")), [
     { publicId: a, blockId: "发布" },
-    { publicId: b, blockId: "overview-1" },
-    { publicId: d, blockId: "规范-1" },
+    { publicId: b, blockId: "section:overview~2" },
+    { publicId: d, blockId: "section:规范~2" },
     { publicId: c, blockId: "现状" },
   ]);
 });

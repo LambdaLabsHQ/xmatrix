@@ -12,6 +12,7 @@ import {
   parsePublicShareSegment,
   parseShareShortLink,
   publicSharePath,
+  resolvePageBlockIdForHash,
 } from "../dist/index.js";
 
 test("normalizePublicSlug cleans ASCII punctuation, diacritics, and length", () => {
@@ -143,6 +144,7 @@ test("extractShareShortIds enforces allowedOrigins, supports trailing slashes, q
     `external https://example.org/p/${ext} must not match`,
     `duplicate https://xmatrix.sh/p/${a}#status`,
     `legacy https://xmatrix.sh/p/space-1/page-1 should not match`,
+    `relative legacy /p/${a}/legacy-page#intro should not match`,
     `uuid https://xmatrix.page/p/11111111-2222-3333-4444-555555555555 should not match`,
     `flow https://xmatrix.page/f/release-${c}#doc:m1 should only match channel kind`,
   ].join("\n");
@@ -152,4 +154,28 @@ test("extractShareShortIds enforces allowedOrigins, supports trailing slashes, q
   assert.equal(matches.length, 1);
   assert.equal(matches[0].raw, `https://xmatrix.page/p/${a}#%E8%A7%84%E8%8C%83`);
   assert.equal(matches[0].hash, "#%E8%A7%84%E8%8C%83");
+  assert.deepEqual(extractShareShortLinkMatches(`/p/${a}/legacy-page#intro`, "page"), []);
+});
+
+test("resolvePageBlockIdForHash maps #section fragments to exact pageBlocks IDs across punctuation, depth, and links", () => {
+  const doc = [
+    "# Overview",
+    "## Overview",
+    "## Overview",
+    "## API v2.0",
+    "## 安装/配置",
+    "#### Schedule",
+    "## Schedule",
+    "## [Docs](https://example.com) Guide",
+  ].join("\n\n");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:overview"), "overview");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:overview~2"), "overview-1");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:overview~3"), "overview-2");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:api-v2-0"), "api-v20");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:安装-配置"), "安装配置");
+  // Outline only indexes h1..h3, so `#section:schedule` targets `## Schedule` (`schedule-1`), not `#### Schedule`.
+  assert.equal(resolvePageBlockIdForHash(doc, "section:schedule"), "schedule-1");
+  // Direct block ID `#schedule` still targets `#### Schedule`.
+  assert.equal(resolvePageBlockIdForHash(doc, "schedule"), "schedule");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:docs-guide"), "docshttpsexamplecom-guide");
 });
