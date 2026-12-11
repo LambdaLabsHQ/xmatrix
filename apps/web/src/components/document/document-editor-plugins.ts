@@ -32,6 +32,21 @@ import { markdownShortcuts, typoraKeymap } from "@/components/pages/page-editor-
 import { referenceChips, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
 import { tableCells } from "@/components/pages/page-table-cells-plugin";
 import { observeAnimationVisibility } from "@/components/ui/animation-visibility";
+import {
+  resolveTaskHeaderTone,
+  summarizeTaskItems,
+  type TaskListSummary,
+} from "./task-list-model";
+import {
+  TASK_CARD_CLASS,
+  TASK_LIST_CLASS,
+  TASK_SUBLIST_CLASS,
+} from "./task-card-classes";
+import {
+  createTaskCardHeaderDom,
+  syncTaskCardHeaderDom,
+  type TaskCardHeaderRefs,
+} from "./task-card-dom";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
 
@@ -235,12 +250,14 @@ export class ListItemView implements NodeView {
     const task = this.node.attrs.checked !== null;
     this.dom.className = task ? "page-task" : "";
     this.dom.dataset.checked = task ? String(this.node.attrs.checked) : "";
+    this.dom.dataset.stepState = task ? (this.node.attrs.checked === true ? "done" : "pending") : "";
     this.box = null;
     if (task) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.contentEditable = "false";
       box.checked = this.node.attrs.checked === true;
+      box.dataset.stepState = this.node.attrs.checked === true ? "done" : "pending";
       box.addEventListener("mousedown", (event) => event.preventDefault());
       box.addEventListener("click", (event) => {
         event.preventDefault();
@@ -261,13 +278,119 @@ export class ListItemView implements NodeView {
     const wasTask = this.node.attrs.checked !== null;
     this.node = node;
     if (wasTask !== (node.attrs.checked !== null)) this.render();
-    else if (this.box) this.box.checked = node.attrs.checked === true;
+    else if (this.box) {
+      this.box.checked = node.attrs.checked === true;
+      this.box.dataset.stepState = node.attrs.checked === true ? "done" : "pending";
+    }
     this.dom.dataset.checked = node.attrs.checked === null ? "" : String(node.attrs.checked);
+    this.dom.dataset.stepState = node.attrs.checked === null ? "" : (node.attrs.checked === true ? "done" : "pending");
     return true;
   }
 
   ignoreMutation(mutation: { type: string; target: Node }) {
     return mutation.type === "attributes" || mutation.target === this.box;
+  }
+}
+
+function checkedStatesOfBulletList(node: DocNode): (boolean | null)[] {
+  const states: (boolean | null)[] = [];
+  node.forEach((child) => {
+    if (child.type === nodes.list_item) {
+      states.push(child.attrs.checked === true ? true : child.attrs.checked === false ? false : null);
+    } else {
+      states.push(null);
+    }
+  });
+  return states;
+}
+
+function isBulletListNested(view: EditorView, getPos: () => number | undefined): boolean {
+  const pos = getPos();
+  if (typeof pos !== "number" || pos < 0 || pos > view.state.doc.content.size) return false;
+  const $pos = view.state.doc.resolve(pos);
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type === nodes.list_item) return true;
+  }
+  return false;
+}
+
+/**
+ * Shared NodeView for `bullet_list`: plain bullet lists stay bare `<ul>`, while
+ * pure GFM task lists render as the exact same editorial `.page-task-card` +
+ * `.page-task-header` progress strip used in Read mode (`TaskPlanCard`) for 0px
+ * Read <-> Edit parity.
+ */
+export class BulletListView implements NodeView {
+  dom: HTMLElement;
+  contentDOM: HTMLUListElement;
+  private isTaskList: boolean;
+  private nested: boolean;
+  private showHeader: boolean;
+  private headerRefs: TaskCardHeaderRefs | null = null;
+
+  constructor(private node: DocNode, private view: EditorView, private getPos: () => number | undefined) {
+    this.nested = isBulletListNested(view, getPos);
+    const summary = summarizeTaskItems(checkedStatesOfBulletList(node), { nested: this.nested });
+    this.isTaskList = summary.isTaskList;
+    this.showHeader = summary.showHeader;
+
+    const ul = document.createElement("ul");
+    this.contentDOM = ul;
+    if (!this.isTaskList) {
+      this.dom = ul;
+      return;
+    }
+    if (this.nested) {
+      ul.className = TASK_SUBLIST_CLASS;
+      this.dom = ul;
+      return;
+    }
+
+    const card = document.createElement("div");
+    card.className = TASK_CARD_CLASS;
+    card.dataset.taskCard = "true";
+    ul.className = TASK_LIST_CLASS;
+
+    if (this.showHeader) {
+      this.headerRefs = createTaskCardHeaderDom(document, summary);
+      card.append(this.headerRefs.header);
+    }
+    card.append(ul);
+    this.dom = card;
+    this.syncHeader(summary);
+  }
+
+  private syncHeader(summary: TaskListSummary) {
+    this.dom.dataset.taskTone = resolveTaskHeaderTone(summary);
+    if (this.headerRefs) {
+      syncTaskCardHeaderDom(this.headerRefs, summary);
+    }
+  }
+
+  update(node: DocNode) {
+    if (node.type !== this.node.type) return false;
+    const nextNested = isBulletListNested(this.view, this.getPos);
+    const summary = summarizeTaskItems(checkedStatesOfBulletList(node), { nested: nextNested });
+    if (
+      summary.isTaskList !== this.isTaskList
+      || nextNested !== this.nested
+      || summary.showHeader !== this.showHeader
+    ) {
+      return false;
+    }
+    this.node = node;
+    if (this.isTaskList && !this.nested) {
+      this.syncHeader(summary);
+    }
+    return true;
+  }
+
+  ignoreMutation(mutation: { type: string; target: Node }) {
+    const header = this.headerRefs?.header;
+    if (header && (mutation.target === header || header.contains(mutation.target))) {
+      return true;
+    }
+    return mutation.type === "attributes" && mutation.target === this.dom;
   }
 }
 
@@ -327,11 +450,12 @@ export function buildSharedMarkdownPlugins(options: {
   ];
 }
 
-/** Shared NodeView map (`list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
+/** Shared NodeView map (`bullet_list` plan card + `list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
 export function createSharedDocumentNodeViews<
   TExtra extends Record<string, (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView>,
 >(extra: TExtra) {
   return {
+    bullet_list: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new BulletListView(node, view, getPos),
     list_item: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new ListItemView(node, view, getPos),
     table: liveBlockTableView(),
     ...extra,

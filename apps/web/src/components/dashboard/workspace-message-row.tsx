@@ -1670,6 +1670,8 @@ export const MessageRow = memo(function MessageRow({
       body: richMessageBody,
       collapsed: false,
       streaming: isActivelyStreaming,
+      ...(typeof unifiedStream.fadeDurationMs === "number" ? { streamFadeDurationMs: unifiedStream.fadeDurationMs } : {}),
+      ...(typeof unifiedStream.fadeFloorOffset === "number" ? { streamFadeFloorOffset: unifiedStream.fadeFloorOffset } : {}),
       onOpenInternalAppLink,
       connector: connectorInvocation,
       connectorChip,
@@ -1677,7 +1679,7 @@ export const MessageRow = memo(function MessageRow({
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
       ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
     }),
-    [richMessageBody, isActivelyStreaming, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
+    [richMessageBody, isActivelyStreaming, unifiedStream.fadeDurationMs, unifiedStream.fadeFloorOffset, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
   const renderAttachmentRef = useRef(renderAttachment);
   renderAttachmentRef.current = renderAttachment;
