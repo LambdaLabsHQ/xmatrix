@@ -1976,6 +1976,7 @@ export const MessageRow = memo(function MessageRow({
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
+                    ...(typeof message.entityVersion === "number" ? { expectedEntityVersion: message.entityVersion } : {}),
                     onAttachAttachments: (attachments) => Promise.resolve(
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
                     ),
