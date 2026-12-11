@@ -10,24 +10,23 @@ import {
   type SpaceDreamRead,
 } from "@xmatrix/protocol";
 import {
-  ChevronDown,
-  ChevronUp,
+  Check,
   ExternalLink,
   FilePlus2,
   FileText,
+  Link2,
   Loader2,
   Lock,
   MoonStar,
   ScrollText,
-  Unlink2,
+  X,
 } from "lucide-react";
 
-import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { channelHasActiveWorkingAgent } from "@/components/dashboard/flow-sidebar-model";
 import { useRealtimeChannelValue } from "@/components/dashboard/realtime-channels";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
-import { GlassSelect } from "@/components/ui/glass-select";
-import { LiquidGlassCard } from "@/components/ui/material-surfaces";
+import { PaperPopover } from "@/components/ui/material-surfaces";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { pageApi } from "@/lib/pages/page-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
@@ -245,8 +244,45 @@ export function DreamFlowRulesButton({
   );
 }
 
-const DREAM_RULES_PANEL_WIDTH = 440;
+const DREAM_RULES_PANEL_WIDTH = 400;
 const DREAM_RULES_PANEL_EDGE = 12;
+
+const DREAM_PAPER_PRIMARY_BUTTON =
+  "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border-0! [box-shadow:none]! backdrop-blur-none! before:content-none! after:content-none! bg-[var(--app-panel-ink,var(--foreground))]! px-2.5 text-[12px] font-semibold text-[var(--app-panel-paper,var(--background))]! transition-opacity hover:opacity-85 disabled:pointer-events-none disabled:opacity-45";
+
+const DREAM_PAPER_SECONDARY_BUTTON =
+  "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border-0! [box-shadow:none]! backdrop-blur-none! before:content-none! after:content-none! bg-foreground/[0.07]! px-2.5 text-[12px] font-semibold text-foreground! transition-colors hover:bg-foreground/[0.12]! disabled:pointer-events-none disabled:opacity-45";
+
+const DREAM_PAPER_QUIET_ICON =
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] border-0! [box-shadow:none]! backdrop-blur-none! before:content-none! after:content-none! bg-transparent! text-muted-foreground transition-colors hover:bg-foreground/[0.07]! hover:text-foreground disabled:pointer-events-none disabled:opacity-45";
+
+function DreamPaperRow({
+  icon: Icon,
+  title,
+  detail,
+  children,
+}: {
+  icon: typeof Lock;
+  title: string;
+  detail: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-2.5 py-2">
+      <span
+        aria-hidden="true"
+        className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-foreground/80"
+      >
+        <Icon className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1 leading-tight">
+        <span className="block truncate text-[13px] font-semibold text-foreground">{title}</span>
+        <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">{detail}</span>
+      </span>
+      {children}
+    </div>
+  );
+}
 
 function dreamRulesPanelPlace(anchor: HTMLElement | null): CSSProperties | null {
   if (!anchor) return null;
@@ -256,7 +292,7 @@ function dreamRulesPanelPlace(anchor: HTMLElement | null): CSSProperties | null 
     DREAM_RULES_PANEL_EDGE,
     Math.min(box.right - width, window.innerWidth - width - DREAM_RULES_PANEL_EDGE),
   );
-  return { top: box.bottom + 8, left, width };
+  return { top: box.bottom + 8, left, width, background: "transparent" };
 }
 
 function defaultDreamRulesTemplate(language: "zh" | "en"): { readonly title: string; readonly body: string } {
@@ -297,9 +333,9 @@ function defaultDreamRulesTemplate(language: "zh" | "en"): { readonly title: str
 }
 
 /**
- * Anchored popover for the `Memory Dream` Flow header showing:
- * 1. The immutable, xMatrix-managed official baseline prompt (with read-only preview).
- * 2. The Space's additive custom Dream rules page (open, bind, create, or unlink).
+ * Anchored flat paper popover (`PaperPopover`) for the `Memory Dream` Flow
+ * header: zero Liquid Glass, zero backdrop blur, zero drop shadows, zero nested
+ * cards, and an in-flow flat page picker (no native `<select>`).
  */
 export function DreamRulesDialog({
   open,
@@ -329,11 +365,19 @@ export function DreamRulesDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [baselineOpen, setBaselineOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState("");
 
   const openPages = useMemo(
     () => pages.filter((page) => page.accessMode === "open"),
     [pages],
   );
+
+  const filteredPages = useMemo(() => {
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return openPages;
+    return openPages.filter((page) => (page.title || "Untitled").toLowerCase().includes(q));
+  }, [openPages, pickerQuery]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -350,7 +394,11 @@ export function DreamRulesDialog({
   }, onClose) : undefined), [anchor, onClose, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPickerOpen(false);
+      setPickerQuery("");
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -376,6 +424,7 @@ export function DreamRulesDialog({
     ?? null;
   const canManage = Boolean(dream?.canManageRules);
   const baselinePrompt = dream?.baselinePrompt ?? "";
+  const canPickExisting = canManage && (rulesPageId ? openPages.length > 1 : openPages.length > 0);
 
   async function bindRulesPage(nextPageId: string | null) {
     setSaving(true);
@@ -383,6 +432,8 @@ export function DreamRulesDialog({
     try {
       const updated = await pageApi.setDreamRulesPage(spaceId, token, nextPageId);
       setDream(updated);
+      setPickerOpen(false);
+      setPickerQuery("");
     } catch (err) {
       setError(userErrorMessage(err, "That didn't work"));
     } finally {
@@ -418,186 +469,232 @@ export function DreamRulesDialog({
       className={cn("xmatrix-app fixed z-[var(--z-popover)]", !place && "invisible")}
       style={place ?? undefined}
     >
-      <LiquidGlassCard
+      <PaperPopover
         role="dialog"
         aria-labelledby="dream-rules-title"
         data-testid="dream-rules-popover"
-        className="app-dialog-panel origin-top-right animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-4 text-foreground"
+        className="max-h-[calc(100dvh-6rem)] overflow-y-auto px-4 py-3.5 text-foreground"
       >
-        <div className="flex items-center justify-between gap-2 pb-2">
-          <h2 id="dream-rules-title" className="text-[14px] font-semibold">
-            {isZh ? "Memory Dream 提示词与规则" : "Memory Dream prompt & rules"}
-          </h2>
-          {loading && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />}
-        </div>
+        <h2 id="dream-rules-title" className="sr-only">
+          {isZh ? "Memory Dream 提示词与规则" : "Memory Dream prompt & rules"}
+        </h2>
 
         {/* Layer 1: Read-only Official Baseline */}
-        <div
-          data-testid="dream-baseline-section"
-          className="rounded-lg bg-foreground/[0.035] p-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-              <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>{isZh ? "官方基础提示词" : "Official baseline prompt"}</span>
-            </div>
-            <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-              {isZh ? "不可修改 · 只读" : "Read-only"}
-            </span>
-          </div>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
-            {isZh
-              ? "由 xMatrix 统一维护并持续更新，包含安全、隐私（不触碰 restricted 页）与治理页保护边界，用户不可修改或关闭。"
-              : "Managed and updated by xMatrix. This baseline prompt and its privacy, restricted-page isolation, and governance guardrails cannot be edited or disabled."}
+        <div data-testid="dream-baseline-section">
+          <p className="pb-0.5 text-[11px] font-semibold text-muted-foreground">
+            {isZh ? "基础提示词" : "Baseline prompt"}
           </p>
-          {baselinePrompt && (
-            <div className="mt-2">
+          <DreamPaperRow
+            icon={Lock}
+            title={isZh ? "官方基础提示词" : "Official baseline"}
+            detail={isZh
+              ? "xMatrix 维护，只读，含隐私与治理硬边界。"
+              : "Managed by xMatrix. Read-only privacy & governance guardrails."}
+          >
+            {baselinePrompt ? (
               <button
                 type="button"
                 data-testid="dream-baseline-toggle"
+                aria-expanded={baselineOpen}
+                className={DREAM_PAPER_SECONDARY_BUTTON}
                 onClick={() => setBaselineOpen((current) => !current)}
-                className="inline-flex items-center gap-1 text-[12px] font-medium text-foreground/80 hover:text-foreground"
               >
-                {baselineOpen ? (
-                  <ChevronUp className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="size-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {baselineOpen
-                    ? (isZh ? "收起官方基础提示词" : "Hide official baseline")
-                    : (isZh ? "查看官方基础提示词（只读）" : "View official baseline (read-only)")}
-                </span>
+                {baselineOpen ? (isZh ? "收起" : "Hide") : (isZh ? "查看" : "View")}
               </button>
-              {baselineOpen && (
-                <pre
-                  data-testid="dream-baseline-preview"
-                  className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-foreground/[0.04] p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 select-text"
-                >
-                  {baselinePrompt}
-                </pre>
-              )}
+            ) : loading ? (
+              <span className="shrink-0 text-[11.5px] text-muted-foreground">
+                {isZh ? "加载中…" : "Loading…"}
+              </span>
+            ) : null}
+          </DreamPaperRow>
+          {baselineOpen && baselinePrompt && (
+            <div className="mb-1 pl-[38px]">
+              <pre
+                data-testid="dream-baseline-preview"
+                className="max-h-56 overflow-auto whitespace-pre-wrap rounded-[8px] bg-foreground/[0.045] p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 select-text"
+              >
+                {baselinePrompt}
+              </pre>
             </div>
           )}
         </div>
 
+        <div className="my-2 h-px bg-foreground/[0.08]" role="separator" />
+
         {/* Layer 2: Additive Space Custom Rules */}
-        <div
-          data-testid="dream-custom-rules-section"
-          className="mt-3 rounded-lg bg-foreground/[0.035] p-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-              <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>{isZh ? "Space 自定义规则" : "Space custom rules"}</span>
-            </div>
-            <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-              {isZh ? "追加生效" : "Layers on top"}
-            </span>
-          </div>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
-            {isZh
-              ? "通过绑定一篇开放（open）Memory 页面追加本 Space 的自定义规则；自定义规则叠加在官方基础提示词之上，但不可覆盖隐私与治理硬边界。"
-              : "Add Space-specific preferences via an open Memory page. Custom rules layer on top of the official baseline and cannot override privacy or governance boundaries."}
+        <div data-testid="dream-custom-rules-section">
+          <p className="pb-0.5 text-[11px] font-semibold text-muted-foreground">
+            {isZh ? "Space 自定义规则" : "Space custom rules"}
           </p>
 
-          {rulesPageId ? (
-            <div className="mt-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-foreground/[0.04] px-2.5 py-2">
-                <span className="min-w-0 truncate text-[12.5px] font-medium">
-                  {rulesPageTitle || (isZh ? "已关联规则页" : "Linked rules page")}
-                </span>
-                <div className="flex shrink-0 items-center gap-1">
+          {loading && !dream ? (
+            <DreamPaperRow
+              icon={FileText}
+              title={isZh ? "自定义规则页" : "Custom rules page"}
+              detail={isZh ? "加载中…" : "Loading…"}
+            />
+          ) : rulesPageId ? (
+            <DreamPaperRow
+              icon={FileText}
+              title={rulesPageTitle || (isZh ? "已关联规则页" : "Linked rules page")}
+              detail={isZh
+                ? "叠加在基础提示词之上生效。"
+                : "Layers on top of the official baseline."}
+            >
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="dream-rules-open-page"
+                  className={DREAM_PAPER_SECONDARY_BUTTON}
+                  onClick={() => {
+                    onClose();
+                    onOpenPage(rulesPageId);
+                  }}
+                >
+                  <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+                  <span>{isZh ? "打开" : "Open"}</span>
+                </button>
+                {canManage && (
                   <button
                     type="button"
-                    data-testid="dream-rules-open-page"
-                    onClick={() => {
-                      onClose();
-                      onOpenPage(rulesPageId);
-                    }}
-                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-foreground hover:bg-muted"
+                    data-testid="dream-rules-unlink"
+                    disabled={saving}
+                    onClick={() => void bindRulesPage(null)}
+                    title={isZh ? "取消关联规则页" : "Unlink rules page"}
+                    aria-label={isZh ? "取消关联规则页" : "Unlink rules page"}
+                    className={DREAM_PAPER_QUIET_ICON}
                   >
-                    <ExternalLink className="size-3" aria-hidden="true" />
-                    <span>{isZh ? "打开编辑" : "Open"}</span>
+                    <X className="size-3.5" aria-hidden="true" />
                   </button>
-                  {canManage && (
+                )}
+              </div>
+            </DreamPaperRow>
+          ) : (
+            <DreamPaperRow
+              icon={FileText}
+              title={isZh ? "尚未关联规则页" : "No custom rules page"}
+              detail={canManage
+                ? (isZh
+                  ? "叠加在基础提示词之上，仅限开放页。"
+                  : "Add Space rules via an open page.")
+                : (isZh
+                  ? "仅管理员可绑定，也可在对话中说明偏好。"
+                  : "Only Space admins can link one; share preferences here.")}
+            >
+              {canManage && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  data-testid="dream-rules-create-page"
+                  className={DREAM_PAPER_PRIMARY_BUTTON}
+                  onClick={() => void createAndBindRulesPage()}
+                >
+                  <FilePlus2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{saving ? (isZh ? "创建中…" : "Creating…") : (isZh ? "创建" : "Create")}</span>
+                </button>
+              )}
+            </DreamPaperRow>
+          )}
+
+          {canPickExisting && (
+            <div className="flex flex-col gap-1.5 pl-[38px]">
+              {!pickerOpen ? (
+                <button
+                  type="button"
+                  data-testid="dream-rules-pick-page-toggle"
+                  disabled={saving}
+                  onClick={() => {
+                    setPickerQuery("");
+                    setPickerOpen(true);
+                  }}
+                  className="flex h-7 items-center gap-1.5 border-0! [box-shadow:none]! bg-transparent! text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-45"
+                >
+                  <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {rulesPageId
+                      ? (isZh ? "切换关联页面" : "Switch linked page")
+                      : (isZh ? "关联已有开放页面" : "Link an existing open page")}
+                  </span>
+                </button>
+              ) : (
+                <div data-testid="dream-rules-page-picker" className="flex flex-col gap-1">
+                  <div className="flex items-center gap-1">
+                    {openPages.length > 5 ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={pickerQuery}
+                        onChange={(event) => setPickerQuery(event.target.value)}
+                        placeholder={isZh ? "筛选开放页面…" : "Filter open pages…"}
+                        aria-label={isZh ? "筛选开放页面" : "Filter open pages"}
+                        className="h-7 min-w-0 flex-1 rounded-[7px] border-0! [box-shadow:none]! backdrop-blur-none! bg-foreground/[0.06]! px-2.5 text-[12.5px] text-foreground placeholder:text-muted-foreground outline-none focus:bg-foreground/[0.09]!"
+                      />
+                    ) : (
+                      <span className="min-w-0 flex-1 text-[11.5px] font-medium text-muted-foreground">
+                        {isZh ? "选择一篇开放页面" : "Choose an open page"}
+                      </span>
+                    )}
                     <button
                       type="button"
-                      data-testid="dream-rules-unlink"
-                      disabled={saving}
-                      onClick={() => void bindRulesPage(null)}
-                      title={isZh ? "取消关联规则页" : "Unlink rules page"}
-                      aria-label={isZh ? "取消关联规则页" : "Unlink rules page"}
-                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                    >
-                      <Unlink2 className="size-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              </div>
-              {canManage && openPages.length > 1 && (
-                <GlassSelect
-                  aria-label={isZh ? "切换关联的开放页面" : "Switch linked open page"}
-                  disabled={saving}
-                  value={rulesPageId}
-                  options={openPages.map((page) => ({
-                    value: page.pageId,
-                    label: page.title || "Untitled",
-                  }))}
-                  onChange={(nextId) => {
-                    if (nextId && nextId !== rulesPageId) void bindRulesPage(nextId);
-                  }}
-                />
-              )}
-            </div>
-          ) : (
-            <div className="mt-2.5 space-y-2">
-              {canManage ? (
-                <>
-                  <DialogButton
-                    tone="primary"
-                    busy={saving}
-                    icon={FilePlus2}
-                    data-testid="dream-rules-create-page"
-                    disabled={saving}
-                    onClick={() => void createAndBindRulesPage()}
-                    className="h-8 w-full text-[12.5px]"
-                  >
-                    <span>{isZh ? "创建并关联 Dream 规则页" : "Create & link Dream rules page"}</span>
-                  </DialogButton>
-                  {openPages.length > 0 && (
-                    <GlassSelect
-                      aria-label={isZh ? "或关联已有开放页面" : "Or link an existing open page"}
-                      disabled={saving}
-                      value=""
-                      placeholder={isZh ? "或关联一篇已有开放页面…" : "Or link an existing open page…"}
-                      options={openPages.map((page) => ({
-                        value: page.pageId,
-                        label: page.title || "Untitled",
-                      }))}
-                      onChange={(nextId) => {
-                        if (nextId) void bindRulesPage(nextId);
+                      aria-label={isZh ? "取消选择" : "Cancel"}
+                      onClick={() => {
+                        setPickerOpen(false);
+                        setPickerQuery("");
                       }}
-                    />
-                  )}
-                </>
-              ) : (
-                <p className="text-[12px] text-muted-foreground">
-                  {isZh
-                    ? "仅 Space 管理员可绑定规则页；你也可以直接在本 Flow 对话中说明整理偏好。"
-                    : "Only Space owners and admins can bind a custom rules page. You can still share preferences directly in this Flow."}
-                </p>
+                      className={DREAM_PAPER_QUIET_ICON}
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div
+                    role="listbox"
+                    aria-label={isZh ? "选择开放页面" : "Choose an open page"}
+                    className="flex max-h-44 flex-col overflow-y-auto"
+                  >
+                    {filteredPages.length > 0 ? filteredPages.map((page) => {
+                      const isSelected = page.pageId === rulesPageId;
+                      return (
+                        <button
+                          key={page.pageId}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          disabled={saving}
+                          data-testid={`dream-rules-page-option-${page.pageId}`}
+                          onClick={() => {
+                            if (isSelected) {
+                              setPickerOpen(false);
+                              return;
+                            }
+                            void bindRulesPage(page.pageId);
+                          }}
+                          className={cn(
+                            "-mx-2 flex h-7.5 shrink-0 items-center gap-2 rounded-[6px] border-0! [box-shadow:none]! bg-transparent! px-2 text-left text-[12.5px] transition-colors hover:bg-foreground/[0.06]! disabled:opacity-45",
+                            isSelected && "font-semibold text-foreground",
+                          )}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{page.title || "Untitled"}</span>
+                          {isSelected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                        </button>
+                      );
+                    }) : (
+                      <p className="py-1 text-[11.5px] text-muted-foreground">
+                        {isZh ? "没有匹配的开放页面" : "No matching open pages"}
+                      </p>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
           )}
         </div>
 
         {error && (
-          <p role="alert" className="mt-2.5 rounded-lg bg-destructive/10 px-2.5 py-1.5 text-[12px] text-destructive">
+          <p role="alert" className={cn("mt-1.5 pl-[38px] text-[11.5px] leading-snug", statusInkClass("alert"))}>
             {error}
           </p>
         )}
-      </LiquidGlassCard>
+      </PaperPopover>
     </div>,
     document.body,
   );
