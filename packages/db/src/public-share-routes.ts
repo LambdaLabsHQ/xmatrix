@@ -149,6 +149,28 @@ export async function buildPublicChannelEtag(input: PublicChannelEtagInput): Pro
   return `"f1-${digest.slice(0, 24)}"`;
 }
 
+function channelSpaceOwnershipFenceSql(kindParam: string, spaceParam: string, targetExpr: string): string {
+  return `(
+    ${kindParam} <> 'channel'
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM control.channel_space_routes AS cr
+        WHERE cr.channel_id = ${targetExpr}
+          AND (cr.state <> 'active' OR cr.space_id <> ${spaceParam})
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM control.channel_space_directory AS cd
+        WHERE cd.channel_id = ${targetExpr}
+          AND cd.space_id <> ${spaceParam}
+          AND NOT EXISTS (
+            SELECT 1 FROM control.channel_space_routes AS cr2
+            WHERE cr2.channel_id = cd.channel_id
+          )
+      )
+    )
+  )`;
+}
+
 /**
  * Global cross-shard directory for canonical public share links (`/p/<slug>-<publicId>`
  * and `/f/<slug>-<publicId>`). Routes an opaque `publicId` to `(spaceId, targetId)` in
@@ -301,23 +323,25 @@ export class PostgresPublicShareRouteDirectory {
 
       if (authTargetIds.length > 0) {
         const stale = await tx.query<QueryResultRow & { public_id: string; kind: PublicShareKind }>({
-          name: "public_share_route_sync_auth_prune_v1",
+          name: "public_share_route_sync_auth_prune_v2",
           text: `DELETE FROM control.public_share_routes AS r
-            USING unnest($2::text[], $3::text[]) AS v(target_id, public_id)
+            USING unnest($3::text[], $4::text[]) AS v(target_id, public_id)
             WHERE r.kind = $1
               AND r.target_id = v.target_id
               AND r.public_id <> v.public_id
+              AND ${channelSpaceOwnershipFenceSql("$1", "$2", "v.target_id")}
             RETURNING r.public_id, r.kind`,
-          values: [input.kind, authTargetIds, authPublicIds],
+          values: [input.kind, targetSpaceId, authTargetIds, authPublicIds],
           maxRows: Math.max(authTargetIds.length * 4, 16),
         });
         removedRows.push(...stale);
 
         const upserted = await tx.query<PublicShareRouteRow>({
-          name: "public_share_route_sync_auth_upsert_v1",
+          name: "public_share_route_sync_auth_upsert_v2",
           text: `INSERT INTO control.public_share_routes (public_id, kind, space_id, target_id, updated_at)
             SELECT v.public_id, $1, $2, v.target_id, $3
             FROM unnest($4::text[], $5::text[]) AS v(target_id, public_id)
+            WHERE ${channelSpaceOwnershipFenceSql("$1", "$2", "v.target_id")}
             ON CONFLICT (public_id) DO UPDATE
               SET space_id = EXCLUDED.space_id,
                   target_id = EXCLUDED.target_id,
@@ -331,7 +355,7 @@ export class PostgresPublicShareRouteDirectory {
 
       if (legacyTargetIds.length > 0) {
         const staleLegacy = await tx.query<QueryResultRow & { public_id: string; kind: PublicShareKind }>({
-          name: "public_share_route_sync_legacy_prune_v1",
+          name: "public_share_route_sync_legacy_prune_v2",
           text: `DELETE FROM control.public_share_routes AS src
             WHERE src.kind = $1
               AND src.space_id <> $2
@@ -342,6 +366,7 @@ export class PostgresPublicShareRouteDirectory {
                   AND dst.space_id = $2
                   AND dst.target_id = src.target_id
               )
+              AND ${channelSpaceOwnershipFenceSql("$1", "$2", "src.target_id")}
             RETURNING src.public_id, src.kind`,
           values: [input.kind, targetSpaceId, legacyTargetIds],
           maxRows: Math.max(legacyTargetIds.length * 4, 16),
@@ -349,10 +374,11 @@ export class PostgresPublicShareRouteDirectory {
         removedRows.push(...staleLegacy);
 
         const movedLegacy = await tx.query<PublicShareRouteRow>({
-          name: "public_share_route_sync_space_v1",
+          name: "public_share_route_sync_space_v2",
           text: `UPDATE control.public_share_routes
             SET space_id = $2, updated_at = $3
             WHERE kind = $1 AND target_id = ANY($4::text[]) AND space_id <> $2
+              AND ${channelSpaceOwnershipFenceSql("$1", "$2", "target_id")}
             RETURNING public_id, kind, space_id, target_id`,
           values: [input.kind, targetSpaceId, updatedAt, legacyTargetIds],
           maxRows: legacyTargetIds.length,

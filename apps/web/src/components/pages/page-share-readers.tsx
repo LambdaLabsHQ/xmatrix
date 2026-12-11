@@ -51,12 +51,27 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const snapshotTagRef = useRef(snapshotTag);
   snapshotTagRef.current = snapshotTag;
   const [pendingPub, setPendingPub] = useState<{
+    readonly spaceId: string;
+    readonly pageId: string;
     readonly baseTag: string;
     readonly published: boolean;
     readonly publicId: string | null;
     readonly publicSlug: string | null;
   } | null>(null);
-  const activePending = pendingPub && pendingPub.baseTag === snapshotTag ? pendingPub : null;
+  useEffect(() => {
+    setPendingPub((current) => (
+      current && (current.spaceId !== spaceId || current.pageId !== pageId || current.baseTag !== snapshotTag)
+        ? null
+        : current
+    ));
+  }, [spaceId, pageId, snapshotTag]);
+  const activePending =
+    pendingPub
+    && pendingPub.spaceId === spaceId
+    && pendingPub.pageId === pageId
+    && pendingPub.baseTag === snapshotTag
+      ? pendingPub
+      : null;
   const effectivePublishedProp = activePending ? activePending.published : published;
   const effectivePublicIdProp = activePending?.publicId ?? publicId ?? null;
   const effectivePublicSlugProp = activePending ? activePending.publicSlug : (publicSlug ?? null);
@@ -163,6 +178,8 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       queryClient.setQueryData(nextKey, merged);
     }
     setPendingPub({
+      spaceId,
+      pageId,
       baseTag,
       published: nextPublished,
       publicId: updated.publicId ?? resolvedPublicId ?? null,
