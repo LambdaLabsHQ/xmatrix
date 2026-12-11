@@ -1,3 +1,4 @@
+import { trimTrailingChar } from "@xmatrix/core-mbt";
 import {
   githubWorkflowRunFactOf,
   markdownToPageJson,
@@ -41,7 +42,7 @@ export function normalizeEmbedUrl(raw: string): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+    const pathname = trimTrailingChar(parsed.pathname, "/") || "/";
     return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
   } catch {
     return null;
