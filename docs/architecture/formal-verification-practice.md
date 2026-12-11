@@ -1,8 +1,54 @@
-# Formal Verification Practice & `packages/core-mbt` Audit
+# Formal Verification Practice & Dual Coverage Standard
 
-Formal verification in `xMatrix` is an engineering tool, not a badge. A proof only protects production if **the proved logic is non-trivial** and **production cannot bypass it**.
+Formal verification in `xMatrix` is an engineering tool, not a badge. A proof only protects production if **the proved logic is non-trivial**, **its assumptions are non-vacuous**, **its postconditions actually kill semantic faults**, and **production cannot bypass it**.
 
-## Three-Tier Verification Hierarchy
+---
+
+## Dual Coverage Philosophy (`Formal Verification ∪ Unit Testing`)
+
+`xMatrix` tracks **two complementary verification metrics** and their exact non-double-counted union (**Superimposed Coverage**, `F ∪ U`), ratcheted in `scripts/coverage-ratchet.json`:
+
+| Metric | Definition | North Star Target |
+| --- | --- | --- |
+| **Superimposed Coverage (`F ∪ U`)** | `(Formal_Verified_SLOC + Unit_Only_Covered_SLOC) / Total_Production_SLOC` | **80–90%** |
+| **Formal Verification Coverage (`F`)** | Depth (5-dimension FVC inside `packages/core-mbt`) × Breadth (`Formal_SLOC / Pure_Logic_SLOC`) | **70–80%** of pure domain & UI interaction logic |
+| **Unit Test Coverage (`U`)** | Native Node.js V8 line/function coverage (`NODE_V8_COVERAGE`) on non-formal packages, with full-repo denominator (unimported files count honestly as 0%) | Cover I/O boundaries, integration seams, and real-environment regressions |
+
+### Fail-Closed Formal Credit Rule
+Formally verified code receives **zero credit** in Superimposed Coverage unless ALL formal quality gates pass:
+1. `moon prove --deny-warn` succeeds for 100% of goals (Z3).
+2. Zero vacuous preconditions (`0 UNSAT` across Z3 SMT-LIB2 satisfiability checks).
+3. Zero trivial or unreachable-constant tautology postconditions.
+4. 100% return-struct field COI coverage (every field of every returned struct is constrained by `proof_ensure`).
+5. Zero drift between `.mbt` source and deterministic ESM output (`packages/core-mbt/generated/`).
+
+---
+
+## Five-Dimensional Formal Verification Coverage (FVC)
+
+Implemented by `scripts/formal-coverage.mjs` (`pnpm run coverage:formal`) and `scripts/formal-mutation-coverage.mjs` (`pnpm run coverage:formal:mutation`):
+
+1. **Contract Completeness & Cone of Influence (COI)**
+   - **Functional Contract Rate**: percentage of proved functions with non-tautological `proof_ensure` clauses and zero unconstrained return-struct fields.
+   - **Return-Struct Field COI**: percentage of output struct fields explicitly constrained by at least one `proof_ensure` (**required: 100%**).
+   - **Parameter COI**: percentage of input parameters participating in `proof_require` / `proof_ensure`.
+2. **Precondition Non-Vacuity (`Vacuity Check` via Z3)**
+   - Translates every function's `proof_require` conjunction into SMT-LIB2 and verifies `∃ inputs. proof_require(inputs)` is `SAT` in a single batched `z3 -in` invocation (`<100ms`). Any `UNSAT` precondition fails closed immediately.
+3. **Witness Reachability Coverage (`Cover / Branch Witness`)**
+   - Runs `moon test --enable-coverage` + `moon coverage report -f summary` (`packages/core-mbt/mbt/core_test.mbt`) to prove concrete execution paths reach proved branches and zero modules sit at `0%` witness coverage.
+4. **Production Wiring Coverage (`No Orphan Proofs`)**
+   - Classifies every `#export_name` in `packages/core-mbt/mbt/*.mbt` into:
+     - **Wired to Production**: re-exported in `packages/core-mbt/src/index.ts` and called by production TS/TSX.
+     - **Internal Core Helper**: called by other wired `.mbt` functions.
+     - **Theorem Lemma**: relational/conservation/hyperproperty proof lemma (`*_holds`, `*_delta`, `*_is_exclusive`, `*_beats_*`, or `/// @formal-theorem`).
+     - **Orphan Export**: unreferenced export ratcheted so zero new orphans can be introduced.
+5. **Mutation-Based Formal Coverage (`Formal Mutation Kill Rate`)**
+   - Deterministically mutates executable function bodies (`<`↔`<=`, `>`↔`>=`, `==`↔`!=`, `&&`↔`||`, `true`↔`false`) while keeping `where { proof_require / proof_ensure }` specs intact, slices minimal transitive `.mbt` module closures, and runs `moon prove` in parallel isolated sandboxes.
+   - **KILLED** means Z3 rejected the fault (the spec caught the bug); **SURVIVED** surfaces either an equivalent boundary mutant or a real spec blind spot.
+
+---
+
+## Verification Hierarchy
 
 Always solve a correctness or safety requirement at the **highest (strongest) tier first**:
 
@@ -11,36 +57,62 @@ Before writing any Z3 theorem, remove bypasses structurally:
 1. **Single authoritative write/capability boundary**: Enforce admission, authorization, and mutation invariants inside the single persistence or capability owner (for example, `packages/hub/src/postgres-message-authority.ts` for all Channel message appends and edits), never only in outer HTTP/WS routes that internal adapters or future callers can bypass.
 2. **Cross-language Single Source of Truth (SSOT)**: Shared syntax, retired rules, and control verb allowlists live in one machine-readable JSON contract in `packages/protocol/src/` (such as `message-interaction-grammar.json` and `channel-control-contract.json`) consumed by TypeScript, embedded into Rust (`include_str!`), and validated against Agent runtime prompts and skills in CI.
 
-### Tier 2 — Non-Trivial Formal Core in MoonBit + Z3 (`packages/core-mbt`)
+### Tier 2 — Executable Formally Verified Core in MoonBit + Z3 (`packages/core-mbt`)
 Use MoonBit `proof_require` / `proof_ensure` + Z3 (`pnpm run moon:check`) strictly for **non-trivial pure cores** invoked on an owning boundary:
-- Multi-branch state-transition algebras (`collaborator_slot_transition`, `collaborator_birthplace_sync_plan`, `collaborator_birthplace_edit_dispatch`, `authority_mutation_policy`, `block_placement`, `block_session`, `quota_retry_machine`, `agent_turn_retry`).
-- Arithmetic, clamping, monotonicity, and layout invariants (`scroll_anchor`, `table_scroll_and_cursor`, `routing_quota`, `history_window`, `message_position`, `selection_range`).
-- Algebraic conservation and replay-safety invariants (`tail_contiguity`, `draft_algebra`, `page_diff_algebra`, `cache_switch_algebra`, `quota_handoff`, `presence_merge`, `attention`).
+- Multi-branch state-transition algebras (`collaborator_reconcile`, `authority_mutation_policy`, `block_placement`, `block_session`, `quota_retry_machine`, `agent_turn_retry`, `memory_dream_policy`, `memory_anti_bloat`).
+- UI interaction, layout, and unidirectional flow algebras (`scroll_anchor`, `table_scroll_and_cursor`, `cursor_layout`, `selection_range`, `channel_edit_layout`, `mobile_dock_exclusivity`, `unidirectional_ifc`, `live_insert_owner`, `live_media_buffer`).
+- Algebraic conservation and replay-safety invariants (`tail_contiguity`, `draft_algebra`, `page_diff_algebra`, `cache_switch_algebra`, `quota_handoff`, `presence_merge`, `attention`, `eval_trace`).
 - Loop invariants, UTF-16 index bounds, and termination proofs (`text_scan`).
 
 #### Prohibited Anti-Patterns (Verification Theater)
-Enforced automatically by `pnpm run check:formal-hygiene` (`scripts/check-formal-verification-hygiene.mjs`):
-1. **Unreachable-constant tautology proofs**: Writing `proof_ensure: result => result != K` when literal `K` never even appears as a possible return value in the function body.
-2. **Hardcoded constant-field tautologies**: Returning `{ flag: false }` on every branch and proving `proof_ensure: out => !out.flag`.
-3. **Constant-literal oracle calls**: Calling a `@xmatrix/core-mbt` export from production TypeScript with only hardcoded constant arguments (e.g. `foo({ surface: "x", canWrite: true })`). That is `if (true)` / `if (false)` dressed up as a Z3 call.
-4. **Bypassable policy oracles**: Adding an optional MoonBit boolean/int lookup function when callers can still perform the forbidden side effect without calling it. Enforce at the Tier 1 owning boundary instead.
+Enforced automatically by `pnpm run check:formal-hygiene` (`scripts/check-formal-verification-hygiene.mjs`) and `pnpm run check:formal-coverage` (`scripts/formal-coverage.mjs --check-ratchet`):
+1. **Unreachable-constant tautology proofs**: Writing `proof_ensure: result => result != K` when literal `K` never appears in the function body.
+2. **Trivial tautology postconditions**: Writing `proof_ensure: res => res || !res`, `res => !res || res`, `res => true`, or `res => res == res`.
+3. **Unconstrained return-struct fields**: Returning a struct whose fields are omitted from `proof_ensure`.
+4. **Vacuous preconditions**: Writing contradictory `proof_require` clauses (`UNSAT` in Z3).
+5. **Constant-literal oracle calls**: Calling a `@xmatrix/core-mbt` export from production TypeScript with only hardcoded constant arguments.
+6. **Bypassable policy oracles**: Adding an optional MoonBit boolean/int lookup when callers can still perform the forbidden side effect without calling it.
 
-### Tier 3 — Structural Boundary Gates (CI)
-CI static gates (`scripts/check-declarative-control-invariants.mjs`, `scripts/check-formal-verification-hygiene.mjs`, `scripts/check-reachability.mjs`) guard **unbypassable structural invariants**:
-- Only the declared single persistence authority (`postgres-message-authority.ts`) may call `PostgresMessageRepository.append` or `edit`, and it must run admission before committing.
-- Cross-language SSOT parity across `packages/protocol`, `packages/cli-rs`, and Agent prompts/skills.
-- Zero verification-theater anti-patterns in `packages/core-mbt` and its production callers.
+### Tier 3 — Unit & Integration Coverage + Structural Boundary Gates (CI)
+- **Fast PR CI gates** (`scripts/ci.mjs` & `scripts/verify-moonbit.mjs`):
+  - `pnpm run check:formal-hygiene` + `pnpm run check:formal-coverage` run in parallel on `nodeStaticStages` (`<1s`).
+  - `pnpm run moon:check` (Turbo-cached) runs `moon check --deny-warn`, `moon test --enable-coverage`, `moon prove --deny-warn`, Z3 precondition non-vacuity, struct COI, witness branch ratchet, and zero-drift ESM check.
+- **Nightly / On-Demand Dual & Mutation Coverage** (`.github/workflows/formal-dual-coverage.yml`, zero PR CI cost):
+  - `pnpm run coverage:dual` (`--fast` or `--full`, `--markdown`, `--json`, `--check-ratchet`) publishes the full `Formal ∪ Unit` breakdown to GitHub Step Summary.
+  - `pnpm run coverage:formal:mutation` (`--module <name>`, `--sample <N>`, `--all`, `--jobs <J>`) reports the Z3 formal mutation kill rate and surviving mutants.
 
 ---
 
-## Full Audit of `packages/core-mbt/mbt/` (45 Modules, 2026-12-05)
+## Measured Baseline (2026-12-11) & Roadmap to 80–90% Superimposed Coverage
 
-### A. Removed Verification Theater (Refactored to Tier 1 Boundaries)
-| Module / Functions | Diagnosis | Replacement |
-| --- | --- | --- |
-| `collaborator_reconcile.mbt`: `collaborator_ui_control_channel`, `collaborator_chat_control_policy`, `collaborator_message_admission_policy`, `collaborator_agent_control_channel`, `collaborator_usage_limit_handoff_channel` | Returned `0/1` while proving `result != 2`/`!= 3`; hardcoded `allow_imperative_exec: false`; invoked with constant literals in Web/Hub; bypassed by outer routes & Rust CLI. | Removed from `core-mbt`. Enforced unbypassably inside `packages/hub/src/postgres-message-authority.ts` (`postgresMessageAppend` & `postgresMessageMutation`) + cross-language SSOT `packages/protocol/src/channel-control-contract.json` + direct typed guards. |
+### Verified Baseline
+- **Formal Verification Depth (`packages/core-mbt`, 58 modules / 340 Z3 goals)**:
+  - Functional Contract Rate: **100%** (`340/340`, `0` tautology postconditions)
+  - Return-Struct Field COI: **100%** (`245/245`)
+  - Parameter COI: **92.0%** (`1,154/1,255`)
+  - Z3 Precondition Non-Vacuity: **179/179 SAT (`0 UNSAT`)**
+  - Public Function Witnesses (`core_test.mbt`): **100%** (`317/317`)
+  - Witness Branch Coverage (`moon coverage`): **79.7%** (`1,795/2,251`, `0` modules at 0%)
+  - Formal Mutation Kill Rate (stratified 20-mutant sample): **80.0% raw (`16/20`; `16/16 = 100%` of non-equivalent mutants killed by Z3; remaining 4 were equivalent `<`↔`<=` zero-clamp boundaries)**
+  - Production Wiring: `265` wired + `9` internal helpers + `11` theorem lemmas, `32` legacy unhooked exports (ratcheted `≤32`)
+- **Dual / Superimposed Coverage (`pnpm run coverage:dual --fast`, excluding Hub suite)**:
+  - **Superimposed (`F ∪ U`)**: **28.5%** (`106,214 / 372,074` SLOC across repo; **39.4%** across executed packages)
+  - **Formal Verification Share**: **3.4%** whole-repo (`12,604` SLOC), **9.4%** of pure algorithmic domain (`12,604 / 133,546` SLOC)
+  - **Unit Test V8 Coverage (fast suites)**: `@xmatrix/protocol` **80.6%**, `@xmatrix/billing` **93.7%**, `@xmatrix/billing-official` **53.2%**, `@xmatrix/db` **39.1%**, `@xmatrix/decision-model` **76.3%**, `@xmatrix/web` **30.0%**, `@xmatrix/desktop` **26.7%**, `@xmatrix/chrome-extension` **25.6%** (`@xmatrix/hub` runs in `--full` mode).
 
-### B. Genuine Non-Trivial Formal Cores (Kept in `packages/core-mbt`)
-- **Loop / Termination / Bounds**: `text_scan.mbt` (72 loop/invariant annotations), `table_scroll_and_cursor.mbt` (10), `scroll_anchor.mbt` (3), `live_insert_owner.mbt` (5), `live_media_buffer.mbt` (4), `norn_request_policy.mbt` (4), `device_and_page_policy.mbt` (4), `cache_switch_algebra.mbt` (4), `authority_mutation_policy.mbt` (3), `quota_retry_machine.mbt` (2), `agent_turn_retry.mbt`, `history_window.mbt`, `marked_channel_admission.mbt`, `problem_surface.mbt`, `quota_handoff.mbt`, `tail_contiguity.mbt`.
-- **State-Transition & Conservation Algebras**: `collaborator_reconcile.mbt` (`collaborator_slot_transition`, `collaborator_birthplace_sync_plan`, `collaborator_birthplace_edit_dispatch`, `collaborator_inline_should_reconcile`, `connector_edit_should_replay`), `attention.mbt`, `block_placement.mbt`, `block_session.mbt`, `client_compat.mbt`, `cursor_layout.mbt`, `daemon_lifecycle_fence.mbt`, `draft_algebra.mbt`, `github_fact.mbt`, `hub_access_policy.mbt`, `image_viewer.mbt`, `launch_intent.mbt`, `launch_ranking.mbt`, `live_block_draft.mbt`, `live_stream_state.mbt`, `message_position.mbt`, `page_diff_algebra.mbt`, `pr_lifecycle.mbt`, `presence_merge.mbt`, `quota_probe.mbt`, `retry_and_position.mbt`, `routing_quota.mbt`, `selection_range.mbt`, `startup_failure_policy.mbt`.
-- **Watchlist (Thin Policy Helpers — Do Not Expand into Policy Oracles)**: `activity_presence.mbt`, `cache_admission.mbt`, `page_and_github_policy.mbt`, `space_policy.mbt`, and test-only CSS rank helpers in `channel_edit_layout.mbt` (`css_cascade_priority`, `css_edit_override_beats_prosemirror`, `css_utilities_beat_base_prosemirror`). Keep them strictly bounded; any future work on these domains should consolidate invariants into their owning Tier 1 boundary rather than adding new 2-line boolean oracles.
+### Phased Roadmap to North Star (`80–90%` Superimposed, `70–80%` Formal of Pure Logic)
+1. **Phase 1 (Complete — Ratchet Foundation)**: 5-dimension FVC, Z3 vacuity check, mutation kill rate engine, V8 Dual Coverage (`F ∪ U`), CI gates, 100% struct COI, 0 tautologies, 100% public witness functions.
+2. **Phase 2 (Target: `45–55%` Formal of Pure Logic, `60–70%` Superimposed)**: Extract the highest-leverage pure state-transition & parsing cores into `packages/core-mbt` and wire them on owning boundaries:
+   - Hub pure cores: `channel-block-session.ts` (3.6K SLOC), `postgres-message-authority.ts` (2.7K SLOC), `channel-messages.ts` (1.8K SLOC), `norn-host.ts` / `norn-programs.ts` (2.1K SLOC), `channel-collaborators-reconcile.ts` (1.0K SLOC), `live-output-watches.ts` (0.9K SLOC).
+   - Protocol pure cores: `collaborator-declaration.ts` (1.4K SLOC) and remaining parser/contract reducers.
+   - Web pure interaction/layout cores: `mention-complete.ts` (1.1K SLOC), `agent-trace-stream.ts` (0.9K SLOC), and pure editor/document state reducers.
+   - Raise `core-mbt` witness branch coverage to `≥90%` and burn down legacy orphan exports to `0`.
+3. **Phase 3 (North Star: `70–80%` Formal of Pure Logic, `80–90%` Superimposed)**: Keep all I/O, persistence, transport, and React rendering shells thin and covered by fast V8-measured unit tests while maintaining `≥95%` non-equivalent formal mutation kill rate and `≤60s` PR CI.
+
+---
+
+## Historical Audit Notes (`packages/core-mbt/mbt/`)
+
+- **Removed Verification Theater (2026-12-05)**: `collaborator_reconcile.mbt` fake 0/1 oracles (`collaborator_ui_control_channel`, `collaborator_chat_control_policy`, `collaborator_message_admission_policy`, `collaborator_agent_control_channel`, `collaborator_usage_limit_handoff_channel`) were removed and replaced by unbypassable Tier 1 enforcement in `packages/hub/src/postgres-message-authority.ts` + `packages/protocol/src/channel-control-contract.json`.
+- **Removed Tautologies & Unconstrained Struct Fields (2026-12-11)**: Replaced all 18 `res => res || !res` tautology postconditions (`text_scan.mbt` ×17, `table_scroll_and_cursor.mbt` ×1) with genuine functional postconditions, constrained all 3 remaining return-struct COI gaps (`attention_decide_focus.since`, `scroll_plan_reading_compensate_x10.capture_after`, `ifc_ime_reduce.{next_session_id, next_session_committed}`), and eliminated all 0%-witness modules (`eval_trace.mbt`, `memory_anti_bloat.mbt`, `memory_dream_policy.mbt`).
+- **Watchlist (Thin Policy Helpers — Do Not Expand into Policy Oracles)**: `activity_presence.mbt`, `cache_admission.mbt`, `page_and_github_policy.mbt`, `space_policy.mbt`, and CSS rank lemmas in `channel_edit_layout.mbt`. Keep them strictly bounded; consolidate future invariants at owning Tier 1 boundaries rather than adding 2-line boolean oracles.

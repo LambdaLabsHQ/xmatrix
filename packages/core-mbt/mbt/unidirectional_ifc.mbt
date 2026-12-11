@@ -240,6 +240,16 @@ pub fn ifc_ime_reduce(
   proof_ensure: out => !(event_kind == 3) || (!out.emit_write && out.next_phase == 0 && !out.next_has_candidate),
   proof_ensure: out => !(event_kind == 5 && !has_user_focus_gesture) || !out.emit_write,
   proof_ensure: out => !session_committed || !out.emit_write,
+  // Session ID is strictly monotonic and advances by 1 iff a trusted composition_start opens a new session.
+  proof_ensure: out => if event_kind == 0 && is_trusted {
+    out.next_session_id == session_id + 1 && !out.next_session_committed
+  } else {
+    out.next_session_id == session_id
+  },
+  // Any non-compositionstart write emission permanently marks the current session committed.
+  proof_ensure: out => !(out.emit_write && event_kind != 0) || out.next_session_committed,
+  // Cancel always resets session_committed for a clean idle session.
+  proof_ensure: out => !(event_kind == 3) || !out.next_session_committed,
 } {
   if event_kind == 0 {
     if !is_trusted {

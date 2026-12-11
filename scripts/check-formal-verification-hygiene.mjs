@@ -23,15 +23,61 @@ import { stripComments, walkFiles } from "./check-declarative-control-invariants
 const SKIP_DIRS = new Set(["node_modules", "dist", "generated", "_build", ".next"]);
 
 /**
- * Scan one MoonBit `.mbt` source file for unreachable-constant tautology proofs.
+ * Detect trivial tautology postconditions such as `res => res || !res`, `res => !res || res`,
+ * `res => true`, or `res => res == res`.
+ */
+export function isTautologyEnsureExpr(ensureExpr) {
+  const arrow = ensureExpr.match(/^([a-zA-Z0-9_]+)\s*=>\s*([\s\S]+)$/u);
+  if (!arrow) return false;
+  const param = arrow[1];
+  const body = arrow[2].replace(/\s+/gu, " ").trim();
+  if (body === "true") return true;
+  if (body === `${param} || !${param}` || body === `!${param} || ${param}`) return true;
+  if (body === `(${param} || !${param})` || body === `(!${param} || ${param})`) return true;
+  if (body === `${param} == ${param}`) return true;
+  return false;
+}
+
+/**
+ * Extract top-level `proof_require:` / `proof_ensure:` clauses inside a `where { ... }` block.
+ */
+export function extractWhereClauses(whereBody) {
+  const clauses = [];
+  const headerRe = /\b(proof_require|proof_ensure|proof_invariant|proof_yield)\s*:/gu;
+  const matches = [...whereBody.matchAll(headerRe)];
+  for (let i = 0; i < matches.length; i += 1) {
+    const kind = matches[i][1];
+    const start = matches[i].index + matches[i][0].length;
+    const end = i + 1 < matches.length ? matches[i + 1].index : whereBody.length;
+    let raw = whereBody.slice(start, end).trim();
+    if (raw.endsWith(",")) raw = raw.slice(0, -1).trim();
+    clauses.push({ kind, expr: raw });
+  }
+  return clauses;
+}
+
+/**
+ * Scan one MoonBit `.mbt` source file for:
+ *   1. Unreachable-constant tautology proofs (`result != K` where `K` never appears in body).
+ *   2. Trivial tautology postconditions (`res => res || !res`, `res => true`, `res => res == res`).
+ *   3. Return struct fields completely unconstrained by any `proof_ensure` (when `structFieldsMap` is given).
  * Returns human-readable violation strings.
  */
-export function scanMoonBitFormalHygiene(source, relPath = "module.mbt") {
+export function scanMoonBitFormalHygiene(source, relPath = "module.mbt", structFieldsMap = null) {
   const violations = [];
-  const fnRe = /\bpub\s+fn\s+([a-zA-Z0-9_]+)\s*\([\s\S]*?\)\s*->\s*[^\n{]+\s*where\s*\{/gu;
+  const localStructs = structFieldsMap ?? new Map();
+  if (!structFieldsMap) {
+    for (const sm of source.matchAll(/\bpub(?:\(all\))?\s+struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gu)) {
+      const fields = [...sm[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:/gmu)].map((fm) => fm[1]);
+      localStructs.set(sm[1], fields);
+    }
+  }
+
+  const fnRe = /\b(?:pub\s+)?fn\s+([a-zA-Z0-9_]+)\s*\([\s\S]*?\)\s*->\s*([A-Za-z0-9_[\]]+)\s*where\s*\{/gu;
   let match;
   while ((match = fnRe.exec(source)) !== null) {
     const fnName = match[1];
+    const returnType = match[2].trim();
     const whereStart = match.index + match[0].length;
     const whereEnd = findMatchingDelimiter(source, whereStart - 1, "{", "}", "\"");
     if (whereEnd === -1) continue;
@@ -42,13 +88,23 @@ export function scanMoonBitFormalHygiene(source, relPath = "module.mbt") {
 
     const whereClause = stripComments(source.slice(whereStart, whereEnd));
     const body = stripComments(source.slice(bodyOpen + 1, bodyEnd));
+    const ensures = extractWhereClauses(whereClause)
+      .filter((c) => c.kind === "proof_ensure")
+      .map((c) => c.expr);
 
-    for (const ensureMatch of whereClause.matchAll(/proof_ensure\s*:\s*([a-zA-Z0-9_]+)\s*=>\s*([^,\n]+)/gu)) {
-      const param = ensureMatch[1];
-      const expr = ensureMatch[2];
+    for (const expr of ensures) {
+      if (isTautologyEnsureExpr(expr)) {
+        violations.push(
+          `${relPath}:${fnName}: trivial tautology postcondition \`${expr.replace(/\s+/gu, " ").trim()}\` — replace with a non-trivial functional contract.`,
+        );
+      }
+      const arrow = expr.match(/^([a-zA-Z0-9_]+)\s*=>\s*([\s\S]+)$/u);
+      if (!arrow) continue;
+      const param = arrow[1];
+      const pred = arrow[2];
       // Check `param != K` where K is a non-negative integer literal never present in body.
       const neqRe = new RegExp(`\\b${param}\\s*!=\\s*(\\d+)\\b`, "gu");
-      for (const neq of expr.matchAll(neqRe)) {
+      for (const neq of pred.matchAll(neqRe)) {
         const literal = neq[1];
         if (!new RegExp(`(?<![a-zA-Z0-9_.])${literal}(?![a-zA-Z0-9_.])`, "u").test(body)) {
           violations.push(
@@ -57,11 +113,23 @@ export function scanMoonBitFormalHygiene(source, relPath = "module.mbt") {
         }
       }
     }
+
+    if (ensures.length > 0 && localStructs.has(returnType)) {
+      const allEnsureText = ensures.join("\n");
+      const missingFields = localStructs
+        .get(returnType)
+        .filter((fld) => !new RegExp(`\\.${fld}\\b`, "u").test(allEnsureText));
+      if (missingFields.length > 0) {
+        violations.push(
+          `${relPath}:${fnName}: return struct \`${returnType}\` leaves field(s) [${missingFields.join(", ")}] completely unconstrained by proof_ensure (COI gap).`,
+        );
+      }
+    }
   }
   return violations;
 }
 
-function findMatchingDelimiter(text, openIdx, openChar, closeChar, quotes) {
+export function findMatchingDelimiter(text, openIdx, openChar, closeChar, quotes) {
   let depth = 0;
   let quote = null;
   let escaped = false;
@@ -179,26 +247,38 @@ export function scanTsConstantOracleCalls(source, relPath = "file.ts") {
   return violations;
 }
 
+export function isProductionSourceCandidate(name, full, extRe = /\.(?:ts|tsx)$/u) {
+  return (
+    extRe.test(name) &&
+    !/\.(?:test|spec|d)\./u.test(name) &&
+    !full.includes("/test/") &&
+    !full.includes("/tests/") &&
+    !full.includes("/e2e/")
+  );
+}
+
 export function scanRepoFormalVerificationHygiene(repoRoot) {
   const violations = [];
   const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
-  for (const full of walkFiles(mbtDir, (name) => name.endsWith(".mbt") && name !== "core_test.mbt", SKIP_DIRS).sort()) {
-    const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
-    violations.push(...scanMoonBitFormalHygiene(fs.readFileSync(full, "utf8"), rel));
+  const mbtFiles = walkFiles(mbtDir, (name) => name.endsWith(".mbt") && name !== "core_test.mbt", SKIP_DIRS).sort();
+  const sources = mbtFiles.map((full) => ({
+    rel: path.relative(repoRoot, full).replace(/\\/gu, "/"),
+    src: fs.readFileSync(full, "utf8"),
+  }));
+  const structFieldsMap = new Map();
+  for (const { src } of sources) {
+    for (const sm of src.matchAll(/\bpub(?:\(all\))?\s+struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gu)) {
+      const fields = [...sm[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:/gmu)].map((fm) => fm[1]);
+      structFieldsMap.set(sm[1], fields);
+    }
+  }
+  for (const { rel, src } of sources) {
+    violations.push(...scanMoonBitFormalHygiene(src, rel, structFieldsMap));
   }
 
   for (const root of ["packages", "apps"]) {
     const dir = path.join(repoRoot, root);
-    const tsFiles = walkFiles(
-      dir,
-      (name, full) =>
-        /\.(?:ts|tsx)$/u.test(name) &&
-        !/\.(?:test|spec|d)\./u.test(name) &&
-        !full.includes("/test/") &&
-        !full.includes("/tests/") &&
-        !full.includes("/e2e/"),
-      SKIP_DIRS,
-    );
+    const tsFiles = walkFiles(dir, (name, full) => isProductionSourceCandidate(name, full), SKIP_DIRS);
     for (const full of tsFiles.sort()) {
       const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
       violations.push(...scanTsConstantOracleCalls(fs.readFileSync(full, "utf8"), rel));

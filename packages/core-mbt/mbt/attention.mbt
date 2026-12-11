@@ -165,6 +165,17 @@ pub fn attention_decide_focus(
   } else {
     !res.keep_waiting_on
   },
+  proof_ensure: res => if res.action == 0 {
+    res.since == now_ms
+  } else if res.action == 1 {
+    res.since == prev_since
+  } else if res.action == 2 {
+    res.since >= 0L && res.since <= now_ms
+  } else if has_explicit_since {
+    res.since >= 0L && res.since <= now_ms
+  } else {
+    res.since == now_ms || res.since == prev_since
+  },
 } {
   let prev_busy = prev_verb >= 3 && prev_verb <= 6
   if soft_read &&
