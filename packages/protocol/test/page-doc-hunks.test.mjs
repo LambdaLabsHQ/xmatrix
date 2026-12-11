@@ -52,3 +52,25 @@ test("a document with nothing suggested has nothing to take", () => {
   const doc = markdownToPageDoc("# Plan\n\nShip it.\n");
   assert.deepEqual(pageDocHunks(doc, markdownToPageDoc("# Plan\n\nShip it.\n")), []);
 });
+
+test("prefix and suffix pruning preserves exact offsets deep in large documents and at boundaries", () => {
+  const sections = Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1} stays unchanged.`);
+  const baseMd = `# Title\n\n${sections.join("\n\n")}\n`;
+  const edited = [...sections];
+  edited[55] = "Paragraph 56 changed inline words.";
+  const liveMd = `# Title\n\n${edited.join("\n\n")}\n`;
+
+  const liveDoc = markdownToPageDoc(liveMd);
+  const baseDoc = markdownToPageDoc(baseMd);
+  const hunks = pageDocHunks(liveDoc, baseDoc);
+  assert.equal(hunks.length, 1);
+  const addedText = hunks[0].changes
+    .filter((change) => change.kind === "added")
+    .map((change) => liveDoc.textBetween(change.from, change.to))
+    .join(" ");
+  assert.ok(addedText.includes("changed inline words"));
+
+  // Boundary insertion at start and deletion at end
+  assert.equal(taking("# A\n\nB\n", "# Pre\n\n# A\n\nB\n", [0]).markdown, "# Pre\n\n# A\n\nB\n");
+  assert.equal(taking("# A\n\nB\n\nTail\n", "# A\n\nB\n", [0]).markdown, "# A\n\nB\n");
+});

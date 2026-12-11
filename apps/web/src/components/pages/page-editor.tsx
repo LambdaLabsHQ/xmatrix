@@ -3,7 +3,7 @@
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
 import {
-  pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
+  markdownToPageDoc, pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
   Code2, FileCode2, ImagePlus, Heading1, Heading2, Heading3,
@@ -31,6 +31,7 @@ import {
 } from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { remoteChangesKey } from "@/components/document/document-editor-plugins";
 import {
   createDocumentImeGuard,
@@ -86,7 +87,7 @@ import {
   takeSuggestion, type PageSuggestion, type SuggestionsReport,
 } from "./page-suggestions";
 import {
-  pageRecentDiff, recentDiffKey, showRecentDiff, stepRecentDiff,
+  ensureRecentDiffScrolled, pageRecentDiff, recentDiffKey, showRecentDiff, stepRecentDiff,
   type RecentDiffControl, type RecentDiffReport,
 } from "./page-recent-diff";
 import {
@@ -443,6 +444,10 @@ export interface PageEditorProps {
   suggestionControl?: MutableRefObject<SuggestionControl | null>;
   /** Baseline markdown body to diff against inline in the live document; null disables the overlay. */
   recentDiffBaseline?: string | null;
+  /** Active hunk index carried over from `PageDocumentStatic` when swapping into the live editor. */
+  recentDiffInitialIndex?: number;
+  /** True when `PageDocumentStatic` already positioned the viewport on the active diff hunk. */
+  recentDiffSkipInitialScroll?: boolean;
   /** Reports total inline diff hunks and the active hunk index. */
   onRecentDiff?: (report: RecentDiffReport) => void;
   /** Lets the top-right diff stepper step up/down through inline diffs in the live document. */
@@ -475,12 +480,29 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   onFocusConversation, inlineComments,
   onAnchorOffsets, cursorPresence, cursorFace, onReady,
   suggestions = null, onSuggestions, suggestionControl,
-  recentDiffBaseline = null, onRecentDiff, recentDiffControl,
+  recentDiffBaseline = null, recentDiffInitialIndex = 0, recentDiffSkipInitialScroll = false, onRecentDiff, recentDiffControl,
   readGitHubFile, references, completion, placeholder, mediaUrl,
   uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick }: PageEditorProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const documentSessionPool = useDocumentSessionPool();
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const parseRecentDiffDocRef = useRef((source: string) =>
+    documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source));
+  parseRecentDiffDocRef.current = (source: string) =>
+    documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source);
+  const recentDiffInitRef = useRef({
+    baseline: recentDiffBaseline,
+    initialCurrent: recentDiffInitialIndex,
+    skipInitialScroll: recentDiffSkipInitialScroll,
+  });
+  recentDiffInitRef.current = {
+    baseline: recentDiffBaseline,
+    initialCurrent: recentDiffInitialIndex,
+    skipInitialScroll: recentDiffSkipInitialScroll,
+  };
   const onAgentCursorClickRef = useRef(onAgentCursorClick);
   onAgentCursorClickRef.current = onAgentCursorClick;
   const localCursorSyncRef = useRef<(() => void) | null>(null);
@@ -1045,7 +1067,10 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         onMediaFailure: setMediaFailure,
         openCommentIds: () => openCommentIdsRef.current,
         extraPlugins: [pageInlineCommentsPlugin(() => inlineCommentDecorationsRef.current)],
-      }), pageSuggestions(() => suggestionReport.current), pageRecentDiff(() => recentDiffReport.current)] }),
+      }), pageSuggestions(() => suggestionReport.current), pageRecentDiff(() => recentDiffReport.current, {
+        parseDoc: () => parseRecentDiffDocRef.current,
+        isVisible: () => visibleRef.current,
+      })] }),
       nodeViews: nodeViews(() => media.current.url
         ? { url: media.current.url, local: (file) => localMedia.get(file) } : undefined),
       editable: () => editable.current,
@@ -1186,6 +1211,13 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     // Others' carets move without the document changing.
     session.awareness.on("change", measure);
     measure();
+    if (recentDiffInitRef.current.baseline !== null) {
+      prevRecentDiffEmptyRef.current = false;
+      showRecentDiff(editor, recentDiffInitRef.current.baseline, {
+        initialCurrent: recentDiffInitRef.current.initialCurrent,
+        skipInitialScroll: recentDiffInitRef.current.skipInitialScroll,
+      });
+    }
     ready.current?.();
     return () => {
       const activeFocusedIme = editor.hasFocus() && (imeGuard.isComposing() || editor.composing);
@@ -1295,17 +1327,41 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   const recentDiffReport = useRef(onRecentDiff);
   recentDiffReport.current = onRecentDiff;
   const prevRecentDiffEmptyRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const current = view.current;
+    if (!current || current.isDestroyed) return;
     if (recentDiffBaseline === null && prevRecentDiffEmptyRef.current) return;
     prevRecentDiffEmptyRef.current = recentDiffBaseline === null;
-    if (view.current) showRecentDiff(view.current, recentDiffBaseline);
-  }, [recentDiffBaseline, session]);
+    showRecentDiff(current, recentDiffBaseline, {
+      initialCurrent: recentDiffInitialIndex,
+      skipInitialScroll: recentDiffSkipInitialScroll,
+    });
+  }, [recentDiffBaseline, recentDiffInitialIndex, recentDiffSkipInitialScroll, session, drawn]);
+  const recentDiffScrolledVisibleRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    if (recentDiffBaseline === null) {
+      recentDiffScrolledVisibleRef.current = null;
+      return;
+    }
+    const current = view.current;
+    if (!current || current.isDestroyed) return;
+    const state = recentDiffKey.getState(current.state);
+    if (state?.ready) {
+      recentDiffReport.current?.({ count: state.hunks.length, current: state.current, ready: true });
+    }
+    if (recentDiffScrolledVisibleRef.current === recentDiffBaseline) return;
+    if (ensureRecentDiffScrolled(current, recentDiffSkipInitialScroll)) {
+      recentDiffScrolledVisibleRef.current = recentDiffBaseline;
+    }
+  }, [visible, recentDiffBaseline, recentDiffSkipInitialScroll, drawn]);
   useEffect(() => {
     if (!recentDiffControl) return;
-    recentDiffControl.current = {
+    const handle: RecentDiffControl = {
       step: (by) => { if (view.current) stepRecentDiff(view.current, by); },
     };
-    return () => { recentDiffControl.current = null; };
+    recentDiffControl.current = handle;
+    return () => { if (recentDiffControl.current === handle) recentDiffControl.current = null; };
   }, [recentDiffControl, session]);
 
   useEffect(() => {

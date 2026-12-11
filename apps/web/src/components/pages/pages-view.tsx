@@ -68,7 +68,7 @@ import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
 import { PageHistoryBar, PageHistoryDocument, PageHistoryRail, PageRewindColumn, PageRewindDock, usePageHistory } from "./page-history";
-import { PageRecentDiffStepper, usePageRecentDiffBaseline } from "./page-recent-changes";
+import { hydrateCachedPageRevisionBody, PageRecentDiffStepper, usePageRecentDiffBaseline } from "./page-recent-changes";
 import type { RecentDiffControl, RecentDiffReport } from "./page-recent-diff";
 import { PageReplayStage } from "./page-replay";
 import { usePageVisit } from "./page-visit";
@@ -129,6 +129,7 @@ const SUGGESTION_BOTTOM_ROOM_DESKTOP = 44;
 const CALLED_SHOWS_MS = 3 * 60_000;
 const NO_MEMBERS: readonly SpaceMember[] = [];
 const NO_PAGES: PageSummary[] = [];
+const NO_RECENT_DIFF_REPORT: RecentDiffReport = { count: 0, current: 0, ready: false };
 
 type PageDialogState =
   | "share"
@@ -342,8 +343,38 @@ function PagesView({
     return { open: startRecent, auto: startRecent };
   });
   const pendingRecentDiffPageIdRef = useRef<string | null>(null);
-  const [recentDiffReport, setRecentDiffReport] = useState<RecentDiffReport>({ count: 0, current: 0, ready: false });
+  const [recentDiffReportState, setRecentDiffReportState] = useState<{
+    readonly pageId: string | null;
+    readonly report: RecentDiffReport;
+  }>({ pageId: null, report: NO_RECENT_DIFF_REPORT });
+  const recentDiffReport = recentDiffReportState.pageId === pageId
+    ? recentDiffReportState.report
+    : NO_RECENT_DIFF_REPORT;
+  const handleRecentDiffReport = useCallback((report: RecentDiffReport) => {
+    setRecentDiffReportState((prev) => (
+      prev.pageId === pageId
+      && prev.report.count === report.count
+      && prev.report.current === report.current
+      && prev.report.ready === report.ready
+        ? prev
+        : { pageId, report }
+    ));
+  }, [pageId]);
   const recentDiffControlRef = useRef<RecentDiffControl | null>(null);
+  const previewRecentDiffRef = useRef<{
+    pageId: string | null;
+    baseline: string | null;
+    current: number;
+    scrolled: boolean;
+  }>({ pageId: null, baseline: null, current: 0, scrolled: false });
+  const handlePreviewRecentDiffScrolled = useCallback((info: { readonly baseline: string; readonly current: number }) => {
+    previewRecentDiffRef.current = {
+      pageId,
+      baseline: info.baseline,
+      current: info.current,
+      scrolled: true,
+    };
+  }, [pageId]);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 1280px)");
@@ -482,7 +513,9 @@ function PagesView({
   }, [pageId, pendingFocus]);
 
   const visit = usePageVisit({
-    spaceId, pageId, token, headRevision: headRevision ?? page?.headRevision ?? null, onScreen: drawn,
+    spaceId, pageId, token, headRevision: headRevision ?? page?.headRevision ?? null,
+    initialReadRevision: page ? page.readRevision : undefined,
+    onScreen: drawn,
     onRead: useCallback((read: string, revision: number) => {
       queryClient.setQueryData<PageSummary[]>(xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]),
         (cur) => cur?.map((item) => (item.pageId === read ? { ...item, readRevision: revision } : item)));
@@ -508,13 +541,13 @@ function PagesView({
     lastModePageIdRef.current = pageId;
     if (pendingRecentDiffPageIdRef.current && pendingRecentDiffPageIdRef.current === pageId) {
       pendingRecentDiffPageIdRef.current = null;
+      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
       setMode("page");
       setRecentDiffOpen({ open: true, auto: true });
-      setRecentDiffReport({ count: 0, current: 0, ready: false });
     } else if (switched) {
+      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
       setMode("page");
       setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
-      setRecentDiffReport({ count: 0, current: 0, ready: false });
     }
     setDialog(null);
     setFocused(null);
@@ -1053,9 +1086,20 @@ function PagesView({
     spaceId,
     pageId: page?.pageId ?? null,
     token,
-    headRevision: headRevision ?? page?.headRevision ?? null,
+    headRevision: headRevision ?? page?.headRevision ?? document.data?.headRevision ?? null,
     visitSince: visit.since,
   });
+  useScopedEffect("visit", "page-recent-diff-cache-hydrate", (scope) => {
+    if (!recentDiffOpen.open || !spaceId || !pageId || !userId || recentDiffBaseline.baselineRevision === null) return;
+    void scope.run(async () => {
+      await hydrateCachedPageRevisionBody(queryClient, userId, spaceId, pageId, recentDiffBaseline.baselineRevision);
+    });
+  }, [pageId, queryClient, recentDiffBaseline.baselineRevision, recentDiffOpen.open, spaceId, userId]);
+  useEffect(() => {
+    if (!recentDiffOpen.open) {
+      previewRecentDiffRef.current = { pageId, baseline: null, current: 0, scrolled: false };
+    }
+  }, [pageId, recentDiffOpen.open]);
   useScopedEffect("visit", "page-history-escape", (scope) => {
     if (mode !== "history") return;
     scope.listen(window, "keydown", (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setMode("page"); });
@@ -1556,6 +1600,13 @@ function PagesView({
     && recentDiffOpen.open
     && recentDiffBaseline.baselineRevision !== null
     && (!recentDiffOpen.auto || recentDiffBaseline.isLoading || !recentDiffReport.ready || recentDiffReport.count > 0);
+  const activeRecentDiffBaseline = showRecentDiff ? recentDiffBaseline.body : null;
+  const previewRecentDiffHandedOff = Boolean(
+    activeRecentDiffBaseline !== null
+    && previewRecentDiffRef.current.pageId === pageId
+    && previewRecentDiffRef.current.baseline === activeRecentDiffBaseline
+    && previewRecentDiffRef.current.scrolled,
+  );
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
   const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
   const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
@@ -1827,6 +1878,10 @@ function PagesView({
                         onClickProse={capturePreviewClick}
                         focusTarget={activePreviewFocus}
                         onFocusApplied={handlePreviewFocusApplied}
+                        recentDiffBaseline={activeRecentDiffBaseline}
+                        onRecentDiff={handleRecentDiffReport}
+                        onRecentDiffScrolled={handlePreviewRecentDiffScrolled}
+                        recentDiffControl={!drawn ? recentDiffControlRef : undefined}
                       />
                     </div>
                   )}
@@ -1842,9 +1897,11 @@ function PagesView({
                         onReady={() => setSessionState((s) => stepPageSession(s, { type: "editor-ready" }))}
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
                         suggestionControl={suggestionControl}
-                        recentDiffBaseline={showRecentDiff && drawn ? recentDiffBaseline.body : null}
-                        onRecentDiff={setRecentDiffReport}
-                        recentDiffControl={recentDiffControlRef}
+                        recentDiffBaseline={activeRecentDiffBaseline}
+                        recentDiffInitialIndex={previewRecentDiffHandedOff ? previewRecentDiffRef.current.current : 0}
+                        recentDiffSkipInitialScroll={previewRecentDiffHandedOff}
+                        onRecentDiff={drawn ? handleRecentDiffReport : undefined}
+                        recentDiffControl={drawn ? recentDiffControlRef : undefined}
                         actions={sectionActions}
                         onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
                         follow={editorFollow} onFollowApplied={handleEditorFollowApplied} onOpenConversation={openConversation} discussions={discussions}

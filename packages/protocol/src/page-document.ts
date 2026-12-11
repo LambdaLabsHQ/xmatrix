@@ -757,10 +757,24 @@ const MAX_DOC_CHANGES = 300;
 /** Word diffs inside one run of changed blocks stay bounded. */
 const MAX_WORD_DIFF_TOKENS = 4_000;
 
-interface DocUnit { node: DocNode; pos: number; key: string }
+interface DocUnit { node: DocNode; pos: number; where: string }
 interface DocToken { key: string; text: string; from: number; to: number; separator: boolean }
 
-/** The document's textblocks and leaf blocks, in order, each keyed by where it sits and what it holds. */
+const docBlockKeys = new WeakMap<DocNode, string>();
+function docBlockKey(node: DocNode): string {
+  let key = docBlockKeys.get(node);
+  if (key === undefined) {
+    key = JSON.stringify(node.toJSON());
+    docBlockKeys.set(node, key);
+  }
+  return key;
+}
+
+function unitKey(unit: DocUnit): string {
+  return `${unit.where}\u0000${docBlockKey(unit.node)}`;
+}
+
+/** The document's textblocks and leaf blocks, in order, each tagged by its structural path. */
 function docUnits(doc: DocNode): DocUnit[] {
   const units: DocUnit[] = [];
   const walk = (node: DocNode, pos: number, path: string) => {
@@ -769,7 +783,7 @@ function docUnits(doc: DocNode): DocUnit[] {
       const where = `${path}/${child.type.name}${child.attrs.level ?? ""}${child.attrs.checked === undefined ? ""
         : `:${String(child.attrs.checked)}`}`;
       if (child.isTextblock || child.isLeaf) {
-        units.push({ node: child, pos: at, key: `${where}\u0000${JSON.stringify(child.toJSON())}` });
+        units.push({ node: child, pos: at, where });
       } else {
         walk(child, at + 1, where);
       }
@@ -788,14 +802,14 @@ function unitTokens(units: readonly DocUnit[]): DocToken[] {
     const start = unit.node.isLeaf ? unit.pos : unit.pos + 1;
     tokens.push({ key: `\u0000${unit.node.type.name}`, text: "\n", from: start, to: start, separator: true });
     if (unit.node.isLeaf) {
-      tokens.push({ key: `\u0001${JSON.stringify(unit.node.toJSON())}`, text: unit.node.textContent || "",
+      tokens.push({ key: `\u0001${docBlockKey(unit.node)}`, text: unit.node.textContent || "",
         from: unit.pos, to: unit.pos + unit.node.nodeSize, separator: false });
       continue;
     }
     unit.node.forEach((child, offset) => {
       const at = start + offset;
       if (!child.isText) {
-        tokens.push({ key: `\u0001${JSON.stringify(child.toJSON())}`, text: child.textContent,
+        tokens.push({ key: `\u0001${docBlockKey(child)}`, text: child.textContent,
           from: at, to: at + child.nodeSize, separator: false });
         return;
       }
@@ -820,34 +834,72 @@ function removedText(tokens: readonly DocToken[]): string {
  */
 function wordHunks(a: readonly DocToken[], b: readonly DocToken[]): Array<{ buffer1: [number, number];
   buffer2: [number, number] }> {
+  const minLen = Math.min(a.length, b.length);
+  let prefix = 0;
+  while (prefix < minLen && a[prefix]!.key === b[prefix]!.key) prefix += 1;
+  if (prefix === a.length && prefix === b.length) return [];
+  let suffix = 0;
+  while (prefix + suffix < minLen && a[a.length - 1 - suffix]!.key === b[b.length - 1 - suffix]!.key) {
+    suffix += 1;
+  }
+  const aKeys: string[] = [];
+  for (let i = prefix; i < a.length - suffix; i += 1) aKeys.push(a[i]!.key);
+  const bKeys: string[] = [];
+  for (let i = prefix; i < b.length - suffix; i += 1) bKeys.push(b[i]!.key);
   const out: Array<{ buffer1: [number, number]; buffer2: [number, number] }> = [];
-  for (const hunk of diffIndices(a.map((token) => token.key), b.map((token) => token.key))) {
+  for (const hunk of diffIndices(aKeys, bKeys)) {
+    const b1Start = prefix + hunk.buffer1[0];
+    const b1Len = hunk.buffer1[1];
+    const b2Start = prefix + hunk.buffer2[0];
+    const b2Len = hunk.buffer2[1];
     const last = out[out.length - 1];
     const lastEnd = last ? last.buffer2[0] + last.buffer2[1] : 0;
-    if (last && b.slice(lastEnd, hunk.buffer2[0]).every((token) => !token.separator && !token.text.trim())) {
-      last.buffer1 = [last.buffer1[0], hunk.buffer1[0] + hunk.buffer1[1] - last.buffer1[0]];
-      last.buffer2 = [last.buffer2[0], hunk.buffer2[0] + hunk.buffer2[1] - last.buffer2[0]];
+    if (last && b.slice(lastEnd, b2Start).every((token) => !token.separator && !token.text.trim())) {
+      last.buffer1 = [last.buffer1[0], b1Start + b1Len - last.buffer1[0]];
+      last.buffer2 = [last.buffer2[0], b2Start + b2Len - last.buffer2[0]];
     } else {
-      out.push({ buffer1: [hunk.buffer1[0], hunk.buffer1[1]], buffer2: [hunk.buffer2[0], hunk.buffer2[1]] });
+      out.push({ buffer1: [b1Start, b1Len], buffer2: [b2Start, b2Len] });
     }
   }
   return out;
 }
 
+function trimCommonUnitSpan(old: readonly DocUnit[], now: readonly DocUnit[]): { prefix: number; suffix: number } {
+  const minLen = Math.min(old.length, now.length);
+  let prefix = 0;
+  while (prefix < minLen && old[prefix]!.where === now[prefix]!.where && old[prefix]!.node.eq(now[prefix]!.node)) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    prefix + suffix < minLen
+    && old[old.length - 1 - suffix]!.where === now[now.length - 1 - suffix]!.where
+    && old[old.length - 1 - suffix]!.node.eq(now[now.length - 1 - suffix]!.node)
+  ) {
+    suffix += 1;
+  }
+  return { prefix, suffix };
+}
+
 export function pageDocChanges(before: DocNode, after: DocNode): PageDocChange[] {
+  if (before === after || before.eq(after)) return [];
   const changes: PageDocChange[] = [];
   const old = docUnits(before);
   const now = docUnits(after);
+  const { prefix, suffix } = trimCommonUnitSpan(old, now);
+  if (prefix === old.length && prefix === now.length) return [];
+  const oldMid = old.slice(prefix, old.length - suffix);
+  const nowMid = now.slice(prefix, now.length - suffix);
   const blockGap = (index: number): number => index > 0 ? now[index - 1]!.pos + now[index - 1]!.node.nodeSize
     : now[0]?.pos ?? 0;
-  for (const hunk of diffIndices(old.map((unit) => unit.key), now.map((unit) => unit.key))) {
+  for (const hunk of diffIndices(oldMid.map(unitKey), nowMid.map(unitKey))) {
     const [removedStart, removedLength] = hunk.buffer1;
     const [addedStart, addedLength] = hunk.buffer2;
-    const removed = old.slice(removedStart, removedStart + removedLength);
-    const added = now.slice(addedStart, addedStart + addedLength);
+    const removed = oldMid.slice(removedStart, removedStart + removedLength);
+    const added = nowMid.slice(addedStart, addedStart + addedLength);
     if (!added.length) {
       const text = removedText(unitTokens(removed)).trim();
-      if (text) changes.push({ kind: "removed", at: blockGap(addedStart), text, block: true });
+      if (text) changes.push({ kind: "removed", at: blockGap(prefix + addedStart), text, block: true });
       continue;
     }
     const blocks = () => {
@@ -909,12 +961,16 @@ export function carryPageDocKnown(before: DocNode, known: Int32Array, after: Doc
   const keepUnits = (until: number) => {
     for (; oldUnit < until; oldUnit++, newUnit++) copy(old[oldUnit]!.pos, now[newUnit]!.pos, old[oldUnit]!.node.nodeSize);
   };
-  for (const hunk of diffIndices(old.map((unit) => unit.key), now.map((unit) => unit.key))) {
-    keepUnits(hunk.buffer1[0]);
-    const removed = old.slice(hunk.buffer1[0], hunk.buffer1[0] + hunk.buffer1[1]);
-    const added = now.slice(hunk.buffer2[0], hunk.buffer2[0] + hunk.buffer2[1]);
-    oldUnit = hunk.buffer1[0] + hunk.buffer1[1];
-    newUnit = hunk.buffer2[0] + hunk.buffer2[1];
+  const { prefix, suffix } = trimCommonUnitSpan(old, now);
+  keepUnits(prefix);
+  const oldMid = old.slice(prefix, old.length - suffix);
+  const nowMid = now.slice(prefix, now.length - suffix);
+  for (const hunk of diffIndices(oldMid.map(unitKey), nowMid.map(unitKey))) {
+    keepUnits(prefix + hunk.buffer1[0]);
+    const removed = oldMid.slice(hunk.buffer1[0], hunk.buffer1[0] + hunk.buffer1[1]);
+    const added = nowMid.slice(hunk.buffer2[0], hunk.buffer2[0] + hunk.buffer2[1]);
+    oldUnit = prefix + hunk.buffer1[0] + hunk.buffer1[1];
+    newUnit = prefix + hunk.buffer2[0] + hunk.buffer2[1];
     if (!removed.length || !added.length) continue;
     const a = unitTokens(removed);
     const b = unitTokens(added);
@@ -932,13 +988,6 @@ export function carryPageDocKnown(before: DocNode, known: Int32Array, after: Doc
     keepTokens(a.length);
   }
   keepUnits(old.length);
-  return out;
-}
-
-/** A document's top-level blocks, each keyed by its content. */
-function topBlocks(node: DocNode): Array<{ node: DocNode; pos: number; key: string }> {
-  const out: Array<{ node: DocNode; pos: number; key: string }> = [];
-  node.forEach((child, pos) => out.push({ node: child, pos, key: JSON.stringify(child.toJSON()) }));
   return out;
 }
 
@@ -962,8 +1011,38 @@ export interface PageDocHunk {
 const MAX_DOC_HUNKS = 200;
 
 export function pageDocHunks(doc: DocNode, suggested: DocNode): PageDocHunk[] {
-  const now = topBlocks(doc);
-  const next = topBlocks(suggested);
+  if (doc === suggested || doc.eq(suggested)) return [];
+  const docCount = doc.childCount;
+  const sugCount = suggested.childCount;
+  const minCount = Math.min(docCount, sugCount);
+  let prefix = 0;
+  let prefixPos = 0;
+  while (prefix < minCount && doc.child(prefix).eq(suggested.child(prefix))) {
+    prefixPos += doc.child(prefix).nodeSize;
+    prefix += 1;
+  }
+  if (prefix === docCount && prefix === sugCount) return [];
+  let suffix = 0;
+  while (
+    prefix + suffix < minCount
+    && doc.child(docCount - 1 - suffix).eq(suggested.child(sugCount - 1 - suffix))
+  ) {
+    suffix += 1;
+  }
+
+  const now: Array<{ node: DocNode; pos: number; key: string }> = [];
+  let pos = prefixPos;
+  for (let i = prefix; i < docCount - suffix; i += 1) {
+    const child = doc.child(i);
+    now.push({ node: child, pos, key: docBlockKey(child) });
+    pos += child.nodeSize;
+  }
+  const next: Array<{ node: DocNode; pos: number; key: string }> = [];
+  for (let i = prefix; i < sugCount - suffix; i += 1) {
+    const child = suggested.child(i);
+    next.push({ node: child, pos: 0, key: docBlockKey(child) });
+  }
+
   const hunks: PageDocHunk[] = [];
   const offer = (taken: typeof now, put: typeof next, at: number) => {
     const last = taken[taken.length - 1];
@@ -982,7 +1061,7 @@ export function pageDocHunks(doc: DocNode, suggested: DocNode): PageDocHunk[] {
     const taken = now.slice(takenStart, takenStart + takenLength);
     const put = next.slice(putStart, putStart + putLength);
     const before = takenStart > 0 ? now[takenStart - 1]! : null;
-    let at = before ? before.pos + before.node.nodeSize : 0;
+    let at = before ? before.pos + before.node.nodeSize : prefixPos;
     // A run of changed blocks is offered block by block, so each is taken on its own; what one side has
     // more of is offered after them, as one.
     const paired = Math.min(taken.length, put.length);

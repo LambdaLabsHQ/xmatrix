@@ -88,4 +88,9 @@ test("computeRecentDiffHunks produces inline added/removed changes and guards un
   const secondChanges = hunks[1].changes;
   assert.ok(secondChanges.some((c) => c.kind === "added"));
   assert.ok(secondChanges.some((c) => c.kind === "removed" && c.text.includes("Deprecated")));
+
+  // Memoized repeat call for the same (liveDoc, baseDoc) returns the cached hunks instance directly.
+  const cached = computeRecentDiffHunks(liveDoc, baseDoc, baseline);
+  assert.equal(cached.ready, true);
+  assert.equal(cached.hunks, hunks);
 });

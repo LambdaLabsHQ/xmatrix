@@ -7,16 +7,18 @@ import {
 import type { ChannelSnapshot, PageDocument, PageSummary } from "@xmatrix/protocol";
 
 const DB_NAME_PREFIX = "xmatrix-product-tail-cache";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const CHANNELS_STORE = "channels";
 const CATALOG_STORE = "catalog";
 const SPACE_CATALOGS_STORE = "space_catalogs";
 const PAGE_TREES_STORE = "page_trees";
 const PAGE_DOCS_STORE = "page_docs";
+const PAGE_REVISIONS_STORE = "page_revisions";
 const CATALOG_KEY = "current";
 const CATALOG_CHANNEL_LIMIT = 2_000;
 const SPACE_CATALOG_LIMIT = 16;
 const PAGE_DOC_LIMIT = 40;
+const PAGE_REVISION_LIMIT = 40;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
 const EVICTION_CHECK_EVERY_PUTS = 25;
 const OPEN_EVICTION_DELAY_MS = 5_000;
@@ -57,8 +59,22 @@ interface ProductPageDocumentSnapshot {
   page: PageDocument;
 }
 
+interface ProductPageRevisionSnapshot {
+  key: string;
+  spaceId: string;
+  pageId: string;
+  revision: number;
+  userId: string;
+  cachedAt: number;
+  body: string;
+}
+
 function pageDocKey(spaceId: string, pageId: string): string {
   return `${spaceId}\u0000${pageId}`;
+}
+
+function pageRevisionKey(spaceId: string, pageId: string, revision: number): string {
+  return `${spaceId}\u0000${pageId}\u0000${revision}`;
 }
 
 function catalogChannelForDisk(channel: ChannelSnapshot): ChannelSnapshot {
@@ -123,6 +139,9 @@ export class ProductTailCacheStore {
         }
         if (!db.objectStoreNames.contains(PAGE_DOCS_STORE)) {
           db.createObjectStore(PAGE_DOCS_STORE, { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains(PAGE_REVISIONS_STORE)) {
+          db.createObjectStore(PAGE_REVISIONS_STORE, { keyPath: "key" });
         }
       };
       const db = await request(openRequest);
@@ -328,6 +347,49 @@ export class ProductTailCacheStore {
     }
   }
 
+  /** Presentation-only lookup for an immutable page revision body (0 RTT across reloads). */
+  async readPageRevision(spaceId: string, pageId: string, revision: number): Promise<string | null> {
+    if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return null;
+    try {
+      const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readonly");
+      const row = await request(tx.objectStore(PAGE_REVISIONS_STORE).get(pageRevisionKey(spaceId, pageId, revision))) as
+        ProductPageRevisionSnapshot | undefined;
+      if (!row || typeof row.body !== "string") return null;
+      const admitted = pageCacheAdmitted({
+        ownerMatch: row.userId === this.userId,
+        spaceMatch: row.spaceId === spaceId,
+        pageMatch: row.pageId === pageId && row.revision === revision,
+        knownServerRevision: revision,
+        cachedRevision: row.revision,
+      });
+      return admitted ? row.body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Write-through persistence for an immutable page revision body. */
+  async putPageRevision(spaceId: string, pageId: string, revision: number, body: string): Promise<void> {
+    if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return;
+    try {
+      const snapshot: ProductPageRevisionSnapshot = {
+        key: pageRevisionKey(spaceId, pageId, revision),
+        spaceId,
+        pageId,
+        revision,
+        userId: this.userId,
+        cachedAt: Date.now(),
+        body,
+      };
+      const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readwrite");
+      tx.objectStore(PAGE_REVISIONS_STORE).put(snapshot);
+      await awaitTransaction(tx);
+      await this.trimStoreByCachedAt(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
   private async trimStoreByCachedAt(storeName: string, keyField: string, maxEntries: number): Promise<void> {
     const tx = this.db.transaction(storeName, "readwrite");
     const store = tx.objectStore(storeName);
@@ -367,7 +429,7 @@ export class ProductTailCacheStore {
   async clearAll(): Promise<void> {
     try {
       const tx = this.db.transaction(
-        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE],
+        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE, PAGE_REVISIONS_STORE],
         "readwrite",
       );
       tx.objectStore(CHANNELS_STORE).clear();
@@ -375,6 +437,7 @@ export class ProductTailCacheStore {
       tx.objectStore(SPACE_CATALOGS_STORE).clear();
       tx.objectStore(PAGE_TREES_STORE).clear();
       tx.objectStore(PAGE_DOCS_STORE).clear();
+      tx.objectStore(PAGE_REVISIONS_STORE).clear();
       await awaitTransaction(tx);
       if (window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY) === this.userId) {
         window.localStorage.removeItem(LAST_CATALOG_USER_STORAGE_KEY);
