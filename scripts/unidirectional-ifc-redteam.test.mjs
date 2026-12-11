@@ -1521,6 +1521,97 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(failedEntry.text, "未落盘稿");
     assert.equal(failedEntry.storageStatus, "unpersisted_storage_failed");
     winFail.ctrl.destroy();
+
+    // 5. Codex #110-2/#110-3 + #112 + #115-2/#115-3: late 409 after blur-close, incremental delta recovery,
+    //    and unclosed AI stream preview isolation from Human editor seeding.
+    failWrites = false;
+    const { preserveRejectedEditDraft } = loadTsModule(
+      "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+    );
+    // (a) Same-person dual-window overlapping 409: strips identical unchanged prefix line "alpha"
+    //     so recovering inserts ONLY the differing line "window-B-edit".
+    const conflictScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-409" };
+    const preservedDualWin = preserveRejectedEditDraft(conflictScope, {
+      text: "alpha\nwindow-B-edit",
+      currentBody: "alpha\nwindow-A-edit",
+    });
+    assert.equal(preservedDualWin.persisted, true);
+    assert.equal(preservedDualWin.entry?.reason, "save_conflict_rejected");
+    const winReopenConflict = createPmEnvelopeHarness("alpha\nwindow-A-edit", 0, 0, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(conflictScope),
+    });
+    assert.deepEqual(
+      winReopenConflict.ctrl.getOrphanedPending().map((e) => ({ text: e.text, reason: e.reason })),
+      [{ text: "window-B-edit", reason: "save_conflict_rejected" }],
+      "same-person dual-window 409 after blur-close must preserve minimal differing line on reopen",
+    );
+    winReopenConflict.ctrl.destroy();
+
+    // (b) Codex #115-3 exact repro: authoritative body is "ab字ef", mixed 409 snapshot is "ab字ef新输入"
+    //     (tested BOTH with currentBody AND without currentBody!). Clicking insert at cursor MUST
+    //     produce "ab字ef新输入", NEVER "ab字efab字ef新输入"!
+    const mixedScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-mixed-409" };
+    const winMixed1 = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
+    });
+    triggerConflict(winMixed1, "字");
+    const settledOpId = winMixed1.ctrl.getOrphanedPending()[0].recoveryOpId;
+    winMixed1.ctrl.destroy();
+    const preservedMixed = preserveRejectedEditDraft(mixedScope, {
+      text: "ab字ef新输入",
+      currentBody: "ab字ef",
+      settledRecoveryOpIds: [settledOpId],
+    });
+    assert.equal(preservedMixed.persisted, true);
+    const winMixedReopen = createPmEnvelopeHarness("ab字ef", 5, 5, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
+    });
+    const mixedEntry = winMixedReopen.ctrl.getOrphanedPending()[0];
+    assert.equal(mixedEntry.text, "新输入", "must extract incremental unsaved delta instead of full saved body");
+    assert.equal(winMixedReopen.ctrl.resolveOrphanedPendingInsert(mixedEntry.entryId, 5, 5), true);
+    assert.equal(
+      winMixedReopen.getState().doc.textContent,
+      "ab字ef新输入",
+      "recovering mixed 409 draft must produce ab字ef新输入, NEVER ab字efab字ef新输入",
+    );
+    winMixedReopen.ctrl.destroy();
+
+    // (c) Defense-in-depth when preserveRejectedEditDraft was called WITHOUT currentBody:
+    //     resolveOrphanedPendingInsert STILL strips live authoritative prefix "ab字ef" -> "ab字ef新输入"!
+    const noBaseScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-nobase-409" };
+    preserveRejectedEditDraft(noBaseScope, { text: "ab字ef新输入" });
+    const winNoBase = createPmEnvelopeHarness("ab字ef", 5, 5, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(noBaseScope),
+    });
+    const noBaseEntry = winNoBase.ctrl.getOrphanedPending()[0];
+    assert.equal(winNoBase.ctrl.resolveOrphanedPendingInsert(noBaseEntry.entryId, 5, 5), true);
+    assert.equal(winNoBase.getState().doc.textContent, "ab字ef新输入");
+    winNoBase.ctrl.destroy();
+
+    // (d) Duplicate settled "字" + new typing ("ab字字ef新输入") against "ab字ef" -> extracts ONLY "新输入"!
+    const dupMixedScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-dupmixed-409" };
+    const winDup1 = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(dupMixedScope),
+    });
+    triggerConflict(winDup1, "字");
+    const dupSettledId = winDup1.ctrl.getOrphanedPending()[0].recoveryOpId;
+    winDup1.ctrl.destroy();
+    const preservedDupMixed = preserveRejectedEditDraft(dupMixedScope, {
+      text: "ab字字ef新输入",
+      currentBody: "ab字ef",
+      settledRecoveryOpIds: [dupSettledId],
+    });
+    assert.equal(preservedDupMixed.entry?.text, "新输入");
+
+    // (e) Codex #115-2 guard: workspace-message-row.tsx MUST NEVER seed LiveBlockEditor from streaming blockStreamView.
+    const msgRowSrc = fs.readFileSync(
+      path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      msgRowSrc.includes("const persistedStreamView = blockStreamView && !blockStreamView.streaming ? blockStreamView : undefined;"),
+      "workspace-message-row edit entrypoints must exclude unclosed streaming AI previews",
+    );
   } finally {
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;

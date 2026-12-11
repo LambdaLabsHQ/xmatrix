@@ -618,6 +618,7 @@ export class ChannelBlockYjsSession {
           this.settlePendingTombstones({ ok: true });
           this.closeNow();
         } else if (notice.type === "error") {
+          for (const listener of this.persistentListeners) listener(notice);
           this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
           this.closeNow();
         } else if (notice.type === "committed") {

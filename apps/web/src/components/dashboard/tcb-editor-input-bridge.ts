@@ -625,7 +625,7 @@ export interface OrphanedPendingInput {
   readonly text: string;
   readonly txToken: number;
   readonly sessionId?: number;
-  readonly reason: "anchor_deleted";
+  readonly reason: "anchor_deleted" | "save_conflict_rejected";
   /**
    * Three-phase recovery state:
    *   - "pending": awaiting user decision to place or discard
@@ -670,12 +670,15 @@ function mergeOrphanedEntriesById(
 }
 
 function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
+  const rawReason = item && typeof item === "object" ? (item as { reason?: unknown }).reason : undefined;
+  const reason: OrphanedPendingInput["reason"] | null =
+    rawReason === "anchor_deleted" || rawReason === "save_conflict_rejected" ? rawReason : null;
   if (
     !item
     || typeof item !== "object"
     || typeof (item as { text?: unknown }).text !== "string"
     || typeof (item as { txToken?: unknown }).txToken !== "number"
-    || (item as { reason?: unknown }).reason !== "anchor_deleted"
+    || reason === null
   ) {
     return null;
   }
@@ -685,7 +688,7 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     text: string;
     txToken: number;
     sessionId?: unknown;
-    reason: "anchor_deleted";
+    reason: OrphanedPendingInput["reason"];
     state?: unknown;
     createdAt?: unknown;
   };
@@ -702,7 +705,7 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     text: rec.text,
     txToken: rec.txToken,
     ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
-    reason: "anchor_deleted",
+    reason,
     state,
     ...(typeof rec.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
     storageStatus: "persisted",
@@ -753,6 +756,162 @@ export function createScopedOrphanedPendingStore(scope: {
     removeEntry(entryId) {
       return tryRemoveScopedStorage(entryKeyOf(entryId));
     },
+  };
+}
+
+/**
+ * Durably preserves unsaved text from a rejected HTTP save (e.g. `409 edit_conflict_unmerged`
+ * or `409 recovery_op_already_settled` arriving after blur-close) while removing any
+ * server-confirmed settled `recoveryOpId`s so neither new typing nor overlapping edits are lost.
+ */
+export function extractRejectedEditDetails(error: unknown): {
+  readonly settledRecoveryOpIds: readonly string[];
+  readonly rejectedIncomingBody?: string;
+  readonly currentBody?: string;
+} {
+  const errDetails = error && typeof error === "object" && "details" in error
+    ? (error as { details?: Record<string, unknown> }).details
+    : undefined;
+  const settledRecoveryOpIds = Array.isArray(errDetails?.settledRecoveryOpIds)
+    ? errDetails.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
+    : [];
+  const rejectedIncomingBody = typeof errDetails?.rejectedIncomingBody === "string"
+    ? errDetails.rejectedIncomingBody
+    : undefined;
+  const currentBody = typeof errDetails?.currentBody === "string"
+    ? errDetails.currentBody
+    : undefined;
+  return {
+    settledRecoveryOpIds,
+    ...(rejectedIncomingBody !== undefined ? { rejectedIncomingBody } : {}),
+    ...(currentBody !== undefined ? { currentBody } : {}),
+  };
+}
+
+/**
+ * Pure delta extractor: compares a rejected full-document draft against the
+ * current authoritative text (and optional already-settled recovery snippets)
+ * so recovering via "insert at cursor" inserts ONLY the unsaved incremental
+ * text (e.g. `ab字ef` + `ab字ef新输入` -> `新输入`), NEVER duplicating the
+ * already-saved body (`ab字efab字ef新输入`).
+ */
+export function extractIncrementalUnsavedDelta(
+  authoritativeText: string,
+  rejectedDraftText: string,
+  settledTexts: readonly string[] = [],
+): {
+  readonly kind: "noop" | "insert_delta" | "overlapping_delta";
+  readonly text: string;
+} {
+  const auth = authoritativeText.replace(/\r\n?/gu, "\n");
+  let draft = rejectedDraftText.replace(/\r\n?/gu, "\n");
+  if (!draft.trim() || draft === auth) return { kind: "noop", text: "" };
+  if (!auth) return { kind: "insert_delta", text: draft };
+
+  // Strip one duplicate occurrence of any settled recovery snippet if removing it
+  // brings the draft strictly closer to a pure superset of `auth` (e.g. `a字字bc新输入`
+  // with settled `字` against `a字bc` -> `a字bc新输入` -> pure delta `新输入`).
+  for (const snippet of settledTexts) {
+    if (!snippet) continue;
+    const dupIdx = draft.indexOf(snippet + snippet);
+    if (dupIdx !== -1) {
+      const candidate = draft.slice(0, dupIdx) + draft.slice(dupIdx + snippet.length);
+      if (candidate === auth) return { kind: "noop", text: "" };
+      if (candidate.includes(auth) || candidate.startsWith(auth) || candidate.endsWith(auth)) {
+        draft = candidate;
+      }
+    }
+  }
+
+  let prefix = 0;
+  const minLen = Math.min(auth.length, draft.length);
+  while (prefix < minLen && auth[prefix] === draft[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix
+    && auth[auth.length - 1 - suffix] === draft[draft.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  if (prefix + suffix === auth.length) {
+    const added = draft.slice(prefix, draft.length - suffix);
+    return added.length > 0 ? { kind: "insert_delta", text: added } : { kind: "noop", text: "" };
+  }
+
+  // Overlapping conflict: strip identical leading/trailing lines so the preserved
+  // snippet keeps only the differing line(s) instead of repeating unchanged paragraphs.
+  const authLines = auth.split("\n");
+  const draftLines = draft.split("\n");
+  let linePrefix = 0;
+  const minLines = Math.min(authLines.length, draftLines.length);
+  while (linePrefix < minLines && authLines[linePrefix] === draftLines[linePrefix]) {
+    linePrefix += 1;
+  }
+  let lineSuffix = 0;
+  while (
+    lineSuffix < minLines - linePrefix
+    && authLines[authLines.length - 1 - lineSuffix] === draftLines[draftLines.length - 1 - lineSuffix]
+  ) {
+    lineSuffix += 1;
+  }
+  const diffLines = draftLines.slice(linePrefix, draftLines.length - lineSuffix);
+  const diffText = diffLines.join("\n").trim();
+  return diffText.length > 0
+    ? { kind: "overlapping_delta", text: diffText }
+    : { kind: "overlapping_delta", text: draft };
+}
+
+export function preserveRejectedEditDraft(
+  scope: {
+    readonly userId: string | null | undefined;
+    readonly spaceId: string | null | undefined;
+    readonly blockKey: string;
+  },
+  input: {
+    readonly text: string;
+    readonly currentBody?: string;
+    readonly settledRecoveryOpIds?: readonly string[];
+  },
+): { readonly persisted: boolean; readonly entry?: OrphanedPendingInput } {
+  const store = createScopedOrphanedPendingStore(scope);
+  const existing = store.load();
+  const settledTexts: string[] = [];
+  if (input.settledRecoveryOpIds && input.settledRecoveryOpIds.length > 0) {
+    const settledSet = new Set(input.settledRecoveryOpIds);
+    for (const item of existing) {
+      if (settledSet.has(item.recoveryOpId)) {
+        settledTexts.push(item.text);
+        store.removeEntry?.(item.entryId);
+      }
+    }
+  }
+  const preservedText = input.currentBody !== undefined
+    ? extractIncrementalUnsavedDelta(input.currentBody, input.text, settledTexts).text
+    : input.text;
+  const trimmed = preservedText.trim();
+  if (!trimmed) return { persisted: true };
+  // Avoid duplicating an identical already-preserved rejected draft.
+  const duplicate = existing.find(
+    (item) => item.reason === "save_conflict_rejected" && item.text.trim() === trimmed && item.state === "pending",
+  );
+  if (duplicate) return { persisted: true, entry: duplicate };
+  const entryId = makeOrphanedEntryId(0);
+  const entry: OrphanedPendingInput = {
+    entryId,
+    recoveryOpId: entryId,
+    text: preservedText,
+    txToken: 0,
+    reason: "save_conflict_rejected",
+    state: "pending",
+    createdAt: Date.now(),
+    storageStatus: "persisted",
+  };
+  const ok = store.putEntry ? store.putEntry(entry) : false;
+  return {
+    persisted: ok,
+    entry: { ...entry, storageStatus: ok ? "persisted" : "unpersisted_storage_failed" },
   };
 }
 
@@ -1402,16 +1561,33 @@ export function attachTcbDomInputEnvelope(
       const sel = currentSelectionOffsets();
       const targetFrom = from ?? sel.from;
       const targetTo = to ?? sel.to;
+      // Defense-in-depth (#115-3): if a preserved rejected full-document draft still
+      // contains the entire live authoritative body as a prefix/suffix, insert ONLY the
+      // unsaved delta (e.g. `ab字ef` + `ab字ef新输入` -> inserts `新输入`, never `ab字efab字ef新输入`).
+      let textToInsert = entry.text;
+      if (entry.reason === "save_conflict_rejected") {
+        const liveAuth = callbacks.readAuthoritativeText();
+        if (liveAuth.length > 0) {
+          const computed = extractIncrementalUnsavedDelta(liveAuth, entry.text);
+          if (computed.kind === "noop") {
+            removeDurableEntries(new Set([entry.entryId]));
+            return true;
+          }
+          if (computed.kind === "insert_delta") {
+            textToInsert = computed.text;
+          }
+        }
+      }
       const resolveToken = nextDomTxToken++;
       pendingReinsertTargetByOpId.set(entry.recoveryOpId, { from: targetFrom, to: targetTo });
-      applyInsertOnce(targetFrom, targetTo, entry.text, resolveToken, entry.recoveryOpId);
+      applyInsertOnce(targetFrom, targetTo, textToInsert, resolveToken, entry.recoveryOpId);
       // If callback applied synchronously without calling `markTransactionApplied(tr)`,
       // register the live span directly as a fallback so `collectActiveRecoveryOpIds` tracks it.
       if (pendingReinsertTargetByOpId.has(entry.recoveryOpId)) {
         pendingReinsertTargetByOpId.delete(entry.recoveryOpId);
         liveReinsertSpans.set(entry.recoveryOpId, {
           from: targetFrom,
-          to: targetFrom + entry.text.length,
+          to: targetFrom + textToInsert.length,
         });
       }
       return true;
