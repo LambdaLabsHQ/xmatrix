@@ -839,19 +839,11 @@ test("Chromium real browser: IME 5-case (pre-saved dispatchEvent, iframe, progra
 });
 
 test("ProseMirror filterTransaction rejects host-synthesized doc transactions while allowing TCB-sealed completion", () => {
-  const { EditorState } = require(path.join(rootDir, "apps/web/node_modules/prosemirror-state"));
-  const { Schema } = require(path.join(rootDir, "apps/web/node_modules/prosemirror-model"));
+  const { EditorState } = webRequire("prosemirror-state");
   const { createTcbInputGuardPlugin, sealKernelTransaction } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
   );
-
-  const schema = new Schema({
-    nodes: {
-      doc: { content: "paragraph+" },
-      paragraph: { content: "text*" },
-      text: {},
-    },
-  });
+  const schema = createSimplePmSchema();
   const rejected = [];
   let state = EditorState.create({
     schema,
@@ -883,6 +875,174 @@ test("ProseMirror filterTransaction rejects host-synthesized doc transactions wh
   const sealedTr = sealKernelTransaction(state.tr.insertText(" @antigravity", state.doc.content.size - 1));
   state = state.apply(sealedTr);
   assert.equal(state.doc.textContent, "保留新写入的正文 @antigravity");
+});
+
+test("createTcbInputGuardPlugin preserves iOS dictation target-range replacements and WebKit collapsed-range replacements without duplicating text (#256)", () => {
+  const { EditorState, TextSelection } = webRequire("prosemirror-state");
+  const { createTcbInputGuardPlugin } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+  );
+  const schema = createSimplePmSchema();
+
+  const makeMockView = (initialText) => {
+    const listeners = new Map();
+    const textNode = { nodeType: 3, data: initialText };
+    const dom = {
+      textContent: initialText,
+      contains: (node) => node === dom || node === textNode,
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      emit: (type, event) => {
+        for (const fn of listeners.get(type) ?? []) fn(event);
+      },
+    };
+    const tampers = [];
+    const rejected = [];
+    const plugin = createTcbInputGuardPlugin({
+      onTamperRejected: (d) => tampers.push(d),
+      onRejectedTransaction: (r) => rejected.push(r),
+    });
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, initialText ? [schema.text(initialText)] : []),
+    ]);
+    let state = EditorState.create({
+      schema,
+      doc,
+      selection: TextSelection.atEnd(doc),
+      plugins: [plugin],
+    });
+    const view = {
+      dom,
+      composing: false,
+      isDestroyed: false,
+      get state() {
+        return state;
+      },
+      posAtDOM: (node, offset) => {
+        if (node === textNode) return 1 + offset;
+        return 1;
+      },
+      dispatch(tr) {
+        state = state.apply(tr);
+        dom.textContent = state.doc.textContent;
+        textNode.data = state.doc.textContent;
+      },
+      updateState(next) {
+        state = next;
+        dom.textContent = state.doc.textContent;
+        textNode.data = state.doc.textContent;
+      },
+    };
+    const pluginView = plugin.spec.view(view);
+    return { view, dom, textNode, tampers, rejected, destroy: () => pluginView.destroy() };
+  };
+
+  // Case 1: iOS Dictation fires `beforeinput(inputType: "insertText")` with `getTargetRanges()`
+  // spanning the replaced hypothesis while `view.state.selection` is collapsed at the end.
+  const h1 = makeMockView("还");
+  try {
+    const hypotheses = [
+      "还发现",
+      "还发现一个问题",
+      "还发现一个问题，你看我用这个i",
+      "还发现一个问题，你看我用这个I/O",
+      "还发现一个问题，你看我用这个iOS自带",
+      "还发现一个问题，你看我用这个iOS自带的语音输入法，它的文字会被复制两遍",
+    ];
+    for (const nextText of hypotheses) {
+      const prevLen = h1.view.state.doc.textContent.length;
+      h1.dom.emit("beforeinput", {
+        type: "beforeinput",
+        isTrusted: true,
+        inputType: "insertText",
+        data: nextText,
+        isComposing: false,
+        getTargetRanges: () => [
+          { startContainer: h1.textNode, startOffset: 0, endContainer: h1.textNode, endOffset: prevLen },
+        ],
+      });
+      // ProseMirror replaces the target range [1 .. 1 + prevLen] with `nextText`
+      h1.view.dispatch(h1.view.state.tr.insertText(nextText, 1, 1 + prevLen));
+    }
+    assert.equal(
+      h1.view.state.doc.textContent,
+      "还发现一个问题，你看我用这个iOS自带的语音输入法，它的文字会被复制两遍",
+      "target-range dictation replacements must replace in place with zero duplication",
+    );
+    assert.equal(h1.tampers.length, 0);
+    assert.equal(h1.rejected.length, 0);
+  } finally {
+    h1.destroy();
+  }
+
+  // Case 2: WebKit quirk where `getTargetRanges()` is empty/collapsed during incremental dictation,
+  // yet ProseMirror replaces the preceding dictation span with the extended hypothesis.
+  const h2 = makeMockView("前言：还");
+  try {
+    for (const nextPhrase of ["还发现", "还发现一个问题", "还发现一个问题，你看我用这个iOS自带"]) {
+      const full = h2.view.state.doc.textContent;
+      const prefixLen = "前言：".length;
+      h2.dom.emit("beforeinput", {
+        type: "beforeinput",
+        isTrusted: true,
+        inputType: "insertText",
+        data: nextPhrase,
+        isComposing: false,
+        getTargetRanges: () => [],
+      });
+      h2.view.dispatch(h2.view.state.tr.insertText(nextPhrase, 1 + prefixLen, 1 + full.length));
+    }
+    assert.equal(h2.view.state.doc.textContent, "前言：还发现一个问题，你看我用这个iOS自带");
+    assert.equal(h2.tampers.length, 0);
+    assert.equal(h2.rejected.length, 0);
+  } finally {
+    h2.destroy();
+  }
+
+  // Case 3: iOS dictation with `isComposing: true` passes cleanly.
+  const h3 = makeMockView("在");
+  try {
+    h3.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertText",
+      data: "再见",
+      isComposing: true,
+      getTargetRanges: () => [],
+    });
+    h3.view.dispatch(h3.view.state.tr.insertText("再见", 1, 2));
+    assert.equal(h3.view.state.doc.textContent, "再见");
+    assert.equal(h3.tampers.length, 0);
+  } finally {
+    h3.destroy();
+  }
+
+  // Case 4: Security preservation — unrelated rogue replacement during multi-char insert
+  // STILL triggers tamper rejection!
+  const h4 = makeMockView("prefix");
+  try {
+    h4.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertText",
+      data: "hello",
+      isComposing: false,
+      getTargetRanges: () => [],
+    });
+    // Rogue script wipes unrelated "prefix" and leaves only "hello" (or "@antigravity")
+    h4.view.dispatch(h4.view.state.tr.insertText("hello", 1, 1 + "prefix".length));
+    assert.equal(h4.tampers.length, 1, "deleting unrelated prefix during multi-char insert must still be flagged as tamper");
+  } finally {
+    h4.destroy();
+  }
 });
 
 test("Real ProseMirror createTcbTokenPinPlugin tracks token identity across prepended duplicate @codex and rejects deleted original @codex", () => {
