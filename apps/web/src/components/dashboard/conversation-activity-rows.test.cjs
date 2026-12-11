@@ -600,3 +600,67 @@ test("consecutive turn_stalled notices fold into a single status row per instanc
   assert.equal(rows[3].messageId, legacy2.messageId, "legacy notices without instanceId fold together");
   assert.equal(rows[3].foldedStalledNotices?.length, 2);
 });
+
+test("declarative inline absorption folds referenced GitHub workflow-run/PR facts and settled connector write groups into the citing prose block while keeping replied/pending rows standalone", () => {
+  sequence = 0;
+  const agent = { id: "agent:antigravity", author: "antigravity:1", kind: "agent", instance: "ch-1:1" };
+  const appStore = { id: "app:appstoreconnect", author: "App Store Connect", kind: "app" };
+  const runUrl = "https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/48809696646";
+  const ascUrl = "https://appstoreconnect.apple.com/apps/6798056938/distribution";
+
+  const summary = said(
+    agent,
+    [
+      "**iOS 1.0.7 已提交审核**：",
+      `- 正式送审包：[iOS TestFlight #62](${runUrl})`,
+      `- 待完成：查看 [App Store Connect](${ascUrl})`,
+    ].join("\n"),
+    1,
+    { messageId: "m-summary" },
+  );
+  const runFact = said(
+    github,
+    `[iOS TestFlight #62](${runUrl})（LambdaLabsHQ/NomadCafe）· 已通过`,
+    2,
+    {
+      messageId: "app:github:run:48809696646:ch-1",
+      provenance: "system_fact",
+      metadata: {
+        xmatrixProvenance: "system_fact",
+        xmatrixGitHubWorkflowRun: {
+          kind: "completed",
+          repository: "LambdaLabsHQ/NomadCafe",
+          run: { name: "iOS TestFlight", number: 62, url: runUrl },
+          verdict: "passed",
+        },
+      },
+    },
+  );
+  const cmd1 = said(agent, "@appstoreconnect:create_version:com.madebyrobot.nomadcafe 1.0.7", 3, { messageId: "c-1" });
+  const cmd2 = said(agent, "@appstoreconnect:submit:com.madebyrobot.nomadcafe 1.0.7", 4, { messageId: "c-2" });
+  const rec1 = said(
+    appStore,
+    `App connector command status:\n- App Store Connect create_version: completed; Created 1.0.7. — ${ascUrl}.`,
+    5,
+    { messageId: "system:c-1:appstoreconnect", replyToMessageId: "c-1", provenance: "system_fact", metadata: { xmatrixProvenance: "system_fact" } },
+  );
+  const rec2 = said(
+    appStore,
+    `App connector command status:\n- App Store Connect submit: completed; Submitted 1.0.7. — ${ascUrl}.`,
+    6,
+    { messageId: "system:c-2:appstoreconnect", replyToMessageId: "c-2", provenance: "system_fact", metadata: { xmatrixProvenance: "system_fact" } },
+  );
+
+  const rows = buildConversationRows([summary, runFact, cmd1, cmd2, rec1, rec2]);
+  assert.equal(rows.length, 1, "referenced run fact and receipt-URL-matched settled connector group absorb into the prose block");
+  assert.equal(rows[0].messageId, "m-summary");
+  assert.equal(rows[0].ownedGitHubSlips?.length, 1);
+  assert.equal(rows[0].ownedConnectorGroups?.length, 1);
+  assert.equal(rows[0].ownedConnectorGroups?.[0]?.connectorCalls?.length, 2);
+
+  // If a human replies directly on the GitHub run fact, it must NOT be absorbed.
+  const humanReply = said(yiming, "Checking this run", 7, { parentMessageId: "app:github:run:48809696646:ch-1" });
+  const rowsWithReply = buildConversationRows([summary, runFact, humanReply]);
+  assert.equal(rowsWithReply.length, 3, "replied-to GitHub fact stays standalone");
+  assert.equal(rowsWithReply[0].ownedGitHubSlips, undefined);
+});

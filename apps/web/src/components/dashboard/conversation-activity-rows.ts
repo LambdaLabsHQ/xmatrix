@@ -2,11 +2,19 @@ import {
   evalTraceAttachSlot,
 } from "@xmatrix/core-mbt";
 import {
-  channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
+  channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf,
   isRetiredPlanActivity, messageExternalAppSource, NORN_ASK_MESSAGE_PREFIX, parseConnectorInvocation, parseConnectorReceipt,
-  parseLegacyGitHubWorkflowRunBody, parseNornRequestCardMetadata,
+  parseNornRequestCardMetadata,
   type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
+import { summarizeConnectorCalls } from "./connector-calls-fold";
+import {
+  connectorGroupProviderIds,
+  connectorGroupReceiptUrls,
+  extractMessageInlineEmbedRefs,
+  githubSlipEntryMatchKeys,
+  resolveWorkflowRunFact,
+} from "./flow-inline-embeds-model";
 import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import { stalledTurnNoticeInfoOf } from "./turn-failure";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
@@ -75,11 +83,7 @@ export function timelineItemPullRequest(item: TimelineItem): PullRequestRef | un
  * historical `app:github:run:` messages stored before metadata was added.
  */
 export function timelineItemWorkflowRun(item: TimelineItem): GitHubWorkflowRunFact | undefined {
-  if (item.senderKind !== "app" || item.recalledAt || item.sendStatus || item.isEvent) return undefined;
-  const fact = githubWorkflowRunFactOf(item.metadata);
-  if (fact) return fact;
-  if (!item.messageId?.startsWith("app:github:run:")) return undefined;
-  return parseLegacyGitHubWorkflowRunBody(item.body);
+  return resolveWorkflowRunFact(item);
 }
 
 function pullRequestKey(ref: PullRequestRef): string {
@@ -243,19 +247,30 @@ const NORN_RUN_BLOCK_PATTERN = /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t]+\d+(?:\.\d+)*
  * Standalone `⟦doc ask/choose/confirm⟧` (`norn-ask:`) cards and cards with direct
  * replies/comments anchored on them stay as top-level timeline rows.
  */
-function collectOwnedNornCards(timeline: readonly TimelineItem[]): {
-  cardsBySource: Map<string, TimelineItem[]>;
-  absorbedCards: Set<TimelineItem>;
-} {
-  const nornRunSources = new Set<string>();
+function collectAnchoredReplyTargets(
+  timeline: readonly TimelineItem[],
+  ignored?: ReadonlySet<TimelineItem>,
+): Set<string> {
   const anchoredIds = new Set<string>();
   for (const item of timeline) {
-    if (item.recalledAt) continue;
+    if (item.recalledAt || ignored?.has(item)) continue;
     if (item.parentMessageId) anchoredIds.add(item.parentMessageId);
     const replyTo = item.replyToMessageId ?? item.replyTo?.messageId;
     if (replyTo && !item.messageId?.startsWith("norn:") && !item.messageId?.startsWith("norn-end:")) {
       anchoredIds.add(replyTo);
     }
+  }
+  return anchoredIds;
+}
+
+function collectOwnedNornCards(timeline: readonly TimelineItem[]): {
+  cardsBySource: Map<string, TimelineItem[]>;
+  absorbedCards: Set<TimelineItem>;
+} {
+  const nornRunSources = new Set<string>();
+  const anchoredIds = collectAnchoredReplyTargets(timeline);
+  for (const item of timeline) {
+    if (item.recalledAt) continue;
     if (
       item.messageId
       && !item.messageId.startsWith(NORN_ASK_MESSAGE_PREFIX)
@@ -488,7 +503,9 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   flushSlip();
   flushConnectorCalls();
 
-  if (pendingTraces.length === 0) return rows;
+  if (pendingTraces.length === 0) {
+    return absorbEmbeddedRowsIntoProse(rows, timeline, commandsWithFix, drawnOnCommand);
+  }
 
   // Pass 2: Attach buffered execution traces to their causal host block via the Z3-verified slot rule.
   // Explicit subjectBlockId (or same-actor/fact legacy anchor) wins over adjacency, and unanchored
@@ -637,7 +654,196 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       });
     }
   }
-  return finalRows;
+  return absorbEmbeddedRowsIntoProse(finalRows, timeline, commandsWithFix, drawnOnCommand);
+}
+
+/**
+ * Declarative in-place absorption: when a prose block explicitly cites a GitHub PR/workflow-run
+ * URL, embeds `xmatrix:connector/<provider>` / `` `connector:<provider>` ``, or cites a settled
+ * same-actor connector group's receipt URL, absorb those standalone outer rows onto the prose
+ * host block so they render right under the exact referencing paragraph instead of piling at the
+ * tail. Standalone rows with direct human replies/comments anchored on them are never absorbed.
+ */
+function absorbEmbeddedRowsIntoProse(
+  rows: readonly TimelineItem[],
+  timeline: readonly TimelineItem[],
+  commandsWithFix: ReadonlySet<string>,
+  absorbedReceipts: ReadonlySet<TimelineItem>,
+): TimelineItem[] {
+  if (rows.length < 2) return [...rows];
+
+  const anchoredIds = collectAnchoredReplyTargets(timeline, absorbedReceipts);
+
+  const latestGitHubHostByKey = new Map<string, number>();
+  const latestExplicitConnectorHost = new Map<string, number>();
+  const latestExplicitConnectorHostByActor = new Map<string, number>();
+  const latestUrlHostByActor = new Map<string, number>();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (
+      !row.messageId
+      || row.senderKind === "app"
+      || row.recalledAt
+      || row.isEvent
+      || row.githubSlip
+      || row.connectorCalls?.length
+      || row.foldedWorkTraces?.length
+      || row.foldedStalledNotices?.length
+      || isFoldableConnectorCall(row, commandsWithFix)
+      || !row.body.trim()
+    ) {
+      continue;
+    }
+    const refs = extractMessageInlineEmbedRefs(row.body);
+    const actor = actorKey(row);
+    for (const key of refs.githubKeys) {
+      latestGitHubHostByKey.set(key, i);
+    }
+    for (const provider of refs.connectorProviders) {
+      latestExplicitConnectorHost.set(provider, i);
+      if (actor) latestExplicitConnectorHostByActor.set(`${actor}\0${provider}`, i);
+    }
+    if (actor) {
+      for (const url of refs.urls) {
+        latestUrlHostByActor.set(`${actor}\0${url}`, i);
+      }
+    }
+  }
+
+  if (
+    latestGitHubHostByKey.size === 0
+    && latestExplicitConnectorHost.size === 0
+    && latestUrlHostByActor.size === 0
+  ) {
+    return [...rows];
+  }
+
+  const ownedGitHubByHost = new Map<number, GitHubSlipEntry[]>();
+  const ownedConnectorsByHost = new Map<number, TimelineItem[]>();
+  const transferredWorkByHost = new Map<number, TimelineItem[]>();
+  const transferredConnectorsByHost = new Map<number, TimelineItem[]>();
+  const droppedRowIndices = new Set<number>();
+  const remainingSlipsByRow = new Map<number, GitHubSlipEntry[]>();
+
+  const transferTraces = (fromRow: TimelineItem, toHostIdx: number) => {
+    if (fromRow.attachedWorkTraces?.length) {
+      const list = transferredWorkByHost.get(toHostIdx) ?? [];
+      list.push(...fromRow.attachedWorkTraces);
+      transferredWorkByHost.set(toHostIdx, list);
+    }
+    if (fromRow.attachedConnectorTraces?.length) {
+      const list = transferredConnectorsByHost.get(toHostIdx) ?? [];
+      list.push(...fromRow.attachedConnectorTraces);
+      transferredConnectorsByHost.set(toHostIdx, list);
+    }
+  };
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+
+    if (row.githubSlip?.length) {
+      const members = row.folded ?? [row];
+      if (members.some((member) => member.messageId && anchoredIds.has(member.messageId))) continue;
+      const remaining: GitHubSlipEntry[] = [];
+      let firstHostIdx: number | undefined;
+      for (const entry of row.githubSlip) {
+        const keys = githubSlipEntryMatchKeys(entry);
+        let matchedHost: number | undefined;
+        for (const key of keys) {
+          const candidate = latestGitHubHostByKey.get(key);
+          if (candidate !== undefined && candidate !== i) {
+            matchedHost = matchedHost === undefined ? candidate : Math.max(matchedHost, candidate);
+          }
+        }
+        if (matchedHost !== undefined) {
+          const list = ownedGitHubByHost.get(matchedHost) ?? [];
+          list.push(entry);
+          ownedGitHubByHost.set(matchedHost, list);
+          if (firstHostIdx === undefined) firstHostIdx = matchedHost;
+        } else {
+          remaining.push(entry);
+        }
+      }
+      if (remaining.length === 0 && firstHostIdx !== undefined) {
+        droppedRowIndices.add(i);
+        transferTraces(row, firstHostIdx);
+      } else if (remaining.length < row.githubSlip.length) {
+        remainingSlipsByRow.set(i, remaining);
+      }
+      continue;
+    }
+
+    const isGroupRow = Boolean(row.connectorCalls?.length);
+    const isLoneWriteCall = !isGroupRow
+      && isFoldableConnectorCall(row, commandsWithFix)
+      && !isReadOnlyConnectorTrace(row, commandsWithFix);
+    if (!isGroupRow && !isLoneWriteCall) continue;
+
+    const calls = isGroupRow ? row.connectorCalls! : [row];
+    if (calls.some((call) => call.messageId && (anchoredIds.has(call.messageId) || commandsWithFix.has(call.messageId)))) {
+      continue;
+    }
+
+    const actor = actorKey(row);
+    const providers = connectorGroupProviderIds(calls);
+    let matchedHost: number | undefined;
+
+    for (const provider of providers) {
+      const sameActorHost = actor ? latestExplicitConnectorHostByActor.get(`${actor}\0${provider}`) : undefined;
+      const candidate = sameActorHost ?? latestExplicitConnectorHost.get(provider);
+      if (candidate !== undefined && candidate !== i) {
+        matchedHost = matchedHost === undefined ? candidate : Math.max(matchedHost, candidate);
+      }
+    }
+
+    if (matchedHost === undefined && actor && summarizeConnectorCalls(calls).statusKind === "settled") {
+      for (const url of connectorGroupReceiptUrls(calls)) {
+        const candidate = latestUrlHostByActor.get(`${actor}\0${url}`);
+        if (candidate !== undefined && candidate !== i) {
+          matchedHost = matchedHost === undefined ? candidate : Math.max(matchedHost, candidate);
+        }
+      }
+    }
+
+    if (matchedHost !== undefined) {
+      const groupItem: TimelineItem = isGroupRow ? row : { ...row, connectorCalls: calls };
+      const list = ownedConnectorsByHost.get(matchedHost) ?? [];
+      list.push(groupItem);
+      ownedConnectorsByHost.set(matchedHost, list);
+      droppedRowIndices.add(i);
+      transferTraces(row, matchedHost);
+    }
+  }
+
+  if (droppedRowIndices.size === 0 && remainingSlipsByRow.size === 0) {
+    return [...rows];
+  }
+
+  const out: TimelineItem[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (droppedRowIndices.has(i)) continue;
+    let row = rows[i]!;
+    const remainingSlip = remainingSlipsByRow.get(i);
+    if (remainingSlip) {
+      row = { ...row, githubSlip: remainingSlip };
+    }
+    const ownedGitHub = ownedGitHubByHost.get(i);
+    const ownedConnectors = ownedConnectorsByHost.get(i);
+    const extraWork = transferredWorkByHost.get(i);
+    const extraConnectors = transferredConnectorsByHost.get(i);
+    if (ownedGitHub || ownedConnectors || extraWork || extraConnectors) {
+      row = {
+        ...row,
+        ...(ownedGitHub ? { ownedGitHubSlips: [...(row.ownedGitHubSlips ?? []), ...ownedGitHub] } : {}),
+        ...(ownedConnectors ? { ownedConnectorGroups: [...(row.ownedConnectorGroups ?? []), ...ownedConnectors] } : {}),
+        ...(extraWork ? { attachedWorkTraces: [...(row.attachedWorkTraces ?? []), ...extraWork] } : {}),
+        ...(extraConnectors ? { attachedConnectorTraces: [...(row.attachedConnectorTraces ?? []), ...extraConnectors] } : {}),
+      };
+    }
+    out.push(row);
+  }
+  return out;
 }
 
 /**

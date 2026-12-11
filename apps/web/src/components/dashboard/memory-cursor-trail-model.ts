@@ -54,6 +54,12 @@ export interface MemoryCursorTrailProjection {
   readonly readersByTargetKey: ReadonlyMap<string, readonly MemoryTrailReader[]>;
   /** Deduplicated Agent readers keyed by `pageId` (fallback when an Agent read the whole page and cited a section). */
   readonly readersByPageId: ReadonlyMap<string, readonly MemoryTrailReader[]>;
+  /** Target keys (`pageId#blockId`) edited during this conversation so inline section embeds show `Memory updated`. */
+  readonly updatedTargetKeys: ReadonlySet<string>;
+  /** Focus snippets collected from cursor-trail entries for inline section embeds. */
+  readonly focusTextsByTargetKey: ReadonlyMap<string, readonly string[]>;
+  /** Active live cursors targeting an already-embedded inline section (`pageId#blockId`). */
+  readonly activeCursorsByTargetKey: ReadonlyMap<string, readonly InlineRowCursorDescriptor[]>;
 }
 
 function isExploratoryTrailScope(scope: PageCursorTrailScope): boolean {
@@ -61,8 +67,9 @@ function isExploratoryTrailScope(scope: PageCursorTrailScope): boolean {
 }
 
 function targetKey(pageId: string, blockId: string): string {
+  const normalizedPageId = pageId.trim().toLowerCase();
   const trimmed = blockId.trim();
-  return trimmed ? memoryEmbedTargetKey(pageId, trimmed) : pageId;
+  return trimmed ? memoryEmbedTargetKey(normalizedPageId, trimmed) : normalizedPageId;
 }
 
 function formatAgentReaderLabel(actorId: string, actorName: string): string {
@@ -119,6 +126,7 @@ export function projectMemoryCursorTrail(input: {
   readonly editedWholePageIds?: ReadonlySet<string>;
   readonly editedPageIdsByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly embeddedSectionKeys?: ReadonlySet<string>;
+  readonly embeddedPageIdsByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly pageTitleLookup?: ReadonlyMap<string, string>;
   readonly excludePageId?: string | null;
 }): MemoryCursorTrailProjection {
@@ -131,6 +139,7 @@ export function projectMemoryCursorTrail(input: {
     editedWholePageIds = new Set<string>(),
     editedPageIdsByMessage,
     embeddedSectionKeys = new Set<string>(),
+    embeddedPageIdsByMessage,
     pageTitleLookup,
     excludePageId = null,
   } = input;
@@ -190,6 +199,23 @@ export function projectMemoryCursorTrail(input: {
   const slicesByMessageMut = new Map<string, Map<string, MutableItem>>();
   const readersByTargetMut = new Map<string, MemoryTrailReader[]>();
   const readersByPageMut = new Map<string, MemoryTrailReader[]>();
+  const updatedTargetKeysMut = new Set<string>();
+  const focusTextsByTargetMut = new Map<string, string[]>();
+  const activeCursorsByTargetMut = new Map<string, InlineRowCursorDescriptor[]>();
+  const normalizedEmbeddedKeys = new Set<string>();
+  for (const rawKey of embeddedSectionKeys) {
+    const hash = rawKey.indexOf("#");
+    if (hash >= 0) {
+      normalizedEmbeddedKeys.add(memoryEmbedTargetKey(rawKey.slice(0, hash), rawKey.slice(hash + 1)));
+    }
+  }
+  const normalizedEditedKeys = new Set<string>();
+  for (const rawKey of editedSectionKeys) {
+    const hash = rawKey.indexOf("#");
+    if (hash >= 0) {
+      normalizedEditedKeys.add(memoryEmbedTargetKey(rawKey.slice(0, hash), rawKey.slice(hash + 1)));
+    }
+  }
 
   for (const entry of trailEntries) {
     if (!entry.pageId || entry.pageId === excludePageId) continue;
@@ -209,6 +235,17 @@ export function projectMemoryCursorTrail(input: {
       readersByPageMut.set(entry.pageId, pageList);
     }
 
+    if (entry.verb === "editing" && trimmedBlockId) {
+      updatedTargetKeysMut.add(key);
+    }
+    if (trimmedBlockId && entry.focusText) {
+      const focusList = focusTextsByTargetMut.get(key) ?? [];
+      if (!focusList.includes(entry.focusText) && focusList.length < 4) {
+        focusList.push(entry.focusText);
+        focusTextsByTargetMut.set(key, focusList);
+      }
+    }
+
     // Exploratory reads that were never edited, cited in Flow prose, or explicitly linked
     // remain silent in the trail and do not clutter the Flow document stream.
     if (entry.verb === "reading" && !confirmedPages.has(entry.pageId)) {
@@ -223,15 +260,17 @@ export function projectMemoryCursorTrail(input: {
     );
     if (!ownerId) continue;
 
-    // Deduplicate against PageEditCard and inline MessageMemoryEmbeds at exact `(pageId, blockId)` granularity.
+    // Deduplicate against PageEditCard and inline MessageMemoryEmbeds at exact `(pageId, blockId)` granularity
+    // for BOTH reading AND editing trail entries so an inline section embed never renders twice.
+    if (trimmedBlockId && normalizedEmbeddedKeys.has(key)) {
+      trailCoveredPageIds.add(entry.pageId);
+      continue;
+    }
     if (entry.verb === "editing") {
-      if (editedSectionKeys.has(key) || (!trimmedBlockId && editedWholePageIds.has(entry.pageId))) {
+      if (normalizedEditedKeys.has(key) || (!trimmedBlockId && editedWholePageIds.has(entry.pageId))) {
         trailCoveredPageIds.add(entry.pageId);
         continue;
       }
-    } else if (trimmedBlockId && embeddedSectionKeys.has(key)) {
-      trailCoveredPageIds.add(entry.pageId);
-      continue;
     }
 
     trailCoveredPageIds.add(entry.pageId);
@@ -286,13 +325,14 @@ export function projectMemoryCursorTrail(input: {
       }
     }
     const editedOnMessage = editedPageIdsByMessage?.get(messageId);
+    const embeddedOnMessage = embeddedPageIdsByMessage?.get(messageId);
     for (const [sliceKey, item] of bucket.entries()) {
       if (item.activity !== "read" || item.blockId !== "") continue;
       const updatedSibling = updatedByPageId.get(item.pageId);
       if (updatedSibling) {
         for (const r of item.readers) upsertTrailReader(updatedSibling.readers, r);
         bucket.delete(sliceKey);
-      } else if (editedOnMessage?.has(item.pageId)) {
+      } else if (editedOnMessage?.has(item.pageId) || embeddedOnMessage?.has(item.pageId)) {
         bucket.delete(sliceKey);
       }
     }
@@ -312,9 +352,15 @@ export function projectMemoryCursorTrail(input: {
   for (const live of liveMemoryCursors) {
     if (!live.pageId || live.pageId === excludePageId) continue;
     const key = targetKey(live.pageId, live.blockId);
-    const placed = lastSliceByTarget.get(key) ?? lastSliceByTarget.get(live.pageId);
+    const placed = lastSliceByTarget.get(key) ?? lastSliceByTarget.get(live.pageId.trim().toLowerCase());
     if (placed) {
       placed.activeCursors.push(live.descriptor);
+      continue;
+    }
+    if (live.blockId.trim() && normalizedEmbeddedKeys.has(key)) {
+      const list = activeCursorsByTargetMut.get(key) ?? [];
+      list.push(live.descriptor);
+      activeCursorsByTargetMut.set(key, list);
       continue;
     }
     const activity: MemoryWindowActivity = live.record.verb === "editing" || live.record.verb === "writing"
@@ -361,5 +407,8 @@ export function projectMemoryCursorTrail(input: {
     trailCoveredPageIds,
     readersByTargetKey: readersByTargetMut,
     readersByPageId: readersByPageMut,
+    updatedTargetKeys: updatedTargetKeysMut,
+    focusTextsByTargetKey: focusTextsByTargetMut,
+    activeCursorsByTargetKey: activeCursorsByTargetMut,
   };
 }
