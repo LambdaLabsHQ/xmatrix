@@ -76,6 +76,8 @@ const HUB_PACKAGES_CACHE_PATHS = [
   "scripts/test-postgres-apt.conf",
   "scripts/turbo-cache.mjs",
   "scripts/ci.mjs",
+  ".github/actions/hub-caches-restore",
+  ".github/actions/hub-caches-save",
   ".github/actions/scoped-turbo-cache-restore",
   ".github/actions/scoped-turbo-cache-save",
 ];
@@ -113,11 +115,23 @@ export function cacheWarmTargets(changedFiles) {
   };
 }
 
+export function hubWarmMatrix({ hubPackages, hubFiles }) {
+  const entries = [];
+  if (hubPackages) {
+    entries.push({ partition: "hub-packages", save_turbo: "true", save_pg_seed: "false" });
+  }
+  if (hubFiles) {
+    entries.push({ partition: "hub-files", save_turbo: "false", save_pg_seed: "true" });
+  }
+  return entries;
+}
+
 if (isCliMain(import.meta.url)) {
   const raw = fs.readFileSync(0, "utf8");
   const changedFiles = raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/u);
   const { node, web, rust, hubPackages, hubFiles } = cacheWarmTargets(changedFiles);
+  const hubMatrix = hubWarmMatrix({ hubPackages, hubFiles });
   console.log(
-    `node=${node}\nweb=${web}\nrust=${rust}\nhub_packages=${hubPackages}\nhub_files=${hubFiles}`,
+    `node=${node}\nweb=${web}\nrust=${rust}\nhub_packages=${hubPackages}\nhub_files=${hubFiles}\nhub_matrix=${JSON.stringify(hubMatrix)}`,
   );
 }

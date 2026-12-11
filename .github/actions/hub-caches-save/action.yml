@@ -1,0 +1,64 @@
+name: Save hosted Hub checks caches
+description: >-
+  On ephemeral GitHub-hosted runners, saves the LRU-trimmed Turbo hub cache,
+  pre-migrated PostgreSQL 17 template cluster, and partition-scoped test pass
+  cache without colliding on exact-SHA hits.
+inputs:
+  partition:
+    description: Hub partition name (hub-typecheck, hub-packages, hub-files, or hub)
+    required: true
+  save-turbo:
+    description: Trim and save the Turbo hub cache
+    required: false
+    default: "false"
+  turbo-cache-hit:
+    description: Exact-SHA Hub Turbo hit flag
+    required: false
+    default: ""
+  turbo-fingerprint:
+    description: Pre-run Hub Turbo cache fingerprint
+    required: false
+    default: ""
+  turbo-matched-key:
+    description: Matched Hub Turbo cache key
+    required: false
+    default: ""
+  save-pg-seed:
+    description: Save the pre-migrated PostgreSQL 17 template cluster
+    required: false
+    default: "false"
+  pg-seed-cache-hit:
+    description: Exact-key seeded PostgreSQL template hit flag
+    required: false
+    default: ""
+  save-test-pass-cache:
+    description: Save the Hub partition content-addressed pass cache
+    required: false
+    default: "false"
+  test-pass-cache-hit:
+    description: Exact-SHA Hub pass cache hit flag
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Save the Turbo cache
+      if: runner.environment == 'github-hosted' && inputs.save-turbo == 'true' && inputs.turbo-cache-hit != 'true'
+      uses: ./.github/actions/scoped-turbo-cache-save
+      with:
+        scope: hub
+        max-mb: "32"
+        before-fingerprint: ${{ inputs.turbo-fingerprint }}
+        matched-key: ${{ inputs.turbo-matched-key }}
+    - name: Save pre-migrated PostgreSQL 17 template cluster
+      if: runner.environment == 'github-hosted' && inputs.save-pg-seed == 'true' && inputs.pg-seed-cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix-test-postgres-seeded
+        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
+    - name: Save Hub content-addressed test pass cache
+      if: runner.environment == 'github-hosted' && inputs.save-test-pass-cache == 'true' && inputs.test-pass-cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-${{ github.sha }}
+        path: ~/.cache/xmatrix/test-pass-cache

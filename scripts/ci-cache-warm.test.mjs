@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parse } from "yaml";
 
-import { cacheWarmTargets } from "./ci-cache-warm.mjs";
+import { cacheWarmTargets, hubWarmMatrix } from "./ci-cache-warm.mjs";
 import { readRepoFile } from "./script-test-fixture.mjs";
 
 function stepById(steps, id) {
@@ -95,6 +95,15 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     hubPackages: false,
     hubFiles: false,
   });
+
+  assert.deepEqual(hubWarmMatrix({ hubPackages: false, hubFiles: false }), []);
+  assert.deepEqual(hubWarmMatrix({ hubPackages: false, hubFiles: true }), [
+    { partition: "hub-files", save_turbo: "false", save_pg_seed: "true" },
+  ]);
+  assert.deepEqual(hubWarmMatrix({ hubPackages: true, hubFiles: true }), [
+    { partition: "hub-packages", save_turbo: "true", save_pg_seed: "false" },
+    { partition: "hub-files", save_turbo: "false", save_pg_seed: "true" },
+  ]);
 });
 
 test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays read-only, and registers cache pruning", () => {
@@ -103,6 +112,8 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const prune = parse(readRepoFile(".github/workflows/actions-cache-prune.yml"));
   const nodeRestore = parse(readRepoFile(".github/actions/node-checks-caches-restore/action.yml")).runs.steps;
   const nodeSave = parse(readRepoFile(".github/actions/node-checks-caches-save/action.yml")).runs.steps;
+  const hubRestore = parse(readRepoFile(".github/actions/hub-caches-restore/action.yml")).runs.steps;
+  const hubSave = parse(readRepoFile(".github/actions/hub-caches-save/action.yml")).runs.steps;
   const rustSave = parse(readRepoFile(".github/actions/rust-cli-kache-save/action.yml")).runs.steps;
 
   assert.equal(warm.name, "CI Cache Warm");
@@ -111,7 +122,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.deepEqual(Object.keys(warm.permissions), ["contents"]);
   assert.ok(prune.on.workflow_run.workflows.includes("CI Cache Warm"));
 
-  for (const jobName of ["detect", "warm-node", "warm-web", "warm-rust", "warm-hub-packages", "warm-hub-files"]) {
+  for (const jobName of ["detect", "warm-node", "warm-web", "warm-rust", "warm-hub"]) {
     assert.match(warm.jobs[jobName].if, /vars\.XMATRIX_RUNNER_FLEET != 'self-hosted'/u);
   }
   assert.equal(warm.jobs["warm-node"].concurrency["cancel-in-progress"], true);
@@ -121,8 +132,11 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     "ci-cache-warm-web-${{ matrix.scope }}",
   );
   assert.equal(warm.jobs["warm-rust"].concurrency["cancel-in-progress"], true);
-  assert.equal(warm.jobs["warm-hub-packages"].concurrency["cancel-in-progress"], true);
-  assert.equal(warm.jobs["warm-hub-files"].concurrency["cancel-in-progress"], true);
+  assert.equal(warm.jobs["warm-hub"].concurrency["cancel-in-progress"], true);
+  assert.equal(
+    warm.jobs["warm-hub"].concurrency.group,
+    "ci-cache-warm-${{ matrix.partition }}",
+  );
 
   // Node and Rust cache steps share composite actions between ci.yml and ci-cache-warm.yml.
   const ciNodeRestore = stepByUses(ci.jobs["node-checks"].steps, "./.github/actions/node-checks-caches-restore");
@@ -232,65 +246,38 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     /steps\.turbo-dirty\.outputs\.dirty == 'true'/u,
   );
   assert.match(stepByName(rustSave, "Save the kache store").if, /inputs\.cache-hit != 'true'/u);
-  for (const jobName of ["web", "hub"]) {
-    const saveTurbo = stepByName(ci.jobs[jobName].steps, "Save the Turbo cache");
-    assert.equal(saveTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
-    assert.match(saveTurbo.if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
-    assert.equal(saveTurbo.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
-  }
+  const saveWebTurbo = stepByName(ci.jobs.web.steps, "Save the Turbo cache");
+  assert.equal(saveWebTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
+  assert.match(saveWebTurbo.if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
+  assert.equal(saveWebTurbo.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
+
+  // Hub cache actions & key parity: `ci.yml` and `ci-cache-warm.yml` share
+  // `hub-caches-restore` and `hub-caches-save`, which delegate Turbo cache
+  // restore/save to `scoped-turbo-cache-restore`/`save` (`scope: hub`).
   const ciHubSteps = ci.jobs.hub.steps;
-  const ciHubTestCache = stepById(ciHubSteps, "test-pass-cache");
-  assert.equal(ciHubTestCache.with["lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
-
-  // Hub cache key parity: `ci.yml` and `ci-cache-warm.yml` share
-  // `scoped-turbo-cache-restore`/`save` (`scope: hub`), PostgreSQL 17 tool and
-  // seeded-cluster keys, and partition-scoped `test-pass-cache` keys. Only
-  // `warm-hub-packages` saves `turbo-Linux-hub-*` and only `warm-hub-files`
-  // saves `pg17-seeded-*` so the two jobs never collide on exact keys.
-  const ciHubTurbo = stepById(ciHubSteps, "turbo-cache");
-  assert.equal(ciHubTurbo.uses, "./.github/actions/scoped-turbo-cache-restore");
-  assert.equal(ciHubTurbo.with.scope, "hub");
-  const ciHubPnpm = stepByUses(ciHubSteps, "./.github/actions/setup-pnpm-node");
-  const ciHubPgTools = stepByName(ciHubSteps, "Restore PostgreSQL 17 test tools on a GitHub-hosted runner");
-  const ciHubPgSeed = stepById(ciHubSteps, "pg-seed-cache");
-  const ciHubPgSeedSave = stepByName(ciHubSteps, "Save pre-migrated PostgreSQL 17 template cluster");
-
-  for (const [jobName, partition] of [
-    ["warm-hub-packages", "hub-packages"],
-    ["warm-hub-files", "hub-files"],
-  ]) {
-    const steps = warm.jobs[jobName].steps;
-    assert.equal(stepByUses(steps, "./.github/actions/setup-pnpm-node").with["pnpm-filter"], ciHubPnpm.with["pnpm-filter"]);
-    const turboRestore = stepById(steps, "turbo-cache");
-    assert.equal(turboRestore.uses, "./.github/actions/scoped-turbo-cache-restore");
-    assert.equal(turboRestore.with.scope, "hub");
-    assert.equal(
-      stepByName(steps, "Restore PostgreSQL 17 test tools on a GitHub-hosted runner").with.key,
-      ciHubPgTools.with.key,
-    );
-    assert.equal(stepById(steps, "pg-seed-cache").with.key, ciHubPgSeed.with.key);
-    const passRestore = stepById(steps, "test-pass-cache");
-    assert.equal(passRestore.with.path, ciHubTestCache.with.path);
-    assert.equal(passRestore.with.key, ciHubTestCache.with.key.replace("${{ matrix.partition }}", partition));
-    assert.equal(
-      passRestore.with["restore-keys"],
-      ciHubTestCache.with["restore-keys"].replace("${{ matrix.partition }}", partition),
-    );
-    const passSave = stepByName(steps, "Save content-addressed test pass cache");
-    assert.equal(passSave.with.path, ciHubTestCache.with.path);
-    assert.equal(passSave.with.key, passRestore.with.key);
-    assert.match(passSave.if, /steps\.test-pass-cache\.outputs\.cache-hit != 'true'/u);
-  }
-
-  const warmHubPkgTurboSave = stepByName(warm.jobs["warm-hub-packages"].steps, "Save the Turbo cache");
-  assert.equal(warmHubPkgTurboSave.uses, "./.github/actions/scoped-turbo-cache-save");
-  assert.equal(warmHubPkgTurboSave.with.scope, "hub");
-  assert.equal(warmHubPkgTurboSave.with["max-mb"], "32");
-  assert.equal(warmHubPkgTurboSave.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
-  assert.equal(stepByName(warm.jobs["warm-hub-files"].steps, "Save the Turbo cache"), undefined);
-  assert.equal(stepByName(warm.jobs["warm-hub-packages"].steps, "Save pre-migrated PostgreSQL 17 template cluster"), undefined);
+  const warmHubSteps = warm.jobs["warm-hub"].steps;
+  const ciHubRestore = stepByUses(ciHubSteps, "./.github/actions/hub-caches-restore");
+  const warmHubRestore = stepByUses(warmHubSteps, "./.github/actions/hub-caches-restore");
+  const ciHubSave = stepByUses(ciHubSteps, "./.github/actions/hub-caches-save");
+  const warmHubSave = stepByUses(warmHubSteps, "./.github/actions/hub-caches-save");
+  assert.ok(ciHubRestore, "ci.yml uses hub-caches-restore");
+  assert.ok(warmHubRestore, "ci-cache-warm.yml uses hub-caches-restore");
+  assert.ok(ciHubSave, "ci.yml uses hub-caches-save");
+  assert.ok(warmHubSave, "ci-cache-warm.yml uses hub-caches-save");
+  assert.equal(ciHubRestore.with["test-pass-lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
   assert.equal(
-    stepByName(warm.jobs["warm-hub-files"].steps, "Save pre-migrated PostgreSQL 17 template cluster").with.key,
-    ciHubPgSeedSave.with.key,
+    stepByUses(warmHubSteps, "./.github/actions/setup-pnpm-node").with["pnpm-filter"],
+    stepByUses(ciHubSteps, "./.github/actions/setup-pnpm-node").with["pnpm-filter"],
   );
+  assert.equal(stepById(hubRestore, "turbo-cache").uses, "./.github/actions/scoped-turbo-cache-restore");
+  assert.equal(stepById(hubRestore, "turbo-cache").with.scope, "hub");
+  assert.equal(stepById(hubRestore, "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
+  assert.match(stepByName(hubSave, "Save Hub content-addressed test pass cache").if, /inputs\.test-pass-cache-hit != 'true'/u);
+  assert.match(stepByName(hubSave, "Save pre-migrated PostgreSQL 17 template cluster").if, /inputs\.pg-seed-cache-hit != 'true'/u);
+  const hubSaveTurbo = stepByName(hubSave, "Save the Turbo cache");
+  assert.equal(hubSaveTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
+  assert.equal(hubSaveTurbo.with.scope, "hub");
+  assert.equal(hubSaveTurbo.with["max-mb"], "32");
+  assert.match(hubSaveTurbo.if, /inputs\.turbo-cache-hit != 'true'/u);
+  assert.equal(hubSaveTurbo.with["before-fingerprint"], "${{ inputs.turbo-fingerprint }}");
 });
