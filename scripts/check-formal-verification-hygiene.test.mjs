@@ -49,6 +49,31 @@ const tabIndex = tableScrollWrapperTabIndex(false);
   assert.match(violations[1], /realAlgebra\(false, false\)/);
 });
 
+test("detects trivial tautology postconditions and unconstrained return struct fields", () => {
+  const weak = `
+pub(all) struct WeakOut {
+  code : Int
+  extra : Bool
+}
+
+pub fn tautology_fn(x : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  x > 0
+}
+
+pub fn missing_field_fn(x : Int) -> WeakOut where {
+  proof_ensure: out => out.code >= 0,
+} {
+  { code: if x > 0 { 1 } else { 0 }, extra: x > 5 }
+}
+`;
+  const violations = scanMoonBitFormalHygiene(weak, "weak.mbt");
+  assert.equal(violations.length, 2);
+  assert.match(violations[0], /trivial tautology postcondition/);
+  assert.match(violations[1], /leaves field\(s\) \[extra\] completely unconstrained/);
+});
+
 test("whole-repo formal verification hygiene passes with zero violations", () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   assert.deepEqual(scanRepoFormalVerificationHygiene(repoRoot), []);

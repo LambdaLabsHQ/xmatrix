@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-11",
+  "northStar": {
+    "targetSuperimposedCoveragePct": [80, 90],
+    "targetFormalShareOfPureLogicPct": [70, 80],
+    "notes": "Ratchet floors only move upward. Formal SLOC receives credit in Superimposed Coverage (F U U) only when Z3 moon prove, precondition non-vacuity (0 UNSAT), zero tautology ensures, and 100% return-struct field COI all pass."
+  },
+  "formal": {
+    "maxTautologyEnsures": 0,
+    "minStructFieldConstraintPct": 100,
+    "minFunctionalContractPct": 100,
+    "minPublicWitnessPct": 100,
+    "minWitnessBranchCoveragePct": 79,
+    "maxOrphanExports": 32,
+    "baselineMutationKillRatePct": 80
+  },
+  "dual": {
+    "minSuperimposedFastPct": 27,
+    "baselineSuperimposedFastPct": 28.5,
+    "baselineFormalOfPureLogicPct": 9.4,
+    "baselineFormalWholeRepoPct": 3.4
+  }
+}
