@@ -7,6 +7,7 @@ import {
 import { measurePageWriteBudget, PAGE_WRITE_BUDGET } from "@xmatrix/protocol";
 
 test("memoryNornAutoRetireDecision auto-retires completed matching page programs after grace", () => {
+  const graceMs = 24 * 60 * 60 * 1000;
   assert.equal(
     memoryNornAutoRetireDecision({
       isPageProgram: true,
@@ -15,7 +16,8 @@ test("memoryNornAutoRetireDecision auto-retires completed matching page programs
       sourceMatches: true,
       isGovernance: false,
       agentSuggestOnly: false,
-      graceElapsed: true,
+      elapsedMs: graceMs,
+      graceMs,
     }),
     "auto_retire",
   );
@@ -27,7 +29,8 @@ test("memoryNornAutoRetireDecision auto-retires completed matching page programs
       sourceMatches: true,
       isGovernance: true,
       agentSuggestOnly: false,
-      graceElapsed: true,
+      elapsedMs: graceMs,
+      graceMs,
     }),
     "defer_human",
   );
@@ -39,7 +42,8 @@ test("memoryNornAutoRetireDecision auto-retires completed matching page programs
       sourceMatches: true,
       isGovernance: false,
       agentSuggestOnly: false,
-      graceElapsed: false,
+      elapsedMs: graceMs - 1,
+      graceMs,
     }),
     "keep",
   );
@@ -51,7 +55,8 @@ test("memoryNornAutoRetireDecision auto-retires completed matching page programs
       sourceMatches: true,
       isGovernance: false,
       agentSuggestOnly: false,
-      graceElapsed: true,
+      elapsedMs: graceMs,
+      graceMs,
     }),
     "keep",
   );

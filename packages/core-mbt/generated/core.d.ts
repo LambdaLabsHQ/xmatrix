@@ -950,7 +950,8 @@ export function memory_norn_auto_retire_decision(is_page_program: MoonBit.Bool,
                                                  source_matches: MoonBit.Bool,
                                                  is_governance: MoonBit.Bool,
                                                  agent_suggest_only: MoonBit.Bool,
-                                                 grace_elapsed: MoonBit.Bool): MoonBit.Int;
+                                                 elapsed_ms: MoonBit.Int64,
+                                                 grace_ms: MoonBit.Int64): MoonBit.Int;
 
 export function memory_dream_proposal_guard(proposal_kind: MoonBit.Int,
                                             target_can_edit: MoonBit.Bool,

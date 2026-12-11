@@ -155,3 +155,14 @@ test("measurePageWriteBudget ignores Norn fences and flags hard section growth",
   // Norn fence text must not inflate the prose budget.
   assert.ok(measured.afterPageChars < after.length);
 });
+
+test("measurePageWriteBudget does not treat H1 span as a section hard budget", () => {
+  const pad = (n) => "x".repeat(n);
+  // Page prose >15K under one H1, but the edited ## Goals section stays small.
+  const before = `# Big Page\n\n${pad(PAGE_WRITE_BUDGET.sectionHard + 500)}\n\n## Goals\n\nship\n`;
+  const after = `# Big Page\n\n${pad(PAGE_WRITE_BUDGET.sectionHard + 500)}\n\n## Goals\n\nship now\n`;
+  const measured = measurePageWriteBudget(before, after);
+  assert.equal(measured.sectionHardGrowth, false);
+  assert.equal(measured.pageAfterOverHard, false);
+  assert.ok(measured.afterPageChars > measured.beforePageChars);
+});

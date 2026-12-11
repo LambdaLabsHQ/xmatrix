@@ -230,12 +230,17 @@ export interface PageSectionProseSize {
   readonly chars: number;
 }
 
-/** Depth-1/2 section prose sizes (Norn fences excluded). */
+/**
+ * Depth-2 (`##`) section prose sizes (Norn fences excluded).
+ * H1 (`#`) spans to EOF via `pageSection`, so counting it would make any >15K
+ * page trip `sectionHardGrowth` on tiny `##` edits; whole-page budget is
+ * `PAGE_WRITE_BUDGET.pageHard` instead.
+ */
 export function pageSectionProseSizes(markdown: string): PageSectionProseSize[] {
   const normalized = markdown.replace(/\r\n?/gu, "\n");
   const out: PageSectionProseSize[] = [];
   for (const block of pageBlocks(normalized)) {
-    if (block.depth !== 1 && block.depth !== 2) continue;
+    if (block.depth !== 2) continue;
     const section = pageSection(normalized, block.id);
     if (!section) continue;
     out.push({

@@ -150,6 +150,12 @@ export class PageSessionBloatGrowthError extends Error {
   }
 }
 
+/** Agents and Layer-2 Memory Organizer (which may commit as `kind: "user"`) hit the write budget. */
+function principalSubjectToWriteBudget(principal: PageSessionPrincipal): boolean {
+  if (principal.kind === "agent") return true;
+  return principal.label.startsWith("Memory Organizer");
+}
+
 /** An editor whose edits are not committed yet, with the sequence of their latest edit. */
 export interface PendingEditor { principal: PageSessionPrincipal; seq: number }
 
@@ -1577,7 +1583,7 @@ export class PageSession {
         if (violations.length) throw new PageSessionProgramGuardError(violations);
       }
       let hygieneWarnings: string[] | undefined;
-      if (principal.kind === "agent") {
+      if (principalSubjectToWriteBudget(principal)) {
         const measured = measurePageWriteBudget(current, target);
         const budget = memoryPageWriteBudgetDecision({
           principalIsAgent: true,

@@ -1327,13 +1327,17 @@ export interface RetirableCompletedPageNorn {
   readonly source: string;
   readonly authorityUserId: string;
   readonly updatedAt: string;
+  readonly stopReason: string | null;
+  readonly endedError: string | null;
   readonly governance: boolean;
   readonly agentSuggestOnly: boolean;
 }
 
 /**
  * Completed page programs on this shard whose fences may be auto-retired after
- * `graceMs` (default 24h). Caller still re-checks live source match and Z3 gate.
+ * `graceMs` (default 24h). Skips rows already watermarked, superseded by a newer
+ * run of the same page name, unreported endings, or ledger end errors.
+ * Caller still re-checks live source match and Z3 gate.
  */
 export async function listRetirableCompletedPageNorns(database: AuthorityDatabase, input: {
   readonly requestId: string;
@@ -1349,12 +1353,14 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
       const rows = await tx.query<QueryResultRow & {
         space_id: string; page_id: string; page_name: string; program_id: string; channel_id: string;
         source: string; authority_user_id: string; updated_at: Date | string;
+        stop_reason: string | null; ended_error: string | null;
         governance: boolean | null; agent_suggest_only: boolean | null;
       }>({
-        name: "norn_retirable_completed_page_v1",
-        text: `SELECT DISTINCT ON (p.space_id, p.page_id, p.page_name)
-            p.space_id, p.page_id, p.page_name, p.program_id, p.channel_id, p.source,
-            p.authority_user_id, p.updated_at, pg.governance, pg.agent_suggest_only
+        name: "norn_retirable_completed_page_v2",
+        text: `SELECT p.space_id, p.page_id, p.page_name, p.program_id, p.channel_id, p.source,
+            p.authority_user_id, p.updated_at, p.stop_reason,
+            NULLIF(COALESCE(p.ledger_json->'ended'->>'error', ''), '') AS ended_error,
+            pg.governance, pg.agent_suggest_only
           FROM data.norn_programs p
           JOIN control.space_placement sp ON sp.space_id=p.space_id
             AND sp.state='active' AND sp.target_shard_id IS NULL AND sp.shard_id=$1
@@ -1363,8 +1369,18 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
             AND p.page_name IS NOT NULL
             AND p.state='completed'
             AND p.stop_reason IS NULL
+            AND p.reported_at IS NOT NULL
+            AND p.retired_from_page_at IS NULL
+            AND COALESCE(p.ledger_json->'ended'->>'error', '') = ''
             AND p.updated_at <= now() - make_interval(secs => $2::double precision)
-          ORDER BY p.space_id, p.page_id, p.page_name, p.created_at DESC
+            AND NOT EXISTS (
+              SELECT 1 FROM data.norn_programs newer
+              WHERE newer.space_id=p.space_id
+                AND newer.page_id=p.page_id
+                AND newer.page_name=p.page_name
+                AND newer.created_at > p.created_at
+            )
+          ORDER BY p.updated_at ASC, p.space_id, p.page_id, p.page_name
           LIMIT $3`,
         values: [input.shardId, graceSecs, limit],
         maxRows: limit,
@@ -1378,9 +1394,37 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
         source: String(row.source),
         authorityUserId: String(row.authority_user_id),
         updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+        stopReason: row.stop_reason == null ? null : String(row.stop_reason),
+        endedError: row.ended_error == null ? null : String(row.ended_error),
         governance: Boolean(row.governance),
         agentSuggestOnly: Boolean(row.agent_suggest_only),
       }));
+    },
+  );
+}
+
+/** Marks completed page programs so the retirement pass never rescans them. */
+export async function markNornProgramsRetiredFromPage(database: AuthorityDatabase, input: {
+  readonly requestId: string;
+  readonly spaceId: string;
+  readonly programIds: readonly string[];
+}): Promise<number> {
+  if (!input.programIds.length) return 0;
+  return database.transaction(
+    { requestId: input.requestId, operation: "norn.mark-retired-from-page" },
+    async (tx) => {
+      const rows = await tx.query<QueryResultRow>({
+        name: "norn_mark_retired_from_page_v1",
+        text: `UPDATE data.norn_programs
+          SET retired_from_page_at=clock_timestamp(), updated_at=clock_timestamp()
+          WHERE space_id=$1
+            AND program_id = ANY($2::text[])
+            AND retired_from_page_at IS NULL
+          RETURNING program_id`,
+        values: [input.spaceId, [...input.programIds]],
+        maxRows: input.programIds.length,
+      });
+      return rows.length;
     },
   );
 }

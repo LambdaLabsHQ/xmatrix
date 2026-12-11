@@ -28,10 +28,13 @@ pub fn memory_norn_auto_retire_decision(
   source_matches : Bool,
   is_governance : Bool,
   agent_suggest_only : Bool,
-  grace_elapsed : Bool,
+  elapsed_ms : Int64,
+  grace_ms : Int64,
 ) -> Int where {
+  proof_require: elapsed_ms >= 0L && elapsed_ms <= 4000000000000L,
+  proof_require: grace_ms >= 0L && grace_ms <= 604800000L,
   proof_ensure: res => res >= 0 && res <= 2,
-  proof_ensure: res => if !is_page_program || !state_completed || has_stop_or_error || !source_matches || !grace_elapsed {
+  proof_ensure: res => if !is_page_program || !state_completed || has_stop_or_error || !source_matches || elapsed_ms < grace_ms {
     res == 0
   } else if is_governance || agent_suggest_only {
     res == 1
@@ -39,7 +42,7 @@ pub fn memory_norn_auto_retire_decision(
     res == 2
   },
 } {
-  if !is_page_program || !state_completed || has_stop_or_error || !source_matches || !grace_elapsed {
+  if !is_page_program || !state_completed || has_stop_or_error || !source_matches || elapsed_ms < grace_ms {
     0
   } else if is_governance || agent_suggest_only {
     1

@@ -3631,8 +3631,11 @@ export function memoryNornAutoRetireDecision(i: {
   readonly sourceMatches: boolean;
   readonly isGovernance: boolean;
   readonly agentSuggestOnly: boolean;
-  readonly graceElapsed: boolean;
+  readonly elapsedMs: number;
+  readonly graceMs: number;
 }): MemoryNornAutoRetireDecision {
+  const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.elapsedMs)));
+  const grace = Math.max(0, Math.min(604_800_000, Math.trunc(i.graceMs)));
   const code = mbt.memory_norn_auto_retire_decision(
     i.isPageProgram,
     i.stateCompleted,
@@ -3640,7 +3643,8 @@ export function memoryNornAutoRetireDecision(i: {
     i.sourceMatches,
     i.isGovernance,
     i.agentSuggestOnly,
-    i.graceElapsed,
+    i64(elapsed),
+    i64(grace),
   );
   return MEMORY_NORN_AUTO_RETIRE_DECISIONS[code] ?? "keep";
 }
