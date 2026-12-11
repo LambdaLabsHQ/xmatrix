@@ -49,7 +49,7 @@ function organizerInstruction(language: SpaceLanguage): string {
     "Rules:",
     "1. Never copy raw chat logs, greetings, status pings, or unsettled debates into Memory. Only crystallize settled current state.",
     "2. Prefer updating an existing Memory page section (`update_section`) over creating a duplicate page. Only use `create_page` for a genuinely new durable topic.",
-    "3. When using `update_section`, `body` MUST start with the section's markdown heading line (e.g. `## Status`) and contain the complete updated section truth.",
+    "3. When using `update_section`, `body` MUST start with the section's markdown heading line (e.g. `## Status`) and contain the complete rewritten current-truth section — never append dated inspection chronologies, closed alerts, successive PR/release intermediate states, SHAs, run ids, or test-count churn.",
     "4. If the Flow is `closed` (private), NEVER target an `open` Memory page — either `skip` or update a `restricted` page.",
     language === "zh"
       ? "5. Write Memory content in Simplified Chinese unless code/identifiers require English."
