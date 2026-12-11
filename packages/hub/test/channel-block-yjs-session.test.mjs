@@ -2318,4 +2318,60 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     win10A.destroy();
     win10B.destroy();
   }
+
+  // 11) #140: Out-of-order Update 2 arrives FIRST (queued in pendingStructs) -> Window A revokes
+  //     (persisting snapshot) -> DO restarts (hibernate + reload from persisted snapshot) ->
+  //     Update 1 ("!") arrives AFTER restart, unlocking Update 2! MUST still excise "字" -> "abc!"!
+  const commits11 = [];
+  const h11 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits11, 2, "2026-12-11T05:33:00.000Z"),
+  });
+  const win11A = makeYjsPeer("c-ooo-restart-a", { id: "u-daniel", label: "Daniel" });
+  const win11B = makeYjsPeer("c-ooo-restart-b", { id: "u-daniel", label: "Daniel" });
+  win11A.doc.clientID = win11B.doc.clientID + 100;
+  try {
+    await h11.join(win11A);
+    await h11.join(win11B);
+    const oooRestartNormal = win11B.mutate((_doc, frag) => {
+      frag.get(0).get(0).insert(3, "!");
+    });
+    const oooRestartRevoked = win11B.mutate((doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(1, "字");
+      setRecoveryAnchor(doc, text, "orph-ooo-restart", 1, 2, "字");
+    });
+    // 1. Out-of-order Update 2 arrives FIRST (queued in Yjs pendingStructs):
+    await h11.session.receive(win11B.id, oooRestartRevoked);
+    // 2. Window A revokes "orph-ooo-restart" (triggers snapshot persistence):
+    await h11.session.receive(win11A.id, win11A.mutate((doc) => {
+      doc.getMap("xmatrix_recovery_ops").set("orph-ooo-restart", { revoked: true });
+    }));
+    const snap11 = h11.persisted;
+    assert.ok(snap11 && snap11.pendingRevokedAnchorCandidates?.length === 1, "snapshot must persist queued anchor candidate");
+    // 3. DO restarts from persisted snapshot BEFORE Update 1 arrives:
+    h11.session.hibernate();
+    const h11Restarted = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: echoCommitReceipt(commits11, 2, "2026-12-11T05:33:01.000Z"),
+    });
+    await h11Restarted.session.ensureLoaded({ id: "u-daniel", label: "Daniel" }, snap11);
+    h11Restarted.session.connect({ id: win11B.id, principal: win11B.principal, canEdit: true }, { resumed: true });
+    // 4. Prerequisite Update 1 ("!") arrives AFTER restart, unlocking Update 2:
+    await h11Restarted.session.receive(win11B.id, oooRestartNormal);
+    assert.equal(
+      h11Restarted.session.currentMarkdown(),
+      "abc!",
+      "restarted DO must excise unlocked revoked '字' while preserving '!' (#140)",
+    );
+    await h11Restarted.session.disconnect(win11B.id);
+    assert.equal(commits11.length, 1);
+    assert.equal(commits11[0].body, "abc!");
+    assert.equal(commits11[0].recoveryOpIds, undefined);
+  } finally {
+    win11A.destroy();
+    win11B.destroy();
+  }
 });

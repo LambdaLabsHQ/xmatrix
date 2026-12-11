@@ -112,6 +112,16 @@ export interface ChannelBlockPendingFlushRecoveryOps {
   readonly opIds: readonly string[];
 }
 
+export interface ChannelBlockPersistedRevokedAnchorCandidate {
+  readonly idKey: string;
+  readonly client: number;
+  readonly clock: number;
+  readonly directOpId: string | null;
+  readonly startBytes: readonly number[];
+  readonly endBytes: readonly number[];
+  readonly text: string;
+}
+
 export interface ChannelBlockPersistedState {
   readonly update: Uint8Array;
   readonly committedBody: string;
@@ -123,6 +133,7 @@ export interface ChannelBlockPersistedState {
   readonly lastEditor?: ChannelBlockSessionPrincipal;
   readonly pendingFlushRecoveryOps?: ChannelBlockPendingFlushRecoveryOps;
   readonly revokedRecoveryOpIds?: readonly string[];
+  readonly pendingRevokedAnchorCandidates?: readonly ChannelBlockPersistedRevokedAnchorCandidate[];
 }
 
 export interface ChannelBlockExternalEditInput {
@@ -637,6 +648,33 @@ export class ChannelBlockSession {
             for (const id of persisted.revokedRecoveryOpIds) {
               if (typeof id === "string" && id.trim().length > 0) {
                 this.revokedYjsRecoveryOpIds.add(id.trim());
+              }
+            }
+          }
+          this.pendingRevokedAnchorCandidates.clear();
+          if (Array.isArray(persisted.pendingRevokedAnchorCandidates)) {
+            for (const raw of persisted.pendingRevokedAnchorCandidates) {
+              if (
+                raw
+                && typeof raw.idKey === "string"
+                && typeof raw.client === "number"
+                && typeof raw.clock === "number"
+                && typeof raw.text === "string"
+                && raw.text.length > 0
+              ) {
+                const startBytes = toUint8Array(raw.startBytes);
+                const endBytes = toUint8Array(raw.endBytes);
+                if (startBytes && endBytes) {
+                  this.pendingRevokedAnchorCandidates.set(raw.idKey, {
+                    idKey: raw.idKey,
+                    client: raw.client,
+                    clock: raw.clock,
+                    directOpId: typeof raw.directOpId === "string" ? raw.directOpId : null,
+                    startBytes,
+                    endBytes,
+                    text: raw.text,
+                  });
+                }
               }
             }
           }
@@ -1242,6 +1280,7 @@ export class ChannelBlockSession {
     encoding.writeVarUint(replyEncoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
     const beforeState = isWriteUpdate ? Y.encodeStateVector(doc) : null;
     const revokedSizeBefore = this.revokedYjsRecoveryOpIds.size;
+    const pendingCandidatesSizeBefore = this.pendingRevokedAnchorCandidates.size;
     // Decode any recovery-op anchors BEFORE `readSyncMessage` integrates/GCs LWW losers,
     // and buffer un-integrated out-of-order candidates until their prerequisite frames arrive (#137).
     const frameCandidates = isWriteUpdate
@@ -1318,16 +1357,22 @@ export class ChannelBlockSession {
           this.lastEditorConnectionId = client.id;
           return this.persistSnapshot();
         }
-        // User undid back to committedBody OR revoked a recovery op (#131-1):
-        // persist the clean Y.Doc + `dirty: false` + `revokedRecoveryOpIds` so a DO
-        // restart never resurrects pre-undo text or drops the revocation tombstone!
-        if (this.dirty || this.revokedYjsRecoveryOpIds.size > revokedSizeBefore) {
+        // User undid back to committedBody, revoked a recovery op, or queued/drained an
+        // out-of-order recovery anchor candidate (#131-1, #140): persist the Y.Doc + metadata
+        // atomically so a DO restart keeps pendingStructs and anchor candidates in lockstep!
+        if (
+          this.dirty
+          || this.revokedYjsRecoveryOpIds.size > revokedSizeBefore
+          || this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
+        ) {
           this.dirty = false;
           this.editEpoch += 1;
           this.lastEditor = client.principal;
           this.lastEditorConnectionId = client.id;
           return this.persistSnapshot();
         }
+      } else if (this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore) {
+        return this.persistSnapshot();
       }
     }
   }
@@ -1988,6 +2033,19 @@ export class ChannelBlockSession {
             : {}),
           ...(this.revokedYjsRecoveryOpIds.size > 0
             ? { revokedRecoveryOpIds: [...this.revokedYjsRecoveryOpIds] }
+            : {}),
+          ...(this.pendingRevokedAnchorCandidates.size > 0
+            ? {
+                pendingRevokedAnchorCandidates: Array.from(this.pendingRevokedAnchorCandidates.values()).map((c) => ({
+                  idKey: c.idKey,
+                  client: c.client,
+                  clock: c.clock,
+                  directOpId: c.directOpId,
+                  startBytes: Array.from(c.startBytes),
+                  endBytes: Array.from(c.endBytes),
+                  text: c.text,
+                })),
+              }
             : {}),
         });
       }
