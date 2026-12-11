@@ -105,9 +105,12 @@ export const receiveGrafanaDelivery = createSignedJsonReceiver({ name: "Grafana"
 export const receiveOpsgenieDelivery = createSignedJsonReceiver({ name: "Opsgenie", secretField: "webhookToken", proof: { header: "x-xmatrix-token", token: true } }, (_, payload) => {
   const action = text(payload.action);
   const alert = record(payload.alert);
+  const alertId = text(alert.alertId);
   const feature = action === "Create" ? "created" : action === "Acknowledge" ? "acknowledged" : action === "Close" ? "closed" : "updated";
+  const factRank = feature === "created" ? 10 : feature === "acknowledged" ? 20 : feature === "updated" ? 25 : 30;
   return { ok: true, events: [connectorEvent({
-    eventId: `opsgenie:${text(alert.alertId)}:${action}:${text(alert.updatedAt)}`.slice(0, 150),
+    eventId: `opsgenie:${alertId}:${action}:${text(alert.updatedAt)}`.slice(0, 150),
+    ...(alertId ? { factKey: `alert:${alertId}`, factRank } : {}),
     sourceRef: `opsgenie:${sourceToken(payload.integrationName).replace(/[^a-z0-9_.-]/gu, "-") || "*"}`,
     feature,
     summary: `Alert ${text(alert.tinyId)} ${feature}: ${text(alert.message)}`,
@@ -132,9 +135,12 @@ async function netlifySignatureValid(secret: string | undefined, token: string, 
 
 export const receiveNetlifyDelivery = createSignedJsonReceiver({ name: "Netlify", secretField: "webhookSecret", proof: (delivery, secret) => netlifySignatureValid(secret, lowerHeader(delivery.headers, "x-webhook-signature"), delivery.rawBody) }, (_, payload) => {
   const state = text(payload.state);
+  const deployId = text(payload.id);
   const url = safeUrl(payload.deploy_ssl_url) ?? safeUrl(payload.admin_url);
+  const factRank = state === "ready" || state === "error" ? 30 : state === "building" ? 20 : 10;
   return { ok: true, events: [connectorEvent({
-    eventId: `netlify:${text(payload.id)}:${state}`,
+    eventId: `netlify:${deployId}:${state}`,
+    ...(deployId ? { factKey: `deploy:${deployId}`, factRank } : {}),
     sourceRef: `netlify:${sourceToken(payload.name) || "*"}`,
     feature: state === "ready" ? "succeeded" : state === "error" ? "failed" : "created",
     summary: `${text(payload.name)} deploy ${state}`,

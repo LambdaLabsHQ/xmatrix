@@ -1,5 +1,6 @@
 import { type AuthorityDatabase, type DingTalkAppIdentity,
   type DingTalkInboundEffects, type PostgresDingTalkInboundInboxRepository } from "@xmatrix/db";
+import { EVENT_CARD_METADATA_KEY, genericConnectorEventCard } from "@xmatrix/protocol";
 import { postgresMessageAppend } from "../postgres-message-authority";
 import type { Env } from "../types";
 
@@ -20,10 +21,18 @@ export function createDingTalkPrimaryInboundEffects(input: {
       for (const destination of destinations) {
         if (fence.signal.aborted || !await fence.current() || fence.signal.aborted) throw new Error("DingTalk effect expired");
         const authority=await input.repository.effectAuthority({ ...request(),destination,signal: fence.signal });
+        const card = genericConnectorEventCard({
+          providerId: "dingtalk",
+          providerLabel: "DingTalk",
+          feature: event.feature || "message.received",
+          title: event.summary || "DingTalk message",
+          ...(event.body ? { excerpt: event.body.slice(0, 1_200) } : {}),
+        });
         await postgresMessageAppend(input.env,destination.channelId,{
           kind: "append-message",commandId: authority.effectId,messageId: authority.effectId,
           principal: { kind: "user",id: destination.authorityRootUserId },appAuthorId: "dingtalk",
           messageKind: "xmatrix.message.text",body: event.body,
+          residual: { appMetadata: { [EVENT_CARD_METADATA_KEY]: card } },
         },{ database: input.database,recoveryDatabase: input.database,spaceId: job.spaceId,dingtalkEffect: authority });
       }
     },

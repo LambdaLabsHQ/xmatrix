@@ -143,6 +143,18 @@ export function scanWholeRepoDeclarativeInvariants(repoRoot) {
     if (admissionCalls < 2) {
       violations.push(`${boundaryFile}: single persistence boundary must enforce \`evaluateMessageAdmission(\` in both append and edit paths (found ${admissionCalls})`);
     }
+    const appPresentationCalls = (boundaryCode.match(/\bhasValidAppMessagePresentation\s*\(/gu) || []).length;
+    if (appPresentationCalls < 2) {
+      violations.push(`${boundaryFile}: single persistence boundary must enforce \`hasValidAppMessagePresentation(\` in both append and app-fact update paths (found ${appPresentationCalls})`);
+    }
+    const connectorProviderCode = stripComments(read("packages/hub/src/connectors/provider.ts"));
+    if (/\bcard\?:\s*EventCard\b/u.test(connectorProviderCode) || !/\bcard:\s*EventCard\b/u.test(connectorProviderCode)) {
+      violations.push("packages/hub/src/connectors/provider.ts: `ConnectorEvent.card` must be required (`card: EventCard`), never optional");
+    }
+    const connectorCardCode = stripComments(read("packages/protocol/src/connector-event-card.ts"));
+    if (/\bLEGACY_SKIP_PROVIDERS\b/u.test(connectorCardCode)) {
+      violations.push("packages/protocol/src/connector-event-card.ts: provider-specific skip lists (`LEGACY_SKIP_PROVIDERS`) are forbidden; fallback card rendering must stay connector-agnostic");
+    }
     // No other Hub production file may directly call PostgresMessageRepository.append/edit.
     for (const full of productionFiles(path.join(repoRoot, "packages/hub/src")).sort()) {
       const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
