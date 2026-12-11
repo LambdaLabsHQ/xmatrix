@@ -85,6 +85,10 @@ import {
   currentSuggestionTop, leaveSuggestion, pageSuggestions, showSuggestions, stepSuggestion, suggestionsKey,
   takeSuggestion, type PageSuggestion, type SuggestionsReport,
 } from "./page-suggestions";
+import {
+  pageRecentDiff, recentDiffKey, showRecentDiff, stepRecentDiff,
+  type RecentDiffControl, type RecentDiffReport,
+} from "./page-recent-diff";
 
 /** The page's own controls over the suggestions laid over it. */
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
@@ -430,6 +434,12 @@ export interface PageEditorProps {
   onSuggestions?: (report: SuggestionsReport) => void;
   /** Lets the page's own controls take, leave or step through the changes. */
   suggestionControl?: MutableRefObject<SuggestionControl | null>;
+  /** Baseline markdown body to diff against inline in the live document; null disables the overlay. */
+  recentDiffBaseline?: string | null;
+  /** Reports total inline diff hunks and the active hunk index. */
+  onRecentDiff?: (report: RecentDiffReport) => void;
+  /** Lets the top-right diff stepper step up/down through inline diffs in the live document. */
+  recentDiffControl?: MutableRefObject<RecentDiffControl | null>;
   /** The changes Ctrl+Z steps back through, everyone's since the page opened; null once the editor is gone. */
   onChanges?: (changes: PageSessionChanges | null) => void;
   /** Reads a GitHub file the page embeds, through the Hub. */
@@ -457,7 +467,9 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
   onFocusConversation, inlineComments,
   onAnchorOffsets, cursorPresence, cursorFace, onReady,
-  suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
+  suggestions = null, onSuggestions, suggestionControl,
+  recentDiffBaseline = null, onRecentDiff, recentDiffControl,
+  readGitHubFile, references, completion, placeholder, mediaUrl,
   uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick }: PageEditorProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
@@ -828,6 +840,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       referencesKey,
       remoteChangesKey,
       suggestionsKey,
+      recentDiffKey,
       syntaxKey,
       "placeholder",
     ];
@@ -936,7 +949,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         onMediaFailure: setMediaFailure,
         openCommentIds: () => openCommentIdsRef.current,
         extraPlugins: [pageInlineCommentsPlugin(() => inlineCommentDecorationsRef.current)],
-      }), pageSuggestions(() => suggestionReport.current)] }),
+      }), pageSuggestions(() => suggestionReport.current), pageRecentDiff(() => recentDiffReport.current)] }),
       nodeViews: nodeViews(() => media.current.url
         ? { url: media.current.url, local: (file) => localMedia.get(file) } : undefined),
       editable: () => editable.current,
@@ -1182,6 +1195,22 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     };
     return () => { suggestionControl.current = null; };
   }, [suggestionControl, session]);
+
+  const recentDiffReport = useRef(onRecentDiff);
+  recentDiffReport.current = onRecentDiff;
+  const prevRecentDiffEmptyRef = useRef(true);
+  useEffect(() => {
+    if (recentDiffBaseline === null && prevRecentDiffEmptyRef.current) return;
+    prevRecentDiffEmptyRef.current = recentDiffBaseline === null;
+    if (view.current) showRecentDiff(view.current, recentDiffBaseline);
+  }, [recentDiffBaseline, session]);
+  useEffect(() => {
+    if (!recentDiffControl) return;
+    recentDiffControl.current = {
+      step: (by) => { if (view.current) stepRecentDiff(view.current, by); },
+    };
+    return () => { recentDiffControl.current = null; };
+  }, [recentDiffControl, session]);
 
   useEffect(() => {
     // An Agent's Run going to sleep or waking changes whose carets show, with no awareness change.

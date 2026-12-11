@@ -15,20 +15,46 @@ import {
   installWorkspaceStubs,
 } from "./workspace-fixtures";
 
+const INTRO_PARAGRAPHS = Array.from(
+  { length: 16 },
+  (_, i) => `Unchanged intro paragraph ${i + 1} describing visual material principles on warm paper.`,
+);
+
+const BASELINE_DOC_BODY = [
+  "# Design System",
+  "",
+  "## Intro",
+  "",
+  ...INTRO_PARAGRAPHS,
+  "",
+  "## Lists",
+  "",
+  "Memory defaults to Recent flat list and opens full page.",
+  "",
+  "## Mobile",
+  "",
+  "Phone Recent opens the live document cleanly.",
+  "",
+  "Legacy right-sidebar diff list has been removed.",
+  "",
+].join("\n");
+
 const LONG_DOC_BODY = [
   "# Design System",
   "",
   "## Intro",
   "",
-  ...Array.from({ length: 18 }, (_, i) => `Unchanged intro paragraph ${i + 1} describing visual material principles.`),
+  ...INTRO_PARAGRAPHS,
   "",
   "## Lists",
   "",
-  "Memory defaults to Recent flat list and opens vertical recent changes.",
+  "Memory defaults to Recent flat list and overlays inline diffs directly in the live document.",
   "",
   "## Mobile",
   "",
-  "Phone Recent opens vertical change feed with one-tap Doc toggle.",
+  "Phone Recent opens the live document cleanly.",
+  "",
+  "A compact top-right stepper lets you jump up and down across every change.",
   "",
 ].join("\n");
 
@@ -69,10 +95,10 @@ for (const [device, context] of [
   ["desktop", E2E_DESKTOP_CONTEXT],
   ["mobile", E2E_MOBILE_CONTEXT],
 ] as const) {
-  test.describe(`Memory Recent -> vertical recent changes (${device})`, () => {
+  test.describe(`Memory Recent -> inline diffs in live document (${device})`, () => {
     test.use(context);
 
-    test("opens a vertical change feed from Recent, jumps into the edited section, paginates, and opens full doc from Tree or r1", async ({ page }) => {
+    test("overlays inline red/green diffs directly in the live document with a minimal top-right stepper, leaving right details untouched", async ({ page }) => {
       if (device === "desktop") {
         await page.setViewportSize({ width: 1440, height: 900 });
       }
@@ -97,7 +123,7 @@ for (const [device, context] of [
           latestResult: {
             revision: 5,
             kind: "shipped",
-            text: "Open Recent pages in vertical change list",
+            text: "Overlay inline diffs directly in the live Memory document",
             block: { id: "lists", title: "Lists" },
             createdAt: ago(3),
           },
@@ -151,229 +177,96 @@ for (const [device, context] of [
           revisionInfo: { revision: 1, kind: "edit", authors: pages[1]!.lastEditedBy, conversationIds: [], createdAt: ago(15) },
         },
       });
-      await fixtureJson(page, "page-history", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design\/history$/u, {
-        revisions: [
-          { revision: 5, kind: "edit", authors: [{ kind: "agent", id: "antigravity:1", label: "antigravity" }], conversationIds: [E2E_CHANNEL.id], basedOnRevision: 4, createdAt: ago(3) },
-          { revision: 4, kind: "edit", authors: [{ kind: "user", id: "u-1", label: "Daniel" }], conversationIds: [], basedOnRevision: 3, createdAt: ago(12) },
-          { revision: 3, kind: "edit", authors: [{ kind: "user", id: "u-1", label: "Daniel" }], conversationIds: [], basedOnRevision: 2, createdAt: ago(90) },
-        ],
+      await fixtureJson(page, "page-doc-rev3", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design\?revision=3$/u, {
+        page: { ...pages[0], headRevision: 3, body: BASELINE_DOC_BODY },
       });
       await fixtureJson(page, "page-doc-rev4", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design\?revision=4$/u, {
-        page: { ...pages[0], headRevision: 4, body: LONG_DOC_BODY.replace("opens vertical recent changes.", "opens full page.") },
+        page: { ...pages[0], headRevision: 4, body: BASELINE_DOC_BODY },
       });
-      await fixtureJson(page, "page-doc-rev5", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design\?revision=5$/u, {
-        page: { ...pages[0], headRevision: 5, body: LONG_DOC_BODY },
-      });
-
-      const firstBatch = {
-        pageId: "p-design",
-        headRevision: 5,
-        hasMore: true,
-        nextBeforeRevision: 3,
-        entries: [
-          {
-            revision: 5,
-            basedOnRevision: 4,
-            kind: "edit",
-            authors: [{ kind: "agent", id: "antigravity:1", label: "antigravity" }],
-            conversationIds: [E2E_CHANNEL.id],
-            createdAt: ago(3),
-            result: { kind: "shipped", text: "Open Recent pages in vertical change list" },
-            addedLines: 1,
-            removedLines: 1,
-            glimpses: [
-              {
-                blockId: "lists",
-                section: "Lists",
-                kind: "changed",
-                segments: [
-                  { text: "Memory defaults to Recent flat list and " },
-                  { text: "opens full page.", change: "removed" },
-                  { text: "opens vertical recent changes.", change: "added" },
-                ],
-              },
-            ],
-          },
-          {
-            revision: 4,
-            basedOnRevision: 3,
-            kind: "edit",
-            authors: [{ kind: "user", id: "u-1", label: "Daniel" }],
-            conversationIds: [],
-            createdAt: ago(12),
-            addedLines: 1,
-            removedLines: 0,
-            glimpses: [
-              {
-                blockId: "mobile",
-                section: "Mobile",
-                kind: "added",
-                segments: [
-                  { text: "Phone Recent opens vertical change feed with one-tap Doc toggle.", change: "added" },
-                ],
-              },
-            ],
-          },
-          {
-            revision: 3,
-            basedOnRevision: 2,
-            kind: "edit",
-            authors: [{ kind: "user", id: "u-1", label: "Daniel" }],
-            conversationIds: [],
-            createdAt: ago(90),
-            addedLines: 1,
-            removedLines: 0,
-            glimpses: [
-              {
-                blockId: "intro",
-                section: "Intro",
-                kind: "added",
-                segments: [{ text: "Initial intro paragraph.", change: "added" }],
-              },
-            ],
-          },
-        ],
-      };
-
-      const secondBatch = {
-        pageId: "p-design",
-        headRevision: 5,
-        hasMore: false,
-        nextBeforeRevision: null,
-        entries: [
-          {
-            revision: 2,
-            basedOnRevision: 1,
-            kind: "edit",
-            authors: [{ kind: "user", id: "u-1", label: "Daniel" }],
-            conversationIds: [],
-            createdAt: ago(240),
-            addedLines: 1,
-            removedLines: 0,
-            glimpses: [
-              {
-                blockId: "intro",
-                section: "Intro",
-                kind: "added",
-                segments: [{ text: "Earlier baseline rule.", change: "added" }],
-              },
-            ],
-          },
-        ],
-      };
-
-      await fixtureJson(
-        page,
-        "page-recent-changes-1",
-        /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design\/recent-changes(?:\?(?!.*before=).*)?$/u,
-        firstBatch,
-      );
-      await fixtureJson(
-        page,
-        "page-recent-changes-2",
-        /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design\/recent-changes\?.*before=3/u,
-        secondBatch,
-      );
 
       await serveSinglePageWs(page, LONG_DOC_BODY);
-      await page.goto("/app", { waitUntil: "domcontentloaded" });
 
-      const container = page.getByTestId(device === "mobile" ? "page-list" : "page-tree");
-      if (device === "mobile") {
-        await page.getByRole("button", { name: "Memory", exact: true }).first().click();
-      }
-      await expect(container).toHaveAttribute("data-memory-view", "recent");
+      await page.goto(`/app/${E2E_SPACE.id}/pages`);
 
-      // Clicking a multi-revision page from Recent opens the real live document (NOT a replacement page),
-      // auto-scrolls to the newest change, and overlays the in-document recent-changes navigator.
-      await container.locator('.app-page-row[data-page-id="p-design"]').getByRole("button", { name: /Design System/u }).click();
+      const openMemoryList = async () => {
+        if (device === "mobile") {
+          const memoryTab = page.getByTestId("mobile-tab-memory");
+          if (await memoryTab.isVisible().catch(() => false)) {
+            await memoryTab.click();
+          } else {
+            const backBtn = page.getByRole("button", { name: /back/i }).first();
+            if (await backBtn.isVisible().catch(() => false)) {
+              await backBtn.click();
+            }
+          }
+        }
+      };
+
+      await openMemoryList();
+
+      // Click multi-revision page from Memory -> Recent.
+      await page.getByRole("button", { name: /Design System/u }).first().click();
+
+      // 1. Live document is ALWAYS the underlying view, and inline diffs render directly inside `.page-document`.
       const editor = page.getByTestId("page-editor");
-      await expect(editor).toBeVisible({ timeout: 20_000 });
-      await expect(editor).toContainText("Memory defaults to Recent flat list");
-
-      const bar = page.getByTestId("page-recent-changes-bar");
-      await expect(bar).toBeVisible({ timeout: 20_000 });
-      await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/3");
-      await expect(bar).toContainText("Lists");
-
-      // The real document auto-scrolled past the unchanged intro to the newest edited section.
-      await expect.poll(async () => {
-        const scroller = page.locator("article.app-page-article, article.app-mobile-page-article").first();
-        return scroller.evaluate((el) => el.scrollTop);
-      }).toBeGreaterThan(0);
-
-      if (device === "desktop") {
-        // Desktop wide viewport docks the Telegram-style vertical recent-changes list beside the live document.
-        const feed = page.getByTestId("page-recent-changes");
-        await expect(feed).toBeVisible();
-        await expect(feed.getByTestId("page-recent-changes-unread").getByTestId("page-recent-change-item")).toHaveCount(2);
-        await expect(feed.getByTestId("page-recent-changes-earlier-divider")).toBeVisible();
-        await expect(feed.getByTestId("page-recent-changes-earlier").getByTestId("page-recent-change-item")).toHaveCount(1);
-        await expect(feed).toContainText("Open Recent pages in vertical change list");
-        await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}.png`) });
-
-        // Pagination loads earlier revisions in the docked vertical list while the live document stays visible.
-        await feed.getByTestId("page-recent-changes-load-more").click();
-        await expect(feed.getByTestId("page-recent-changes-earlier").getByTestId("page-recent-change-item")).toHaveCount(2);
-        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/4");
-
-        // Stepping with ↓ advances through recent changes right inside the live document.
-        await bar.getByTestId("page-recent-changes-next").click();
-        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("2/4");
-        await expect(bar).toContainText("Mobile");
-
-        // Clicking a section in the vertical list jumps the live document directly to that stop.
-        await feed.locator('[data-testid="page-recent-change-section"][data-block-id="lists"]').click();
-        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/4");
-
-        // Switching the right rail back to Details keeps the in-document stepper bar active.
-        await feed.getByTestId("page-recent-changes-show-details").click();
-        await expect(page.getByTestId("page-details-drawer")).toBeVisible();
-        await expect(bar).toBeVisible();
-        await expect(bar.getByTestId("page-recent-changes-bar-diff")).toContainText("opens vertical recent changes.");
-      } else {
-        // Mobile opens directly on the live document + compact 1-line bar with inline diff preview.
-        await expect(page.getByTestId("page-recent-changes")).toHaveCount(0);
-        await expect(bar.getByTestId("page-recent-changes-bar-diff")).toContainText("opens vertical recent changes.");
-        await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}.png`) });
-
-        // Stepping with ↓ moves to the next change right inside the live document.
-        await bar.getByTestId("page-recent-changes-next").click();
-        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("2/3");
-        await expect(bar).toContainText("Mobile");
-
-        // Tapping List opens the full-screen Telegram-style vertical list sheet; selecting a change jumps and closes it.
-        await bar.getByTestId("page-recent-changes-list-toggle").click();
-        const feed = page.getByTestId("page-recent-changes");
-        await expect(feed).toBeVisible();
-        await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}-list.png`) });
-        await feed.locator('[data-testid="page-recent-change-section"][data-block-id="lists"]').click();
-        await expect(page.getByTestId("page-recent-changes")).toHaveCount(0);
-        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/3");
-      }
-
-      // Closing the bar leaves the clean live document untouched.
-      await bar.getByTestId("page-recent-changes-close").click();
-      await expect(page.getByTestId("page-recent-changes-bar")).toHaveCount(0);
       await expect(editor).toBeVisible();
+      await expect(page.getByTestId("page-recent-diff-stepper")).toBeVisible();
+      await expect(page.getByTestId("page-recent-diff-count")).toHaveText("1 / 2");
 
-      // Newly created r1 pages opened from Recent open the live document with no recent-changes bar.
-      if (device === "mobile") {
-        await page.getByRole("button", { name: "Back" }).first().click();
-      }
-      await container.locator('.app-page-row[data-page-id="p-fresh-r1"]').getByRole("button", { name: /Fresh Draft/u }).click();
-      await expect(page.getByTestId("page-editor")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("page-recent-changes-bar")).toHaveCount(0);
+      // Verify both green added and red removed inline diff marks render directly inside the live document.
+      await expect(editor.locator(".page-diff-added").first()).toBeVisible();
+      await expect(editor.locator(".page-diff-removed").first()).toBeVisible();
+      await expect(editor.locator(".page-diff-removed").first()).toContainText("opens full page");
+      await expect(editor.locator(".page-diff-added").first()).toContainText("overlays inline diffs");
 
-      // Switching Memory sidebar to Tree opens multi-revision pages without auto-activating the recent-changes bar.
-      if (device === "mobile") {
-        await page.getByRole("button", { name: "Back" }).first().click();
+      // Desktop right sidebar remains normal Page details (never hijacked by a diff list).
+      if (device === "desktop") {
+        await expect(page.getByTestId("page-details-drawer")).toBeVisible();
       }
-      await container.getByTestId("memory-view-toggle").click();
-      await expect(container).toHaveAttribute("data-memory-view", "tree");
-      await container.locator('.app-page-row[data-page-id="p-design"]').getByRole("button", { name: /Design System/u }).click();
-      await expect(page.getByTestId("page-editor")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("page-recent-changes-bar")).toHaveCount(0);
+
+      // Document auto-scrolled past the unchanged opening paragraphs directly to diff 1/2.
+      await expect
+        .poll(async () => page.locator("article").evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+
+      if (process.env.E2E_CAPTURE_DIR) {
+        await page.screenshot({
+          path: `${process.env.E2E_CAPTURE_DIR}/inline-diff-${device}.png`,
+        });
+      }
+
+      // 2. Step down (`↓`) and up (`↑`) through diffs inside the live document.
+      await page.getByTestId("page-recent-diff-next").click();
+      await expect(page.getByTestId("page-recent-diff-count")).toHaveText("2 / 2");
+      await expect(editor.locator('[data-diff-index="1"][data-diff-current="true"]').first()).toBeVisible();
+
+      await page.getByTestId("page-recent-diff-prev").click();
+      await expect(page.getByTestId("page-recent-diff-count")).toHaveText("1 / 2");
+      await expect(editor.locator('[data-diff-index="0"][data-diff-current="true"]').first()).toBeVisible();
+
+      // 3. Closing with `×` removes all inline diff marks and hides the stepper; header `Changes` turns it back on.
+      await page.getByTestId("page-recent-diff-close").click();
+      await expect(page.getByTestId("page-recent-diff-stepper")).toHaveCount(0);
+      await expect(editor.locator(".page-diff-added")).toHaveCount(0);
+      await expect(editor.locator(".page-diff-removed")).toHaveCount(0);
+
+      await page.getByTestId("page-recent-changes-toggle").click();
+      await expect(page.getByTestId("page-recent-diff-stepper")).toBeVisible();
+      await expect(editor.locator(".page-diff-added").first()).toBeVisible();
+
+      // 4. Opening an r1 page from Recent keeps the live document clean (no diff overlay).
+      await openMemoryList();
+      await page.getByRole("button", { name: /Fresh Draft/u }).first().click();
+      await expect(page.getByTestId("page-editor")).toBeVisible();
+      await expect(page.getByTestId("page-recent-diff-stepper")).toHaveCount(0);
+
+      // 5. Switching Memory to Tree and opening Design System opens cleanly without auto-overlaying diffs.
+      await openMemoryList();
+      await page.getByTestId("memory-view-toggle").click();
+      await page.getByRole("button", { name: "Design System" }).first().click();
+      await expect(page.getByTestId("page-editor")).toBeVisible();
+      await expect(page.getByTestId("page-recent-diff-stepper")).toHaveCount(0);
+      await expect(page.getByTestId("page-editor").locator(".page-diff-added")).toHaveCount(0);
     });
   });
 }
