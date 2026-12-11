@@ -3,11 +3,12 @@ import {
   formatChannelDocumentHash,
   parseChannelDocumentHash,
   parseShareShortLink,
+  unifiedSharePath,
   type ChannelDocumentFragment,
   type ChannelSnapshot,
   type SerializedSpace,
 } from "@xmatrix/protocol";
-import { allowedInternalShareOrigins, appAddressOrigin } from "../../lib/app-address";
+import { allowedInternalShareOrigins, appAddressOrigin, siteAddressOrigin } from "../../lib/app-address";
 
 export type InternalChannelLink = {
   spaceKey: string | null;
@@ -28,21 +29,96 @@ export function channelDocumentPath(
   return address ? `${base}${formatChannelDocumentHash(address)}` : base;
 }
 
+type ChannelShareOverlay = {
+  readonly publicId?: string | null;
+  readonly publicSlug?: string | null;
+  readonly published?: boolean;
+  readonly mode?: "open" | "closed";
+};
+
+const channelShareOverlay = new WeakMap<ChannelSnapshot, ChannelShareOverlay>();
+
+/**
+ * Stable tag for a Channel snapshot's share-relevant fields so React Query scopes
+ * `channel-sharing` cache entries to the current catalog snapshot and discards stale
+ * or late-arriving responses once a newer snapshot arrives.
+ */
+export function channelShareSnapshotTag(channel: ChannelSnapshot): string {
+  const version = Reflect.get(channel, "version");
+  const slug = channel.publicSlug === null || channel.publicSlug === undefined ? "null" : `s:${channel.publicSlug}`;
+  return `${version ?? ""}|${channel.updatedAt ?? ""}|${channel.mode}|${channel.published ? "1" : "0"}|${slug}`;
+}
+
+/**
+ * Records fresh publication/slug/id state returned by `FlowShareDialog` scoped to the exact
+ * `ChannelSnapshot` instance it was derived from, so menu, outline, inline-comment, and
+ * cross-channel origin links immediately match the Share panel before the next catalog refresh,
+ * and automatically yield as soon as any newer `ChannelSnapshot` object arrives.
+ */
+export function syncChannelShareSnapshot(
+  channel: ChannelSnapshot,
+  state: ChannelShareOverlay,
+): void {
+  if (!channel.id) return;
+  channelShareOverlay.set(channel, state);
+}
+
+export function effectiveChannelShareState(channel: ChannelSnapshot): {
+  readonly publicId: string | null;
+  readonly publicSlug: string | null;
+  readonly published: boolean;
+} {
+  const overlay = channelShareOverlay.get(channel);
+  const publicId = overlay?.publicId ?? channel.publicId ?? null;
+  const publicSlug = overlay && overlay.publicSlug !== undefined
+    ? overlay.publicSlug
+    : (channel.publicSlug ?? null);
+  const mode = overlay?.mode ?? channel.mode;
+  const published = Boolean(overlay && overlay.published !== undefined ? overlay.published : channel.published)
+    && mode === "open";
+  return { publicId, publicSlug, published };
+}
+
 export function absoluteChannelDocumentUrl(
   channel: ChannelSnapshot,
   spaces: SerializedSpace[],
   address?: ChannelDocumentFragment,
-  origin = appAddressOrigin(),
+  origin?: string,
 ): string {
-  return new URL(channelDocumentPath(channel, spaces, address), origin).toString();
+  const share = effectiveChannelShareState(channel);
+  if (share.publicId) {
+    const hash = address ? formatChannelDocumentHash(address) : "";
+    return new URL(
+      `${unifiedSharePath("channel", {
+        publicId: share.publicId,
+        publicSlug: share.publicSlug,
+        title: channel.name,
+        published: share.published,
+      })}${hash}`,
+      origin ?? siteAddressOrigin(),
+    ).toString();
+  }
+  return new URL(channelDocumentPath(channel, spaces, address), origin ?? appAddressOrigin()).toString();
 }
 
 export function absoluteChannelUrl(
   channel: ChannelSnapshot,
   spaces: SerializedSpace[],
-  origin = appAddressOrigin()
+  origin?: string,
 ): string {
-  return new URL(channelAppPath(channel, spaces), origin).toString();
+  const share = effectiveChannelShareState(channel);
+  if (share.publicId) {
+    return new URL(
+      unifiedSharePath("channel", {
+        publicId: share.publicId,
+        publicSlug: share.publicSlug,
+        title: channel.name,
+        published: share.published,
+      }),
+      origin ?? siteAddressOrigin(),
+    ).toString();
+  }
+  return new URL(channelAppPath(channel, spaces), origin ?? appAddressOrigin()).toString();
 }
 
 export function channelAppPath(channel: ChannelSnapshot, spaces: SerializedSpace[]): string {

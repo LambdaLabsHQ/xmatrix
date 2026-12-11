@@ -7,11 +7,11 @@ import type { Context, Hono } from "hono";
 import { authorityFailure, requestPrincipal, runPrincipalOf } from "./run-principal";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
-import { appOrigin, appOrigins } from "./deployment-origins";
+import { appOrigin, shareSiteOrigin } from "./deployment-origins";
 import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
 import { immutableContentObjectKey, pageLineDiff, pageMediaFile,
-  pageMediaReferences, pageOutline, pageSection, replacePageSection, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
+  pageMediaReferences, pageOutline, pageSection, replacePageSection, spaceVisibilityScope, unifiedSharePath, utf8ByteLength, type PageAwareness,
   type PageBlame, type PageChanges, type PageCommentStatus, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
   type PublicPage } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
@@ -707,9 +707,14 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const pageId = c.req.param("pageId");
     const shared = await repository(c.env).addGuests({ requestId: crypto.randomUUID(), spaceId, pageId,
       principal: await principal(c), emails: stringList(body.emails) });
-    // The link goes to the Web the sharer is using, beta or stable, so it opens where sharing exists.
-    const origin = typeof body.origin === "string" && appOrigins(c.env).includes(body.origin) ? body.origin : appOrigin(c.env);
-    const url = `${origin}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
+    const url = shared.sharing.publicId
+      ? `${shareSiteOrigin(c.env)}${unifiedSharePath("page", {
+          publicId: shared.sharing.publicId,
+          publicSlug: shared.sharing.publicSlug,
+          title: shared.title,
+          published: shared.sharing.published,
+        })}`
+      : `${appOrigin(c.env)}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
     const told = shared.added.length ? await sendPageShareEmails(c.env, shared.added, {
       sharedBy: authUser.name?.trim() || authUser.email, spaceName: shared.spaceName, title: shared.title, url,
     }) : { sent: [], failed: [] };

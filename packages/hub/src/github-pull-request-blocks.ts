@@ -3,13 +3,14 @@ import {
   parseChannelDocumentHash,
   plainRecord,
   trimEnd,
+  unifiedSharePath,
 } from "@xmatrix/protocol";
 import { PostgresGovernanceRepository, PostgresPageRepository } from "@xmatrix/db";
 import { githubConnectionInstallationIds, githubRepositoryDelegated,
   type AppConnectorConnectionView } from "./app-connectors";
 import { authUserByGitHubId } from "./auth-authority";
 import { startPreReview } from "./github-pre-review";
-import { appOrigin, shareLinkOrigins } from "./deployment-origins";
+import { appOrigin, shareLinkOrigins, shareSiteOrigin } from "./deployment-origins";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import type { Env } from "./types";
 import { findAppConnection } from "./apps";
@@ -186,8 +187,15 @@ export async function onPullRequestNamingBlocks(env: Env, payload: Record<string
         pageId: reference.pageId, blockId: reference.blockId });
       if (!named?.pageTitle) continue;
       const resolvedBlockId = named.blockId ?? reference.blockId;
-      const blockLink = `${appOrigin(env)}/app/${encodeURIComponent(spaceId)}/pages?page=${
-        encodeURIComponent(reference.pageId)}${resolvedBlockId ? `#${resolvedBlockId}` : ""}`;
+      const baseLink = named.publicId
+        ? `${shareSiteOrigin(env)}${unifiedSharePath("page", {
+            publicId: named.publicId,
+            publicSlug: named.publicSlug,
+            title: named.pageTitle,
+            published: named.published,
+          })}`
+        : `${appOrigin(env)}/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(reference.pageId)}`;
+      const blockLink = `${baseLink}${resolvedBlockId ? `#${resolvedBlockId}` : ""}`;
       await startPreReview(env, { spaceId, spaceOwnerUserId: named.spaceOwnerUserId, connection,
         pull: { url, owner, repo, number }, pageId: reference.pageId, blockId: resolvedBlockId,
         restricted: named.restricted, author: login, blockLink });

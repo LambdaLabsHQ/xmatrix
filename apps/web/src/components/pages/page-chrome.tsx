@@ -233,17 +233,56 @@ export function ShareSwitch({ label, checked, disabled, failure, onChange }: {
 }
 
 /** Copies a link and says so on the button itself, where the reader is looking. */
-export function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
+export function CopyButton({ text, label, className, disabled, busy, onResolveText }: {
+  text: string;
+  label: string;
+  className?: string;
+  disabled?: boolean;
+  busy?: boolean;
+  onResolveText?: () => Promise<string | null>;
+}) {
   const [copied, setCopied] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timer);
   }, [copied]);
+  const handleClick = async () => {
+    if (disabled || busy || resolving) return;
+    setFailed(false);
+    let value: string | null = text;
+    if (onResolveText) {
+      setResolving(true);
+      try {
+        value = await onResolveText();
+      } catch {
+        value = null;
+      } finally {
+        setResolving(false);
+      }
+    }
+    if (!value) {
+      setFailed(true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+    } catch {
+      setFailed(true);
+    }
+  };
   return (
-    <DialogButton className={className} icon={copied ? Check : Link2}
-      onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}>
-      {copied ? "Copied" : label}
+    <DialogButton
+      className={className}
+      icon={copied ? Check : Link2}
+      busy={Boolean(busy || resolving)}
+      disabled={Boolean(disabled || busy || resolving)}
+      onClick={() => void handleClick()}
+    >
+      {copied ? "Copied" : failed ? "Retry" : label}
     </DialogButton>
   );
 }
