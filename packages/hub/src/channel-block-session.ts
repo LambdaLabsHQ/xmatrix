@@ -122,6 +122,7 @@ export interface ChannelBlockPersistedState {
   readonly crdtEpoch?: string;
   readonly lastEditor?: ChannelBlockSessionPrincipal;
   readonly pendingFlushRecoveryOps?: ChannelBlockPendingFlushRecoveryOps;
+  readonly revokedRecoveryOpIds?: readonly string[];
 }
 
 export interface ChannelBlockExternalEditInput {
@@ -293,8 +294,8 @@ function classifyYjsRecoveryOps(
   if (map.size === 0) return { live, invalidated };
   map.forEach((rawValue, opId) => {
     if (!opId || typeof rawValue !== "object" || rawValue === null) return;
-    const rec = rawValue as { startRel?: unknown; endRel?: unknown; text?: unknown };
-    if (typeof rec.text !== "string" || rec.text.length === 0) {
+    const rec = rawValue as { startRel?: unknown; endRel?: unknown; text?: unknown; revoked?: unknown };
+    if (rec.revoked === true || typeof rec.text !== "string" || rec.text.length === 0) {
       invalidated.add(opId);
       return;
     }
@@ -361,11 +362,13 @@ export class ChannelBlockSession {
   private lastEditor: ChannelBlockSessionPrincipal | undefined;
   private lastEditorConnectionId: string | undefined;
   private pendingFlushRecoveryOps: ChannelBlockPendingFlushRecoveryOps | null = null;
+  private readonly revokedYjsRecoveryOpIds = new Set<string>();
   private loading: Promise<void> | null = null;
   private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
   private persisting: Promise<void> | null = null;
   private persistPending = false;
   private onUpdateHandler: ((update: Uint8Array, origin: unknown) => void) | null = null;
+  private onRecoveryOpsMapChangeHandler: ((event: Y.YMapEvent<unknown>) => void) | null = null;
 
   constructor(private readonly ports: ChannelBlockSessionPorts) {}
 
@@ -476,6 +479,14 @@ export class ChannelBlockSession {
                 opIds: [...new Set(persistedOps.opIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0))],
               }
             : null;
+          this.revokedYjsRecoveryOpIds.clear();
+          if (Array.isArray(persisted.revokedRecoveryOpIds)) {
+            for (const id of persisted.revokedRecoveryOpIds) {
+              if (typeof id === "string" && id.trim().length > 0) {
+                this.revokedYjsRecoveryOpIds.add(id.trim());
+              }
+            }
+          }
         } else {
           const head = prefetchedHead ?? await this.ports.loadBlock(principal!);
           const normalized = normalizeBlockBody(head.body);
@@ -490,18 +501,10 @@ export class ChannelBlockSession {
           this.unnotifiedCommit = false;
           this.lastEditor = undefined;
           this.pendingFlushRecoveryOps = null;
+          this.revokedYjsRecoveryOpIds.clear();
         }
 
-        const onUpdate = (update: Uint8Array, origin: unknown) => {
-          if (origin === ORIGIN_HYDRATE) return;
-          const encoder = encoding.createEncoder();
-          encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
-          syncProtocol.writeUpdate(encoder, update);
-          const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
-          this.ports.broadcast(encoding.toUint8Array(encoder), except);
-        };
-        doc.on("update", onUpdate);
-        this.onUpdateHandler = onUpdate;
+        this.attachDocListeners(doc);
         this.doc = doc;
         this.fragment = fragment;
         this.awareness = awareness;
@@ -539,6 +542,14 @@ export class ChannelBlockSession {
     this.dirty = false;
     this.unnotifiedCommit = false;
     this.lastEditor = undefined;
+    this.revokedYjsRecoveryOpIds.clear();
+    this.attachDocListeners(doc);
+    this.doc = doc;
+    this.fragment = fragment;
+    this.awareness = awareness;
+  }
+
+  private attachDocListeners(doc: Y.Doc): void {
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === ORIGIN_HYDRATE) return;
       const encoder = encoding.createEncoder();
@@ -547,11 +558,26 @@ export class ChannelBlockSession {
       const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
       this.ports.broadcast(encoding.toUint8Array(encoder), except);
     };
+    const recoveryOpsMap = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+    const onRecoveryOpsMapChange = (event: Y.YMapEvent<unknown>) => {
+      if (event.transaction.origin === ORIGIN_EXTERNAL || event.transaction.origin === ORIGIN_HYDRATE) {
+        return;
+      }
+      for (const [opId, change] of event.changes.keys.entries()) {
+        if (change.action === "delete") {
+          this.revokedYjsRecoveryOpIds.add(opId);
+        } else if (change.action === "add" || change.action === "update") {
+          const val = recoveryOpsMap.get(opId);
+          if (val && typeof val === "object" && (val as { revoked?: unknown }).revoked === true) {
+            this.revokedYjsRecoveryOpIds.add(opId);
+          }
+        }
+      }
+    };
     doc.on("update", onUpdate);
+    recoveryOpsMap.observe(onRecoveryOpsMapChange);
     this.onUpdateHandler = onUpdate;
-    this.doc = doc;
-    this.fragment = fragment;
-    this.awareness = awareness;
+    this.onRecoveryOpsMapChangeHandler = onRecoveryOpsMapChange;
   }
 
   private computeAgentStreamBody(mode: BlockStreamMode, baseBody: string, streamedText: string): string {
@@ -1231,15 +1257,19 @@ export class ChannelBlockSession {
     if (!editor) return null;
 
     // Combine live atomic Yjs-embedded recovery ops (which survive disconnect before FLUSH
-    // and automatically drop on undo OR partial deletion!) with body-bound FLUSH recoveryOpIds
-    // (strictly filtering out any opId whose Yjs anchor was already invalidated in `this.doc`!).
+    // and automatically drop on undo OR partial deletion!) with body-bound FLUSH recoveryOpIds,
+    // strictly blocking any opId that was invalidated OR revoked/deleted in `Y.Map` (#123-2, #127-1).
     const { live: liveYjsOpIds, invalidated: invalidatedYjsOpIds } = classifyYjsRecoveryOps(this.doc, this.fragment);
+    const blockedOpIds = new Set<string>(invalidatedYjsOpIds);
+    for (const revokedId of this.revokedYjsRecoveryOpIds) {
+      blockedOpIds.add(revokedId);
+    }
     const mergedOpSet = new Set<string>(liveYjsOpIds);
     if (options.recoveryOpIds !== undefined) {
       const normalizedFlushOps: string[] = [];
       for (const id of options.recoveryOpIds) {
         const trimmed = id.trim();
-        if (trimmed && !invalidatedYjsOpIds.has(trimmed)) {
+        if (trimmed && !blockedOpIds.has(trimmed)) {
           mergedOpSet.add(trimmed);
           normalizedFlushOps.push(trimmed);
         }
@@ -1249,7 +1279,7 @@ export class ChannelBlockSession {
         : null;
     } else if (this.pendingFlushRecoveryOps && this.pendingFlushRecoveryOps.body === body) {
       for (const id of this.pendingFlushRecoveryOps.opIds) {
-        if (!invalidatedYjsOpIds.has(id)) {
+        if (!blockedOpIds.has(id)) {
           mergedOpSet.add(id);
         }
       }
@@ -1650,7 +1680,11 @@ export class ChannelBlockSession {
     if (this.doc && this.onUpdateHandler) {
       this.doc.off("update", this.onUpdateHandler);
     }
+    if (this.doc && this.onRecoveryOpsMapChangeHandler) {
+      this.doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).unobserve(this.onRecoveryOpsMapChangeHandler);
+    }
     this.onUpdateHandler = null;
+    this.onRecoveryOpsMapChangeHandler = null;
     this.awareness?.destroy();
     this.awareness = null;
     this.doc?.destroy();
@@ -1671,6 +1705,7 @@ export class ChannelBlockSession {
     this.lastEditor = undefined;
     this.lastEditorConnectionId = undefined;
     this.pendingFlushRecoveryOps = null;
+    this.revokedYjsRecoveryOpIds.clear();
     this.loading = null;
   }
 
@@ -1706,6 +1741,9 @@ export class ChannelBlockSession {
                   opIds: [...this.pendingFlushRecoveryOps.opIds],
                 },
               }
+            : {}),
+          ...(this.revokedYjsRecoveryOpIds.size > 0
+            ? { revokedRecoveryOpIds: [...this.revokedYjsRecoveryOpIds] }
             : {}),
         });
       }

@@ -29,7 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { compileIfcDsl, IfcCompileError } from "./compile-ifc-dsl.mjs";
 import { analyzeInMemoryTs } from "./check-unidirectional-ifc.mjs";
@@ -1335,7 +1335,7 @@ test("OrphanedPending survives editor close -> reopen via scoped store with expl
   reopenedMany.ctrl.destroy();
 });
 
-test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-confirm exit, and surfaces localStorage write failures (#86/#90)", () => {
+test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-confirm exit, and surfaces localStorage write failures (#86/#90)", async () => {
   const { createScopedOrphanedPendingStore } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
   );
@@ -1652,8 +1652,86 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
       "partially deleted recovered text must NOT remain in active recoveryOpIds",
     );
     assert.deepEqual(revokedOps, [partEntry.recoveryOpId]);
-    assert.equal(winPartial.ctrl.getOrphanedPending()[0].state, "pending");
+    const revertedEntry = winPartial.ctrl.getOrphanedPending()[0];
+    assert.equal(revertedEntry.state, "pending");
+    // #129: Full cycle "recover -> undo/revoke -> explicit re-recover -> server settle":
+    // Revocation MUST rotate `recoveryOpId` while preserving `entryId`, so the second explicit
+    // recovery mints a fresh settleable ID instead of reusing the permanently tombstoned old ID!
+    assert.equal(revertedEntry.entryId, partEntry.entryId, "revoked draft must stay bound to the same entryId");
+    assert.notEqual(revertedEntry.recoveryOpId, partEntry.recoveryOpId, "revocation must rotate recoveryOpId for next explicit recovery (#129)");
+    assert.equal(winPartial.ctrl.resolveOrphanedPendingInsert(revertedEntry.entryId, 1, 1), true);
+    assert.deepEqual(winPartial.ctrl.collectActiveRecoveryOpIds(), [revertedEntry.recoveryOpId]);
+    winPartial.ctrl.confirmOrphanedPendingCommitted([revertedEntry.recoveryOpId]);
+    assert.equal(winPartial.ctrl.getOrphanedPending().length, 0, "settling fresh re-recovery opId must cleanly clear the preserved draft");
     winPartial.ctrl.destroy();
+
+    // (e2) Codex #127-2: Formatted whole-doc recovery MUST feed Markdown (not plain textContent)
+    //      into 3-way merge so bold/formatting is preserved across BOTH untouched and concurrent edits!
+    const { EditorState } = await import(
+      pathToFileURL(path.join(rootDir, "apps/web/node_modules/prosemirror-state/dist/index.js")).href
+    );
+    const { markdownToPageDoc, pageDocToMarkdown } = webRequire("@xmatrix/protocol/page-document");
+    const bridgeMod = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+    const runFormattedRecovery = (blockKey, baseMd, liveMd, rejectedMd, expectedFinalMd) => {
+      const fmtScope = { userId: "u1", spaceId: "s1", blockKey };
+      const preserved = preserveRejectedEditDraft(fmtScope, {
+        text: rejectedMd,
+        baseBody: baseMd,
+        currentBody: liveMd,
+      });
+      assert.equal(preserved.persisted, true);
+      let fmtState = EditorState.create({
+        doc: markdownToPageDoc(liveMd),
+      });
+      const { fakeDom: fmtDom } = createFakeDom(() => fmtState.doc.textContent, null);
+      const fmtCtrl = bridgeMod.attachTcbDomInputEnvelope(fmtDom, {
+        readAuthoritativeText: () => fmtState.doc.textContent,
+        readAuthoritativeMarkdown: () => pageDocToMarkdown(fmtState.doc).trim(),
+        applyTrustedInsert(from, to, text, txToken, recoveryOpId) {
+          const pmFrom = bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, from, from < to);
+          const pmTo = to === from ? pmFrom : bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, to, false);
+          const tr = bridgeMod.sealKernelTransaction(
+            fmtState.tr.insertText(text, pmFrom, pmTo),
+            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+          );
+          fmtState = fmtState.apply(tr);
+          fmtCtrl.markTransactionApplied(tr);
+        },
+        applyTrustedReplace(fullMd, txToken, recoveryOpId) {
+          const nextDoc = markdownToPageDoc(fullMd);
+          const tr = bridgeMod.sealKernelTransaction(
+            fmtState.tr.replaceWith(0, fmtState.doc.content.size, nextDoc.content),
+            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+          );
+          fmtState = fmtState.apply(tr);
+          fmtCtrl.markTransactionApplied(tr);
+        },
+        applyHistoryIntent() {},
+        reconcileDomFromAuthoritative() {},
+        orphanedPendingStore: createScopedOrphanedPendingStore(fmtScope),
+      });
+      const fmtEntry = fmtCtrl.getOrphanedPending()[0];
+      assert.equal(fmtCtrl.resolveOrphanedPendingInsert(fmtEntry.entryId), true);
+      assert.equal(
+        pageDocToMarkdown(fmtState.doc).trim(),
+        expectedFinalMd,
+        `formatted recovery for ${blockKey} must preserve Markdown formatting`,
+      );
+      assert.deepEqual(fmtCtrl.collectActiveRecoveryOpIds(), [fmtEntry.recoveryOpId]);
+      // Subsequent typing after formatted recovery MUST NOT falsely revoke the active recoveryOpId!
+      const endPm = bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, fmtState.doc.textContent.length, false);
+      const appendTr = bridgeMod.sealKernelTransaction(fmtState.tr.insertText("!", endPm, endPm));
+      fmtState = fmtState.apply(appendTr);
+      fmtCtrl.markTransactionApplied(appendTr);
+      assert.deepEqual(
+        fmtCtrl.collectActiveRecoveryOpIds(),
+        [fmtEntry.recoveryOpId],
+        "subsequent typing after formatted whole-doc recovery must keep recoveryOpId active",
+      );
+      fmtCtrl.destroy();
+    };
+    runFormattedRecovery("ch1:blk-fmt-untouched", "**abc**de", "**abc**de", "**aXbc**Yde", "**aXbc**Yde");
+    runFormattedRecovery("ch1:blk-fmt-concurrent", "**abc**de", "**abc**deZ", "**aXbc**Yde", "**aXbc**YdeZ");
 
     // (f) Codex #115-2 guard: workspace-message-row.tsx MUST NEVER seed LiveBlockEditor from streaming blockStreamView.
     const msgRowSrc = fs.readFileSync(

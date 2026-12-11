@@ -3741,6 +3741,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const orphanedPendingStore = createScopedOrphanedPendingStore(resolveOrphanedScope());
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
+      readAuthoritativeMarkdown: () => (view.isDestroyed ? "" : currentMarkdown()),
       applyTrustedInsert: (from, to, text, txToken, recoveryOpId) => {
         if (view.isDestroyed || text.length === 0) return;
         // Dedup is enforced by transaction identity (`txToken`) inside `attachTcbDomInputEnvelope`,
@@ -3770,6 +3771,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       applyTrustedReplace: (fullText, txToken, recoveryOpId) => {
         if (view.isDestroyed) return;
         const nextDoc = markdownToPageDoc(fullText);
+        const plainFullText = nextDoc.textContent;
         dispatchWithAtomicRecoveryOp(
           () => {
             view.dispatch(
@@ -3781,8 +3783,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           },
           recoveryOpId,
           0,
-          fullText.length,
-          fullText,
+          plainFullText.length,
+          plainFullText,
         );
       },
       onRecoveryOpRevoked: (opId) => {

@@ -1040,6 +1040,8 @@ export function preserveRejectedEditDraft(
 
 export interface DomBridgeCallbacks {
   readonly readAuthoritativeText: () => string;
+  /** Optional canonical Markdown view of the live doc (same representation as `rejectedBaseBody`/`rejectedFullBody`) for lossless 3-way merge of formatted drafts (#127-2). */
+  readonly readAuthoritativeMarkdown?: () => string;
   readonly applyTrustedInsert: (
     from: number,
     to: number,
@@ -1202,7 +1204,10 @@ export function attachTcbDomInputEnvelope(
   // `markTransactionApplied(tr)` removes it from this map and reverts the entry to `pending`
   // so a subsequent save of unrelated edits (`abc.`) NEVER clears the undone recovery entry!
   const liveReinsertSpans = new Map<string, { readonly from: number; readonly to: number; readonly text: string }>();
-  const pendingReinsertTargetByOpId = new Map<string, { readonly from: number; readonly to: number; readonly text: string }>();
+  const pendingReinsertTargetByOpId = new Map<
+    string,
+    { readonly from: number; readonly to: number; readonly text: string; readonly isWholeDocReplace?: boolean }
+  >();
 
   function finishOrphanedMutation(ok: boolean) {
     if (!ok) {
@@ -1694,34 +1699,40 @@ export function attachTcbDomInputEnvelope(
       const targetTo = to ?? sel.to;
       const resolveToken = nextDomTxToken++;
       const liveAuth = callbacks.readAuthoritativeText();
+      const liveAuthDoc = callbacks.readAuthoritativeMarkdown?.() ?? liveAuth;
 
       // For rejected multi-hunk or overlapping full drafts (`applyMode === "replace_document"`),
-      // ALWAYS 3-way merge against `rejectedBaseBody` + `liveAuth` (#123-3) so newer edits
-      // landed after the 409 (e.g. `base="abcde"`, `live="abcdeZ"`, `rejected="aXbcYde"` ->
-      // `"aXbcYdeZ"`) are NEVER overwritten, and overlapping conflicts fail closed keeping the draft!
+      // ALWAYS 3-way merge against `rejectedBaseBody` + `liveAuthDoc` (same Markdown
+      // representation as `rejectedBaseBody` & `rejectedFullBody`, #127-2) so formatting
+      // (e.g. `**abc**de` -> `**aXbc**Yde`) and newer concurrent edits (`Z`) are BOTH preserved,
+      // and overlapping conflicts fail closed keeping the draft!
       let replaceWholeDoc = false;
       let textToInsert = entry.text;
       if (entry.reason === "save_conflict_rejected") {
         const candidateFull = entry.rejectedFullBody ?? entry.text;
-        const computed = liveAuth.length > 0
-          ? extractIncrementalUnsavedDelta(liveAuth, candidateFull)
+        const computed = liveAuthDoc.length > 0
+          ? extractIncrementalUnsavedDelta(liveAuthDoc, candidateFull)
           : { kind: "insert_delta" as const, text: candidateFull };
         if (computed.kind === "noop") {
           removeDurableEntries(new Set([entry.entryId]));
           return true;
         }
-        if (computed.kind === "insert_delta") {
+        const deltaNeedsMarkdownParse = computed.kind === "insert_delta"
+          && Boolean(callbacks.applyTrustedReplace)
+          && entry.rejectedBaseBody !== undefined
+          && /[*_`~[\]#>\n]/u.test(computed.text);
+        if (computed.kind === "insert_delta" && !deltaNeedsMarkdownParse) {
           textToInsert = computed.text;
           replaceWholeDoc = false;
-        } else if (entry.applyMode === "replace_document") {
+        } else if (entry.applyMode === "replace_document" || deltaNeedsMarkdownParse) {
           if (entry.rejectedBaseBody !== undefined) {
-            const merged = mergeThreeWayRejectedDraft(entry.rejectedBaseBody, liveAuth, candidateFull);
+            const merged = mergeThreeWayRejectedDraft(entry.rejectedBaseBody, liveAuthDoc, candidateFull);
             if (merged.kind === "conflict") {
               // Fail closed: newer live text overlaps the preserved draft, so keep BOTH safe!
               putDurableEntry(entry);
               return false;
             }
-            if (merged.text === liveAuth) {
+            if (merged.text === liveAuthDoc) {
               removeDurableEntries(new Set([entry.entryId]));
               return true;
             }
@@ -1740,6 +1751,7 @@ export function attachTcbDomInputEnvelope(
           from: 0,
           to: liveAuth.length,
           text: textToInsert,
+          isWholeDocReplace: true,
         });
         if (callbacks.applyTrustedReplace) {
           const step = stepUnidirectionalKernel(kernelDocState, {
@@ -1757,10 +1769,11 @@ export function attachTcbDomInputEnvelope(
         }
         if (pendingReinsertTargetByOpId.has(entry.recoveryOpId)) {
           pendingReinsertTargetByOpId.delete(entry.recoveryOpId);
+          const appliedPlain = callbacks.readAuthoritativeText();
           liveReinsertSpans.set(entry.recoveryOpId, {
             from: 0,
-            to: textToInsert.length,
-            text: textToInsert,
+            to: appliedPlain.length,
+            text: appliedPlain,
           });
         }
         return true;
@@ -1877,7 +1890,12 @@ export function attachTcbDomInputEnvelope(
             (item) => item.recoveryOpId === opId && item.state === "inserting_unconfirmed",
           );
           if (entry) {
-            putDurableEntry({ ...entry, state: "pending" });
+            // Rotate `recoveryOpId` while preserving `entryId` (#129): the revoked attempt's ID
+            // stays permanently tombstoned so no late FLUSH can resurrect it, while the user's
+            // next explicit recovery on this same preserved draft mints a fresh settleable ID.
+            let nextRecoveryOpId = makeOrphanedEntryId(nextDomTxToken++);
+            if (nextRecoveryOpId === opId) nextRecoveryOpId = `${opId}-r${nextDomTxToken++}`;
+            putDurableEntry({ ...entry, state: "pending", recoveryOpId: nextRecoveryOpId });
           }
         }
       }
@@ -1886,16 +1904,27 @@ export function attachTcbDomInputEnvelope(
         const pendingTarget = pendingReinsertTargetByOpId.get(appliedRecoveryOpId);
         pendingReinsertTargetByOpId.delete(appliedRecoveryOpId);
         if (pendingTarget) {
-          const prevDoc = tr.docs[0];
-          const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.from, pendingTarget.from < pendingTarget.to);
-          const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.to, false);
-          const newPmFrom = tr.mapping.map(oldPmFrom, -1);
-          const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, 1));
-          liveReinsertSpans.set(appliedRecoveryOpId, {
-            from: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
-            to: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
-            text: pendingTarget.text,
-          });
+          if (pendingTarget.isWholeDocReplace) {
+            const totalPlainLen = tr.doc.textContent.length;
+            const livePmFrom = proseMirrorPosOfFlatTextOffset(tr.doc, 0, totalPlainLen > 0);
+            const livePmTo = proseMirrorPosOfFlatTextOffset(tr.doc, totalPlainLen, false);
+            liveReinsertSpans.set(appliedRecoveryOpId, {
+              from: 0,
+              to: totalPlainLen,
+              text: totalPlainLen > 0 ? tr.doc.textBetween(livePmFrom, livePmTo, "\n", "\n") : "",
+            });
+          } else {
+            const prevDoc = tr.docs[0];
+            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.from, pendingTarget.from < pendingTarget.to);
+            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.to, false);
+            const newPmFrom = tr.mapping.map(oldPmFrom, -1);
+            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, 1));
+            liveReinsertSpans.set(appliedRecoveryOpId, {
+              from: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
+              to: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
+              text: pendingTarget.text,
+            });
+          }
         }
       }
 

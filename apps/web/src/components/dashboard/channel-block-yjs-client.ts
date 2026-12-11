@@ -157,12 +157,12 @@ export function recordYjsRecoveryOp(
   return true;
 }
 
-/** Removes a revoked/undone recovery operation from `Y.Doc` so it is never settled. */
+/** Marks a revoked/undone recovery operation with a durable CRDT tombstone in `Y.Doc` so neither Yjs nor a late FLUSH can resurrect it (#127-1). */
 export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
   const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
   if (!map.has(opId)) return;
   doc.transact(() => {
-    map.delete(opId);
+    map.set(opId, { revoked: true });
   }, ySyncPluginKey);
 }
 

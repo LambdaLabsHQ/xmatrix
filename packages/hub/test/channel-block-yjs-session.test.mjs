@@ -1886,6 +1886,22 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 });
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
+  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet) => {
+    doc.getMap("xmatrix_recovery_ops").set(opId, {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, start, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, end, -1))),
+      text: snippet,
+    });
+  };
+  const echoCommitReceipt = (commits, baseVersion, editedAt) => async (input) => {
+    commits.push(input);
+    return {
+      entityVersion: baseVersion + commits.length - 1,
+      editedAt,
+      body: input.body,
+      ...(input.recoveryOpIds?.length ? { settledRecoveryOpIds: [...input.recoveryOpIds] } : {}),
+    };
+  };
   // 1) #118-1: Disconnect BEFORE FLUSH arrives — Yjs SYNC frame atomically carried `xmatrix_recovery_ops["orph-1"]`.
   let authBody1 = "a字bc";
   const settled1 = new Set(["orph-1"]);
@@ -1970,11 +1986,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   const insertRec = peer3.mutate((doc, frag) => {
     const text = frag.get(0).get(0);
     text.insert(1, "你好世界");
-    doc.getMap("xmatrix_recovery_ops").set("orph-part", {
-      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
-      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 5, -1))),
-      text: "你好世界",
-    });
+    setRecoveryAnchor(doc, text, "orph-part", 1, 5, "你好世界");
   });
   await h3.session.receive(peer3.id, insertRec);
   // Delete only "世界" (indices 3..5), leaving "a你好b"!
@@ -2037,15 +2049,75 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   const fmtUpdate = peer5.mutate((doc, frag) => {
     const text = frag.get(0).get(0);
     text.insert(1, "字", { strong: {} });
-    doc.getMap("xmatrix_recovery_ops").set("orph-bold", {
-      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
-      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 2, -1))),
-      text: "字",
-    });
+    setRecoveryAnchor(doc, text, "orph-bold", 1, 2, "字");
   });
   await h5.session.receive(peer5.id, fmtUpdate);
   await h5.session.disconnect(peer5.id);
   peer5.destroy();
   assert.equal(commits5.length, 1);
   assert.deepEqual(commits5[0].recoveryOpIds, ["orph-bold"], "formatted bold anchor must read plain text '字', never '<strong>'");
+
+  // 6) #127-1 + #129: Revoked/deleted Y.Map recovery op MUST NEVER be resurrected by late FLUSH
+  //    (even after map.delete + hibernation), while a subsequent explicit re-recovery with a FRESH
+  //    recoveryOpId settles cleanly!
+  const commits6 = [];
+  const h6 = createHarness({
+    initialBody: "ab",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits6, 2, "2026-12-11T05:06:00.000Z"),
+  });
+  const peer6 = makeYjsPeer("c-revoked-del", { id: "u-daniel", label: "Daniel" });
+  await h6.join(peer6);
+  const insert6 = peer6.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "你好世界");
+    setRecoveryAnchor(doc, text, "orph-rev-del", 1, 5, "你好世界");
+  });
+  await h6.session.receive(peer6.id, insert6);
+  // Simulate partial delete + direct Y.Map.delete (as tested in #127-1):
+  const partialAndDelete = peer6.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.delete(3, 2);
+    doc.getMap("xmatrix_recovery_ops").delete("orph-rev-del");
+  });
+  await h6.session.receive(peer6.id, partialAndDelete);
+  // Late FLUSH carrying revoked "orph-rev-del" MUST NOT resurrect it:
+  await h6.session.receive(peer6.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-rev-del"] }));
+  assert.equal(commits6.length, 1);
+  assert.equal(commits6[0].body, "a你好b");
+  assert.equal(commits6[0].recoveryOpIds, undefined, "late FLUSH after Y.Map.delete must NOT resurrect revoked opId");
+
+  // Even after hibernation + reload, revoked opId stays blocked; a FRESH recoveryOpId ("orph-rev-retry2") settles cleanly (#129)!
+  await h6.session.disconnect(peer6.id);
+  peer6.destroy();
+  const snap6 = h6.persisted;
+  assert.ok(snap6 && snap6.revokedRecoveryOpIds?.includes("orph-rev-del"), "revoked opId must survive DO hibernation");
+  const h6b = createHarness({
+    initialBody: "a你好b",
+    initialVersion: 2,
+    onCommit: echoCommitReceipt(commits6, 3, "2026-12-11T05:07:00.000Z"),
+  });
+  await h6b.session.ensureLoaded({ id: "u-daniel", label: "Daniel" }, snap6);
+  const peer6b = makeYjsPeer("c-revoked-retry", { id: "u-daniel", label: "Daniel" });
+  await h6b.join(peer6b);
+  const reRecover = peer6b.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.delete(1, 2);
+    text.insert(1, "你好世界");
+    setRecoveryAnchor(doc, text, "orph-rev-retry2", 1, 5, "你好世界");
+  });
+  await h6b.session.receive(peer6b.id, reRecover);
+  await h6b.session.receive(
+    peer6b.id,
+    encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-rev-del", "orph-rev-retry2"] }),
+  );
+  await h6b.session.disconnect(peer6b.id);
+  peer6b.destroy();
+  assert.equal(commits6.length, 2);
+  assert.equal(commits6[1].body, "a你好世界b");
+  assert.deepEqual(
+    commits6[1].recoveryOpIds,
+    ["orph-rev-retry2"],
+    "revoked old opId stays permanently blocked while fresh re-recovery opId settles cleanly (#129)",
+  );
 });

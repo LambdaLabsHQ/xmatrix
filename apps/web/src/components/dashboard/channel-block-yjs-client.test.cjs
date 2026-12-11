@@ -912,8 +912,9 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     serverDoc.destroy();
   }
 
-  // 3) #123-1: Multi-paragraph recordYjsRecoveryOp aligns 1:1 with ProseMirror flat offsets (no +1 per paragraph!)
-  const { recordYjsRecoveryOp } = require("./channel-block-yjs-client.ts");
+  // 3) #123-1 + #127-1: Multi-paragraph recordYjsRecoveryOp aligns 1:1 with ProseMirror flat offsets
+  //    AND removeYjsRecoveryOp writes a durable `{ revoked: true }` CRDT tombstone!
+  const { recordYjsRecoveryOp, removeYjsRecoveryOp } = require("./channel-block-yjs-client.ts");
   const multiDoc = new Y.Doc();
   try {
     const frag = multiDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
@@ -931,6 +932,12 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     );
     assert.equal(absStart.type, absEnd.type);
     assert.equal(absStart.type.toString().slice(absStart.index, absEnd.index), "字", "second-paragraph anchor must point to '字', never 'x'");
+    removeYjsRecoveryOp(multiDoc, "op-p2-zi");
+    assert.deepEqual(
+      multiDoc.getMap("xmatrix_recovery_ops").get("op-p2-zi"),
+      { revoked: true },
+      "removeYjsRecoveryOp must write a durable revoked tombstone instead of deleting the key (#127-1)",
+    );
   } finally {
     multiDoc.destroy();
   }
