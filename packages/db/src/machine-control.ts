@@ -2126,22 +2126,103 @@ export class PostgresMachineControlRepository {
     return row !== undefined;
   }
 
-  async latestCompletedTextTaskCommandId(input: {
-    requestId: string; ownerUserId: string; machineId: string; commandIdPrefix: string;
-  }): Promise<string | null> {
-    const row = await this.queryTextTaskCommand<{ command_id?: unknown }>(
-      input,
-      "machine-control.latest-completed-text-task",
-      {
-        name: "machine_control_latest_completed_text_task_v1",
-        text: `SELECT command_id FROM data.machine_daemon_commands
-          WHERE owner_user_id=$1 AND machine_id=$2 AND status='completed'
-            AND command_type='text_task' AND starts_with(command_id,$3)
-          ORDER BY created_at DESC
-          LIMIT 1`,
-      },
-    );
-    return typeof row?.command_id === "string" ? row.command_id : null;
+  /**
+   * Cross-machine watermark for a `text_task` family across all candidate
+   * `(ownerUserId, machineId)` targets in a Space. Uses `machine_daemon_commands_claim_idx`
+   * per target in one read statement so multi-machine routing never bypasses in-flight
+   * deduplication or completion watermarks.
+   */
+  async textTaskWatermark(input: {
+    requestId: string;
+    targets: ReadonlyArray<{ readonly ownerUserId: string; readonly machineId: string }>;
+    commandIdPrefix: string;
+  }): Promise<{
+    readonly hasInFlight: boolean;
+    readonly latestCompleted: { readonly commandId: string; readonly completedAtMs: number } | null;
+  }> {
+    const prefix = text(input.commandIdPrefix, "commandIdPrefix", 160);
+    const seen = new Set<string>();
+    const ownerIds: string[] = [];
+    const machineIds: string[] = [];
+    for (const target of input.targets) {
+      const ownerUserId = text(target.ownerUserId, "ownerUserId", 200);
+      const machineId = text(target.machineId, "machineId", 160);
+      const key = `${ownerUserId}\0${machineId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ownerIds.push(ownerUserId);
+      machineIds.push(machineId);
+      if (ownerIds.length >= 64) break;
+    }
+    if (ownerIds.length === 0) {
+      return { hasInFlight: false, latestCompleted: null };
+    }
+    return this.database.transaction({
+      requestId: text(input.requestId, "requestId", 200),
+      operation: "machine-control.text-task-watermark",
+      statement: "single_read",
+    }, async (tx) => {
+      const rows = await tx.query<{
+        has_in_flight?: unknown;
+        latest_command_id?: unknown;
+        latest_completed_at?: Date | string | null;
+      }>({
+        name: "machine_control_text_task_watermark_v1",
+        text: `WITH targets(owner_user_id, machine_id) AS (
+            SELECT * FROM unnest($1::text[], $2::text[])
+          ),
+          in_flight AS (
+            SELECT EXISTS (
+              SELECT 1 FROM targets t
+              CROSS JOIN LATERAL (
+                SELECT 1 FROM data.machine_daemon_commands c
+                WHERE c.owner_user_id = t.owner_user_id
+                  AND c.machine_id = t.machine_id
+                  AND c.status IN ('pending', 'leased')
+                  AND c.command_type = 'text_task'
+                  AND starts_with(c.command_id, $3)
+                  AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+                LIMIT 1
+              ) active
+            ) AS has_in_flight
+          ),
+          latest AS (
+            SELECT latest_per_target.command_id, latest_per_target.completed_at
+            FROM targets t
+            CROSS JOIN LATERAL (
+              SELECT c.command_id, COALESCE(c.completed_at, c.created_at) AS completed_at
+              FROM data.machine_daemon_commands c
+              WHERE c.owner_user_id = t.owner_user_id
+                AND c.machine_id = t.machine_id
+                AND c.status = 'completed'
+                AND c.command_type = 'text_task'
+                AND starts_with(c.command_id, $3)
+              ORDER BY c.created_at DESC
+              LIMIT 1
+            ) latest_per_target
+            ORDER BY latest_per_target.completed_at DESC
+            LIMIT 1
+          )
+          SELECT in_flight.has_in_flight, latest.command_id AS latest_command_id, latest.completed_at AS latest_completed_at
+          FROM in_flight
+          LEFT JOIN latest ON true`,
+        values: [ownerIds, machineIds, prefix],
+        maxRows: 1,
+      });
+      const row = rows[0];
+      const commandId = typeof row?.latest_command_id === "string" ? row.latest_command_id : null;
+      const completedAtMs = row?.latest_completed_at instanceof Date
+        ? row.latest_completed_at.getTime()
+        : typeof row?.latest_completed_at === "string"
+          ? Date.parse(row.latest_completed_at)
+          : 0;
+      return {
+        hasInFlight: row?.has_in_flight === true,
+        latestCompleted: commandId
+          ? { commandId, completedAtMs: Number.isFinite(completedAtMs) ? completedAtMs : 0 }
+          : null,
+      };
+    });
   }
 
   async status(input: { requestId: string; ownerUserId: string; controlId: string;
