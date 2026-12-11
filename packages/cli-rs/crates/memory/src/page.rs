@@ -958,10 +958,40 @@ fn read_body(body: Option<String>, file: Option<PathBuf>, stdin: bool) -> error:
     read_body_for("page markdown", body, file, stdin)
 }
 
+async fn resolve_page_target(
+    hub_url: &str,
+    token: &str,
+    space: Option<String>,
+    raw_page: String,
+) -> error::Result<(String, String)> {
+    if let Some(public_id) = xmatrix_cli_core::route_key::share_short_id(&raw_page, "p") {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ShareResolveTarget {
+            space_id: String,
+            target_id: String,
+        }
+        #[derive(Deserialize)]
+        struct ShareResolveResponse {
+            target: ShareResolveTarget,
+        }
+        let route = format!("/api/share/resolve/page/{public_id}");
+        let response: ShareResolveResponse =
+            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
+        let resolved_space = match space {
+            Some(explicit) => resolve_space(hub_url, token, Some(explicit)).await?,
+            None => response.target.space_id,
+        };
+        return Ok((resolved_space, response.target.target_id));
+    }
+    let resolved_space = resolve_space(hub_url, token, space).await?;
+    Ok((resolved_space, raw_page))
+}
+
 pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error::Result<()> {
     match command {
         PageCommand::Upload { page, file, space } => {
-            let space = resolve_space(hub_url, token, space).await?;
+            let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             println!(
                 "{}",
                 crate::page_upload::upload(hub_url, token, &space, &page, &file).await?
@@ -1017,7 +1047,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             section,
             no_link,
         } => {
-            let space = resolve_space(hub_url, token, space).await?;
+            let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             if outline || section.is_some() {
                 let mut query = Vec::new();
                 if let Some(revision) = revision {
@@ -1138,7 +1168,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             conversation,
             remove_programs,
         } => {
-            let space = resolve_space(hub_url, token, space).await?;
+            let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             let text = read_body(body, file, stdin)?;
             // What a section read printed is written back as that section, never as the page.
             let section = section.or_else(|| read_header_section(&text));
@@ -1269,7 +1299,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                         .into(),
                 ));
             }
-            let space = resolve_space(hub_url, token, space).await?;
+            let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             let mut request = json!({});
             if root {
                 request["parentPageId"] = serde_json::Value::Null;
@@ -1294,7 +1324,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             Ok(())
         }
         PageCommand::History { page, space } => {
-            let space = resolve_space(hub_url, token, space).await?;
+            let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             let url = with_route(hub_url, &format!("{}/history", page_route(&space, &page)));
             let response: HistoryResponse =
                 http::request_json(&url, "GET", Some(token), None).await?;
@@ -1327,7 +1357,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             body,
             stdin,
         } => {
-            let space = resolve_space(hub_url, token, space).await?;
+            let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             let text = read_body(body, None, stdin)?;
             let url = with_route(hub_url, &format!("{}/summary", page_route(&space, &page)));
             let response: serde_json::Value = http::request_json(
