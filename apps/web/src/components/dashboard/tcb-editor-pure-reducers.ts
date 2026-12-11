@@ -1,3 +1,4 @@
+// @xmatrix-pure
 /**
  * Strictly Pure Unidirectional Editor & Ledger Reducers (`tcb-editor-pure-reducers.ts`).
  *

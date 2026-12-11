@@ -17,8 +17,9 @@
  *        emitting a narrow ProseMirror range replacement sealed with
  *        `KERNEL_WRITE_PLAN_SYM`, preventing stale whole-body overwrites.
  */
-import { Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
+import { Plugin, PluginKey, TextSelection, type Command, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import {
   createInitialImeEnvelopeState,
   planPinnedCompletion,
@@ -36,6 +37,159 @@ const kernelWritePlanMetaKey = new PluginKey<typeof KERNEL_WRITE_PLAN_TOKEN>("xm
 
 export const tcbInputGuardPluginKey = new PluginKey("xmatrixTcbInputGuard");
 
+export interface PinnedTokenAnchor {
+  readonly id: number;
+  readonly from: number;
+  readonly to: number;
+  readonly expectedTriggerText: string;
+  readonly itemDeleted: boolean;
+  readonly firstItemMatches: boolean;
+}
+
+type TokenPinMeta =
+  | { readonly kind: "pin"; readonly from: number; readonly to: number; readonly expectedTriggerText: string }
+  | { readonly kind: "clear" };
+
+export const tcbTokenPinPluginKey = new PluginKey<PinnedTokenAnchor | null>("xmatrixTcbTokenPin");
+
+let nextTokenPinSeq = 1;
+
+/**
+ * ProseMirror plugin maintaining a live transaction-mapped `LiveTokenPin` anchor.
+ * Tracks every document mutation via `tr.mapping.mapResult` so:
+ *   - Deleting the pinned trigger token sets `itemDeleted = true, firstItemMatches = false`
+ *     (even if another identical trigger text exists elsewhere or collapses to `0..0`).
+ *   - Prepending an identical trigger token before the pinned token shifts the pin to the
+ *     ORIGINAL token span rather than hijacking the newly prepended token.
+ */
+export function createTcbTokenPinPlugin(): Plugin<PinnedTokenAnchor | null> {
+  return new Plugin<PinnedTokenAnchor | null>({
+    key: tcbTokenPinPluginKey,
+    state: {
+      init: () => null,
+      apply(tr, prev) {
+        const meta = tr.getMeta(tcbTokenPinPluginKey) as TokenPinMeta | undefined;
+        if (meta?.kind === "clear") return null;
+        if (meta?.kind === "pin") {
+          return {
+            id: nextTokenPinSeq++,
+            from: meta.from,
+            to: meta.to,
+            expectedTriggerText: meta.expectedTriggerText,
+            itemDeleted: false,
+            firstItemMatches: true,
+          };
+        }
+        if (!prev || !tr.docChanged) return prev;
+        if (prev.itemDeleted) return prev;
+
+        const startRes = tr.mapping.mapResult(prev.from, 1);
+        const endRes = tr.mapping.mapResult(prev.to, -1);
+        const firstCharEndRes = tr.mapping.mapResult(Math.min(prev.from + 1, prev.to), -1);
+        const collapsedOrDeleted =
+          startRes.deleted
+          || endRes.deleted
+          || firstCharEndRes.deleted
+          || startRes.pos >= endRes.pos
+          || startRes.pos >= firstCharEndRes.pos;
+
+        if (collapsedOrDeleted) {
+          return {
+            ...prev,
+            from: Math.max(0, startRes.pos),
+            to: Math.max(0, endRes.pos),
+            itemDeleted: true,
+            firstItemMatches: false,
+          };
+        }
+
+        // Verify the first character at the mapped token start still matches the pinned trigger's first character.
+        const firstCharNow = tr.doc.textBetween(startRes.pos, Math.min(startRes.pos + 1, tr.doc.content.size), "\n", "\n");
+        const firstCharMatches = firstCharNow === prev.expectedTriggerText.slice(0, 1);
+        return {
+          ...prev,
+          from: startRes.pos,
+          to: endRes.pos,
+          itemDeleted: false,
+          firstItemMatches: prev.firstItemMatches && firstCharMatches,
+        };
+      },
+    },
+  });
+}
+
+export function pinTokenAnchor(
+  view: EditorView,
+  from: number,
+  to: number,
+  expectedTriggerText: string,
+): void {
+  if (view.isDestroyed) return;
+  const meta: TokenPinMeta = { kind: "pin", from, to, expectedTriggerText };
+  view.dispatch(view.state.tr.setMeta(tcbTokenPinPluginKey, meta));
+}
+
+export function clearTokenAnchor(view: EditorView): void {
+  if (view.isDestroyed) return;
+  const meta: TokenPinMeta = { kind: "clear" };
+  view.dispatch(view.state.tr.setMeta(tcbTokenPinPluginKey, meta));
+}
+
+export function readLiveTokenPin(view: EditorView): LiveTokenPinInput | null {
+  if (view.isDestroyed) return null;
+  const anchor = tcbTokenPinPluginKey.getState(view.state);
+  if (!anchor) return null;
+  return {
+    itemDeleted: anchor.itemDeleted,
+    startPos: anchor.from,
+    endPos: anchor.to,
+    firstItemMatches: anchor.firstItemMatches,
+    expectedTriggerText: anchor.expectedTriggerText,
+  };
+}
+
+/**
+ * Execute a completion strictly from the live transaction-mapped `LiveTokenPin`
+ * stored in ProseMirror plugin state (zero caller-supplied constant liveness flags).
+ */
+export function dispatchPinnedCompletionFromLiveAnchor(
+  view: EditorView,
+  candidateReplacement: string,
+): PinnedCompletionPlan {
+  const livePin = readLiveTokenPin(view);
+  if (!livePin) {
+    return {
+      allowed: false,
+      verdict: "reject_deleted_item",
+      replaceFrom: 0,
+      replaceTo: 0,
+      insertText: "",
+    };
+  }
+  const result = dispatchPinnedCompletion(view, livePin, candidateReplacement);
+  clearTokenAnchor(view);
+  return result;
+}
+
+/**
+ * Wrap ProseMirror keymap commands so authorized keyboard actions seal their
+ * transactions with the private `KERNEL_WRITE_PLAN_TOKEN`.
+ */
+export function sealKeymapCommands(
+  bindings: Record<string, Command>,
+): Record<string, Command> {
+  const sealed: Record<string, Command> = {};
+  for (const [key, cmd] of Object.entries(bindings)) {
+    sealed[key] = (state, dispatch, view) =>
+      cmd(
+        state,
+        dispatch ? (tr) => dispatch(sealKernelTransaction(tr)) : undefined,
+        view,
+      );
+  }
+  return sealed;
+}
+
 export interface TcbGuardCallbacks {
   readonly onRejectedTransaction?: (reason: string) => void;
   readonly isAllowedLegacyMeta?: (tr: Transaction) => boolean;
@@ -43,29 +197,83 @@ export interface TcbGuardCallbacks {
 
 /**
  * ProseMirror `filterTransaction` physical write gate.
- * Rejects any document-mutating transaction that does not originate from:
- *   (a) TCB-sealed `KERNEL_WRITE_PLAN_TOKEN` (`dispatchPinnedCompletion` / `sealKernelTransaction`),
- *   (b) Authorized Yjs remote CRDT sync (`y-sync$`),
- *   (c) Verified browser-native editing (`uiEvent` / `paste` / `composition` / ProseMirror input).
+ * Rejects any document-mutating transaction — EVEN if it forges plain string metadata
+ * like `.setMeta("uiEvent", "input")` or `.setMeta("paste", true)` — unless it originates from:
+ *   (a) TCB-sealed private Symbol token `KERNEL_WRITE_PLAN_TOKEN`,
+ *   (b) Real `ySyncPluginKey` / `yUndoPluginKey` CRDT sync/undo transaction, OR
+ *   (c) Real browser `isTrusted === true` DOM input/paste/cut/drop/composition/keydown event
+ *       observed directly on `view.dom` during the active native editing turn.
  */
 export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Plugin {
+  let trustedNativeInputActive = false;
+  let clearTrustedHandle: number | null = null;
+
+  const markTrustedNativeTurn = (event: Event) => {
+    if (!event.isTrusted) return;
+    trustedNativeInputActive = true;
+    if (clearTrustedHandle !== null) {
+      globalThis.clearTimeout?.(clearTrustedHandle);
+      clearTrustedHandle = null;
+    }
+    // ProseMirror's DOMObserver may flush asynchronously in the same microtask/animation tick
+    // right after a trusted browser beforeinput/input/composition event.
+    Promise.resolve().then(() => {
+      trustedNativeInputActive = false;
+    });
+  };
+
   return new Plugin({
     key: tcbInputGuardPluginKey,
+    view(editorView) {
+      const dom = editorView.dom;
+      const nativeEvents = [
+        "beforeinput",
+        "input",
+        "paste",
+        "cut",
+        "drop",
+        "keydown",
+        "compositionupdate",
+        "compositionend",
+      ] as const;
+      for (const evt of nativeEvents) {
+        dom.addEventListener(evt, markTrustedNativeTurn, true);
+      }
+      return {
+        destroy() {
+          trustedNativeInputActive = false;
+          for (const evt of nativeEvents) {
+            dom.removeEventListener(evt, markTrustedNativeTurn, true);
+          }
+        },
+      };
+    },
     filterTransaction(tr) {
       if (!tr.docChanged) return true;
-      // 1. Sealed TCB kernel WritePlan
+      // 1. Unforgeable TCB private Symbol token (`KERNEL_WRITE_PLAN_TOKEN`)
       if (tr.getMeta(kernelWritePlanMetaKey) === KERNEL_WRITE_PLAN_TOKEN) return true;
-      // 2. Authorized Yjs CRDT synchronization transaction
-      if (tr.getMeta("y-sync$") !== undefined) return true;
-      // 3. Browser-native ProseMirror editing events (typing, paste, cut, drop, IME, keymap)
-      const uiEvent = tr.getMeta("uiEvent");
-      if (uiEvent === "input" || uiEvent === "paste" || uiEvent === "cut" || uiEvent === "drop") {
-        return true;
+      // 2. Authorized Yjs CRDT synchronization or Yjs undo/redo via imported PluginKey objects
+      const ySyncMeta = tr.getMeta(ySyncPluginKey);
+      if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) return true;
+      const yUndoMeta = tr.getMeta(yUndoPluginKey);
+      if (yUndoMeta !== undefined) return true;
+      // 3. Browser-native ProseMirror editing ONLY while a real `isTrusted === true` native DOM
+      //    editing event is active — forged `.setMeta("uiEvent", "input")` / `.setMeta("paste", true)`
+      //    outside a real trusted browser event is REJECTED!
+      if (trustedNativeInputActive) {
+        const uiEvent = tr.getMeta("uiEvent");
+        if (
+          uiEvent === "input"
+          || uiEvent === "paste"
+          || uiEvent === "cut"
+          || uiEvent === "drop"
+          || tr.getMeta("paste") === true
+          || tr.getMeta("composition") !== undefined
+          || tr.getMeta("input$") !== undefined
+        ) {
+          return true;
+        }
       }
-      if (tr.getMeta("paste") === true || tr.getMeta("composition") !== undefined) {
-        return true;
-      }
-      // 4. Optional explicit transitional bridge hook (strictly controlled inside live-block-editor)
       if (callbacks.isAllowedLegacyMeta?.(tr) === true) {
         return true;
       }

@@ -254,9 +254,15 @@ pub fn ifc_dsl_ingest_persistence_ack(IfcDocState, Int64) -> IfcStepOutcome
 
 pub fn ifc_dsl_ingest_runtime_projection(IfcDocState, Int32, Bool, Int64) -> IfcStepOutcome
 
-pub fn ifc_dsl_ni_high_step_holds(IfcDocState, IfcDocState, Int64, Bool) -> Bool
+pub fn ifc_dsl_ni_apply_authored_op_holds(IfcDocState, IfcDocState, Int64, Bool) -> Bool
 
-pub fn ifc_dsl_ni_low_perturbation_holds(IfcDocState, Int64, Int64, Int64, Int32, Bool, Int64) -> Bool
+pub fn ifc_dsl_ni_apply_verified_checkpoint_holds(IfcDocState, IfcDocState, Int64, Int64, Int32) -> Bool
+
+pub fn ifc_dsl_ni_ingest_history_warmup_holds(IfcDocState, IfcDocState, Int64, Int64, Int64, Int64) -> Bool
+
+pub fn ifc_dsl_ni_ingest_persistence_ack_holds(IfcDocState, IfcDocState, Int64, Int64) -> Bool
+
+pub fn ifc_dsl_ni_ingest_runtime_projection_holds(IfcDocState, IfcDocState, Int32, Bool, Int64, Int32, Bool, Int64) -> Bool
 
 pub fn ifc_history_row_merge_decision(Bool, Bool, Int64, Int64, Int64, Int64) -> Int32
 

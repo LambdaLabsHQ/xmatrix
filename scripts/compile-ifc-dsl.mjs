@@ -561,9 +561,12 @@ function typecheckProgram(ast) {
           if (!sf) {
             throw new IfcCompileError("UNKNOWN_FIELD", `Unknown state field '${expr.field}'`, expr.line);
           }
+          // Outer record integrity (`target.rank`) MUST bound every field read from it!
+          // Reading `.authored_body_hash` from an `L0`/`L1` record yields `min(pc, target.rank, sf.rank)` <= L0/L1.
+          const effRank = minRank(pcRank, minRank(target.rank, sf.rank));
           return {
             type: sf.type,
-            rank: minRank(pcRank, sf.rank),
+            rank: effRank,
             emitsCommit: false,
             preservedFieldOf: target.isStateParam ? sf.name : null,
           };
@@ -732,6 +735,25 @@ function typecheckProgram(ast) {
       throw new IfcCompileError("TYPE_ERROR", `Reducer '${r.name}' must return ${ast.effect.name}`, r.line);
     }
 
+    // Returning a whole `DocumentKernel` record directly (e.g. a low-integrity parameter `L0 low_rec`
+    // or a low-branched `if low_flag { s } else { low_rec }`) MUST NOT bypass per-field lattice checks!
+    const isDirectStateParam =
+      r.resultStateExpr.kind === "ident" && r.resultStateExpr.name === r.stateParamName;
+    if (!isDirectStateParam && !stateOut.exactStateRecord) {
+      throw new IfcCompileError(
+        "REVERSE_FLOW_VIOLATION",
+        `Reducer '${r.name}' cannot return an unverified whole '${ast.state.name}' record (rank ${RANK_TO_LEVEL[stateOut.rank]}); construct '${ast.state.name} { ... }' explicitly so every field is checked`,
+        r.line,
+      );
+    }
+    if (!isDirectStateParam && stateOut.rank < LEVEL_RANK.L3) {
+      throw new IfcCompileError(
+        "REVERSE_FLOW_VIOLATION",
+        `Reducer '${r.name}' state result has integrity ${RANK_TO_LEVEL[stateOut.rank]} < L3`,
+        r.line,
+      );
+    }
+
     // Low reducers (all event inputs <= L1) are statically guaranteed to emit NoWrite
     // AND preserve every L2/L3 state field verbatim.
     const isLowOnly = maxParamRank <= LEVEL_RANK.L1;
@@ -743,7 +765,9 @@ function typecheckProgram(ast) {
           r.line,
         );
       }
-      const preserved = stateOut.exactStateRecord?.preservedHighFields ?? new Set();
+      const preserved = isDirectStateParam
+        ? new Set(ast.state.fields.filter((f) => f.rank >= LEVEL_RANK.L2).map((f) => f.name))
+        : (stateOut.exactStateRecord?.preservedHighFields ?? new Set());
       for (const sf of ast.state.fields) {
         if (sf.rank >= LEVEL_RANK.L2 && !preserved.has(sf.name)) {
           throw new IfcCompileError(
@@ -855,11 +879,60 @@ function generateMoonBit(checked) {
   lines.push("}");
   lines.push("");
 
+  // Helper: map any reducer's local bindings + state/effect expressions into concrete MoonBit expressions
+  // parameterized by a state identifier, so EVERY reducer (including any newly added `.ifc` rule!)
+  // automatically gets a complete Z3 `proof_ensure` AND an independent Z3 Goguen-Meseguer
+  // non-interference lemma — zero hardcoded reducer names!
   const highFields = ast.state.fields.filter((f) => f.rank >= LEVEL_RANK.L2);
+  const highEq = (a, b) => highFields.map((f) => `${a}.${f.name} == ${b}.${f.name}`).join(" && ");
+
+  function inlineBindings(expr, bindingMap) {
+    if (!expr) return expr;
+    switch (expr.kind) {
+      case "ident":
+        return bindingMap.has(expr.name) ? inlineBindings(bindingMap.get(expr.name), bindingMap) : expr;
+      case "binop":
+        return { ...expr, left: inlineBindings(expr.left, bindingMap), right: inlineBindings(expr.right, bindingMap) };
+      case "if":
+        return {
+          ...expr,
+          cond: inlineBindings(expr.cond, bindingMap),
+          thenBranch: inlineBindings(expr.thenBranch, bindingMap),
+          elseBranch: inlineBindings(expr.elseBranch, bindingMap),
+        };
+      case "call":
+        return { ...expr, args: expr.args.map((a) => inlineBindings(a, bindingMap)) };
+      case "record":
+        return { ...expr, fields: expr.fields.map((f) => ({ ...f, expr: inlineBindings(f.expr, bindingMap) })) };
+      default:
+        return expr;
+    }
+  }
+
+  function hasArithmetic(expr) {
+    if (!expr) return false;
+    if (expr.kind === "binop" && (expr.op === "+" || expr.op === "-")) return true;
+    if (expr.kind === "binop") return hasArithmetic(expr.left) || hasArithmetic(expr.right);
+    if (expr.kind === "if") return hasArithmetic(expr.cond) || hasArithmetic(expr.thenBranch) || hasArithmetic(expr.elseBranch);
+    if (expr.kind === "record") return expr.fields.some((f) => hasArithmetic(f.expr));
+    if (expr.kind === "call") return expr.args.some((a) => hasArithmetic(a));
+    return false;
+  }
 
   for (const r of checkedReducers) {
     const localTypes = new Map();
     for (const p of r.params) localTypes.set(p.name, p.type);
+    const bindingMap = new Map();
+    for (const b of r.bindings) {
+      bindingMap.set(b.name, b.expr);
+      if (b.declaredType) localTypes.set(b.name, b.declaredType);
+    }
+
+    const inlinedState = inlineBindings(r.resultStateExpr, bindingMap);
+    const inlinedEffect = inlineBindings(r.resultEffectExpr, bindingMap);
+    const effSpec = emitEffectCodegen(inlinedEffect, stateFields, localTypes);
+    const needsIntBounds = hasArithmetic(inlinedState) || hasArithmetic(inlinedEffect);
+
     const fnName = `ifc_dsl_${r.name}`;
     lines.push("///|");
     lines.push(`#export_name("${fnName}")`);
@@ -867,26 +940,50 @@ function generateMoonBit(checked) {
     lines.push(`pub fn ${fnName}(`);
     for (const pd of paramDecls) lines.push(`  ${pd},`);
     lines.push(") -> IfcStepOutcome where {");
-    if (r.isLowOnly) {
-      // Z3 proof: low-integrity reducer NEVER modifies any L3/L2 field and NEVER emits a WritePlan.
-      const eqClauses = highFields.map((f) => `out.next.${f.name} == ${r.stateParamName}.${f.name}`).join(" && ");
-      lines.push(`  proof_ensure: out => out.write_plan_kind == 0 && ${eqClauses},`);
-    } else if (r.name === "apply_authored_op") {
-      lines.push(`  proof_require: ${r.stateParamName}.pending_op_count >= 0 && ${r.stateParamName}.pending_op_count < 1000000000 && ${r.stateParamName}.settled_op_count >= 0 && ${r.stateParamName}.settled_op_count < 1000000000 && ${r.stateParamName}.committed_version >= 0L && ${r.stateParamName}.committed_version < 9007199254740990L,`);
-      lines.push(`  proof_ensure: out => out.next.authored_body_hash == op_body_hash && out.next.active_ticket_id == ${r.stateParamName}.active_ticket_id,`);
-      lines.push(`  proof_ensure: out => if op_commit_now { out.next.pending_op_count == ${r.stateParamName}.pending_op_count && out.next.committed_body_hash == op_body_hash && out.next.committed_version == ${r.stateParamName}.committed_version + 1L && out.next.settled_op_count == ${r.stateParamName}.settled_op_count + 1 && out.write_plan_kind == 1 && out.plan_body_hash == op_body_hash && out.plan_version == ${r.stateParamName}.committed_version + 1L && out.plan_settled_count == ${r.stateParamName}.settled_op_count + 1 } else { out.next.pending_op_count == ${r.stateParamName}.pending_op_count + 1 && out.next.committed_body_hash == ${r.stateParamName}.committed_body_hash && out.next.committed_version == ${r.stateParamName}.committed_version && out.next.settled_op_count == ${r.stateParamName}.settled_op_count && out.write_plan_kind == 0 && out.plan_body_hash == 0L && out.plan_version == 0L && out.plan_settled_count == 0 },`);
-    } else if (r.name === "apply_verified_checkpoint") {
-      lines.push(`  proof_ensure: out => out.write_plan_kind == 0 && out.next.authored_body_hash == ${r.stateParamName}.authored_body_hash && out.next.pending_op_count == ${r.stateParamName}.pending_op_count && out.next.active_ticket_id == ${r.stateParamName}.active_ticket_id && out.next.committed_version >= ${r.stateParamName}.committed_version,`);
+
+    if (needsIntBounds) {
+      const boundClauses = ast.state.fields
+        .filter((f) => f.type === "Int" || f.type === "Int64")
+        .map((f) =>
+          f.type === "Int64"
+            ? `${r.stateParamName}.${f.name} >= 0L && ${r.stateParamName}.${f.name} < 9007199254740990L`
+            : `${r.stateParamName}.${f.name} >= 0 && ${r.stateParamName}.${f.name} < 1000000000`,
+        );
+      for (const p of r.params) {
+        if (p.type === "Int") boundClauses.push(`${p.name} >= 0 && ${p.name} < 1000000000`);
+        if (p.type === "Int64") boundClauses.push(`${p.name} >= 0L && ${p.name} < 9007199254740990L`);
+      }
+      lines.push(`  proof_require: ${boundClauses.join(" && ")},`);
     }
+
+    // Emit exact Z3 postcondition for EVERY reducer's high fields + WritePlan (never empty!).
+    if (r.isLowOnly) {
+      const eqClauses = highFields.map((f) => `out.next.${f.name} == ${r.stateParamName}.${f.name}`).join(" && ");
+      lines.push(`  proof_ensure: out => out.write_plan_kind == 0 && out.plan_body_hash == 0L && out.plan_version == 0L && out.plan_settled_count == 0 && ${eqClauses},`);
+    } else {
+      const fieldEnsures = [];
+      if (inlinedState.kind === "record") {
+        for (const f of inlinedState.fields) {
+          const sf = stateFields.get(f.name);
+          if (sf && sf.rank >= LEVEL_RANK.L2) {
+            fieldEnsures.push(`out.next.${f.name} == (${emitTypedExprMbt(f.expr, stateFields, localTypes, sf.type)})`);
+          }
+        }
+      } else {
+        for (const sf of highFields) {
+          fieldEnsures.push(`out.next.${sf.name} == ${r.stateParamName}.${sf.name}`);
+        }
+      }
+      lines.push(`  proof_ensure: out => ${fieldEnsures.join(" && ")},`);
+      lines.push(`  proof_ensure: out => out.write_plan_kind == (${effSpec.kind}) && out.plan_body_hash == (${effSpec.body}) && out.plan_version == (${effSpec.version}) && out.plan_settled_count == (${effSpec.settled}),`);
+    }
+
     lines.push("} {");
 
     let effectExpr = r.resultEffectExpr;
     let stateExpr = r.resultStateExpr;
-    const bindingMap = new Map();
     for (const b of r.bindings) {
-      bindingMap.set(b.name, b.expr);
       if (b.declaredType) {
-        localTypes.set(b.name, b.declaredType);
         lines.push(`  let ${b.name} : ${b.declaredType} = ${emitTypedExprMbt(b.expr, stateFields, localTypes, b.declaredType)}`);
       }
     }
@@ -908,61 +1005,59 @@ function generateMoonBit(checked) {
     lines.push(`  }`);
     lines.push("}");
     lines.push("");
+
+    // Automatically generate a Z3 Goguen-Meseguer Non-Interference Lemma for EVERY reducer `r`!
+    // Fixes all high-integrity parameters (`>= L2`) while allowing BOTH states' low fields AND
+    // all low-integrity parameters (`<= L1`) to vary independently, proving identical high outputs & WritePlan.
+    const niFnName = `ifc_dsl_ni_${r.name}_holds`;
+    const highParams = r.params.filter((p) => p.rank >= LEVEL_RANK.L2);
+    const lowParams = r.params.filter((p) => p.rank <= LEVEL_RANK.L1);
+    const niParams = [
+      "s1 : IfcDocState",
+      "s2 : IfcDocState",
+      ...highParams.map((p) => `${p.name} : ${p.type}`),
+      ...lowParams.map((p) => `${p.name}_a : ${p.type}`),
+      ...lowParams.map((p) => `${p.name}_b : ${p.type}`),
+    ];
+    const callArgs1 = ["s1", ...r.params.map((p) => (p.rank >= LEVEL_RANK.L2 ? p.name : `${p.name}_a`))];
+    const callArgs2 = ["s2", ...r.params.map((p) => (p.rank >= LEVEL_RANK.L2 ? p.name : `${p.name}_b`))];
+    const niReqs = [highEq("s1", "s2")];
+    if (needsIntBounds) {
+      for (const sName of ["s1", "s2"]) {
+        for (const f of ast.state.fields) {
+          if (f.type === "Int") niReqs.push(`${sName}.${f.name} >= 0 && ${sName}.${f.name} < 1000000000`);
+          if (f.type === "Int64") niReqs.push(`${sName}.${f.name} >= 0L && ${sName}.${f.name} < 9007199254740990L`);
+        }
+      }
+      for (const p of highParams) {
+        if (p.type === "Int") niReqs.push(`${p.name} >= 0 && ${p.name} < 1000000000`);
+        if (p.type === "Int64") niReqs.push(`${p.name} >= 0L && ${p.name} < 9007199254740990L`);
+      }
+      for (const p of lowParams) {
+        for (const suf of ["_a", "_b"]) {
+          if (p.type === "Int") niReqs.push(`${p.name}${suf} >= 0 && ${p.name}${suf} < 1000000000`);
+          if (p.type === "Int64") niReqs.push(`${p.name}${suf} >= 0L && ${p.name}${suf} < 9007199254740990L`);
+        }
+      }
+    }
+
+    lines.push("///|");
+    lines.push(`/// Auto-generated Z3 Goguen-Meseguer Non-Interference Lemma for '${r.name}':`);
+    lines.push(`/// identical high inputs on any two high-equivalent states (with arbitrary differing low`);
+    lines.push(`/// state fields and low inputs) preserve high-equivalence and emit identical WritePlans.`);
+    lines.push(`#export_name("${niFnName}")`);
+    lines.push(`pub fn ${niFnName}(`);
+    for (const np of niParams) lines.push(`  ${np},`);
+    lines.push(") -> Bool where {");
+    lines.push(`  proof_require: ${niReqs.join(" && ")},`);
+    lines.push("  proof_ensure: ok => ok == true,");
+    lines.push("} {");
+    lines.push(`  let o1 = ${fnName}(${callArgs1.join(", ")})`);
+    lines.push(`  let o2 = ${fnName}(${callArgs2.join(", ")})`);
+    lines.push(`  ${highEq("o1.next", "o2.next")} && o1.write_plan_kind == o2.write_plan_kind && o1.plan_body_hash == o2.plan_body_hash && o1.plan_version == o2.plan_version && o1.plan_settled_count == o2.plan_settled_count`);
+    lines.push("}");
+    lines.push("");
   }
-
-  // Goguen-Meseguer Inductive Trace Non-Interference Lemmas proved universally by Z3:
-  // Any two states `s1`, `s2` with identical `(L3, L2)` fields and arbitrary differing `(L1, L0)`
-  // fields remain `(L3, L2)`-equivalent AND emit bit-identical WritePlans across:
-  //   - Lemma 1: any authored L3 step (`apply_authored_op`)
-  //   - Lemma 2: any verified L2 checkpoint step (`apply_verified_checkpoint`)
-  //   - Lemma 3: any low L1/L0 step (`ingest_history_warmup`, `ingest_persistence_ack`, `ingest_runtime_projection`)
-  // By structural induction over trace length n, arbitrary-length event traces with arbitrary
-  // low-event perturbations produce bit-identical high states and WritePlan sequences.
-  const highEq = (a, b) => highFields.map((f) => `${a}.${f.name} == ${b}.${f.name}`).join(" && ");
-
-  lines.push("///|");
-  lines.push("/// Goguen-Meseguer Inductive Step Lemma (High L3 Event): identical L3 event on");
-  lines.push("/// any two high-equivalent states (with arbitrary differing L1/L0 previews, warmups,");
-  lines.push("/// ack hints, runtime chips, low branch flags, or IME candidates) preserves");
-  lines.push("/// high-equivalence AND produces bit-identical WritePlan output.");
-  lines.push("#export_name(\"ifc_dsl_ni_high_step_holds\")");
-  lines.push("pub fn ifc_dsl_ni_high_step_holds(");
-  lines.push("  s1 : IfcDocState,");
-  lines.push("  s2 : IfcDocState,");
-  lines.push("  op_body_hash : Int64,");
-  lines.push("  op_commit_now : Bool,");
-  lines.push(") -> Bool where {");
-  lines.push(`  proof_require: ${highEq("s1", "s2")} && s1.pending_op_count >= 0 && s1.pending_op_count < 1000000000 && s1.settled_op_count >= 0 && s1.settled_op_count < 1000000000 && s1.committed_version >= 0L && s1.committed_version < 9007199254740990L,`);
-  lines.push("  proof_ensure: ok => ok == true,");
-  lines.push("} {");
-  lines.push("  let o1 = ifc_dsl_apply_authored_op(s1, op_body_hash, op_commit_now)");
-  lines.push("  let o2 = ifc_dsl_apply_authored_op(s2, op_body_hash, op_commit_now)");
-  lines.push(`  ${highEq("o1.next", "o2.next")} && o1.write_plan_kind == o2.write_plan_kind && o1.plan_body_hash == o2.plan_body_hash && o1.plan_version == o2.plan_version && o1.plan_settled_count == o2.plan_settled_count`);
-  lines.push("}");
-  lines.push("");
-
-  lines.push("///|");
-  lines.push("/// Goguen-Meseguer Inductive Step Lemma (Low L1/L0 Perturbation): applying ANY");
-  lines.push("/// combination of history warmup, ack, and runtime projection with arbitrary");
-  lines.push("/// low payloads preserves high-equivalence and emits zero WritePlans.");
-  lines.push("#export_name(\"ifc_dsl_ni_low_perturbation_holds\")");
-  lines.push("pub fn ifc_dsl_ni_low_perturbation_holds(");
-  lines.push("  s : IfcDocState,");
-  lines.push("  page_body_hash : Int64,");
-  lines.push("  page_version : Int64,");
-  lines.push("  ack_seq : Int64,");
-  lines.push("  chip_tag : Int,");
-  lines.push("  branch_flag : Bool,");
-  lines.push("  candidate_hash : Int64,");
-  lines.push(") -> Bool where {");
-  lines.push("  proof_ensure: ok => ok == true,");
-  lines.push("} {");
-  lines.push("  let o1 = ifc_dsl_ingest_history_warmup(s, page_body_hash, page_version)");
-  lines.push("  let o2 = ifc_dsl_ingest_persistence_ack(o1.next, ack_seq)");
-  lines.push("  let o3 = ifc_dsl_ingest_runtime_projection(o2.next, chip_tag, branch_flag, candidate_hash)");
-  lines.push(`  o1.write_plan_kind == 0 && o2.write_plan_kind == 0 && o3.write_plan_kind == 0 && ${highEq("o3.next", "s")}`);
-  lines.push("}");
-  lines.push("");
 
   return lines.join("\n");
 }

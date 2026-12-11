@@ -1409,35 +1409,54 @@ export function ifc_op_ledger_replay_decision(op_disposition: MoonBit.Int,
 export function ifc_op_fifo_can_commit(has_prev: MoonBit.Bool,
                                        prev_disposition: MoonBit.Int): MoonBit.Bool;
 
-export function ifc_dsl_ni_low_perturbation_holds(s: any,
-                                                  page_body_hash: MoonBit.Int64,
-                                                  page_version: MoonBit.Int64,
-                                                  ack_seq: MoonBit.Int64,
-                                                  chip_tag: MoonBit.Int,
-                                                  branch_flag: MoonBit.Bool,
-                                                  candidate_hash: MoonBit.Int64): MoonBit.Bool;
-
-export function ifc_dsl_ni_high_step_holds(s1: any,
-                                           s2: any,
-                                           op_body_hash: MoonBit.Int64,
-                                           op_commit_now: MoonBit.Bool): MoonBit.Bool;
+export function ifc_dsl_ni_ingest_runtime_projection_holds(s1: any,
+                                                           s2: any,
+                                                           chip_tag_a: MoonBit.Int,
+                                                           branch_flag_a: MoonBit.Bool,
+                                                           candidate_hash_a: MoonBit.Int64,
+                                                           chip_tag_b: MoonBit.Int,
+                                                           branch_flag_b: MoonBit.Bool,
+                                                           candidate_hash_b: MoonBit.Int64): MoonBit.Bool;
 
 export function ifc_dsl_ingest_runtime_projection(s: any,
                                                   chip_tag: MoonBit.Int,
                                                   branch_flag: MoonBit.Bool,
                                                   candidate_hash: MoonBit.Int64): any;
 
+export function ifc_dsl_ni_ingest_persistence_ack_holds(s1: any,
+                                                        s2: any,
+                                                        ack_seq_a: MoonBit.Int64,
+                                                        ack_seq_b: MoonBit.Int64): MoonBit.Bool;
+
 export function ifc_dsl_ingest_persistence_ack(s: any,
                                                ack_seq: MoonBit.Int64): any;
+
+export function ifc_dsl_ni_ingest_history_warmup_holds(s1: any,
+                                                       s2: any,
+                                                       page_body_hash_a: MoonBit.Int64,
+                                                       page_version_a: MoonBit.Int64,
+                                                       page_body_hash_b: MoonBit.Int64,
+                                                       page_version_b: MoonBit.Int64): MoonBit.Bool;
 
 export function ifc_dsl_ingest_history_warmup(s: any,
                                               page_body_hash: MoonBit.Int64,
                                               page_version: MoonBit.Int64): any;
 
+export function ifc_dsl_ni_apply_verified_checkpoint_holds(s1: any,
+                                                           s2: any,
+                                                           checkpoint_body_hash: MoonBit.Int64,
+                                                           checkpoint_version: MoonBit.Int64,
+                                                           checkpoint_settled_count: MoonBit.Int): MoonBit.Bool;
+
 export function ifc_dsl_apply_verified_checkpoint(s: any,
                                                   checkpoint_body_hash: MoonBit.Int64,
                                                   checkpoint_version: MoonBit.Int64,
                                                   checkpoint_settled_count: MoonBit.Int): any;
+
+export function ifc_dsl_ni_apply_authored_op_holds(s1: any,
+                                                   s2: any,
+                                                   op_body_hash: MoonBit.Int64,
+                                                   op_commit_now: MoonBit.Bool): MoonBit.Bool;
 
 export function ifc_dsl_apply_authored_op(s: any,
                                           op_body_hash: MoonBit.Int64,

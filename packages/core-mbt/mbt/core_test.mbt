@@ -1976,10 +1976,13 @@ test "unidirectional ifc dsl non-interference, op ledger, rebase, pin, ime, hist
     low_branch_flag: true,
     ime_candidate_hash: 777L,
   }
-  // Goguen-Meseguer inductive lemmas
-  assert_eq(@core.ifc_dsl_ni_high_step_holds(s1, s2, 202L, true), true)
-  assert_eq(@core.ifc_dsl_ni_high_step_holds(s1, s2, 202L, false), true)
-  assert_eq(@core.ifc_dsl_ni_low_perturbation_holds(s1, 555L, 99L, 42L, 3, true, 888L), true)
+  // Auto-generated Goguen-Meseguer inductive lemmas for EVERY DSL reducer
+  assert_eq(@core.ifc_dsl_ni_apply_authored_op_holds(s1, s2, 202L, true), true)
+  assert_eq(@core.ifc_dsl_ni_apply_authored_op_holds(s1, s2, 202L, false), true)
+  assert_eq(@core.ifc_dsl_ni_apply_verified_checkpoint_holds(s1, s2, 303L, 8L, 6), true)
+  assert_eq(@core.ifc_dsl_ni_ingest_history_warmup_holds(s1, s2, 11L, 1L, 99L, 9L), true)
+  assert_eq(@core.ifc_dsl_ni_ingest_persistence_ack_holds(s1, s2, 5L, 50L), true)
+  assert_eq(@core.ifc_dsl_ni_ingest_runtime_projection_holds(s1, s2, 1, false, 10L, 9, true, 90L), true)
 
   // U1: FIFO + exact OpId ledger (no frontier hole, permanent Applied across Undo)
   assert_eq(@core.ifc_op_fifo_can_commit(true, 4), false)

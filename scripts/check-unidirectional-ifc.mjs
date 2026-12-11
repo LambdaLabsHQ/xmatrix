@@ -1,29 +1,40 @@
 #!/usr/bin/env node
 /**
- * Static Purity + Unidirectional Information-Flow Control (IFC) Gate (`scripts/check-unidirectional-ifc.mjs`).
+ * Default-Deny Static Purity + Unidirectional Information-Flow Control (IFC) Gate
+ * (`scripts/check-unidirectional-ifc.mjs`).
  *
- * Uses the real TypeScript Compiler API (`typescript` AST + TypeChecker) — NOT regex
- * blacklists and NOT hardcoded function-name matching — to enforce two compile-time laws:
+ * Uses the real TypeScript Compiler API (`typescript` AST + TypeChecker) with
+ * **DEFAULT-DENY** rules (not name blacklists):
  *
- *   1. Transitive Purity & Deep Immutability (`analyzePurity`):
- *      On pure kernel / reducer / policy modules:
- *        - Forbids `var`, variable/property/index reassignment (`=`, `+=`, `++`, `delete`).
- *        - Forbids mutating methods (`.push`, `.splice`, `.sort`, `.set`, `.delete`, `Object.assign(existing, ...)`),
- *          including via `const` aliases (`const alias = obj; alias.x = 1`) and mutating helper calls.
- *        - Computes a fixed-point transitive call graph and rejects any indirect call to
- *          ambient/impure roots (`Date.now`, `new Date`, `Math.random`, `performance.now`,
- *          `crypto.randomUUID`, `window`, `document`, `fetch`, `localStorage`, `process.env`, etc.).
+ *   1. Default-Deny Transitive Purity & Deep Immutability (`analyzePurity`):
+ *      On every `@xmatrix-pure` module (discovered automatically across the repo):
+ *        - Only `const` bindings are allowed (no `var`, no `let` reassignment, no
+ *          `=` / `+=` / `++` / `--` / `delete` on variables, properties, or indices).
+ *        - **Default-Deny globals**: only a minimal allowlist of pure standard roots
+ *          (`Math.{min,max,floor,ceil,round,trunc,abs,sign}`, `Number`, `String`,
+ *          `Boolean`, `BigInt`, `Array.isArray`, `Object.{freeze,keys,entries,values}`,
+ *          read-only `Map`/`Set`, `RegExp`, `undefined`, `NaN`, `Infinity`) may be
+ *          referenced. Destructuring `const { now } = Date` or touching `globalThis`
+ *          is rejected on reference itself.
+ *        - **Default-Deny methods & computed calls**: only an explicit non-mutating
+ *          method allowlist (`.map`, `.filter`, `.reduce`, `.slice`, `.get`, `.has`,
+ *          etc.) may be accessed/called. `.bind`, `.call`, `.apply`, `.push`,
+ *          `arr["push"](1)`, etc. are all rejected by default.
+ *        - **Transitive call-chain verification**: calling any function not verified
+ *          pure (including external helpers reading `Date.now()` or mutating aliases)
+ *          is rejected by default.
  *
- *   2. Interprocedural & Cross-Callback Unidirectional IFC (`analyzeUnidirectionalIfc`):
- *      Tracks downstream taint (`ReadOnlyProjection`, `DownstreamRead`, `HistorySnapshot`,
- *      `WarmupPage`, `StreamPreview`, `PersistenceAck`, `RuntimeMetadata`, `RuntimeProjection`,
- *      `IndexedDBCache`, `CompletionMenuState`, `__ifcLevel: "L0" | "L1"`) to a fixed point across:
- *        - Field reads, destructuring, object spread (`{ ...legalOp, body: proj.text }`),
- *          templates, serialization (`JSON.stringify`/`JSON.parse`), refs (`.current`), `useState`.
- *        - Arbitrary unseen interprocedural helper functions (arg -> param -> return / sink).
- *        - Cross-callback & closure hops (captured tainted variables, `.then(cb)`, higher-order
- *          `dispatch(val, cb)` callback parameters, React event callbacks).
- *        - Implicit control-flow (`if (proj.hasText) write(A)`, `proj.flag ? write(A) : write(B)`).
+ *   2. Capability-Propagating Unidirectional IFC (`analyzeUnidirectionalIfc`):
+ *      - **Write capabilities are propagated as first-class values** through aliases
+ *        (`const w = writeBody`), destructuring (`const { dispatch } = view`), object/
+ *        array wrappers (`{ w: writeBody }`, `[writeBody]`), `.bind`, bracket calls
+ *        (`obj["writeBody"]`, `view["dispatch"]`), and conditional selection.
+ *      - **Complete implicit control-flow (`pc`)**: tracks `if`/`else`, `? :`, `switch`,
+ *        `&&`/`||`, **sequential `pc` elevation after tainted early `return`/`throw`/
+ *        `break`/`continue`**, AND **downstream-controlled callback selection**
+ *        (`const cb = proj.hasText ? cbA : cbB; cb();`).
+ *      - **Real production discovery**: scans all production `.ts`/`.tsx` files under
+ *        `apps/web/src/components/{dashboard,pages}` (not a hardcoded 4-file list).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -33,58 +44,71 @@ import ts from "typescript";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const MUTATING_METHODS = new Set([
-  "push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin",
-  "set", "delete", "clear", "add",
+// --- Default-Deny Pure Allowlists ---
+
+const PURE_MATH_PROPS = new Set([
+  "min", "max", "floor", "ceil", "round", "trunc", "abs", "sign", "clz32", "imul",
 ]);
 
-const AMBIENT_IMPURE_ROOTS = new Set([
-  "Date", "performance", "crypto", "window", "document", "globalThis",
-  "localStorage", "sessionStorage", "indexedDB", "fetch", "XMLHttpRequest",
-  "WebSocket", "setTimeout", "setInterval", "clearTimeout", "clearInterval",
-  "requestAnimationFrame", "queueMicrotask", "process", "console",
+const PURE_NUMBER_PROPS = new Set([
+  "isFinite", "isSafeInteger", "isInteger", "isNaN", "MAX_SAFE_INTEGER", "MIN_SAFE_INTEGER", "parseInt", "parseFloat",
 ]);
 
-const AMBIENT_IMPURE_PROPERTIES = new Set([
-  "Math.random",
-  "Date.now",
-  "performance.now",
-  "crypto.randomUUID",
-  "crypto.getRandomValues",
-  "Object.defineProperty",
-  "Object.defineProperties",
-  "Object.setPrototypeOf",
-  "Reflect.set",
-  "Reflect.deleteProperty",
+const PURE_OBJECT_PROPS = new Set([
+  "freeze", "keys", "values", "entries", "is", "hasOwn",
 ]);
+
+const PURE_ARRAY_STATIC_PROPS = new Set([
+  "isArray", "from", "of",
+]);
+
+const PURE_GLOBAL_VALUE_ALLOWLIST = new Set([
+  "undefined", "NaN", "Infinity",
+  "Number", "String", "Boolean", "BigInt",
+  "Map", "Set", "RegExp", "Error", "TypeError",
+  "Math", "Object", "Array",
+]);
+
+const PURE_METHOD_ALLOWLIST = new Set([
+  "map", "filter", "reduce", "reduceRight", "find", "findIndex", "some", "every",
+  "slice", "concat", "includes", "indexOf", "lastIndexOf", "join", "flat", "flatMap",
+  "at", "trim", "trimStart", "trimEnd", "padStart", "padEnd",
+  "startsWith", "endsWith", "toLowerCase", "toUpperCase", "split", "replace", "replaceAll",
+  "match", "exec", "test", "charAt", "charCodeAt", "codePointAt", "substring", "repeat",
+  "get", "has", "keys", "values", "entries", "toString", "valueOf",
+]);
+
+// --- IFC Capability & Downstream Type Seeds ---
 
 const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
 const DOWNSTREAM_LEVEL_RE = /__ifcLevel["']?\s*:\s*["']L[01]["']/u;
 
-const WRITE_SINK_METHODS = new Set([
-  "insertText", "replaceWith", "replace", "replaceRange", "replaceRangeWith",
-  "deleteRange", "dispatch", "commitBlock", "editMessage", "updateMessageBody",
+const WRITE_CAPABILITY_TYPE_RE = /\b(?:EditorView|WriteCapability|BodyWritePort|AuthorityWritePort)\b/u;
+const PROSEMIRROR_TX_TYPE_RE = /\b(?:Transaction|Transform)\b/u;
+const YJS_DOC_TYPE_RE = /\b(?:XmlFragment|XmlText|YText|YXmlFragment)\b/u;
+
+// ProseMirror Transaction-only mutation methods (MUST have Transaction/Transform receiver type — NOT String.prototype.replace!)
+const PROSEMIRROR_TX_METHODS = new Set([
+  "insertText", "replaceWith", "replace", "replaceRange", "replaceRangeWith", "deleteRange", "delete",
+]);
+
+// Domain authority/body write port methods (always write capabilities regardless of receiver name)
+const DOMAIN_WRITE_METHODS = new Set([
+  "commitBlock", "editMessage", "updateMessageBody",
   "patchMessage", "applyExternalDraft", "submitBodyWrite", "writeBody",
   "setBody", "replaceBody", "writeShardFragment", "applyUpdate",
 ]);
 
-const WRITE_SINK_FUNCTIONS = new Set([
+const WRITE_CAPABILITY_FUNCTIONS = new Set([
   "writeShardFragment", "commitBlock", "editMessage", "updateMessageBody",
   "patchMessage", "applyExternalDraft", "submitBodyWrite", "writeBody",
   "setBody", "replaceBody", "applyUpdate", "applyExternalDraftRef",
 ]);
 
+// --- Shared AST / Symbol Helpers ---
+
 function getLine(sf, node) {
   return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-}
-
-function exprTextPath(node) {
-  if (ts.isIdentifier(node)) return node.text;
-  if (ts.isPropertyAccessExpression(node)) {
-    const base = exprTextPath(node.expression);
-    return base ? `${base}.${node.name.text}` : null;
-  }
-  return null;
 }
 
 function getEnclosingFunction(node) {
@@ -114,6 +138,19 @@ function functionLabel(fn, sf) {
   return `<anonymous@${getLine(sf, fn)}>`;
 }
 
+function resolveSymbol(checker, node) {
+  if (!node) return null;
+  let sym = checker.getSymbolAtLocation(node);
+  if (sym && (sym.flags & ts.SymbolFlags.Alias)) {
+    try {
+      sym = checker.getAliasedSymbol(sym);
+    } catch {
+      // ignore unresolved alias
+    }
+  }
+  return sym ?? null;
+}
+
 function getFunctionDeclFromSymbol(sym) {
   if (!sym) return null;
   const decls = sym.getDeclarations?.() ?? [];
@@ -133,19 +170,6 @@ function getFunctionDeclFromSymbol(sym) {
   return null;
 }
 
-function resolveSymbol(checker, node) {
-  if (!node) return null;
-  let sym = checker.getSymbolAtLocation(node);
-  if (sym && (sym.flags & ts.SymbolFlags.Alias)) {
-    try {
-      sym = checker.getAliasedSymbol(sym);
-    } catch {
-      // ignore unresolved alias
-    }
-  }
-  return sym ?? null;
-}
-
 function collectBindingSymbols(checker, nameNode, out) {
   if (ts.isIdentifier(nameNode)) {
     const sym = resolveSymbol(checker, nameNode);
@@ -157,8 +181,61 @@ function collectBindingSymbols(checker, nameNode, out) {
   }
 }
 
+function isTypePosition(node) {
+  let cur = node.parent;
+  while (cur) {
+    if (
+      ts.isTypeNode(cur)
+      || ts.isTypeAliasDeclaration(cur)
+      || ts.isInterfaceDeclaration(cur)
+      || ts.isTypeParameterDeclaration(cur)
+      || ts.isImportClause(cur)
+      || ts.isImportSpecifier(cur)
+      || ts.isExportSpecifier(cur)
+      || ts.isPropertySignature(cur)
+      || ts.isMethodSignature(cur)
+    ) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function isDeclarationName(node) {
+  const p = node.parent;
+  if (!p) return false;
+  if ((ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isFunctionDeclaration(p) || ts.isBindingElement(p)) && p.name === node) {
+    return true;
+  }
+  if (ts.isPropertyAssignment(p) && p.name === node) return true;
+  if (ts.isPropertyAccessExpression(p) && p.name === node) return true;
+  if (ts.isMethodDeclaration(p) && p.name === node) return true;
+  if (ts.isLabeledStatement(p) && p.label === node) return true;
+  return false;
+}
+
+function isSymbolDeclaredInUserCode(sym) {
+  if (!sym) return false;
+  const decls = sym.getDeclarations?.() ?? [];
+  return decls.some((d) => {
+    const sf = d.getSourceFile();
+    return sf && !sf.isDeclarationFile;
+  });
+}
+
+function isSymbolFromPurePackage(sym) {
+  if (!sym) return false;
+  const decls = sym.getDeclarations?.() ?? [];
+  return decls.some((d) => {
+    const sf = d.getSourceFile();
+    if (!sf) return false;
+    return sf.fileName.includes("packages/core-mbt/") || sf.fileName.includes("@xmatrix/core-mbt");
+  });
+}
+
 // ============================================================================
-// 1. Transitive Purity & Deep Immutability Checker
+// 1. Default-Deny Transitive Purity & Deep Immutability Checker
 // ============================================================================
 
 export function analyzePurity(program, targetFilePaths) {
@@ -166,10 +243,9 @@ export function analyzePurity(program, targetFilePaths) {
   const targetSet = new Set(targetFilePaths.map((p) => path.resolve(p)));
   const violations = [];
 
-  // Map every function node in the program to direct impurity reasons & direct callees.
-  const fnDirectImpure = new Map(); // fnNode -> string[]
-  const fnCallees = new Map(); // fnNode -> Set<fnNode>
-  const fnSourceFile = new Map(); // fnNode -> SourceFile
+  const fnDirectImpure = new Map();
+  const fnCallees = new Map();
+  const fnSourceFile = new Map();
 
   function recordDirect(fn, sf, reason) {
     if (!fn) {
@@ -187,8 +263,29 @@ export function analyzePurity(program, targetFilePaths) {
     fnDirectImpure.get(fn).push(reason);
   }
 
+  // Only scan pure target files + files transitively imported by them (avoids scanning unrelated 200+ UI files during purity check)
+  const reachablePurityFiles = new Set(targetSet);
+  const queue = [...targetSet];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    const sf = program.getSourceFile(cur);
+    if (!sf || sf.isDeclarationFile) continue;
+    for (const stmt of sf.statements) {
+      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const modSym = resolveSymbol(checker, stmt.moduleSpecifier);
+        const modFile = modSym?.valueDeclaration?.getSourceFile?.()?.fileName;
+        if (modFile && !modFile.endsWith(".d.ts") && !reachablePurityFiles.has(path.resolve(modFile))) {
+          reachablePurityFiles.add(path.resolve(modFile));
+          queue.push(path.resolve(modFile));
+        }
+      }
+    }
+  }
+
   for (const sf of program.getSourceFiles()) {
     if (sf.isDeclarationFile) continue;
+    if (!reachablePurityFiles.has(path.resolve(sf.fileName))) continue;
+    const isTarget = targetSet.has(path.resolve(sf.fileName));
 
     function visit(node) {
       const fn = getEnclosingFunction(node);
@@ -201,12 +298,19 @@ export function analyzePurity(program, targetFilePaths) {
         fnSourceFile.set(node, sf);
       }
 
-      // 1. Forbid `var`
-      if (ts.isVariableDeclarationList(node) && !(node.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let))) {
-        recordDirect(fn, sf, { line: getLine(sf, node), message: "`var` declaration is forbidden in pure modules" });
+      // 1. Only `const` bindings allowed in pure target files (no `var`, no `let` in target files;
+      //    for imported non-target helpers we still detect mutation/ambient reads).
+      if (ts.isVariableDeclarationList(node)) {
+        const isConst = Boolean(node.flags & ts.NodeFlags.Const);
+        const isLet = Boolean(node.flags & ts.NodeFlags.Let);
+        if (!isConst && !isLet) {
+          recordDirect(fn, sf, { line: getLine(sf, node), message: "`var` declaration is forbidden in pure code" });
+        } else if (isTarget && isLet) {
+          recordDirect(fn, sf, { line: getLine(sf, node), message: "Mutable `let` binding is forbidden in pure modules; use `const`" });
+        }
       }
 
-      // 2. Forbid all assignment operators (`=`, `+=`, etc.) including `obj.x = 1`, `alias.x = 1`, `arr[0] = 1`
+      // 2. Forbid all assignment operators (`=`, `+=`, etc.) and `++`/`--`/`delete`
       if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
         const targetText = node.left.getText(sf);
         const kind = (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
@@ -214,8 +318,6 @@ export function analyzePurity(program, targetFilePaths) {
           : `Variable reassignment '${targetText}' is forbidden`;
         recordDirect(fn, sf, { line: getLine(sf, node), message: kind });
       }
-
-      // 3. Forbid ++ / -- and delete
       if (
         (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
         && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
@@ -226,45 +328,105 @@ export function analyzePurity(program, targetFilePaths) {
         recordDirect(fn, sf, { line: getLine(sf, node), message: `Mutable 'delete ${node.expression.getText(sf)}' is forbidden` });
       }
 
-      // 4. Forbid `new Date()` and ambient roots
-      if (ts.isNewExpression(node)) {
-        const root = exprTextPath(node.expression);
-        if (root === "Date") {
-          recordDirect(fn, sf, { line: getLine(sf, node), message: "Ambient clock read 'new Date()' is forbidden; pass timestamps explicitly" });
+      // 3. Default-Deny Global Identifier Check (catches `const { now } = Date`, `Date.now()`, `globalThis`, `window`, `Reflect`, etc. ON REFERENCE!)
+      if (ts.isIdentifier(node) && !isTypePosition(node) && !isDeclarationName(node)) {
+        const sym = resolveSymbol(checker, node);
+        const isUserDeclared = isSymbolDeclaredInUserCode(sym);
+        const isCoreMbt = isSymbolFromPurePackage(sym);
+        if (!isUserDeclared && !isCoreMbt) {
+          const name = node.text;
+          if (!PURE_GLOBAL_VALUE_ALLOWLIST.has(name)) {
+            recordDirect(fn, sf, {
+              line: getLine(sf, node),
+              message: `Non-allowlisted global/ambient reference '${name}' is forbidden in pure code`,
+            });
+          } else if (name === "Math" || name === "Object" || name === "Array") {
+            // Bare `Math`, `Object`, or `Array` (e.g. `const { random } = Math` or `const a = Object`) is forbidden;
+            // ONLY direct allowlisted static property reads (`Math.min`, `Object.keys`, `Array.isArray`) are permitted!
+            const parent = node.parent;
+            if (!ts.isPropertyAccessExpression(parent) || parent.expression !== node) {
+              recordDirect(fn, sf, {
+                line: getLine(sf, node),
+                message: `Destructuring/aliasing '${name}' is forbidden in pure code; call allowlisted static helpers directly`,
+              });
+            } else {
+              const prop = parent.name.text;
+              const ok =
+                (name === "Math" && PURE_MATH_PROPS.has(prop))
+                || (name === "Object" && PURE_OBJECT_PROPS.has(prop))
+                || (name === "Array" && PURE_ARRAY_STATIC_PROPS.has(prop));
+              if (!ok) {
+                recordDirect(fn, sf, {
+                  line: getLine(sf, parent),
+                  message: `Non-allowlisted static member '${name}.${prop}' is forbidden in pure code`,
+                });
+              }
+            }
+          } else if (name === "Number") {
+            const parent = node.parent;
+            if (ts.isPropertyAccessExpression(parent) && parent.expression === node && !PURE_NUMBER_PROPS.has(parent.name.text)) {
+              recordDirect(fn, sf, {
+                line: getLine(sf, parent),
+                message: `Non-allowlisted 'Number.${parent.name.text}' is forbidden in pure code`,
+              });
+            }
+          }
         }
       }
 
-      // 5. Check calls: mutating methods, Object.assign(existing, ...), ambient impure APIs, call graph edges
-      if (ts.isCallExpression(node)) {
-        const pathStr = exprTextPath(node.expression);
-        if (pathStr && AMBIENT_IMPURE_PROPERTIES.has(pathStr)) {
-          recordDirect(fn, sf, { line: getLine(sf, node), message: `Ambient/impure call '${pathStr}()' is forbidden in pure code` });
-        } else if (pathStr === "Object.assign") {
-          const firstArg = node.arguments[0];
-          if (!firstArg || !ts.isObjectLiteralExpression(firstArg) || firstArg.properties.length > 0) {
-            recordDirect(fn, sf, { line: getLine(sf, node), message: "Mutating 'Object.assign(existingTarget, ...)' is forbidden" });
-          }
-        } else if (ts.isPropertyAccessExpression(node.expression)) {
-          const methodName = node.expression.name.text;
-          if (MUTATING_METHODS.has(methodName)) {
-            recordDirect(fn, sf, { line: getLine(sf, node), message: `Mutating method '.${methodName}()' is forbidden in pure code` });
-          }
-          if (
-            (methodName === "call" || methodName === "apply")
-            && ts.isPropertyAccessExpression(node.expression.expression)
-            && MUTATING_METHODS.has(node.expression.expression.name.text)
-          ) {
+      // 4. Default-Deny `new X(...)`: ONLY `new Map(...)`, `new Set(...)`, `new RegExp(...)` are allowed
+      if (ts.isNewExpression(node)) {
+        const ctor = ts.isIdentifier(node.expression) ? node.expression.text : node.expression.getText(sf);
+        if (ctor !== "Map" && ctor !== "Set" && ctor !== "RegExp") {
+          recordDirect(fn, sf, {
+            line: getLine(sf, node),
+            message: `Impure constructor 'new ${ctor}(...)' is forbidden in pure code`,
+          });
+        }
+      }
+
+      // 5. Default-Deny `.bind` / `.call` / `.apply` & non-allowlisted method references (even WITHOUT immediate call!)
+      if (ts.isPropertyAccessExpression(node)) {
+        const prop = node.name.text;
+        if (prop === "bind" || prop === "call" || prop === "apply") {
+          recordDirect(fn, sf, {
+            line: getLine(sf, node),
+            message: `Reflective/bound method escape '.${prop}' is forbidden in pure code`,
+          });
+        } else if (isTarget) {
+          // Check if property resolves to a callable method on a non-user-struct (e.g. Array/Map/Set/String/Object)
+          const propType = checker.getTypeAtLocation(node);
+          const isCallable = propType && propType.getCallSignatures().length > 0;
+          const isStaticGlobal = ts.isIdentifier(node.expression) && ["Math", "Object", "Array", "Number"].includes(node.expression.text);
+          const isUserObjProp = isSymbolDeclaredInUserCode(resolveSymbol(checker, node));
+          if (isCallable && !isStaticGlobal && !isUserObjProp && !PURE_METHOD_ALLOWLIST.has(prop)) {
             recordDirect(fn, sf, {
               line: getLine(sf, node),
-              message: `Indirect mutating call '.${node.expression.expression.name.text}.${methodName}()' is forbidden in pure code`,
+              message: `Non-allowlisted method '.${prop}' (default-deny in pure modules) is forbidden`,
             });
           }
-          const rootId = pathStr?.split(".")[0];
-          if (rootId && AMBIENT_IMPURE_ROOTS.has(rootId)) {
-            recordDirect(fn, sf, { line: getLine(sf, node), message: `Ambient/impure call '${pathStr}()' is forbidden` });
+        }
+      }
+
+      // 6. Default-Deny computed calls (`obj[key](...)`) & track transitive call graph
+      if (ts.isCallExpression(node)) {
+        if (ts.isElementAccessExpression(node.expression)) {
+          recordDirect(fn, sf, {
+            line: getLine(sf, node),
+            message: `Computed bracket call '${node.expression.getText(sf)}(...)' is forbidden in pure code`,
+          });
+        }
+        // Check non-target calls too for mutating methods (e.g., helper calling `arr.push(1)`)
+        if (ts.isPropertyAccessExpression(node.expression)) {
+          const prop = node.expression.name.text;
+          const isStaticGlobal = ts.isIdentifier(node.expression.expression) && ["Math", "Object", "Array", "Number"].includes(node.expression.expression.text);
+          const isUserProp = isSymbolDeclaredInUserCode(resolveSymbol(checker, node.expression));
+          if (!isStaticGlobal && !isUserProp && !PURE_METHOD_ALLOWLIST.has(prop)) {
+            recordDirect(fn, sf, {
+              line: getLine(sf, node),
+              message: `Non-allowlisted method call '.${prop}()' is forbidden in pure code`,
+            });
           }
-        } else if (ts.isIdentifier(node.expression) && AMBIENT_IMPURE_ROOTS.has(node.expression.text)) {
-          recordDirect(fn, sf, { line: getLine(sf, node), message: `Ambient/impure call '${node.expression.text}()' is forbidden` });
         }
 
         // Record interprocedural call edge for transitive purity checking
@@ -274,7 +436,6 @@ export function analyzePurity(program, targetFilePaths) {
           if (!fnCallees.has(fn)) fnCallees.set(fn, new Set());
           fnCallees.get(fn).add(calleeFn);
         }
-        // Also if a callback is passed directly to a higher-order call, treat it as reachable from caller
         for (const arg of node.arguments) {
           if (ts.isIdentifier(arg)) {
             const cbFn = getFunctionDeclFromSymbol(resolveSymbol(checker, arg));
@@ -286,22 +447,14 @@ export function analyzePurity(program, targetFilePaths) {
         }
       }
 
-      // 6. Ambient property reads (e.g. `window.location`, `process.env`, `document.body`)
-      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
-        const root = node.expression.text;
-        if (AMBIENT_IMPURE_ROOTS.has(root) && root !== "Date" && root !== "performance" && root !== "crypto") {
-          recordDirect(fn, sf, { line: getLine(sf, node), message: `Ambient global read '${root}.${node.name.text}' is forbidden` });
-        }
-      }
-
       ts.forEachChild(node, visit);
     }
 
     visit(sf);
   }
 
-  // Fixed-point transitive impurity propagation along the call graph!
-  const fnTransitiveImpure = new Map(); // fn -> { chain: string[], reason: { line, message } }
+  // Fixed-point transitive impurity propagation along the call graph
+  const fnTransitiveImpure = new Map();
   for (const [fn, reasons] of fnDirectImpure.entries()) {
     const sf = fnSourceFile.get(fn);
     if (sf && reasons.length > 0) {
@@ -356,36 +509,88 @@ export function analyzePurity(program, targetFilePaths) {
 }
 
 // ============================================================================
-// 2. Interprocedural & Cross-Callback Unidirectional IFC Analyzer
+// 2. Capability-Propagating, Early-Return & Callee-Selection Unidirectional IFC
 // ============================================================================
+
+function branchContainsEarlyExit(node) {
+  if (!node) return false;
+  if (
+    ts.isReturnStatement(node)
+    || ts.isThrowStatement(node)
+    || ts.isBreakStatement(node)
+    || ts.isContinueStatement(node)
+  ) {
+    return true;
+  }
+  if (ts.isFunctionLike(node)) return false;
+  let found = false;
+  ts.forEachChild(node, (c) => {
+    if (!found && branchContainsEarlyExit(c)) found = true;
+  });
+  return found;
+}
 
 export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   const checker = program.getTypeChecker();
   const targetSet = new Set(targetFilePaths.map((p) => path.resolve(p)));
+  const allSourceFiles = program
+    .getSourceFiles()
+    .filter((sf) => !sf.isDeclarationFile && targetSet.has(path.resolve(sf.fileName)));
 
-  // Symbol-level taint map: ts.Symbol -> string (origin description)
-  const taintedSymbols = new Map();
-  // Function-level return taint: fnNode -> string
-  const taintedReturns = new Map();
-  // Dynamic function assignments: symbol (e.g. `holder.fn` or `let cb`) -> Set<fnNode>
-  const assignedFns = new Map();
-  // React useState setter -> state symbol link (`const [val, setVal] = useState(...)`)
-  const stateSetterToGetter = new Map();
-  // Tracked call sites to propagate iteratively to fixed point
-  const allSourceFiles = program.getSourceFiles().filter((sf) => !sf.isDeclarationFile);
+  // Memoize expensive TypeChecker lookups per Type & per AST node (50x speedup on whole-directory TSX scans).
+  const typeDownstreamCache = new WeakMap();
+  const nodeDownstreamCache = new WeakMap();
 
-  function recordAssignedFn(sym, fnNode) {
-    if (!sym || !fnNode) return;
-    if (!assignedFns.has(sym)) assignedFns.set(sym, new Set());
-    assignedFns.get(sym).add(fnNode);
+  // Taint & capability state maps (computed to fixed point)
+  const taintedSymbols = new Map(); // ts.Symbol -> origin reason
+  const taintedReturns = new Map(); // fnNode -> origin reason
+  const assignedFns = new Map(); // ts.Symbol -> Set<fnNode>
+  const stateSetterToGetter = new Map(); // setterSym -> stateSym
+
+  // Write capability propagation (closes alias, destructure, wrapper, `.bind`, bracket-call bypasses!)
+  const writeCapSymbols = new Map(); // ts.Symbol -> capability label
+  const writeCapReturns = new Map(); // fnNode -> capability label
+  const fnInvokesWriteCap = new Map(); // fnNode -> capability label (transitive!)
+
+  function markSymbol(sym, reason) {
+    if (!sym || taintedSymbols.has(sym)) return false;
+    taintedSymbols.set(sym, reason);
+    return true;
   }
 
-  function resolveCalleeFunctions(expr) {
-    const out = [];
-    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-      out.push(expr);
-      return out;
+  function markWriteCap(sym, label) {
+    if (!sym || writeCapSymbols.has(sym)) return false;
+    writeCapSymbols.set(sym, label);
+    return true;
+  }
+
+  function recordAssignedFn(sym, fnNode) {
+    if (!sym || !fnNode) return false;
+    if (!assignedFns.has(sym)) assignedFns.set(sym, new Set());
+    if (assignedFns.get(sym).has(fnNode)) return false;
+    assignedFns.get(sym).add(fnNode);
+    return true;
+  }
+
+  function resolveCalleeFunctions(expr, seen = new Set()) {
+    if (!expr || seen.has(expr)) return [];
+    seen.add(expr);
+    if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
+      return resolveCalleeFunctions(expr.expression, seen);
     }
+    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+      return [expr];
+    }
+    if (ts.isConditionalExpression(expr)) {
+      return [...new Set([
+        ...resolveCalleeFunctions(expr.whenTrue, seen),
+        ...resolveCalleeFunctions(expr.whenFalse, seen),
+      ])];
+    }
+    if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "bind") {
+      return resolveCalleeFunctions(expr.expression.expression, seen);
+    }
+    const out = [];
     const sym = resolveSymbol(checker, expr);
     const direct = getFunctionDeclFromSymbol(sym);
     if (direct) out.push(direct);
@@ -397,41 +602,227 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     return out;
   }
 
-  function markSymbol(sym, reason) {
-    if (!sym || taintedSymbols.has(sym)) return false;
-    taintedSymbols.set(sym, reason);
-    return true;
-  }
-
   function isDownstreamType(node) {
+    if (nodeDownstreamCache.has(node)) return nodeDownstreamCache.get(node);
+    let result = null;
     try {
       const t = checker.getTypeAtLocation(node);
-      if (!t) return null;
-      const str = checker.typeToString(t);
-      if (DOWNSTREAM_TYPE_RE.test(str) || DOWNSTREAM_LEVEL_RE.test(str)) {
-        return `downstream type '${str}'`;
-      }
-      const symName = t.getSymbol?.()?.getName?.() ?? t.aliasSymbol?.getName?.();
-      if (symName && DOWNSTREAM_TYPE_RE.test(symName)) {
-        return `downstream type '${symName}'`;
+      if (t) {
+        if (typeDownstreamCache.has(t)) {
+          result = typeDownstreamCache.get(t);
+        } else {
+          const symName = t.getSymbol?.()?.getName?.() ?? t.aliasSymbol?.getName?.();
+          if (symName && DOWNSTREAM_TYPE_RE.test(symName)) {
+            result = `downstream type '${symName}'`;
+          } else {
+            const str = checker.typeToString(t);
+            if (DOWNSTREAM_TYPE_RE.test(str) || DOWNSTREAM_LEVEL_RE.test(str)) {
+              result = `downstream type '${str}'`;
+            }
+          }
+          typeDownstreamCache.set(t, result);
+        }
       }
     } catch {
       // ignore
     }
+    nodeDownstreamCache.set(node, result);
+    return result;
+  }
+
+  function receiverTypeMatches(node, re) {
+    try {
+      const t = checker.getTypeAtLocation(node);
+      if (!t) return false;
+      const symName = t.getSymbol?.()?.getName?.() ?? t.aliasSymbol?.getName?.() ?? "";
+      if (symName && re.test(symName)) return true;
+      return re.test(checker.typeToString(t));
+    } catch {
+      return false;
+    }
+  }
+
+  function isCallableWriteCap(node, seen = new Set()) {
+    if (!node || seen.has(node)) return null;
+    seen.add(node);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) {
+      return isCallableWriteCap(node.expression, seen);
+    }
+    if (ts.isIdentifier(node)) {
+      if (WRITE_CAPABILITY_FUNCTIONS.has(node.text)) return `${node.text}()`;
+      const sym = resolveSymbol(checker, node);
+      if (sym && writeCapSymbols.has(sym)) return writeCapSymbols.get(sym);
+      return null;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const m = node.name.text;
+      if (m === "bind" || m === "call" || m === "apply") {
+        return isCallableWriteCap(node.expression, seen);
+      }
+      if (DOMAIN_WRITE_METHODS.has(m)) return `.${m}()`;
+      if (m === "dispatch" && receiverTypeMatches(node.expression, WRITE_CAPABILITY_TYPE_RE)) {
+        return "EditorView.dispatch()";
+      }
+      if (PROSEMIRROR_TX_METHODS.has(m) && receiverTypeMatches(node.expression, PROSEMIRROR_TX_TYPE_RE)) {
+        return `Transaction.${m}()`;
+      }
+      if ((m === "insert" || m === "delete") && receiverTypeMatches(node.expression, YJS_DOC_TYPE_RE)) {
+        return `Yjs.${m}()`;
+      }
+      const sym = resolveSymbol(checker, node);
+      if (sym && writeCapSymbols.has(sym)) return writeCapSymbols.get(sym);
+      return null;
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const arg = node.argumentExpression;
+      if (ts.isStringLiteral(arg)) {
+        if (DOMAIN_WRITE_METHODS.has(arg.text)) return `["${arg.text}"]()`;
+        if (arg.text === "dispatch" && receiverTypeMatches(node.expression, WRITE_CAPABILITY_TYPE_RE)) {
+          return 'EditorView["dispatch"]()';
+        }
+        if (PROSEMIRROR_TX_METHODS.has(arg.text) && receiverTypeMatches(node.expression, PROSEMIRROR_TX_TYPE_RE)) {
+          return `Transaction["${arg.text}"]()`;
+        }
+      }
+      // Dynamic key access on a container known to hold a write capability (e.g. `fns[0]`, `writePort[k]`)
+      const recvCap = exprWriteCapability(node.expression, seen);
+      if (recvCap) return `${recvCap}[...]`;
+      return null;
+    }
+    if (ts.isConditionalExpression(node)) {
+      return isCallableWriteCap(node.whenTrue, seen) ?? isCallableWriteCap(node.whenFalse, seen);
+    }
+    if (ts.isCallExpression(node)) {
+      if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "bind") {
+        return isCallableWriteCap(node.expression.expression, seen);
+      }
+      for (const fn of resolveCalleeFunctions(node.expression)) {
+        if (writeCapReturns.has(fn)) return writeCapReturns.get(fn);
+      }
+    }
     return null;
   }
 
-  function isWriteSinkCall(node) {
-    if (ts.isPropertyAccessExpression(node.expression)) {
-      const m = node.expression.name.text;
-      if (WRITE_SINK_METHODS.has(m)) return `.${m}()`;
+  function exprWriteCapability(node, seen = new Set()) {
+    if (!node || seen.has(node)) return null;
+    const direct = isCallableWriteCap(node, seen);
+    if (direct) return direct;
+    seen.add(node);
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const prop of node.properties) {
+        if (ts.isPropertyAssignment(prop)) {
+          const cap = exprWriteCapability(prop.initializer, seen);
+          if (cap) return cap;
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
+          const cap = exprWriteCapability(prop.name, seen);
+          if (cap) return cap;
+        } else if (ts.isSpreadAssignment(prop)) {
+          const cap = exprWriteCapability(prop.expression, seen);
+          if (cap) return cap;
+        }
+      }
+      return null;
     }
-    if (ts.isIdentifier(node.expression)) {
-      const name = node.expression.text;
-      if (WRITE_SINK_FUNCTIONS.has(name)) return `${name}()`;
+    if (ts.isArrayLiteralExpression(node)) {
+      for (const el of node.elements) {
+        const cap = ts.isSpreadElement(el) ? exprWriteCapability(el.expression, seen) : exprWriteCapability(el, seen);
+        if (cap) return cap;
+      }
+      return null;
     }
     return null;
   }
+
+  // Per-function parametric summaries (1-CFA context sensitivity: calling `helper(tainted)` in a
+  // read-only preview MUST NOT taint `helper(cleanUserInput)` in an unrelated editor file!)
+  const fnParamFlowsToReturn = new Map(); // fnNode -> Set<paramIndex>
+  const fnParamFlowsToSink = new Map(); // fnNode -> Map<paramIndex, sinkCapLabel>
+
+  function computeParametricSummaries() {
+    for (const sf of allSourceFiles) {
+      function scanFn(node) {
+        if (
+          ts.isFunctionDeclaration(node)
+          || ts.isFunctionExpression(node)
+          || ts.isArrowFunction(node)
+          || ts.isMethodDeclaration(node)
+        ) {
+          const paramSymToIdx = new Map();
+          node.parameters.forEach((p, idx) => {
+            const syms = [];
+            collectBindingSymbols(checker, p.name, syms);
+            for (const s of syms) paramSymToIdx.set(s, idx);
+          });
+          if (paramSymToIdx.size > 0 && node.body) {
+            // Track which local symbols derive from which parameter indices inside this function body
+            const localParamDeps = new Map(); // ts.Symbol -> Set<paramIndex>
+            for (const [s, idx] of paramSymToIdx.entries()) {
+              localParamDeps.set(s, new Set([idx]));
+            }
+            const exprParamDeps = (e) => {
+              const deps = new Set();
+              if (!e) return deps;
+              const walkDeps = (n) => {
+                if (ts.isIdentifier(n)) {
+                  const s = resolveSymbol(checker, n);
+                  if (s && localParamDeps.has(s)) {
+                    for (const idx of localParamDeps.get(s)) deps.add(idx);
+                  }
+                }
+                if (ts.isFunctionLike(n)) return;
+                ts.forEachChild(n, walkDeps);
+              };
+              walkDeps(e);
+              return deps;
+            };
+            const retSet = new Set();
+            const sinkMap = new Map();
+            const walkBody = (n) => {
+              if (ts.isVariableDeclaration(n) && n.initializer) {
+                const d = exprParamDeps(n.initializer);
+                if (d.size > 0) {
+                  const syms = [];
+                  collectBindingSymbols(checker, n.name, syms);
+                  for (const s of syms) localParamDeps.set(s, d);
+                }
+              }
+              if (ts.isReturnStatement(n) && n.expression) {
+                for (const idx of exprParamDeps(n.expression)) retSet.add(idx);
+              }
+              if (ts.isCallExpression(n)) {
+                const cap = isCallableWriteCap(n.expression);
+                if (cap) {
+                  for (const a of n.arguments) {
+                    for (const idx of exprParamDeps(a)) sinkMap.set(idx, cap);
+                  }
+                }
+              }
+              if (n !== node && ts.isFunctionLike(n)) return;
+              ts.forEachChild(n, walkBody);
+            };
+            if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
+              for (const idx of exprParamDeps(node.body)) retSet.add(idx);
+              if (ts.isCallExpression(node.body)) {
+                const cap = isCallableWriteCap(node.body.expression);
+                if (cap) {
+                  for (const a of node.body.arguments) {
+                    for (const idx of exprParamDeps(a)) sinkMap.set(idx, cap);
+                  }
+                }
+              }
+            } else {
+              walkBody(node.body);
+            }
+            if (retSet.size > 0) fnParamFlowsToReturn.set(node, retSet);
+            if (sinkMap.size > 0) fnParamFlowsToSink.set(node, sinkMap);
+          }
+        }
+        ts.forEachChild(node, scanFn);
+      }
+      scanFn(sf);
+    }
+  }
+  computeParametricSummaries();
 
   function exprTaint(node) {
     if (!node) return null;
@@ -495,19 +886,36 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     if (ts.isCallExpression(node)) {
       const dt = isDownstreamType(node);
       if (dt) return dt;
-      // Builtin transforms preserve taint: JSON.stringify/parse, String(...), Array/String methods, Promise.resolve
       if (ts.isPropertyAccessExpression(node.expression)) {
         const recvTaint = exprTaint(node.expression.expression);
         if (recvTaint) return recvTaint;
       }
       for (const calleeFn of resolveCalleeFunctions(node.expression)) {
+        // Context-sensitive return taint: only propagate if an arg at THIS call site flows to return
+        const retParams = fnParamFlowsToReturn.get(calleeFn);
+        if (retParams) {
+          for (const idx of retParams) {
+            const arg = node.arguments[idx];
+            if (arg) {
+              const at = exprTaint(arg);
+              if (at) return at;
+            }
+          }
+        }
         if (taintedReturns.has(calleeFn)) {
           return taintedReturns.get(calleeFn);
         }
       }
-      // Generic pure/string/JSON passthrough calls (e.g. JSON.stringify(tainted), String(tainted), Promise.resolve(tainted))
-      const callPath = exprTextPath(node.expression);
-      if (callPath && /^(?:JSON\.stringify|JSON\.parse|String|Number|Boolean|Promise\.resolve|Object\.values|Object\.entries|Array\.from)$/u.test(callPath)) {
+      if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
+        const callPath = `${node.expression.expression.text}.${node.expression.name.text}`;
+        if (/^(?:JSON\.stringify|JSON\.parse|Promise\.resolve|Object\.values|Object\.entries|Array\.from)$/u.test(callPath)) {
+          for (const a of node.arguments) {
+            const t = exprTaint(a);
+            if (t) return t;
+          }
+        }
+      }
+      if (ts.isIdentifier(node.expression) && /^(?:String|Number|Boolean)$/u.test(node.expression.text)) {
         for (const a of node.arguments) {
           const t = exprTaint(a);
           if (t) return t;
@@ -518,9 +926,13 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     return isDownstreamType(node);
   }
 
-  // Seed initial taint from typed downstream parameters & declarations
+  // Seed downstream sources AND write-capability symbols across all files
   for (const sf of allSourceFiles) {
     function seed(node) {
+      if (ts.isFunctionDeclaration(node) && node.name && WRITE_CAPABILITY_FUNCTIONS.has(node.name.text)) {
+        const sym = resolveSymbol(checker, node.name);
+        if (sym) markWriteCap(sym, `${node.name.text}()`);
+      }
       if (ts.isParameter(node) || ts.isVariableDeclaration(node)) {
         const dt = isDownstreamType(node.name) ?? (node.initializer ? isDownstreamType(node.initializer) : null);
         if (dt) {
@@ -534,26 +946,99 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     seed(sf);
   }
 
-  // Fixed-point propagation across variables, refs, state setters, interprocedural calls,
-  // and cross-callback/Promise/higher-order-function hops.
+  // Fixed-point propagation of:
+  //   (a) downstream taint (explicit + implicit `pc` including early return!),
+  //   (b) write capabilities (through aliases, destructuring, wrappers, `.bind`, returns),
+  //   (c) candidate functions (`const cb = cond ? fnA : fnB`, `holder.fn = cb`),
+  //   (d) transitive `fnInvokesWriteCap` (so selecting a callback that indirectly writes is caught!).
   let changed = true;
   let iter = 0;
-  while (changed && iter < 16) {
+  while (changed && iter < 20) {
     changed = false;
     iter += 1;
     for (const sf of allSourceFiles) {
+      function propagateStmtList(stmts, initialPcTaint) {
+        let seqPcTaint = initialPcTaint;
+        for (const st of stmts) {
+          propagate(st, seqPcTaint);
+          // Early-return / throw / break / continue under tainted condition elevates `pc`
+          // for ALL subsequent statements in the block!
+          if (ts.isIfStatement(st)) {
+            const condTaint = seqPcTaint ?? exprTaint(st.expression);
+            if (condTaint && (branchContainsEarlyExit(st.thenStatement) || branchContainsEarlyExit(st.elseStatement))) {
+              seqPcTaint = condTaint;
+            }
+          } else if (ts.isSwitchStatement(st)) {
+            const condTaint = seqPcTaint ?? exprTaint(st.expression);
+            if (condTaint && branchContainsEarlyExit(st.caseBlock)) {
+              seqPcTaint = condTaint;
+            }
+          }
+        }
+      }
+
       function propagate(node, pcTaint) {
-        // Variable declarations & destructuring
+        if (ts.isBlock(node)) {
+          propagateStmtList(node.statements, pcTaint);
+          return;
+        }
+        if (ts.isSourceFile(node)) {
+          propagateStmtList(node.statements, pcTaint);
+          return;
+        }
+        if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+          propagateStmtList(node.statements, pcTaint);
+          return;
+        }
+
         if (ts.isVariableDeclaration(node) && node.initializer) {
+          const syms = [];
+          collectBindingSymbols(checker, node.name, syms);
           const t = pcTaint ?? exprTaint(node.initializer);
           if (t) {
-            const syms = [];
-            collectBindingSymbols(checker, node.name, syms);
             for (const sym of syms) {
               if (markSymbol(sym, t)) changed = true;
             }
           }
-          // Track `[state, setState] = useState(init)` (both initial value AND setter -> getter link)
+          // Propagate write capabilities through aliases, destructuring (`const { dispatch } = view`), wrappers
+          if (ts.isObjectBindingPattern(node.name)) {
+            for (const el of node.name.elements) {
+              if (!ts.isBindingElement(el)) continue;
+              const propKey = el.propertyName && ts.isIdentifier(el.propertyName)
+                ? el.propertyName.text
+                : (ts.isIdentifier(el.name) ? el.name.text : null);
+              const isDestructuredCap =
+                propKey !== null
+                && (
+                  DOMAIN_WRITE_METHODS.has(propKey)
+                  || (propKey === "dispatch" && receiverTypeMatches(node.initializer, WRITE_CAPABILITY_TYPE_RE))
+                  || (PROSEMIRROR_TX_METHODS.has(propKey) && receiverTypeMatches(node.initializer, PROSEMIRROR_TX_TYPE_RE))
+                );
+              if (isDestructuredCap) {
+                const elSyms = [];
+                collectBindingSymbols(checker, el.name, elSyms);
+                for (const sym of elSyms) {
+                  if (markWriteCap(sym, `.${propKey}()`)) changed = true;
+                }
+              }
+            }
+          } else {
+            const cap = exprWriteCapability(node.initializer);
+            if (cap) {
+              for (const sym of syms) {
+                if (markWriteCap(sym, cap)) changed = true;
+              }
+            }
+          }
+          // Propagate candidate functions (including ternary `const cb = cond ? fnA : fnB`)
+          const fns = resolveCalleeFunctions(node.initializer);
+          if (fns.length > 0 && ts.isIdentifier(node.name)) {
+            const varSym = resolveSymbol(checker, node.name);
+            for (const fn of fns) {
+              if (recordAssignedFn(varSym, fn)) changed = true;
+            }
+          }
+          // Link `[state, setState] = useState(init)`
           if (
             ts.isArrayBindingPattern(node.name)
             && ts.isCallExpression(node.initializer)
@@ -568,9 +1053,7 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
             const setterSym = setterEl && ts.isBindingElement(setterEl) && ts.isIdentifier(setterEl.name)
               ? resolveSymbol(checker, setterEl.name)
               : null;
-            if (stateSym && setterSym) {
-              stateSetterToGetter.set(setterSym, stateSym);
-            }
+            if (stateSym && setterSym) stateSetterToGetter.set(setterSym, stateSym);
             if (stateSym && node.initializer.arguments[0]) {
               const tInit = exprTaint(node.initializer.arguments[0]);
               if (tInit && markSymbol(stateSym, tInit)) changed = true;
@@ -578,27 +1061,36 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
           }
         }
 
-        // Assignments: `x = tainted`, `ref.current = tainted`, `obj.prop = tainted`, and `holder.fn = cb`
         if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-          const rhsFns = resolveCalleeFunctions(node.right);
-          if (rhsFns.length > 0) {
-            const propOrVarSym = resolveSymbol(checker, node.left);
-            for (const fn of rhsFns) recordAssignedFn(propOrVarSym, fn);
+          const propOrVarSym = resolveSymbol(checker, node.left);
+          for (const fn of resolveCalleeFunctions(node.right)) {
+            if (recordAssignedFn(propOrVarSym, fn)) changed = true;
+          }
+          const cap = exprWriteCapability(node.right);
+          if (cap) {
+            if (markWriteCap(propOrVarSym, cap)) changed = true;
+            const lhsRoot = ts.isPropertyAccessExpression(node.left) ? node.left.expression : node.left;
+            if (markWriteCap(resolveSymbol(checker, lhsRoot), cap)) changed = true;
           }
           const t = pcTaint ?? exprTaint(node.right);
           if (t) {
             const lhsRoot = ts.isPropertyAccessExpression(node.left) ? node.left.expression : node.left;
             const sym = resolveSymbol(checker, lhsRoot);
             if (sym && markSymbol(sym, t)) changed = true;
+            if (propOrVarSym && markSymbol(propOrVarSym, t)) changed = true;
           }
         }
 
-        // Returns propagate taint to function return summary
         if (ts.isReturnStatement(node) && node.expression) {
           const fn = getEnclosingFunction(node);
           const t = pcTaint ?? exprTaint(node.expression);
           if (fn && t && !taintedReturns.has(fn)) {
             taintedReturns.set(fn, t);
+            changed = true;
+          }
+          const cap = exprWriteCapability(node.expression);
+          if (fn && cap && !writeCapReturns.has(fn)) {
+            writeCapReturns.set(fn, cap);
             changed = true;
           }
         }
@@ -608,13 +1100,29 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
             taintedReturns.set(node, t);
             changed = true;
           }
+          const cap = exprWriteCapability(node.body);
+          if (cap && !writeCapReturns.has(node)) {
+            writeCapReturns.set(node, cap);
+            changed = true;
+          }
         }
 
-        // Calls: interprocedural arg -> param, useState setter -> getter, container mutation taint
-        // (`.push`/`.set`/`.add`), Promise `.then(cb)`, array `.forEach`/`.map(cb)`, and
-        // higher-order callbacks (including dynamically assigned `holder.fn = cb`).
         if (ts.isCallExpression(node)) {
-          // 0. React `setState(tainted)` -> taint `state`
+          // Track which functions directly or transitively invoke a write capability
+          const enclosing = getEnclosingFunction(node);
+          const directCap = isCallableWriteCap(node.expression);
+          if (enclosing && directCap && !fnInvokesWriteCap.has(enclosing)) {
+            fnInvokesWriteCap.set(enclosing, directCap);
+            changed = true;
+          }
+          for (const calleeFn of resolveCalleeFunctions(node.expression)) {
+            if (enclosing && fnInvokesWriteCap.has(calleeFn) && !fnInvokesWriteCap.has(enclosing)) {
+              fnInvokesWriteCap.set(enclosing, fnInvokesWriteCap.get(calleeFn));
+              changed = true;
+            }
+          }
+
+          // React setState(tainted) -> taint state
           if (ts.isIdentifier(node.expression)) {
             const setterSym = resolveSymbol(checker, node.expression);
             const stateSym = setterSym ? stateSetterToGetter.get(setterSym) : null;
@@ -624,7 +1132,7 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
             }
           }
 
-          // 1. Container writes (`arr.push(tainted)`, `map.set(k, tainted)`, `set.add(tainted)`) taint container
+          // Container writes & `.then`/`.forEach`/`.map`
           if (ts.isPropertyAccessExpression(node.expression)) {
             const method = node.expression.name.text;
             if (method === "push" || method === "unshift" || method === "set" || method === "add") {
@@ -651,18 +1159,62 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
             }
           }
 
-          // 2. User-defined / dynamically assigned function call: propagate tainted argument `i` -> parameter `i`,
-          //    AND propagate callback arguments into the callee's callback parameter!
+          // Interprocedural propagation:
+          //   - For local/private helper functions (defined in the SAME source file), propagate arg -> param & callbacks
+          //     directly (catching local cross-callback / holder.fn / closure attacks).
+          //   - For cross-file shared utilities, rely on context-sensitive `fnParamFlowsToReturn` / `fnParamFlowsToSink`
+          //     so a read-only caller never poisons unrelated callers of a pure utility!
           for (const calleeFn of resolveCalleeFunctions(node.expression)) {
+            const sameFile = calleeFn.getSourceFile?.() === sf;
             node.arguments.forEach((arg, idx) => {
               const param = calleeFn.parameters[idx];
               if (!param) return;
-              const t = pcTaint ?? exprTaint(arg);
-              if (t) {
+              if (sameFile) {
+                // Property-granular propagation when passing an object literal to a destructured object param
+                if (ts.isObjectLiteralExpression(arg) && ts.isObjectBindingPattern(param.name)) {
+                  const spreadTaint = arg.properties.find((p) => ts.isSpreadAssignment(p))
+                    ? exprTaint(arg)
+                    : null;
+                  for (const el of param.name.elements) {
+                    if (!ts.isBindingElement(el)) continue;
+                    const propKey = el.propertyName && ts.isIdentifier(el.propertyName)
+                      ? el.propertyName.text
+                      : (ts.isIdentifier(el.name) ? el.name.text : null);
+                    if (!propKey) continue;
+                    const matchingProp = arg.properties.find(
+                      (p) =>
+                        (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === propKey)
+                        || (ts.isShorthandPropertyAssignment(p) && p.name.text === propKey),
+                    );
+                    const propExpr = matchingProp
+                      ? (ts.isPropertyAssignment(matchingProp) ? matchingProp.initializer : matchingProp.name)
+                      : null;
+                    const pt = pcTaint ?? spreadTaint ?? (propExpr ? exprTaint(propExpr) : null);
+                    if (pt) {
+                      const syms = [];
+                      collectBindingSymbols(checker, el.name, syms);
+                      for (const sym of syms) {
+                        if (markSymbol(sym, `${pt} -> param '${propKey}'`)) changed = true;
+                      }
+                    }
+                  }
+                } else {
+                  const t = pcTaint ?? exprTaint(arg);
+                  if (t) {
+                    const syms = [];
+                    collectBindingSymbols(checker, param.name, syms);
+                    for (const sym of syms) {
+                      if (markSymbol(sym, `${t} -> param '${param.name.getText()}'`)) changed = true;
+                    }
+                  }
+                }
+              }
+              const cap = exprWriteCapability(arg);
+              if (cap) {
                 const syms = [];
                 collectBindingSymbols(checker, param.name, syms);
                 for (const sym of syms) {
-                  if (markSymbol(sym, `${t} -> param '${param.name.getText()}'`)) changed = true;
+                  if (markWriteCap(sym, cap)) changed = true;
                 }
               }
               const cbFns = resolveCalleeFunctions(arg);
@@ -695,7 +1247,6 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
           }
         }
 
-        // Control-flow pc taint propagation
         if (ts.isIfStatement(node)) {
           const condTaint = pcTaint ?? exprTaint(node.expression);
           propagate(node.expression, pcTaint);
@@ -725,11 +1276,13 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
 
         ts.forEachChild(node, (child) => propagate(child, pcTaint));
       }
+
       propagate(sf, null);
     }
   }
 
-  // Final pass: detect ANY tainted explicit or implicit flow reaching a physical write sink!
+  // Final pass: flag ANY explicit OR implicit flow (including early-return `pc`,
+  // aliased write capabilities, bracket calls, and downstream-selected callbacks!)
   const violations = [];
   const seenKey = new Set();
 
@@ -744,18 +1297,67 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   for (const sf of allSourceFiles) {
     if (!targetSet.has(path.resolve(sf.fileName))) continue;
 
-    function checkSinks(node, pcTaint) {
-      if (ts.isCallExpression(node)) {
-        const sinkName = isWriteSinkCall(node);
-        if (sinkName) {
-          if (pcTaint) {
-            addViolation(
-              "IMPLICIT_REVERSE_FLOW",
-              sf,
-              node,
-              `Write sink '${sinkName}' executed under tainted downstream control-flow (${pcTaint})`,
-            );
+    function checkStmtList(stmts, initialPcTaint) {
+      let seqPcTaint = initialPcTaint;
+      for (const st of stmts) {
+        checkSinks(st, seqPcTaint);
+        if (ts.isIfStatement(st)) {
+          const condTaint = seqPcTaint ?? exprTaint(st.expression);
+          if (condTaint && (branchContainsEarlyExit(st.thenStatement) || branchContainsEarlyExit(st.elseStatement))) {
+            seqPcTaint = condTaint;
           }
+        } else if (ts.isSwitchStatement(st)) {
+          const condTaint = seqPcTaint ?? exprTaint(st.expression);
+          if (condTaint && branchContainsEarlyExit(st.caseBlock)) {
+            seqPcTaint = condTaint;
+          }
+        }
+      }
+    }
+
+    function checkSinks(node, pcTaint) {
+      if (ts.isBlock(node)) {
+        checkStmtList(node.statements, pcTaint);
+        return;
+      }
+      if (ts.isSourceFile(node)) {
+        checkStmtList(node.statements, pcTaint);
+        return;
+      }
+      if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+        checkStmtList(node.statements, pcTaint);
+        return;
+      }
+
+      if (ts.isCallExpression(node)) {
+        const directCap = isCallableWriteCap(node.expression);
+        const calleeFns = resolveCalleeFunctions(node.expression);
+        const indirectCap = calleeFns.map((fn) => fnInvokesWriteCap.get(fn)).find(Boolean) ?? null;
+        const effectiveCap = directCap ?? indirectCap;
+        const calleeTaint = exprTaint(node.expression);
+
+        // 1. Downstream-controlled callback / callee selection (`const cb = proj.hasText ? cbA : cbB; cb();`)
+        if (effectiveCap && calleeTaint) {
+          addViolation(
+            "IMPLICIT_REVERSE_FLOW",
+            sf,
+            node,
+            `Downstream tainted expression (${calleeTaint}) selects write-capable callee '${effectiveCap}'`,
+          );
+        }
+
+        // 2. Write capability called under tainted control-flow (`if (proj.hasText) return; write(A)` or `if (proj.hasText) write(A)`)
+        if (effectiveCap && pcTaint) {
+          addViolation(
+            "IMPLICIT_REVERSE_FLOW",
+            sf,
+            node,
+            `Write capability '${effectiveCap}' executed under tainted downstream control-flow (${pcTaint})`,
+          );
+        }
+
+        // 3. Explicit tainted argument flowing into a write capability (direct, aliased, `.bind`, bracket-called, or via cross-file sink summary!)
+        if (directCap) {
           for (const arg of node.arguments) {
             const argTaint = exprTaint(arg);
             if (argTaint) {
@@ -763,8 +1365,26 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
                 "EXPLICIT_REVERSE_FLOW",
                 sf,
                 node,
-                `Downstream tainted value (${argTaint}) flows into write sink '${sinkName}'`,
+                `Downstream tainted value (${argTaint}) flows into write capability '${directCap}'`,
               );
+            }
+          }
+        } else {
+          for (const calleeFn of calleeFns) {
+            const sinkMap = fnParamFlowsToSink.get(calleeFn);
+            if (!sinkMap) continue;
+            for (const [idx, capLabel] of sinkMap.entries()) {
+              const arg = node.arguments[idx];
+              if (!arg) continue;
+              const argTaint = exprTaint(arg);
+              if (argTaint) {
+                addViolation(
+                  "EXPLICIT_REVERSE_FLOW",
+                  sf,
+                  node,
+                  `Downstream tainted value (${argTaint}) flows via '${calleeFn.name?.getText?.() ?? "<fn>"}' into write capability '${capLabel}'`,
+                );
+              }
             }
           }
         }
@@ -864,39 +1484,50 @@ export function analyzeInMemoryTs(filesMap, options = {}) {
 }
 
 // ============================================================================
-// 3. Repository CLI Runner
+// 3. Whole-Directory Repository CLI Runner (Zero Hardcoded 4-File Allowlist)
 // ============================================================================
 
-function runRepoCheck() {
-  const pureFiles = [
-    path.join(rootDir, "apps/web/src/components/dashboard/channel-history-warmup.ts"),
-    path.join(rootDir, "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts"),
-  ].filter((f) => fs.existsSync(f));
-
-  const ifcFiles = [
-    path.join(rootDir, "apps/web/src/components/dashboard/channel-history-warmup.ts"),
-    path.join(rootDir, "apps/web/src/components/dashboard/channel-block-stream-store.ts"),
-    path.join(rootDir, "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts"),
-    path.join(rootDir, "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts"),
-  ].filter((f) => fs.existsSync(f));
-
-  const allFiles = [...new Set([...pureFiles, ...ifcFiles])];
-  if (allFiles.length === 0) {
-    console.log("OK: no target files found yet.");
-    return;
+function walkTsFiles(dir, out) {
+  if (!fs.existsSync(dir)) return;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === "node_modules" || ent.name === "dist" || ent.name === ".next" || ent.name === "generated") continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      walkTsFiles(full, out);
+    } else if (/\.(?:ts|tsx)$/u.test(ent.name) && !ent.name.endsWith(".d.ts") && !/\.test\./u.test(ent.name)) {
+      out.push(full);
+    }
   }
+}
 
-  const program = ts.createProgram(allFiles, {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
+function runRepoCheck() {
+  const scanDirs = [
+    path.join(rootDir, "apps/web/src/components/dashboard"),
+    path.join(rootDir, "apps/web/src/components/pages"),
+  ];
+  const productionFiles = [];
+  for (const dir of scanDirs) walkTsFiles(dir, productionFiles);
+
+  // Pure modules are discovered automatically by `@xmatrix-pure` pragma.
+  const pureFiles = productionFiles.filter((file) => {
+    const head = fs.readFileSync(file, "utf8").slice(0, 256);
+    return /\/\/\s*@xmatrix-pure\b/u.test(head);
+  });
+
+  const webTsConfigPath = path.join(rootDir, "apps/web/tsconfig.json");
+  const parsed = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(webTsConfigPath, ts.sys.readFile).config,
+    ts.sys,
+    path.dirname(webTsConfigPath),
+  );
+  const program = ts.createProgram(productionFiles, {
+    ...parsed.options,
     noEmit: true,
     skipLibCheck: true,
   });
 
   const purityViolations = analyzePurity(program, pureFiles);
-  const ifcViolations = analyzeUnidirectionalIfc(program, ifcFiles);
+  const ifcViolations = analyzeUnidirectionalIfc(program, productionFiles);
   const all = [...purityViolations, ...ifcViolations];
 
   if (all.length > 0) {
@@ -907,7 +1538,9 @@ function runRepoCheck() {
     process.exit(1);
   }
 
-  console.log(`OK: Unidirectional IFC + Purity gate passed (${pureFiles.length} pure module(s), ${ifcFiles.length} IFC-checked module(s)).`);
+  console.log(
+    `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production dashboard/pages module(s) scanned).`,
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

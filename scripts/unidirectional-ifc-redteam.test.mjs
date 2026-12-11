@@ -202,6 +202,60 @@ sink render(L0 st: DocumentKernel) -> Void;
   assert.throws(() => compileIfcDsl(impureAmbient), (err) => err.code === "IMPURE_AMBIENT_READ");
 });
 
+test("IFC-DSL rejects low-record field laundering, whole low-record return, and auto-generates Z3 NI lemmas for every new reducer", () => {
+  // Codex #60 Blocker 1A: reading `.authored_body_hash` from an L0 record MUST inherit outer record's L0 level!
+  const lowRecordFieldLeak = `${BASE_HEADER}
+pure reducer leak_from_low_record(s: DocumentKernel, L0 low_rec: DocumentKernel) -> (DocumentKernel, WritePlan) {
+  let stolen = low_rec.authored_body_hash;
+  (s, AtomicCommitPlan(stolen, s.committed_version, s.settled_op_count))
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(
+    () => compileIfcDsl(lowRecordFieldLeak),
+    (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION",
+    "reading L3 field from L0 record must NOT elevate to L3",
+  );
+
+  // Codex #60 Blocker 1B: returning an entire L0 DocumentKernel record directly MUST be rejected!
+  const wholeLowRecordReturn = `${BASE_HEADER}
+pure reducer return_low_record(s: DocumentKernel, L0 low_rec: DocumentKernel) -> (DocumentKernel, WritePlan) {
+  (low_rec, NoWrite)
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(
+    () => compileIfcDsl(wholeLowRecordReturn),
+    (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION",
+    "returning whole low-integrity record must be rejected",
+  );
+
+  // Codex #60 Blocker 1C: adding ANY valid new reducer automatically generates non-empty proof_ensure AND its own Z3 NI lemma!
+  const withNewReducer = `${BASE_HEADER}
+pure reducer custom_low_tag(s: DocumentKernel, L0 tag: Int) -> (DocumentKernel, WritePlan) {
+  let next = DocumentKernel {
+    authored_body_hash: s.authored_body_hash,
+    pending_op_count: s.pending_op_count,
+    active_ticket_id: s.active_ticket_id,
+    committed_body_hash: s.committed_body_hash,
+    committed_version: s.committed_version,
+    settled_op_count: s.settled_op_count,
+    preview_body_hash: s.preview_body_hash,
+    warmup_version: s.warmup_version,
+    acked_hint_seq: s.acked_hint_seq,
+    runtime_chip_tag: tag,
+    low_branch_flag: s.low_branch_flag,
+    ime_candidate_hash: s.ime_candidate_hash,
+  };
+  (next, NoWrite)
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  const compiled = compileIfcDsl(withNewReducer);
+  assert.match(compiled.moonbit, /pub fn ifc_dsl_ni_custom_low_tag_holds\(/u, "every new reducer must auto-generate its own Z3 NI lemma");
+  assert.match(compiled.moonbit, /proof_ensure: out => out\.write_plan_kind == 0/u, "new reducer must never have empty proof block");
+});
+
 // ============================================================================
 // 8-11. TS Compiler API Static Purity & Unseen Cross-Callback IFC Gate
 // ============================================================================
@@ -240,6 +294,83 @@ test("Static purity gate rejects const-alias mutation and transitive ambient clo
   assert.match(msgs, /aliasBypass.*alias\.count/u, "must reject direct const alias mutation");
   assert.match(msgs, /indirectAliasBypass -> sneakyMutate/u, "must reject indirect mutating helper");
   assert.match(msgs, /transitiveClockBypass -> readSomeExternalTick/u, "must reject transitive Date.now()");
+});
+
+test("Default-deny purity gate rejects destructured Date.now, .bind array mutation, and computed calls", () => {
+  const files = new Map([
+    [
+      "codex61-purity-bypasses.ts",
+      `export function destructuredClock(): number {
+         const { now } = Date;
+         return now();
+       }
+       export function bindArrayMutate(arr: number[]): readonly number[] {
+         const pushBound = arr.push.bind(arr);
+         pushBound(1);
+         return arr;
+       }
+       export function bracketArrayMutate(arr: number[]): readonly number[] {
+         const k = "push" as const;
+         arr[k](1);
+         return arr;
+       }`,
+    ],
+  ]);
+
+  const { purityViolations } = analyzeInMemoryTs(files, {
+    purityFiles: ["codex61-purity-bypasses.ts"],
+    checkIfc: false,
+  });
+  const msgs = purityViolations.map((v) => v.message).join("\n");
+  assert.match(msgs, /destructuredClock.*'Date'/u, "must reject destructured Date.now on reference");
+  assert.match(msgs, /bindArrayMutate.*\.bind|bindArrayMutate.*\.push/u, "must reject .bind array mutation");
+  assert.match(msgs, /bracketArrayMutate.*Computed bracket call/u, "must reject computed bracket call");
+});
+
+test("Capability-propagating IFC gate rejects aliased write, bracket call, early return, and downstream callback selection", () => {
+  const files = new Map([
+    [
+      "codex61-ifc-bypasses.ts",
+      `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; }
+       declare function writeBody(text: string): void;
+       declare const writePort: { writeBody: (text: string) => void };
+
+       // 1. Aliased write function
+       export function aliasedWrite(proj: ReadOnlyProjection) {
+         const w = writeBody;
+         w(proj.text);
+       }
+
+       // 2. Bracket call on write port
+       export function bracketCallWrite(proj: ReadOnlyProjection) {
+         writePort["writeBody"](proj.text);
+       }
+
+       // 3. Early return controlled by downstream projection
+       export function earlyReturnControl(proj: ReadOnlyProjection, legalA: string) {
+         if (proj.hasText) return;
+         writeBody(legalA);
+       }
+
+       // 4. Selecting callback via downstream projection
+       export function callbackSelectionControl(proj: ReadOnlyProjection, legalA: string, legalB: string) {
+         const cbA = () => writeBody(legalA);
+         const cbB = () => writeBody(legalB);
+         const chosen = proj.hasText ? cbA : cbB;
+         chosen();
+       }`,
+    ],
+  ]);
+
+  const { ifcViolations } = analyzeInMemoryTs(files, {
+    ifcFiles: ["codex61-ifc-bypasses.ts"],
+    checkPurity: false,
+  });
+
+  assert.ok(ifcViolations.some((v) => v.line <= 9 && v.code === "EXPLICIT_REVERSE_FLOW"), `must catch aliasedWrite: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.line >= 11 && v.line <= 14 && v.code === "EXPLICIT_REVERSE_FLOW"), `must catch bracketCallWrite: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.line >= 16 && v.line <= 20 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch earlyReturnControl: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.line >= 22 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch callbackSelectionControl: ${JSON.stringify(ifcViolations)}`);
 });
 
 test("Static IFC gate rejects unseen cross-callback, closure, holder.fn, spread, useState, and ternary reverse flows", () => {
@@ -646,10 +777,79 @@ test("ProseMirror filterTransaction rejects host-synthesized doc transactions wh
   assert.equal(state.doc.textContent, "保留新写入的正文", "rogue transaction must be rejected by filterTransaction");
   assert.deepEqual(rejected, ["UNTRUSTED_TRANSACTION_REJECTED"]);
 
-  // TCB-sealed transaction (carrying private KERNEL_WRITE_PLAN_SYM) passes cleanly
+  // Codex #60 Blocker 2: forging plain string metadata `.setMeta("uiEvent", "input")` or `.setMeta("paste", true)`
+  // outside a real `isTrusted === true` browser DOM event MUST STILL be rejected!
+  const forgedUiMetaTr = state.tr.insertText("@antigravity", 1, state.doc.content.size - 1).setMeta("uiEvent", "input");
+  state = state.apply(forgedUiMetaTr);
+  assert.equal(state.doc.textContent, "保留新写入的正文", "forged uiEvent meta must be rejected without trusted DOM event");
+  const forgedPasteTr = state.tr.insertText("@antigravity", 1, state.doc.content.size - 1).setMeta("paste", true);
+  state = state.apply(forgedPasteTr);
+  assert.equal(state.doc.textContent, "保留新写入的正文", "forged paste meta must be rejected without trusted DOM event");
+  assert.equal(rejected.length, 3);
+
+  // TCB-sealed transaction (carrying private KERNEL_WRITE_PLAN_TOKEN) passes cleanly
   const sealedTr = sealKernelTransaction(state.tr.insertText(" @antigravity", state.doc.content.size - 1));
   state = state.apply(sealedTr);
   assert.equal(state.doc.textContent, "保留新写入的正文 @antigravity");
+});
+
+test("Real ProseMirror createTcbTokenPinPlugin tracks token identity across prepended duplicate @codex and rejects deleted original @codex", () => {
+  const { EditorState } = webRequire("prosemirror-state");
+  const { Schema } = webRequire("prosemirror-model");
+  const {
+    createTcbInputGuardPlugin,
+    createTcbTokenPinPlugin,
+    tcbTokenPinPluginKey,
+    sealKernelTransaction,
+  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+  const { planPinnedCompletion } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+
+  const schema = new Schema({
+    nodes: { doc: { content: "paragraph+" }, paragraph: { content: "text*" }, text: {} },
+  });
+  let state = EditorState.create({
+    schema,
+    doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("hi @codex")])]),
+    plugins: [createTcbInputGuardPlugin(), createTcbTokenPinPlugin()],
+  });
+
+  // Pin original `@codex` at ProseMirror range [4..10]
+  state = state.apply(
+    state.tr.setMeta(tcbTokenPinPluginKey, { kind: "pin", from: 4, to: 10, expectedTriggerText: "@codex" }),
+  );
+
+  // Collaborator prepends an identical `@codex ` BEFORE the pinned token!
+  state = state.apply(sealKernelTransaction(state.tr.insertText("@codex ", 1)));
+  assert.equal(state.doc.textContent, "@codex hi @codex");
+
+  // Live pin MUST point to the ORIGINAL `@codex` (at 11..17), NOT the newly prepended one (at 1..7)!
+  const shiftedPin = tcbTokenPinPluginKey.getState(state);
+  assert.equal(shiftedPin.itemDeleted, false);
+  assert.equal(shiftedPin.from, 11);
+  assert.equal(shiftedPin.to, 17);
+  assert.equal(state.doc.textBetween(shiftedPin.from, shiftedPin.to), "@codex");
+
+  // Now delete the ORIGINAL `@codex` (while the prepended `@codex` still exists at 1..7!)
+  state = state.apply(sealKernelTransaction(state.tr.delete(11, 17)));
+  assert.equal(state.doc.textContent, "@codex hi ");
+  const deletedPin = tcbTokenPinPluginKey.getState(state);
+  assert.equal(deletedPin.itemDeleted, true, "deleting original token must dynamically mark itemDeleted=true");
+  assert.equal(deletedPin.firstItemMatches, false, "deleting original token must dynamically mark firstItemMatches=false");
+  const plan = planPinnedCompletion(
+    {
+      itemDeleted: deletedPin.itemDeleted,
+      startPos: deletedPin.from,
+      endPos: deletedPin.to,
+      firstItemMatches: deletedPin.firstItemMatches,
+      expectedTriggerText: deletedPin.expectedTriggerText,
+    },
+    "",
+    "@codex:4",
+  );
+  assert.equal(plan.allowed, false);
+  assert.equal(plan.verdict, "reject_deleted_item");
 });
 
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {

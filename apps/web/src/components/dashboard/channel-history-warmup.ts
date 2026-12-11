@@ -1,3 +1,4 @@
+// @xmatrix-pure
 import { ifcHistoryRowMergeDecision } from "@xmatrix/core-mbt";
 
 /** How many of a Space's first Channels get their latest page read ahead for 0-RTT switching. */
