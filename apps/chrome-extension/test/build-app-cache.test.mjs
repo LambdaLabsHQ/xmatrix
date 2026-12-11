@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
+  buildAppCacheFingerprint,
+  isBuildAppCacheDirty,
   pruneBuildAppCache,
   reactCompilerCacheKey,
   resolveBuildAppCacheDir,
@@ -114,4 +117,46 @@ test("pruneBuildAppCache evicts oldest entries beyond maxBytes, drops partial fi
   const missing = pruneBuildAppCache(path.join(dir, "does-not-exist"), { maxBytes: 1024 });
   assert.equal(missing.totalEntries, 0);
   assert.equal(missing.keptEntries, 0);
+});
+
+test("buildAppCacheFingerprint and isBuildAppCacheDirty detect newly compiled modules only", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-ext-fp-"));
+  const ghOut = path.join(dir, "github-output.txt");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  assert.equal(buildAppCacheFingerprint(dir), "empty");
+  assert.equal(isBuildAppCacheDirty(dir, "empty").dirty, false);
+
+  const first = path.join(dir, `${"1".repeat(64)}.tsx`);
+  fs.writeFileSync(first, "export const A = 1;\n");
+  const fp1 = buildAppCacheFingerprint(dir);
+  assert.match(fp1, /^[0-9a-f]{64}$/u);
+  assert.equal(isBuildAppCacheDirty(dir, fp1).dirty, false);
+
+  // Touching mtime on a cache hit or writing a partial temp file stays clean.
+  fs.utimesSync(first, 1_760_000_000, 1_760_000_000);
+  fs.writeFileSync(path.join(dir, `${"2".repeat(64)}.tsx.1.tmp.partial`), "wip");
+  assert.equal(isBuildAppCacheDirty(dir, fp1).dirty, false);
+
+  // Adding a finalized .tsx entry marks the cache dirty.
+  fs.writeFileSync(path.join(dir, `${"2".repeat(64)}.tsx`), "export const B = 2;\n");
+  const status = isBuildAppCacheDirty(dir, fp1);
+  assert.equal(status.dirty, true);
+
+  execFileSync(
+    process.execPath,
+    [
+      new URL("../scripts/build-app-cache.mjs", import.meta.url).pathname,
+      "check-dirty",
+      "--dir",
+      dir,
+      "--before",
+      fp1,
+      "--github-output",
+    ],
+    { env: { ...process.env, GITHUB_OUTPUT: ghOut } },
+  );
+  const out = fs.readFileSync(ghOut, "utf8");
+  assert.match(out, /^dirty=true$/mu);
+  assert.match(out, new RegExp(`^fingerprint=${status.after}$`, "mu"));
 });

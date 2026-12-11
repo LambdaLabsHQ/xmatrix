@@ -293,8 +293,10 @@ jobs:
           save-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main' }}
           turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
           turbo-matched-key: ${{ steps.node-caches.outputs.turbo-matched-key }}
+          turbo-fingerprint: ${{ steps.node-caches.outputs.turbo-fingerprint }}
           chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
           chrome-extension-matched-key: ${{ steps.node-caches.outputs.chrome-extension-matched-key }}
+          chrome-extension-fingerprint: ${{ steps.node-caches.outputs.chrome-extension-fingerprint }}
           test-pass-cache-hit: ${{ steps.node-caches.outputs.test-pass-cache-hit }}
 
   web:
@@ -363,8 +365,9 @@ jobs:
         with:
           scope: ${{ matrix.scope }}
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
-        run: node scripts/turbo-cache.mjs prepare
+        id: turbo-prepare
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/'))
+        run: node scripts/turbo-cache.mjs prepare --github-output
       - name: Restore Playwright browsers and Linux libraries
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.shard != ''
         uses: actions/cache@v6
@@ -386,10 +389,12 @@ jobs:
           path: ~/.cache/xmatrix/next-cache/hosted
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && steps.turbo-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/scoped-turbo-cache-save
         with:
           scope: ${{ matrix.scope }}
+          before-fingerprint: ${{ steps.turbo-prepare.outputs.fingerprint }}
+          matched-key: ${{ steps.turbo-cache.outputs.cache-matched-key }}
 
   hub:
     # The complete Hub suite, in both tiers. A release train that ships the
@@ -443,8 +448,9 @@ jobs:
             turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
             turbo-${{ runner.os }}-hub-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
-        run: node scripts/turbo-cache.mjs prepare
+        id: turbo-prepare
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck'
+        run: node scripts/turbo-cache.mjs prepare --github-output
       - name: Restore PostgreSQL 17 test tools on a GitHub-hosted runner
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
         uses: actions/cache@v6
@@ -494,15 +500,14 @@ jobs:
         with:
           path: ~/.cache/xmatrix-test-postgres-seeded
           key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
-      - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
-        run: node scripts/turbo-cache.mjs prune --max-mb 32
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
-        uses: actions/cache/save@v6
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && steps.turbo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/scoped-turbo-cache-save
         with:
-          path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          scope: hub
+          max-mb: "32"
+          before-fingerprint: ${{ steps.turbo-prepare.outputs.fingerprint }}
+          matched-key: ${{ steps.turbo-cache.outputs.cache-matched-key }}
 
   desktop:
     needs: changes
