@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { AlertTriangle, Bookmark, Info, Lightbulb, OctagonAlert } from "lucide-react";
 import type { SelectionHastNode } from "@/components/dashboard/collaborative-selection";
 import {
+  CALLOUT_BODY_CLASS,
   CALLOUT_CARD_BASE_CLASS,
   CALLOUT_CARD_TONE_CLASS,
   CALLOUT_HEADER_BASE_CLASS,
@@ -87,7 +88,7 @@ export function DocumentCalloutCard({
         <Icon aria-hidden="true" className="size-3.5 shrink-0" />
         <span>{label}</span>
       </div>
-      <div className="[&>*:first-child]:mt-0">{children}</div>
+      <div className={CALLOUT_BODY_CLASS}>{children}</div>
     </aside>
   );
 }

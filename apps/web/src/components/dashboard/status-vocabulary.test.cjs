@@ -481,9 +481,11 @@ test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderl
   assert.doesNotMatch(calloutSrc, /inset_0_0_0_1px/u, "DocumentCalloutCard must stay borderless without 1px inset outlines");
   assert.doesNotMatch(calloutSrc, /\bdark:/u, "DocumentCalloutCard must stay single-theme Wood light");
 
-  const rendererSrc = strippedOfComments(tree.read(rendererFile[0]));
-  const codeBlockLines = rendererSrc.split(/\r?\n/u).filter((line) => line.includes("message-code-block"));
-  assert.ok(codeBlockLines.length > 0, "expected message-code-block container in page-doc-react-renderer.tsx");
+  const codeFrameFile = tree.files(/code-block-frame\.ts$/);
+  assert.equal(codeFrameFile.length, 1, "expected code-block-frame.ts");
+  const codeFrameSrc = strippedOfComments(tree.read(codeFrameFile[0]));
+  const codeBlockLines = codeFrameSrc.split(/\r?\n/u).filter((line) => line.includes("message-code-block"));
+  assert.ok(codeBlockLines.length > 0, "expected message-code-block container in code-block-frame.ts");
   for (const line of codeBlockLines) {
     assert.doesNotMatch(line, /\[border:1px_solid_/u, "MarkdownCodeBlock must stay borderless warm paper");
     assert.doesNotMatch(line, /\[box-shadow:0_1px_/u, "MarkdownCodeBlock must stay shadowless warm paper");

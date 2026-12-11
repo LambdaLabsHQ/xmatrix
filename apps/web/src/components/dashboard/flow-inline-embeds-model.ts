@@ -1,3 +1,4 @@
+import type { Node as PmNode } from "prosemirror-model";
 import { trimTrailingChar } from "@xmatrix/core-mbt";
 import {
   githubWorkflowRunFactOf,
@@ -16,6 +17,10 @@ import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-mo
 
 /** Explicit link scheme allowing Agents to place a provider's connector call group inline in prose. */
 export const CONNECTOR_EMBED_SCHEME = "xmatrix:connector/";
+
+/** Shared inline pill styling for `[label](xmatrix:connector/<provider>)` across Read and Edit modes. */
+export const CONNECTOR_EMBED_LINK_CLASS =
+  "inline-flex items-center rounded-[5px] bg-foreground/[0.055] px-1.5 py-[0.5px] text-[0.92em] font-medium text-foreground/85! no-underline!";
 
 const CONNECTOR_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 const CONNECTOR_CODE_REF_RE = /^connector:([a-z0-9][a-z0-9_-]{0,63})$/iu;
@@ -159,6 +164,8 @@ export function extractMessageInlineEmbedRefs(body: string): MessageInlineEmbedR
 }
 
 export interface ParagraphInlineEmbedSlot {
+  /** Stable semantic key derived from the slot's placed items so portals survive Read <-> Edit swaps without remounting. */
+  readonly slotKey: string;
   readonly memoryEmbeds: readonly InlineMemoryEmbedTarget[];
   readonly pageEdits: readonly PageMessageEdit[];
   readonly githubSlips: readonly GitHubSlipEntry[];
@@ -168,6 +175,10 @@ export interface ParagraphInlineEmbedSlot {
 export interface MessageInlineEmbedLayout {
   /** Paragraph-level embeds keyed by each `<p>` node's UTF-16 `sourceSpan.start` offset in `body`. */
   readonly byParagraphOffset: ReadonlyMap<number, ParagraphInlineEmbedSlot>;
+  /** Paragraph-level embeds keyed by 0-based paragraph order in the `pageSchema` AST. */
+  readonly byParagraphIndex: ReadonlyMap<number, ParagraphInlineEmbedSlot>;
+  /** All placed paragraph slots in document order. */
+  readonly orderedSlots: readonly ParagraphInlineEmbedSlot[];
   /** Items not matched to any `<p>` (e.g., referenced in headings/tables or unreferenced edits) rendered in footer fallback. */
   readonly unplacedMemoryEmbeds: readonly InlineMemoryEmbedTarget[];
   readonly unplacedPageEdits: readonly PageMessageEdit[];
@@ -175,8 +186,22 @@ export interface MessageInlineEmbedLayout {
   readonly unplacedConnectorGroups: readonly TimelineItem[];
 }
 
+export interface MessageInlineEmbedItems {
+  readonly memoryEmbeds?: readonly InlineMemoryEmbedTarget[];
+  readonly pageEdits?: readonly PageMessageEdit[];
+  readonly ownedGitHubSlips?: readonly GitHubSlipEntry[];
+  readonly ownedConnectorGroups?: readonly TimelineItem[];
+}
+
+export interface ProseMirrorParagraphEmbedPlacement {
+  readonly paraEndPos: number;
+  readonly slot: ParagraphInlineEmbedSlot;
+}
+
 const EMPTY_LAYOUT: MessageInlineEmbedLayout = {
   byParagraphOffset: new Map(),
+  byParagraphIndex: new Map(),
+  orderedSlots: [],
   unplacedMemoryEmbeds: [],
   unplacedPageEdits: [],
   unplacedGitHubSlips: [],
@@ -185,6 +210,8 @@ const EMPTY_LAYOUT: MessageInlineEmbedLayout = {
 
 interface ExtractedParagraphRefs {
   readonly offset: number;
+  readonly paraIndex: number;
+  readonly paraEndPos?: number;
   readonly memoryKeys: ReadonlySet<string>;
   readonly pageIds: ReadonlySet<string>;
   readonly githubKeys: ReadonlySet<string>;
@@ -192,7 +219,71 @@ interface ExtractedParagraphRefs {
   readonly urls: ReadonlySet<string>;
 }
 
-function collectParagraphInlineRefs(node: PageDocumentJsonNode): ExtractedParagraphRefs | null {
+function inspectInlineTextRefs(
+  text: string,
+  sets: {
+    readonly memoryKeys: Set<string>;
+    readonly pageIds: Set<string>;
+    readonly githubKeys: Set<string>;
+    readonly urls: Set<string>;
+  },
+): void {
+  if (!text) return;
+  for (const span of messageReferenceSpans(text)) {
+    if (span.kind !== "page") continue;
+    sets.pageIds.add(span.pageId.toLowerCase());
+    const blockId = span.blockId?.trim();
+    if (blockId) sets.memoryKeys.add(memoryEmbedTargetKey(span.pageId, blockId));
+  }
+  for (const match of text.matchAll(GITHUB_PR_URL_RE)) {
+    sets.githubKeys.add(`pr:${match[1]!.toLowerCase()}#${match[2]!}`);
+  }
+  for (const match of text.matchAll(GITHUB_RUN_URL_RE)) {
+    sets.githubKeys.add(`run:${match[2]!}`);
+  }
+  for (const match of text.matchAll(EXTERNAL_URL_RE)) {
+    const normalized = normalizeEmbedUrl(match[0]!);
+    if (normalized) sets.urls.add(normalized);
+  }
+}
+
+function inspectLinkHrefRefs(
+  href: string,
+  sets: {
+    readonly githubKeys: Set<string>;
+    readonly connectorProviders: Set<string>;
+    readonly urls: Set<string>;
+  },
+): void {
+  if (!href) return;
+  const connectorProvider = parseConnectorEmbedHref(href);
+  if (connectorProvider) {
+    sets.connectorProviders.add(connectorProvider);
+    return;
+  }
+  const prKey = parseGitHubPullRequestUrlKey(href);
+  if (prKey) sets.githubKeys.add(prKey);
+  const runKey = parseGitHubWorkflowRunUrlKey(href);
+  if (runKey) sets.githubKeys.add(runKey);
+  const normalized = normalizeEmbedUrl(href);
+  if (normalized) sets.urls.add(normalized);
+}
+
+function buildSlotKey(slot: {
+  readonly pageEdits: readonly PageMessageEdit[];
+  readonly memoryEmbeds: readonly InlineMemoryEmbedTarget[];
+  readonly githubSlips: readonly GitHubSlipEntry[];
+  readonly connectorGroups: readonly TimelineItem[];
+}): string {
+  const parts: string[] = [];
+  for (const edit of slot.pageEdits) parts.push(`edit:${edit.pageId}`);
+  for (const mem of slot.memoryEmbeds) parts.push(`mem:${mem.key}`);
+  for (const gh of slot.githubSlips) parts.push(`gh:${githubSlipEntryMatchKeys(gh)[0] ?? "slip"}`);
+  for (const group of slot.connectorGroups) parts.push(`conn:${group.id}`);
+  return parts.join("|");
+}
+
+function collectParagraphInlineRefs(node: PageDocumentJsonNode, paraIndex: number): ExtractedParagraphRefs | null {
   const offset = node.sourceSpan?.start;
   if (typeof offset !== "number") return null;
   const memoryKeys = new Set<string>();
@@ -201,43 +292,12 @@ function collectParagraphInlineRefs(node: PageDocumentJsonNode): ExtractedParagr
   const connectorProviders = new Set<string>();
   const urls = new Set<string>();
 
-  const inspectText = (text: string) => {
-    if (!text) return;
-    for (const span of messageReferenceSpans(text)) {
-      if (span.kind !== "page") continue;
-      pageIds.add(span.pageId.toLowerCase());
-      const blockId = span.blockId?.trim();
-      if (blockId) memoryKeys.add(memoryEmbedTargetKey(span.pageId, blockId));
-    }
-    for (const match of text.matchAll(GITHUB_PR_URL_RE)) {
-      githubKeys.add(`pr:${match[1]!.toLowerCase()}#${match[2]!}`);
-    }
-    for (const match of text.matchAll(GITHUB_RUN_URL_RE)) {
-      githubKeys.add(`run:${match[2]!}`);
-    }
-    for (const match of text.matchAll(EXTERNAL_URL_RE)) {
-      const normalized = normalizeEmbedUrl(match[0]!);
-      if (normalized) urls.add(normalized);
-    }
-  };
-
   for (const child of node.content ?? []) {
     const marks = child.marks ?? [];
     for (const mark of marks) {
       if (mark.type !== "link") continue;
       const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-      if (!href) continue;
-      const connectorProvider = parseConnectorEmbedHref(href);
-      if (connectorProvider) {
-        connectorProviders.add(connectorProvider);
-        continue;
-      }
-      const prKey = parseGitHubPullRequestUrlKey(href);
-      if (prKey) githubKeys.add(prKey);
-      const runKey = parseGitHubWorkflowRunUrlKey(href);
-      if (runKey) githubKeys.add(runKey);
-      const normalized = normalizeEmbedUrl(href);
-      if (normalized) urls.add(normalized);
+      inspectLinkHrefRefs(href, { githubKeys, connectorProviders, urls });
     }
     if (child.type === "text" && child.text) {
       const hasCode = marks.some((mark) => mark.type === "code");
@@ -245,18 +305,19 @@ function collectParagraphInlineRefs(node: PageDocumentJsonNode): ExtractedParagr
         const provider = parseConnectorEmbedCode(child.text);
         if (provider) connectorProviders.add(provider);
       }
-      inspectText(child.text);
+      inspectInlineTextRefs(child.text, { memoryKeys, pageIds, githubKeys, urls });
     }
   }
 
-  return { offset, memoryKeys, pageIds, githubKeys, connectorProviders, urls };
+  return { offset, paraIndex, memoryKeys, pageIds, githubKeys, connectorProviders, urls };
 }
 
 function collectDocumentParagraphs(doc: PageDocumentJsonNode): ExtractedParagraphRefs[] {
   const out: ExtractedParagraphRefs[] = [];
+  let paraIndex = 0;
   const visit = (node: PageDocumentJsonNode) => {
     if (node.type === "paragraph") {
-      const extracted = collectParagraphInlineRefs(node);
+      const extracted = collectParagraphInlineRefs(node, paraIndex++);
       if (extracted) out.push(extracted);
       return;
     }
@@ -268,19 +329,53 @@ function collectDocumentParagraphs(doc: PageDocumentJsonNode): ExtractedParagrap
   return out;
 }
 
-/**
- * Pure deterministic layout planner assigning each Memory embed, PageEdit, absorbed GitHub slip,
- * and absorbed Connector call group to the exact first `<p>` (including bullet items) in `body`
- * that references it. Every input item is placed AT MOST ONCE — either in one paragraph slot or
- * in the corresponding `unplaced*` fallback list, never duplicated and never dropped.
- */
-export function planMessageParagraphEmbeds(input: {
-  readonly body: string;
-  readonly memoryEmbeds?: readonly InlineMemoryEmbedTarget[];
-  readonly pageEdits?: readonly PageMessageEdit[];
-  readonly ownedGitHubSlips?: readonly GitHubSlipEntry[];
-  readonly ownedConnectorGroups?: readonly TimelineItem[];
-}): MessageInlineEmbedLayout {
+function collectProseMirrorParagraphs(doc: PmNode): ExtractedParagraphRefs[] {
+  const out: ExtractedParagraphRefs[] = [];
+  let paraIndex = 0;
+  doc.descendants((node, pos) => {
+    if (node.type.name !== "paragraph") return true;
+    const memoryKeys = new Set<string>();
+    const pageIds = new Set<string>();
+    const githubKeys = new Set<string>();
+    const connectorProviders = new Set<string>();
+    const urls = new Set<string>();
+    node.forEach((child) => {
+      for (const mark of child.marks) {
+        if (mark.type.name !== "link") continue;
+        const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
+        inspectLinkHrefRefs(href, { githubKeys, connectorProviders, urls });
+      }
+      if (child.isText && child.text) {
+        const hasCode = child.marks.some((mark) => mark.type.name === "code");
+        if (hasCode) {
+          const provider = parseConnectorEmbedCode(child.text);
+          if (provider) connectorProviders.add(provider);
+        }
+        inspectInlineTextRefs(child.text, { memoryKeys, pageIds, githubKeys, urls });
+      }
+    });
+    out.push({
+      offset: pos,
+      paraIndex: paraIndex++,
+      paraEndPos: pos + node.nodeSize,
+      memoryKeys,
+      pageIds,
+      githubKeys,
+      connectorProviders,
+      urls,
+    });
+    return false;
+  });
+  return out;
+}
+
+function planParagraphEmbedsFromRefs(
+  paragraphs: readonly ExtractedParagraphRefs[],
+  input: MessageInlineEmbedItems,
+): {
+  readonly layout: MessageInlineEmbedLayout;
+  readonly placements: readonly ProseMirrorParagraphEmbedPlacement[];
+} {
   const memoryEmbeds = input.memoryEmbeds ?? [];
   const pageEdits = input.pageEdits ?? [];
   const ownedGitHubSlips = input.ownedGitHubSlips ?? [];
@@ -292,27 +387,20 @@ export function planMessageParagraphEmbeds(input: {
     && ownedGitHubSlips.length === 0
     && ownedConnectorGroups.length === 0
   ) {
-    return EMPTY_LAYOUT;
+    return { layout: EMPTY_LAYOUT, placements: [] };
   }
-  if (!input.body.trim()) {
-    return {
-      byParagraphOffset: new Map(),
-      unplacedMemoryEmbeds: memoryEmbeds,
-      unplacedPageEdits: pageEdits,
-      unplacedGitHubSlips: ownedGitHubSlips,
-      unplacedConnectorGroups: ownedConnectorGroups,
-    };
-  }
-
-  const doc = markdownToPageJson(input.body, { includeSourceSpans: true });
-  const paragraphs = collectDocumentParagraphs(doc);
   if (paragraphs.length === 0) {
     return {
-      byParagraphOffset: new Map(),
-      unplacedMemoryEmbeds: memoryEmbeds,
-      unplacedPageEdits: pageEdits,
-      unplacedGitHubSlips: ownedGitHubSlips,
-      unplacedConnectorGroups: ownedConnectorGroups,
+      layout: {
+        byParagraphOffset: new Map(),
+        byParagraphIndex: new Map(),
+        orderedSlots: [],
+        unplacedMemoryEmbeds: memoryEmbeds,
+        unplacedPageEdits: pageEdits,
+        unplacedGitHubSlips: ownedGitHubSlips,
+        unplacedConnectorGroups: ownedConnectorGroups,
+      },
+      placements: [],
     };
   }
 
@@ -321,6 +409,9 @@ export function planMessageParagraphEmbeds(input: {
   const placedGitHub = new Set<number>();
   const placedConnectors = new Set<number>();
   const byParagraphOffset = new Map<number, ParagraphInlineEmbedSlot>();
+  const byParagraphIndex = new Map<number, ParagraphInlineEmbedSlot>();
+  const orderedSlots: ParagraphInlineEmbedSlot[] = [];
+  const placements: ProseMirrorParagraphEmbedPlacement[] = [];
 
   const githubKeysByIndex = ownedGitHubSlips.map((entry) => githubSlipEntryMatchKeys(entry));
   const connectorMetaByIndex = ownedConnectorGroups.map((group) => {
@@ -384,20 +475,85 @@ export function planMessageParagraphEmbeds(input: {
     }
 
     if (slotMemory.length > 0 || slotEdits.length > 0 || slotGitHub.length > 0 || slotConnectors.length > 0) {
-      byParagraphOffset.set(para.offset, {
+      const slot: ParagraphInlineEmbedSlot = {
+        slotKey: buildSlotKey({
+          pageEdits: slotEdits,
+          memoryEmbeds: slotMemory,
+          githubSlips: slotGitHub,
+          connectorGroups: slotConnectors,
+        }),
         memoryEmbeds: slotMemory,
         pageEdits: slotEdits,
         githubSlips: slotGitHub,
         connectorGroups: slotConnectors,
-      });
+      };
+      byParagraphOffset.set(para.offset, slot);
+      byParagraphIndex.set(para.paraIndex, slot);
+      orderedSlots.push(slot);
+      if (typeof para.paraEndPos === "number") {
+        placements.push({ paraEndPos: para.paraEndPos, slot });
+      }
     }
   }
 
   return {
-    byParagraphOffset,
-    unplacedMemoryEmbeds: memoryEmbeds.filter((_, i) => !placedMemory.has(i)),
-    unplacedPageEdits: pageEdits.filter((_, i) => !placedEdits.has(i)),
-    unplacedGitHubSlips: ownedGitHubSlips.filter((_, i) => !placedGitHub.has(i)),
-    unplacedConnectorGroups: ownedConnectorGroups.filter((_, i) => !placedConnectors.has(i)),
+    layout: {
+      byParagraphOffset,
+      byParagraphIndex,
+      orderedSlots,
+      unplacedMemoryEmbeds: memoryEmbeds.filter((_, i) => !placedMemory.has(i)),
+      unplacedPageEdits: pageEdits.filter((_, i) => !placedEdits.has(i)),
+      unplacedGitHubSlips: ownedGitHubSlips.filter((_, i) => !placedGitHub.has(i)),
+      unplacedConnectorGroups: ownedConnectorGroups.filter((_, i) => !placedConnectors.has(i)),
+    },
+    placements,
   };
+}
+
+/**
+ * Pure deterministic layout planner assigning each Memory embed, PageEdit, absorbed GitHub slip,
+ * and absorbed Connector call group to the exact first `<p>` (including bullet items) in `body`
+ * that references it. Every input item is placed AT MOST ONCE — either in one paragraph slot or
+ * in the corresponding `unplaced*` fallback list, never duplicated and never dropped.
+ */
+export function planMessageParagraphEmbeds(
+  input: { readonly body: string } & MessageInlineEmbedItems,
+): MessageInlineEmbedLayout {
+  const memoryEmbeds = input.memoryEmbeds ?? [];
+  const pageEdits = input.pageEdits ?? [];
+  const ownedGitHubSlips = input.ownedGitHubSlips ?? [];
+  const ownedConnectorGroups = input.ownedConnectorGroups ?? [];
+  if (
+    memoryEmbeds.length === 0
+    && pageEdits.length === 0
+    && ownedGitHubSlips.length === 0
+    && ownedConnectorGroups.length === 0
+  ) {
+    return EMPTY_LAYOUT;
+  }
+  if (!input.body.trim()) {
+    return {
+      byParagraphOffset: new Map(),
+      byParagraphIndex: new Map(),
+      orderedSlots: [],
+      unplacedMemoryEmbeds: memoryEmbeds,
+      unplacedPageEdits: pageEdits,
+      unplacedGitHubSlips: ownedGitHubSlips,
+      unplacedConnectorGroups: ownedConnectorGroups,
+    };
+  }
+  const doc = markdownToPageJson(input.body, { includeSourceSpans: true });
+  return planParagraphEmbedsFromRefs(collectDocumentParagraphs(doc), input).layout;
+}
+
+/**
+ * Runs the EXACT SAME pure paragraph-embed matching planner over a live ProseMirror `DocNode`
+ * so `LiveBlockEditor` places every inline Memory, PageEdit, GitHub, and Connector card
+ * beneath the exact same paragraph as Read mode with zero duplication and zero drift.
+ */
+export function planProseMirrorParagraphEmbeds(
+  doc: PmNode,
+  input: MessageInlineEmbedItems,
+): readonly ProseMirrorParagraphEmbedPlacement[] {
+  return planParagraphEmbedsFromRefs(collectProseMirrorParagraphs(doc), input).placements;
 }

@@ -8,7 +8,9 @@ const {
   parseConnectorEmbedCode,
   parseConnectorEmbedHref,
   planMessageParagraphEmbeds,
+  planProseMirrorParagraphEmbeds,
 } = require("./flow-inline-embeds-model.ts");
+const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
 
 const PAGE_ID = "11508c6a-df7c-420f-b240-69f172adcefc";
 
@@ -120,4 +122,51 @@ test("planMessageParagraphEmbeds places two distant sections of the same page in
   assert.deepEqual(orderedSlots[0][1].memoryEmbeds.map((m) => m.blockId), ["架构"]);
   assert.deepEqual(orderedSlots[1][1].memoryEmbeds.map((m) => m.blockId), ["发布"]);
   assert.deepEqual(layout.unplacedMemoryEmbeds.map((m) => m.blockId), ["未提及节"]);
+});
+
+test("planProseMirrorParagraphEmbeds matches planMessageParagraphEmbeds 1-to-1 with identical slotKeys and ordering", () => {
+  const body = [
+    "Intro paragraph without embeds.",
+    "",
+    `- Updated \`page:${PAGE_ID}#架构\` and [App Store Connect](xmatrix:connector/appstoreconnect).`,
+    `- Built via [Run #62](https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/48809696646).`,
+    "",
+    "Final paragraph below all embeds where the user clicks to edit.",
+  ].join("\n");
+
+  const items = {
+    memoryEmbeds: [{ pageId: PAGE_ID, blockId: "架构", key: `${PAGE_ID}#架构`, activity: "updated" }],
+    ownedGitHubSlips: [{
+      kind: "workflow_run",
+      item: {
+        id: "message:app:github:run:48809696646:ch-1",
+        messageId: "app:github:run:48809696646:ch-1",
+        body: "[Run #62](https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/48809696646)",
+        sentAt: "2026-12-11T15:06:43.000Z",
+        senderKind: "app",
+        author: "GitHub",
+        face: { kind: "app", id: "github", name: "GitHub" },
+      },
+    }],
+    ownedConnectorGroups: [{
+      id: "connector-calls:message:c-1",
+      messageId: "c-1",
+      body: "@appstoreconnect:create_version:com.madebyrobot.nomadcafe 1.0.7",
+      sentAt: "2026-12-11T15:07:03.000Z",
+      senderKind: "agent",
+      author: "antigravity:1",
+      face: { kind: "agent", id: "a-1", name: "antigravity:1" },
+    }],
+  };
+
+  const readLayout = planMessageParagraphEmbeds({ body, ...items });
+  const pmDoc = markdownToPageDoc(body);
+  const editPlacements = planProseMirrorParagraphEmbeds(pmDoc, items);
+
+  assert.equal(editPlacements.length, readLayout.orderedSlots.length);
+  assert.deepEqual(
+    editPlacements.map((p) => p.slot.slotKey),
+    readLayout.orderedSlots.map((s) => s.slotKey),
+  );
+  assert.ok(editPlacements.every((p) => p.paraEndPos > 0 && p.paraEndPos <= pmDoc.content.size));
 });
