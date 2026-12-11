@@ -583,7 +583,8 @@ impl CodexRun<'_> {
         let mut active_text = text.to_string();
         let mut active_attachments = attachments;
         let mut active_native = native;
-        let mut non_final_continuations: u8 = 0;
+        let mut non_final_continuations =
+            crate::runtime_marked_reply::NonFinalContinuationBudget::default();
 
         loop {
             let request = CodexTurnRequest {
