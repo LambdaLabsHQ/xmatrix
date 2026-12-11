@@ -1058,6 +1058,8 @@ export interface SpaceDreamMetrics {
   missingSummaryPages: number;
   duplicateTitleClusters: number;
   stalePages: number;
+  /** Count of terminal (`completed`/`failed`) one-shot Norn fences still present on open Pages. */
+  spentOneShotPrograms: number;
 }
 
 /** One cross-page Memory issue surfaced during a Space Dream run. */

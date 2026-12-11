@@ -168,3 +168,33 @@ export function reassemblePageMarkdownFromBlocks(
   if (bodies.length === 0) return "";
   return `${bodies.join("\n\n")}\n`;
 }
+
+/** Unique names of top-level `norn run` fences still present in Page Markdown. */
+export function listPageNornRunNames(markdown: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const block of splitPageMarkdownToBlocks(markdown)) {
+    if (block.nornKind !== "run" || !block.nornName || seen.has(block.nornName)) continue;
+    seen.add(block.nornName);
+    names.push(block.nornName);
+  }
+  return names;
+}
+
+/**
+ * Removes top-level `norn run` fences whose names are in `names`.
+ * Used to strip spent one-shot programs from Memory after they complete or fail.
+ * Running routines must not be passed in; callers re-verify program state first.
+ */
+export function removePageNornRunBlocks(
+  markdown: string,
+  names: ReadonlySet<string>,
+): string {
+  if (names.size === 0) return markdown;
+  const blocks = splitPageMarkdownToBlocks(markdown);
+  const kept = blocks.filter(
+    (block) => !(block.nornKind === "run" && block.nornName && names.has(block.nornName)),
+  );
+  if (kept.length === blocks.length) return markdown;
+  return reassemblePageMarkdownFromBlocks(kept);
+}
