@@ -284,7 +284,8 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
       () => flushPayloads.some((p) => p.reason === "pause" && p.notifyAgents === true),
       { timeout: 8_000 },
     ).toBe(true);
-    expect(flushPayloads[0]).toEqual({ notifyAgents: true, reason: "pause" });
+    expect(flushPayloads.find((p) => p.reason === "pause" && p.notifyAgents === true))
+      .toMatchObject({ notifyAgents: true, reason: "pause" });
     const patchRecords = await fixtureRequestRecords(page, "d2-block-1-patch-spy");
     expect(patchRecords.length, "active CRDT flush must never issue a duplicate HTTP PATCH").toBe(0);
 

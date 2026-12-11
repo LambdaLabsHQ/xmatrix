@@ -94,7 +94,7 @@ test("an edited block keeps its succeeded launch chip and binds a single rejecti
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
 
   const block = page.locator('[id="message:summon"]');
-  const chips = block.getByRole("button", { name: /@antigravity/u });
+  const chips = block.locator(".app-mention-invocation");
   await expect(chips).toHaveCount(2, { timeout: 20_000 });
   await expect(chips.nth(0)).toContainText("Started");
   await expect(chips.nth(0)).not.toContainText("Failed");

@@ -74,6 +74,40 @@ interface DomActiveInputTracker {
   } | null;
 }
 
+function normalizeDomSpaces(text: string): string {
+  return text.replace(/\u00a0/gu, " ");
+}
+
+/**
+ * Reads editable text content from a ProseMirror root while excluding
+ * non-editable decoration widgets (`contenteditable="false"` / `.ProseMirror-widget`)
+ * so browser-inserted trailing NBSPs and decoration labels never trigger false
+ * DOM-tamper reconciliations.
+ */
+export function readEditableDomText(dom: HTMLElement): string {
+  if (!dom.firstChild) return dom.textContent ?? "";
+  let out = "";
+  const walk = (node: Node) => {
+    if (node.nodeType === 3) {
+      out += node.nodeValue ?? "";
+      return;
+    }
+    if (node.nodeType === 1) {
+      const el = node as HTMLElement;
+      if (el.getAttribute?.("contenteditable") === "false" || el.classList?.contains?.("ProseMirror-widget")) {
+        return;
+      }
+      for (let child: ChildNode | null = el.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+    }
+  };
+  for (let child: ChildNode | null = dom.firstChild; child; child = child.nextSibling) {
+    walk(child);
+  }
+  return out;
+}
+
 const domInputTrackers = new WeakMap<HTMLElement, DomActiveInputTracker>();
 
 export const tcbInputGuardPluginKey = new PluginKey("xmatrixTcbInputGuard");
@@ -781,24 +815,26 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             && flatFrom === flatTo
             && activeDictationSpan !== null
             && activeDictationSpan.end === flatTo;
+          const normalizedObserved = normalizeDomSpaces(tr.doc.textContent);
+          const normalizedExpected = normalizeDomSpaces(expected);
           let boundedReplaceStart: number | null = null;
-          if (tr.doc.textContent === expected) {
+          if (normalizedObserved === normalizedExpected) {
             boundedReplaceStart = flatFrom;
           } else if (canUseSessionFallback && activeDictationSpan) {
             const sessionExpected =
               trusted.preEditText.slice(0, activeDictationSpan.start)
               + trusted.data
               + trusted.preEditText.slice(flatTo);
-            if (trusted.isComposing && tr.doc.textContent === sessionExpected) {
+            if (trusted.isComposing && normalizedObserved === normalizeDomSpaces(sessionExpected)) {
               boundedReplaceStart = activeDictationSpan.start;
             } else {
               boundedReplaceStart = matchBoundedDictationReplacementStart(
-                trusted.preEditText,
+                normalizeDomSpaces(trusted.preEditText),
                 flatFrom,
                 flatTo,
                 activeDictationSpan.start,
-                trusted.data,
-                tr.doc.textContent,
+                normalizeDomSpaces(trusted.data),
+                normalizedObserved,
               );
             }
           }
@@ -898,7 +934,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       }
       callbacks.onRejectedTransaction?.("UNTRUSTED_TRANSACTION_REJECTED");
       const rejectedView = activeView;
-      if (rejectedView && !rejectedView.isDestroyed && (rejectedView.dom.textContent ?? "") !== rejectedView.state.doc.textContent) {
+      if (rejectedView && !rejectedView.isDestroyed && normalizeDomSpaces(readEditableDomText(rejectedView.dom)) !== normalizeDomSpaces(rejectedView.state.doc.textContent)) {
         queueMicrotask(() => {
           if (!rejectedView.isDestroyed) {
             // Re-sync DOM back to authoritative `EditorState` so a rejected rogue DOM mutation is purged.
@@ -1907,10 +1943,11 @@ export function attachTcbDomInputEnvelope(
 
   const onBeforeInput = (e: InputEvent) => {
     const authText = callbacks.readAuthoritativeText();
+    const domText = readEditableDomText(dom);
     // If DOM already drifted from authoritative text outside a trusted edit while idle,
     // purge the untrusted DOM tamper BEFORE recording the new user input.
-    if (imeState.core.phase === "idle" && !e.isComposing && (dom.textContent ?? "") !== authText) {
-      callbacks.onTamperRejected?.({ expected: authText, observed: dom.textContent ?? "" });
+    if (imeState.core.phase === "idle" && !e.isComposing && normalizeDomSpaces(domText) !== normalizeDomSpaces(authText)) {
+      callbacks.onTamperRejected?.({ expected: authText, observed: domText });
       callbacks.reconcileDomFromAuthoritative(authText);
     }
 
@@ -2441,7 +2478,7 @@ export function attachTcbDomInputEnvelope(
 
       // If DOM already equals the authoritative editor document (e.g. after Undo/Backspace/normal
       // ProseMirror flush), there is zero DOM tamper and zero un-flushed text to replay!
-      if (observedDomText === authText) {
+      if (normalizeDomSpaces(observedDomText) === normalizeDomSpaces(authText)) {
         return { accepted: true, tampered: false, resultingText: authText };
       }
 
@@ -2485,7 +2522,7 @@ export function attachTcbDomInputEnvelope(
         + insertStr
         + env.preEditText.slice(env.selectionEnd);
 
-      if (observedDomText === expectedText) {
+      if (normalizeDomSpaces(observedDomText) === normalizeDomSpaces(expectedText)) {
         applyInsertOnce(env.selectionStart, env.selectionEnd, insertStr, env.txToken);
         return { accepted: true, tampered: false, resultingText: expectedText };
       }

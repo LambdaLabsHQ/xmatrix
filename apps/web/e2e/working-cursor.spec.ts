@@ -1175,7 +1175,8 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure of
   const activeFlag = activeRow.locator('[data-working-cursor-flag="true"]');
   await expect(activeFlag).toBeVisible();
   await expect(activeFlag).toContainText(i0.label);
-  await expect(activeFlag).toContainText(/Thinking \d+s/);
+  // `working_presence` starts at `now - 65_000`, and the unified phase clock honors that authoritative origin.
+  await expect(activeFlag).toContainText(/Thinking 1m \d{2}s/);
   await expect(activeFlag.locator(".identity-avatar")).toHaveCount(1);
 
   const cjkRow = page.locator('[id="message:unify-cjk-block"]');
@@ -1968,10 +1969,15 @@ test("clicking an offscreen cursor pill scrolls directly to the cursor inside a 
   await expect(commentTargetCaret).toBeVisible();
   await expectInTimelineViewport(commentTargetCaret);
 
-  // 2. Scroll to the TOP of the tall diff block so the tall block itself is partially on screen,
-  // while tallAgent's cursor at the bottom of that same tall block sits offscreen below.
+  // 2. Scroll to the TOP of the tall diff block (expanding its long-code fold if collapsed by default)
+  // so the tall block itself is partially on screen while tallAgent's cursor at the bottom sits offscreen below.
   const scrollRoot = page.locator(".app-message-timeline");
-  await page.locator(`[id="message:${tallRow.messageId}"]`).scrollIntoViewIfNeeded();
+  const tallRowLocator = page.locator(`[id="message:${tallRow.messageId}"]`);
+  await tallRowLocator.scrollIntoViewIfNeeded();
+  const expandCodeBtn = tallRowLocator.getByRole("button", { name: /Show all \d+ lines/i });
+  if (await expandCodeBtn.isVisible().catch(() => false)) {
+    await expandCodeBtn.click();
+  }
   await scrollRoot.evaluate((root, id) => {
     const row = document.getElementById(`message:${id}`);
     if (!row) return;

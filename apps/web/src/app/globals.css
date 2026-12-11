@@ -2557,7 +2557,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
      Space: the dock already says which tab this is. The bar is fixed, so the
      list reserves its height and scrolls under it, edge to edge as the bar
      is: its rows' edges are the screen's. */
-  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-list-pane > .app-material-scroll-viewport {
+  .xmatrix-app.xmatrix-app-shell :is(.app-mobile-channel-list-pane, .app-mobile-page-list-pane) > .app-material-scroll-viewport {
     padding: var(--mobile-topbar-space) 0 0 !important;
     scroll-padding-top: var(--mobile-topbar-space);
   }
@@ -3717,7 +3717,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 
 /* A phone's list screen is a desktop's list column: its tone under the rows. */
 @media (max-width: 767px) {
-  html[data-app-theme="wood"] .xmatrix-app.xmatrix-app-shell .app-mobile-chat-pane.app-mobile-channel-list-pane {
+  html[data-app-theme="wood"] .xmatrix-app.xmatrix-app-shell .app-mobile-chat-pane:is(.app-mobile-channel-list-pane, .app-mobile-page-list-pane) {
     background: var(--app-panel-list) !important;
     color: var(--app-panel-ink);
   }

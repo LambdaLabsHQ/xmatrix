@@ -263,3 +263,13 @@ test("pageDocToMarkdown fast path and per-block WeakMap cache stay identical acr
     assert.ok(!once.includes("&#x20;"));
   }
 });
+
+test("pageDocToMarkdown strips trailing hard_break inside paragraphs and headings without emitting trailing backslash", () => {
+  const docWithTrailingBreak = pageSchema.topNodeType.create(null, [
+    pageSchema.nodes.paragraph.create(null, [
+      pageSchema.text("@codex "),
+      pageSchema.nodes.hard_break.create(),
+    ]),
+  ]);
+  assert.equal(pageDocToMarkdown(docWithTrailingBreak), "@codex\n");
+});

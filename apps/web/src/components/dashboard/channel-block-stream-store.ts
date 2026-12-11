@@ -86,9 +86,10 @@ export interface LocalBlockCommitEntry {
  */
 export function resolveLocalBlockCommitBody(
   localCommit: LocalBlockCommitEntry | undefined,
-  message: { readonly body: string; readonly entityVersion?: number; readonly recalledAt?: string },
+  message: { readonly channelId?: string; readonly body: string; readonly entityVersion?: number; readonly recalledAt?: string },
 ): string | undefined {
   if (!localCommit || message.recalledAt) return undefined;
+  if (localCommit.channelId && message.channelId && localCommit.channelId !== message.channelId) return undefined;
   if (message.body.trim() === localCommit.body.trim()) return undefined;
   if (
     localCommit.entityVersion !== undefined
@@ -255,7 +256,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
 
   function reconcileLocalCommit(message: ChannelMessage, incomingEntity: number): boolean {
     const localCommit = localCommits.get(message.messageId);
-    if (!localCommit) return false;
+    if (!localCommit || localCommit.channelId !== message.channelId) return false;
     const superseded =
       Boolean(message.recalledAt || message.deletedAt)
       || message.body.trim() === localCommit.body.trim()
@@ -263,6 +264,15 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     if (!superseded) return false;
     localCommits.delete(message.messageId);
     return true;
+  }
+
+  function pruneSupersededLocalCommit(message: ChannelMessage): boolean {
+    const incomingEntity = typeof message.entityVersion === "number"
+      && Number.isSafeInteger(message.entityVersion)
+      && message.entityVersion >= 1
+      ? message.entityVersion
+      : 1;
+    return reconcileLocalCommit(message, incomingEntity);
   }
 
   function applyPersistedMessage(message: ChannelMessage, at: number): boolean {
@@ -359,19 +369,41 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     focus(channelId: string | null): void {
       if (channelId === focusedChannelId) return;
       focusedChannelId = channelId;
+      // Preserve local commits recorded for the newly focused channel before
+      // the human WS focus handshake finished (e.g. direct CRDT block edits).
+      const preserved = channelId
+        ? [...localCommits.entries()].filter(([, entry]) => entry.channelId === channelId)
+        : [];
       reset();
+      if (preserved.length > 0) {
+        for (const [blockId, entry] of preserved) localCommits.set(blockId, entry);
+        for (const notify of listeners) notify();
+      }
     },
     clear(): void {
       focusedChannelId = null;
       reset();
     },
     committed(message: ChannelMessage): void {
-      if (focusedChannelId === null || message.channelId !== focusedChannelId) return;
+      if (focusedChannelId === null) {
+        notifyIfChanged(pruneSupersededLocalCommit(message));
+        return;
+      }
+      if (message.channelId !== focusedChannelId) return;
       if (pending.length > 0) flush();
       notifyIfChanged(applyPersistedMessage(message, now()));
     },
     reconcileHistory(channelId: string, messages: readonly ChannelMessage[]): void {
-      if (focusedChannelId === null || channelId !== focusedChannelId || messages.length === 0) return;
+      if (messages.length === 0) return;
+      if (focusedChannelId === null) {
+        let changed = false;
+        for (const message of messages) {
+          if (pruneSupersededLocalCommit(message)) changed = true;
+        }
+        notifyIfChanged(changed);
+        return;
+      }
+      if (channelId !== focusedChannelId) return;
       if (pending.length > 0) flush();
       const at = now();
       let changed = false;
@@ -381,7 +413,8 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       notifyIfChanged(changed);
     },
     recordLocalCommit(input: LocalBlockCommitEntry): void {
-      if (focusedChannelId === null || input.channelId !== focusedChannelId || !input.blockId) return;
+      if (!input.blockId || !input.channelId) return;
+      if (focusedChannelId !== null && input.channelId !== focusedChannelId) return;
       const prev = localCommits.get(input.blockId);
       if (
         prev
