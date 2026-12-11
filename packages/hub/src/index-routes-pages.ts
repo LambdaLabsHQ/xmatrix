@@ -32,7 +32,13 @@ import { tellPageCoWriter } from "./page-co-write-instruction";
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { briefingTimeZone, pageBriefing } from "./page-briefing";
-import { applySpaceDreamProposal, markSpaceDreamProposal, readSpaceDream, triggerSpaceDream } from "./space-dream";
+import {
+  applySpaceDreamProposal,
+  markSpaceDreamProposal,
+  readSpaceDream,
+  setSpaceDreamRulesPage,
+  triggerSpaceDream,
+} from "./space-dream";
 import type { Env } from "./types";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
@@ -502,6 +508,18 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const who = await principal(c);
     if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
     return (await triggerSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: who.id, triggerKind: "manual" })).read;
+  }));
+  app.put(`${base}/overview/dream/rules`, async (c) => run(c, async () => {
+    const [body, who] = [await json(c), await principal(c)];
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    if (body.pageId !== null && typeof body.pageId !== "string") {
+      throw new PageControlError("invalid_request", 400, "pageId must be a string or null");
+    }
+    return setSpaceDreamRulesPage(c.env, {
+      spaceId: c.req.param("spaceId"),
+      userId: who.id,
+      pageId: body.pageId,
+    });
   }));
   app.post(`${base}/overview/dream/:dreamId/proposals/:proposalId/apply`, async (c) => run(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
