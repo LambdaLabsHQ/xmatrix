@@ -4,8 +4,8 @@ import {
   channelDocClampCharSpan,
   channelEditMediaSurfaceState,
   channelEditRowSlotVisible,
-  channelEditSeedFromDisplay,
-  channelEditSurfaceMode,
+  channelEditSeedPlan,
+  channelEditStreamSurfaceMode,
 } from "@xmatrix/core-mbt";
 import {
   memo,
@@ -842,29 +842,34 @@ export const MessageRow = memo(function MessageRow({
   }
 
   const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
-    // Clicking an actively streaming block MUST NEVER interrupt the stream or open an
-    // editor with empty/stale `message.body`.
-    if (!message.messageId || isActivelyStreaming) return;
-    // Only persisted DO overlays or remote human drafts seed the editor; unclosed AI
-    // stream previews are display-only projections and never reach this path.
-    const authoritativePersistedBody = persistedStreamOverlayBody;
+    if (!message.messageId) return;
+    // Z3-proved edit-entry seed & baseline plan (`channel_edit_seed_plan`):
+    // refuses active streams unconditionally and preserves persisted DO overlays
+    // as clean baselines (`initialDirty = false`) ahead of `historyBook`.
     const authoritativeSeedRaw =
-      authoritativePersistedBody
+      persistedStreamOverlayBody
       ?? (remoteEditDraft ? remoteEditDraft.draft.body : undefined)
       ?? optimisticCrdtBody
       ?? message.body;
     const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
-    const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || authoritativePersistedBody !== undefined),
-      editSeedBody !== message.body,
-    );
-    const seedBaselineBody = authoritativePersistedBody !== undefined ? editSeedBody : message.body;
-    onRequestLiveEdit?.(
-      message.messageId,
-      caret,
-      seedFromDisplay ? editSeedBody : undefined,
-      seedFromDisplay ? seedBaselineBody : undefined,
-    );
+    const seedPlan = channelEditSeedPlan({
+      isWritingNew: writing,
+      isStreamActive: blockStreamProjection.streaming,
+      isSmoothDraining: unifiedStream.advancing,
+      hasPersistedOverlay: persistedStreamOverlayBody !== undefined,
+      hasRemoteDraft: Boolean(remoteEditDraft),
+      seedDiffersFromHistory: editSeedBody !== message.body,
+    });
+    if (seedPlan === "block_entry_streaming") return;
+    if (seedPlan === "seed_from_persisted_overlay") {
+      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, editSeedBody);
+      return;
+    }
+    if (seedPlan === "seed_from_remote_draft") {
+      onRequestLiveEdit?.(message.messageId, caret, editSeedBody, message.body);
+      return;
+    }
+    onRequestLiveEdit?.(message.messageId, caret);
   };
 
   const requestEdit = () => {
@@ -1240,9 +1245,8 @@ export const MessageRow = memo(function MessageRow({
   // Once a block is already open in edit mode, never forcibly unmount the editor
   // because an Agent attached liveWork/activity or an outbound pending flag flickered.
   // Conversely, an actively streaming block that was NOT already open in edit mode
-  // MUST stay on the Read streaming projection rather than mounting an empty/stale editor.
-  // Never unmount Read mode into a collapsed loading stub while the editor chunk loads
-  // (proved in `channel_edit_surface_mode`).
+  // MUST stay on the Read streaming projection rather than mounting an empty/stale editor
+  // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
     liveEditActive
     && isJoined
@@ -1250,15 +1254,21 @@ export const MessageRow = memo(function MessageRow({
     && !recalled
     && !hasCardBody
     && !message.isEvent
-    && message.messageId
-    && (!isActivelyStreaming || wasEditingRef.current),
+    && message.messageId,
   );
+  const editing = channelEditStreamSurfaceMode({
+    editRequested,
+    editorChunkReady,
+    isWritingNew: writing,
+    isStreamActive: blockStreamProjection.streaming,
+    isSmoothDraining: unifiedStream.advancing,
+    wasAlreadyEditing: wasEditingRef.current,
+  }) === "edit";
   useEffect(() => {
-    if (editRequested && !editorChunkReady) {
+    if (editRequested && !editorChunkReady && (!isActivelyStreaming || wasEditingRef.current)) {
       void preloadLiveBlockEditor();
     }
-  }, [editRequested, editorChunkReady]);
-  const editing = channelEditSurfaceMode(editRequested, editorChunkReady) === "edit";
+  }, [editRequested, editorChunkReady, isActivelyStreaming]);
   wasEditingRef.current = editing;
   useEffect(() => {
     if (liveEditActive && !editing && isActivelyStreaming && message.messageId) {
