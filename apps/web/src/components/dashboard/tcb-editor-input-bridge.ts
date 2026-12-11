@@ -491,6 +491,7 @@ export function sealKernelTransaction(tr: Transaction): Transaction {
 // ============================================================================
 
 export interface TrustedDomEnvelope {
+  readonly txToken: number;
   readonly inputType: string;
   readonly data: string | null;
   readonly preEditText: string;
@@ -500,7 +501,7 @@ export interface TrustedDomEnvelope {
 
 export interface DomBridgeCallbacks {
   readonly readAuthoritativeText: () => string;
-  readonly applyTrustedInsert: (from: number, to: number, text: string) => void;
+  readonly applyTrustedInsert: (from: number, to: number, text: string, txToken: number) => void;
   readonly applyHistoryIntent: (direction: "undo" | "redo") => void;
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
@@ -510,6 +511,7 @@ export interface DomBridgeCallbacks {
 export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
   readonly markTransactionApplied: () => void;
+  readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
     readonly accepted: boolean;
     readonly tampered: boolean;
@@ -518,11 +520,14 @@ export interface DomEnvelopeController {
   readonly destroy: () => void;
 }
 
+let nextDomTxToken = 1;
+
 /**
  * Thin imperative DOM adapter: captures browser events on `dom`, delegates EVERY
- * decision to the pure reducer `reduceImeEnvelope`, and detects mid-input DOM
- * tampering so rogue DOM mutations never enter `NativeInput` while real user
- * keystrokes/IME text remain preserved.
+ * decision to the pure reducer `reduceImeEnvelope`, tracks exact transaction-level
+ * application tokens (`txToken`) for idempotent dedup (never peeking at adjacent
+ * characters), and detects mid-input DOM tampering so rogue DOM mutations never
+ * enter `NativeInput` while real user keystrokes/IME text remain preserved.
  */
 export function attachTcbDomInputEnvelope(
   dom: HTMLElement,
@@ -530,11 +535,29 @@ export function attachTcbDomInputEnvelope(
 ): DomEnvelopeController {
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
+  let lastImeSessionTxToken: number | null = null;
+  const appliedTxTokens = new Set<number>();
+
+  function recordAppliedToken(txToken: number) {
+    appliedTxTokens.add(txToken);
+    if (appliedTxTokens.size > 128) {
+      const oldest = appliedTxTokens.values().next().value;
+      if (oldest !== undefined) appliedTxTokens.delete(oldest);
+    }
+  }
+
+  function applyInsertOnce(from: number, to: number, text: string, txToken: number) {
+    if (appliedTxTokens.has(txToken)) return;
+    recordAppliedToken(txToken);
+    callbacks.applyTrustedInsert(from, to, text, txToken);
+  }
 
   function runEffects(effects: readonly ImeEffect[]) {
     for (const effect of effects) {
       if (effect.kind === "emit_authored_insert") {
-        callbacks.applyTrustedInsert(effect.from, effect.to, effect.text);
+        const txToken = lastImeSessionTxToken ?? nextDomTxToken++;
+        lastImeSessionTxToken = null;
+        applyInsertOnce(effect.from, effect.to, effect.text, txToken);
       } else if (effect.kind === "emit_history_intent") {
         callbacks.applyHistoryIntent(effect.direction);
       }
@@ -560,6 +583,9 @@ export function attachTcbDomInputEnvelope(
   }
 
   const onCompositionStart = (e: CompositionEvent) => {
+    if (e.isTrusted) {
+      lastImeSessionTxToken = nextDomTxToken++;
+    }
     const sel = currentSelectionOffsets();
     const res = reduceImeEnvelope(imeState, {
       kind: "composition_start",
@@ -670,6 +696,7 @@ export function attachTcbDomInputEnvelope(
 
     if (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste") {
       const captured: TrustedDomEnvelope = {
+        txToken: nextDomTxToken++,
         inputType: e.inputType,
         data: e.data,
         preEditText: callbacks.readAuthoritativeText(),
@@ -681,6 +708,7 @@ export function attachTcbDomInputEnvelope(
       // so a later Undo/Backspace/unmount NEVER replays an already-consumed envelope.
       Promise.resolve().then(() => {
         if (lastTrustedEnvelope === captured && callbacks.readAuthoritativeText() !== captured.preEditText) {
+          recordAppliedToken(captured.txToken);
           lastTrustedEnvelope = null;
         }
       });
@@ -774,8 +802,16 @@ export function attachTcbDomInputEnvelope(
   return {
     getImeState: () => imeState,
     markTransactionApplied() {
-      lastTrustedEnvelope = null;
+      if (lastTrustedEnvelope) {
+        recordAppliedToken(lastTrustedEnvelope.txToken);
+        lastTrustedEnvelope = null;
+      }
+      if (lastImeSessionTxToken !== null && imeState.core.phase !== "composing") {
+        recordAppliedToken(lastImeSessionTxToken);
+        lastImeSessionTxToken = null;
+      }
     },
+    isTransactionApplied: (txToken: number) => appliedTxTokens.has(txToken),
     verifyDomBatchOrRecover(observedDomText: string) {
       const env = lastTrustedEnvelope;
       lastTrustedEnvelope = null;
@@ -787,7 +823,7 @@ export function attachTcbDomInputEnvelope(
         return { accepted: true, tampered: false, resultingText: authText };
       }
 
-      if (!env) {
+      if (!env || appliedTxTokens.has(env.txToken)) {
         callbacks.onTamperRejected?.({ expected: authText, observed: observedDomText });
         callbacks.reconcileDomFromAuthoritative(authText);
         return { accepted: false, tampered: true, resultingText: authText };
@@ -800,7 +836,7 @@ export function attachTcbDomInputEnvelope(
         + env.preEditText.slice(env.selectionEnd);
 
       if (observedDomText === expectedText) {
-        callbacks.applyTrustedInsert(env.selectionStart, env.selectionEnd, insertStr);
+        applyInsertOnce(env.selectionStart, env.selectionEnd, insertStr, env.txToken);
         return { accepted: true, tampered: false, resultingText: expectedText };
       }
 
@@ -808,7 +844,7 @@ export function attachTcbDomInputEnvelope(
       // mutated DOM nodes before DOMObserver flushed): reject the polluted batch,
       // preserve the user's real trusted beforeinput payload, and restore DOM from kernel!
       callbacks.onTamperRejected?.({ expected: expectedText, observed: observedDomText });
-      callbacks.applyTrustedInsert(env.selectionStart, env.selectionEnd, insertStr);
+      applyInsertOnce(env.selectionStart, env.selectionEnd, insertStr, env.txToken);
       callbacks.reconcileDomFromAuthoritative(expectedText);
       return { accepted: false, tampered: true, resultingText: expectedText };
     },

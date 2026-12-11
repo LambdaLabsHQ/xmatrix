@@ -3638,10 +3638,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
       applyTrustedInsert: (from, to, text) => {
         if (view.isDestroyed || text.length === 0) return;
-        // Only apply if ProseMirror has not already absorbed the exact edit from native input.
-        const docText = view.state.doc.textContent;
-        const expectedSlice = docText.slice(from, from + text.length);
-        if (expectedSlice === text) return;
+        // Dedup is enforced by transaction identity (`txToken`) inside `attachTcbDomInputEnvelope`,
+        // NEVER by peeking at adjacent characters (so inserting a duplicate "字" at `a|字z` produces `a字字z`).
         const selFrom = view.state.selection.from;
         const pmFrom = from === to && flatTextOffsetOfProseMirrorPos(view.state.doc, selFrom) === from
           ? selFrom

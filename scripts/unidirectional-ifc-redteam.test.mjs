@@ -997,6 +997,113 @@ test("Multi-paragraph ProseMirror recovery maps flat text offset inside paragrap
   assert.deepEqual(paragraphs, ["abc", "x字yz"], "must insert '字' after 'x' in paragraph 2 without creating a third paragraph");
 });
 
+test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while applying an already-applied transaction only once (Codex #70)", () => {
+  const { EditorState, TextSelection } = webRequire("prosemirror-state");
+  const { Schema } = webRequire("prosemirror-model");
+  const {
+    attachTcbDomInputEnvelope,
+    createTcbInputGuardPlugin,
+    flatTextOffsetOfProseMirrorPos,
+    proseMirrorPosOfFlatTextOffset,
+    sealKernelTransaction,
+  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "paragraph+" },
+      paragraph: { content: "text*", toDOM: () => ["p", 0] },
+      text: {},
+    },
+  });
+  let state = EditorState.create({
+    schema,
+    doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("a字z")])]),
+    plugins: [createTcbInputGuardPlugin()],
+  });
+  // Caret at `a|字z` (ProseMirror pos 2 -> flat offset 1)
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
+
+  const listeners = new Map();
+  const fakeDom = {
+    textContent: "a字z",
+    contains: () => true,
+    ownerDocument: {
+      defaultView: {
+        getSelection: () => ({
+          rangeCount: 1,
+          getRangeAt: () => ({ startContainer: {}, startOffset: 1, endContainer: {}, endOffset: 1 }),
+        }),
+      },
+      createRange: () => ({
+        selectNodeContents: () => {},
+        setEnd: () => {},
+        toString: () => "a",
+      }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+  };
+
+  let applyCount = 0;
+  const ctrl = attachTcbDomInputEnvelope(fakeDom, {
+    readAuthoritativeText: () => state.doc.textContent,
+    applyTrustedInsert(from, to, text) {
+      applyCount += 1;
+      const selFrom = state.selection.from;
+      const pmFrom = from === to && flatTextOffsetOfProseMirrorPos(state.doc, selFrom) === from
+        ? selFrom
+        : proseMirrorPosOfFlatTextOffset(state.doc, from);
+      const pmTo = to === from ? pmFrom : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(state.doc, to));
+      state = state.apply(sealKernelTransaction(state.tr.insertText(text, pmFrom, pmTo)));
+      fakeDom.textContent = state.doc.textContent;
+    },
+    applyHistoryIntent: () => {},
+    reconcileDomFromAuthoritative(t) {
+      fakeDom.textContent = t;
+    },
+  });
+
+  // Case A: Unapplied duplicate char '字' at `a|字z` MUST be inserted -> `a字字z` (NOT skipped because right char is also '字'!)
+  listeners.get("beforeinput")({
+    isTrusted: true,
+    isComposing: false,
+    inputType: "insertText",
+    data: "字",
+    cancelable: true,
+    preventDefault: () => {},
+  });
+  fakeDom.textContent = "a字字z";
+  const res1 = ctrl.verifyDomBatchOrRecover(fakeDom.textContent);
+  assert.equal(res1.accepted, true);
+  assert.equal(state.doc.textContent, "a字字z", "duplicate char '字' at a|字z must produce a字字z");
+  assert.equal(applyCount, 1);
+
+  // Case B: Next '字' IS already applied by ProseMirror (`dispatchTransaction` calls `markTransactionApplied()`) ->
+  //         subsequent recovery call MUST NOT apply it a second time!
+  listeners.get("beforeinput")({
+    isTrusted: true,
+    isComposing: false,
+    inputType: "insertText",
+    data: "字",
+    cancelable: true,
+    preventDefault: () => {},
+  });
+  state = state.apply(sealKernelTransaction(state.tr.insertText("字", 2, 2)));
+  fakeDom.textContent = state.doc.textContent;
+  ctrl.markTransactionApplied();
+  const res2 = ctrl.verifyDomBatchOrRecover(fakeDom.textContent);
+  assert.equal(res2.accepted, true);
+  assert.equal(state.doc.textContent, "a字字字z", "already-applied transaction must apply exactly once");
+  assert.equal(applyCount, 1, "already-applied transaction must not re-enter applyTrustedInsert");
+  ctrl.destroy();
+});
+
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {
   const { attachTcbDomInputEnvelope } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
@@ -1110,8 +1217,6 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
           readAuthoritativeText: () => view.state.doc.textContent,
           applyTrustedInsert: (from, to, text) => {
             if (!text) return;
-            const cur = view.state.doc.textContent;
-            if (cur.slice(from, from + text.length) === text) return;
             view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, from + 1, to + 1)));
           },
           applyHistoryIntent: () => {
