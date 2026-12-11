@@ -834,21 +834,32 @@ export const MessageRow = memo(function MessageRow({
     } catch { /* row-level unavailable state remains visible */ }
   }
 
-  const requestEdit = () => {
+  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
     if (!message.messageId) return;
-    const editSeedBody = blockStreamView
-      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
-      : displayBody;
+    // Unclosed AI stream previews (`blockStreamView?.streaming === true`) are strictly
+    // display-only projections and MUST NEVER seed the Human editor as initialBody/dirty text.
+    const persistedStreamView = blockStreamView && !blockStreamView.streaming ? blockStreamView : undefined;
+    const authoritativeSeedRaw =
+      persistedStreamView?.text
+      ?? blockStreamHandoffBody
+      ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+      ?? optimisticCrdtBody
+      ?? message.body;
+    const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || blockStreamView !== undefined),
+      Boolean(remoteEditDraft || persistedStreamView !== undefined),
       editSeedBody !== message.body,
     );
     onRequestLiveEdit?.(
       message.messageId,
-      { kind: "end" },
+      caret,
       seedFromDisplay ? editSeedBody : undefined,
       seedFromDisplay ? message.body : undefined,
     );
+  };
+
+  const requestEdit = () => {
+    openLiveEditAt({ kind: "end" });
   };
   const cancelEdit = () => {
     onCancelLiveEdit?.(message.messageId);
@@ -1280,19 +1291,7 @@ export const MessageRow = memo(function MessageRow({
       || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
     ) return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
-    const editSeedBody = blockStreamView
-      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
-      : displayBody;
-    const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || blockStreamView !== undefined),
-      editSeedBody !== message.body,
-    );
-    onRequestLiveEdit?.(
-      message.messageId,
-      { kind: "coords", left: event.clientX, top: event.clientY },
-      seedFromDisplay ? editSeedBody : undefined,
-      seedFromDisplay ? message.body : undefined,
-    );
+    openLiveEditAt({ kind: "coords", left: event.clientX, top: event.clientY });
   };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
@@ -2053,7 +2052,11 @@ export const MessageRow = memo(function MessageRow({
                       // failure returned, durably preserve the rejected draft and reopen the editor
                       // so unsaved text (including new typing mixed with settled recoveryOpIds) is never lost.
                       if (shouldCloseEditor && message.messageId) {
-                        const { settledRecoveryOpIds: settledIds, rejectedIncomingBody } = extractRejectedEditDetails(err);
+                        const {
+                          settledRecoveryOpIds: settledIds,
+                          rejectedIncomingBody,
+                          currentBody,
+                        } = extractRejectedEditDetails(err);
                         preserveRejectedEditDraft(
                           {
                             userId: viewerUserId || "me",
@@ -2062,6 +2065,7 @@ export const MessageRow = memo(function MessageRow({
                           },
                           {
                             text: rejectedIncomingBody ?? effectiveBody,
+                            currentBody: currentBody ?? message.body,
                             ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
                           },
                         );

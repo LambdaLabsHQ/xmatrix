@@ -1130,57 +1130,6 @@ export function collaboratorBirthplaceEditDispatch(i: {
   };
 }
 
-const BIRTHPLACE_STOP_OUTCOMES = [
-  "keep_unchanged",
-  "edit_remove_declaration",
-  "edit_strip_empty_fence",
-] as const;
-export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
-
-/**
- * Z3-proved surgical stop outcome classifier for a birthplace block:
- * removing a collaborator NEVER deletes the host document block — it only
- * removes the target declaration span (or empty ` ```collaborators ` fence) in place.
- */
-export function collaboratorBirthplaceStopOutcome(i: {
-  readonly targetFound: boolean;
-  readonly isCollaboratorFence: boolean;
-  readonly hasRemainingDeclarations: boolean;
-}): BirthplaceStopOutcome {
-  const code = mbt.collaborator_birthplace_stop_outcome(
-    i.targetFound,
-    i.isCollaboratorFence,
-    i.hasRemainingDeclarations,
-  ) as number;
-  return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
-}
-
-const BIRTHPLACE_TARGET_MATCHES = [
-  "none",
-  "bound_ordinal",
-  "unbound_selection",
-  "unbound_unique_agent",
-] as const;
-export type BirthplaceTargetMatch = (typeof BIRTHPLACE_TARGET_MATCHES)[number];
-
-/**
- * Z3-proved anchor precedence inside a birthplace block:
- * an exact bound `:N` ordinal ALWAYS wins over positional `selectionIndex`
- * or unique unbound agent fallback.
- */
-export function collaboratorBirthplaceTargetMatch(i: {
-  readonly hasExactOrdinal: boolean;
-  readonly hasUnboundSelection: boolean;
-  readonly hasUniqueUnboundAgent: boolean;
-}): BirthplaceTargetMatch {
-  const code = mbt.collaborator_birthplace_target_match(
-    i.hasExactOrdinal,
-    i.hasUnboundSelection,
-    i.hasUniqueUnboundAgent,
-  ) as number;
-  return BIRTHPLACE_TARGET_MATCHES[code] ?? "none";
-}
-
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
 
 const PROBLEM_SURFACE_PRIMARY_KINDS = [
@@ -1714,24 +1663,6 @@ export const hasTrailingHandoffIncomplete = (text: string): boolean =>
 
 export const findTrailingConditionSummonField = (text: string): string | null =>
   text && text.includes(":") ? sliceScanBounds(text, mbt.find_trailing_condition_summon_field) : null;
-
-export function parseStoppedCollaboratorComment(line: string): {
-  readonly indent: string;
-  readonly body: string;
-} | null {
-  if (!line || !line.includes("#")) return null;
-  const raw = mbt.parse_stopped_collaborator_comment(toUtf16Codes(line)) as {
-    matched: boolean;
-    indent_end: number;
-    body_start: number;
-    body_end: number;
-  };
-  if (!raw.matched) return null;
-  return {
-    indent: line.slice(0, raw.indent_end),
-    body: line.slice(raw.body_start, raw.body_end),
-  };
-}
 
 // --- 31. Wide-table horizontal scrollport, short-cell width & local cursor clip/layout ---
 

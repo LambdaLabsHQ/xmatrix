@@ -2146,7 +2146,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             dismissAndClose();
           }
         } catch (error: unknown) {
-          const { settledRecoveryOpIds: settledIds, rejectedIncomingBody } = extractRejectedEditDetails(error);
+          const {
+            settledRecoveryOpIds: settledIds,
+            rejectedIncomingBody,
+            currentBody,
+          } = extractRejectedEditDetails(error);
           if (settledIds.length > 0) {
             tcbDomEnvelope?.confirmOrphanedPendingCommitted(settledIds);
           }
@@ -2155,6 +2159,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               resolveOrphanedScope(),
               {
                 text: rejectedIncomingBody ?? wireBody,
+                currentBody: currentBody ?? lastConfirmedServerBody,
                 ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
               },
             );
@@ -3892,6 +3897,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             return;
           }
           if (event.type === "error") {
+            if (event.settledRecoveryOpIds && event.settledRecoveryOpIds.length > 0) {
+              tcbDomEnvelope?.confirmOrphanedPendingCommitted(event.settledRecoveryOpIds);
+            }
+            if (event.rejectedIncomingBody) {
+              preserveRejectedEditDraft(resolveOrphanedScope(), {
+                text: event.rejectedIncomingBody,
+                ...(event.currentBody !== undefined ? { currentBody: event.currentBody } : {}),
+                ...(event.settledRecoveryOpIds?.length ? { settledRecoveryOpIds: event.settledRecoveryOpIds } : {}),
+              });
+              setOrphanedPending([...orphanedPendingStore.load()]);
+            }
             if (!crdtAttached) {
               crdtFallback = true;
               view.dom.dataset.liveBlockCrdt = "fallback";

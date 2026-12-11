@@ -692,7 +692,7 @@ export class ChannelBlockDoHost {
       const result = await loaded.closeAgentStream({
         ownerId: payload.ownerId,
         ...(typeof payload.finalBody === "string" ? { finalBody: payload.finalBody } : {}),
-        commitStream: async ({ isCreate, convergedBody, placement }) => {
+        commitStream: async ({ isCreate, convergedBody, baseBody, placement }) => {
           if (isCreate) {
             if (!payload.createCommand) {
               throw Object.assign(new Error("Missing createCommand for unpersisted block close"), { code: "invalid_payload" });
@@ -794,6 +794,7 @@ export class ChannelBlockDoHost {
           const { baseBody: _ignoredBase, ...restEdit } = payload.editCommand;
           const committed = await channelMessageCommand(this.env, payload.channelId!, "edit-message", {
             ...restEdit,
+            baseBody,
             body: convergedBody,
             skipYjsSync: true,
           });

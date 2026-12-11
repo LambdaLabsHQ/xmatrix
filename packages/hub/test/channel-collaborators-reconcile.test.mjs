@@ -262,17 +262,19 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
   ]);
 });
 
-test("Phase 2 (#110-4): Hub does NOT auto-rewrite user message bodies on launch backfill or Agent connect", async () => {
+test("Phase 2 (#110-4 + #115-4): Hub does NOT auto-rewrite user message bodies on launch backfill, Agent connect, or lifecycle API port", async () => {
   const { readFileSync } = await import("node:fs");
   const { resolve } = await import("node:path");
   const hubSrcDir = resolve(import.meta.dirname, "../src");
   const channelMessagesSrc = readFileSync(resolve(hubSrcDir, "channel-messages.ts"), "utf8");
   const postCommitSrc = readFileSync(resolve(hubSrcDir, "product-message-post-commit.ts"), "utf8");
   const instancePortSrc = readFileSync(resolve(hubSrcDir, "runtime-transport/postgres-agent-instance-port.ts"), "utf8");
+  const reconcileSrc = readFileSync(resolve(hubSrcDir, "channel-collaborators-reconcile.ts"), "utf8");
 
   assert.equal(channelMessagesSrc.includes("backfillBirthplaceLaunchConditionsFromPrepared"), false);
   assert.equal(postCommitSrc.includes("backfillBirthplaceLaunchConditionsFromPrepared"), false);
   assert.equal(instancePortSrc.includes("bindBirthplaceInstanceOnConnect"), false);
+  assert.equal(reconcileSrc.includes("async syncBirthplace("), false);
 });
 
 test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, handoff, and reconfigure declaratively", async () => {

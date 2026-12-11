@@ -492,3 +492,64 @@ test("Phase 2 (#110-1): Human blur flush during open Agent append stream NEVER p
   assert.equal(h.session.currentMarkdown(), "User body + human edit");
   h.replicaDoc.destroy();
 });
+
+test("Phase 2 (#115-1): Human saves first (dirty=false), Agent closes append/replace stream without clobbering saved Human text", async () => {
+  // 1) Append stream: Human edits & SAVES (`dirty === false`) before Agent closes append stream.
+  const h1 = createStreamSession({ initialBody: "First paragraph.", initialVersion: 1 });
+  await h1.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  h1.attachReplica();
+  h1.session.openAgentStream({
+    ownerId: "chan-stream:append",
+    authorLabel: "codex:1",
+    mode: "append",
+    initialText: "Agent paragraph.",
+  });
+  await syncReplicaInsert(h1, 0, "Human changed: ");
+  await h1.session.flush({ principal: { id: "user-1", label: "Daniel" }, notifyAgents: true, reason: "blur" });
+  assert.equal(h1.session.hasPendingEdits, false);
+  assert.equal(h1.session.currentMarkdown(), "Human changed: First paragraph.");
+
+  let appendCommitArgs = null;
+  const closedAppend = await h1.session.closeAgentStream({
+    ownerId: "chan-stream:append",
+    finalBody: "Agent paragraph.",
+    commitStream: async (args) => {
+      appendCommitArgs = args;
+      return { entityVersion: 3, body: args.convergedBody };
+    },
+  });
+  assert.equal(closedAppend.ok, true);
+  assert.equal(appendCommitArgs.baseBody, "Human changed: First paragraph.");
+  assert.equal(appendCommitArgs.convergedBody, "Human changed: First paragraph.\n\nAgent paragraph.");
+  h1.replicaDoc.destroy();
+
+  // 2) Replace stream overlapping the SAME paragraph Human already saved -> fails closed with edit_conflict_unmerged!
+  const h2 = createStreamSession({ initialBody: "First paragraph.", initialVersion: 1 });
+  await h2.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  h2.attachReplica();
+  h2.session.openAgentStream({
+    ownerId: "chan-stream:replace",
+    authorLabel: "codex:1",
+    mode: "replace",
+    baseBody: "First paragraph.",
+    initialText: "Agent rewrote first paragraph.",
+  });
+  await syncReplicaInsert(h2, 0, "Human changed: ");
+  await h2.session.flush({ principal: { id: "user-1", label: "Daniel" }, notifyAgents: true, reason: "blur" });
+  assert.equal(h2.session.hasPendingEdits, false);
+
+  let replaceCommitCalls = 0;
+  const closedOverlap = await h2.session.closeAgentStream({
+    ownerId: "chan-stream:replace",
+    finalBody: "Agent rewrote first paragraph.",
+    commitStream: async (args) => {
+      replaceCommitCalls += 1;
+      return { entityVersion: 3, body: args.convergedBody };
+    },
+  });
+  assert.equal(closedOverlap.ok, false);
+  assert.equal(closedOverlap.code, "edit_conflict_unmerged");
+  assert.equal(replaceCommitCalls, 0, "overlapping stale Agent replace must not overwrite saved Human edit");
+  assert.equal(h2.session.currentMarkdown(), "Human changed: First paragraph.");
+  h2.replicaDoc.destroy();
+});

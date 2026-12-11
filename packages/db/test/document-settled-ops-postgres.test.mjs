@@ -68,7 +68,6 @@ integration("Phase 2 document_settled_ops: atomic commit, 409 rollback, duplicat
   );
 
   const db = createAuthorityDatabase({ connectionString: url.toString(), shardId: "shard-0" });
-  t.after(() => db.close());
   const repo = new PostgresMessageRepository(db);
   const settledOpsRepo = new PostgresDocumentSettledOpsRepository(db);
   const owner = { kind: "user", id: ownerId };

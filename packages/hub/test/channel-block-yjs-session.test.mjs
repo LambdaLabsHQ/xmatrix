@@ -1792,3 +1792,83 @@ test("Phase 2 ChannelBlockDoHost self-reloads dormant dirty state on 0-socket on
     peer.destroy();
   }
 });
+
+test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnect never bypasses opId dedup, and transient failure preserves recoveryOpIds across alarm", async () => {
+  // 1) Authoritative body is "a字bc"; client flushes "a字字bc" with settled recoveryOpId -> 409 -> immediate disconnect.
+  const settledOps = new Set(["orph-1"]);
+  let authoritativeBody = "a字bc";
+  let commitAttempts = 0;
+  const h = createHarness({
+    initialBody: authoritativeBody,
+    initialVersion: 2,
+    onCommit: async (input) => {
+      commitAttempts += 1;
+      const dupes = (input.recoveryOpIds ?? []).filter((id) => settledOps.has(id));
+      if (dupes.length > 0) {
+        throw Object.assign(new Error("Recovery operation was already settled"), {
+          code: "recovery_op_already_settled",
+          status: 409,
+          details: { settledRecoveryOpIds: dupes, currentBody: authoritativeBody },
+        });
+      }
+      authoritativeBody = input.body;
+      return { entityVersion: 3, editedAt: "2026-12-11T04:25:00.000Z", body: input.body };
+    },
+  });
+  const peer = makeYjsPeer("c-dup-disc", { id: "u-daniel", label: "Daniel" });
+  await h.join(peer);
+  await h.session.receive(peer.id, replacePeerMarkdown(peer, "a字字bc"));
+  await h.session.receive(
+    peer.id,
+    encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1"] }),
+  );
+  // Immediately disconnect last client after 409!
+  await h.session.disconnect(peer.id);
+  h.peers.delete(peer.id);
+  peer.destroy();
+
+  assert.equal(commitAttempts, 1, "immediate disconnect after 409 must NOT re-submit rejected duplicate with empty recoveryOpIds");
+  assert.equal(authoritativeBody, "a字bc", "authoritative body must remain a字bc, never a字字bc");
+  const errNotice = [...peer.notices].reverse().find((n) => n.type === "error");
+  assert.equal(errNotice?.code, "recovery_op_already_settled");
+  assert.deepEqual(errNotice?.settledRecoveryOpIds, ["orph-1"]);
+  assert.equal(errNotice?.rejectedIncomingBody, "a字字bc");
+  assert.equal(errNotice?.currentBody, "a字bc");
+
+  // 2) Transient 503 failure keeps pendingRecoveryOpIds in persisted DO snapshot so disconnect/alarm retry STILL carries them!
+  const retryInputs = [];
+  let retryAttempt = 0;
+  const hRetry = createHarness({
+    initialBody: "a字bc",
+    initialVersion: 2,
+    onCommit: async (input) => {
+      retryInputs.push(input);
+      retryAttempt += 1;
+      if (retryAttempt === 1) {
+        throw Object.assign(new Error("postgres_unavailable"), { code: "postgres_unavailable", status: 503 });
+      }
+      throw Object.assign(new Error("Recovery operation was already settled"), {
+        code: "recovery_op_already_settled",
+        status: 409,
+        details: { settledRecoveryOpIds: ["orph-1"], currentBody: "a字bc" },
+      });
+    },
+  });
+  const peer2 = makeYjsPeer("c-503-disc", { id: "u-daniel", label: "Daniel" });
+  await hRetry.join(peer2);
+  await hRetry.session.receive(peer2.id, replacePeerMarkdown(peer2, "a字字bc"));
+  await hRetry.session.receive(
+    peer2.id,
+    encodeFlushFrame({ notifyAgents: true, reason: "pause", recoveryOpIds: ["orph-1"] }),
+  );
+  assert.deepEqual(hRetry.persisted?.pendingRecoveryOpIds, ["orph-1"]);
+  // Simulate DO hibernation + reload + disconnect flush: recoveryOpIds MUST survive and still be sent!
+  const snap = hRetry.persisted;
+  hRetry.session.hibernate();
+  await hRetry.session.ensureLoaded(peer2.principal, snap);
+  hRetry.session.connect({ id: peer2.id, principal: peer2.principal, canEdit: true }, { resumed: true });
+  await hRetry.session.disconnect(peer2.id);
+  peer2.destroy();
+  assert.equal(retryInputs.length, 2);
+  assert.deepEqual(retryInputs[1].recoveryOpIds, ["orph-1"], "disconnect retry after hibernation must still carry pendingRecoveryOpIds");
+});

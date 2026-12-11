@@ -86,6 +86,9 @@ export type ChannelBlockYjsNotice =
       readonly type: "error";
       readonly code: string;
       readonly message: string;
+      readonly settledRecoveryOpIds?: readonly string[];
+      readonly rejectedIncomingBody?: string;
+      readonly currentBody?: string;
     };
 
 export function channelBlockYjsSocketPath(channelId: string, blockId: string): string {

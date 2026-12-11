@@ -114,6 +114,7 @@ export interface ChannelBlockPersistedState {
   readonly unnotifiedCommit?: boolean;
   readonly crdtEpoch?: string;
   readonly lastEditor?: ChannelBlockSessionPrincipal;
+  readonly pendingRecoveryOpIds?: readonly string[];
 }
 
 export interface ChannelBlockExternalEditInput {
@@ -224,6 +225,7 @@ export class ChannelBlockSession {
   private unnotifiedCommit = false;
   private editEpoch = 0;
   private lastEditor: ChannelBlockSessionPrincipal | undefined;
+  private pendingRecoveryOpIds: string[] = [];
   private loading: Promise<void> | null = null;
   private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
   private persisting: Promise<void> | null = null;
@@ -329,6 +331,9 @@ export class ChannelBlockSession {
           this.dirty = persisted.dirty;
           this.unnotifiedCommit = persisted.unnotifiedCommit === true || this.lastNotifiedBody !== this.committedBody;
           this.lastEditor = persisted.lastEditor;
+          this.pendingRecoveryOpIds = Array.isArray(persisted.pendingRecoveryOpIds)
+            ? [...new Set(persisted.pendingRecoveryOpIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0))]
+            : [];
         } else {
           const head = prefetchedHead ?? await this.ports.loadBlock(principal!);
           const normalized = normalizeBlockBody(head.body);
@@ -342,6 +347,7 @@ export class ChannelBlockSession {
           this.dirty = false;
           this.unnotifiedCommit = false;
           this.lastEditor = undefined;
+          this.pendingRecoveryOpIds = [];
         }
 
         const onUpdate = (update: Uint8Array, origin: unknown) => {
@@ -589,27 +595,40 @@ export class ChannelBlockSession {
       let safeLocalForCommit = this.committedBody;
       if (!isCreate) {
         // Because AI stream previews never enter `this.fragment`, `safeLocalForCommit`
-        // contains strictly pure Human edits (0 bytes of unclosed AI draft).
+        // contains strictly pure Human edits — including BOTH live dirty edits AND
+        // edits the Human already flushed to PG (`this.dirty === false`) while the
+        // Agent stream was open. Never gate on `this.dirty`!
         safeLocalForCommit = this.computeSafeLocalBody(targetAgentBody);
-        const humanHasOwnDelta =
-          this.dirty && safeLocalForCommit !== this.committedBody && safeLocalForCommit !== stream.baseBody;
-        convergedBody = humanHasOwnDelta
-          ? normalizeBlockBody(
-              mergePageConverging(
-                `${stream.baseBody}\n`,
-                `${safeLocalForCommit}\n`,
-                `${targetAgentBody}\n`,
-                "ours",
-              ).text,
-            )
-          : targetAgentBody;
+        const humanMovedPastBase = safeLocalForCommit !== stream.baseBody;
+        if (humanMovedPastBase) {
+          if (stream.mode === "append") {
+            convergedBody = this.computeAgentStreamBody("append", safeLocalForCommit, finalStreamedText);
+          } else {
+            const merged = mergePageConverging(
+              `${stream.baseBody}\n`,
+              `${safeLocalForCommit}\n`,
+              `${targetAgentBody}\n`,
+              "ours",
+            );
+            if (merged.overlaps > 0) {
+              const rollbackFrame = this.rollbackActiveAgentStream();
+              return {
+                ok: false,
+                code: "edit_conflict_unmerged",
+                error: "Concurrent edit conflicted with Agent stream",
+                ...(rollbackFrame ? { stateFrame: rollbackFrame } : {}),
+              };
+            }
+            convergedBody = normalizeBlockBody(merged.text);
+          }
+        }
       }
       const epochBefore = this.editEpoch;
       try {
         const receipt = await input.commitStream({
           isCreate,
           convergedBody,
-          baseBody: stream.baseBody,
+          baseBody: isCreate ? stream.baseBody : this.committedBody,
           ...(stream.placement ? { placement: stream.placement } : {}),
         });
         if (!this.doc || !this.fragment) {
@@ -1067,6 +1086,16 @@ export class ChannelBlockSession {
     }
     if (!editor) return null;
 
+    if (options.recoveryOpIds && options.recoveryOpIds.length > 0) {
+      const mergedOps = new Set(this.pendingRecoveryOpIds);
+      for (const id of options.recoveryOpIds) {
+        const trimmed = id.trim();
+        if (trimmed) mergedOps.add(trimmed);
+      }
+      this.pendingRecoveryOpIds = Array.from(mergedOps);
+    }
+    const effectiveRecoveryOpIds = [...this.pendingRecoveryOpIds];
+
     try {
       const diffPreviousBody = notifyAgents && this.unnotifiedCommit && this.lastNotifiedBody !== body
         ? this.lastNotifiedBody
@@ -1081,10 +1110,14 @@ export class ChannelBlockSession {
         ...(options.invocationSelections !== undefined
           ? { invocationSelections: options.invocationSelections }
           : {}),
-        ...(options.recoveryOpIds !== undefined && options.recoveryOpIds.length > 0
-          ? { recoveryOpIds: options.recoveryOpIds }
+        ...(effectiveRecoveryOpIds.length > 0
+          ? { recoveryOpIds: effectiveRecoveryOpIds }
           : {}),
       });
+      if (effectiveRecoveryOpIds.length > 0) {
+        const cleared = new Set(committed.settledRecoveryOpIds ?? effectiveRecoveryOpIds);
+        this.pendingRecoveryOpIds = this.pendingRecoveryOpIds.filter((id) => !cleared.has(id));
+      }
       if (!this.doc || !this.fragment) return committed;
       const persistedBody = typeof committed.body === "string"
         ? normalizeBlockBody(committed.body)
@@ -1150,11 +1183,44 @@ export class ChannelBlockSession {
         ? (error as { code: string }).code
         : "commit_failed";
       const message = error instanceof Error ? error.message : "Failed to save block edit";
+      const errDetails = error && typeof error === "object" && "details" in error
+        ? (error as { details?: Record<string, unknown> }).details
+        : undefined;
+      const settledIds = Array.isArray(errDetails?.settledRecoveryOpIds)
+        ? errDetails.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
+        : [];
+      const serverCurrentBody = typeof errDetails?.currentBody === "string"
+        ? normalizeBlockBody(errDetails.currentBody)
+        : this.committedBody;
+      const isFailClosedConflict =
+        code === "recovery_op_already_settled" || code === "edit_conflict_unmerged";
+      if (isFailClosedConflict && this.doc && this.fragment) {
+        if (this.editEpoch === epochBefore) {
+          // Roll back the rejected duplicate/conflicting payload so immediate disconnect
+          // or idle alarm NEVER retries and bypasses the 409 decision.
+          const rollbackTarget = serverCurrentBody;
+          if (readShardFragment(this.fragment) !== rollbackTarget) {
+            writeShardFragment(this.fragment, rollbackTarget, ORIGIN_EXTERNAL);
+          }
+          this.committedBody = rollbackTarget;
+          this.dirty = false;
+          if (code === "recovery_op_already_settled") {
+            const settledSet = new Set(settledIds.length > 0 ? settledIds : effectiveRecoveryOpIds);
+            this.pendingRecoveryOpIds = this.pendingRecoveryOpIds.filter((id) => !settledSet.has(id));
+          }
+        }
+      }
+      // Persist pendingRecoveryOpIds (and any rollback) across disconnect/hibernation/alarm retries!
+      if (this.doc) {
+        await this.persistSnapshot();
+      }
       this.ports.broadcast(
         encodeChannelBlockNotice({
           type: "error",
           code,
           message,
+          ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
+          ...(isFailClosedConflict ? { rejectedIncomingBody: body, currentBody: serverCurrentBody } : {}),
         }),
       );
       return null;
@@ -1412,6 +1478,7 @@ export class ChannelBlockSession {
     this.unnotifiedCommit = false;
     this.editEpoch = 0;
     this.lastEditor = undefined;
+    this.pendingRecoveryOpIds = [];
     this.loading = null;
   }
 
@@ -1440,6 +1507,7 @@ export class ChannelBlockSession {
           unnotifiedCommit: this.unnotifiedCommit,
           crdtEpoch: this.crdtEpoch,
           ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
+          ...(this.pendingRecoveryOpIds.length > 0 ? { pendingRecoveryOpIds: [...this.pendingRecoveryOpIds] } : {}),
         });
       }
     })();

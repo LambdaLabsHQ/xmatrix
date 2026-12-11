@@ -1873,21 +1873,40 @@ export async function postgresMessageMutation(
           ? normalizeDocumentRecoveryOpIds(input.recoveryOpIds)
           : [];
         const settleRecoveryOpIds = !mergeDroppedIncoming && body !== bundle.body;
-        const result = await messages.updatePrepared({
-          ...base,
-          family,
-          editedAt,
-          prepared: stored,
-          recordBlockRevision,
-          previousBody: bundle.body,
-          nextBody: body,
-          includeLiveRouting: family === "edit-message",
-          ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
-          ...(launchOnEdit ? { launch: true } : {}),
-          ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
-            ? { invocationSelections: input.invocationSelections } : {}),
-          ...(recoveryOpIds.length > 0 ? { recoveryOpIds, settleRecoveryOpIds } : {}),
-        });
+        let result: Record<string, unknown>;
+        try {
+          result = await messages.updatePrepared({
+            ...base,
+            family,
+            editedAt,
+            prepared: stored,
+            recordBlockRevision,
+            previousBody: bundle.body,
+            nextBody: body,
+            includeLiveRouting: family === "edit-message",
+            ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
+            ...(launchOnEdit ? { launch: true } : {}),
+            ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
+              ? { invocationSelections: input.invocationSelections } : {}),
+            ...(recoveryOpIds.length > 0 ? { recoveryOpIds, settleRecoveryOpIds } : {}),
+          });
+        } catch (updateError: unknown) {
+          if (updateError instanceof MessageAuthorityError && updateError.code === "recovery_op_already_settled") {
+            throw new MessageAuthorityError(
+              updateError.code,
+              updateError.status,
+              updateError.message,
+              updateError.retryable,
+              updateError.reason,
+              {
+                ...(updateError.details ?? {}),
+                currentBody: bundle.body,
+                rejectedIncomingBody: incomingBody,
+              },
+            );
+          }
+          throw updateError;
+        }
         if (family !== "edit-message") return result;
         const { liveRouting, ...editResult } = result;
         const editedMessage: Record<string, unknown> = {

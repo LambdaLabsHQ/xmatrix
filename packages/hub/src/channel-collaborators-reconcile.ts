@@ -12,8 +12,6 @@ import {
   extractCollaboratorDeclarationBlocks,
   hasBirthplaceDeclarationCandidates,
   parseCollaboratorDeclaration,
-  planBirthplaceStopMutation,
-  rewriteBirthplaceSummonExpression,
   type AutoLaunchTags,
   type BirthplaceLiveInstance,
   type BirthplaceRewriteMode,
@@ -25,10 +23,8 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { channelMessageCommand } from "./channel-messages";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
-import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
@@ -1124,82 +1120,6 @@ export function createChannelCollaboratorReconcilePort(input: {
           status: "error",
           detail: errorMessage(error, `Failed to reborn @${target}`),
         };
-      }
-    },
-
-    async syncBirthplace({ instanceId, target, ordinal, mode }) {
-      const birthplace = await runtimeRepository(env).findInstanceBirthplace({
-        requestId: `collab-birthplace-find:${requestId}:${ordinal}`.slice(0, 200),
-        channelId,
-        ...(instanceId ? { instanceId } : {}),
-        ordinal,
-      });
-      if (!birthplace) return null;
-      const block = await postgresReadCollaborativeChannelBlock(env, {
-        channelId,
-        blockId: birthplace.sourceMessageId,
-        principal,
-      }).catch(() => null);
-      if (!block) return null;
-      const agentName = birthplace.agentName ?? target.replace(/:[1-9]\d*$/u, "");
-      if (mode.kind === "remove") {
-        const stopPlan = planBirthplaceStopMutation(block.body, {
-          ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
-          agentName,
-          ordinal,
-        });
-        if (stopPlan.kind === "keep_unchanged") {
-          return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-        }
-        // Never auto-delete the host document block: surgically remove only the declaration span in place.
-        // Fail closed on version conflict so concurrent Human edits are never overwritten by a server rewrite.
-        try {
-          await channelMessageCommand(env, channelId, "edit-message", {
-            commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-            messageId: birthplace.sourceMessageId,
-            channelId,
-            body: stopPlan.body,
-            baseBody: block.body,
-            expectedEntityVersion: block.entityVersion,
-            notifyAgents: false,
-            skipLaunchDispatch: true,
-            principal,
-          });
-          return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-        } catch (error: unknown) {
-          if (error && typeof error === "object" && "status" in error && (error as { status?: unknown }).status === 409) {
-            return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-          }
-          throw error;
-        }
-      }
-      const nextBody = rewriteBirthplaceSummonExpression(block.body, {
-        ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
-        agentName,
-        ordinal,
-        mode,
-      });
-      if (nextBody === null) {
-        return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-      }
-      try {
-        await channelMessageCommand(env, channelId, "edit-message", {
-          commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-          messageId: birthplace.sourceMessageId,
-          channelId,
-          body: nextBody,
-          baseBody: block.body,
-          expectedEntityVersion: block.entityVersion,
-          notifyAgents: false,
-          skipLaunchDispatch: true,
-          principal,
-        });
-        return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-      } catch (error: unknown) {
-        if (error && typeof error === "object" && "status" in error && (error as { status?: unknown }).status === 409) {
-          return { sourceMessageId: birthplace.sourceMessageId, updated: false };
-        }
-        throw error;
       }
     },
 
