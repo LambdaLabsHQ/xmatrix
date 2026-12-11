@@ -15,7 +15,7 @@ export const RETIRED_AGENT_LAUNCH_NOTICE = "The :new and :once launch suffixes a
 
 /** True when a mention token ends with the ASCII `?` reuse syntactic sugar (`@auto?`, `@claude?`). */
 export function hasReuseSugarSuffix(text: string): boolean {
-  return /\?$/u.test(text);
+  return text.endsWith("?");
 }
 
 /** Canonical reuse policy (`idle` or `any`) from parsed launch tags, if requested. */
