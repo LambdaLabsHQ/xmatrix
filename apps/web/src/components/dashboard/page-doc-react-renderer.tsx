@@ -142,13 +142,13 @@ function MarkdownCodeBlock({
     <>
       <div
         {...passageProps}
-        className={`message-code-block group/code relative mt-2.5 w-full min-w-0 max-w-full overflow-hidden [border:1px_solid_color-mix(in_oklch,var(--foreground)_9%,transparent)]! dark:[border:1px_solid_color-mix(in_oklch,var(--foreground)_12%,transparent)]! ${programFlow ? "rounded-t-[10px]! rounded-b-none! [border-bottom:0]!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_5.5%,var(--app-panel-paper,var(--background)))]! dark:bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))]! [box-shadow:0_1px_2px_color-mix(in_oklch,var(--foreground)_4%,transparent)]! first:mt-0`}
+        className={`app-paper-card message-code-block group/code relative mt-2.5 w-full min-w-0 max-w-full overflow-hidden border-0! shadow-none! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! first:mt-0`}
         data-language={language || undefined}
       >
         <div
           data-inline-edit-bypass="true"
           onClick={(event) => event.stopPropagation()}
-          className="flex min-h-[32px] min-w-0 items-center justify-between gap-2 bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_10%,var(--app-panel-paper,var(--background)))] dark:bg-[color-mix(in_oklch,var(--foreground)_7%,var(--app-panel-paper,var(--background)))] px-3 py-1 [box-shadow:inset_0_-1px_0_color-mix(in_oklch,var(--foreground)_6.5%,transparent)]"
+          className="flex min-h-[30px] min-w-0 items-center justify-between gap-2 bg-transparent px-3.5 py-1 [box-shadow:inset_0_-1px_0_color-mix(in_oklch,var(--foreground)_5.5%,transparent)]"
         >
           <div className="flex min-w-0 items-center gap-2">
             <MarkdownCodeLanguage language={language} compact />
@@ -230,7 +230,7 @@ function MarkdownCodeBlock({
           {isCollapsedLong ? (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_6%,var(--app-panel-paper,var(--background)))] dark:from-[color-mix(in_oklch,var(--foreground)_5%,var(--app-panel-paper,var(--background)))] to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[color-mix(in_oklch,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))] to-transparent"
             />
           ) : null}
         </div>
@@ -242,7 +242,7 @@ function MarkdownCodeBlock({
               event.stopPropagation();
               setExpanded((prev) => !prev);
             }}
-            className="flex w-full cursor-pointer items-center justify-center gap-1.5 bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_8%,var(--app-panel-paper,var(--background)))] dark:bg-[color-mix(in_oklch,var(--foreground)_6%,var(--app-panel-paper,var(--background)))] py-1.5 text-[11.5px] font-medium text-muted-foreground transition hover:text-foreground [box-shadow:inset_0_1px_0_color-mix(in_oklch,var(--foreground)_6.5%,transparent)]"
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 bg-transparent py-1.5 text-[11.5px] font-medium text-muted-foreground transition hover:bg-[color-mix(in_oklch,var(--foreground)_3%,transparent)] hover:text-foreground [box-shadow:inset_0_1px_0_color-mix(in_oklch,var(--foreground)_5.5%,transparent)]"
           >
             <ChevronDown className={`size-3.5 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`} />
             <span>{expanded ? "Collapse code" : `Show all ${lineCount} lines`}</span>
