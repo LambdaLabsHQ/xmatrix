@@ -266,11 +266,13 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     runtimeSelf?: { cellName: () => string; fetch(request: Request): Promise<Response> };
     /** The Run and Instance facts the socket reads and changes; PostgreSQL by default. */
     runtime?: AgentInstanceRuntime;
+    /** Message authority commands; PostgreSQL by default. */
+    messages?: RuntimeMessages;
     instanceRecords?: InstanceRecordCache;
   }): PostgresAgentInstancePort {
     return new PostgresAgentInstancePort({
       authenticate: (token) => verifyAuthToken(token, input.env),
-      messages: runtimeMessages(
+      messages: input.messages ?? runtimeMessages(
         input.env,
         input.scheduleBackground,
         input.runtimeSelf,

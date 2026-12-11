@@ -414,6 +414,7 @@ impl Reporter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tool(
         &mut self,
         name: Option<&str>,
@@ -603,6 +604,7 @@ impl Reporter {
     /// ACP `tool_call_update` or Codex `fileChange` `patchUpdated`/`completed`).
     /// When `finish_after` is true, queues the enriched tool frame for synced
     /// watchers before transitioning back to any remaining active tool or `Thinking`.
+    #[cfg(test)]
     pub(crate) fn enrich_tool(
         &mut self,
         name: Option<&str>,
