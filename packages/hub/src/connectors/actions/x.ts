@@ -1,7 +1,9 @@
-import twitterText from "twitter-text";
+import { utf8ByteLength } from "@xmatrix/protocol";
 import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionStatement } from "../provider";
+import { validateXMediaCombination, type XMediaCategory } from "../x-media";
 import { quoteRetrievedText } from "./common";
+import { createXArticleActions } from "./x-article";
 import { createXMediaActions } from "./x-media";
 
 const ID = /^\d{1,20}$/u;
@@ -9,6 +11,9 @@ const USERNAME = /^[A-Za-z0-9_]{1,15}$/u;
 const ACCOUNT = /^(?:\d{1,20}|@[A-Za-z0-9_]{1,15})$/u;
 const ACCOUNT_POST = /^(\d{1,20}|@[A-Za-z0-9_]{1,15})\/(\d{1,20})$/u;
 const MEDIA_RECEIPT = /^xm1\.[A-Za-z0-9_-]+\.[a-f0-9]{64}$/u;
+const MAX_POST_CHARS = 25_000;
+const MAX_POST_UTF8_BYTES = 28_000;
+const MAX_POST_JSON_BYTES = 30_000;
 type XCapability = NonNullable<ConnectorActionContext["x"]>;
 type XAccount = Awaited<ReturnType<XCapability["accounts"]>>[number];
 
@@ -61,33 +66,71 @@ async function frozenAccount(context: ConnectorActionContext, input: Record<stri
   return matches[0]!;
 }
 
+/**
+ * X standard accounts allow up to 280 weighted characters; X Premium accounts
+ * allow long posts up to 25,000 characters. The Hub enforces a bounded payload
+ * size (<= 25,000 chars and <= 28,000 UTF-8 bytes) and lets X enforce the
+ * authenticated account's tier limit.
+ */
 function postText(value: unknown): value is string {
-  return typeof value === "string" && Boolean(value.trim()) && value.length <= 4_000 && twitterText.parseTweet(value).valid;
+  return typeof value === "string" && Boolean(value.trim()) &&
+    value.length <= MAX_POST_CHARS && utf8ByteLength(value) <= MAX_POST_UTF8_BYTES;
+}
+
+function validReceipt(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 4096 && MEDIA_RECEIPT.test(value);
 }
 
 function parsePost(statement: ConnectorActionStatement, quote: boolean): Record<string, string> | string {
   const target = selector(statement, quote);
   if (typeof target === "string") return target;
-  if (statement.text.length > (quote ? 4_000 : 9_000)) return "post input is too large; text is at most 4000 characters and post JSON at most 9000";
+  if (utf8ByteLength(statement.text) > (quote ? MAX_POST_UTF8_BYTES : MAX_POST_JSON_BYTES)) {
+    return "post input is too large; keep text within 25,000 characters (28,000 UTF-8 bytes)";
+  }
   let text: unknown = statement.text;
   let mediaReceipt: string | undefined;
+  let mediaReceipts: string[] | undefined;
+  let replyTo: string | undefined;
   if (!quote) {
     let body: unknown;
     try { body = JSON.parse(statement.text); } catch { return "supply a JSON object containing text"; }
-    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["text", "mediaReceipt"].includes(key))) {
-      return "supply text and an optional upload_video mediaReceipt; arbitrary media IDs and other post fields are not accepted";
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        Object.keys(body).some(key => !["text", "mediaReceipt", "mediaReceipts", "replyTo"].includes(key))) {
+      return "supply text and optional replyTo, mediaReceipt, or mediaReceipts; arbitrary media IDs and other post fields are not accepted";
     }
     const fields = body as Record<string, unknown>;
     text = fields.text;
+    if (Object.hasOwn(fields, "mediaReceipt") && Object.hasOwn(fields, "mediaReceipts")) {
+      return "supply either mediaReceipt or mediaReceipts, not both";
+    }
     if (Object.hasOwn(fields, "mediaReceipt")) {
-      if (typeof fields.mediaReceipt !== "string" || fields.mediaReceipt.length > 4096 || !MEDIA_RECEIPT.test(fields.mediaReceipt)) {
-        return "mediaReceipt must be the receipt issued by upload_video for this account and Channel";
+      if (!validReceipt(fields.mediaReceipt)) {
+        return "mediaReceipt must be the receipt issued by upload_media or upload_video for this account and Channel";
       }
       mediaReceipt = fields.mediaReceipt;
     }
+    if (Object.hasOwn(fields, "mediaReceipts")) {
+      if (!Array.isArray(fields.mediaReceipts) || fields.mediaReceipts.length < 1 || fields.mediaReceipts.length > 4 ||
+          !fields.mediaReceipts.every(validReceipt)) {
+        return "mediaReceipts must be an array of 1 to 4 receipts issued by upload_media or upload_video for this account and Channel";
+      }
+      mediaReceipts = fields.mediaReceipts;
+    }
+    if (Object.hasOwn(fields, "replyTo")) {
+      if (typeof fields.replyTo !== "string" || !ID.test(fields.replyTo)) {
+        return "replyTo must be a numeric X post ID";
+      }
+      replyTo = fields.replyTo;
+    }
   }
-  if (!postText(text)) return "write a nonempty post within X's 280 weighted character limit";
-  return { ...target, text, ...(mediaReceipt ? { mediaReceipt } : {}) };
+  if (!postText(text)) return "write a nonempty post within X's 25,000-character Premium limit (280 for standard accounts)";
+  return {
+    ...target,
+    text,
+    ...(replyTo ? { replyTo } : {}),
+    ...(mediaReceipt ? { mediaReceipt } : {}),
+    ...(mediaReceipts ? { mediaReceipts: JSON.stringify(mediaReceipts) } : {}),
+  };
 }
 
 function responsePost(value: unknown): { id: string; text: string } {
@@ -100,16 +143,30 @@ function responsePost(value: unknown): { id: string; text: string } {
 }
 
 /** One post as the account. Channel write policy is read again immediately before it. */
-async function publish(context: ConnectorActionContext, account: XAccount,
-  post: { text: string; quotedPostId?: string; mediaId?: string }): Promise<{ id: string; url: string }> {
+async function publish(
+  context: ConnectorActionContext,
+  account: XAccount,
+  post: {
+    text: string;
+    quotedPostId?: string;
+    replyToPostId?: string;
+    editPostId?: string;
+    mediaId?: string;
+    mediaIds?: readonly string[];
+  },
+): Promise<{ id: string; url: string }> {
   if (!context.authorizeWrite) throw new ProviderRequestError(403, "X writes require current Channel authorization");
   await context.authorizeWrite();
+  const mediaIds = post.mediaIds?.length ? [...post.mediaIds] : post.mediaId ? [post.mediaId] : undefined;
   // No retries: a lost response can mean the public post already exists.
   // X currently limits quote_tweet_id to Enterprise plans; the provider
   // rejects unavailable capabilities rather than silently changing a quote.
   const payload = await capability(context).request(account, "POST", "/2/tweets", {
-    text: post.text, ...(post.quotedPostId ? { quote_tweet_id: post.quotedPostId } : {}),
-    ...(post.mediaId ? { media: { media_ids: [post.mediaId] } } : {}),
+    text: post.text,
+    ...(post.quotedPostId ? { quote_tweet_id: post.quotedPostId } : {}),
+    ...(post.replyToPostId ? { reply: { in_reply_to_tweet_id: post.replyToPostId } } : {}),
+    ...(post.editPostId ? { edit_options: { previous_post_id: post.editPostId } } : {}),
+    ...(mediaIds ? { media: { media_ids: mediaIds } } : {}),
   });
   const published = responsePost(payload.data);
   return { id: published.id, url: `https://x.com/${account.username}/status/${published.id}` };
@@ -120,22 +177,45 @@ function writeAction(quote: boolean): ConnectorAction {
     effect: "write", requires: [], parse: statement => parsePost(statement, quote), prepare: prepareAccount,
     async execute(context, input) {
       if (!context.authorizeWrite) throw new ProviderRequestError(403, "X writes require current Channel authorization");
-      if (!postText(input.text) || (quote && !ID.test(input.postId ?? ""))) {
+      if (!postText(input.text) || (quote && !ID.test(input.postId ?? "")) ||
+          (!quote && input.replyTo !== undefined && !ID.test(input.replyTo))) {
         throw new ProviderRequestError(400, "X post input is invalid");
       }
       const account = await frozenAccount(context, input);
-      let mediaId: string | undefined;
-      if (!quote && input.mediaReceipt !== undefined) {
-        if (!context.xMedia) throw new ProviderRequestError(403, "Video uploads are unavailable in this Channel");
-        if (input.mediaReceipt.length > 4096 || !MEDIA_RECEIPT.test(input.mediaReceipt)) {
-          throw new ProviderRequestError(400, "Select a valid upload_video media receipt");
+      const mediaIds: string[] = [];
+      if (!quote && (input.mediaReceipt !== undefined || input.mediaReceipts !== undefined)) {
+        if (!context.xMedia) throw new ProviderRequestError(403, "Media uploads are unavailable in this Channel");
+        const receipts: string[] = input.mediaReceipts !== undefined
+          ? JSON.parse(input.mediaReceipts) as string[]
+          : [input.mediaReceipt!];
+        if (!Array.isArray(receipts) || receipts.length < 1 || receipts.length > 4 || !receipts.every(validReceipt)) {
+          throw new ProviderRequestError(400, "Select 1 to 4 valid upload_media or upload_video receipts");
         }
-        mediaId = await context.xMedia.ready(account, input.mediaReceipt);
-        if (!ID.test(mediaId)) throw new ProviderRequestError(502, "X did not confirm the uploaded video");
+        const categories: XMediaCategory[] = [];
+        for (const receipt of receipts) {
+          if (context.xMedia.readyInfo) {
+            const info = await context.xMedia.readyInfo(account, receipt);
+            if (!ID.test(info.mediaId)) throw new ProviderRequestError(502, "X did not confirm the uploaded media");
+            mediaIds.push(info.mediaId);
+            categories.push(info.mediaCategory);
+          } else {
+            const id = await context.xMedia.ready(account, receipt);
+            if (!ID.test(id)) throw new ProviderRequestError(502, "X did not confirm the uploaded video");
+            mediaIds.push(id);
+            categories.push("tweet_video");
+          }
+        }
+        const comboError = validateXMediaCombination(categories);
+        if (comboError) throw new ProviderRequestError(400, comboError);
       }
-      const post = await publish(context, account, { text: input.text, ...(quote ? { quotedPostId: input.postId! } : {}),
-        ...(mediaId ? { mediaId } : {}) });
-      return { summary: `${quote ? "Quote-posted" : "Posted"} as @${account.username} (X account ${account.id}): ${post.id}`, url: post.url };
+      const post = await publish(context, account, {
+        text: input.text,
+        ...(quote ? { quotedPostId: input.postId! } : {}),
+        ...(!quote && input.replyTo ? { replyToPostId: input.replyTo } : {}),
+        ...(mediaIds.length ? { mediaIds } : {}),
+      });
+      const verb = quote ? "Quote-posted" : input.replyTo ? `Replied to ${input.replyTo}` : "Posted";
+      return { summary: `${verb} as @${account.username} (X account ${account.id}): ${post.id}`, url: post.url };
     },
   };
 }
@@ -179,6 +259,53 @@ export const X_ACTIONS: Record<string, ConnectorAction> = {
     },
   },
   post: writeAction(false),
+  edit_post: {
+    effect: "write", requires: [],
+    parse(statement) {
+      const target = selector(statement, true);
+      if (typeof target === "string") return target;
+      if (utf8ByteLength(statement.text) > MAX_POST_JSON_BYTES) return "edit_post input is too large";
+      let body: unknown;
+      try { body = JSON.parse(statement.text); } catch { return 'supply a JSON object containing text: @x:edit_post:<account>/<postId> {"text":"…"}'; }
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "text")) {
+        return 'edit_post JSON accepts only {"text":"…"}';
+      }
+      const text = (body as Record<string, unknown>).text;
+      if (!postText(text)) return "write a nonempty replacement post within X's character limit";
+      return { ...target, text };
+    },
+    prepare: prepareAccount,
+    async execute(context, input) {
+      if (!context.authorizeWrite) throw new ProviderRequestError(403, "X writes require current Channel authorization");
+      if (!ID.test(input.postId ?? "") || !postText(input.text)) {
+        throw new ProviderRequestError(400, "X edit_post input is invalid");
+      }
+      const account = await frozenAccount(context, input);
+      const post = await publish(context, account, { text: input.text, editPostId: input.postId! });
+      return {
+        summary: `Edited post ${input.postId} → ${post.id} as @${account.username} (X account ${account.id})`,
+        url: post.url,
+      };
+    },
+  },
+  delete_post: {
+    effect: "write", requires: [],
+    parse: statement => statement.text.trim() ? "delete_post does not take extra text" : selector(statement, true),
+    prepare: prepareAccount,
+    async execute(context, input) {
+      if (!context.authorizeWrite) throw new ProviderRequestError(403, "X writes require current Channel authorization");
+      if (!ID.test(input.postId ?? "")) throw new ProviderRequestError(400, "Name a valid X post ID");
+      const account = await frozenAccount(context, input);
+      await context.authorizeWrite();
+      const payload = await capability(context).request(account, "DELETE", `/2/tweets/${input.postId}`);
+      const data = payload.data;
+      if (!data || typeof data !== "object" || Array.isArray(data) || (data as Record<string, unknown>).deleted !== true) {
+        throw new ProviderRequestError(502, "X did not confirm post deletion");
+      }
+      return { summary: `Deleted post ${input.postId} as @${account.username} (X account ${account.id})` };
+    },
+  },
   quote: writeAction(true),
   ...createXMediaActions({ prepareAccount, frozenAccount, postText, publish }),
+  ...createXArticleActions({ capability, prepareAccount, frozenAccount }),
 };

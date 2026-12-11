@@ -9,6 +9,7 @@ import type { UpstreamCallPrice } from "../usage-cost-metering";
 /** The X API operations the Hub calls, by method and path; ids never become labels. */
 const X_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["POST", /^\/2\/tweets$/u, "posts_create"],
+  ["DELETE", /^\/2\/tweets\/\d+$/u, "posts_delete"],
   ["GET", /^\/2\/tweets\/\d+(?:\?|$)/u, "posts_read"],
   ["GET", /^\/2\/users\/\d+\/tweets(?:\?|$)/u, "user_posts_read"],
   ["GET", /^\/2\/users\/me$/u, "users_me"],
@@ -16,6 +17,8 @@ const X_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["POST", /^\/2\/media\/upload\/\d+\/append$/u, "media_append"],
   ["POST", /^\/2\/media\/upload\/\d+\/finalize$/u, "media_finalize"],
   ["GET", /^\/2\/media\/upload\?command=STATUS&/u, "media_status"],
+  ["POST", /^\/2\/articles\/draft$/u, "articles_draft"],
+  ["POST", /^\/2\/articles\/\d+\/publish$/u, "articles_publish"],
   ["POST", /^\/2\/oauth2\/token$/u, "oauth_token"],
 ];
 
@@ -32,6 +35,9 @@ export function xCallPrice(operation: string, json?: unknown): UpstreamCallPrice
   if (operation === "oauth_token") return undefined;
   if (operation === "posts_create") return { kind: body.quote_tweet_id !== undefined || body.media !== undefined ||
     linked ? "x_post_url" : "x_post", maximumUnits: 1 };
+  if (operation === "posts_delete") return { kind: "x_post", maximumUnits: 1 };
+  if (operation === "articles_draft") return { kind: "x_post", maximumUnits: 1 };
+  if (operation === "articles_publish") return { kind: "x_post_url", maximumUnits: 1 };
   if (operation === "posts_read") return { kind: "x_post_read", maximumUnits: 1 };
   if (operation === "user_posts_read") return { kind: "x_post_read", maximumUnits: 10 };
   if (operation === "users_me") return { kind: "x_profile_read", maximumUnits: 1 };
