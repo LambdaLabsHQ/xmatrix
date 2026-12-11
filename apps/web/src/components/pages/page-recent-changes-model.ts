@@ -50,7 +50,9 @@ function isUnhydratedEmptyDoc(doc: DocNode, baseline: string): boolean {
   return doc.content.size <= 2 && doc.textContent.trim().length === 0 && baseline.trim().length > 0;
 }
 
-/** Computes hunks from `baseDoc` → `liveDoc` in live-document coordinates (top to bottom). */
+const recentDiffHunksCache = new WeakMap<DocNode, WeakMap<DocNode, readonly PageDocHunk[]>>();
+
+/** Computes hunks from `baseDoc` → `liveDoc` in live-document coordinates (top to bottom), memoized by DocNode pair. */
 export function computeRecentDiffHunks(
   liveDoc: DocNode,
   baseDoc: DocNode | null,
@@ -58,5 +60,14 @@ export function computeRecentDiffHunks(
 ): { readonly hunks: readonly PageDocHunk[]; readonly ready: boolean } {
   if (baseline === null || !baseDoc) return { hunks: [], ready: false };
   if (isUnhydratedEmptyDoc(liveDoc, baseline)) return { hunks: [], ready: false };
-  return { hunks: pageDocHunks(liveDoc, baseDoc), ready: true };
+  let byBase = recentDiffHunksCache.get(liveDoc);
+  const cached = byBase?.get(baseDoc);
+  if (cached) return { hunks: cached, ready: true };
+  const hunks = pageDocHunks(liveDoc, baseDoc);
+  if (!byBase) {
+    byBase = new WeakMap<DocNode, readonly PageDocHunk[]>();
+    recentDiffHunksCache.set(liveDoc, byBase);
+  }
+  byBase.set(baseDoc, hunks);
+  return { hunks, ready: true };
 }

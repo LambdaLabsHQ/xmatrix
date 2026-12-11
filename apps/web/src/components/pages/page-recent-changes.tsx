@@ -1,17 +1,18 @@
 "use client";
 
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
+import { readCachedPageRevisionBody, writeCachedPageRevisionBody } from "@/lib/pages/page-presentation-cache";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
 import type { RecentDiffReport } from "./page-recent-diff";
 
 /** Shared query key for immutable page revision bodies (shared with `PageHistory`). */
-function pageRevisionBodyQueryKey(
+export function pageRevisionBodyQueryKey(
   userId: string | null,
   spaceId: string,
   pageId: string,
@@ -24,7 +25,7 @@ function pageRevisionBodyQueryKey(
   ]);
 }
 
-/** Prefetch options for warming the previous revision body when hovering a `Recent` Memory row. */
+/** Prefetch & query options for an immutable baseline revision body with 0-RTT IndexedDB short-circuit. */
 export function pageRecentDiffBaselinePrefetchOptions(
   userId: string | null,
   spaceId: string,
@@ -36,9 +37,33 @@ export function pageRecentDiffBaselinePrefetchOptions(
     queryKey: pageRevisionBodyQueryKey(userId, spaceId, pageId, baselineRevision),
     staleTime: Infinity,
     retry: false,
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      pageApi.read(spaceId, pageId, token, baselineRevision, signal).then((result) => result.page.body),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const cached = await readCachedPageRevisionBody(userId, spaceId, pageId, baselineRevision);
+      if (cached !== null) return cached;
+      const result = await pageApi.read(spaceId, pageId, token, baselineRevision, signal);
+      void writeCachedPageRevisionBody(userId, spaceId, pageId, baselineRevision, result.page.body);
+      return result.page.body;
+    },
   };
+}
+
+/** Hydrates an already-cached immutable revision body from IndexedDB into React Query for 0-RTT diff paint. */
+export async function hydrateCachedPageRevisionBody(
+  queryClient: QueryClient,
+  userId: string | null,
+  spaceId: string,
+  pageId: string,
+  revision: number | null,
+): Promise<string | null> {
+  if (!userId || !spaceId || !pageId || revision === null || revision < 1) return null;
+  const queryKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, revision);
+  const existing = queryClient.getQueryData<string>(queryKey);
+  if (typeof existing === "string") return existing;
+  const cached = await readCachedPageRevisionBody(userId, spaceId, pageId, revision);
+  if (cached !== null && queryClient.getQueryData(queryKey) === undefined) {
+    queryClient.setQueryData(queryKey, cached);
+  }
+  return cached;
 }
 
 export interface PageRecentDiffBaselineState {
@@ -77,12 +102,8 @@ export function usePageRecentDiffBaseline({
   );
 
   const query = useQuery({
-    queryKey: pageRevisionBodyQueryKey(userId, spaceId ?? "", pageId ?? "", baselineRevision ?? 0),
+    ...pageRecentDiffBaselinePrefetchOptions(userId, spaceId ?? "", pageId ?? "", token, baselineRevision ?? 0),
     enabled: Boolean(enabled && spaceId && pageId && baselineRevision !== null),
-    staleTime: Infinity,
-    retry: false,
-    queryFn: ({ signal }) =>
-      pageApi.read(spaceId!, pageId!, token, baselineRevision!, signal).then((result) => result.page.body),
   });
 
   return {

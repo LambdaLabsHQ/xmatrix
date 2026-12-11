@@ -102,3 +102,24 @@ export function readCachedPageDocument(
 export function writeCachedPageDocument(userId: string | null | undefined, spaceId: string, page: PageDocument): Promise<void> {
   return withStore(userId, (store) => store.putPageDoc(spaceId, page), undefined);
 }
+
+/** Presentation-only IndexedDB lookup for an immutable historical Page revision body. */
+export function readCachedPageRevisionBody(
+  userId: string | null | undefined,
+  spaceId: string,
+  pageId: string,
+  revision: number,
+): Promise<string | null> {
+  return withStore(userId, (store) => store.readPageRevision(spaceId, pageId, revision), null);
+}
+
+/** Write-through persistence for an immutable historical Page revision body. */
+export function writeCachedPageRevisionBody(
+  userId: string | null | undefined,
+  spaceId: string,
+  pageId: string,
+  revision: number,
+  body: string,
+): Promise<void> {
+  return withStore(userId, (store) => store.putPageRevision(spaceId, pageId, revision, body), undefined);
+}

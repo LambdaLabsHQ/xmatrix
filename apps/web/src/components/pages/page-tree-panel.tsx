@@ -29,7 +29,12 @@ import {
   type MemoryListMode,
   type PageRowMetaDescriptor,
 } from "./page-list-model";
-import { pageRecentDiffBaselinePrefetchOptions } from "./page-recent-changes";
+import {
+  hydrateCachedPageRevisionBody,
+  pageRecentDiffBaselinePrefetchOptions,
+  pageRevisionBodyQueryKey,
+} from "./page-recent-changes";
+import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
@@ -627,6 +632,10 @@ function OverviewRow({ left, selected, onOpen }: { left: { changed: number; need
 
 const PREFETCHED_PAGES = 40;
 const PHONE_PREFETCHED_PAGES = 8;
+const RECENT_BASELINE_PREFETCH_LIMIT = 16;
+const PHONE_RECENT_BASELINE_PREFETCH_LIMIT = 6;
+const RECENT_PREPARSE_LIMIT = 6;
+const PHONE_RECENT_PREPARSE_LIMIT = 2;
 const PAGE_PREFETCH_BATCH = 4;
 const PHONE_PAGE_PREFETCH_BATCH = 2;
 const PAGE_PREFETCH_DELAY_MS = 500;
@@ -689,26 +698,42 @@ export function PageTreePanel({
       documentSessionPool?.prewarmDocument(pageId);
     }
     const summary = tree.data?.find((page) => page.pageId === pageId);
+    const headQuery = pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision);
     void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
-    void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision));
+    void queryClient.prefetchQuery(headQuery).then(() => {
+      const cachedHead = queryClient.getQueryData<{ body?: string }>(headQuery.queryKey);
+      documentSessionPool?.pool.warmParsedDoc(cachedHead?.body);
+    });
     void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
     if (viewMode === "recent" && summary && summary.headRevision > 1) {
-      void queryClient.prefetchQuery(
-        pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, summary.headRevision - 1),
-      );
+      const { baselineRevision } = resolveRecentDiffBaselineRevision({
+        headRevision: summary.headRevision,
+        visitSince: summary.readRevision,
+      });
+      if (baselineRevision !== null) {
+        void hydrateCachedPageRevisionBody(queryClient, userId, spaceId, pageId, baselineRevision);
+        const baselineOptions = pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, baselineRevision);
+        void queryClient.prefetchQuery(baselineOptions).then(() => {
+          const cachedBase = queryClient.getQueryData<string>(baselineOptions.queryKey);
+          documentSessionPool?.pool.warmParsedDoc(cachedBase);
+        });
+      }
     }
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
 
   const prewarmImmediate = useCallback((pageId: string) => {
     if (!spaceId || pageId === OVERVIEW_PAGE_ID) return;
     documentSessionPool?.prewarmDocument(pageId, { immediate: true });
-  }, [documentSessionPool, spaceId]);
+    prefetch(pageId);
+  }, [documentSessionPool, prefetch, spaceId]);
 
   const cancelHoverPrewarm = useCallback((pageId: string) => {
     documentSessionPool?.cancelPrewarm(pageId);
   }, [documentSessionPool]);
 
   const prefetchLimit = layout === "phone" ? PHONE_PREFETCHED_PAGES : PREFETCHED_PAGES;
+  const baselinePrefetchLimit = layout === "phone" ? PHONE_RECENT_BASELINE_PREFETCH_LIMIT : RECENT_BASELINE_PREFETCH_LIMIT;
+  const preparseLimit = layout === "phone" ? PHONE_RECENT_PREPARSE_LIMIT : RECENT_PREPARSE_LIMIT;
   const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
   const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
@@ -722,12 +747,39 @@ export function PageTreePanel({
       void scope.run(async (signal) => {
         for (let i = 0; i < pages.length && !signal.aborted; i += prefetchBatch) {
           if (isUnderThermalPressure()) break;
-          await Promise.all(pages.slice(i, i + prefetchBatch).map((p) =>
-            queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, p.pageId, token, p.headRevision))));
+          await Promise.all(pages.slice(i, i + prefetchBatch).map(async (p, batchOffset) => {
+            const index = i + batchOffset;
+            const headQuery = pageDocumentQuery(userId, spaceId, p.pageId, token, p.headRevision);
+            const tasks: Promise<unknown>[] = [queryClient.prefetchQuery(headQuery)];
+            const baselineRevision = viewMode === "recent" && index < baselinePrefetchLimit
+              ? resolveRecentDiffBaselineRevision({
+                  headRevision: p.headRevision,
+                  visitSince: p.readRevision,
+                }).baselineRevision
+              : null;
+            if (baselineRevision !== null) {
+              tasks.push(
+                queryClient.prefetchQuery(
+                  pageRecentDiffBaselinePrefetchOptions(userId, spaceId, p.pageId, token, baselineRevision),
+                ),
+              );
+            }
+            await Promise.all(tasks);
+            if (!signal.aborted && viewMode === "recent" && index < preparseLimit && !isUnderThermalPressure()) {
+              const headDoc = queryClient.getQueryData<{ body?: string }>(headQuery.queryKey);
+              documentSessionPool?.pool.warmParsedDoc(headDoc?.body);
+              if (baselineRevision !== null) {
+                const baseBody = queryClient.getQueryData<string>(
+                  pageRevisionBodyQueryKey(userId, spaceId, p.pageId, baselineRevision),
+                );
+                documentSessionPool?.pool.warmParsedDoc(baseBody);
+              }
+            }
+          }));
         }
       });
     }, prefetchDelayMs);
-  }, [paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, queryClient, recentPages, spaceId, token, tree.data, userId, viewMode]);
+  }, [baselinePrefetchLimit, documentSessionPool, paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, preparseLimit, queryClient, recentPages, spaceId, token, tree.data, userId, viewMode]);
 
   const moveMutation = useMutation({
     mutationFn: async ({ pageId, drop }: { pageId: string; drop: PageDrop }) => {
