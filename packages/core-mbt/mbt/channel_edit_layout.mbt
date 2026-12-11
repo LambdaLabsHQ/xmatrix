@@ -518,3 +518,34 @@ pub fn css_utilities_beat_base_prosemirror(
   css_cascade_priority(3, false, util_spec, util_order) >
   css_cascade_priority(1, false, pm_spec, pm_order)
 }
+
+///|
+/// Shared long fenced-code-block collapse decision across Read (`MarkdownCodeBlock`)
+/// and Edit (`LiveBlockCodeBlockNodeView`).
+///
+/// Proves universally via Z3:
+///   1. Traced Norn blocks, short blocks (`line_count <= threshold`), explicitly
+///      expanded blocks, and blocks currently holding the edit caret are NEVER collapsed.
+///   2. Untraced long blocks (`line_count > threshold`) outside the caret ALWAYS
+///      preserve the shared `!user_expanded` fold state identically across Read
+///      and Edit (zero spontaneous height explosion when clicking below a long code block).
+#export_name("channel_edit_code_block_collapsed")
+pub fn channel_edit_code_block_collapsed(
+  line_count : Int,
+  threshold : Int,
+  has_trace : Bool,
+  user_expanded : Bool,
+  caret_inside : Bool,
+) -> Bool where {
+  proof_require: line_count >= 0 && threshold >= 1,
+  proof_ensure: res => if has_trace ||
+    line_count <= threshold ||
+    user_expanded ||
+    caret_inside {
+    !res
+  } else {
+    res
+  },
+} {
+  !has_trace && line_count > threshold && !user_expanded && !caret_inside
+}

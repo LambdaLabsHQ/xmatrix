@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { taskListFoldKey, useDocumentBlockFoldStore } from "./block-fold-store";
 import {
   TASK_CARD_CLASS,
   TASK_COUNTER_CLASS,
@@ -79,7 +80,20 @@ export function TaskPlanCard({
   readonly nested?: boolean;
 }) {
   const { liveAgentWorking } = useContext(TaskPlanLiveContext);
-  const [collapsed, setCollapsed] = useState(false);
+  const foldStore = useDocumentBlockFoldStore();
+  const foldKey = taskListFoldKey(items.map((item) => item.previewText));
+  const [collapsed, setCollapsed] = useState(() => Boolean(foldStore?.collapsedTaskLists.has(foldKey)));
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore.collapsedTaskLists.add(foldKey);
+        else foldStore.collapsedTaskLists.delete(foldKey);
+      }
+      return next;
+    });
+  };
 
   const preferredActiveIndex = items.findIndex((item) => item.hasActiveCursor && !item.checked);
   const summary = summarizeTaskItems(
@@ -171,7 +185,7 @@ export function TaskPlanCard({
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                setCollapsed((prev) => !prev);
+                toggleCollapsed();
               }}
             >
               <ChevronDown className="size-3.5" />

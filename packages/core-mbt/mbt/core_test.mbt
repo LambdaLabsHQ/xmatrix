@@ -1057,6 +1057,13 @@ test "channel_edit_layout: zero-collapse surface, chrome conservation, tail pres
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, true), false)
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, true, false), false)
 
+  // Long code blocks (>26 lines) collapse identically across Read and Edit unless traced, expanded, or caret-focused.
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, false, false, false), true)
+  assert_eq(@core.channel_edit_code_block_collapsed(26, 26, false, false, false), false)
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, true, false, false), false)
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, false, true, false), false)
+  assert_eq(@core.channel_edit_code_block_collapsed(34, 26, false, false, true), false)
+
   // CSS Cascade Level 5: unlayered beats @layer utilities; @layer utilities beats @layer base; !important reverses layer order.
   assert_true(@core.css_cascade_priority(4, false, 101, 1) > @core.css_cascade_priority(3, false, 300, 999))
   assert_true(@core.css_cascade_priority(3, true, 100, 1) > @core.css_cascade_priority(4, true, 999, 999))

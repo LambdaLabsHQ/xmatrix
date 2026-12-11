@@ -147,8 +147,19 @@ shouldEagerlyResolveMessageAttachment,
 } from "./message-attachment-media-loader";
 import { BlockContextMenu,type BlockContextMenuPoint } from "./block-context-menu";
 import { FlowGitHubFileContext } from "./flow-github-file-embed";
-import { FlowInlineEmbedsProvider, FlowUnplacedEmbeddedCards, type FlowInlineEmbedsContextValue } from "./flow-inline-embeds";
-import { planMessageParagraphEmbeds } from "./flow-inline-embeds-model";
+import {
+  FlowInlineEmbedsProvider,
+  FlowUnplacedEmbeddedCards,
+  useFlowInlineEmbedPortals,
+  type FlowEditInlineEmbedsConfig,
+  type FlowInlineEmbedsContextValue,
+} from "./flow-inline-embeds";
+import { planMessageParagraphEmbeds, type MessageInlineEmbedItems } from "./flow-inline-embeds-model";
+import {
+  createDocumentBlockFoldStore,
+  DocumentBlockFoldProvider,
+  type DocumentBlockFoldStore,
+} from "@/components/document/block-fold-store";
 import { carriesNornBlock, ExecutableBlockSurface, useChannelMessagePrograms } from "./message-program-flow";
 import {
 AttachmentMediaUnavailable,
@@ -1764,44 +1775,73 @@ export const MessageRow = memo(function MessageRow({
     optimisticCrdtBody,
     recalled,
   ]);
+  const blockFoldStoreRef = useRef<DocumentBlockFoldStore | null>(null);
+  if (!blockFoldStoreRef.current) {
+    blockFoldStoreRef.current = createDocumentBlockFoldStore();
+  }
+  const blockFoldStore = blockFoldStoreRef.current;
+
+  const inlineEmbedItems = useMemo<MessageInlineEmbedItems>(
+    () => ({
+      memoryEmbeds,
+      pageEdits,
+      ownedGitHubSlips: message.ownedGitHubSlips,
+      ownedConnectorGroups: message.ownedConnectorGroups,
+    }),
+    [memoryEmbeds, message.ownedConnectorGroups, message.ownedGitHubSlips, pageEdits],
+  );
+  // Computed identically across BOTH Read and Edit modes (no `!editing` branch) so inline
+  // Memory windows, PageEdit cards, GitHub slips, and Connector groups never teleport to
+  // the footer or unmount when clicking into a paragraph to edit.
   const inlineEmbedLayout = useMemo(
     () => (
-      !editing && !recalled && !hasCardBody && channel && message.messageId
+      !recalled && !hasCardBody && channel && message.messageId
         ? planMessageParagraphEmbeds({
             body: richMessageBody,
-            memoryEmbeds,
-            pageEdits,
-            ownedGitHubSlips: message.ownedGitHubSlips,
-            ownedConnectorGroups: message.ownedConnectorGroups,
+            ...inlineEmbedItems,
           })
         : null
     ),
     [
       channel,
-      editing,
       hasCardBody,
-      memoryEmbeds,
+      inlineEmbedItems,
       message.messageId,
-      message.ownedConnectorGroups,
-      message.ownedGitHubSlips,
-      pageEdits,
       recalled,
       richMessageBody,
     ],
   );
-  const inlineEmbedsContextValue = useMemo<FlowInlineEmbedsContextValue | undefined>(
+  const inlineEmbedsBaseContext = useMemo<Omit<FlowInlineEmbedsContextValue, "getSlotHost"> | undefined>(
     () => (
-      inlineEmbedLayout && inlineEmbedLayout.byParagraphOffset.size > 0 && channel && message.messageId
+      inlineEmbedLayout && inlineEmbedLayout.orderedSlots.length > 0 && channel && message.messageId
         ? {
             channelId: channel.id,
             messageId: message.messageId,
             layout: inlineEmbedLayout,
+            items: inlineEmbedItems,
             prReviewStates,
             renderConnectorGroup,
           }
         : undefined
     ),
-    [channel, inlineEmbedLayout, message.messageId, prReviewStates, renderConnectorGroup],
+    [channel, inlineEmbedItems, inlineEmbedLayout, message.messageId, prReviewStates, renderConnectorGroup],
+  );
+  const inlineEmbedPortals = useFlowInlineEmbedPortals(inlineEmbedsBaseContext);
+  const inlineEmbedsContextValue = useMemo<FlowInlineEmbedsContextValue | undefined>(
+    () => (
+      inlineEmbedsBaseContext
+        ? { ...inlineEmbedsBaseContext, getSlotHost: inlineEmbedPortals.getSlotHost }
+        : undefined
+    ),
+    [inlineEmbedPortals.getSlotHost, inlineEmbedsBaseContext],
+  );
+  const editInlineEmbedsConfig = useMemo<FlowEditInlineEmbedsConfig | undefined>(
+    () => (
+      inlineEmbedsBaseContext
+        ? { items: inlineEmbedItems, getSlotHost: inlineEmbedPortals.getSlotHost }
+        : undefined
+    ),
+    [inlineEmbedItems, inlineEmbedPortals.getSlotHost, inlineEmbedsBaseContext],
   );
   const footerPageEdits = inlineEmbedLayout ? inlineEmbedLayout.unplacedPageEdits : pageEdits;
   const footerMemoryEmbeds = inlineEmbedLayout ? inlineEmbedLayout.unplacedMemoryEmbeds : memoryEmbeds;
@@ -1813,6 +1853,7 @@ export const MessageRow = memo(function MessageRow({
         ref={readCommentBodyRef}
         {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}
       >
+        <DocumentBlockFoldProvider value={blockFoldStore}>
         <FlowGitHubFileContext.Provider value={readGitHubFile}>
         <FlowInlineEmbedsProvider value={inlineEmbedsContextValue}>
         <MessagePicturesContext.Provider value={drawPicture}>
@@ -1825,15 +1866,11 @@ export const MessageRow = memo(function MessageRow({
               renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
               {richMessage.content}
             </ExecutableBlockSurface>
-            {channel && token && !contextOnly && !recalled && message.messageId && message.sequence &&
-              connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0) ? (
-              <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
-                userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-            ) : null}
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
         </FlowInlineEmbedsProvider>
         </FlowGitHubFileContext.Provider>
+        </DocumentBlockFoldProvider>
         {readInlineComments.portals}
       </div>
     </MentionReadMessageScopeProvider>
@@ -2085,6 +2122,8 @@ export const MessageRow = memo(function MessageRow({
                   : undefined
               }
               readGitHubFile={readGitHubFile}
+              inlineEmbeds={editInlineEmbedsConfig}
+              blockFoldStore={blockFoldStore}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
               onCommit={(body, meta) => {
@@ -2185,18 +2224,6 @@ export const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
-            {channelEditRowSlotVisible(
-              "attached_cursors",
-              editing,
-              hasCardBody,
-              !recalled && !(nornRequest && channel) && attachedCursors.some((cursor) => cursor.actorKind === "agent" || !cursor.showCaret),
-            ) && (
-              <BlockAttachedCursors
-                blockId={cursorBlockId}
-                cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent" || !cursor.showCaret)}
-                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
-              />
-            )}
           </div>
         ) : (
           <div
@@ -2239,31 +2266,6 @@ export const MessageRow = memo(function MessageRow({
                 {renderInlineCommentSlot(unmatchedAnchorIds)}
               </div>
             )}
-            {channelEditRowSlotVisible(
-              "attached_cursors",
-              editing,
-              hasCardBody,
-              !recalled && !(nornRequest && channel) && attachedCursors.length > 0,
-            ) && (
-              <BlockAttachedCursors
-                blockId={cursorBlockId}
-                cursors={attachedCursors}
-                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
-              />
-            )}
-            {channelEditRowSlotVisible(
-              "goal_receipt",
-              editing,
-              hasCardBody,
-              Boolean(!recalled && !isOutboundPending && goalCommand),
-            ) && goalCommand && (
-              <GoalCommandReceiptBar
-                statement={goalCommand}
-                launches={agentLaunches}
-                rejections={invocationRejections}
-                executions={messageTargetEvidence?.executions}
-              />
-            )}
             {!recalled && receiptCollapsible && !expanded && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-start">
                 <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={false}
@@ -2274,6 +2276,37 @@ export const MessageRow = memo(function MessageRow({
               </div>
             )}
           </div>
+        )}
+        {inlineEmbedPortals.portals}
+        {!hasCardBody && channel && token && !contextOnly && !recalled && message.messageId && message.sequence &&
+          connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0) ? (
+          <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
+            userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
+        ) : null}
+        {channelEditRowSlotVisible(
+          "attached_cursors",
+          editing,
+          hasCardBody,
+          !recalled && !(nornRequest && channel) && attachedCursors.length > 0,
+        ) && (
+          <BlockAttachedCursors
+            blockId={cursorBlockId}
+            cursors={attachedCursors}
+            onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+          />
+        )}
+        {channelEditRowSlotVisible(
+          "goal_receipt",
+          editing,
+          hasCardBody,
+          Boolean(!recalled && !isOutboundPending && goalCommand),
+        ) && goalCommand && (
+          <GoalCommandReceiptBar
+            statement={goalCommand}
+            launches={agentLaunches}
+            rejections={invocationRejections}
+            executions={messageTargetEvidence?.executions}
+          />
         )}
         {footerPageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={footerPageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {footerMemoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={footerMemoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}

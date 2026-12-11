@@ -12,8 +12,10 @@ import {
   TASK_HEADER_LABEL_CLASS,
   TASK_HEADER_MAIN_CLASS,
   TASK_HEADER_META_CLASS,
+  TASK_HEADER_PREVIEW_CLASS,
   TASK_PROGRESS_FILL_CLASS,
   TASK_PROGRESS_TRACK_CLASS,
+  TASK_TOGGLE_CLASS,
 } from "./task-card-classes";
 import {
   formatTaskFraction,
@@ -48,16 +50,24 @@ export interface TaskCardHeaderRefs {
   readonly header: HTMLDivElement;
   readonly icon: HTMLSpanElement;
   readonly label: HTMLSpanElement;
+  readonly previewSep: HTMLSpanElement;
+  readonly preview: HTMLSpanElement;
   readonly track: HTMLSpanElement;
   readonly fill: HTMLSpanElement;
   readonly counter: HTMLSpanElement;
+  readonly toggleButton: HTMLButtonElement | null;
   lastTone?: string;
 }
 
-export function createTaskCardHeaderDom(doc: Document, summary: TaskListSummary): TaskCardHeaderRefs {
+export function createTaskCardHeaderDom(
+  doc: Document,
+  summary: TaskListSummary,
+  options?: { readonly onToggleCollapse?: () => void },
+): TaskCardHeaderRefs {
   const header = doc.createElement("div");
   header.className = TASK_HEADER_CLASS;
   header.contentEditable = "false";
+  header.dataset.inlineEditBypass = "true";
 
   const main = doc.createElement("div");
   main.className = TASK_HEADER_MAIN_CLASS;
@@ -66,7 +76,15 @@ export function createTaskCardHeaderDom(doc: Document, summary: TaskListSummary)
   icon.setAttribute("aria-hidden", "true");
   const label = doc.createElement("span");
   label.className = TASK_HEADER_LABEL_CLASS;
-  main.append(icon, label);
+  const previewSep = doc.createElement("span");
+  previewSep.setAttribute("aria-hidden", "true");
+  previewSep.className = "text-[var(--app-panel-ink-faint,var(--muted-foreground))] opacity-60";
+  previewSep.textContent = "·";
+  previewSep.hidden = true;
+  const preview = doc.createElement("span");
+  preview.className = TASK_HEADER_PREVIEW_CLASS;
+  preview.hidden = true;
+  main.append(icon, label, previewSep, preview);
 
   const meta = doc.createElement("div");
   meta.className = TASK_HEADER_META_CLASS;
@@ -80,15 +98,53 @@ export function createTaskCardHeaderDom(doc: Document, summary: TaskListSummary)
   counter.className = TASK_COUNTER_CLASS;
   meta.append(track, counter);
 
+  let toggleButton: HTMLButtonElement | null = null;
+  if (options?.onToggleCollapse) {
+    toggleButton = doc.createElement("button");
+    toggleButton.type = "button";
+    toggleButton.className = TASK_TOGGLE_CLASS;
+    toggleButton.dataset.inlineEditBypass = "true";
+    const chevron = doc.createElementNS(SVG_NS, "svg");
+    chevron.setAttribute("viewBox", "0 0 24 24");
+    chevron.setAttribute("fill", "none");
+    chevron.setAttribute("stroke", "currentColor");
+    chevron.setAttribute("stroke-width", "2");
+    chevron.setAttribute("stroke-linecap", "round");
+    chevron.setAttribute("stroke-linejoin", "round");
+    chevron.setAttribute("class", "size-3.5");
+    chevron.setAttribute("aria-hidden", "true");
+    const path = doc.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", "m6 9 6 6 6-6");
+    chevron.append(path);
+    toggleButton.append(chevron);
+    toggleButton.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    toggleButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      options.onToggleCollapse?.();
+    });
+    meta.append(toggleButton);
+  }
+
   header.append(main, meta);
-  const refs: TaskCardHeaderRefs = { header, icon, label, track, fill, counter };
+  const refs: TaskCardHeaderRefs = { header, icon, label, previewSep, preview, track, fill, counter, toggleButton };
   syncTaskCardHeaderDom(refs, summary);
   return refs;
 }
 
-export function syncTaskCardHeaderDom(refs: TaskCardHeaderRefs, summary: TaskListSummary): void {
+export function syncTaskCardHeaderDom(
+  refs: TaskCardHeaderRefs,
+  summary: TaskListSummary,
+  options?: { readonly collapsed?: boolean; readonly previewText?: string },
+): void {
   const tone = resolveTaskHeaderTone(summary);
+  const collapsed = Boolean(options?.collapsed);
   refs.header.dataset.taskTone = tone;
+  if (collapsed) refs.header.dataset.collapsed = "true";
+  else delete refs.header.dataset.collapsed;
   refs.icon.dataset.state = tone;
   if (refs.lastTone !== tone) {
     const mark = buildHeaderMark(refs.icon.ownerDocument, tone);
@@ -99,6 +155,10 @@ export function syncTaskCardHeaderDom(refs: TaskCardHeaderRefs, summary: TaskLis
   }
   refs.label.dataset.state = tone;
   refs.label.textContent = formatTaskHeaderLabel(summary);
+  const showPreview = collapsed && Boolean(options?.previewText);
+  refs.previewSep.hidden = !showPreview;
+  refs.preview.hidden = !showPreview;
+  refs.preview.textContent = showPreview ? (options?.previewText ?? "") : "";
   refs.fill.dataset.state = tone;
   refs.fill.style.width = `${summary.progressPercent}%`;
   refs.track.setAttribute("aria-valuemin", "0");
@@ -107,4 +167,10 @@ export function syncTaskCardHeaderDom(refs: TaskCardHeaderRefs, summary: TaskLis
   refs.track.setAttribute("aria-label", `Completed ${summary.completed} of ${summary.total} steps`);
   refs.counter.dataset.state = tone;
   refs.counter.textContent = formatTaskFraction(summary);
+  if (refs.toggleButton) {
+    if (collapsed) refs.toggleButton.dataset.collapsed = "true";
+    else delete refs.toggleButton.dataset.collapsed;
+    refs.toggleButton.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    refs.toggleButton.setAttribute("aria-label", collapsed ? "Expand steps" : "Collapse steps");
+  }
 }

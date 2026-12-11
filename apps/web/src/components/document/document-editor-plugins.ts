@@ -47,6 +47,8 @@ import {
   syncTaskCardHeaderDom,
   type TaskCardHeaderRefs,
 } from "./task-card-dom";
+import { taskListFoldKey, type DocumentBlockFoldStore } from "./block-fold-store";
+import { BlockquoteCalloutView, calloutMarkerPlugin } from "./callout-dom";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
 
@@ -314,11 +316,21 @@ function isBulletListNested(view: EditorView, getPos: () => number | undefined):
   return false;
 }
 
+function previewsOfBulletList(node: DocNode): string[] {
+  const previews: string[] = [];
+  node.forEach((child) => {
+    if (child.type === nodes.list_item) {
+      previews.push(child.textContent.replace(/\s+/gu, " ").trim().slice(0, 140));
+    }
+  });
+  return previews;
+}
+
 /**
  * Shared NodeView for `bullet_list`: plain bullet lists stay bare `<ul>`, while
  * pure GFM task lists render as the exact same editorial `.page-task-card` +
  * `.page-task-header` progress strip used in Read mode (`TaskPlanCard`) for 0px
- * Read <-> Edit parity.
+ * Read <-> Edit parity, preserving per-block collapse state across Read <-> Edit.
  */
 export class BulletListView implements NodeView {
   dom: HTMLElement;
@@ -326,13 +338,25 @@ export class BulletListView implements NodeView {
   private isTaskList: boolean;
   private nested: boolean;
   private showHeader: boolean;
+  private collapsed = false;
+  private foldKey: string;
   private headerRefs: TaskCardHeaderRefs | null = null;
+  private getFoldStore?: () => DocumentBlockFoldStore | undefined;
 
-  constructor(private node: DocNode, private view: EditorView, private getPos: () => number | undefined) {
+  constructor(
+    private node: DocNode,
+    private view: EditorView,
+    private getPos: () => number | undefined,
+    getFoldStore?: () => DocumentBlockFoldStore | undefined,
+  ) {
+    this.getFoldStore = getFoldStore;
     this.nested = isBulletListNested(view, getPos);
-    const summary = summarizeTaskItems(checkedStatesOfBulletList(node), { nested: this.nested });
+    const states = checkedStatesOfBulletList(node);
+    const summary = summarizeTaskItems(states, { nested: this.nested });
     this.isTaskList = summary.isTaskList;
     this.showHeader = summary.showHeader;
+    const previews = previewsOfBulletList(node);
+    this.foldKey = taskListFoldKey(previews);
 
     const ul = document.createElement("ul");
     this.contentDOM = ul;
@@ -346,24 +370,59 @@ export class BulletListView implements NodeView {
       return;
     }
 
+    const foldStore = this.getFoldStore?.();
+    this.collapsed = Boolean(this.showHeader && foldStore?.collapsedTaskLists.has(this.foldKey));
+
     const card = document.createElement("div");
     card.className = TASK_CARD_CLASS;
     card.dataset.taskCard = "true";
     ul.className = TASK_LIST_CLASS;
 
     if (this.showHeader) {
-      this.headerRefs = createTaskCardHeaderDom(document, summary);
+      this.headerRefs = createTaskCardHeaderDom(
+        document,
+        summary,
+        foldStore
+          ? {
+              onToggleCollapse: () => {
+                this.collapsed = !this.collapsed;
+                const store = this.getFoldStore?.();
+                if (store) {
+                  if (this.collapsed) store.collapsedTaskLists.add(this.foldKey);
+                  else store.collapsedTaskLists.delete(this.foldKey);
+                }
+                this.syncVisualState(
+                  summarizeTaskItems(checkedStatesOfBulletList(this.node), { nested: this.nested }),
+                  previewsOfBulletList(this.node),
+                );
+              },
+            }
+          : undefined,
+      );
       card.append(this.headerRefs.header);
     }
     card.append(ul);
     this.dom = card;
-    this.syncHeader(summary);
+    this.syncVisualState(summary, previews);
   }
 
-  private syncHeader(summary: TaskListSummary) {
+  private syncVisualState(summary: TaskListSummary, previews: readonly string[]) {
     this.dom.dataset.taskTone = resolveTaskHeaderTone(summary);
+    if (this.collapsed) {
+      this.dom.dataset.collapsed = "true";
+      this.contentDOM.hidden = true;
+    } else {
+      delete this.dom.dataset.collapsed;
+      this.contentDOM.hidden = false;
+    }
     if (this.headerRefs) {
-      syncTaskCardHeaderDom(this.headerRefs, summary);
+      const states = checkedStatesOfBulletList(this.node);
+      const firstOpenIndex = states.findIndex((s) => s === false);
+      const previewText = firstOpenIndex >= 0 ? previews[firstOpenIndex] : previews[0];
+      syncTaskCardHeaderDom(this.headerRefs, summary, {
+        collapsed: this.collapsed,
+        previewText,
+      });
     }
   }
 
@@ -380,7 +439,17 @@ export class BulletListView implements NodeView {
     }
     this.node = node;
     if (this.isTaskList && !this.nested) {
-      this.syncHeader(summary);
+      const previews = previewsOfBulletList(node);
+      const nextKey = taskListFoldKey(previews);
+      if (nextKey !== this.foldKey) {
+        const store = this.getFoldStore?.();
+        if (store && this.collapsed) {
+          store.collapsedTaskLists.delete(this.foldKey);
+          store.collapsedTaskLists.add(nextKey);
+        }
+        this.foldKey = nextKey;
+      }
+      this.syncVisualState(summary, previews);
     }
     return true;
   }
@@ -390,7 +459,7 @@ export class BulletListView implements NodeView {
     if (header && (mutation.target === header || header.contains(mutation.target))) {
       return true;
     }
-    return mutation.type === "attributes" && mutation.target === this.dom;
+    return mutation.type === "attributes" && (mutation.target === this.dom || mutation.target === this.contentDOM);
   }
 }
 
@@ -438,6 +507,7 @@ export function buildSharedMarkdownPlugins(options: {
     taskShortcut,
     pasteLink,
     codeHighlight(),
+    calloutMarkerPlugin(),
     tableEditing(),
     tableCells(),
     tableHorizontalScrollPlugin(),
@@ -450,12 +520,17 @@ export function buildSharedMarkdownPlugins(options: {
   ];
 }
 
-/** Shared NodeView map (`bullet_list` plan card + `list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
+/** Shared NodeView map (`blockquote` callout + `bullet_list` plan card + `list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
 export function createSharedDocumentNodeViews<
   TExtra extends Record<string, (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView>,
->(extra: TExtra) {
+>(
+  extra: TExtra,
+  options?: { readonly getBlockFoldStore?: () => DocumentBlockFoldStore | undefined },
+) {
   return {
-    bullet_list: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new BulletListView(node, view, getPos),
+    blockquote: (node: DocNode) => new BlockquoteCalloutView(node),
+    bullet_list: (node: DocNode, view: EditorView, getPos: () => number | undefined) =>
+      new BulletListView(node, view, getPos, options?.getBlockFoldStore),
     list_item: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new ListItemView(node, view, getPos),
     table: liveBlockTableView(),
     ...extra,

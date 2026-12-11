@@ -293,6 +293,12 @@ export function channel_doc_clamp_char_span(body_len: MoonBit.Int,
                                             raw_start: MoonBit.Int,
                                             raw_end: MoonBit.Int): any;
 
+export function channel_edit_code_block_collapsed(line_count: MoonBit.Int,
+                                                  threshold: MoonBit.Int,
+                                                  has_trace: MoonBit.Bool,
+                                                  user_expanded: MoonBit.Bool,
+                                                  caret_inside: MoonBit.Bool): MoonBit.Bool;
+
 export function css_utilities_beat_base_prosemirror(pm_spec: MoonBit.Int,
                                                     pm_order: MoonBit.Int,
                                                     util_spec: MoonBit.Int,

@@ -1896,6 +1896,21 @@ export const channelEditInlineCodeRefPromoted = (
   caretInside: boolean,
 ): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
 
+export const channelEditCodeBlockCollapsed = (input: {
+  readonly lineCount: number;
+  readonly threshold: number;
+  readonly hasTrace: boolean;
+  readonly userExpanded: boolean;
+  readonly caretInside: boolean;
+}): boolean =>
+  mbt.channel_edit_code_block_collapsed(
+    Math.max(0, Math.floor(input.lineCount)),
+    Math.max(1, Math.floor(input.threshold)),
+    input.hasTrace,
+    input.userExpanded,
+    input.caretInside,
+  );
+
 export type ChannelEditSeedPlan =
   | "block_entry_streaming"
   | "seed_from_committed"
