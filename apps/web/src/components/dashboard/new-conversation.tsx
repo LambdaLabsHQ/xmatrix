@@ -42,7 +42,7 @@ import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "
  */
 export function NewConversation({
   space, token, workspaces, localContext, autoFocus, onCreate, onSend, onEditBoundBlock, onActivateCreatedChannel, onCancel, onOpenAppsForSpace,
-  onEditHarnessProfile, onToggleDetails, onOpenSearch, detailsOpen = false, initialDraft = "",
+  onEditHarnessProfile, onOpenSearch, initialDraft = "",
   error = null, allowance, companion = false,
 }: {
   /** What the blank paper opens holding, for the person to continue or commit. */
@@ -55,7 +55,7 @@ export function NewConversation({
   localContext: MentionLocalContext | null;
   /** False on a phone: prevent auto-popping the soft keyboard on navigation. */
   autoFocus: boolean;
-  onCreate: (body: string, mode: "open" | "closed") => Promise<ChannelSnapshot>;
+  onCreate: (body: string, mode: "open" | "closed", customName?: string) => Promise<ChannelSnapshot>;
   onSend: (
     channel: ChannelSnapshot,
     snapshot: ComposerSendSnapshot,
@@ -66,9 +66,7 @@ export function NewConversation({
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
   onEditHarnessProfile?: (harness: string) => void;
-  onToggleDetails?: () => void;
   onOpenSearch?: () => void;
-  detailsOpen?: boolean;
   /** Says, under the conversation, how close this Space is to having its writes refused. */
   allowance?: { userId: string; onOpenBilling?: () => void };
   /** Rendered inside the Chrome extension side panel, which provides its own bar above this surface. */
@@ -77,6 +75,7 @@ export function NewConversation({
   const [mode, setMode] = useState<"open" | "closed">("open");
   const [sending, setSending] = useState(false);
   const [draftBody, setDraftBody] = useState(initialDraft);
+  const [customTitle, setCustomTitle] = useState("");
   const editorWrapRef = useRef<HTMLDivElement | null>(null);
   const uploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
   const lastCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
@@ -89,14 +88,14 @@ export function NewConversation({
   const conversation = useCallback((body: string) => {
     if (!created.current) {
       setLocked(true);
-      created.current = onCreate(body, mode).catch((err: unknown) => {
+      created.current = onCreate(body, mode, customTitle.trim() || undefined).catch((err: unknown) => {
         created.current = null;
         setLocked(false);
         throw err;
       });
     }
     return created.current;
-  }, [mode, onCreate]);
+  }, [customTitle, mode, onCreate]);
 
   const completionContext = useMemo<LiveBlockCompletionContext>(
     () => ({
@@ -225,11 +224,12 @@ export function NewConversation({
           mode={mode}
           modeLabel={modeLabel}
           headingLabel={headingLabel}
+          customTitle={customTitle}
           hasDraftText={Boolean(draftBody.trim())}
           disabled={locked || sending}
-          detailsOpen={detailsOpen}
           onToggleMode={() => setMode(mode === "closed" ? "open" : "closed")}
-          onToggleDetails={onToggleDetails}
+          onCustomTitleChange={setCustomTitle}
+          onAttachFiles={space && token ? (files) => uploadHandleRef.current?.(files) : undefined}
           onOpenSearch={onOpenSearch}
         />
       )}

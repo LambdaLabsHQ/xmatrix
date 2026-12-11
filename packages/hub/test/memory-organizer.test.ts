@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  applyMemoryOrganizerSectionUpdate,
   buildMemoryOrganizerRequestId,
   evaluateMemoryOrganizerEligibility,
   evaluateMemoryOrganizerWrite,
@@ -164,5 +165,32 @@ describe("Layer-2 Memory Organizer policy and Z3 guardrails", () => {
     assert.equal(isMemoryOrganizerEnabled({ MEMORY_ORGANIZER_SPACE_IDS: "sp-1,sp-2" }, "sp-3"), false);
     assert.equal(isMemoryOrganizerEnabled({ MEMORY_ORGANIZER_ENABLED: "true" }, "sp-3"), true);
     assert.equal(isMemoryOrganizerEnabled({ MEMORY_ORGANIZER_ENABLED: "false", MEMORY_ORGANIZER_SPACE_IDS: "sp-1" }, "sp-1"), false);
+  });
+
+  it("applies section updates by block id, heading title, or clean append", () => {
+    const doc = "# Architecture\n\n## Status\n\nOld status.\n\n## Decisions\n\n- Kept A.\n";
+
+    // Exact block id replacement
+    const direct = applyMemoryOrganizerSectionUpdate(doc, "status", "## Status\n\nShipped in beta.");
+    assert.ok(direct);
+    assert.equal(direct.resolvedSectionId, "status");
+    assert.match(direct.updatedBody, /Shipped in beta\./);
+    assert.doesNotMatch(direct.updatedBody, /Old status\./);
+
+    // Heading title match (case-insensitive)
+    const byTitle = applyMemoryOrganizerSectionUpdate(doc, "Decisions", "## Decisions\n\n- Kept A.\n- Added B.");
+    assert.ok(byTitle);
+    assert.equal(byTitle.resolvedSectionId, "decisions");
+    assert.match(byTitle.updatedBody, /Added B\./);
+
+    // Clean append for a new `## ` section when target section does not yet exist
+    const appended = applyMemoryOrganizerSectionUpdate(doc, "open-questions", "## Open Questions\n\n- Confirm rollout.");
+    assert.ok(appended);
+    assert.match(appended.updatedBody, /## Open Questions\n\n- Confirm rollout\./);
+    assert.match(appended.updatedBody, /## Decisions/);
+
+    // Rejects body without a `## ` heading when no target section exists
+    const invalid = applyMemoryOrganizerSectionUpdate(doc, "missing", "Loose prose without a heading.");
+    assert.equal(invalid, null);
   });
 });
