@@ -5,7 +5,7 @@ import {
   type MemoryDreamProposalGuardKind,
   type MemoryDreamScheduleDecision,
 } from "@xmatrix/core-mbt";
-import { SPACE_DREAM_OPEN_SCOPE, type SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { PageControlError, RegistrationAccessError, SPACE_DREAM_OPEN_SCOPE, type SpaceDreamSnapshotPage } from "@xmatrix/db";
 import { deterministicConversationId } from "./deterministic-id";
 import { extractJsonObject } from "./memory-organizer-policy";
 import type { SpaceLanguage } from "./space-language";
@@ -482,4 +482,27 @@ export function buildSpaceDreamFlowPrompt(input: {
     "",
     input.snapshotInput,
   ].join("\n");
+}
+
+/** Maps a registration launch refusal during manual Memory Dream into an actionable HTTP error. */
+export function mapDreamRegistrationError(error: RegistrationAccessError): PageControlError {
+  if (error.status < 500) {
+    if (error.code === "registration_quota_exhausted") {
+      return new PageControlError(
+        "dream_quota_exhausted",
+        409,
+        "All available Agent quotas are currently exhausted in this Space.",
+      );
+    }
+    return new PageControlError(
+      "dream_no_machine_available",
+      409,
+      "No online Agent Machine is available in this Space to run Memory Dream.",
+    );
+  }
+  return new PageControlError(
+    error.code,
+    error.status,
+    "Could not start Memory Dream right now.",
+  );
 }
