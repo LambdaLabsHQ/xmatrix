@@ -330,3 +330,83 @@ test("projectMemoryCursorTrail folds redundant whole-page Memory read when the s
   assert.equal((projected.slicesByMessageId.get("m-read-only") ?? []).length, 1);
   assert.equal((projected.slicesByMessageId.get("m-edit") ?? []).length, 0);
 });
+
+test("projectMemoryCursorTrail deduplicates editing trail entries already embedded inline while preserving updated badge, focusTexts, live cursors, and distinct sections", () => {
+  const pageUuid = "11508c6a-df7c-420f-b240-69f172adcefc";
+  const messages = [
+    {
+      id: "m-20",
+      sentAt: "2026-12-11T15:06:13.000Z",
+      editedAt: "2026-12-11T15:16:54.000Z",
+      body: `Updated page:${pageUuid}#发布 (r335).`,
+      isAgent: true,
+      senderInstanceId: "ch-1:1",
+    },
+  ];
+  const liveCursorDescriptor = {
+    actorKind: "agent",
+    actorId: "ch-1:1",
+    color: "#2f6f5e",
+    label: "antigravity:1",
+    verbText: "正在改",
+    showCaret: true,
+  };
+  const projected = projectMemoryCursorTrail({
+    trailEntries: [
+      makeEntry({
+        pageId: pageUuid,
+        pageTitle: "NomadCafe",
+        blockId: "发布",
+        actorId: "ch-1:1",
+        verb: "editing",
+        scope: "section",
+        focusText: "build 1062.1",
+        createdAt: "2026-12-11T15:16:40.000Z",
+      }),
+      makeEntry({
+        pageId: pageUuid,
+        pageTitle: "NomadCafe",
+        blockId: "架构",
+        actorId: "ch-1:1",
+        verb: "editing",
+        scope: "section",
+        focusText: "GCJ-02",
+        createdAt: "2026-12-11T15:16:42.000Z",
+      }),
+      makeEntry({
+        pageId: pageUuid,
+        pageTitle: "NomadCafe",
+        blockId: "",
+        actorId: "ch-1:1",
+        verb: "reading",
+        scope: "full",
+        createdAt: "2026-12-11T15:16:20.000Z",
+      }),
+    ],
+    liveMemoryCursors: [
+      {
+        instanceId: "ch-1:1",
+        pageId: pageUuid,
+        blockId: "发布",
+        descriptor: liveCursorDescriptor,
+        record: { actor: { kind: "agent", id: "ch-1:1" }, targetPageId: pageUuid, blockId: "发布", verb: "editing", since: 1000 },
+      },
+    ],
+    messages,
+    embeddedSectionKeys: new Set([`${pageUuid}#发布`]),
+    embeddedPageIdsByMessage: new Map([["m-20", new Set([pageUuid])]]),
+  });
+
+  // `#发布` is already embedded inline -> must NOT duplicate into slicesByMessageId or activeLiveItems!
+  // `#架构` is a distinct section of the same page -> must remain visible as its own slice!
+  // Whole-page `reading` on the same message is folded away.
+  const slices = projected.slicesByMessageId.get("m-20") ?? [];
+  assert.deepEqual(
+    slices.map((item) => [item.pageId, item.blockId, item.activity]),
+    [[pageUuid, "架构", "updated"]],
+  );
+  assert.equal(projected.updatedTargetKeys.has(`${pageUuid}#发布`), true);
+  assert.deepEqual(projected.focusTextsByTargetKey.get(`${pageUuid}#发布`), ["build 1062.1"]);
+  assert.equal(projected.activeCursorsByTargetKey.get(`${pageUuid}#发布`)?.length, 1);
+  assert.equal(projected.activeLiveItems.length, 0);
+});

@@ -1,5 +1,6 @@
 import { messageReferenceSpans } from "@xmatrix/protocol";
-import type { MemoryActivityReader } from "./memory-activity-model";
+import type { InlineRowCursorDescriptor } from "./channel-attention-projection";
+import type { MemoryActivityReader, MemoryWindowActivity } from "./memory-activity-model";
 
 /** Maximum distinct inline Memory section slices embedded under a single Flow message. */
 export const MAX_INLINE_MEMORY_EMBEDS_PER_MESSAGE = 4;
@@ -8,6 +9,9 @@ export interface InlineMemoryEmbedTarget {
   readonly pageId: string;
   readonly blockId: string;
   readonly key: string;
+  readonly activity?: MemoryWindowActivity;
+  readonly focusTexts?: readonly string[];
+  readonly activeCursors?: readonly InlineRowCursorDescriptor[];
   readonly readers?: readonly MemoryActivityReader[];
 }
 
@@ -19,7 +23,7 @@ export interface MessageMemoryEmbedInput {
 }
 
 export function memoryEmbedTargetKey(pageId: string, blockId: string): string {
-  return `${pageId}#${blockId}`;
+  return `${pageId.trim().toLowerCase()}#${blockId.trim()}`;
 }
 
 /**

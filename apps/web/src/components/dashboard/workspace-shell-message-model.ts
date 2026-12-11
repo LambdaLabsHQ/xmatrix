@@ -294,6 +294,18 @@ export type TimelineItem = {
   /** Same-channel Norn request cards (`norn:<ref>:0`) owned by this message's `norn run` blocks and rendered inline at their waiting/traced line. */
   ownedNornCards?: TimelineItem[];
   /**
+   * Bare GitHub PR/workflow-run fact entries explicitly referenced by this prose message's URLs
+   * and absorbed into the message so they render in place at the referencing paragraph instead of
+   * trailing at the bottom (conversation-activity-rows.ts).
+   */
+  ownedGitHubSlips?: GitHubSlipEntry[];
+  /**
+   * Connector call groups explicitly embedded (`xmatrix:connector/<provider>` / `connector:<provider>`)
+   * or receipt-URL-matched by this prose message and absorbed so they render in place at the
+   * referencing paragraph instead of trailing below (conversation-activity-rows.ts).
+   */
+  ownedConnectorGroups?: TimelineItem[];
+  /**
    * Two or more consecutive connector calls by the same sender in one turn, collapsed into a
    * single expandable row (conversation-activity-rows.ts).
    */
