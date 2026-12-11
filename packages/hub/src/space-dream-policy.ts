@@ -99,6 +99,8 @@ export interface SpaceDreamEntropyAnalysis {
   readonly missingSummaryPageIds: string[];
   readonly duplicateClusters: string[][];
   readonly stalePageIds: string[];
+  /** Pages that still carry terminal one-shot `norn run` fences, with their spent program names. */
+  readonly spentOneShotByPage: ReadonlyMap<string, readonly string[]>;
 }
 
 /** Pure deterministic Memory tree entropy scan run before every Space Dream. */
@@ -107,11 +109,13 @@ export function analyzeSpaceDreamEntropy(
   nowMs: number,
 ): SpaceDreamEntropyAnalysis {
   let totalChars = 0;
+  let spentOneShotPrograms = 0;
   const bloatedPageIds: string[] = [];
   const emptyOrphanPageIds: string[] = [];
   const untitledPageIds: string[] = [];
   const missingSummaryPageIds: string[] = [];
   const stalePageIds: string[] = [];
+  const spentOneShotByPage = new Map<string, readonly string[]>();
   const titleClusters = new Map<string, string[]>();
 
   for (const page of pages) {
@@ -138,6 +142,10 @@ export function analyzeSpaceDreamEntropy(
     ) {
       stalePageIds.push(page.pageId);
     }
+    if (page.spentOneShotPrograms.length > 0) {
+      spentOneShotByPage.set(page.pageId, page.spentOneShotPrograms);
+      spentOneShotPrograms += page.spentOneShotPrograms.length;
+    }
     if (!isUntitledPageTitle(page.title)) {
       const key = normalizeTitleClusterKey(page.title);
       if (key.length >= 4) {
@@ -160,6 +168,7 @@ export function analyzeSpaceDreamEntropy(
       missingSummaryPages: missingSummaryPageIds.length,
       duplicateTitleClusters: duplicateClusters.length,
       stalePages: stalePageIds.length,
+      spentOneShotPrograms,
     },
     bloatedPageIds,
     emptyOrphanPageIds,
@@ -167,6 +176,7 @@ export function analyzeSpaceDreamEntropy(
     missingSummaryPageIds,
     duplicateClusters,
     stalePageIds,
+    spentOneShotByPage,
   };
 }
 
@@ -503,6 +513,7 @@ export function formatDreamRunMessage(input: {
       ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 无标题`] : []),
       ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
       ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 停滞待办`] : []),
+      ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} 已完结一次性程序`] : []),
     ];
     const rulesLine = rulesPage
       ? `- **规则**：官方基础提示词（由 xMatrix 维护，不可修改）+ 自定义规则 page:${rulesPage.pageId}`
@@ -522,6 +533,7 @@ export function formatDreamRunMessage(input: {
     ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} untitled`] : []),
     ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
     ...(metrics.stalePages > 0 ? [`${metrics.stalePages} stale`] : []),
+    ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} spent one-shots`] : []),
   ];
   const rulesLine = rulesPage
     ? `- **Rules**: Official baseline prompt (managed by xMatrix, read-only) + custom rules page:${rulesPage.pageId}`

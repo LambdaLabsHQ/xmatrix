@@ -55,7 +55,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 ### 页面里该写什么
 
-页面记录的是“此刻仍然成立的事实”。请在原地改写内容，移除已完成或已被推翻的条目，不要把它写成只增不减的流水账。提交哈希、运行 ID、时间戳等过程证据留在 Pull Request 和对话里，页面只需链接过去即可。同一条事实只在一处维护，其他地方引用链接。
+页面记录的是“此刻仍然成立的事实”。请在原地改写内容，移除已完成或已被推翻的条目，不要把它写成只增不减的流水账。周期性巡检应覆盖改写“当前状态”章节，而不是堆叠带日期的流水、已闭环告警或一连串发布／PR 中间态。提交哈希、运行 ID、时间戳等过程证据留在 Pull Request 和对话里，页面只需链接过去即可。同一条事实只在一处维护，其他地方引用链接。一次性程序在 `page read` 中已是 `completed` 或 `failed`、且结论已写进章节时，删掉该 `norn run` 代码块；仍在跑的 `routine` 保留。
 
 ## 页面与对话的关联
 
@@ -85,7 +85,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 open Std
 routine(~every=12h, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/web"),
   ~otherwise=@claude(~repo="acme/web"),
-  "Read the issues opened since the last run and update this section")
+  "Read the issues opened since the last run and rewrite this section in place with current truth only; do not append a log")
 ```
 ````
 
