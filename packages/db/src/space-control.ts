@@ -842,16 +842,16 @@ export class PostgresSpaceControlRepository {
       };
     }));
     if (typeof this.database?.transaction === "function") {
-      const targetsBySpace = new Map<string, string[]>();
+      const targetsBySpace = new Map<string, { targetId: string; publicId: string | null }[]>();
       for (const row of rows) {
         const list = targetsBySpace.get(row.space_id) ?? [];
-        list.push(row.channel_id);
+        list.push({ targetId: row.channel_id, publicId: row.public_id });
         targetsBySpace.set(row.space_id, list);
       }
-      for (const [targetSpaceId, targetIds] of targetsBySpace) {
+      for (const [targetSpaceId, targets] of targetsBySpace) {
         await this.publicShareRoutes.syncTargetSpace(
           { requestId, operation: "channel.public_route.sync_space" },
-          { kind: "channel", targetIds, targetSpaceId },
+          { kind: "channel", targetSpaceId, targets },
         );
       }
     }
@@ -1929,9 +1929,18 @@ export class PostgresSpaceControlRepository {
             values: [spaceId, channelId, minted],
             maxRows: 1,
           });
-          return updated[0]?.public_id ?? minted;
+          return updated[0]?.public_id ?? null;
         });
-        result.channel.publicId = persisted;
+        await this.publicShareRoutes.reconcilePersistedRoutes(
+          { requestId, operation: "channel.public_route" },
+          {
+            kind: "channel",
+            spaceId,
+            minted: new Map([[channelId, minted]]),
+            persisted: persisted ? new Map([[channelId, persisted]]) : new Map(),
+          },
+        );
+        if (persisted) result.channel.publicId = persisted;
       } catch {
         // Non-fatal: legacy app fallback remains valid if write unavailable.
       }

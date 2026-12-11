@@ -680,14 +680,18 @@ export class PostgresPageRepository {
         values: [spaceId, pageId, minted],
         maxRows: 1,
       });
-      return rows[0]?.public_id ?? minted;
+      return rows[0]?.public_id ?? null;
     });
-    if (saved !== minted) {
-      return this.publicShareRoutes.ensureRoute(
-        { requestId, operation: "page.public_route.sync" },
-        { kind: "page", spaceId, targetId: pageId, preferredPublicId: saved },
-      );
-    }
+    await this.publicShareRoutes.reconcilePersistedRoutes(
+      { requestId, operation: "page.public_route" },
+      {
+        kind: "page",
+        spaceId,
+        minted: new Map([[pageId, minted]]),
+        persisted: saved ? new Map([[pageId, saved]]) : new Map(),
+      },
+    );
+    if (!saved) throw new PageControlError("page_not_found", 404);
     return saved;
   }
 
@@ -760,10 +764,14 @@ export class PostgresPageRepository {
         maxRows: entries.length,
       });
     });
-    const out = new Map<string, string>(ensured);
+    const out = new Map<string, string>();
     for (const row of persisted) {
       if (row.public_id) out.set(row.page_id, row.public_id);
     }
+    await this.publicShareRoutes.reconcilePersistedRoutes(
+      { requestId, operation: "page.public_route" },
+      { kind: "page", spaceId, minted: ensured, persisted: out },
+    );
     return out;
   }
 

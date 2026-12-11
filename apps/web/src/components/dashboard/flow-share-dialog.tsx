@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Users } from "lucide-react";
 import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
@@ -9,7 +9,13 @@ import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-s
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { absoluteChannelUrl, channelShareSnapshotTag, syncChannelShareSnapshot } from "./channel-links";
+import {
+  absoluteChannelUrl,
+  channelShareSnapshotTag,
+  effectiveChannelShareState,
+  matchesChannelSnapshotBase,
+  syncChannelShareSnapshot,
+} from "./channel-links";
 
 type ChannelSharePatch = Partial<Pick<ChannelSnapshot, "publicId" | "publicSlug" | "published" | "mode">>;
 
@@ -23,7 +29,11 @@ export interface FlowShareDialogProps {
   readonly spaces: SerializedSpace[];
   readonly admin: boolean;
   readonly canEdit: boolean;
-  readonly onChannelUpdated?: (channelId: string, patch: ChannelSharePatch) => void;
+  readonly onChannelUpdated?: (
+    channelId: string,
+    patch: ChannelSharePatch,
+    matchesBase?: (current: ChannelSnapshot) => boolean,
+  ) => void;
 }
 
 function channelSharingQueryKey(userId: string, channel: ChannelSnapshot) {
@@ -53,6 +63,21 @@ export function FlowShareDialog({
   onChannelUpdated,
 }: FlowShareDialogProps) {
   const queryClient = useQueryClient();
+  const [, setOverlayTick] = useState(0);
+  const effectiveShare = effectiveChannelShareState(channel);
+  const displayChannel: ChannelSnapshot =
+    effectiveShare.publicId === (channel.publicId ?? null)
+    && effectiveShare.publicSlug === (channel.publicSlug ?? null)
+    && effectiveShare.published === (Boolean(channel.published) && channel.mode === "open")
+    && effectiveShare.mode === channel.mode
+      ? channel
+      : {
+          ...channel,
+          publicId: effectiveShare.publicId,
+          publicSlug: effectiveShare.publicSlug,
+          published: effectiveShare.published,
+          mode: effectiveShare.mode,
+        };
   const channelRef = useRef(channel);
   channelRef.current = channel;
   const openRef = useRef(open);
@@ -67,24 +92,43 @@ export function FlowShareDialog({
       mode: next.mode,
     };
     const targetId = next.channelId || baseChannel.id;
+    const baseTag = channelShareSnapshotTag(baseChannel);
     const patchedChannel: ChannelSnapshot = { ...baseChannel, id: targetId, ...patch };
-    queryClient.setQueryData(channelSharingQueryKey(userId, baseChannel), next);
+    const patchedTag = channelShareSnapshotTag(patchedChannel);
+    const currentChannel = channelRef.current;
+    const sameChannelStillActive = currentChannel.id === targetId;
+    if (sameChannelStillActive && !matchesChannelSnapshotBase(currentChannel, baseChannel)) {
+      if (patchedTag !== baseTag) {
+        queryClient.removeQueries({ queryKey: channelSharingQueryKey(userId, baseChannel), exact: true });
+      }
+      void queryClient.invalidateQueries({ queryKey: channelSharingQueryKey(userId, currentChannel), exact: true });
+      return;
+    }
+    if (patchedTag !== baseTag) {
+      queryClient.removeQueries({ queryKey: channelSharingQueryKey(userId, baseChannel), exact: true });
+    }
     queryClient.setQueryData(channelSharingQueryKey(userId, patchedChannel), next);
-    syncChannelShareSnapshot(baseChannel, patch);
-    onChannelUpdatedRef.current?.(targetId, patch);
+    if (onChannelUpdatedRef.current) {
+      onChannelUpdatedRef.current(targetId, patch, (item) => matchesChannelSnapshotBase(item, baseChannel));
+    } else {
+      syncChannelShareSnapshot(baseChannel, patch);
+      setOverlayTick((tick) => tick + 1);
+    }
   };
-  const queryKey = channelSharingQueryKey(userId, channel);
+  const queryKey = channelSharingQueryKey(userId, displayChannel);
   const sharing = useQuery({
     queryKey,
     enabled: open && Boolean(token),
     queryFn: ({ signal }) => {
       const startedChannel = channel;
-      const startedTag = channelShareSnapshotTag(startedChannel);
+      const startedDisplay = displayChannel;
+      const startedTag = channelShareSnapshotTag(startedDisplay);
       return pageApi.channelSharing(startedChannel.id, token, signal).then((result) => {
         if (
           openRef.current
           && channelRef.current.id === startedChannel.id
-          && channelShareSnapshotTag(channelRef.current) === startedTag
+          && matchesChannelSnapshotBase(channelRef.current, startedChannel)
+          && channelShareSnapshotTag(startedDisplay) === startedTag
         ) {
           applySharingState(startedChannel, result.sharing);
         }
@@ -99,10 +143,10 @@ export function FlowShareDialog({
 
   const space = spaces.find((item) => item.id === channel.spaceId);
   const memberCount = space?.members.length ?? 0;
-  const restricted = (state?.mode ?? channel.mode) === "closed";
-  const published = Boolean(state?.published ?? channel.published) && !restricted;
-  const resolvedPublicId = state?.publicId ?? channel.publicId ?? null;
-  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (channel.publicSlug ?? null);
+  const restricted = (state?.mode ?? displayChannel.mode) === "closed";
+  const published = Boolean(state?.published ?? displayChannel.published) && !restricted;
+  const resolvedPublicId = state?.publicId ?? displayChannel.publicId ?? null;
+  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (displayChannel.publicSlug ?? null);
   const buildFlowShareLink = (id: string | null, slug: string | null, pub: boolean) =>
     id
       ? `${siteAddressOrigin()}${unifiedSharePath("channel", {

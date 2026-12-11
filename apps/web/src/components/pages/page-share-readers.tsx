@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
 import { unifiedSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
@@ -48,17 +48,29 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
 }) {
   const queryClient = useQueryClient();
   const snapshotTag = pageShareSnapshotTag(restricted, published, publicSlug);
-  const key = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, snapshotTag]);
+  const snapshotTagRef = useRef(snapshotTag);
+  snapshotTagRef.current = snapshotTag;
+  const [pendingPub, setPendingPub] = useState<{
+    readonly baseTag: string;
+    readonly published: boolean;
+    readonly publicId: string | null;
+    readonly publicSlug: string | null;
+  } | null>(null);
+  const activePending = pendingPub && pendingPub.baseTag === snapshotTag ? pendingPub : null;
+  const effectivePublishedProp = activePending ? activePending.published : published;
+  const effectivePublicIdProp = activePending?.publicId ?? publicId ?? null;
+  const effectivePublicSlugProp = activePending ? activePending.publicSlug : (publicSlug ?? null);
+  const effectiveTag = pageShareSnapshotTag(restricted, effectivePublishedProp, effectivePublicSlugProp);
+  const key = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, effectiveTag]);
   const sharing = useQuery({ queryKey: key, enabled: admin,
     queryFn: ({ signal }) => pageApi.sharing(spaceId, pageId, token, signal).then((r) => r.sharing) });
   const settle = async (next?: PageSharing) => {
     if (next) {
-      queryClient.setQueryData(key, next);
-      const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [
-        spaceId,
-        pageId,
-        pageShareSnapshotTag(restricted || next.accessMode === "restricted", Boolean(next.published), next.publicSlug),
-      ]);
+      const nextTag = pageShareSnapshotTag(restricted || next.accessMode === "restricted", Boolean(next.published), next.publicSlug);
+      const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, nextTag]);
+      if (nextTag !== effectiveTag) {
+        queryClient.removeQueries({ queryKey: key, exact: true });
+      }
       queryClient.setQueryData(nextKey, next);
     } else {
       await queryClient.invalidateQueries({ queryKey: key });
@@ -66,9 +78,9 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
     await onChanged();
   };
   const state = sharing.data;
-  const resolvedPublished = (state?.published ?? published) && !restricted;
-  const resolvedPublicId = state?.publicId ?? publicId ?? null;
-  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
+  const resolvedPublished = (state?.published ?? effectivePublishedProp) && !restricted;
+  const resolvedPublicId = state?.publicId ?? effectivePublicIdProp;
+  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : effectivePublicSlugProp;
   const buildPageShareLink = (id: string | null, slug: string | null, pub: boolean) =>
     id
       ? `${siteAddressOrigin()}${unifiedSharePath("page", {
@@ -121,10 +133,25 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const setAccess = (access: PageSharing["people"]) =>
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());
-  const settlePublication = (updated: { publishedAt: string | null; publicId?: string | null; publicSlug?: string | null }) => {
+  const settlePublication = (
+    baseTag: string,
+    updated: { publishedAt: string | null; publicId?: string | null; publicSlug?: string | null },
+  ) => {
     const nextPublished = updated.publishedAt !== null;
     const nextPublicSlug = updated.publicSlug !== undefined ? updated.publicSlug : (resolvedPublicSlug ?? null);
+    const nextTag = pageShareSnapshotTag(restricted, nextPublished, nextPublicSlug);
     const prev = queryClient.getQueryData<PageSharing>(key);
+    if (nextTag !== effectiveTag) {
+      queryClient.removeQueries({ queryKey: key, exact: true });
+    }
+    if (snapshotTagRef.current !== baseTag) {
+      void queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, snapshotTagRef.current]),
+        exact: true,
+      });
+      void onChanged();
+      return;
+    }
     if (prev) {
       const merged: PageSharing = {
         ...prev,
@@ -132,14 +159,15 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         publicId: updated.publicId ?? prev.publicId ?? null,
         publicSlug: nextPublicSlug,
       };
-      queryClient.setQueryData(key, merged);
-      const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [
-        spaceId,
-        pageId,
-        pageShareSnapshotTag(restricted, nextPublished, nextPublicSlug),
-      ]);
+      const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, nextTag]);
       queryClient.setQueryData(nextKey, merged);
     }
+    setPendingPub({
+      baseTag,
+      published: nextPublished,
+      publicId: updated.publicId ?? resolvedPublicId ?? null,
+      publicSlug: nextPublicSlug,
+    });
     void onChanged();
   };
   return (
@@ -177,8 +205,14 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         publicSlug={resolvedPublicSlug}
         openTitle="Preview the public page"
         warningText="Public: anyone with the link sees this page and every change to it."
-        onToggle={() => pageApi.publish(spaceId, pageId, token, !resolvedPublished).then((result) => settlePublication(result.page))}
-        onSaveSlug={(slug) => pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(result.page))}
+        onToggle={() => {
+          const baseTag = snapshotTag;
+          return pageApi.publish(spaceId, pageId, token, !resolvedPublished).then((result) => settlePublication(baseTag, result.page));
+        }}
+        onSaveSlug={(slug) => {
+          const baseTag = snapshotTag;
+          return pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(baseTag, result.page));
+        }}
       />
     </>
   );

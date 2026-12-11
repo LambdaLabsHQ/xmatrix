@@ -50,6 +50,21 @@ export function channelShareSnapshotTag(channel: ChannelSnapshot): string {
 }
 
 /**
+ * Checks whether `current` is still the same Channel snapshot base that a pending
+ * share read/write started from (prevents late HTTP responses from overwriting a newer
+ * catalog snapshot, including ABA toggles with or without explicit version/updatedAt).
+ */
+export function matchesChannelSnapshotBase(current: ChannelSnapshot, base: ChannelSnapshot): boolean {
+  if (current === base) return true;
+  const hasMonotonicToken =
+    Reflect.get(current, "version") !== undefined
+    || Reflect.get(base, "version") !== undefined
+    || current.updatedAt !== undefined
+    || base.updatedAt !== undefined;
+  return hasMonotonicToken && channelShareSnapshotTag(current) === channelShareSnapshotTag(base);
+}
+
+/**
  * Records fresh publication/slug/id state returned by `FlowShareDialog` scoped to the exact
  * `ChannelSnapshot` instance it was derived from, so menu, outline, inline-comment, and
  * cross-channel origin links immediately match the Share panel before the next catalog refresh,
@@ -67,6 +82,7 @@ export function effectiveChannelShareState(channel: ChannelSnapshot): {
   readonly publicId: string | null;
   readonly publicSlug: string | null;
   readonly published: boolean;
+  readonly mode: ChannelSnapshot["mode"];
 } {
   const overlay = channelShareOverlay.get(channel);
   const publicId = overlay?.publicId ?? channel.publicId ?? null;
@@ -76,7 +92,7 @@ export function effectiveChannelShareState(channel: ChannelSnapshot): {
   const mode = overlay?.mode ?? channel.mode;
   const published = Boolean(overlay && overlay.published !== undefined ? overlay.published : channel.published)
     && mode === "open";
-  return { publicId, publicSlug, published };
+  return { publicId, publicSlug, published, mode };
 }
 
 export function absoluteChannelDocumentUrl(

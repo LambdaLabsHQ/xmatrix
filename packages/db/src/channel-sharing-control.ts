@@ -352,14 +352,18 @@ export class PostgresChannelSharingRepository {
         values: [spaceId, channelId, minted],
         maxRows: 1,
       });
-      return row?.public_id ?? minted;
+      return row?.public_id ?? null;
     });
-    if (saved !== minted) {
-      return this.publicShareRoutes.ensureRoute(
-        { requestId, operation: "channel-sharing.public_route.sync" },
-        { kind: "channel", spaceId, targetId: channelId, preferredPublicId: saved },
-      );
-    }
+    await this.publicShareRoutes.reconcilePersistedRoutes(
+      { requestId, operation: "channel-sharing.public_route" },
+      {
+        kind: "channel",
+        spaceId,
+        minted: new Map([[channelId, minted]]),
+        persisted: saved ? new Map([[channelId, saved]]) : new Map(),
+      },
+    );
+    if (!saved) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
     return saved;
   }
 
