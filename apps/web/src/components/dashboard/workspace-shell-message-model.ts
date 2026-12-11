@@ -284,6 +284,8 @@ export type TimelineItem = {
   questionnaireState?: QuestionnaireState;
   /** Live Instances whose running turn this message's `@` interrupted. */
   interruptedInstances?: readonly import("@xmatrix/protocol").CommandResultInterrupt[];
+  /** Existing Instances reused by a `reuse:` / `@target?` summon in this message. */
+  reusedInstances?: readonly import("@xmatrix/protocol").CommandResultReusedInstance[];
   /** App connector receipts owned directly by this invocation message via `commandResult`. */
   ownedConnectorReceipts?: readonly import("@xmatrix/protocol").CommandResultConnectorReceipt[];
   /**

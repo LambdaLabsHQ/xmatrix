@@ -405,10 +405,6 @@ export function countActiveDreamAgents(
   return count;
 }
 
-function formatUtcMinute(iso: string): string {
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
-}
-
 /** Verbatim official Memory Dream baseline prompt loaded from `packages/hub/prompts/space-dream.md`. */
 export const SPACE_DREAM_BASELINE_PROMPT = spaceDreamBaselinePromptRaw.trim();
 
@@ -485,7 +481,7 @@ export function canManageSpaceDreamRules(
   );
 }
 
-/** Concise visible header block appended to the reusable Memory Dream Flow for each pass. */
+/** Concise human-readable header block appended to the reusable Memory Dream Flow for each pass. */
 export function formatDreamRunMessage(input: {
   readonly nowIso: string;
   readonly triggerKind: "scheduled" | "manual";
@@ -493,45 +489,40 @@ export function formatDreamRunMessage(input: {
   readonly language: SpaceLanguage;
   readonly rulesPage?: SpaceDreamCustomRulesRef | null;
 }): string {
-  const { nowIso, triggerKind, metrics, language, rulesPage } = input;
-  const stamp = formatUtcMinute(nowIso);
+  const { triggerKind, metrics, language, rulesPage } = input;
   if (language === "zh") {
-    const parts = [
-      `${metrics.pageCount} 页`,
-      ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} 膨胀`] : []),
-      ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} 空叶页`] : []),
-      ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 无标题`] : []),
+    const notes = [
+      ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} 篇较长`] : []),
+      ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} 篇空白页`] : []),
+      ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 篇未命名`] : []),
       ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
-      ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 停滞待办`] : []),
+      ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 篇待办久未更新`] : []),
     ];
-    const rulesLine = rulesPage
-      ? `- **规则**：官方基础提示词（由 xMatrix 维护，不可修改）+ 自定义规则 page:${rulesPage.pageId}`
-      : "- **规则**：官方基础提示词（由 xMatrix 维护，不可修改）；可通过顶栏 `Rules` 绑定自定义规则页或在本 Flow 说明偏好追加规则";
+    const summary = notes.length > 0
+      ? `@auto? 正在检查 ${metrics.pageCount} 篇公开记忆（${notes.join("、")}）。`
+      : `@auto? 正在检查 ${metrics.pageCount} 篇公开记忆。`;
     return [
-      `## Memory Dream · ${stamp}（${triggerKind === "manual" ? "手动触发" : "定时巡检"}）`,
+      `## Memory Dream · ${triggerKind === "manual" ? "手动整理" : "定时整理"}`,
       "",
-      `- **树概况**：${parts.join(" · ")}`,
-      "- **范围**：仅整理 `open` Memory 树（不触碰 `restricted` 页）",
-      rulesLine,
+      summary,
+      ...(rulesPage ? ["", `规则：page:${rulesPage.pageId}`] : []),
     ].join("\n");
   }
-  const parts = [
-    `${metrics.pageCount} pages`,
-    ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} bloated`] : []),
-    ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} empty leaf`] : []),
+  const notes = [
+    ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} long`] : []),
+    ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} empty`] : []),
     ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} untitled`] : []),
     ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
-    ...(metrics.stalePages > 0 ? [`${metrics.stalePages} stale`] : []),
+    ...(metrics.stalePages > 0 ? [`${metrics.stalePages} with stale tasks`] : []),
   ];
-  const rulesLine = rulesPage
-    ? `- **Rules**: Official baseline prompt (managed by xMatrix, read-only) + custom rules page:${rulesPage.pageId}`
-    : "- **Rules**: Official baseline prompt (managed by xMatrix, read-only); bind a custom rules Page via `Rules` or state preferences in this Flow to layer rules on top";
+  const summary = notes.length > 0
+    ? `@auto? Reviewing ${metrics.pageCount} public memories (${notes.join(", ")}).`
+    : `@auto? Reviewing ${metrics.pageCount} public memories.`;
   return [
-    `## Memory Dream · ${stamp} (${triggerKind === "manual" ? "Manual" : "Scheduled"})`,
+    `## Memory Dream · ${triggerKind === "manual" ? "Manual" : "Scheduled"}`,
     "",
-    `- **Tree snapshot**: ${parts.join(" · ")}`,
-    "- **Scope**: `open` Memory tree only (`restricted` pages excluded)",
-    rulesLine,
+    summary,
+    ...(rulesPage ? ["", `Rules: page:${rulesPage.pageId}`] : []),
   ].join("\n");
 }
 

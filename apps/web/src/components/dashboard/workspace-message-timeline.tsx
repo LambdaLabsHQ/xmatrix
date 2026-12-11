@@ -1702,6 +1702,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         mentionReadStatuses: message?.mentionReadStatuses,
         commandNotices: message?.commandNotices,
         interruptedInstances: message?.interruptedInstances,
+        reusedInstances: message?.reusedInstances,
         launches: agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES,
         stops: stopsByMessage.get(messageKey) ?? NO_STOPS,
         stopReceiptsLoaded: message && isStopCommand(message) ? stopReceiptsReady : true,

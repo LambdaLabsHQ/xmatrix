@@ -388,7 +388,7 @@ function pendingSummonFace(mention: AutoLaunchMention, index: MentionReadIndex |
   if (mention.tags.harness) {
     return { kind: "agent", name: mention.tags.harness, harness: mention.tags.harness };
   }
-  const head = mention.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0] ?? "";
+  const head = (mention.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0] ?? "").replace(/[?？]$/u, "");
   const lower = head.toLowerCase();
   if (lower) {
     const matched = index?.byToken.get(lower);
@@ -466,6 +466,35 @@ function renderInteractionSegment(
           onRetry={scope?.onRetryLaunch}
           unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />
         : segment.rejection ? <RecordedRejectionChip rejection={segment.rejection} labelContent={expression} announcement={announcement} scope={scope} />
+        : segment.reused ? (() => {
+          const targetLabel = segment.reused.channelInstanceId
+            ? `@${segment.reused.agentName}:${segment.reused.channelInstanceId}`
+            : `@${segment.reused.agentName}`;
+          const reusedFace: FaceOf = segment.reused.harness
+            ? { kind: "agent", name: segment.reused.agentName, harness: segment.reused.harness }
+            : addressedAgentFace({
+                name: segment.reused.agentName,
+                instanceId: segment.reused.instanceId,
+                address: targetLabel,
+              });
+          const statusTitle = segment.reused.mode === "resting"
+            ? `Waking ${targetLabel}`
+            : `Reused ${targetLabel}`;
+          return (
+            <span
+              className={MENTION_CHIP_CLASS}
+              data-reused-instance={segment.reused.instanceId}
+              data-reuse-mode={segment.reused.mode}
+              title={`${segment.text} · ${statusTitle}`}
+            >
+              <MentionChipAvatar of={reusedFace} />
+              <span className={MENTION_CHIP_LABEL_CLASS}>
+                {expression}
+                <span className="ml-1 text-[0.82em] opacity-70">→ {targetLabel}</span>
+              </span>
+            </span>
+          );
+        })()
         : <MentionSummonPending labelContent={expression} face={pendingSummonFace(segment.mention, mentionIndex)} fillKey={fillKey}
           starting={starting && !segment.mention.error && segment.boundOrdinal === undefined} />;
     }

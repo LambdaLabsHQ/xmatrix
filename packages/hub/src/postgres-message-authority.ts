@@ -173,7 +173,7 @@ function record(value: unknown, field: string): Record<string, unknown> {
 }
 
 /** How xMatrix's own messages present their author. */
-const XMATRIX_MESSAGE_SENDER_SNAPSHOT = {
+export const XMATRIX_MESSAGE_SENDER_SNAPSHOT = {
   identityId: `system:${XMATRIX_SYSTEM_AUTHOR_ID}`, kind: "system", userId: "", email: "",
   label: XMATRIX_SYSTEM_LABEL, name: XMATRIX_SYSTEM_LABEL, avatarUrl: XMATRIX_SYSTEM_AVATAR_URL,
 };

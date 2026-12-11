@@ -311,10 +311,9 @@ describe("space-dream policy & Z3 guardrails", () => {
         stalePages: 34,
       },
     });
-    assert.match(zhHeader, /## Memory Dream · 2026-12-11 16:45 UTC（手动触发）/);
-    assert.match(zhHeader, /142 页/);
-    assert.match(zhHeader, /17 膨胀/);
-    assert.match(zhHeader, /restricted/);
+    assert.match(zhHeader, /## Memory Dream · 手动整理/);
+    assert.match(zhHeader, /@auto\? 正在检查 142 篇公开记忆（17 篇较长、2 篇空白页、4 篇未命名、1 组重名、34 篇待办久未更新）。/);
+    assert.doesNotMatch(zhHeader, /树概况|膨胀|停滞待办|restricted|官方基础提示词/);
 
     const enHeader = formatDreamRunMessage({
       nowIso: "2026-12-11T16:45:12.000Z",
@@ -331,8 +330,9 @@ describe("space-dream policy & Z3 guardrails", () => {
         stalePages: 0,
       },
     });
-    assert.match(enHeader, /## Memory Dream · 2026-12-11 16:45 UTC \(Scheduled\)/);
-    assert.match(enHeader, /12 pages · 1 empty leaf/);
+    assert.match(enHeader, /## Memory Dream · Scheduled/);
+    assert.match(enHeader, /@auto\? Reviewing 12 public memories \(1 empty\)\./);
+    assert.doesNotMatch(enHeader, /Tree snapshot|restricted|Official baseline prompt/);
 
     const prompt = buildSpaceDreamFlowPrompt({
       dreamMessageId: "space-dream:d-1",
@@ -351,8 +351,6 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.match(prompt, /<memory-tree>/);
     assert.ok(SPACE_DREAM_BASELINE_PROMPT.includes("Official Baseline Prompt (Read-Only)"));
     assert.ok(prompt.includes(SPACE_DREAM_BASELINE_PROMPT));
-    assert.match(zhHeader, /官方基础提示词（由 xMatrix 维护，不可修改）/);
-    assert.match(enHeader, /Official baseline prompt \(managed by xMatrix, read-only\)/);
 
     const withRulesHeader = formatDreamRunMessage({
       nowIso: "2026-12-11T16:45:12.000Z",
@@ -370,7 +368,8 @@ describe("space-dream policy & Z3 guardrails", () => {
       },
       rulesPage: { pageId: "p-rules", title: "Dream 规则" },
     });
-    assert.match(withRulesHeader, /官方基础提示词（由 xMatrix 维护，不可修改）\+ 自定义规则 page:p-rules/);
+    assert.match(withRulesHeader, /@auto\? 正在检查 12 篇公开记忆。/);
+    assert.match(withRulesHeader, /规则：page:p-rules/);
 
     const withRulesPrompt = buildSpaceDreamFlowPrompt({
       dreamMessageId: "space-dream:d-2",
@@ -427,14 +426,18 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.equal(canManageSpaceDreamRules(space, "u-other"), false);
   });
 
-  it("launches the Dream Agent before appending the Flow header block so failed launches leave no orphan headers", async () => {
+  it("reuses existing idle/resting Dream Agents, marks header blocks as system_fact to prevent dual wakes, and launches before appending on fresh runs", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const src = fs.readFileSync(path.resolve(import.meta.dirname, "../src/space-dream.ts"), "utf8");
+    const reuseIdx = src.indexOf("findReusableChannelInstance(");
     const launchIdx = src.indexOf("await launchConversationAgent(");
     const appendIdx = src.indexOf("const appendResp = await dispatchProductMessageAppend(");
+    assert.ok(reuseIdx > 0, "expected Memory Dream to check for a reusable idle/resting instance");
     assert.ok(launchIdx > 0 && appendIdx > 0, "expected both launchConversationAgent and dispatchProductMessageAppend");
-    assert.ok(launchIdx < appendIdx, "launchConversationAgent must run before dispatchProductMessageAppend");
+    assert.ok(reuseIdx < launchIdx, "findReusableChannelInstance must run before spawning a new Dream Agent");
+    assert.ok(launchIdx < appendIdx, "launchConversationAgent must be defined/invoked before dispatchProductMessageAppend");
+    assert.match(src, /xmatrixProvenance:\s*"system_fact"/, "header block must be marked system_fact so live peers are not woken");
   });
 
   it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {

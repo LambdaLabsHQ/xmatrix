@@ -93,23 +93,31 @@ export function existingInstanceMentionScanner(): RegExp {
   return new RegExp(`${MENTION_OPEN}[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d*)(?![\\w-])`, "giu");
 }
 
-/** Bare `@codex` is an abstract capability shout. Instance ordinals and
- * `:new`/`:once`/`:reborn`/`:handoff` keep their existing grammar. */
+/** Bare `@codex` is an abstract capability shout; trailing `?`/`？` is syntactic
+ * sugar for `reuse:idle`. Instance ordinals and `:new`/`:once`/`:reborn`/`:handoff`
+ * keep their existing grammar. */
 export function parseHarnessCapabilityMentions(body: string): Array<{
-  harness: string; start: number; end: number; text: string;
+  harness: string; start: number; end: number; text: string; reuse?: "idle";
 }> {
-  const mentions: Array<{ harness: string; start: number; end: number; text: string }> = [];
-  const scanner = new RegExp(`${MENTION_OPEN}([@＠])([a-zA-Z][a-zA-Z0-9_-]{0,79})(?=[\\s\\]})(]|$)`, "gu");
+  const mentions: Array<{ harness: string; start: number; end: number; text: string; reuse?: "idle" }> = [];
+  const scanner = new RegExp(`${MENTION_OPEN}([@＠])([a-zA-Z][a-zA-Z0-9_-]{0,79})([?？])?(?=[\\s\\]})(]|$)`, "gu");
   for (const match of body.matchAll(scanner)) {
     const at = match[1]!;
     const name = match[2]!;
+    const reuseSuffix = match[3] ?? "";
     const start = (match.index ?? 0) + match[0].indexOf(at);
-    const end = start + at.length + name.length;
+    const end = start + at.length + name.length + reuseSuffix.length;
     const tail = body.slice(end);
-    if (/^:(?:[1-9]\d*|new|once|handoff|reborn)\b/iu.test(tail)) continue;
+    if (!reuseSuffix && /^:(?:[1-9]\d*|new|once|handoff|reborn)\b/iu.test(tail)) continue;
     const preset = agentPresetForLauncher(name);
     if (!preset) continue;
-    mentions.push({ harness: preset.id, start, end, text: `${at}${name}` });
+    mentions.push({
+      harness: preset.id,
+      start,
+      end,
+      text: `${at}${name}${reuseSuffix}`,
+      ...(reuseSuffix ? { reuse: "idle" as const } : {}),
+    });
   }
   return mentions;
 }

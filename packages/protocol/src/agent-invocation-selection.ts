@@ -4,8 +4,13 @@ import { canonicalRegistrationHarness, parseSpaceAgentRegistrationKey,
 import { isOperationalMentionStart, nonOperationalMentionRanges,
   type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { createInstanceMentionScanner, parseHarnessCapabilityMentions } from "./agent-mention.js";
-import { isAutoLaunchSummonText, isConditionSummonText, parseAutoLaunchMentions, parseConditionSummon,
+import { hasReuseSugarSuffix, isAutoLaunchSummonText, isConditionSummonText, parseAutoLaunchMentions, parseConditionSummon,
   parseLaunchConditions } from "./agent-auto-mention.js";
+
+function autoMentionHeadEnd(mention: { start: number; end: number; text: string; conditions: readonly { end: number }[] }): number {
+  if (isConditionSummonText(mention.text)) return mention.conditions[0]?.end ?? mention.end;
+  return mention.start + (/^[@＠]auto[?？]/iu.test(mention.text) ? 6 : 5);
+}
 
 /** A capability invocation and an explicitly selected location are different
  * intents. Neither a display name nor possession of a key grants access. */
@@ -133,9 +138,8 @@ export function deriveHarnessInvocationSelections(source: {
     sourceBodyHash: source.bodyHash, selections });
   const autos = parseAutoLaunchMentions(source.body)
     .filter(mention => isAutoLaunchSummonText(mention.text))
-    // `@machine:Laptop` is bound by its first condition, `@auto` by its address.
-    .map(mention => ({ start: mention.start, end: isConditionSummonText(mention.text)
-      ? mention.conditions[0]?.end ?? mention.end : mention.start + 5, harness: undefined }));
+    // `@machine:Laptop` is bound by its first condition, `@auto` / `@auto?` by its address.
+    .map(mention => ({ start: mention.start, end: autoMentionHeadEnd(mention), harness: undefined }));
   // `@name:new` / `@name:once`: the caller resolved each name in this Space;
   // an unresolved name stays text.
   const creates = createInstanceMentions(source.body).flatMap(mention => {
@@ -165,8 +169,7 @@ export function summonMentions(body: string): Array<{ start: number; end: number
   let ranges: ReturnType<typeof nonOperationalMentionRanges> | undefined;
   const summons = [...parseHarnessCapabilityMentions(body),
     ...parseAutoLaunchMentions(body).filter(mention => isAutoLaunchSummonText(mention.text))
-      .map(mention => ({ start: mention.start, end: isConditionSummonText(mention.text)
-        ? mention.conditions[0]?.end ?? mention.end : mention.start + 5 }))]
+      .map(mention => ({ start: mention.start, end: autoMentionHeadEnd(mention) }))]
     .filter(mention => isOperationalMentionStart(mention.start, ranges ??= nonOperationalMentionRanges(body)))
     .sort((left, right) => left.start - right.start);
   return summons.map(({ start, end }) => {
@@ -197,8 +200,15 @@ export function selectionLaunchConditions(body: string, selection: { start: numb
   // `@machine:Laptop`'s selection is its first condition; the rest follow it.
   const options = (isConditionSummonText(selection.text) ? parseConditionSummon(body, selection.start) : undefined) ??
     parseLaunchConditions(body, selection.end);
+  const withSugar = (() => {
+    if (!hasReuseSugarSuffix(selection.text)) return options;
+    if (options.tags.reuse !== undefined) {
+      return { ...options, tags: { ...options.tags }, error: options.error ?? "Each launch parameter can appear only once." };
+    }
+    return { ...options, tags: { ...options.tags, reuse: "idle" } };
+  })();
   const create = /^[@＠][^:\s]+:(new|once)!?(?::([\s\S]+))?$/iu.exec(selection.text);
-  if (!create || options.error) return options;
-  return { ...options, tags: { ...options.tags },
+  if (!create || withSugar.error) return withSugar;
+  return { ...withSugar, tags: { ...withSugar.tags },
     error: "This launch suffix was retired. Address the Agent without a lifecycle option." };
 }
