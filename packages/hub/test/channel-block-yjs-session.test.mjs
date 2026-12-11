@@ -2632,10 +2632,18 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "abcd",
   );
 
-  // 15) #155: Revoked replacement MUST preserve inline formatting (`a**bc**de` -> `a**bc**de`,
-  //     NEVER stripping bold to `abcde`) AND per-paragraph replacement (`abc\n\ndef` replacing
-  //     ONLY paragraph 1 -> `abc\n\ndef`, NEVER duplicating paragraph 2 to `defdef`)!
-  const runFormatOrParagraphRevocationCheck = async (label, initialBody, opId, mutateB, verifyPeers) => {
+  // 15) #155 + #158: Revoked replacement MUST preserve inline formatting (`a**bc**de`),
+  //     per-paragraph restoration (`abc\n\ndef`), same-frame non-text leaf (`horizontal_rule`),
+  //     AND nested list_item restoration (`- abc\n- def`)!
+  const runFormatOrParagraphRevocationCheck = async (
+    label,
+    initialBody,
+    opId,
+    mutateB,
+    verifyPeer,
+    expectedBody = initialBody,
+    expectedCommits = 0,
+  ) => {
     const commits15 = [];
     const h15 = createHarness({
       initialBody,
@@ -2648,51 +2656,95 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       await h15.join(winA);
       await h15.join(winB);
       const frameB = encodeLocalTransactionFrame(winB, (doc, frag) => {
-        doc.transact((tr) => mutateB(doc, frag, tr, opId), "local");
+        mutateB(doc, frag, opId);
       });
       await h15.session.receive(winA.id, winA.mutate((doc) => {
         doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
       }));
       await h15.session.receive(winB.id, frameB);
-      assert.equal(h15.session.currentMarkdown(), initialBody, `${label}: server must restore exact '${initialBody}' (#155)`);
-      verifyPeers(winA, winB);
+      assert.equal(h15.session.currentMarkdown(), expectedBody, `${label}: server must restore exact '${expectedBody}' (#155/#158)`);
+      verifyPeer(winA);
+      verifyPeer(winB);
       await h15.session.disconnect(winA.id);
       await h15.session.disconnect(winB.id);
-      assert.equal(commits15.length, 0);
+      assert.equal(commits15.length, expectedCommits);
+      if (expectedCommits > 0) {
+        assert.equal(commits15[0].body, expectedBody);
+        assert.equal(commits15[0].recoveryOpIds, undefined);
+      }
     } finally {
       winA.destroy();
       winB.destroy();
     }
   };
+  const replacePara1RevokedXyz = (doc, frag, opId) => {
+    doc.transact((tr) => {
+      const nextText = replaceLeadingParagraphWith(frag, 1, "xyz");
+      setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr);
+    }, "local");
+  };
   await runFormatOrParagraphRevocationCheck(
     "inline-bold",
     "a**bc**de",
     "orph-bold-rep",
-    (doc, frag, tr, opId) => {
-      const text = frag.get(0).get(0);
-      text.delete(1, 2); // delete bold "bc"
-      text.insert(1, "xy");
-      setRecoveryAnchor(doc, text, opId, 1, 3, "xy", tr);
+    (doc, frag, opId) => {
+      doc.transact((tr) => {
+        const text = frag.get(0).get(0);
+        text.delete(1, 2); // delete bold "bc"
+        text.insert(1, "xy");
+        setRecoveryAnchor(doc, text, opId, 1, 3, "xy", tr);
+      }, "local");
     },
-    (winA, winB) => {
-      assert.ok(winA.fragment.get(0).get(0).toString().includes("<strong>bc</strong>"), "Window A must keep bold on 'bc'");
-      assert.ok(winB.fragment.get(0).get(0).toString().includes("<strong>bc</strong>"), "Window B must keep bold on 'bc'");
+    (peer) => {
+      assert.ok(peer.fragment.get(0).get(0).toString().includes("<strong>bc</strong>"), "peer must keep bold on 'bc'");
     },
   );
   await runFormatOrParagraphRevocationCheck(
     "para1-only",
     "abc\n\ndef",
     "orph-p1-rep",
-    (doc, frag, tr, opId) => {
-      // Replace ONLY paragraph 1 (`abc`) with `<paragraph>xyz</paragraph>`, leaving paragraph 2 (`def`) untouched!
-      const nextText = replaceLeadingParagraphWith(frag, 1, "xyz");
-      setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr);
+    replacePara1RevokedXyz,
+    (peer) => {
+      assert.equal(peer.fragment.length, 2, "peer must keep exactly 2 paragraphs");
+      assert.equal(peer.fragment.get(1).get(0).toString(), "def", "paragraph 2 must remain 'def'");
     },
-    (winA, winB) => {
-      assert.equal(winA.fragment.length, 2, "Window A must keep exactly 2 paragraphs");
-      assert.equal(winA.fragment.get(1).get(0).toString(), "def", "Window A paragraph 2 must remain 'def'");
-      assert.equal(winB.fragment.length, 2, "Window B must converge to exactly 2 paragraphs");
-      assert.equal(winB.fragment.get(1).get(0).toString(), "def", "Window B paragraph 2 must remain 'def'");
+  );
+  // #158-1: Same-frame horizontal_rule appended after revoked paragraph 1 replacement MUST NOT be deleted!
+  await runFormatOrParagraphRevocationCheck(
+    "para1-plus-hr",
+    "abc\n\ndef",
+    "orph-p1-hr",
+    (doc, frag, opId) => {
+      replacePara1RevokedXyz(doc, frag, opId);
+      doc.transact(() => frag.insert(frag.length, [new Y.XmlElement("horizontal_rule")]), "local");
+    },
+    (peer) => {
+      assert.equal(peer.fragment.length, 3, "peer must preserve horizontal_rule (#158-1)");
+      assert.equal(peer.fragment.get(2).nodeName, "horizontal_rule");
+    },
+    "abc\n\ndef\n\n---",
+    1,
+  );
+  // #158-2: Nested bullet_list replacing ONLY list_item 1 MUST restore `- abc\n- def` without blank item 1!
+  await runFormatOrParagraphRevocationCheck(
+    "nested-list-item",
+    "- abc\n- def",
+    "orph-li1-rep",
+    (doc, frag, opId) => {
+      doc.transact((tr) => {
+        const bulletList = frag.get(0);
+        bulletList.delete(0, 1);
+        const nextLi = new Y.XmlElement("list_item");
+        const nextText = replaceLeadingParagraphWith(nextLi, 0, "xyz");
+        bulletList.insert(0, [nextLi]);
+        setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr);
+      }, "local");
+    },
+    (peer) => {
+      const list = peer.fragment.get(0);
+      assert.equal(list.length, 2, "peer must keep 2 list items (#158-2)");
+      assert.equal(list.get(0).get(0).get(0).toString(), "abc");
+      assert.equal(list.get(1).get(0).get(0).toString(), "def");
     },
   );
 });
