@@ -3,6 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  absoluteChannelDocumentUrl,
   absoluteChannelUrl,
   channelAppPath,
   exactChannelIdFromRouteKey,
@@ -39,10 +40,24 @@ test("channelAppPath generates canonical app channel paths with encoded route ke
   assert.equal(exactChannelIdFromRouteKey(pathValue.split("/").at(-1)), channel.id);
 });
 
-test("absoluteChannelUrl uses the current origin and canonical channel path", () => {
+test("absoluteChannelUrl uses the current origin and canonical channel path when publicId is absent, and unified /f/<publicId> when present", () => {
   assert.equal(
     absoluteChannelUrl(channel, spaces, "https://xmatrix.example"),
     `https://xmatrix.example${channelAppPath(channel, spaces)}`
+  );
+  const withShortId = { ...channel, publicId: "a1b2c3d4e5f6", publicSlug: "secret-launch" };
+  assert.equal(
+    absoluteChannelUrl(withShortId, spaces, "https://xmatrix.page"),
+    "https://xmatrix.page/f/a1b2c3d4e5f6"
+  );
+  assert.equal(
+    absoluteChannelDocumentUrl(
+      withShortId,
+      spaces,
+      { kind: "section", slug: "rollout", occurrence: 1 },
+      "https://xmatrix.page",
+    ),
+    "https://xmatrix.page/f/a1b2c3d4e5f6#section:rollout~2"
   );
 });
 

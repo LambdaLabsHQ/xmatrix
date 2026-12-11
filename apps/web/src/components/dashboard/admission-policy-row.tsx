@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { unifiedSharePath, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -53,7 +53,9 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
             <div className="min-w-0">
               <p className="text-sm font-semibold [overflow-wrap:anywhere]">
                 <a className="underline-offset-2 hover:underline"
-                  href={`/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`}>
+                  href={view.policy.pagePublicId
+                    ? unifiedSharePath("page", { publicId: view.policy.pagePublicId, published: false })
+                    : `/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`}>
                   {copy.preApprovalsLabel(view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`)}
                 </a>
               </p>

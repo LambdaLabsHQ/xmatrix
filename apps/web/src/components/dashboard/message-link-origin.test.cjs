@@ -58,3 +58,12 @@ test("a relayed reply points back at the Channel the reply was written in and sa
   assert.equal(messageLinkOriginLabel(origin), "reply from #infra");
   assert.match(origin.href, /#doc:reply-9$/u);
 });
+
+test("channels with a publicId emit unified /f/<publicId>#doc:... origin links", () => {
+  const shortHome = { ...home, publicId: "a1b2c3d4e5f6" };
+  const origin = messageLinkOrigin(
+    agentMessage({ originChannelId: "channel-home", originMessageId: "asked-7" }),
+    [shortHome],
+  );
+  assert.equal(origin.href, "https://xmatrix.page/f/a1b2c3d4e5f6#doc:asked-7");
+});

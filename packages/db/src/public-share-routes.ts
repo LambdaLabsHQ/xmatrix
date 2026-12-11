@@ -56,9 +56,9 @@ export function resolvePublicSlugUpdate(
 ): { readonly hasUpdate: boolean; readonly slug: string | null } {
   if (raw === undefined) return { hasUpdate: false, slug: null };
   if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
-    // Phase 1 keeps clearing to `NULL` until Stable Web understands `""` (deployed in this PR);
-    // Phase 2 flips this to `""` once Stable Web has rolled out so Old Stable Web never hits a 308 loop.
-    return { hasUpdate: true, slug: null };
+    // Clearing a custom slug persists `""` (allowed by migration 0318) to explicitly lock the
+    // canonical URL to bare `<publicId>` without re-deriving a slug from the title.
+    return { hasUpdate: true, slug: "" };
   }
   if (typeof raw !== "string") {
     throw invalid("Custom URL slug must be a string or null");
