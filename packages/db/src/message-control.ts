@@ -50,6 +50,12 @@ import {
 } from "./channel-capability-policy.js";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { MessageAuthorityError } from "./message-authority-error.js";
+import {
+  assertNoDuplicateSettledRecoveryOps,
+  normalizeDocumentRecoveryOpIds,
+  readReadableChannelBlockRow,
+  settleDocumentRecoveryOpsInTx,
+} from "./document-settled-ops.js";
 import { storedMessagePreview, type MessagePreview } from "./message-preview.js";
 import { PostgresSpacePlacementDirectory, type SpacePlacement } from "./placement.js";
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
@@ -2886,11 +2892,15 @@ export class PostgresMessageRepository {
     coalesceWindowMs?: number;
     launch?: boolean;
     invocationSelections?: unknown;
+    recoveryOpIds?: readonly string[];
+    /** When false (e.g., 3-way merge dropped incoming hunk or no-op body), only queries already-settled ops without inserting new ones. */
+    settleRecoveryOpIds?: boolean;
     bumpContentRevision?: boolean;
     includeLiveRouting?: boolean;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
+    const normalizedRecoveryOpIds = normalizeDocumentRecoveryOpIds(input.recoveryOpIds);
     const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
     return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
@@ -2929,6 +2939,9 @@ export class PostgresMessageRepository {
             editorUserId: principal.id,
           })
         : undefined;
+      if (normalizedRecoveryOpIds.length > 0) {
+        await assertNoDuplicateSettledRecoveryOps(transaction, { spaceId, docId: messageId, opIds: normalizedRecoveryOpIds });
+      }
       await applyMessageEditRowUpdate(transaction, {
         spaceId, channelId, messageId, expectedVersion, entityVersion,
         bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
@@ -2946,9 +2959,15 @@ export class PostgresMessageRepository {
           now,
         });
       }
+      const allowInsert = input.settleRecoveryOpIds !== false
+        && (input.previousBody === undefined || input.nextBody === undefined || input.previousBody !== input.nextBody);
+      const settledRecoveryOpIds = await settleDocumentRecoveryOpsInTx(transaction, {
+        spaceId, docId: messageId, opIds: normalizedRecoveryOpIds, appliedVersion: entityVersion, allowInsert,
+      });
       const result = {
         messageId, channelId, sequence: Number(candidate.timeline_sequence), entityVersion,
         editedAt: now, committedAt: now, bodyHash, senderSnapshotDigest, recordDigest,
+        ...(settledRecoveryOpIds ? { settledRecoveryOpIds } : {}),
       };
       const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
@@ -3532,36 +3551,13 @@ export class PostgresMessageRepository {
     const blockId = bounded(input.blockId, "blockId");
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 20)), 50);
     return this.inSpace(requestId, "message.block-revisions", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_content_read");
-      const rows = await transaction.query<MutableMessageRow>({
-        name: "block_revision_message_read_v1",
-        text: `SELECT m.* FROM data.messages m
-          WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
-            AND m.deleted_at IS NULL
-          LIMIT 1`,
-        values: [spaceId, channelId, blockId],
-        maxRows: 1,
+      const { row, homeContainerId } = await readReadableChannelBlockRow<MutableMessageRow>(transaction, {
+        spaceId, channelId, blockId, principal,
       });
-      const row = rows[0];
-      if (!row) throw new MessageAuthorityError("message_not_found", 404, "Block not found");
-      const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
-        ? row.home_container_id
-        : row.channel_id;
-      if (homeContainerId !== channelId) {
-        await messageChannelCapability(
-          transaction,
-          { spaceId, channelId: homeContainerId, principal },
-          "message_content_read",
-        );
-      }
       const revisions = await listStoredBlockRevisions(transaction, { spaceId, blockId, limit });
       return {
-        blockId,
-        channelId,
-        homeContainerId,
-        currentVersion: Number(row.entity_version),
-        recalledAt: iso(row.recalled_at),
-        revisions,
+        blockId, channelId, homeContainerId,
+        currentVersion: Number(row.entity_version), recalledAt: iso(row.recalled_at), revisions,
       };
     });
   }
