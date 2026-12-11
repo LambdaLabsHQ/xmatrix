@@ -39,7 +39,7 @@ export const CODE_BLOCK_COPY_BUTTON_CLASS =
 export const CODE_BLOCK_COLLAPSED_WRAP_CLASS = "relative max-h-[26rem] overflow-hidden";
 
 export const CODE_BLOCK_PRE_BASE_CLASS =
-  "message-code-scroll m-0! w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]";
+  "message-code-scroll m-0! w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! text-xs leading-5 whitespace-pre [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]";
 
 export const CODE_BLOCK_PRE_PADDING_NORMAL = "px-3.5 py-2.5";
 export const CODE_BLOCK_PRE_PADDING_TRACE = "px-0 py-1.5";

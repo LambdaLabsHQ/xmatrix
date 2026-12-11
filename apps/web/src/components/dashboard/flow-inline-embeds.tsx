@@ -105,7 +105,6 @@ function EmbeddedSlotContent({
   return (
     <div
       data-testid="flow-paragraph-inline-embeds"
-      data-inline-edit-bypass="true"
       className={FLOW_INLINE_EMBED_SLOT_CLASS}
       onClick={(event) => event.stopPropagation()}
     >
@@ -117,13 +116,9 @@ function EmbeddedSlotContent({
 function createPersistentSlotHost(slotKey: string): HTMLDivElement {
   const host = document.createElement("div");
   host.dataset.testid = "flow-paragraph-inline-embeds";
-  host.dataset.inlineEditBypass = "true";
   host.dataset.flowEmbedSlotKey = slotKey;
   host.contentEditable = "false";
   host.className = FLOW_INLINE_EMBED_SLOT_CLASS;
-  host.addEventListener("click", (event) => {
-    event.stopPropagation();
-  });
   return host;
 }
 
@@ -195,7 +190,7 @@ function FlowInlineEmbedPortalAnchor({
       anchor.replaceChildren(host);
     }
   }, [host]);
-  return <div ref={anchorRef} className="contents" />;
+  return <div ref={anchorRef} className="contents" onClick={(event) => event.stopPropagation()} />;
 }
 
 /**

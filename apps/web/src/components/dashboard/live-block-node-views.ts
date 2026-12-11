@@ -717,9 +717,11 @@ class LiveBlockCodeBlockNodeView implements NodeView {
     if (language) {
       this.dom.dataset.language = language;
       this.dom.dataset.languageLabel = label.name;
+      this.preEl.dataset.language = language;
     } else {
       delete this.dom.dataset.language;
       delete this.dom.dataset.languageLabel;
+      delete this.preEl.dataset.language;
     }
 
     syncCodeBlockHeaderDom(this.headerRefs, {
