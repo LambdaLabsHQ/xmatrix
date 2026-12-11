@@ -945,12 +945,17 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       return;
     }
     try {
-      const outcome = await runCodexVoiceAction(this.spaceId, this.token, {
-        sessionId: this.sessionId,
-        machineId: this.machineId,
-        action: "append_speech",
-        text: trimmed.slice(0, 7_500),
-      });
+      const outcome = await runCodexVoiceAction(
+        this.spaceId,
+        this.token,
+        {
+          sessionId: this.sessionId,
+          machineId: this.machineId,
+          action: "append_speech",
+          text: trimmed.slice(0, 7_500),
+        },
+        this.abortController.signal,
+      );
       if (outcome.status === "failed") {
         const msg = (outcome.error ?? "").toLowerCase();
         // Smooth compatibility fallback when an older daemon has not yet been updated for `append_speech`.
@@ -967,14 +972,19 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   async sendToolResult(callId: string, success: boolean, text: string): Promise<void> {
     if (this.closed || !callId.trim()) return;
     try {
-      await runCodexVoiceAction(this.spaceId, this.token, {
-        sessionId: this.sessionId,
-        machineId: this.machineId,
-        action: "tool_result",
-        callId,
-        success,
-        text: text.trim() || (success ? "OK" : "Tool failed"),
-      });
+      await runCodexVoiceAction(
+        this.spaceId,
+        this.token,
+        {
+          sessionId: this.sessionId,
+          machineId: this.machineId,
+          action: "tool_result",
+          callId,
+          success,
+          text: text.trim() || (success ? "OK" : "Tool failed"),
+        },
+        this.abortController.signal,
+      );
     } catch {
       // Best-effort tool result delivery; never crash an active voice session.
     }

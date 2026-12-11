@@ -457,6 +457,12 @@ export class VoiceSessionChannelBridge {
     return this.enqueueWrite(async () => {
       if (this.disposed || !this.isOpenChannelWriteAllowed()) return;
       this.transcriptTurns.push({ role, text });
+      // Buffer an opening assistant greeting until the human speaks or delegates a
+      // task so accidental clicks do not create empty open Voice Channels and the
+      // channel title seeds from the user's real topic.
+      if (role === "assistant" && !this.channel && !this.ensureChannelPromise) {
+        return;
+      }
       try {
         await this.flushTranscriptLocked(text);
       } catch {

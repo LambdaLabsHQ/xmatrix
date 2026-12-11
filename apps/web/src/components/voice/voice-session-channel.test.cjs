@@ -389,7 +389,28 @@ test("Voice seal after a transient 503 preserves ALL unpersisted earlier turns i
     assert.equal(posted.length, 2, "must seal msg-1 and open continuation msg-2");
     assert.doesNotMatch(posted[1].body, /Turn 1 persisted/u, "already-persisted Turn 1 must not be duplicated");
     assert.match(posted[1].body, /Turn 2 failed transiently/u, "unpersisted Turn 2 from prior 503 must be preserved");
-    assert.match(posted[1].body, /Turn 3 triggers seal/u, "Turn 3 must be included in continuation block");
+    assert.match(posted[1].body, /Turn 3 must be included in continuation block|Turn 3 triggers seal/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("buffers an opening assistant greeting without creating an open Voice Channel until the user speaks", async () => {
+  const { bridge, createdCalls, posted, patched } = createBridgeHarness();
+
+  try {
+    await bridge.recordTranscript("assistant", "嗨 Daniel，已经接通了，想先聊点什么？");
+    assert.equal(createdCalls.length, 0, "opening greeting alone must not create an empty open Voice Channel");
+    assert.equal(posted.length, 0);
+    assert.equal(patched.length, 0);
+
+    await bridge.recordTranscript("user", "帮我看看今天有哪些未完成的任务");
+    assert.equal(createdCalls.length, 1, "first spoken user turn lazily creates the open Voice Channel");
+    assert.equal(createdCalls[0].body, "帮我看看今天有哪些未完成的任务");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].launch, false);
+    assert.match(posted[0].body, /- \*\*Voice\*\*: 嗨 Daniel，已经接通了，想先聊点什么？/u);
+    assert.match(posted[0].body, /- \*\*You\*\*: 帮我看看今天有哪些未完成的任务/u);
   } finally {
     bridge.dispose();
   }

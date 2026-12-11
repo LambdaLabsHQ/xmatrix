@@ -1,0 +1,89 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  buildVoiceOpeningGreetingPrompt,
+  extractGreetingDisplayName,
+  inferVoiceGreetingLanguage,
+} = require("./voice-call-greeting.ts");
+
+test("extractGreetingDisplayName filters generic fallbacks and email addresses", () => {
+  assert.equal(extractGreetingDisplayName("Daniel"), "Daniel");
+  assert.equal(extractGreetingDisplayName("  林明  "), "林明");
+  assert.equal(extractGreetingDisplayName("Human"), null);
+  assert.equal(extractGreetingDisplayName("user"), null);
+  assert.equal(extractGreetingDisplayName("daniel@example.com"), null);
+  assert.equal(extractGreetingDisplayName(""), null);
+});
+
+test("inferVoiceGreetingLanguage prioritizes active Space/surface script before browser locale", () => {
+  // Chinese conversation content wins even when OS/browser locale is en-US.
+  assert.equal(
+    inferVoiceGreetingLanguage({
+      browserLanguage: "en-US",
+      spaceName: "Lambda Labs",
+      surfaceTitle: "Voice Companion RFC",
+      sampleText: "我想尝试接通之后先跟用户打招呼",
+    }),
+    "zh",
+  );
+
+  // Chinese browser locale applies when surface content is English.
+  assert.equal(
+    inferVoiceGreetingLanguage({
+      browserLanguage: "zh-CN",
+      spaceName: "Lambda Labs",
+      surfaceTitle: "general",
+      sampleText: "Hello team",
+    }),
+    "zh",
+  );
+
+  // English workspace + English browser greets in English.
+  assert.equal(
+    inferVoiceGreetingLanguage({
+      browserLanguage: "en-US",
+      spaceName: "Lambda Labs",
+      surfaceTitle: "general",
+      sampleText: "Release checklist",
+    }),
+    "en",
+  );
+
+  // Japanese kana detection.
+  assert.equal(
+    inferVoiceGreetingLanguage({
+      browserLanguage: "en-US",
+      spaceName: "Product",
+      surfaceTitle: "議事録メモ",
+      sampleText: "こんにちは",
+    }),
+    "ja",
+  );
+});
+
+test("buildVoiceOpeningGreetingPrompt creates a concise proactive greeting prompt", () => {
+  const zhPrompt = buildVoiceOpeningGreetingPrompt({
+    memberName: "Daniel",
+    spaceName: "Lambda Labs",
+    activeSurface: { kind: "page", id: "p-1", title: "Voice Companion RFC" },
+    sampleText: "桌面 Web Beta 已提供实时语音伴随",
+    browserLanguage: "en-US",
+  });
+  assert.match(zhPrompt, /^\[Voice Call Connected\]/u);
+  assert.match(zhPrompt, /Daniel/u);
+  assert.match(zhPrompt, /Page "Voice Companion RFC"/u);
+  assert.match(zhPrompt, /Chinese/u);
+
+  const enPrompt = buildVoiceOpeningGreetingPrompt({
+    memberName: "Human",
+    spaceName: "Acme",
+    activeSurface: { kind: "channel", id: "c-1", title: "general" },
+    sampleText: "Shipped v2",
+    browserLanguage: "en-US",
+  });
+  assert.match(enPrompt, /Channel #general/u);
+  assert.match(enPrompt, /English/u);
+  assert.doesNotMatch(enPrompt, /Human/u);
+});
