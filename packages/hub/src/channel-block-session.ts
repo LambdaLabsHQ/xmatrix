@@ -797,6 +797,7 @@ function hasMissingUpdatePrerequisites(
     const projected = new Map<number, number>(stateVector);
     const byClient = new Map<number, Array<{ readonly clock: number; readonly length: number }>>();
     for (const raw of structs) {
+      if (raw instanceof Y.Skip) continue;
       const s = raw as {
         readonly id?: { readonly client?: number; readonly clock?: number };
         readonly length?: number;
@@ -1066,7 +1067,10 @@ function serializeLiveXmlNodeForPreSync(
   nodeId: YjsMarkIdTuple,
   nodeOrigin: YjsMarkIdTuple | null = null,
   nodeRightOrigin: YjsMarkIdTuple | null = null,
+  treatDeletedAsLive?: (client: number, clock: number) => boolean,
 ): YjsSerializedXmlNode {
+  const isItemLive = (item: { readonly deleted: boolean; readonly id: { readonly client: number; readonly clock: number } }): boolean =>
+    !item.deleted || (treatDeletedAsLive !== undefined && treatDeletedAsLive(item.id.client, item.id.clock));
   if (node instanceof Y.XmlText) {
     const runs: YjsSerializedTextRun[] = [];
     const activeAttrs: Record<string, unknown> = {};
@@ -1075,7 +1079,8 @@ function serializeLiveXmlNodeForPreSync(
     while (cur) {
       const orig = toYjsMarkTuple(cur.origin);
       const rOrig = toYjsMarkTuple(cur.rightOrigin);
-      if (!cur.deleted && !cur.countable && typeof cur.content?.key === "string") {
+      const live = isItemLive(cur);
+      if (live && !cur.countable && typeof cur.content?.key === "string") {
         if (cur.content.value === null) {
           delete activeAttrs[cur.content.key];
           delete activeMarkIds[cur.content.key];
@@ -1094,7 +1099,7 @@ function serializeLiveXmlNodeForPreSync(
           rOrig,
           [cur.content.key, cur.content.value],
         ]);
-      } else if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
+      } else if (live && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
         const hasAttrs = Object.keys(activeAttrs).length > 0;
         runs.push([
           cur.content.str,
@@ -1119,19 +1124,23 @@ function serializeLiveXmlNodeForPreSync(
   const rawMap = readXmlElementMap(node);
   if (rawMap) {
     for (const [key, head] of rawMap.entries()) {
-      if (!head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0) {
-        attrs[key] = head.content.arr[head.content.arr.length - 1];
-        attrMarkIds[key] = [head.id.client, head.id.clock];
-      }
       const chain: YjsSerializedAttrEntry[] = [];
+      let foundLive = false;
       let cur: YjsRawAttrItem | null = head;
       while (cur) {
-        const hasVal = !cur.deleted && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
+        const live = isItemLive(cur);
+        const hasVal = live && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
+        const val = hasVal ? cur.content!.arr![cur.content!.arr!.length - 1] : null;
+        if (hasVal && !foundLive) {
+          attrs[key] = val;
+          attrMarkIds[key] = [cur.id.client, cur.id.clock];
+          foundLive = true;
+        }
         chain.push([
           cur.id.client,
           cur.id.clock,
-          cur.deleted,
-          hasVal ? cur.content!.arr![cur.content!.arr!.length - 1] : null,
+          !live,
+          val,
           toYjsMarkTuple(cur.origin),
           toYjsMarkTuple(cur.rightOrigin),
         ]);
@@ -1148,10 +1157,12 @@ function serializeLiveXmlNodeForPreSync(
   while (childCur) {
     const orig = toYjsMarkTuple(childCur.origin);
     const rOrig = toYjsMarkTuple(childCur.rightOrigin);
-    if (!childCur.deleted && childCur.countable) {
+    if (isItemLive(childCur) && childCur.countable) {
       const child = childCur.content?.type;
       if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
-        children.push(serializeLiveXmlNodeForPreSync(child, [childCur.id.client, childCur.id.clock], orig, rOrig));
+        children.push(
+          serializeLiveXmlNodeForPreSync(child, [childCur.id.client, childCur.id.clock], orig, rOrig, treatDeletedAsLive),
+        );
       }
     } else {
       children.push({ t: "del", id: [childCur.id.client, childCur.id.clock], origin: orig, rightOrigin: rOrig });
@@ -3566,7 +3577,12 @@ export class ChannelBlockSession {
         || this.pendingOutOfOrderUpdates.length > 0
       )
       && hasMissingUpdatePrerequisites(rawFrameUpdate!, beforeStateVector!);
-    if (shouldDeferOutOfOrder && rawFrameUpdate) {
+    let unlockedMergedPending: {
+      readonly update: Uint8Array;
+      readonly clientId: string;
+      readonly preSyncOverride: PreSyncFragmentSnapshot | null;
+    } | null = null;
+    if (shouldDeferOutOfOrder && rawFrameUpdate && beforeStateVector) {
       const copy = new Uint8Array(rawFrameUpdate);
       const duplicate = this.pendingOutOfOrderUpdates.some(
         (q) => q.update.byteLength === copy.byteLength && q.update.every((b, idx) => b === copy[idx]),
@@ -3574,13 +3590,76 @@ export class ChannelBlockSession {
       if (!duplicate && this.pendingOutOfOrderUpdates.length < 64) {
         this.pendingOutOfOrderUpdates.push({ update: copy, clientId: client.id });
       }
-      if (
-        this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
-        || this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore
-      ) {
-        return this.persistSnapshot();
+      // #199: If a previously deferred merged update (`Frame 1 + Skip + Frame 3`) and this newly
+      // arrived middle update (`Frame 2`) are individually incomplete against `beforeStateVector`
+      // yet form a contiguous gap-free update when merged, unlock them together right now instead
+      // of deadlocking!
+      if (this.pendingOutOfOrderUpdates.length >= 2 && this.fragment) {
+        const combined = Y.mergeUpdates(this.pendingOutOfOrderUpdates.map((q) => q.update));
+        if (!hasMissingUpdatePrerequisites(combined, beforeStateVector)) {
+          let preSyncOverride: PreSyncFragmentSnapshot | null = null;
+          if (this.revokedYjsRecoveryOpIds.size > 0 && this.pendingRevokedAnchorCandidates.size > 0) {
+            const revokedDeletedRanges: YjsDeletedIdTuple[] = [];
+            for (const c of this.pendingRevokedAnchorCandidates.values()) {
+              if ((c.directOpId === null || this.revokedYjsRecoveryOpIds.has(c.directOpId)) && c.deletedIds) {
+                revokedDeletedRanges.push(...c.deletedIds);
+              }
+            }
+            if (revokedDeletedRanges.length > 0) {
+              const isRevokedDeleted = (c: number, k: number): boolean =>
+                intersectDeletedSliceWithExplicitIds(c, k, 1, revokedDeletedRanges).length > 0;
+              const baseSnap = capturePreSyncFragmentSnapshot(this.fragment);
+              const scratch = new Y.Doc({ gc: false });
+              try {
+                Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+                Y.applyUpdate(scratch, combined);
+                const scratchFrag = scratch.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+                const enrichedSpecs = new Map<Y.XmlFragment | Y.XmlElement, Map<string, YjsSerializedXmlNode>>();
+                for (const [container, map] of baseSnap.childSpecsByContainer.entries()) {
+                  enrichedSpecs.set(container, new Map(map));
+                }
+                const liveRootSpecs = enrichedSpecs.get(this.fragment);
+                if (liveRootSpecs) {
+                  let scCur = firstYjsItem(scratchFrag);
+                  while (scCur) {
+                    const key = `${scCur.id.client}:${scCur.id.clock}`;
+                    if (scCur.deleted && scCur.countable && liveRootSpecs.has(key) && isRevokedDeleted(scCur.id.client, scCur.id.clock)) {
+                      const child = scCur.content?.type;
+                      if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+                        liveRootSpecs.set(
+                          key,
+                          serializeLiveXmlNodeForPreSync(
+                            child,
+                            [scCur.id.client, scCur.id.clock],
+                            toYjsMarkTuple(scCur.origin),
+                            toYjsMarkTuple(scCur.rightOrigin),
+                            isRevokedDeleted,
+                          ),
+                        );
+                      }
+                    }
+                    scCur = scCur.right;
+                  }
+                }
+                preSyncOverride = { ...baseSnap, childSpecsByContainer: enrichedSpecs };
+              } finally {
+                scratch.destroy();
+              }
+            }
+          }
+          this.pendingOutOfOrderUpdates.length = 0;
+          unlockedMergedPending = { update: combined, clientId: client.id, preSyncOverride };
+        }
       }
-      return;
+      if (!unlockedMergedPending) {
+        if (
+          this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
+          || this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore
+        ) {
+          return this.persistSnapshot();
+        }
+        return;
+      }
     }
 
     const bufferForRevocationFilter =
@@ -3589,28 +3668,38 @@ export class ChannelBlockSession {
         this.revokedYjsRecoveryOpIds.size > 0
         || this.pendingRevokedAnchorCandidates.size > 0
         || this.pendingOutOfOrderUpdates.length > 0
+        || unlockedMergedPending !== null
       );
     const preSyncSnapshot =
-      bufferForRevocationFilter && this.fragment
+      unlockedMergedPending?.preSyncOverride
+      ?? (bufferForRevocationFilter && this.fragment
         ? capturePreSyncFragmentSnapshot(this.fragment)
-        : null;
+        : null);
     const capturedUpdates: Array<{ readonly update: Uint8Array; readonly origin: unknown }> = [];
     if (bufferForRevocationFilter) {
       this.bufferedBroadcastUpdates = capturedUpdates;
     }
     let excisedAny = false;
-    let drainedOutOfOrderAny = false;
+    let drainedOutOfOrderAny = unlockedMergedPending !== null;
     try {
-      syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
-      if (encoding.length(replyEncoder) > 1) {
-        this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
-      }
+      if (unlockedMergedPending) {
+        const mergedDeletedIds = decodeUpdateDeletedIds(unlockedMergedPending.update);
+        Y.applyUpdate(doc, unlockedMergedPending.update, unlockedMergedPending.clientId);
+        if (this.fragment && this.processNewlyIntegratedRevokedAnchors(doc, this.fragment, preSyncSnapshot, beforeStateVector, mergedDeletedIds)) {
+          excisedAny = true;
+        }
+      } else {
+        syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
+        if (encoding.length(replyEncoder) > 1) {
+          this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
+        }
 
-      // #134-1 + #137 + #143 + #146 + #149: Inspect ALL candidates that actually became integrated
-      // into `doc` during this step, excise revoked recovery-op characters by CRDT identity, AND
-      // restore any pre-existing text deleted by a revoked replacement BEFORE broadcasting!
-      if (this.fragment && this.processNewlyIntegratedRevokedAnchors(doc, this.fragment, preSyncSnapshot, beforeStateVector, frameDeletedIds)) {
-        excisedAny = true;
+        // #134-1 + #137 + #143 + #146 + #149: Inspect ALL candidates that actually became integrated
+        // into `doc` during this step, excise revoked recovery-op characters by CRDT identity, AND
+        // restore any pre-existing text deleted by a revoked replacement BEFORE broadcasting!
+        if (this.fragment && this.processNewlyIntegratedRevokedAnchors(doc, this.fragment, preSyncSnapshot, beforeStateVector, frameDeletedIds)) {
+          excisedAny = true;
+        }
       }
 
       // #195: Drain any previously deferred out-of-order updates whose prerequisites are now

@@ -3749,4 +3749,77 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       winB.destroy();
     }
   }
+  // #199: Merged frame containing a `Y.Skip` gap (`Y.mergeUpdates([frame1, frame3])` where middle
+  // `frame2` is delayed) MUST still be deferred (never treating `Y.Skip` as a satisfied clock or
+  // applying `frame3`'s deleteSet prematurely!). When `frame2` arrives later, the combined queue
+  // unlocks cleanly with 0 tombstones and converges both windows & commit to `abc!?`.
+  const commits199 = [];
+  const tombstones199 = [];
+  const h199 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits199.push(input);
+      return { entityVersion: 1 + commits199.length, editedAt: "2026-12-11T09:11:00.000Z", body: input.body };
+    },
+    onTombstone: async (input) => {
+      tombstones199.push(input);
+    },
+  });
+  const win199A = makeYjsPeer("c-199-a", { id: "u-daniel", label: "Daniel" });
+  const win199B = makeYjsPeer("c-199-b", { id: "u-daniel", label: "Daniel" });
+  try {
+    await h199.join(win199A);
+    await h199.join(win199B);
+    const opId199 = "orph-199-skip";
+    const updatesB = [];
+    const onB = (u, origin) => {
+      if (origin === "local") updatesB.push(new Uint8Array(u));
+    };
+    win199B.doc.on("update", onB);
+    try {
+      win199B.doc.transact(() => win199B.fragment.get(0).get(0).insert(3, "!"), "local");
+      win199B.doc.transact(() => win199B.fragment.get(0).get(0).insert(4, "?"), "local");
+      replaceWithHeadingAndRecord(win199B.doc, win199B.fragment, opId199, undefined);
+    } finally {
+      win199B.doc.off("update", onB);
+    }
+    assert.equal(updatesB.length, 3);
+    const encodeUpdateFrame = (upd) => {
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
+      syncProtocol.writeUpdate(enc, upd);
+      return encoding.toUint8Array(enc);
+    };
+    const mergedWithSkip = encodeUpdateFrame(Y.mergeUpdates([updatesB[0], updatesB[2]]));
+    const middleFrame2 = encodeUpdateFrame(updatesB[1]);
+    await h199.session.receive(win199A.id, win199A.mutate((doc) => {
+      doc.getMap("xmatrix_recovery_ops").set(opId199, { revoked: true });
+    }));
+    const win199AFrames = observePeerSyncFrames(win199A);
+    // Deliver merged Frame 1+3 (contains Y.Skip for missing Frame 2):
+    await h199.session.receive(win199B.id, mergedWithSkip);
+    assert.equal(h199.session.currentMarkdown(), "abc", "Hub MUST defer Y.Skip-gapped merged update and keep 'abc' (#199)");
+    assert.equal(win199A.fragment.get(0)?.get(0)?.toString(), "abc", "Window A MUST stay 'abc' (#199)");
+    await h199.session.flush({ notifyAgents: true, reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
+    assert.equal(tombstones199.length, 0, "blur flush during Y.Skip-gapped deferral MUST NOT tombstone block (#199)");
+    assert.equal(commits199.length, 0);
+    // Now delayed middle Frame 2 (`?`) arrives, filling the gap and unlocking both:
+    await h199.session.receive(win199B.id, middleFrame2);
+    assert.equal(h199.session.currentMarkdown(), "abc!?", "Hub must converge to 'abc!?' once middle frame fills Y.Skip gap (#199)");
+    assert.equal(win199A.fragment.get(0)?.get(0)?.toString(), "abc!?", "Window A must converge to 'abc!?' (#199)");
+    assert.equal(win199B.fragment.get(0)?.get(0)?.toString(), "abc!?", "Window B must converge to 'abc!?' (#199)");
+    assert.ok(
+      win199AFrames.every((t) => t !== "" && !t.includes("xyz")),
+      `Window A must NEVER observe empty or 'xyz', saw: ${JSON.stringify(win199AFrames)}`,
+    );
+    await h199.session.disconnect(win199A.id);
+    await h199.session.disconnect(win199B.id);
+    assert.equal(tombstones199.length, 0);
+    assert.equal(commits199.length, 1);
+    assert.equal(commits199[0].body, "abc!?");
+  } finally {
+    win199A.destroy();
+    win199B.destroy();
+  }
 });
