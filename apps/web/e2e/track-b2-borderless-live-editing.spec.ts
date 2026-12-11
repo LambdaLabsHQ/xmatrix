@@ -325,7 +325,8 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
     await expect(reopenedFirstEditor).toBeVisible();
     await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
-    for (let i = 0; i < 9; i += 1) {
+    await expect(reopenedFirstEditor).toBeFocused();
+    for (let i = 0; i < 12; i += 1) {
       await page.keyboard.press("ArrowRight");
     }
     await page.keyboard.type(" 继续写");

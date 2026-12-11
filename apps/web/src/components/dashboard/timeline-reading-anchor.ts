@@ -277,10 +277,16 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
        the correction briefly so Virtuoso's duplicate echo in the same frame is
        cancelled without ever fighting user scrolling. */
     const echoBudget: VirtuosoEchoBudget = { pending: 0, until: -1 };
+    // Tracks Virtuoso's own `scrollBy` calls while the reader is at rest so an
+    // over/under-compensated `scrollBy` (e.g. a row above grows while another
+    // unmeasured row swaps height in the same frame) is corrected back to 0px
+    // drift instead of being mistaken for intentional reader scrolling.
+    const virtuosoScrollBy: VirtuosoEchoBudget = { pending: 0, until: -1 };
 
     const isUserScrolling = (now: number) => pointerHeld || touchHeld || now < userInputUntilRef.current;
 
     const clearVirtuosoEcho = () => clearVirtuosoEchoBudget(echoBudget);
+    const clearVirtuosoScrollBy = () => clearVirtuosoEchoBudget(virtuosoScrollBy);
 
     const clearIdleRecapture = () => {
       if (idleRecaptureTimer !== null) {
@@ -291,6 +297,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
 
     const captureCurrent = () => {
       clearIdleRecapture();
+      clearVirtuosoScrollBy();
       const snapshot = captureReadingAnchorSnapshot(root);
       if (!snapshot) {
         state = null;
@@ -371,6 +378,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       const settledRootTop = root.getBoundingClientRect().top;
       lastObservedScrollTop = root.scrollTop;
+      clearVirtuosoScrollBy();
       state.heldScrollTop = root.scrollTop;
       state.heldRootTop = settledRootTop;
       state.heldDocumentTop = root.scrollTop + settledTop;
@@ -388,6 +396,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (!readingDesiredRef.current || releaseRef.current !== null) return;
       const now = performance.now();
       if (now >= echoBudget.until) clearVirtuosoEcho();
+      if (now >= virtuosoScrollBy.until) clearVirtuosoScrollBy();
       const userScrolling = isUserScrolling(now);
       // During active upward scrolling (on both Desktop and iOS) Virtuoso's own
       // above-viewport compensation already owns `scrollBy`. Writing `scrollTop`
@@ -396,24 +405,31 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const deferToVirtualizer = userScrolling && (SCROLLING_MOVES_NO_ROWS || scrollingUp);
       if (deferToVirtualizer) {
         clearVirtuosoEcho();
+        clearVirtuosoScrollBy();
         scheduleIdleRecapture(now);
         return;
       }
       const sample = inspectAnchor();
       if (!sample || !state) return;
+      const viewportDrift = sample.viewportTop - state.viewportTop;
+      const virtuosoScrollByMatched =
+        !userScrolling
+        && Math.abs(virtuosoScrollBy.pending) >= 0.5
+        && Math.abs(sample.scrollDelta - virtuosoScrollBy.pending) <= 2;
       // Virtuoso's `scrollBy` only compensates in-list growth (`docTopDelta`), never an external
-      // container-top shift (`rootTopDelta`, e.g. top-slot banner collapsing). When Virtuoso has
-      // already matched `docTopDelta` while `rootTopDelta` shifts in the same frame, plan against
-      // the remaining `rootTopDelta` so opposite signs never cancel out the top-slot correction.
+      // container-top shift (`rootTopDelta`, e.g. top-slot banner collapsing), and may over/under-
+      // shoot when another row above swaps height in the same frame. When `scrollDelta` came from
+      // Virtuoso while at rest, plan directly against the residual `viewportDrift`.
       const virtuosoMatchedDocWithRootShift =
         !userScrolling
         && Math.abs(sample.docTopDelta) >= 0.5
         && Math.abs(sample.scrollDelta - sample.docTopDelta) <= 2
         && Math.abs(sample.rootTopDelta) >= 0.5;
+      const virtuosoResidualOnly = virtuosoMatchedDocWithRootShift || (virtuosoScrollByMatched && Math.abs(viewportDrift) >= 0.5);
       const plan = scrollPlanReadingCompensate({
-        layoutDelta: virtuosoMatchedDocWithRootShift ? sample.rootTopDelta : sample.layoutDelta,
-        scrollDelta: virtuosoMatchedDocWithRootShift ? 0 : sample.scrollDelta,
-        viewportDrift: sample.viewportTop - state.viewportTop,
+        layoutDelta: virtuosoResidualOnly ? viewportDrift : sample.layoutDelta,
+        scrollDelta: virtuosoResidualOnly ? 0 : sample.scrollDelta,
+        viewportDrift,
         isUserScrolling: userScrolling,
         noWriteDuringScroll: SCROLLING_MOVES_NO_ROWS || scrollingUp,
         pendingEcho: echoBudget.pending,
@@ -432,7 +448,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           return;
         case "apply_correction":
           root.scrollTop += plan.correction;
-          if (plan.recordEcho && !virtuosoMatchedDocWithRootShift) {
+          if (plan.recordEcho && !virtuosoResidualOnly) {
             // Virtuoso can only echo in-list growth (`docTopDelta`), never external `rootTopDelta`.
             const echoable =
               Math.sign(sample.docTopDelta) === Math.sign(plan.correction)
@@ -453,6 +469,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           return;
         case "update_baseline":
           lastObservedScrollTop = root.scrollTop;
+          clearVirtuosoScrollBy();
           state.heldScrollTop = root.scrollTop;
           state.heldRootTop = sample.rootTop;
           state.heldDocumentTop = sample.docTop;
@@ -467,6 +484,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const deltaFromLast = currentScrollTop - lastObservedScrollTop;
       lastObservedScrollTop = currentScrollTop;
       if (now >= echoBudget.until) clearVirtuosoEcho();
+      if (now >= virtuosoScrollBy.until) clearVirtuosoScrollBy();
       const userScrolling = isUserScrolling(now);
       // Only infer direction from scrollTop delta when we don't already have an
       // active upward user gesture — otherwise Virtuoso's own positive `scrollBy`
@@ -477,12 +495,26 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         userInputUntilRef.current = Math.max(userInputUntilRef.current, now + USER_SCROLL_TAIL_MS);
         if (SCROLLING_MOVES_NO_ROWS || scrollingUp) {
           clearVirtuosoEcho();
+          clearVirtuosoScrollBy();
           scheduleIdleRecapture(now);
           return;
         }
       }
       const sample = inspectAnchor();
       if (!sample || !state) return;
+      if (
+        !userScrolling
+        && Math.abs(virtuosoScrollBy.pending) >= 0.5
+        && Math.abs(sample.scrollDelta - virtuosoScrollBy.pending) <= 2
+      ) {
+        const viewportDrift = sample.viewportTop - state.viewportTop;
+        if (Math.abs(viewportDrift) >= 0.5) {
+          root.scrollTop += viewportDrift;
+        }
+        clearVirtuosoEcho();
+        settleHeldState(state.rowId);
+        return;
+      }
       const plan = scrollPlanReadingScrollEvent({
         layoutDelta: sample.layoutDelta,
         scrollDelta: sample.scrollDelta,
@@ -520,6 +552,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         else if (key === "ArrowDown" || key === "PageDown" || key === "End" || key === " ") scrollingUp = false;
       }
       clearVirtuosoEcho();
+      clearVirtuosoScrollBy();
       userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
     };
     const onPointerRelease = () => {
@@ -541,13 +574,19 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const now = performance.now();
       if (isUserScrolling(now)) return false;
       const anchorState = state;
-      return tryConsumeVirtuosoEcho(echoBudget, topDelta, now, () => {
+      const suppressed = tryConsumeVirtuosoEcho(echoBudget, topDelta, now, () => {
         const relativeTop = readingAnchorTop(root, anchorState.rowId);
         if (relativeTop === null) return false;
         const viewportTop = root.getBoundingClientRect().top + relativeTop;
         // Only suppress when the anchor already sits at its held viewport position.
         return Math.abs(viewportTop - anchorState.viewportTop) <= 2;
       });
+      if (!suppressed && Math.abs(topDelta) >= 0.5) {
+        if (now >= virtuosoScrollBy.until) clearVirtuosoScrollBy();
+        virtuosoScrollBy.pending += topDelta;
+        virtuosoScrollBy.until = now + 200;
+      }
+      return suppressed;
     });
     const stopFollowing = followTimelineLayout(root, initial?.rowId ?? "", compensate, "reading");
     root.addEventListener("scroll", onScroll, { passive: true, capture: true });
@@ -719,11 +758,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           scrollingUp = false;
         }
       }
-      // Upward scrolling defers to Virtuoso's own above-viewport `scrollBy` compensation.
-      // Downward scrolling keeps `echoBudget` intact so `stopScrollByGuard` still suppresses
-      // Virtuoso's delayed duplicate `scrollBy` echoes from an earlier prepend compensation
-      // (while `isAnchorAtRest()` allows legitimate new layout compensations through).
-      if (scrollingUp) clearVirtuosoEcho();
+      // Upward scrolling defers positive row-growth compensation to Virtuoso's own
+      // above-viewport `scrollBy`. Keep negative shrink echoes (already compensated
+      // synchronously by `correctLayout`) and downward-scroll echoes intact so
+      // `stopScrollByGuard` still suppresses Virtuoso's delayed duplicate `scrollBy`
+      // echoes (while `isAnchorAtRest()` allows legitimate new layout compensations).
+      if (scrollingUp && echoBudget.pending > 0) clearVirtuosoEcho();
       followInput();
       inputScrollTop = root.scrollTop;
       const currentTop = anchorTop();
@@ -785,7 +825,10 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const stopScrollByGuard = interceptVirtuosoEchoScrollBy(root, (topDelta) => {
       if (!corrected) return false;
       const now = performance.now();
-      if (scrollingUp && now < userInputUntilRef.current) return false;
+      // Upward scroll defers positive row-growth compensation to Virtuoso (line 708),
+      // so let positive `scrollBy` through; still suppress duplicate negative shrink echoes
+      // that `correctLayout` already applied synchronously.
+      if (scrollingUp && topDelta > 0 && now < userInputUntilRef.current) return false;
       return tryConsumeVirtuosoEcho(echoBudget, topDelta, now, () => {
         followInput();
         const top = anchorTop();
