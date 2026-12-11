@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
-import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useAuth } from "@/lib/auth-context";
@@ -201,37 +201,24 @@ function MemoryViewToggle({
   onChange: (next: MemoryListMode) => void;
   compact?: boolean;
 }) {
-  const buttonBase = compact
-    ? "border-0! px-1.5 py-0 [font-family:var(--font-heading-family)] text-[11px]! leading-[18px]! whitespace-nowrap [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none!"
-    : "border-0! px-2 py-0.5 text-[12px]! leading-[18px]! whitespace-nowrap [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none!";
-  const activeClass = "rounded-[5px] bg-foreground/[0.085]! font-[640]! text-[var(--app-panel-ink,var(--foreground))]!";
-  const inactiveClass = "rounded-[5px] bg-transparent! font-[520]! text-[var(--app-panel-ink-muted,var(--muted-foreground))]! hover:bg-foreground/[0.045]! hover:text-[var(--app-panel-ink,var(--foreground))]!";
+  const nextMode: MemoryListMode = mode === "recent" ? "tree" : "recent";
+  const label = nextMode === "tree" ? "View as tree" : "View as recent list";
+  const Icon = nextMode === "tree" ? ListTree : List;
   return (
-    <div
-      role="group"
-      aria-label="Memory view"
+    <button
+      type="button"
       data-testid="memory-view-toggle"
-      className="inline-flex shrink-0 items-center gap-0.5"
+      data-next-mode={nextMode}
+      aria-label={label}
+      title={label}
+      onClick={() => onChange(nextMode)}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center border-0! bg-transparent! p-0! text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-foreground/[0.06]! hover:text-[var(--app-panel-ink,var(--foreground))]!",
+        compact ? "size-[22px] rounded-[5px]" : "size-7 -my-1 -mr-1.5 rounded-[6px]",
+      )}
     >
-      <button
-        type="button"
-        data-testid="memory-view-recent"
-        aria-pressed={mode === "recent"}
-        onClick={() => onChange("recent")}
-        className={cn(buttonBase, mode === "recent" ? activeClass : inactiveClass)}
-      >
-        Recent
-      </button>
-      <button
-        type="button"
-        data-testid="memory-view-tree"
-        aria-pressed={mode === "tree"}
-        onClick={() => onChange("tree")}
-        className={cn(buttonBase, mode === "tree" ? activeClass : inactiveClass)}
-      >
-        Tree
-      </button>
-    </div>
+      <Icon className={compact ? "size-3.5" : "size-4"} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -877,7 +864,7 @@ export function PageTreePanel({
         >
           <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
-          <div className="ml-auto flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />
             <button
               type="button"
