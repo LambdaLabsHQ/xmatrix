@@ -6,6 +6,7 @@ import {
   reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
   reconcileInlineCollaboratorBlockDelta,
+  resolveHandoffHarness,
 } from "../src/channel-collaborators-reconcile.ts";
 
 function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} } = {}) {
@@ -304,10 +305,11 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
   assert.equal(reborn.status, 200);
 
   const handedOff = await reconcileChannelCollaboratorAction({
-    action: { kind: "handoff", target: "claude:1", to: { agent: "codex", machine: "srv-b", model: "gpt-5.4" } },
+    action: { kind: "handoff", target: "claude:1", instanceId: "ch:1", to: { agent: "codex", machine: "srv-b", model: "gpt-5.4" } },
     port,
   });
   assert.equal(handedOff.status, 200);
+  assert.equal(calls.find((c) => c.op === "handoff")?.instanceId, "ch:1");
 
   const reconfigured = await reconcileChannelCollaboratorAction({
     action: { kind: "reconfigure", target: "claude:1", model: "sonnet", effort: null, goal: null },
@@ -394,6 +396,26 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
     bulkCalls.map((c) => (c.op === "syncBirthplace" ? `${c.op}:${c.target}:${c.mode.kind}` : c.op)),
     ["stopAll", "syncBirthplace:claude:1:remove", "syncBirthplace:codex:2:remove"],
   );
+
+  assert.equal(resolveHandoffHarness("auto"), undefined);
+  assert.equal(resolveHandoffHarness("Auto"), undefined);
+  assert.equal(resolveHandoffHarness("antigravity"), "antigravity");
+  assert.equal(resolveHandoffHarness("agy"), "antigravity");
+  assert.equal(resolveHandoffHarness("claude_code"), "claude");
+  assert.equal(resolveHandoffHarness("codex"), "codex");
+
+  const defaultToPort = createFakePort({
+    facts: [{ agent: "claude", ordinal: 2, instanceId: "ch:2" }],
+  });
+  const defaultToHandoff = await reconcileChannelCollaboratorAction({
+    action: { kind: "handoff", target: "claude:2", instanceId: "ch:2", to: { agent: "" } },
+    port: defaultToPort.port,
+  });
+  assert.equal(defaultToHandoff.status, 200);
+  assert.equal(defaultToPort.calls[0].op, "handoff");
+  assert.equal(defaultToPort.calls[0].instanceId, "ch:2");
+  assert.equal(defaultToPort.calls[0].to.agent, "auto");
+  assert.equal(defaultToPort.calls[0].to.ordinal, 2);
 });
 
 test("reconcileBirthplaceBlockDeleted symmetrically stops live born instances without calling syncBirthplace", async () => {

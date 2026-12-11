@@ -2,7 +2,8 @@
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, decodeChannelSnapshot, isAppSelectionView, presenceInstanceId, type ChannelAttachment, type SerializedChannel } from "@xmatrix/protocol";
+import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, decodeChannelSnapshot, isAppSelectionView, parseNaturalInstanceId, presenceInstanceId, type ChannelAttachment, type ProblemLocale, type SerializedChannel } from "@xmatrix/protocol";
+import { formatHandoffError, stripInstanceOrdinalSuffix, type HandoffActionResult } from "./handoff-candidates";
 import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
 
@@ -2692,9 +2693,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     busyKey: string,
     setBusy: Dispatch<SetStateAction<ReadonlySet<string>>> | null,
     fallbackError: Parameters<typeof userErrorMessage>[1] = "Couldn't send the request to the Agent",
-  ) {
-    const channelId = s.selectedChannelIdRef.current;
-    if (!s.token || !channelId) return;
+    channelIdOverride?: string,
+  ): Promise<HandoffActionResult> {
+    const channelId = channelIdOverride?.trim() || s.selectedChannelIdRef.current;
+    if (!s.token || !channelId) {
+      return { ok: false, error: "Select a conversation before updating its Agent." };
+    }
     setBusy?.((busy) => withBusyInstance(busy, busyKey, true));
     setLifecycleError(null);
     try {
@@ -2705,14 +2709,31 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         body: { action },
       });
       if (!payload.ok) {
+        const failedEntry = payload.applied?.find((entry) => entry.status === "error");
         const firstError =
-          payload.applied?.find((entry) => entry.status === "error")?.detail ||
+          failedEntry?.detail ||
           payload.errors?.[0]?.message ||
           fallbackError;
         setLifecycleError(firstError);
+        return {
+          ok: false,
+          error: firstError,
+          ...(failedEntry?.code ? { code: failedEntry.code } : {}),
+        };
       }
+      const appliedEntry = payload.applied?.[0];
+      return {
+        ok: true,
+        ...(appliedEntry?.detail ? { agentName: appliedEntry.detail } : {}),
+      };
     } catch (err) {
-      setLifecycleError(userErrorMessage(err, fallbackError));
+      const message = userErrorMessage(err, fallbackError);
+      setLifecycleError(message);
+      return {
+        ok: false,
+        ...(message ? { error: message } : {}),
+        ...(err instanceof XMatrixApiError && err.code ? { code: err.code } : {}),
+      };
     } finally {
       setBusy?.((busy) => withBusyInstance(busy, busyKey, false));
     }
@@ -2745,10 +2766,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     return !s.token || !s.selectedChannel || !s.canUseSelectedChannel || lifecycleRequestInFlight(instanceId);
   }
 
-  /** The Agent name a lifecycle mention addresses, without a leading @. */
+  /** The Agent name a lifecycle mention addresses, without a leading @ or trailing :ordinal. */
   function lifecycleMentionName(agentId: string, agentLabel: string): string {
     const agent = s.realtimeAgents.get(agentId);
-    return (agent?.name || agentLabel).trim().replace(/^[@＠]/, "");
+    return stripInstanceOrdinalSuffix(agent?.name || agentLabel);
   }
 
   async function rebornAgentInstance(agentId: string, instance: SerializedAgentInstance, agentLabel: string) {
@@ -2775,35 +2796,61 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     );
   }
 
-  /** Declaratively hands off an Instance to the next available Agent and rewrites its birthplace expression in place. */
-  function handoffAgentInstance(
+  /** Declaratively hands off an Instance to the selected Agent (or `auto`) and returns the outcome for inline UI feedback. */
+  async function handoffAgentInstance(
     agentId: string,
     instance: SerializedAgentInstance,
     agentLabel: string,
-  ) {
-    if (lifecycleControlBlocked(instance.id)) return;
-
-    const channelInstanceId = instance.channelInstanceId?.trim();
-    const mentionName = lifecycleMentionName(agentId, agentLabel);
-    if (!channelInstanceId || !/^[1-9]\d*$/.test(channelInstanceId) || !mentionName || mentionName.toLowerCase() === "xmatrix") {
-      setLifecycleError("This instance cannot be handed off from the work controls.");
-      return;
+    options?: { readonly successorAgent?: string; readonly channelId?: string },
+  ): Promise<HandoffActionResult> {
+    const channelIdOverride = options?.channelId?.trim();
+    const hasChannelAccess = Boolean(
+      s.token && (channelIdOverride || (s.selectedChannel && s.canUseSelectedChannel)),
+    );
+    if (!hasChannelAccess || lifecycleRequestInFlight(instance.id)) {
+      return { ok: false, error: "This instance is already busy with another lifecycle action." };
     }
 
-    s.setAgentTraceTarget(null);
+    const parsedNatural = parseNaturalInstanceId(instance.id);
+    const channelInstanceId = instance.channelInstanceId?.trim() || parsedNatural?.channelInstanceId || "";
+    const mentionName = lifecycleMentionName(agentId, agentLabel);
+    if (!channelInstanceId || !/^[1-9]\d*$/.test(channelInstanceId) || !mentionName || mentionName.toLowerCase() === "xmatrix") {
+      const error = "This instance cannot be handed off from the work controls.";
+      setLifecycleError(error);
+      return { ok: false, error };
+    }
+
     const ordinal = Number(channelInstanceId);
-    void runDeclarativeCollaboratorAction(
+    const successorAgent = options?.successorAgent?.trim().replace(/^[@＠]+/u, "") || "auto";
+    const targetChannelId = channelIdOverride || parsedNatural?.channelId || s.selectedChannelIdRef.current || undefined;
+    const outcome = await runDeclarativeCollaboratorAction(
       {
         kind: "handoff",
         target: `${mentionName}:${ordinal}`,
         ordinal,
         instanceId: instance.id,
-        to: { agent: "auto", ordinal },
+        to: { agent: successorAgent, ordinal },
       },
       instance.id,
       setReborningAgentInstanceIds,
       "Couldn't send the request to the Agent",
+      targetChannelId,
     );
+    if (outcome.ok) {
+      s.setAgentTraceTarget(null);
+      return outcome;
+    }
+    const locale: ProblemLocale =
+      typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("zh") ? "zh" : "en";
+    const formatted = formatHandoffError({
+      code: outcome.code,
+      detail: outcome.error,
+      sourceLabel: `${mentionName}:${ordinal}`,
+      successorAgent,
+      locale,
+    });
+    setLifecycleError(formatted);
+    return { ...outcome, error: formatted };
   }
 
   async function rebornMessageSender(message: TimelineItem) {

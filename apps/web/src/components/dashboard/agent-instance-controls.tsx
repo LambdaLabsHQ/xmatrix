@@ -3,8 +3,11 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
+import type { HandoffActionResult, HandoffSuccessorOption } from "./handoff-candidates";
+import { HandoffTargetPicker } from "./handoff-target-picker";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 
 export type AgentInstanceControlsProps = Readonly<{
@@ -15,10 +18,15 @@ export type AgentInstanceControlsProps = Readonly<{
   reborning: boolean;
   onStop: () => void;
   onReborn: () => void;
-  onHandoff?: () => void;
+  onHandoff?: (successorAgent: string) => Promise<HandoffActionResult> | HandoffActionResult | void;
+  handoffOptions?: readonly HandoffSuccessorOption[];
   compact?: boolean;
   className?: string;
 }>;
+
+const DEFAULT_HANDOFF_OPTIONS: readonly HandoffSuccessorOption[] = [
+  { agent: "auto", label: "Auto", detail: "Best available" },
+];
 
 /**
  * Shared lifecycle toolbar (Reborn / Handoff / Stop) for a resident Agent
@@ -34,22 +42,28 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
   onStop,
   onReborn,
   onHandoff,
+  handoffOptions,
   compact = false,
   className,
 }: AgentInstanceControlsProps) {
   const [armedAction, setArmedAction] = useState<"reborn" | "stop" | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const busy = stopping || reborning;
   const canHandoff = canReborn && Boolean(onHandoff);
 
   useEffect(() => {
-    if (!armedAction) return;
+    if (!armedAction && !handoffOpen) return;
     return listenForOverlayDismissal((event) => {
       if (!(event.target instanceof Node && toolbarRef.current?.contains(event.target))) {
         setArmedAction(null);
+        setHandoffOpen(false);
       }
-    }, () => setArmedAction(null));
-  }, [armedAction]);
+    }, () => {
+      setArmedAction(null);
+      setHandoffOpen(false);
+    });
+  }, [armedAction, handoffOpen]);
 
   if (!canStop) return null;
 
@@ -69,7 +83,7 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
       ref={toolbarRef}
       role="toolbar"
       aria-label={`Controls for ${instanceLabel}`}
-      className={cn("inline-flex flex-wrap items-center gap-0.5", className)}
+      className={cn("relative inline-flex flex-wrap items-center gap-0.5", className)}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
     >
@@ -84,6 +98,7 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
+            setHandoffOpen(false);
             pressArmed("reborn", onReborn);
           }}
         >
@@ -97,6 +112,7 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
         <button
           type="button"
           aria-label={`Hand off ${instanceLabel}`}
+          aria-expanded={handoffOpen}
           disabled={busy}
           className={buttonClass}
           data-action="handoff"
@@ -104,8 +120,7 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
             event.preventDefault();
             event.stopPropagation();
             setArmedAction(null);
-            event.currentTarget.blur();
-            onHandoff?.();
+            setHandoffOpen((open) => !open);
           }}
         >
           <ArrowRightLeft className="size-3.5" aria-hidden="true" />
@@ -122,6 +137,7 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          setHandoffOpen(false);
           pressArmed("stop", onStop);
         }}
       >
@@ -130,6 +146,19 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
           : <Trash2 className="size-3.5" aria-hidden="true" />}
         <span>{armedAction === "stop" ? "Confirm" : "Stop"}</span>
       </button>
+      {handoffOpen && onHandoff && (
+        <div className="absolute right-0 top-full z-[var(--z-popover,60)] mt-1.5 w-64">
+          <PaperPopover role="dialog" aria-label={`Hand off ${instanceLabel}`} className="p-2.5 text-left text-xs">
+            <HandoffTargetPicker
+              sourceLabel={instanceLabel}
+              options={handoffOptions && handoffOptions.length > 0 ? handoffOptions : DEFAULT_HANDOFF_OPTIONS}
+              onBack={() => setHandoffOpen(false)}
+              onHandoff={onHandoff}
+              onComplete={() => setHandoffOpen(false)}
+            />
+          </PaperPopover>
+        </div>
+      )}
     </div>
   );
 });

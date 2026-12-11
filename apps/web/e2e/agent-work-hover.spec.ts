@@ -265,15 +265,26 @@ const HANDOFF_TEST_REGISTRATIONS = [
   },
 ];
 
-test("Handoff reconciles declaratively without posting imperative chat commands or touching the composer", async ({ page }) => {
+async function openHandoffWorkspace(page: Page) {
   await openWorkspaceWithStubs(page, {
     spaces: [E2E_SPACE],
     channels: [ACTIVE_AGENT_CHANNEL],
     registrations: HANDOFF_TEST_REGISTRATIONS,
   });
-  const { toolbar } = await openCodexControlsWithSend(page, "handoff-send");
+}
+
+test("Handoff opens an inline successor picker, reconciles declaratively without touching the composer, and shows inline refusal errors", async ({ page }) => {
+  await openHandoffWorkspace(page);
+  const { rail, toolbar } = await openCodexControlsWithSend(page, "handoff-send");
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
+
+  const picker = rail.getByTestId("handoff-target-picker");
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole("option", { name: /^Auto\b/ })).toBeVisible();
+  await expect(picker.getByRole("option", { name: /@claude/ })).toBeVisible();
+
+  await picker.getByRole("option", { name: /@claude/ }).click();
 
   await expect.poll(async () => fixtureRequestBodies(page, "handoff-send-reconcile")).toEqual([
     expect.objectContaining({
@@ -281,7 +292,7 @@ test("Handoff reconciles declaratively without posting imperative chat commands 
         kind: "handoff",
         ordinal: 1,
         instanceId: "instance-codex-1",
-        to: expect.objectContaining({ agent: "auto", ordinal: 1 }),
+        to: expect.objectContaining({ agent: "claude", ordinal: 1 }),
       }),
     }),
   ]);
@@ -289,12 +300,32 @@ test("Handoff reconciles declaratively without posting imperative chat commands 
   await expect(composer).toHaveText("");
 });
 
+test("Handoff picker stays open and shows an inline error when Hub refuses the handoff", async ({ page }) => {
+  await openHandoffWorkspace(page);
+  await fixtureJson(
+    page,
+    "handoff-refused-reconcile",
+    new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/collaborators/reconcile$`, "u"),
+    {
+      ok: false,
+      applied: [{ kind: "handoff", target: "codex:1", status: "error", code: "handoff_kept_quota_exhausted", detail: "handoff_kept_quota_exhausted" }],
+    },
+    { method: "POST" },
+  );
+  const rail = await openChannelDetails(page);
+  await rail.locator('[data-rail-agent-details-trigger]').first().click();
+  await rail.getByRole("button", { name: "Hand off codex:1" }).click();
+
+  const picker = rail.getByTestId("handoff-target-picker");
+  await picker.getByRole("option", { name: /^Auto\b/ }).click();
+  await expect(picker).toBeVisible();
+  const errorBanner = picker.getByTestId("handoff-error");
+  await expect(errorBanner).toBeVisible();
+  await expect(errorBanner).not.toContainText("handoff_kept_quota_exhausted");
+});
+
 test("retired imperative handoff syntax opens no completion while fresh @ offers agent and condition-first completion", async ({ page }) => {
-  await openWorkspaceWithStubs(page, {
-    spaces: [E2E_SPACE],
-    channels: [ACTIVE_AGENT_CHANNEL],
-    registrations: HANDOFF_TEST_REGISTRATIONS,
-  });
+  await openHandoffWorkspace(page);
   await fixtureJson(page, "handoff-params", new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: "m-handoff-params" } }, { method: "POST" });
   const composer = page.locator('[data-live-block-editor="insert"]').first();
@@ -365,9 +396,12 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
   ]);
 
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
+  const picker = rail.getByTestId("handoff-target-picker");
+  await expect(picker).toBeVisible();
+  await picker.getByRole("option", { name: /^Auto\b/ }).click();
   await expect.poll(async () => fixtureRequestBodies(page, "rail-lifecycle-reconcile")).toEqual([
     expect.objectContaining({ action: expect.objectContaining({ kind: "reborn", ordinal: 1 }) }),
-    expect.objectContaining({ action: expect.objectContaining({ kind: "handoff", ordinal: 1 }) }),
+    expect.objectContaining({ action: expect.objectContaining({ kind: "handoff", ordinal: 1, to: expect.objectContaining({ agent: "auto" }) }) }),
   ]);
   expect(await fixtureRequestBodies(page, "rail-lifecycle-send")).toEqual([]);
 });
@@ -420,12 +454,15 @@ test.describe("mobile agent controls", () => {
     const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:1" });
     await expect(toolbar).toBeVisible();
 
-    // Tapping Handoff closes the mobile details sheet and reconciles declaratively without posting a chat command.
+    // Tapping Handoff opens the inline successor picker, and choosing Auto closes the mobile sheet and reconciles declaratively.
     await toolbar.getByRole("button", { name: "Hand off codex:1" }).tap();
+    const picker = drawer.getByTestId("handoff-target-picker");
+    await expect(picker).toBeVisible();
+    await picker.getByRole("option", { name: /^Auto\b/ }).tap();
     await expect(drawerDialog).toHaveCount(0);
     await expect.poll(async () => fixtureRequestBodies(page, "mobile-confirm-send-reconcile")).toEqual([
       expect.objectContaining({
-        action: expect.objectContaining({ kind: "handoff", ordinal: 1, instanceId: "instance-codex-1" }),
+        action: expect.objectContaining({ kind: "handoff", ordinal: 1, instanceId: "instance-codex-1", to: expect.objectContaining({ agent: "auto" }) }),
       }),
     ]);
     expect(await fixtureRequestBodies(page, "mobile-confirm-send")).toEqual([]);

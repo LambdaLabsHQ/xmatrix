@@ -50,6 +50,7 @@ import {
 } from "./page-details-model";
 import { ChannelDetailsSkeleton, PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { CursorInstancePopover, type CursorInstanceDetails } from "@/components/dashboard/cursor-instance-popover";
+import type { HandoffActionResult } from "@/components/dashboard/handoff-candidates";
 import type { AgentTraceTarget } from "@/components/dashboard/workspace-shell-message-model";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
@@ -249,7 +250,12 @@ function PagesView({
   onReturnToMessage?: (from: NonNullable<PageEditOpening["from"]>) => void;
   onOpenAgentTrace?: (target: AgentTraceTarget) => void;
   onInterruptAgentInstance?: (target: string, instanceId?: string) => void;
-  onHandoffAgentInstance?: (instanceId: string, name: string) => void;
+  onHandoffAgentInstance?: (
+    instanceId: string,
+    name: string,
+    channelId?: string,
+    successorAgent?: string,
+  ) => Promise<HandoffActionResult> | HandoffActionResult | void;
   onStartFlow?: () => void;
 }) {
   const { user } = useAuth();
@@ -1740,9 +1746,11 @@ function PagesView({
                 : {})}
               {...(onHandoffAgentInstance
                 ? {
-                    onHandoff: () => onHandoffAgentInstance(
+                    onHandoff: (successorAgent: string) => onHandoffAgentInstance(
                       inspectedCursor.details.instanceId,
                       inspectedCursor.details.name,
+                      inspectedCursor.channelId,
+                      successorAgent,
                     ),
                   }
                 : {})}
