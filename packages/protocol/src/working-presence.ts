@@ -85,8 +85,9 @@ export interface WorkingPresenceInput {
   /** Structured wait target when `verb === "waiting"`, mapped from `runtimeState.waiting`. */
   waitingOn?: WorkingPresenceWaitingOn;
   /**
-   * Epoch milliseconds when this continuous work stretch began. Switching tools does NOT reset
-   * `since`; entering or leaving `"waiting"` (or leaving `"idle"`) resets it.
+   * Epoch milliseconds when the actor entered this current phase (`verb` + current `object`).
+   * Resets whenever the phase changes (`reading -> thinking`, `tool -> thinking`, switching tools,
+   * entering/leaving `waiting` or `idle`), while preserving `since` across same-phase enrichment.
    */
   since?: number;
 }

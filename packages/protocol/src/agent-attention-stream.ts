@@ -161,6 +161,26 @@ function mergeActor(
   };
 }
 
+function samePhaseObject(
+  prevVerb: WorkingPresenceVerb | undefined,
+  prevObject: string | undefined,
+  nextVerb: WorkingPresenceVerb,
+  nextObject: string | undefined,
+): boolean {
+  if (prevObject === nextObject) return true;
+  // Late detail enrichment on the same active tool (`"Read"` -> `"Read · dock.tsx"`) keeps the tool's start time.
+  if (
+    prevVerb === "tool"
+    && nextVerb === "tool"
+    && Boolean(prevObject)
+    && Boolean(nextObject)
+    && nextObject!.startsWith(`${prevObject} · `)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Pure fold step computing the single authoritative `AttentionLocus | null` for
  * one Agent Instance via the Z3-proved `@xmatrix/core-mbt` attention algebra.
@@ -202,6 +222,7 @@ function reduceAgentLocus(
   const sameTarget = prev !== null && sameAttentionContainer(prev.container, input.container);
   const actor = mergeActor(input.actor, prev?.actor) ?? input.actor;
   const blockId = input.blockId ?? (sameTarget ? prev.blockId : undefined) ?? input.fallbackBlockId;
+  const sameObject = prev !== null && samePhaseObject(prev.verb, prev.object, input.verb, input.object);
   const decision = attentionDecideFocus({
     hasPrev: prev !== null,
     sameContainer: sameTarget,
@@ -209,6 +230,7 @@ function reduceAgentLocus(
     prevVerb: prev?.verb ?? "idle",
     prevSince: prev?.since ?? 0,
     nextVerb: input.verb,
+    sameObject,
     softRead: Boolean(input.softRead),
     hasResolvedBlock: blockId !== undefined,
     explicitSince: input.explicitSince,

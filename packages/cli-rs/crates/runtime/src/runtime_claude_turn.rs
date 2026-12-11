@@ -132,6 +132,9 @@ pub(crate) async fn run_claude_stream_turn(
                 .goal(session.goals().current().cloned())
                 .runtime_state(None),
         );
+        // Boot or recover the stream process before emitting `turn_started` so cold
+        // process startup latency never leaks into the `Thinking` phase clock.
+        let _ = session.ensure_alive().await;
         send_llm_trace_with_source(
             relay,
             &channel_id,
