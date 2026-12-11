@@ -2,7 +2,7 @@ import type { AgentInvocationSelection, ChannelSnapshot, SerializedSpace } from 
 import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
-import { OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
+import { isVirtualPageId, OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
@@ -50,7 +50,7 @@ export function pageShellActions(input: {
     // Opening a page from the list (a phone's), or from the Overview, is a step Back returns from;
     // moving between pages replaces it, and so does landing on the Overview.
     const step = !options.replace && (input.view !== "pages" || !input.selectedPageId
-      || (input.selectedPageId === OVERVIEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID));
+      || (isVirtualPageId(input.selectedPageId) && pageId !== input.selectedPageId));
     const pushFromList = !options.replace
       && (!input.selectedPageId || (input.view !== "pages" && pageId === OVERVIEW_PAGE_ID));
     const commit = () => {

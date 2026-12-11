@@ -80,7 +80,8 @@ import {
   marginConversations, type LiveConversation,
 } from "./page-margin-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
-import { OVERVIEW_PAGE_ID } from "./page-overview-model";
+import { DREAM_PAGE_ID, isVirtualPageId, OVERVIEW_PAGE_ID } from "./page-overview-model";
+import { MemoryDreamView } from "./page-overview-dream";
 import { PageOverviewView, type PageOverviewProps } from "./page-overview";
 import { discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
@@ -1703,7 +1704,7 @@ function PagesView({
               </div>
             </aside>
           )}
-          {!page && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
+          {!page && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && !isVirtualPageId(selectedPageId) && (tree.isLoading || document.isLoading) && (
             <ChannelDetailsSkeleton />
           )}
           {showPageDetailsDrawer && page && (
@@ -1945,19 +1946,16 @@ export function PagesSurface({ overview, ...page }: PagesViewProps & { overview:
   useEffect(() => { land.current = overview.onLand; }, [overview.onLand]);
   const landed = landing && tree.data !== undefined;
   useEffect(() => { if (landed) land.current(); }, [landed]);
+  if (page.spaceId && hasPages && page.selectedPageId === DREAM_PAGE_ID) {
+    return <PagesDream spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} page={page} />;
+  }
   if (page.spaceId && hasPages && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {
     return <PagesOverview spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} overview={overview} page={page} />;
   }
-  return <PagesView {...page} selectedPageId={page.selectedPageId === OVERVIEW_PAGE_ID ? null : page.selectedPageId} />;
+  return <PagesView {...page} selectedPageId={isVirtualPageId(page.selectedPageId) ? null : page.selectedPageId} />;
 }
 
-function PagesOverview({ spaceId, pages, overview, page }: {
-  spaceId: string; pages: readonly PageSummary[]; overview: PagesOverviewActions; page: PagesViewProps;
-}) {
-  const emptyAgents = useMemo<ReadonlyMap<string, readonly PageTreeAgent[]>>(() => new Map(), []);
-  const agents = usePageAgents(spaceId, page.token).data?.agents ?? emptyAgents;
-  const writers = usePageWriters(spaceId, page.token, true);
-  const harnesses = useMemo(() => writers.agents.map((a) => a.harness), [writers.agents]);
+function PagesDockedBoard({ page, children }: { page: PagesViewProps; children: ReactNode }) {
   const openId = page.activeConversationId ?? null;
   const docked = Boolean(openId) && page.layout !== "phone";
   const { onConversationDockChange, onCloseConversation } = page;
@@ -1982,11 +1980,49 @@ function PagesOverview({ spaceId, pages, overview, page }: {
   }, [docked, onCloseConversation]);
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
+      {children}
+      {docked && page.renderConversation?.("dock")}
+    </div>
+  );
+}
+
+function PagesDream({ spaceId, pages, page }: {
+  spaceId: string; pages: readonly PageSummary[]; page: PagesViewProps;
+}) {
+  const openConversation = (conversationId: string) => {
+    if (page.conversation(conversationId)) page.onOpenConversation(conversationId);
+    else void page.onResolveConversation(conversationId).then((found) => { if (found) page.onOpenConversation(conversationId); });
+  };
+  return (
+    <PagesDockedBoard page={page}>
+      <MemoryDreamView
+        key={spaceId}
+        spaceId={spaceId}
+        token={page.token}
+        layout={page.layout ?? "desktop"}
+        pages={pages}
+        onOpenSection={page.onOpenSection}
+        onOpenConversation={openConversation}
+        onDiscuss={page.onDiscuss}
+      />
+    </PagesDockedBoard>
+  );
+}
+
+function PagesOverview({ spaceId, pages, overview, page }: {
+  spaceId: string; pages: readonly PageSummary[]; overview: PagesOverviewActions; page: PagesViewProps;
+}) {
+  const emptyAgents = useMemo<ReadonlyMap<string, readonly PageTreeAgent[]>>(() => new Map(), []);
+  const agents = usePageAgents(spaceId, page.token).data?.agents ?? emptyAgents;
+  const writers = usePageWriters(spaceId, page.token, true);
+  const harnesses = useMemo(() => writers.agents.map((a) => a.harness), [writers.agents]);
+  const openId = page.activeConversationId ?? null;
+  return (
+    <PagesDockedBoard page={page}>
       <PageOverviewView key={spaceId} spaceId={spaceId} token={page.token} layout={page.layout ?? "desktop"} pages={pages}
         agentsOnPages={agents} harnesses={harnesses} restricted={(id) => effectivelyRestricted(id, pages)}
         onSend={page.onSend} conversation={page.conversation} onResolveConversation={page.onResolveConversation}
         onDiscuss={page.onDiscuss} onOpenConversation={page.onOpenConversation} openConversationId={openId} {...overview} />
-      {docked && page.renderConversation?.("dock")}
-    </div>
+    </PagesDockedBoard>
   );
 }

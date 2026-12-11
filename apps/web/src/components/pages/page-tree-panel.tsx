@@ -35,7 +35,8 @@ import {
   pageRevisionBodyQueryKey,
 } from "./page-recent-changes";
 import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
-import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
+import { DREAM_PAGE_ID, isVirtualPageId, OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
+import { MemoryDreamHeaderButton } from "./page-overview-dream";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { preloadDocumentEditor } from "@/components/document/lazy-document-editor";
@@ -52,6 +53,8 @@ import {
   writeCachedPageDocument,
   writeCachedPageTree,
 } from "@/lib/pages/page-presentation-cache";
+
+const NO_PAGES: readonly PageSummary[] = [];
 
 export function usePageTree(spaceId: string | null, token: string, options: { live?: boolean; enabled?: boolean } = {}) {
   const { user } = useAuth();
@@ -671,10 +674,8 @@ export function PageTreePanel({
 
   const prefetch = useCallback((pageId: string) => {
     preloadPageChunks();
-    if (!spaceId) return;
-    if (pageId !== OVERVIEW_PAGE_ID) {
-      documentSessionPool?.prewarmDocument(pageId);
-    }
+    if (!spaceId || isVirtualPageId(pageId)) return;
+    documentSessionPool?.prewarmDocument(pageId);
     const summary = tree.data?.find((page) => page.pageId === pageId);
     const headQuery = pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision);
     void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
@@ -700,7 +701,7 @@ export function PageTreePanel({
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
 
   const prewarmImmediate = useCallback((pageId: string) => {
-    if (!spaceId || pageId === OVERVIEW_PAGE_ID) return;
+    if (!spaceId || isVirtualPageId(pageId)) return;
     documentSessionPool?.prewarmDocument(pageId, { immediate: true });
     prefetch(pageId);
   }, [documentSessionPool, prefetch, spaceId]);
@@ -824,7 +825,18 @@ export function PageTreePanel({
         <ListSectionHeading
           label="Memory"
           mark={{ icon: Layers, tone: "primary" }}
-          trailing={<MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} />}
+          trailing={
+            <div className="flex items-center gap-1.5">
+              <MemoryDreamHeaderButton
+                spaceId={spaceId}
+                token={token}
+                pages={tree.data ?? NO_PAGES}
+                active={active && selectedPageId === DREAM_PAGE_ID}
+                onOpen={() => onSelectPage(DREAM_PAGE_ID)}
+              />
+              <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} />
+            </div>
+          }
         />
       )}
       {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
@@ -873,7 +885,17 @@ export function PageTreePanel({
         >
           <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {roots.length > 0 && (
+              <MemoryDreamHeaderButton
+                spaceId={spaceId}
+                token={token}
+                pages={tree.data ?? NO_PAGES}
+                active={active && selectedPageId === DREAM_PAGE_ID}
+                compact
+                onOpen={() => onSelectPage(DREAM_PAGE_ID)}
+              />
+            )}
             <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />
           </div>
         </div>
