@@ -398,11 +398,15 @@ pub fn memory_dream_proposal_guard(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bo
 
 pub fn memory_dream_schedule_decision(Bool, Bool, Int64, Int64, Bool, Bool, Int32, Int32, Bool) -> Int32
 
+pub fn memory_norn_auto_retire_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn memory_organizer_action_gate(Int32, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
 
 pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_page_write_budget_decision(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn memory_slice_focus_window(Int32, Int32, Int32, Int32, Int32) -> MemorySliceFocusWindow
 

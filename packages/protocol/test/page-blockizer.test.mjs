@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   listPageNornRunNames,
+  measurePageWriteBudget,
+  PAGE_WRITE_BUDGET,
   pageBlocks,
   pageOutline,
   pageReferencesIn,
@@ -139,4 +141,17 @@ routine(~every=1d, ~from=2026-11-15T03:00Z, ~who=@auto, "rewrite section")
   assert.match(stripped, /keep-alive/);
   assert.doesNotMatch(stripped, /check-once/);
   assert.equal(removePageNornRunBlocks(page, new Set()), page);
+});
+
+test("measurePageWriteBudget ignores Norn fences and flags hard section growth", () => {
+  const pad = (n) => "x".repeat(n);
+  const before = `## Status\n\n${pad(100)}\n\n\`\`\`norn run once\nsay(@a, "hi")\n\`\`\`\n`;
+  const after = `## Status\n\n${pad(PAGE_WRITE_BUDGET.sectionHard + 50)}\n\n\`\`\`norn run once\nsay(@a, "hi")\n\`\`\`\n`;
+  const measured = measurePageWriteBudget(before, after);
+  assert.equal(measured.sectionHardGrowth, true);
+  assert.ok(measured.hardSection);
+  assert.equal(measured.hardSection.title, "Status");
+  assert.ok(measured.afterPageChars > measured.beforePageChars);
+  // Norn fence text must not inflate the prose budget.
+  assert.ok(measured.afterPageChars < after.length);
 });

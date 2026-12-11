@@ -57,7 +57,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&
-          /^scheduled: (?:Scheduled minute|Account deletion maintenance|Channel deletion maintenance|Admin activity rollup|Quota wait redelivery|Sentry event recovery|Gmail notification recovery and renewal|Gmail snapshot cleanup|Harness release watch|CLI release notice|Page briefings due|Machine load history maintenance|Apple commerce recovery|(?:Teams|Google Chat|Feishu|Telegram) lifecycle maintenance)$/u.test(tag.value)) {
+          /^scheduled: (?:Scheduled minute|Account deletion maintenance|Channel deletion maintenance|Admin activity rollup|Quota wait redelivery|Sentry event recovery|Gmail notification recovery and renewal|Gmail snapshot cleanup|Harness release watch|CLI release notice|Page briefings due|Machine load history maintenance|Apple commerce recovery|Space Memory dreams due|Completed page Norn retirement|(?:Teams|Google Chat|Feishu|Telegram) lifecycle maintenance)$/u.test(tag.value)) {
         lines.push(`Scheduled task: ${tag.value.slice("scheduled: ".length)}`);
       }
       // The browser defect endpoint sets this prefix. Only fixed application copy is readable.

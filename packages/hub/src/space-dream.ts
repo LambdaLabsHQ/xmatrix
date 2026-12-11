@@ -25,7 +25,7 @@ import {
 } from "@xmatrix/protocol";
 import type { AuthUser } from "./auth";
 import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./index-routes-pages";
-import { nornBlocks } from "./norn-host";
+import { runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -629,7 +629,11 @@ export async function applySpaceDreamProposal(
   ]);
 
   const targetHasChildren = treePages.some((p) => p.parentPageId === target.pageId);
-  const targetHasRunningPrograms = nornBlocks(target.body).length > 0;
+  // Completed one-shot fences still on the page are not "running"; only live programs block delete_empty.
+  const targetHasRunningPrograms = (await runningPageNornPrograms(env, {
+    spaceId: input.spaceId,
+    pageId: target.pageId,
+  })).length > 0;
   const targetIsTrulyEmpty = isTrulyEmptyPageBody(target.body, target.body.length);
   const targetIsRestricted = target.accessMode === "restricted";
 

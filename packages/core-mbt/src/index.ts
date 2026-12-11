@@ -3614,6 +3614,64 @@ export function memoryDreamProposalGuard(i: {
   return MEMORY_DREAM_PROPOSAL_GUARDS[code] ?? "block_unauthorized";
 }
 
+// --- Memory anti-bloat hard gates ---
+
+export type MemoryNornAutoRetireDecision = "keep" | "defer_human" | "auto_retire";
+
+const MEMORY_NORN_AUTO_RETIRE_DECISIONS: readonly MemoryNornAutoRetireDecision[] = [
+  "keep",
+  "defer_human",
+  "auto_retire",
+];
+
+export function memoryNornAutoRetireDecision(i: {
+  readonly isPageProgram: boolean;
+  readonly stateCompleted: boolean;
+  readonly hasStopOrError: boolean;
+  readonly sourceMatches: boolean;
+  readonly isGovernance: boolean;
+  readonly agentSuggestOnly: boolean;
+  readonly graceElapsed: boolean;
+}): MemoryNornAutoRetireDecision {
+  const code = mbt.memory_norn_auto_retire_decision(
+    i.isPageProgram,
+    i.stateCompleted,
+    i.hasStopOrError,
+    i.sourceMatches,
+    i.isGovernance,
+    i.agentSuggestOnly,
+    i.graceElapsed,
+  );
+  return MEMORY_NORN_AUTO_RETIRE_DECISIONS[code] ?? "keep";
+}
+
+export type MemoryPageWriteBudgetDecision = "allow" | "allow_with_warning" | "block_growth";
+
+const MEMORY_PAGE_WRITE_BUDGET_DECISIONS: readonly MemoryPageWriteBudgetDecision[] = [
+  "allow",
+  "allow_with_warning",
+  "block_growth",
+];
+
+export function memoryPageWriteBudgetDecision(i: {
+  readonly principalIsAgent: boolean;
+  readonly pageNetGrew: boolean;
+  readonly pageAfterOverHard: boolean;
+  readonly pageGrowthSignificant: boolean;
+  readonly sectionHardGrowth: boolean;
+  readonly softWarn: boolean;
+}): MemoryPageWriteBudgetDecision {
+  const code = mbt.memory_page_write_budget_decision(
+    i.principalIsAgent,
+    i.pageNetGrew,
+    i.pageAfterOverHard,
+    i.pageGrowthSignificant,
+    i.sectionHardGrowth,
+    i.softWarn,
+  );
+  return MEMORY_PAGE_WRITE_BUDGET_DECISIONS[code] ?? "allow";
+}
+
 // --- Mobile Tab Dock Mutual-Exclusion Algebra ---
 
 export type MobileDockShellKind = "browser" | "ios" | "desktop_or_android";

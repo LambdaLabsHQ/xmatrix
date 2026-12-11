@@ -146,6 +146,11 @@ export interface PageEditResult {
   removedSections: string[];
   /** Overlapping concurrent edit blocks preserved side-by-side instead of refused. */
   mergedConflicts?: number;
+  /**
+   * Soft Memory write-budget warnings for Agent edits that grew a section or page
+   * past soft limits but stayed under hard gates (CLI prints `⚠`).
+   */
+  hygieneWarnings?: string[];
 }
 
 /**
