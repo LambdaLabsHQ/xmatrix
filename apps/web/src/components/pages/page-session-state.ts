@@ -3,6 +3,8 @@ import type { PageSessionNotice } from "@/lib/pages/page-client";
 
 const PAGE_SERVER_OUTDATED_NOTICE =
   "Live editing is being updated; the page will open for editing in a moment.";
+const PAGE_SESSION_RESET_NOTICE =
+  "Document sync reset; reload this page to reconnect with the latest version.";
 
 const SESSION_ERROR_NOTICES: Readonly<Record<string, string>> = {
   page_body_too_large: `This page is over ${PAGE_BODY_SAFETY_MAX_MIB} MiB.`,
@@ -34,6 +36,7 @@ export type PageSessionView = Readonly<{
 
 export interface InitialLiveSessionSnapshot {
   readonly synced: boolean;
+  readonly hasSyncedOnce?: boolean;
   readonly connected: boolean;
   readonly canEdit: boolean;
   readonly headRevision: number | null;
@@ -43,7 +46,7 @@ export const initialPageSession = (
   pending: boolean,
   live?: InitialLiveSessionSnapshot | null,
 ): PageSessionView => ({
-  synced: pending || Boolean(live?.synced),
+  synced: pending || Boolean(live?.synced || live?.hasSyncedOnce),
   editorReady: false,
   connected: Boolean(live?.connected),
   edited: false,
@@ -81,7 +84,17 @@ export function stepPageSession(
       return {
         ...state,
         synced: true,
-        notice: state.notice === PAGE_SERVER_OUTDATED_NOTICE ? null : state.notice,
+        notice:
+          state.notice === PAGE_SERVER_OUTDATED_NOTICE || state.notice === PAGE_SESSION_RESET_NOTICE
+            ? null
+            : state.notice,
+      };
+    case "session-reset":
+      return {
+        ...state,
+        connected: false,
+        offline: state.edited,
+        notice: PAGE_SESSION_RESET_NOTICE,
       };
     case "session":
       return { ...state, canEdit: event.canEdit, headRevision: event.headRevision };
@@ -130,4 +143,53 @@ export function projectPageViewport(input: {
   const suggestionMark = suggestedBy && drawn && active && sugTop !== undefined && sugAt !== null
     ? { top: sugTop - 4, away: awayInViewport(sugAt, viewport, 0, bottomRoom) } : null;
   return { suggestionMark };
+}
+
+export interface CommentDraftIdentity {
+  readonly draftId?: number;
+  readonly blockId: string;
+  readonly anchor: { readonly quote: string; readonly from?: unknown; readonly to?: unknown };
+  readonly text: string;
+}
+
+export interface UnsentCommentStash {
+  readonly draftId: number;
+  readonly anchorKey: string;
+  readonly quote: string;
+  readonly text: string;
+}
+
+/** Stable key identifying a specific anchored passage (block + quote + CRDT endpoints). */
+export function commentAnchorKey(
+  blockId: string,
+  anchor: { readonly quote: string; readonly from?: unknown; readonly to?: unknown },
+): string {
+  return JSON.stringify([blockId, anchor.quote, anchor.from ?? null, anchor.to ?? null]);
+}
+
+/**
+ * Decides whether a confirmed comment submission receipt may close the currently open
+ * inline comment box or clear the stashed `unsent` draft.
+ * Only the exact `draftId` + `text` confirmed by the receipt may be closed or cleared;
+ * any newer edits typed while the request was in flight or any draft on another passage
+ * (even with identical quoted text and comment text) stay untouched.
+ */
+export function reconcileCommentDraftAfterSend<T extends CommentDraftIdentity>(
+  currentDraft: T | null,
+  sentDraft: T,
+  unsent: UnsentCommentStash | null,
+): { readonly closeCurrentDraft: boolean; readonly clearUnsent: boolean } {
+  const sentId = sentDraft.draftId;
+  const closeCurrentDraft =
+    currentDraft !== null
+    && (sentId !== undefined ? currentDraft.draftId === sentId : currentDraft === sentDraft)
+    && currentDraft.text === sentDraft.text
+    && commentAnchorKey(currentDraft.blockId, currentDraft.anchor) === commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
+  const clearUnsent =
+    unsent !== null
+    && sentId !== undefined
+    && unsent.draftId === sentId
+    && unsent.text === sentDraft.text
+    && unsent.anchorKey === commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
+  return { closeCurrentDraft, clearUnsent };
 }

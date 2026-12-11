@@ -235,7 +235,7 @@ export async function sendVoiceMessageToChannel(input: {
   token: string;
   underMessageId?: string;
   launch?: boolean;
-}): Promise<{ messageId?: string }> {
+}): Promise<{ messageId?: string; entityVersion?: number }> {
   const payload: Record<string, unknown> = {
     body: input.body,
     launch: input.launch ?? true,
@@ -243,28 +243,58 @@ export async function sendVoiceMessageToChannel(input: {
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
   }
-  const response = await xmatrixApiRequest<{ message?: { messageId?: string }; messageId?: string }>({
+  const response = await xmatrixApiRequest<{
+    message?: { messageId?: string; entityVersion?: number };
+    messageId?: string;
+    entityVersion?: number;
+  }>({
     url: `/api/xmatrix/channels/${encodeURIComponent(input.channelId)}/messages`,
     method: "POST",
     token: input.token,
     body: payload,
   });
   const messageId = response?.message?.messageId ?? response?.messageId;
-  return messageId ? { messageId } : {};
+  const rawVersion = response?.message?.entityVersion ?? response?.entityVersion;
+  const entityVersion = typeof rawVersion === "number" && Number.isInteger(rawVersion) && rawVersion >= 1
+    ? rawVersion
+    : undefined;
+  return {
+    ...(messageId ? { messageId } : {}),
+    ...(entityVersion !== undefined ? { entityVersion } : {}),
+  };
 }
 
 export async function patchVoiceChannelMessage(input: {
   channelId: string;
   messageId: string;
   body: string;
+  baseBody?: string;
+  expectedEntityVersion?: number;
   token: string;
-}): Promise<void> {
-  await xmatrixApiRequest({
+}): Promise<{ entityVersion?: number }> {
+  const payload: Record<string, unknown> = { body: input.body };
+  if (typeof input.baseBody === "string") payload.baseBody = input.baseBody;
+  if (
+    typeof input.expectedEntityVersion === "number"
+    && Number.isInteger(input.expectedEntityVersion)
+    && input.expectedEntityVersion >= 1
+  ) {
+    payload.expectedEntityVersion = input.expectedEntityVersion;
+  }
+  const response = await xmatrixApiRequest<{
+    message?: { entityVersion?: number };
+    entityVersion?: number;
+  }>({
     url: `/api/xmatrix/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(input.messageId)}`,
     method: "PATCH",
     token: input.token,
-    body: { body: input.body },
+    body: payload,
   });
+  const rawVersion = response?.message?.entityVersion ?? response?.entityVersion;
+  const entityVersion = typeof rawVersion === "number" && Number.isInteger(rawVersion) && rawVersion >= 1
+    ? rawVersion
+    : undefined;
+  return entityVersion !== undefined ? { entityVersion } : {};
 }
 
 function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
