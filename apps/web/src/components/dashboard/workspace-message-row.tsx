@@ -619,16 +619,6 @@ export const MessageRow = memo(function MessageRow({
 
   const privateEventOwner = message.senderKind === "app" && message.provenance !== "system_fact"
     && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string";
-  const eventCard = useMemo(() => {
-    if (message.senderKind !== "app" || message.provenance === "system_fact" || privateEventOwner) return undefined;
-    const stored = eventCardOf(message.metadata);
-    if (stored) return stored;
-    if (message.senderId === "app:stripe") {
-      const legacy = legacyStripeEventFacts(message.body);
-      return legacy ? stripeEventWords(legacy).card : undefined;
-    }
-    return legacyConnectorEventCard(message.senderId, message.body);
-  }, [message.senderKind, message.provenance, privateEventOwner, message.senderId, message.metadata, message.body]);
   const githubFact = useMemo(() => {
     const fact = timelineItemGitHubFact(message);
     return fact?.event === "reviewed" || fact?.event === "commented" ? fact : undefined;
@@ -637,6 +627,26 @@ export const MessageRow = memo(function MessageRow({
     const activity = message.recalledAt ? undefined : timelineItemActivity(message);
     return activity?.kind === "work" ? activity : undefined;
   }, [message]);
+  const eventCard = useMemo(() => {
+    if (
+      message.senderKind !== "app"
+      || message.provenance === "system_fact"
+      || privateEventOwner
+      || message.githubSlip
+      || githubFact
+      || workActivity
+    ) return undefined;
+    const stored = eventCardOf(message.metadata);
+    if (stored) return stored;
+    if (message.senderId === "app:stripe") {
+      const legacy = legacyStripeEventFacts(message.body);
+      if (legacy) return stripeEventWords(legacy).card;
+    }
+    return legacyConnectorEventCard(message.senderId, message.body);
+  }, [
+    message.senderKind, message.provenance, privateEventOwner, message.githubSlip,
+    githubFact, workActivity, message.senderId, message.metadata, message.body,
+  ]);
   const connectorReceipt = useMemo(() => (message.senderKind !== "app" ? undefined
     : message.provenance === "system_fact" ? parseConnectorReceipt(message.body)
     : privateEventOwner ? [{ subject: "New message", detail: "", private: true }] : undefined),

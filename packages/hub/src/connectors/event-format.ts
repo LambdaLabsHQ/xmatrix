@@ -84,12 +84,12 @@ export function eventMessage(input: { provider: string; title: string; url?: str
  * and its structured `EventCard` for unified Web rendering.
  */
 export function connectorEvent(input: {
-  eventId: string; factKey?: string; sourceRef: string; feature: string; summary: string;
+  eventId: string; factKey?: string; factRank?: number; sourceRef: string; feature: string; summary: string;
   provider: string; title: string; url?: string | undefined; details?: (string | undefined)[];
   subject?: ConnectorEvent["subject"];
   card?: EventCard;
 }): ConnectorEvent {
-  const { eventId, factKey, sourceRef, feature, summary, url, subject } = input;
+  const { eventId, factKey, factRank, sourceRef, feature, summary, url, subject } = input;
   const providerId = sourceRef.split(":")[0] || undefined;
   const card = input.card ?? genericConnectorEventCard({
     ...(providerId ? { providerId } : {}),
@@ -99,7 +99,8 @@ export function connectorEvent(input: {
     ...(url ? { url } : {}),
     ...(input.details ? { details: input.details } : {}),
   });
-  return { eventId, ...(factKey ? { factKey } : {}), sourceRef, feature, summary: summary.slice(0, 200),
+  return { eventId, ...(factKey ? { factKey } : {}), ...(factRank !== undefined ? { factRank } : {}),
+    sourceRef, feature, summary: summary.slice(0, 200),
     body: eventMessage(input), ...(url ? { url } : {}), ...(subject?.id ? { subject } : {}), card };
 }
 

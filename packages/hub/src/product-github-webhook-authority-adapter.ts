@@ -1,6 +1,7 @@
-import { GITHUB_PULL_REQUEST_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
+import { EVENT_CARD_METADATA_KEY, genericConnectorEventCard, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, legacyConnectorEventCard, plainRecord } from "@xmatrix/protocol";
 import { githubCommitCheckVerdict, githubRepositoryDelegated, type GitHubCommitCheckVerdict } from "./app-connectors";
 import { upsertChannelGitHubFact } from "./channel-messages";
+import { connectorFactMessageId } from "./connectors/event-ingress";
 import { ServiceUnavailable } from "./error-contract";
 import { resolveGitHubSubscriptionRoutes } from "./github-subscription-route-directory";
 import {
@@ -50,8 +51,8 @@ import {
   githubSubscriptionExceptions,
   githubSubscriptionSubscribers,
   githubRepositoryIsPublic,
+  githubRepositoryWebhookEvent,
   githubWebhookRepositoryIdentity,
-  githubWebhookMessageBody,
   text,
   withGitHubSubscriptionAnchor,
   withGitHubSubscriptionSubscribers,
@@ -175,6 +176,7 @@ async function appendGitHubMessageAndWake(input: {
   commandId: string;
   body: string;
   principal: { kind: "user"; id: string };
+  upsertFact?: boolean;
   residual?: Record<string, unknown>;
 }): Promise<number> {
   const response = await input.append(input.env, input.channelId, {
@@ -184,9 +186,14 @@ async function appendGitHubMessageAndWake(input: {
     body: input.body,
     principal: input.principal,
     appAuthorId: "github",
+    ...(input.upsertFact ? { upsertFact: true } : {}),
     ...(input.residual ? { residual: input.residual } : {}),
   });
   if (!response.ok) return 0;
+  const payload = typeof response.clone === "function"
+    ? await response.clone().json().catch(() => undefined) as { mode?: unknown } | undefined
+    : undefined;
+  if (payload?.mode === "unchanged") return 1;
   await input.wake(input.env, {
     commandId: `resting-wake:${input.messageId}`.slice(0, 200),
     channelId: input.channelId,
@@ -222,6 +229,13 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
   let alertMessageId: string | undefined;
   if (input.outcome.shouldAlertFailure && input.outcome.failureAlertBody) {
     alertMessageId = `app:github:alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
+    const alertCard = legacyConnectorEventCard("app:github", input.outcome.failureAlertBody)
+      ?? genericConnectorEventCard({
+        providerId: "github",
+        providerLabel: "GitHub",
+        feature: "failed",
+        title: input.outcome.failureAlertBody.split("\n", 1)[0] ?? "GitHub check failed",
+      });
     await input.append(input.env, input.channelId, {
       commandId: `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200),
       messageId: alertMessageId,
@@ -229,7 +243,10 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
       body: input.outcome.failureAlertBody,
       principal: input.principal,
       appAuthorId: "github",
-      residual: { replyToMessageId: input.blockMessageId },
+      residual: {
+        replyToMessageId: input.blockMessageId,
+        appMetadata: { [EVENT_CARD_METADATA_KEY]: { ...alertCard, tone: "bad" } },
+      },
       // Deliver failure alert as work ONLY to subscribing live Instances (peers
       // receive context); legacy pre-rollout relations with no recorded
       // subscribers omit this field to preserve wake-all compatibility.
@@ -333,7 +350,7 @@ export async function dispatchProductGitHubWebhook(input: {
   }
   const routes = [];
   for (const route of resolved) if (await delegated.get(route.spaceId)) routes.push(route);
-  const repositoryBody = githubWebhookMessageBody(input.event, input.payload, repository);
+  const repositoryEvent = githubRepositoryWebhookEvent(input.event, input.payload, repository);
   /* Each pull request must still have this head; share reads across its routes. */
   const settledSha = githubSettledCheckSuiteSha(input.event, input.payload);
   const runningCiSha = githubPullRequestRunningCiSha(input.event, input.payload);
@@ -482,10 +499,32 @@ export async function dispatchProductGitHubWebhook(input: {
         });
 
       if (route.sourceKind === "repository") {
-        if (!repositoryBody) return 0;
+        if (!repositoryEvent) return 0;
         if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
           userId: route.authorityRootUserId })) return 0;
-        return appendDelivery(repositoryBody);
+        const appMetadata: Record<string, unknown> = {
+          [EVENT_CARD_METADATA_KEY]: repositoryEvent.card,
+          ...(repositoryEvent.factKey ? {
+            xmatrixFactKey: repositoryEvent.factKey,
+            xmatrixFactEventId: `github:${input.delivery}`,
+            ...(repositoryEvent.factRank !== undefined ? { xmatrixFactRank: repositoryEvent.factRank } : {}),
+          } : {}),
+        };
+        if (repositoryEvent.factKey) {
+          return appendGitHubMessageAndWake({
+            env: input.env,
+            append,
+            wake,
+            channelId: route.channelId,
+            messageId: connectorFactMessageId("github", repositoryEvent.factKey, route.channelId),
+            commandId: `product:github-webhook:${input.delivery}:${route.channelId}`.slice(0, 200),
+            body: repositoryEvent.body,
+            principal,
+            upsertFact: true,
+            residual: { appMetadata },
+          });
+        }
+        return appendDelivery(repositoryEvent.body, { appMetadata });
       }
 
       // PR subscription (`route.sourceKind === "issue"`, `number !== undefined`)

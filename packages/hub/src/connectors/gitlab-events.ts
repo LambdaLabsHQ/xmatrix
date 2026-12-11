@@ -47,9 +47,11 @@ export const receiveGitLabDelivery = createSignedJsonReceiver({
     const status = text(attributes.status);
     if (!["success", "failed", "canceled"].includes(status)) return { ok: true, events: [] };
     const url = safeUrl(attributes.url) ?? safeUrl(`${text(project.web_url)}/-/pipelines/${text(attributes.id)}`);
+    const pipelineId = text(attributes.id);
     events.push(connectorEvent({ ...base, feature: "pipelines",
+      ...(pipelineId ? { factKey: `pipeline:${path || "*"}:${pipelineId}` } : {}),
       summary: `Pipeline ${status} on ${text(attributes.ref)}`,
-      provider, title: `Pipeline #${text(attributes.id)} ${status} on ${text(attributes.ref)}`, url }));
+      provider, title: `Pipeline #${pipelineId} ${status} on ${text(attributes.ref)}`, url }));
   } else if (kind === "issue" || kind === "work_item") {
     const url = safeUrl(attributes.url);
     const action = text(attributes.action) || text(attributes.state);
@@ -66,9 +68,13 @@ export const receiveGitLabDelivery = createSignedJsonReceiver({
       details: [excerpt(attributes.note)] }));
   } else if (kind === "release") {
     const url = safeUrl(payload.url);
+    const releaseAction = text(payload.action);
+    const releaseKey = text(payload.id) || text(payload.tag) || text(payload.name);
+    const releaseRank = releaseAction === "create" ? 10 : releaseAction === "update" ? 20 : releaseAction === "delete" ? 30 : undefined;
     events.push(connectorEvent({ ...base, feature: "releases",
-      summary: `Release ${text(payload.action)}: ${text(payload.name) || text(payload.tag)}`,
-      provider, title: `Release ${text(payload.action)} — ${text(payload.name) || text(payload.tag)}`, url }));
+      ...(releaseKey ? { factKey: `release:${path || "*"}:${releaseKey.toLowerCase()}`, ...(releaseRank !== undefined ? { factRank: releaseRank } : {}) } : {}),
+      summary: `Release ${releaseAction}: ${text(payload.name) || text(payload.tag)}`,
+      provider, title: `Release ${releaseAction} — ${text(payload.name) || text(payload.tag)}`, url }));
   }
   return { ok: true, events };
 });

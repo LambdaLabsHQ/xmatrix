@@ -18,9 +18,11 @@ export const receiveVercelDelivery = createSignedJsonReceiver({
   const deploymentId = text(deployment.id);
   const verb = type.slice("deployment.".length);
   const target = text(body.target) || "preview";
+  const factRank = verb === "created" ? 10 : verb === "building" || verb === "promoted" ? 20
+    : verb === "succeeded" || verb === "ready" || verb === "error" || verb === "canceled" ? 30 : undefined;
   return { ok: true, events: [connectorEvent({
     eventId: `vercel:${text(payload.id) || `${deploymentId}:${type}`}`,
-    ...(deploymentId ? { factKey: `deployment:${deploymentId}` } : {}),
+    ...(deploymentId ? { factKey: `deployment:${deploymentId}`, ...(factRank !== undefined ? { factRank } : {}) } : {}),
     sourceRef: `vercel:${sourceToken(project) || "*"}`,
     feature: verb === "error" || verb === "canceled" ? "failed" : verb === "succeeded" || verb === "ready" ? "succeeded" : "created",
     summary: `${project} ${target} deployment ${verb}`,
