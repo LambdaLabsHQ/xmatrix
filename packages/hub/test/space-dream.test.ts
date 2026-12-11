@@ -39,6 +39,7 @@ function makePage(overrides: Partial<SpaceDreamSnapshotPage> = {}): SpaceDreamSn
     governance: false,
     agentSuggestOnly: false,
     canEdit: true,
+    spentOneShotPrograms: [],
     ...overrides,
   };
 }
@@ -59,6 +60,11 @@ describe("space-dream policy & Z3 guardrails", () => {
         updatedAt: "2026-11-10T00:00:00.000Z",
         summary: "首轮核对进行中，待 11-15 复核",
       }),
+      makePage({
+        pageId: "spent-1",
+        title: "Company Accounts",
+        spentOneShotPrograms: ["check-2026-11-30", "remind-old"],
+      }),
     ];
 
     const entropy = analyzeSpaceDreamEntropy(pages, nowMs);
@@ -68,7 +74,9 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.equal(entropy.duplicateClusters.length, 1);
     assert.deepEqual(entropy.duplicateClusters[0], ["dup-a", "dup-b"]);
     assert.deepEqual(entropy.stalePageIds, ["stale-1"]);
-    assert.equal(entropy.metrics.pageCount, 7);
+    assert.deepEqual(entropy.spentOneShotByPage.get("spent-1"), ["check-2026-11-30", "remind-old"]);
+    assert.equal(entropy.metrics.spentOneShotPrograms, 2);
+    assert.equal(entropy.metrics.pageCount, 8);
     assert.equal(isTrulyEmptyPageBody("#   \n  ", 6), true);
     assert.equal(isTrulyEmptyPageBody("![img](https://example.com/a.png)", 33), false);
     assert.equal(isTrulyEmptyPageBody("```norn run a\n```", 17), false);
@@ -309,11 +317,13 @@ describe("space-dream policy & Z3 guardrails", () => {
         missingSummaryPages: 0,
         duplicateTitleClusters: 1,
         stalePages: 34,
+        spentOneShotPrograms: 6,
       },
     });
     assert.match(zhHeader, /## Memory Dream · 2026-12-11 16:45 UTC（手动触发）/);
     assert.match(zhHeader, /142 页/);
     assert.match(zhHeader, /17 膨胀/);
+    assert.match(zhHeader, /6 已完结一次性程序/);
     assert.match(zhHeader, /restricted/);
 
     const enHeader = formatDreamRunMessage({
@@ -329,6 +339,7 @@ describe("space-dream policy & Z3 guardrails", () => {
         missingSummaryPages: 0,
         duplicateTitleClusters: 0,
         stalePages: 0,
+        spentOneShotPrograms: 0,
       },
     });
     assert.match(enHeader, /## Memory Dream · 2026-12-11 16:45 UTC \(Scheduled\)/);
@@ -349,6 +360,8 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.match(prompt, /Simplified Chinese/);
     assert.match(prompt, /cannot be edited/i);
     assert.match(prompt, /<memory-tree>/);
+    assert.match(prompt, /spent one-shot/);
+    assert.match(prompt, /anti-append|current truth only/i);
     assert.ok(SPACE_DREAM_BASELINE_PROMPT.includes("Official Baseline Prompt (Read-Only)"));
     assert.ok(prompt.includes(SPACE_DREAM_BASELINE_PROMPT));
     assert.match(zhHeader, /官方基础提示词（由 xMatrix 维护，不可修改）/);
@@ -367,6 +380,7 @@ describe("space-dream policy & Z3 guardrails", () => {
         missingSummaryPages: 0,
         duplicateTitleClusters: 0,
         stalePages: 0,
+        spentOneShotPrograms: 0,
       },
       rulesPage: { pageId: "p-rules", title: "Dream 规则" },
     });

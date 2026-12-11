@@ -1,7 +1,9 @@
 import type { StoredPageBlock } from "@xmatrix/db";
+import { memoryPageWriteBudgetDecision } from "@xmatrix/core-mbt";
 import {
   PAGE_AGENT_INK_MS, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE,
-  isDuplicatedFullPageCorruption, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
+  PAGE_WRITE_BUDGET,
+  isDuplicatedFullPageCorruption, measurePageWriteBudget, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
   parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
@@ -126,6 +128,32 @@ export class PageSessionProgramGuardError extends Error {
   constructor(readonly violations: readonly NornEditGuardViolation[]) {
     super(formatProgramGuardMessage(violations));
   }
+}
+
+/** Agent edit blocked by the Memory write-budget ratchet (Z3 `memory_page_write_budget_decision`). */
+export class PageSessionBloatGrowthError extends Error {
+  readonly code = "page_bloat_growth_blocked" as const;
+  constructor(readonly detail: {
+    readonly sectionId?: string;
+    readonly sectionTitle?: string;
+    readonly beforeChars: number;
+    readonly afterChars: number;
+    readonly pageBeforeChars: number;
+    readonly pageAfterChars: number;
+  }) {
+    const section = detail.sectionTitle
+      ? `section "${detail.sectionTitle}" ${detail.beforeChars}→${detail.afterChars} prose chars`
+      : `page ${detail.pageBeforeChars}→${detail.pageAfterChars} prose chars`;
+    super(
+      `Memory write budget blocked agent growth (${section}). Rewrite the overweight section in place to current truth only, or split into a child page; shrink/flat edits always pass.`,
+    );
+  }
+}
+
+/** Agents and Layer-2 Memory Organizer (which may commit as `kind: "user"`) hit the write budget. */
+function principalSubjectToWriteBudget(principal: PageSessionPrincipal): boolean {
+  if (principal.kind === "agent") return true;
+  return typeof principal.label === "string" && principal.label.startsWith("Memory Organizer");
 }
 
 /** An editor whose edits are not committed yet, with the sequence of their latest edit. */
@@ -1554,6 +1582,48 @@ export class PageSession {
         });
         if (violations.length) throw new PageSessionProgramGuardError(violations);
       }
+      let hygieneWarnings: string[] | undefined;
+      if (principalSubjectToWriteBudget(principal)) {
+        const measured = measurePageWriteBudget(current, target);
+        const budget = memoryPageWriteBudgetDecision({
+          principalIsAgent: true,
+          pageNetGrew: measured.pageNetGrew,
+          pageAfterOverHard: measured.pageAfterOverHard,
+          pageGrowthSignificant: measured.pageGrowthSignificant,
+          sectionHardGrowth: measured.sectionHardGrowth,
+          softWarn: measured.softWarn,
+        });
+        if (budget === "block_growth") {
+          throw new PageSessionBloatGrowthError({
+            ...(measured.hardSection
+              ? {
+                sectionId: measured.hardSection.id,
+                sectionTitle: measured.hardSection.title,
+                beforeChars: measured.hardSection.before,
+                afterChars: measured.hardSection.after,
+              }
+              : {
+                beforeChars: measured.beforePageChars,
+                afterChars: measured.afterPageChars,
+              }),
+            pageBeforeChars: measured.beforePageChars,
+            pageAfterChars: measured.afterPageChars,
+          });
+        }
+        if (budget === "allow_with_warning") {
+          hygieneWarnings = [];
+          for (const section of measured.softSections) {
+            hygieneWarnings.push(
+              `Section "${section.title}" is ${section.chars} prose chars (soft budget ${PAGE_WRITE_BUDGET.sectionSoft}); rewrite in place instead of appending.`,
+            );
+          }
+          if (measured.pageNetGrew && measured.afterPageChars > PAGE_WRITE_BUDGET.pageSoft) {
+            hygieneWarnings.push(
+              `Page is ${measured.afterPageChars} prose chars (soft budget ${PAGE_WRITE_BUDGET.pageSoft}); keep current truth only.`,
+            );
+          }
+        }
+      }
       const key = principalKey(principal);
       const conversationId = principal.conversationId ?? input.conversationIds[0] ?? null;
       // The repository commits the edit first; that is where it is authorized.
@@ -1571,7 +1641,8 @@ export class PageSession {
       if (result.kind === "suggestion") {
         this.setHead({ ...this.base, agentSuggestOnly: result.agentSuggestOnly });
         this.ports.broadcast(encodeNotice({ type: "suggestion", revision: result.revision, author: principal.label }));
-        return { ...result, removedSections: [], scheduleProblems: [] } as PageEditResult;
+        return { ...result, removedSections: [], scheduleProblems: [],
+          ...(hygieneWarnings?.length ? { hygieneWarnings } : {}) } as PageEditResult;
       }
       this.setHead({
         ...this.base,
@@ -1605,6 +1676,7 @@ export class PageSession {
       const catalog = hasNorn ? await loadSpaceCatalog() : undefined;
       return { ...result, removedSections: pageRemovedSections(current, target),
         ...(merge.overlaps > 0 ? { mergedConflicts: merge.overlaps } : {}),
+        ...(hygieneWarnings?.length ? { hygieneWarnings } : {}),
         scheduleProblems: [...pageSchedules(target).flatMap((line) => line.status === "done"
           ? [] : [{ source: line.source, problem: SCHEDULE_LINE_PROBLEM }]), ...nornProgramProblems(target, catalog)] } as PageEditResult;
     });

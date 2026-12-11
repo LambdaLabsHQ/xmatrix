@@ -200,7 +200,7 @@ test("embedded Memory windows stay flat paper slips without card borders, shadow
     { name: "outer border utility (triggers globals.css glass card shadow)", re: /(?:^|[\s"'`])border(?=$|[\s"'`])/u },
     { name: "shadow utility", re: /\bshadow-/u },
     { name: "card/white background", re: /\bbg-(?:card|white)\b|var\(--card\)/u },
-    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
   ]);
   assert.deepEqual(
     offenders,
@@ -222,7 +222,7 @@ test("Codex Voice UI stays in-place on flat paper/PaperPopover without detached 
     { name: "floating card/popover background", re: /\bbg-(?:card|popover)\b/u },
     { name: "card/popover drop shadow", re: /\bshadow-(?:md|lg|xl|2xl)\b/u },
     { name: "outer border utility", re: /(?:^|[\s"'`])border(?:-[a-z0-9[\].]+)?(?=$|[\s"'`])/u },
-    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
     { name: "spinning loader", re: /\b(?:Loader2|animate-spin)\b/u },
   ]);
   assert.deepEqual(
@@ -381,7 +381,7 @@ test("MessageNeedsYouBar Done button uses flat borderless paper style without gl
   const offenders = findForbiddenMatches(barFiles, [
     { name: "glass/white background", re: /\bbg-(?:card|white)\b/u },
     { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
-    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
   ]);
   assert.deepEqual(
     offenders,
@@ -397,6 +397,39 @@ test("MessageNeedsYouBar Done button uses flat borderless paper style without gl
     globalsSrc,
     /:is\(\.app-tool-detail,\s*\.app-tool-list,\s*\.app-paper-card,\s*\.app-message-timeline,\s*\.app-page-overview\)/u,
     "globals.css paper action overrides must cover .app-message-timeline and .app-page-overview"
+  );
+});
+
+test("Memory Dream Flow header controls use flat paper buttons with MoonStar icon and no native select", () => {
+  /* Product owner ruling (2026-12-11): `Dream now` and `Rules` in the
+     Memory Dream Flow header sit on the shared warm paper `.app-panel-header`
+     band alongside `Voice`, `History`, and `Share`. They must never use
+     `actionClass` raised-glass pills, bordered chrome, or `Sparkles`; every
+     Dream trigger uses the unified `MoonStar` icon, and the Rules popover uses
+     `GlassSelect` rather than native `<select>`. */
+  const dreamFiles = tree.files(/page-overview-dream\.tsx$/);
+  assert.equal(dreamFiles.length, 1, "expected page-overview-dream.tsx");
+  const dreamSrc = strippedOfComments(tree.read(dreamFiles[0]));
+  assert.doesNotMatch(dreamSrc, /\bactionClass\b/u, "Memory Dream header buttons must not opt into raised board actionClass pills");
+  assert.doesNotMatch(dreamSrc, /\bSparkles\b/u, "Memory Dream must use MoonStar, not Sparkles");
+  assert.doesNotMatch(dreamSrc, /<select(?:\s|>|$)/mu, "DreamRulesDialog must use GlassSelect instead of native <select>");
+  assert.match(dreamSrc, /<MoonStar\b/u, "Memory Dream buttons must render the MoonStar icon");
+  const moonStarCount = (dreamSrc.match(/<MoonStar\b/gu) ?? []).length;
+  assert.ok(
+    moonStarCount >= 3,
+    `expected MoonStar across Memory sidebar entry + mobile topbar + desktop Flow header, found ${moonStarCount}`
+  );
+  const offenders = findForbiddenMatches(dreamFiles, [
+    { name: "glass/white background", re: /\bbg-(?:card|white)\b/u },
+    { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
+    { name: "bordered chrome triggering board glass", re: /\bborder-border\b/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "page-overview-dream.tsx must stay flat warm paper without glass fill, border chrome, blur, or drop shadow:\n" +
+      offenders.join("\n")
   );
 });
 
