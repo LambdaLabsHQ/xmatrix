@@ -2,11 +2,13 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const {
   INITIAL_VISIBLE_GLIMPSES_PER_ENTRY,
+  flattenRecentChangeStops,
   groupRecentChangeSections,
   partitionRecentChanges,
   primaryJumpTargetForEntry,
   shouldOpenPageInRecentChanges,
   sliceRecentChangeSections,
+  stepRecentChangeIndex,
 } = require("./page-recent-changes-model.ts");
 
 test("shouldOpenPageInRecentChanges opens vertical changes only from Recent with revision history", () => {
@@ -94,4 +96,45 @@ test("partitionRecentChanges splits unread vs earlier without dropping entries w
   const firstVisit = partitionRecentChanges(entries, null);
   assert.deepEqual(firstVisit.unread, []);
   assert.deepEqual(firstVisit.earlier.map((e) => e.revision), [5, 4, 3]);
+});
+
+test("flattenRecentChangeStops produces per-section stops newest-first and stepRecentChangeIndex wraps cleanly", () => {
+  const stops = flattenRecentChangeStops([
+    {
+      revision: 5,
+      basedOnRevision: 4,
+      kind: "edit",
+      authors: [{ kind: "agent", id: "a-1", label: "antigravity" }],
+      conversationIds: [],
+      createdAt: "2026-12-11T01:00:00.000Z",
+      addedLines: 2,
+      removedLines: 0,
+      glimpses: [
+        { blockId: "lists", section: "Lists", kind: "added", segments: [{ text: "Alpha", change: "added" }] },
+        { blockId: "mobile", section: "Mobile", kind: "added", segments: [{ text: "Beta", change: "added" }] },
+      ],
+    },
+    {
+      revision: 4,
+      basedOnRevision: 3,
+      kind: "edit",
+      authors: [{ kind: "user", id: "u-1", label: "Daniel" }],
+      conversationIds: [],
+      createdAt: "2026-12-11T00:50:00.000Z",
+      addedLines: 0,
+      removedLines: 0,
+      glimpses: [],
+    },
+  ], 4);
+
+  assert.equal(stops.length, 3);
+  assert.deepEqual(stops.map((s) => [s.id, s.blockId, s.unread]), [
+    ["5:0", "lists", true],
+    ["5:1", "mobile", true],
+    ["4:0", "", false],
+  ]);
+  assert.equal(stepRecentChangeIndex(0, 1, 3), 1);
+  assert.equal(stepRecentChangeIndex(2, 1, 3), 0);
+  assert.equal(stepRecentChangeIndex(0, -1, 3), 2);
+  assert.equal(stepRecentChangeIndex(0, 1, 0), 0);
 });

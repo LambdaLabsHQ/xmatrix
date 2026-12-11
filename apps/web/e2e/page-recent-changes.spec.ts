@@ -284,51 +284,88 @@ for (const [device, context] of [
       }
       await expect(container).toHaveAttribute("data-memory-view", "recent");
 
-      // Clicking a multi-revision page from Recent opens the vertical recent-changes list instead of full doc.
+      // Clicking a multi-revision page from Recent opens the real live document (NOT a replacement page),
+      // auto-scrolls to the newest change, and overlays the in-document recent-changes navigator.
       await container.locator('.app-page-row[data-page-id="p-design"]').getByRole("button", { name: /Design System/u }).click();
-      const feed = page.getByTestId("page-recent-changes");
-      await expect(feed).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("page-editor")).toHaveCount(0);
+      const editor = page.getByTestId("page-editor");
+      await expect(editor).toBeVisible({ timeout: 20_000 });
+      await expect(editor).toContainText("Memory defaults to Recent flat list");
 
-      // Unread revisions (r5, r4) appear above the Earlier divider, with r3 below.
-      await expect(feed.getByTestId("page-recent-changes-unread").getByTestId("page-recent-change-item")).toHaveCount(2);
-      await expect(feed.getByTestId("page-recent-changes-earlier-divider")).toBeVisible();
-      await expect(feed.getByTestId("page-recent-changes-earlier").getByTestId("page-recent-change-item")).toHaveCount(1);
-      await expect(feed).toContainText("Open Recent pages in vertical change list");
-      await expect(feed).toContainText("opens vertical recent changes.");
-      await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}.png`) });
+      const bar = page.getByTestId("page-recent-changes-bar");
+      await expect(bar).toBeVisible({ timeout: 20_000 });
+      await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/3");
+      await expect(bar).toContainText("Lists");
 
-      // Pagination loads earlier revisions cleanly.
-      await feed.getByTestId("page-recent-changes-load-more").click();
-      await expect(feed.getByTestId("page-recent-changes-earlier").getByTestId("page-recent-change-item")).toHaveCount(2);
-      await expect(feed).toContainText("Earlier baseline rule.");
+      // The real document auto-scrolled past the unchanged intro to the newest edited section.
+      await expect.poll(async () => {
+        const scroller = page.locator("article.app-page-article, article.app-mobile-page-article").first();
+        return scroller.evaluate((el) => el.scrollTop);
+      }).toBeGreaterThan(0);
 
-      // Clicking a section diff slice jumps directly to the live full document.
-      await feed.locator('[data-testid="page-recent-change-section"][data-block-id="mobile"]').click();
-      await expect(page.getByTestId("page-editor")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("page-editor")).toContainText("Phone Recent opens vertical change feed");
-      await expect(page.getByTestId("page-view-mode-document")).toHaveAttribute("aria-pressed", "true");
+      if (device === "desktop") {
+        // Desktop wide viewport docks the Telegram-style vertical recent-changes list beside the live document.
+        const feed = page.getByTestId("page-recent-changes");
+        await expect(feed).toBeVisible();
+        await expect(feed.getByTestId("page-recent-changes-unread").getByTestId("page-recent-change-item")).toHaveCount(2);
+        await expect(feed.getByTestId("page-recent-changes-earlier-divider")).toBeVisible();
+        await expect(feed.getByTestId("page-recent-changes-earlier").getByTestId("page-recent-change-item")).toHaveCount(1);
+        await expect(feed).toContainText("Open Recent pages in vertical change list");
+        await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}.png`) });
 
-      // Header Changes toggle brings us right back to the vertical change list.
-      await page.getByTestId("page-view-mode-changes").click();
-      await expect(page.getByTestId("page-recent-changes")).toBeVisible();
-      await expect(page.getByTestId("page-view-mode-changes")).toHaveAttribute("aria-pressed", "true");
+        // Pagination loads earlier revisions in the docked vertical list while the live document stays visible.
+        await feed.getByTestId("page-recent-changes-load-more").click();
+        await expect(feed.getByTestId("page-recent-changes-earlier").getByTestId("page-recent-change-item")).toHaveCount(2);
+        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/4");
 
-      // Full diff opens History at that revision, and Back to changes returns to the vertical change list.
-      await page.getByTestId("page-recent-change-history").first().click();
-      await expect(page.getByTestId("page-history")).toBeVisible();
-      await page.getByRole("button", { name: "Back to changes" }).click();
-      await expect(page.getByTestId("page-recent-changes")).toBeVisible();
+        // Stepping with ↓ advances through recent changes right inside the live document.
+        await bar.getByTestId("page-recent-changes-next").click();
+        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("2/4");
+        await expect(bar).toContainText("Mobile");
 
-      // Newly created r1 pages opened from Recent go directly to the full document.
+        // Clicking a section in the vertical list jumps the live document directly to that stop.
+        await feed.locator('[data-testid="page-recent-change-section"][data-block-id="lists"]').click();
+        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/4");
+
+        // Switching the right rail back to Details keeps the in-document stepper bar active.
+        await feed.getByTestId("page-recent-changes-show-details").click();
+        await expect(page.getByTestId("page-details-drawer")).toBeVisible();
+        await expect(bar).toBeVisible();
+        await expect(bar.getByTestId("page-recent-changes-bar-diff")).toContainText("opens vertical recent changes.");
+      } else {
+        // Mobile opens directly on the live document + compact 1-line bar with inline diff preview.
+        await expect(page.getByTestId("page-recent-changes")).toHaveCount(0);
+        await expect(bar.getByTestId("page-recent-changes-bar-diff")).toContainText("opens vertical recent changes.");
+        await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}.png`) });
+
+        // Stepping with ↓ moves to the next change right inside the live document.
+        await bar.getByTestId("page-recent-changes-next").click();
+        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("2/3");
+        await expect(bar).toContainText("Mobile");
+
+        // Tapping List opens the full-screen Telegram-style vertical list sheet; selecting a change jumps and closes it.
+        await bar.getByTestId("page-recent-changes-list-toggle").click();
+        const feed = page.getByTestId("page-recent-changes");
+        await expect(feed).toBeVisible();
+        await page.screenshot({ path: test.info().outputPath(`page-recent-changes-${device}-list.png`) });
+        await feed.locator('[data-testid="page-recent-change-section"][data-block-id="lists"]').click();
+        await expect(page.getByTestId("page-recent-changes")).toHaveCount(0);
+        await expect(bar.getByTestId("page-recent-changes-counter")).toHaveText("1/3");
+      }
+
+      // Closing the bar leaves the clean live document untouched.
+      await bar.getByTestId("page-recent-changes-close").click();
+      await expect(page.getByTestId("page-recent-changes-bar")).toHaveCount(0);
+      await expect(editor).toBeVisible();
+
+      // Newly created r1 pages opened from Recent open the live document with no recent-changes bar.
       if (device === "mobile") {
         await page.getByRole("button", { name: "Back" }).first().click();
       }
       await container.locator('.app-page-row[data-page-id="p-fresh-r1"]').getByRole("button", { name: /Fresh Draft/u }).click();
       await expect(page.getByTestId("page-editor")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("page-recent-changes")).toHaveCount(0);
+      await expect(page.getByTestId("page-recent-changes-bar")).toHaveCount(0);
 
-      // Switching Memory sidebar to Tree opens multi-revision pages straight into the full document.
+      // Switching Memory sidebar to Tree opens multi-revision pages without auto-activating the recent-changes bar.
       if (device === "mobile") {
         await page.getByRole("button", { name: "Back" }).first().click();
       }
@@ -336,7 +373,7 @@ for (const [device, context] of [
       await expect(container).toHaveAttribute("data-memory-view", "tree");
       await container.locator('.app-page-row[data-page-id="p-design"]').getByRole("button", { name: /Design System/u }).click();
       await expect(page.getByTestId("page-editor")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("page-recent-changes")).toHaveCount(0);
+      await expect(page.getByTestId("page-recent-changes-bar")).toHaveCount(0);
     });
   });
 }
