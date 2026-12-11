@@ -123,6 +123,7 @@ import {
 } from "./channel-block-yjs-client";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
+import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import {
@@ -318,6 +319,11 @@ export interface LiveBlockCrdtSessionConfig {
   }) => void;
 }
 
+export interface LiveBlockUploadHandle {
+  readonly uploadFiles: (files: readonly File[]) => void;
+  readonly openPicker: () => void;
+}
+
 export interface LiveBlockEditorProps {
   readonly draftId: string;
   readonly mode: "edit" | "insert";
@@ -368,8 +374,8 @@ export interface LiveBlockEditorProps {
   readonly suppressChannelPresence?: boolean;
   /** Optional guard called on unmount: return false (e.g. during channel switch) to preserve an unfinished draft instead of sending it. */
   readonly shouldCommitOnUnmount?: () => boolean;
-  /** Live imperative handle for forwarding files dropped/pasted outside the editor while mounted. */
-  readonly uploadHandleRef?: MutableRefObject<((files: readonly File[]) => void) | null>;
+  /** Live imperative handle for forwarding files dropped/pasted outside the editor or triggering its picker while mounted. */
+  readonly uploadHandleRef?: MutableRefObject<LiveBlockUploadHandle | null>;
   readonly autoFocus?: boolean;
   readonly allowUnchangedShortcutCommit?: boolean;
   readonly ariaLabel?: string;
@@ -959,6 +965,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
     openBrowserFileInput(fileInputRef.current);
   };
+  const handleAttachButtonClickRef = useRef(handleAttachButtonClick);
+  handleAttachButtonClickRef.current = handleAttachButtonClick;
 
   const syncCaretRect = () => {
     const next = readCaretViewportRect(viewRef.current, hostRef.current);
@@ -2595,8 +2603,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
     uploadFilesRef.current = uploadFiles;
     const uploadHandle = propsRef.current.uploadHandleRef;
+    const liveUploadHandle: LiveBlockUploadHandle = {
+      uploadFiles,
+      openPicker: () => handleAttachButtonClickRef.current(),
+    };
     if (uploadHandle) {
-      uploadHandle.current = uploadFiles;
+      uploadHandle.current = liveUploadHandle;
     }
 
     const updateMentionMenu = (targetView: EditorView = view) => {
@@ -3412,14 +3424,39 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
         return completionRef.current.handleCompletionKeyDown(keyEvent(event));
       },
-      handlePaste: (_view, event) => {
+      handlePaste: (pasteView, event) => {
         const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
-        if (!uploader || !event.clipboardData) return false;
+        if (!uploader) return false;
         const files = extractTransferFiles(event.clipboardData);
-        if (files.length === 0) return false;
+        if (files.length === 0) {
+          const bridge = getDesktopBridge();
+          if (!bridge?.getClipboardImages || !shouldQueryNativeClipboardImages(event.clipboardData)) {
+            return false;
+          }
+          const fallbackPlainText = event.clipboardData
+            ? (event.clipboardData.getData("text/plain") || event.clipboardData.getData("text"))
+            : "";
+          event.preventDefault();
+          void readNativeClipboardImageFiles(bridge).then(({ files: nativeFiles, error }) => {
+            if (dismissed || pasteView.isDestroyed) return;
+            if (nativeFiles.length > 0) {
+              uploadFiles(nativeFiles);
+              return;
+            }
+            if (error) {
+              setCommitError(error);
+              return;
+            }
+            if (fallbackPlainText) {
+              const { from, to } = pasteView.state.selection;
+              pasteView.dispatch(sealKernelTransaction(pasteView.state.tr.insertText(fallbackPlainText, from, to)));
+            }
+          });
+          return true;
+        }
         // Copying files from Finder/Explorer can also put their filenames in text/plain;
         // if clipboard holds unrelated non-filename text alongside a non-image file, paste the text instead.
-        const plainText = event.clipboardData.getData("text/plain").trim();
+        const plainText = event.clipboardData?.getData("text/plain").trim() ?? "";
         const names = new Set(files.map((file) => file.name).filter(Boolean));
         if (plainText && !plainText.split(/\r?\n/u).every((line) => names.has(line.trim()))) {
           const allImages = files.every((file) => file.type.startsWith("image/"));
@@ -4112,7 +4149,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       activeCommittedAttachmentsByPlace.clear();
       uploadingCountRef.current = 0;
       delete (view.dom as HTMLElement & { composerField?: ComposerField }).composerField;
-      if (uploadHandle?.current === uploadFiles) {
+      if (uploadHandle?.current === liveUploadHandle) {
         uploadHandle.current = null;
       }
       fieldRef.current = null;

@@ -83,7 +83,6 @@ import {
   CircleHelp,
   Hash,
   History as HistoryIcon,
-  ImagePlus,
   Layers,
   SquareArrowOutUpRight,
   Lock,
@@ -105,8 +104,6 @@ import {
   Waves,
 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
-import { getDesktopBridge } from "@/lib/desktop/bridge";
-import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useMobileSearchGlassReveal } from "./use-mobile-search-glass";
 
 import {
@@ -587,7 +584,6 @@ export function TopWorkspaceBar({
   draftMode = "open",
   draftModeDisabled = false,
   onToggleDraftMode,
-  onAttachDraftFiles,
   channel,
   hasConversationHead = false,
   spaces,
@@ -630,7 +626,6 @@ export function TopWorkspaceBar({
   draftMode?: "open" | "closed";
   draftModeDisabled?: boolean;
   onToggleDraftMode?: () => void;
-  onAttachDraftFiles?: (files: readonly File[]) => void;
   channel: ChannelSnapshot | null;
   hasConversationHead?: boolean;
   spaces: SerializedSpace[];
@@ -651,9 +646,7 @@ export function TopWorkspaceBar({
   const [shareCopied, setShareCopied] = useState(false);
   const [mobileToast, setMobileToast] = useState<string | null>(null);
   const mobileToastTimerRef = useRef<number | null>(null);
-  const draftAttachInputRef = useRef<HTMLInputElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
-  const [draftAttachOwnerId] = useState(() => `mobile-draft-attach:${crypto.randomUUID()}`);
   const showMobileToast = (text: string) => {
     setMobileToast(text);
     if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
@@ -665,20 +658,6 @@ export function TopWorkspaceBar({
   useEffect(() => () => {
     if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
   }, []);
-  const openDraftMediaPicker = () => {
-    if (!onAttachDraftFiles) return;
-    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
-      openNativeAttachmentPanel({
-        multiple: true,
-        origin: { ownerId: draftAttachOwnerId, draftRevision: 0, scope: "new-conversation" },
-        deliver: (files) => {
-          if (files && files.length > 0) onAttachDraftFiles(Array.from(files));
-        },
-      });
-      return;
-    }
-    openBrowserFileInput(draftAttachInputRef.current);
-  };
   const draftModeLabel = draftMode === "closed"
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
@@ -939,38 +918,6 @@ export function TopWorkspaceBar({
             spaceId={currentSpaceId}
             onlyWhenEngaged
           />
-        )}
-        {composingOpen && !companion && onAttachDraftFiles && (
-          <>
-            <input
-              ref={draftAttachInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              data-testid="mobile-new-conversation-file-input"
-              onChange={(event) => {
-                const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
-                event.currentTarget.value = "";
-                if (picked.length > 0) onAttachDraftFiles(picked);
-              }}
-            />
-            <button
-              type="button"
-              title="Attach photo, video, or file"
-              aria-label="Attach photo or video"
-              data-testid="mobile-new-conversation-attach"
-              data-live-block-attach-trigger="true"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                openDraftMediaPicker();
-              }}
-              className="app-mobile-draft-attach-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
-            >
-              <ImagePlus className="size-4" aria-hidden="true" />
-            </button>
-          </>
         )}
         {composingOpen && !companion && onToggleDraftMode && (
           <button

@@ -155,6 +155,7 @@ import type { ComposerField, ComposerKeyEvent } from "@/components/dashboard/com
 import { inputHistoryKey, readInputHistory, rememberInput, type ComposerInputHistoryEntry } from "./composer-input-history";
 import { ComposerInputHistoryPanel } from "./composer-input-history-panel";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
+import { decodeClipboardImageDataUrl } from "./native-clipboard-images";
 import {
   attachmentPanelKey,
   clearPendingAttachmentSource,
@@ -206,7 +207,7 @@ import {
   type NativeAttachmentPickerSource,
 } from "@/lib/desktop/bridge";
 
-import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { DocumentHeadingOutline } from "./document-heading-outline";
@@ -223,7 +224,7 @@ import type { TimelineItem } from "./workspace-shell-message-model";
 
 import { cn } from "@/lib/utils";
 
-import { attachmentKind, HUB_ROUTES, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { HUB_ROUTES, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
 import type {
   ChannelAttachment,
@@ -1357,24 +1358,17 @@ const ComposerVisit = memo(function ComposerVisit({
     return Array.from(files).map((file) => ({ file }));
   }
 
-  async function clipboardImageCandidates(
+  function clipboardImageCandidates(
     images: DesktopClipboardImage[]
-  ): Promise<AttachmentDropCandidate[]> {
+  ): AttachmentDropCandidate[] {
     const candidates: AttachmentDropCandidate[] = [];
     for (const image of images) {
-      if (!image.mimeType.startsWith("image/")) continue;
-      if (attachmentKind(image.mimeType) !== "image") {
-        setAttachmentError("Only PNG, JPEG, WebP, and GIF images are supported.");
-        continue;
+      const decoded = decodeClipboardImageDataUrl(image);
+      if (decoded.file) {
+        candidates.push({ file: decoded.file });
+      } else if (decoded.error) {
+        setAttachmentError(decoded.error);
       }
-      const blob = await xmatrixRawResponse(image.dataUrl).then((response) => response.blob()).catch(() => null);
-      if (!blob || blob.size <= 0) {
-        setAttachmentError("Failed to read the pasted image.");
-        continue;
-      }
-      candidates.push({
-        file: new File([blob], image.name || "pasted-image", { type: image.mimeType }),
-      });
     }
     return candidates;
   }

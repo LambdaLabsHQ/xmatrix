@@ -3102,7 +3102,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > .app-mobile-topbar-back,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-share-button,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-attach-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button {
     width: 2.5rem !important;
@@ -3129,7 +3128,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > .app-mobile-topbar-back:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button:not([aria-pressed="true"]):active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-share-button:active,
-  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-attach-button:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-collaborators-button:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button:active {
