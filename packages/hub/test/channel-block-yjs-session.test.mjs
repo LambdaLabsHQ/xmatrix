@@ -2161,7 +2161,8 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   await h7Restarted.session.flush({ notifyAgents: true, reason: "idle" });
   assert.equal(commits7.length, 0, "idle flush after undo+restart must NOT commit undone text");
 
-  // 8) #131-2: Sibling Window B's late Yjs update carrying already-revoked opId MUST NOT re-inject it via liveYjsOpIds!
+  // 8) #131-2 + #134-1: Sibling Window B's late Yjs update carrying already-revoked opId MUST excise
+  //    BOTH the revoked opId AND its anchored text (while preserving any unrelated legitimate edit)!
   const commits8 = [];
   const h8 = createHarness({
     initialBody: "abc",
@@ -2170,30 +2171,101 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   });
   const win8A = makeYjsPeer("c-rev-win-a", { id: "u-daniel", label: "Daniel" });
   const win8B = makeYjsPeer("c-rev-win-b", { id: "u-daniel", label: "Daniel" });
-  await h8.join(win8A);
-  await h8.join(win8B);
-  // Window B creates a recovery op update BEFORE knowing Window A revoked it:
-  const lateUpdateFromB = win8B.mutate((doc, frag) => {
-    const text = frag.get(0).get(0);
-    text.insert(1, "字");
-    setRecoveryAnchor(doc, text, "orph-cross-win", 1, 2, "字");
+  try {
+    await h8.join(win8A);
+    await h8.join(win8B);
+    // Window B creates a recovery op update BEFORE knowing Window A revoked it:
+    const lateUpdateFromB = win8B.mutate((doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(1, "字");
+      setRecoveryAnchor(doc, text, "orph-cross-win", 1, 2, "字");
+    });
+    // Window A revokes "orph-cross-win" first on the server:
+    await h8.session.receive(win8A.id, win8A.mutate((doc) => {
+      doc.getMap("xmatrix_recovery_ops").set("orph-cross-win", { revoked: true });
+    }));
+    // Now Window B's stale Yjs SYNC frame arrives: BOTH "字" AND "orph-cross-win" MUST be excised!
+    await h8.session.receive(win8B.id, lateUpdateFromB);
+    assert.equal(h8.session.currentMarkdown(), "abc", "revoked op text from stale Window B must be excised back to 'abc' (#134-1)");
+    assert.equal(h8.session.hasPendingEdits, false, "pure revoked late update must leave session clean");
+    await h8.session.flush({ notifyAgents: true, reason: "idle" });
+    assert.equal(commits8.length, 0, "idle flush must NOT commit excised revoked text");
+    // Also verify: if Window B sends a second stale update containing BOTH a revoked op ("字") AND legitimate typing ("!"),
+    // ONLY the revoked text is excised and "abc!" commits cleanly with recoveryOpIds: undefined!
+    const mixedLateFromB = win8B.mutate((doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(1, "字");
+      setRecoveryAnchor(doc, text, "orph-cross-win", 1, 2, "字");
+      text.insert(text.length, "!");
+    });
+    await h8.session.receive(win8B.id, mixedLateFromB);
+    assert.equal(h8.session.currentMarkdown(), "abc!", "excising revoked op must preserve concurrent legitimate edit '!'");
+    await h8.session.flush({ notifyAgents: true, reason: "idle" });
+    await h8.session.disconnect(win8A.id);
+    await h8.session.disconnect(win8B.id);
+    assert.equal(commits8.length, 1);
+    assert.equal(commits8[0].body, "abc!", "authoritative commit must contain only legitimate 'abc!', never revoked '字'");
+    assert.equal(commits8[0].recoveryOpIds, undefined, "revoked opId must never enter commit");
+  } finally {
+    win8A.destroy();
+    win8B.destroy();
+  }
+
+  // 9) #134-2: Mid-flight undo during in-flight first commit ("abc" -> "a字bc" committing -> user undoes back to "abc"
+  //    BEFORE commit resolves -> commit resolves with "a字bc") MUST stay dirty so disconnect commits the undo ("abc")!
+  const commits9 = [];
+  let releaseFirstCommit;
+  const firstCommitStarted = new Promise((resolve) => {
+    releaseFirstCommit = resolve;
   });
-  // Window A revokes "orph-cross-win" first on the server:
-  await h8.session.receive(win8A.id, win8A.mutate((doc) => {
-    doc.getMap("xmatrix_recovery_ops").set("orph-cross-win", { revoked: true });
-  }));
-  // Now Window B's stale Yjs SYNC frame arrives (inserting "字" + live Y.Map anchor for "orph-cross-win"):
-  await h8.session.receive(win8B.id, lateUpdateFromB);
-  await h8.session.flush({ notifyAgents: true, reason: "idle" });
-  await h8.session.disconnect(win8A.id);
-  await h8.session.disconnect(win8B.id);
-  win8A.destroy();
-  win8B.destroy();
-  assert.equal(commits8.length, 1);
-  assert.equal(commits8[0].body, "a字bc");
-  assert.equal(
-    commits8[0].recoveryOpIds,
-    undefined,
-    "late Yjs anchor from sibling window must NEVER bypass revokedYjsRecoveryOpIds (#131-2)",
-  );
+  let unblockFirstCommit;
+  const firstCommitGate = new Promise((resolve) => {
+    unblockFirstCommit = resolve;
+  });
+  const h9 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits9.push(input);
+      if (commits9.length === 1) {
+        releaseFirstCommit();
+        await firstCommitGate;
+      }
+      return {
+        entityVersion: 1 + commits9.length,
+        editedAt: "2026-12-11T05:19:00.000Z",
+        body: input.body,
+      };
+    },
+  });
+  const peer9 = makeYjsPeer("c-inflight-undo", { id: "u-daniel", label: "Daniel" });
+  try {
+    await h9.join(peer9);
+    await h9.session.receive(peer9.id, peer9.mutate((_doc, frag) => {
+      frag.get(0).get(0).insert(1, "字");
+    }));
+    const firstFlushPromise = h9.session.flush({ notifyAgents: true, reason: "pause" });
+    await firstCommitStarted;
+    // While first commit ("a字bc") is STILL in flight, user undoes back to "abc":
+    await h9.session.receive(peer9.id, peer9.mutate((_doc, frag) => {
+      frag.get(0).get(0).delete(1, 1);
+    }));
+    assert.equal(h9.session.currentMarkdown(), "abc");
+    // Now let first commit ("a字bc") resolve:
+    unblockFirstCommit();
+    await firstFlushPromise;
+    assert.equal(
+      h9.session.hasPendingEdits,
+      true,
+      "session MUST remain dirty after in-flight commit advances committedBody to a字bc while live doc is abc (#134-2)",
+    );
+    // Disconnect MUST flush the pending undo back to "abc"!
+    await h9.session.disconnect(peer9.id);
+    assert.equal(commits9.length, 2, "disconnect must commit the mid-flight undo");
+    assert.equal(commits9[0].body, "a字bc");
+    assert.equal(commits9[1].body, "abc", "authoritative body must converge to undone 'abc'");
+  } finally {
+    unblockFirstCommit?.();
+    peer9.destroy();
+  }
 });
