@@ -25,6 +25,7 @@ async function pretranspileHubSources({ hubDir, outDir }) {
   const transpiledSrcDir = path.join(outDir, "src");
   mkdirSync(transpiledSrcDir, { recursive: true });
   writeFileSync(path.join(outDir, "package.json"), '{"type":"module"}\n', "utf8");
+  const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
   await loadHubEsbuild(hubDir).build({
     entryPoints,
     outdir: transpiledSrcDir,
@@ -33,18 +34,20 @@ async function pretranspileHubSources({ hubDir, outDir }) {
     format: "esm",
     platform: "node",
     target: "node22",
-    sourcemap: false,
+    sourcemap: withSourceMap ? "inline" : false,
   });
   return transpiledSrcDir;
 }
 
 async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile }) {
   mkdirSync(path.dirname(outFile), { recursive: true });
+  const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
   await loadHubEsbuild(hubDir).build({
     entryPoints: [entrypoint],
     outfile: outFile,
     bundle: true,
-    minify: true,
+    minify: !withSourceMap,
+    sourcemap: withSourceMap ? "inline" : false,
     format: "esm",
     platform: "node",
     target: "node22",

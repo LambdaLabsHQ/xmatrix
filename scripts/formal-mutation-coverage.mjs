@@ -222,52 +222,167 @@ export function selectStratifiedMutants(allMutants, maxSamples) {
 
 function runCommandAsync(cmd, args, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env, stdio: "ignore" });
+    const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => {
+      if (stdout.length < 4096) stdout += chunk.toString();
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk.toString();
+    });
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
         child.kill("SIGKILL");
-        resolve({ code: -1, timedOut: true });
+        resolve({ code: -1, timedOut: true, stdout, stderr });
       }
     }, timeoutMs);
-    child.on("error", () => {
+    child.on("error", (err) => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        resolve({ code: 1, timedOut: false });
+        resolve({ code: 1, timedOut: false, stdout, stderr: err?.message || "spawn error" });
       }
     });
     child.on("close", (code) => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        resolve({ code: code ?? 1, timedOut: false });
+        resolve({ code: code ?? 1, timedOut: false, stdout, stderr });
       }
     });
   });
 }
 
-async function runMutantInSandbox(mbtDir, closureFiles, mutant, env) {
+function isProverToolError(result) {
+  const combined = `${result.stdout}\n${result.stderr}`;
+  return /failed to locate any SMT solver|command not found|ENOENT|spawn error/iu.test(combined);
+}
+
+async function runSandboxProve(mbtDir, closureFiles, overrides, env, targetFnName = null) {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-fmut-"));
   try {
     fs.copyFileSync(path.join(mbtDir, "moon.mod"), path.join(sandbox, "moon.mod"));
     fs.copyFileSync(path.join(mbtDir, "moon.pkg"), path.join(sandbox, "moon.pkg"));
     for (const f of closureFiles) {
-      const content = f === mutant.file ? mutant.mutatedSource : fs.readFileSync(path.join(mbtDir, f), "utf8");
+      const content = overrides.has(f) ? overrides.get(f) : fs.readFileSync(path.join(mbtDir, f), "utf8");
       fs.writeFileSync(path.join(sandbox, f), content, "utf8");
     }
 
-    // First verify the mutant compiles cleanly; type/syntax errors are excluded from formal kill rate.
     const check = await runCommandAsync("moon", ["check"], { cwd: sandbox, env, timeoutMs: 12_000 });
+    if (check.timedOut) return { status: "timeout" };
+    if (isProverToolError(check)) return { status: "tool_error", detail: check.stderr.trim() };
     if (check.code !== 0) return { status: "compile_error" };
 
-    // Now run Z3 `moon prove`: failure/timeout => KILLED by formal spec; success => SURVIVED!
-    const prove = await runCommandAsync("moon", ["prove"], { cwd: sandbox, env, timeoutMs: 15_000 });
-    return { status: prove.code === 0 ? "survived" : "killed" };
+    const prove = await runCommandAsync("moon", ["prove"], { cwd: sandbox, env, timeoutMs: 45_000 });
+    if (prove.timedOut) return { status: "timeout" };
+    if (isProverToolError(prove)) return { status: "tool_error", detail: prove.stderr.trim() };
+    if (prove.code === 0) return { status: "survived" };
+
+    // Read `_build/verif/core.proof.json` so tool failures, OOMs, and unrelated timeouts
+    // never masquerade as formal kills. Note: MoonBit's Why3/Z3 backend emits `Unknown (sat)`
+    // for boolean counterexamples and `Timeout` on the mutated function's VC for integer
+    // counterexamples (due to quantified `Moonbit_builtin_prelude_Int` axioms); `invalid` is
+    // reserved by Why3 for complete decision procedures.
+    const reportPath = path.join(sandbox, "_build/verif/core.proof.json");
+    if (fs.existsSync(reportPath)) {
+      try {
+        const evidence = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+        const summary = evidence?.summary ?? {};
+        const failures = Array.isArray(evidence?.failures) ? evidence.failures : [];
+        if ((summary.failure ?? 0) > 0 || (summary.oom ?? 0) > 0) {
+          return { status: "tool_error", detail: JSON.stringify(summary) };
+        }
+        const ranZ3 =
+          failures.length > 0 &&
+          failures.every(
+            (fl) =>
+              Array.isArray(fl.attempts) &&
+              fl.attempts.some((a) => typeof a?.prover === "string" && /z3/iu.test(a.prover)),
+          );
+        if (!ranZ3) {
+          return { status: "tool_error", detail: "no Z3 prover attempt recorded" };
+        }
+        const hasConfirmedCounterexample =
+          (summary.invalid ?? 0) > 0 ||
+          failures.some((fl) => typeof fl.result === "string" && /\(sat\)/iu.test(fl.result));
+        if (hasConfirmedCounterexample) {
+          return { status: "killed", reason: "counterexample" };
+        }
+        if ((summary.timeout ?? 0) > 0 || (summary.step_limit ?? 0) > 0) {
+          const targetVcTimeout = Boolean(
+            targetFnName &&
+              failures.some(
+                (fl) =>
+                  fl.goal === `${targetFnName}'vc` ||
+                  (typeof fl.goal === "string" && fl.goal.startsWith(`${targetFnName}'`)),
+              ),
+          );
+          return { status: "inconclusive", targetVcTimeout };
+        }
+        return { status: "tool_error", detail: JSON.stringify(summary) };
+      } catch {
+        return { status: "tool_error", detail: "unreadable core.proof.json" };
+      }
+    }
+    return { status: "tool_error", detail: prove.stderr.trim() || "missing core.proof.json" };
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
+}
+
+async function runWitnessTestInSandbox(mbtDir, mutant, env) {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-fwit-"));
+  try {
+    for (const ent of fs.readdirSync(mbtDir)) {
+      if (ent === "_build" || ent === "target") continue;
+      const src = path.join(mbtDir, ent);
+      if (fs.statSync(src).isFile()) {
+        fs.copyFileSync(src, path.join(sandbox, ent));
+      }
+    }
+    if (mutant) {
+      fs.writeFileSync(path.join(sandbox, mutant.file), mutant.mutatedSource, "utf8");
+    }
+    const res = await runCommandAsync("moon", ["test", "--test-failure-json"], {
+      cwd: sandbox,
+      env,
+      timeoutMs: 30_000,
+    });
+    if (res.timedOut || isProverToolError(res)) {
+      return { passed: false, assertionFailed: false };
+    }
+    if (res.code === 0) {
+      return { passed: true, assertionFailed: false };
+    }
+    const combined = `${res.stdout}\n${res.stderr}`;
+    const hasAssertionFailure =
+      res.code === 2 &&
+      combined.split(/\r?\n/u).some((line) => {
+        if (!line.startsWith("{")) return false;
+        try {
+          const ev = JSON.parse(line);
+          return typeof ev?.message === "string" && ev.message.includes(" FAILED: ");
+        } catch {
+          return false;
+        }
+      });
+    return { passed: false, assertionFailed: hasAssertionFailure };
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+async function runMutantInSandbox(mbtDir, closureFiles, mutant, env) {
+  return runSandboxProve(
+    mbtDir,
+    closureFiles,
+    new Map([[mutant.file, mutant.mutatedSource]]),
+    env,
+    mutant.fnName,
+  );
 }
 
 async function runFormalMutationCoverage(repoRoot, options = {}) {
@@ -287,6 +402,29 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
       ? parsedPkg.files.filter((f) => modules.includes(f) || modules.includes(f.replace(/\.mbt$/u, "")))
       : parsedPkg.files;
 
+  const startedAt = Date.now();
+  if (targetFiles.length === 0) {
+    return {
+      schemaVersion: 1,
+      valid: false,
+      invalidReason: `no matching MoonBit modules for filter [${modules.join(", ")}]`,
+      generatedAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAt,
+      workers: 0,
+      totalCandidateMutants: 0,
+      evaluatedMutants: 0,
+      killed: 0,
+      survived: 0,
+      timeouts: 0,
+      toolErrors: 0,
+      compileErrors: 0,
+      baselineFailedModules: [],
+      killRatePct: null,
+      byModule: {},
+      survivingMutants: [],
+    };
+  }
+
   const candidateMutants = [];
   for (const f of targetFiles) {
     candidateMutants.push(...generateMutantsForSource(f, parsedPkg.fileSources.get(f)));
@@ -300,7 +438,42 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
     }
   }
 
-  const startedAt = Date.now();
+  // Fail closed: prove every UNMUTATED baseline slice first so a broken/missing solver
+  // can never inflate mutation kill rate.
+  const baselineFailedModules = [];
+  for (const [modFile, closureFiles] of closures.entries()) {
+    const base = await runSandboxProve(mbtDir, closureFiles, new Map(), env);
+    if (base.status !== "survived") {
+      baselineFailedModules.push({ file: modFile, status: base.status, detail: base.detail || null });
+    }
+  }
+  if (baselineFailedModules.length > 0) {
+    return {
+      schemaVersion: 1,
+      valid: false,
+      invalidReason: `unmutated baseline proof failed or solver unavailable for ${baselineFailedModules.length} module(s)`,
+      generatedAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAt,
+      workers: 0,
+      totalCandidateMutants: candidateMutants.length,
+      evaluatedMutants: 0,
+      killed: 0,
+      survived: 0,
+      timeouts: 0,
+      toolErrors: baselineFailedModules.filter((b) => b.status === "tool_error").length,
+      compileErrors: 0,
+      baselineFailedModules,
+      killRatePct: null,
+      byModule: {},
+      survivingMutants: [],
+    };
+  }
+
+  // Also verify unmutated witness test suite baseline so pre-existing test failures
+  // or compile errors in `core_test.mbt` can never be falsely attributed to a mutant.
+  const witnessBaseline = await runWitnessTestInSandbox(mbtDir, null, env);
+  const witnessBaselinePassed = witnessBaseline.passed;
+
   const outcomes = Array.from({ length: chosen.length });
   let cursor = 0;
 
@@ -317,20 +490,46 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   let killed = 0;
+  let killedByWitness = 0;
   let survived = 0;
+  let proofInconclusive = 0;
+  let targetVcTimeouts = 0;
+  let toolErrors = 0;
   let compileErrors = 0;
   const survivingMutants = [];
   const byModule = {};
 
+  async function checkWitnessForMutant(mutant) {
+    if (!witnessBaselinePassed) return false;
+    const outcome = await runWitnessTestInSandbox(mbtDir, mutant, env);
+    if (outcome.assertionFailed) {
+      killedByWitness += 1;
+      byModule[mutant.file].killedByWitness += 1;
+      return true;
+    }
+    return false;
+  }
+
   for (let i = 0; i < chosen.length; i += 1) {
     const mutant = chosen[i];
     const outcome = outcomes[i];
-    if (!byModule[mutant.file]) byModule[mutant.file] = { killed: 0, survived: 0, compileErrors: 0 };
+    if (!byModule[mutant.file]) {
+      byModule[mutant.file] = {
+        killedBySolver: 0,
+        killedByWitness: 0,
+        proofInconclusive: 0,
+        survived: 0,
+        toolErrors: 0,
+        compileErrors: 0,
+      };
+    }
 
     if (outcome.status === "killed") {
       killed += 1;
-      byModule[mutant.file].killed += 1;
+      byModule[mutant.file].killedBySolver += 1;
+      await checkWitnessForMutant(mutant);
     } else if (outcome.status === "survived") {
+      const witnessCaught = await checkWitnessForMutant(mutant);
       survived += 1;
       byModule[mutant.file].survived += 1;
       survivingMutants.push({
@@ -340,25 +539,52 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
         line: mutant.line,
         kind: mutant.kind,
         change: `${mutant.original} -> ${mutant.replacement}`,
+        caughtByWitness: witnessCaught,
       });
+    } else if (outcome.status === "inconclusive" || outcome.status === "timeout") {
+      proofInconclusive += 1;
+      if (outcome.targetVcTimeout) targetVcTimeouts += 1;
+      byModule[mutant.file].proofInconclusive += 1;
+      await checkWitnessForMutant(mutant);
+    } else if (outcome.status === "tool_error") {
+      toolErrors += 1;
+      byModule[mutant.file].toolErrors += 1;
     } else {
       compileErrors += 1;
       byModule[mutant.file].compileErrors += 1;
     }
   }
 
-  const effectiveTotal = killed + survived;
+  // Timeouts / inconclusive proofs remain in the denominator so they NEVER inflate solver kill rate.
+  const effectiveTotal = killed + survived + proofInconclusive;
+  const valid = effectiveTotal > 0 && toolErrors === 0 && witnessBaselinePassed;
   return {
     schemaVersion: 1,
+    valid,
+    witnessBaselinePassed,
+    invalidReason: valid
+      ? null
+      : !witnessBaselinePassed
+        ? "unmutated witness test suite failed or did not compile"
+        : toolErrors > 0
+          ? `prover tool error on ${toolErrors} mutant(s)`
+          : "0 effective mutants evaluated",
     generatedAt: new Date().toISOString(),
     durationMs: Date.now() - startedAt,
     workers: workerCount,
     totalCandidateMutants: candidateMutants.length,
     evaluatedMutants: chosen.length,
     killed,
+    killedBySolver: killed,
+    killedByWitness,
+    proofInconclusive,
+    targetVcTimeouts,
     survived,
+    timeouts: proofInconclusive,
+    toolErrors,
     compileErrors,
-    killRatePct: effectiveTotal > 0 ? roundPct(killed / effectiveTotal) : 100,
+    baselineFailedModules: [],
+    killRatePct: valid ? roundPct(killed / effectiveTotal) : null,
     byModule,
     survivingMutants,
   };
@@ -388,17 +614,22 @@ async function main() {
 
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    if (!report.valid) process.exit(1);
     return;
   }
 
   console.log("=== xMatrix Formal Mutation Coverage (Z3 Spec Kill Rate) ===");
+  if (!report.valid) {
+    console.error(`INVALID RESULT (fail closed): ${report.invalidReason}`);
+    process.exit(1);
+  }
   console.log(
     `Evaluated: ${report.evaluatedMutants}/${report.totalCandidateMutants} candidate mutants (${report.workers} workers) in ${(report.durationMs / 1000).toFixed(1)}s`,
   );
   console.log(
-    `Killed: ${report.killed} | Survived: ${report.survived} | Compile errors (excluded): ${report.compileErrors}`,
+    `Solver Counterexample Kills: ${report.killedBySolver} | Witness Caught: ${report.killedByWitness} | Proof Inconclusive (Timeouts): ${report.proofInconclusive} (target-VC=${report.targetVcTimeouts}) | Survived: ${report.survived} | Tool errors: ${report.toolErrors} | Compile errors: ${report.compileErrors}`,
   );
-  console.log(`Formal Mutation Kill Rate: ${report.killRatePct}%`);
+  console.log(`Confirmed Solver Mutation Kill Rate: ${report.killRatePct}%`);
   if (report.survivingMutants.length > 0) {
     console.log("\nSurviving mutants (spec blind spots):");
     for (const s of report.survivingMutants.slice(0, 20)) {

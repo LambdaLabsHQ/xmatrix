@@ -14,13 +14,19 @@ Formal verification in `xMatrix` is an engineering tool, not a badge. A proof on
 | **Formal Verification Coverage (`F`)** | Depth (5-dimension FVC inside `packages/core-mbt`) × Breadth (`Formal_SLOC / Pure_Logic_SLOC`) | **70–80%** of pure domain & UI interaction logic |
 | **Unit Test Coverage (`U`)** | Native Node.js V8 line/function coverage (`NODE_V8_COVERAGE`) on non-formal packages, with full-repo denominator (unimported files count honestly as 0%) | Cover I/O boundaries, integration seams, and real-environment regressions |
 
-### Fail-Closed Formal Credit Rule
-Formally verified code receives **zero credit** in Superimposed Coverage unless ALL formal quality gates pass:
+### Fail-Closed Formal Credit & Source-Mapped Unit Rules
+Formally verified code (`packages/core-mbt/mbt/*.mbt` ONLY; `packages/core-mbt/src/index.ts` TS bridge is scored separately under V8 unit coverage) receives **zero credit** in Superimposed Coverage unless ALL formal quality gates pass on the exact same tree:
 1. `moon prove --deny-warn` succeeds for 100% of goals (Z3).
-2. Zero vacuous preconditions (`0 UNSAT` across Z3 SMT-LIB2 satisfiability checks).
+2. Zero vacuous, unknown, or skipped preconditions across Z3 SMT-LIB2 satisfiability checks with exact MoonBit runtime integer bounds (`Int` in `[-2^31, 2^31-1]`, `Int64` in `[-2^63, 2^63-1]`, `FixedArray.length` in `[0, 2^31-1]`), and Z3 solver actually executed (`z3Available === true`).
 3. Zero trivial or unreachable-constant tautology postconditions.
-4. 100% return-struct field COI coverage (every field of every returned struct is constrained by `proof_ensure`).
+4. 100% return-struct field COI coverage (bound strictly to the return parameter, e.g. `res.field`, not input fields).
 5. Zero drift between `.mbt` source and deterministic ESM output (`packages/core-mbt/generated/`).
+
+Unit test V8 coverage (`scripts/dual-coverage.mjs`) enforces:
+1. **Exact Source Map v3 VLQ projection**: transpiled `.ts`/`.tsx` (including `typescript-require.cjs` and Hub `prebundle-worker.mjs` temporary bundles) map back to original repository source lines via inline or sibling `.map` files; unmapped transpiled files fail closed (0 lines credited; never proportionally extrapolated).
+2. **Passing-suite isolation**: each suite runs in an isolated `NODE_V8_COVERAGE` directory and contributes dumps ONLY when `exitCode === 0`; any failing suite fails `--check-ratchet`.
+3. **Honest denominators**: unimported production files stay in the denominator (0% covered), unrounded per-package `covered * 100 >= total * 60` checks prevent rounding illusions, and uninstrumented native modules (`@xmatrix/cli-rs`, `@xmatrix/ios`, `@xmatrix/android`) are listed explicitly as `unmeasured`.
+4. **Mutation classification**: `scripts/formal-mutation-coverage.mjs` proves unmutated baseline slices first, counts `killedBySolver` ONLY on explicit `Invalid` or `Unknown (sat)` counterexamples, reports `killedByWitness` independently via `moon test`, and keeps `proofInconclusive` (Why3/Z3 timeouts) in the denominator so timeouts and tool errors can never inflate Z3 kill rate.
 
 ---
 
@@ -75,8 +81,9 @@ Enforced automatically by `pnpm run check:formal-hygiene` (`scripts/check-formal
 
 ### Tier 3 — Unit & Integration Coverage + Structural Boundary Gates (CI)
 - **Fast PR CI gates** (`scripts/ci.mjs` & `scripts/verify-moonbit.mjs`):
-  - `pnpm run check:formal-hygiene` + `pnpm run check:formal-coverage` run in parallel on `nodeStaticStages` (`<1s`).
-  - `pnpm run moon:check` (Turbo-cached) runs `moon check --deny-warn`, `moon test --enable-coverage`, `moon prove --deny-warn`, Z3 precondition non-vacuity, struct COI, witness branch ratchet, and zero-drift ESM check.
+  - `pnpm run check:formal-hygiene` runs in `nodeStaticStages` (`<1s`).
+  - `pnpm run check:formal-coverage` runs in `nodeTestLanes` (`node-checks`, where `setup-moonbit-prover` installs Moon + Z3) with strict Z3 vacuity and zero-skip enforcement.
+  - `pnpm run moon:check` (Turbo-cached) runs `moon check --deny-warn`, `moon test --enable-coverage` (after `moon coverage clean`), `moon prove --deny-warn`, Z3 finite-domain precondition non-vacuity, struct COI, witness branch ratchet, and zero-drift ESM check.
 - **Nightly / On-Demand Dual & Mutation Coverage** (`.github/workflows/formal-dual-coverage.yml`, zero PR CI cost):
   - `pnpm run coverage:dual` (`--fast` or `--full`, `--markdown`, `--json`, `--check-ratchet`) publishes the full `Formal ∪ Unit` breakdown to GitHub Step Summary.
   - `pnpm run coverage:formal:mutation` (`--module <name>`, `--sample <N>`, `--all`, `--jobs <J>`) reports the Z3 formal mutation kill rate and surviving mutants.
@@ -85,20 +92,21 @@ Enforced automatically by `pnpm run check:formal-hygiene` (`scripts/check-formal
 
 ## Measured Baseline (2026-12-11) & Roadmap to 80–90% Superimposed Coverage
 
-### Verified Baseline
-- **Formal Verification Depth (`packages/core-mbt`, 58 modules / 340 Z3 goals)**:
-  - Functional Contract Rate: **100%** (`340/340`, `0` tautology postconditions)
-  - Return-Struct Field COI: **100%** (`245/245`)
-  - Parameter COI: **92.0%** (`1,154/1,255`)
-  - Z3 Precondition Non-Vacuity: **179/179 SAT (`0 UNSAT`)**
-  - Public Function Witnesses (`core_test.mbt`): **100%** (`317/317`)
-  - Witness Branch Coverage (`moon coverage`): **79.7%** (`1,795/2,251`, `0` modules at 0%)
-  - Formal Mutation Kill Rate (stratified 20-mutant sample): **80.0% raw (`16/20`; `16/16 = 100%` of non-equivalent mutants killed by Z3; remaining 4 were equivalent `<`↔`<=` zero-clamp boundaries)**
-  - Production Wiring: `265` wired + `9` internal helpers + `11` theorem lemmas, `32` legacy unhooked exports (ratcheted `≤32`)
-- **Dual / Superimposed Coverage (`pnpm run coverage:dual --fast`, excluding Hub suite)**:
-  - **Superimposed (`F ∪ U`)**: **28.5%** (`106,214 / 372,074` SLOC across repo; **39.4%** across executed packages)
-  - **Formal Verification Share**: **3.4%** whole-repo (`12,604` SLOC), **9.4%** of pure algorithmic domain (`12,604 / 133,546` SLOC)
-  - **Unit Test V8 Coverage (fast suites)**: `@xmatrix/protocol` **80.6%**, `@xmatrix/billing` **93.7%**, `@xmatrix/billing-official` **53.2%**, `@xmatrix/db` **39.1%**, `@xmatrix/decision-model` **76.3%**, `@xmatrix/web` **30.0%**, `@xmatrix/desktop` **26.7%**, `@xmatrix/chrome-extension` **25.6%** (`@xmatrix/hub` runs in `--full` mode).
+### Verified Baseline (Static Runtime Denominator, Source-Mapped & Fail-Closed)
+- **Formal Verification Depth (`packages/core-mbt/mbt/*.mbt`, 58 modules / 344 Z3 goals)**:
+  - Functional Contract Rate: **100%** (`344/344`, `0` tautology postconditions)
+  - Return-Struct Field COI: **100%** (`247/247`, covering both `pub(all)` and `priv` structs, strictly return-parameter bound)
+  - Z3 Finite-Domain Precondition Non-Vacuity: **187/187 SAT (`0 UNSAT`, `0 unknown`, `0 skipped`)**
+  - Public Function Witnesses (`core_test.mbt` call-site verified): **100%**
+  - Witness Branch Coverage (`moon coverage`): **79.9%** (`1,804/2,258`, `0` modules at 0%)
+  - Production Wiring: `32` legacy unhooked exports (ratcheted `≤32`)
+- **Dual / Superimposed Coverage (`pnpm run coverage:dual --full`, 0-SLOC denominator drift vs `--fast`: `324,436` total SLOC)**:
+  - **Superimposed (`F ∪ U`, `--full`)**: **51.5%** (`167,198 / 324,436` SLOC; `--fast` excluding Hub: **27.3%**, `88,552 / 324,436` SLOC)
+  - **Formal Verification Share**: **2.8%** whole-repo (`9,201` `.mbt` SLOC), **7.0%** of pure algorithmic domain
+  - **Per-Package Verified Breakdown (`--full`, unrounded `≥60%` target, 0-SLOC drift across modes)**:
+    - ≥60% met: `@xmatrix/core-mbt` **100.0%** (Z3), `@xmatrix/billing` **100.0%** (`14/14`), `@xmatrix/protocol` **93.5%** (`17,091/18,275`), `@xmatrix/billing-official` **76.3%** (`232/304`; `55.9%` standalone `--fast`), `@xmatrix/decision-model` **76.0%** (`57/75`), `@xmatrix/db` **75.2%** (`32,966/43,820`; `34.9%` standalone `--fast`), `@xmatrix/hub` **66.3%** (`59,501/89,751`)
+    - Below 60% (active formal-first refactor targets): `@xmatrix/core-mbt (bridge)` **59.5%** (`1,914/3,216`, `-16` SLOC), `@xmatrix/chrome-extension` **48.1%** (`1,468/3,051`, `-363` SLOC), `@xmatrix/desktop` **25.5%** (`841/3,292`, `-1,135` SLOC), `@xmatrix/web` **28.6%** (`43,913/153,437`, `-48,150` SLOC)
+    - Unmeasured native platforms: `@xmatrix/cli-rs` (Rust), `@xmatrix/ios` (Swift), `@xmatrix/android` (Kotlin)
 
 ### Phased Roadmap to North Star (`80–90%` Superimposed, `70–80%` Formal of Pure Logic)
 1. **Phase 1 (Complete — Ratchet Foundation)**: 5-dimension FVC, Z3 vacuity check, mutation kill rate engine, V8 Dual Coverage (`F ∪ U`), CI gates, 100% struct COI, 0 tautologies, 100% public witness functions.

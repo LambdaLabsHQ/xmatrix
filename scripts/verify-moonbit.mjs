@@ -49,6 +49,7 @@ function main() {
   const checkMode = process.argv.includes("--check") || !writeMode;
 
   runMoon(["check", "--deny-warn"]);
+  runMoon(["coverage", "clean"]);
   runMoon(["test", "--enable-coverage"]);
   const covSummaryRaw = execFileSync("moon", ["coverage", "report", "-f", "summary"], {
     cwd: mbtDir,
@@ -77,8 +78,17 @@ function main() {
     if (contracts.publicWitnessPct < f.minPublicWitnessPct) {
       errs.push(`public witness=${contracts.publicWitnessPct}% < min ${f.minPublicWitnessPct}%`);
     }
-    if (vacuity.z3Available && vacuity.vacuousFunctions.length > 0) {
-      errs.push(`vacuous preconditions (Z3 UNSAT): ${vacuity.vacuousFunctions.join(", ")}`);
+    if (!vacuity.z3Available) {
+      errs.push("Z3 solver unavailable for vacuity check (fail closed)");
+    } else if (
+      vacuity.vacuousFunctions.length > 0 ||
+      vacuity.unknownFunctions.length > 0 ||
+      vacuity.skippedFunctions.length > 0 ||
+      vacuity.satFunctions !== vacuity.constrainedFunctions
+    ) {
+      errs.push(
+        `precondition non-vacuity failed: sat=${vacuity.satFunctions}/${vacuity.constrainedFunctions} unsat=[${vacuity.vacuousFunctions.join(",")}] unknown=[${vacuity.unknownFunctions.join(",")}] skipped=[${vacuity.skippedFunctions.join(",")}]`,
+      );
     }
     if (witness.branchCoveragePct < f.minWitnessBranchCoveragePct) {
       errs.push(`witness branch coverage=${witness.branchCoveragePct}% < min ${f.minWitnessBranchCoveragePct}%`);
