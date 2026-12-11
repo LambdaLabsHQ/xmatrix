@@ -2630,16 +2630,20 @@ export class PostgresPageRepository {
         }
       }
 
-      // Terminal one-shot programs whose fences are still on the Page (spent Memory noise).
+      // Terminal one-shot programs whose latest run for (page_id, page_name) is completed/failed
+      // and whose fence is still on the Page (spent Memory noise; never flag re-run `running` blocks).
       const terminalRows = await tx.query<QueryResultRow & { page_id: string; page_name: string }>({
-        name: "page_dream_snapshot_spent_norns_v1",
-        text: `SELECT DISTINCT ON (p.page_id, p.page_name) p.page_id, p.page_name
-          FROM data.norn_programs p
-          WHERE p.space_id=$1
-            AND p.page_id = ANY($2::text[])
-            AND p.page_name IS NOT NULL
-            AND p.state IN ('completed','failed')
-          ORDER BY p.page_id, p.page_name, p.created_at DESC`,
+        name: "page_dream_snapshot_spent_norns_v2",
+        text: `SELECT latest.page_id, latest.page_name
+          FROM (
+            SELECT DISTINCT ON (p.page_id, p.page_name) p.page_id, p.page_name, p.state
+            FROM data.norn_programs p
+            WHERE p.space_id=$1
+              AND p.page_id = ANY($2::text[])
+              AND p.page_name IS NOT NULL
+            ORDER BY p.page_id, p.page_name, p.created_at DESC, p.updated_at DESC
+          ) latest
+          WHERE latest.state IN ('completed','failed')`,
         values: [spaceId, selectedIds],
         maxRows: 500,
       });
