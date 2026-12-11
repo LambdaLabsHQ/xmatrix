@@ -124,6 +124,13 @@ test.describe("LiveBlockEditor stale snapshot overwrite protection", () => {
     await expect(blockRow.locator(".rich-message")).toContainText("我已经打的新消息");
     await expect(blockRow.locator(".rich-message")).not.toContainText("旧消息");
 
+    // Reopen the saved Flow block and verify the persisted body remains "我已经打的新消息".
+    await blockRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+    const reopenedEditor = blockRow.locator('[data-live-block-editor="edit"]');
+    await expect(reopenedEditor).toBeVisible();
+    await expect(reopenedEditor).toContainText("我已经打的新消息");
+    await expect(reopenedEditor).not.toContainText("旧消息");
+
     staleServerDoc.destroy();
   });
 });

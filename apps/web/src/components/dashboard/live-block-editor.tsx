@@ -48,6 +48,20 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import { githubFileEmbeds, type ReadGitHubFile } from "@/components/pages/page-github-file-embeds";
+import {
+  attachTcbDomInputEnvelope,
+  clearTokenAnchor,
+  createTcbInputGuardPlugin,
+  createTcbTokenPinPlugin,
+  dispatchPinnedCompletionFromLiveAnchor,
+  flatTextOffsetOfProseMirrorPos,
+  pinTokenAnchor,
+  proseMirrorPosOfFlatTextOffset,
+  sealKernelTransaction,
+  sealKeymapCommands,
+  type DomEnvelopeController,
+} from "./tcb-editor-input-bridge";
+import { planStaleSafeCompletionPatch } from "./tcb-editor-pure-reducers";
 import { buildProgramsMap, programChips, programsKey, type AnswerPageProgramCard } from "@/components/pages/page-program-chips";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import {
@@ -1098,7 +1112,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       refreshImageViews();
     },
   };
-  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number) => string | null>(() => null);
+  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number, baseDraft?: string) => string | null>(() => null);
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
   const completionEnabled = Boolean(props.completion?.enabled);
@@ -1214,14 +1228,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     draft: draftText,
     landedDraft,
     onDraftChange: (next, nextCursor) => {
-      const applied = applyExternalDraftRef.current(next, nextCursor) ?? next;
+      const applied = applyExternalDraftRef.current(next, nextCursor, draftText) ?? draftText;
       updatePicks(updateComposerInvocationDraft(picksRef.current, applied));
       setDraftText(applied);
     },
     onInvocationSelect: (next, selected, label) => {
-      updatePicks(selectComposerInvocation(picksRef.current, next, selected, label));
-      setDraftText(next);
-      applyExternalDraftRef.current(next);
+      const applied = applyExternalDraftRef.current(next, undefined, draftText) ?? draftText;
+      updatePicks(selectComposerInvocation(picksRef.current, applied, selected, label));
+      setDraftText(applied);
     },
     channel: liveChannel,
     space: props.completion?.space ?? null,
@@ -1517,7 +1531,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       },
     });
     imeGuardRef.current = imeGuard;
-    const isImeBusy = (targetView: EditorView = view): boolean => imeGuard.isBusy(targetView);
+    let tcbDomEnvelope: DomEnvelopeController | null = null;
+    const isImeBusy = (targetView: EditorView = view): boolean => {
+      const tcbPhase = tcbDomEnvelope?.getImeState().core.phase;
+      return (
+        imeGuard.isBusy(targetView)
+        || tcbPhase === "composing"
+        || tcbPhase === "uncertain_candidate"
+      );
+    };
     const isAnyCompletionOpen = () => Boolean(
       (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
       || mentionOpenRef.current,
@@ -1657,7 +1679,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       tr.setMeta("liveBlockSync", true);
       tr.setMeta("liveBlockAttachmentRewrite", true);
-      view.dispatch(tr);
+      view.dispatch(sealKernelTransaction(tr));
     };
 
     const releaseBoundOwnership = () => {
@@ -1721,7 +1743,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         tr.insertText(rewrite.reference, pmFrom, pmTo);
       }
       tr.setMeta("liveBlockSync", true);
-      view.dispatch(tr);
+      view.dispatch(sealKernelTransaction(tr));
       updatePicks(planned.nextDraft);
       return currentMarkdown();
     };
@@ -2269,7 +2291,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, baselineDoc.content);
         tr.setMeta("liveBlockExternal", true);
         tr.setMeta("liveBlockSync", true);
-        view.dispatch(tr);
+        view.dispatch(sealKernelTransaction(tr));
         hasUserDocChange = false;
         setDraftText(effectiveBaseline);
       }
@@ -2289,7 +2311,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, landingDoc.content);
         tr.setMeta("liveBlockExternal", true);
         tr.setMeta("liveBlockSync", true);
-        view.dispatch(tr);
+        view.dispatch(sealKernelTransaction(tr));
         setDraftText(landing);
       }
       setCommitError(null);
@@ -2330,7 +2352,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (!found || view.isDestroyed) return;
       const tr = view.state.tr.delete(found.pos, found.pos + found.node.nodeSize);
       tr.setMeta("liveBlockSync", true);
-      view.dispatch(tr);
+      view.dispatch(sealKernelTransaction(tr));
       updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
     };
     removeInlineImageBySrcRef.current = removeInlineImageBySrc;
@@ -2365,7 +2387,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           : view.state.tr.insert(insertPos, Fragment.from([mediaPara, emptyPara]));
         tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
       }
-      view.dispatch(tr.scrollIntoView());
+      view.dispatch(sealKernelTransaction(tr.scrollIntoView()));
       updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
     };
     const insertInlineImageAtCaret = (src: string, alt: string) => {
@@ -2489,7 +2511,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 alt: mergedUploaded.name || found.node.attrs.alt || (uploadedKind === "video" ? "video" : "image"),
               });
               tr.setMeta("liveBlockSync", true);
-              view.dispatch(tr);
+              view.dispatch(sealKernelTransaction(tr));
               updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
             } else {
               insertInlineImageAtCaret(
@@ -2532,13 +2554,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       if (!selection.empty || isImeBusy(targetView)) {
         setMentionQuery(null);
+        clearTokenAnchor(targetView);
         return;
       }
       const found = detectActiveMentionQuery(doc, selection.from);
       setMentionQuery(found);
       if (found) {
+        pinTokenAnchor(targetView, found.from, found.to, `@${found.query}`);
         setMentionIndex(0);
         syncCaretRectRef.current();
+      } else {
+        clearTokenAnchor(targetView);
       }
     };
 
@@ -2548,7 +2574,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const maxPos = tr.doc.content.size;
       tr.setSelection(TextSelection.create(tr.doc, Math.min(snap.from, maxPos), Math.min(snap.to, maxPos)));
       tr.setMeta("liveBlockUndo", true);
-      view.dispatch(tr);
+      view.dispatch(sealKernelTransaction(tr));
       return true;
     };
 
@@ -2607,7 +2633,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const handleSplitEnter = (): boolean => {
       if (isImeBusy()) return false;
-      return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
+      return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(
+        view.state,
+        (tr) => view.dispatch(sealKernelTransaction(tr)),
+        view,
+      );
     };
 
     const handleAdjacentInvocationDelete = (direction: "backward" | "forward"): boolean => {
@@ -2900,7 +2930,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         setArmedDeleteState(null);
         if (!span) return;
         const range = computeInvocationSpanRemovalRange(view.state.doc, span.from, span.to);
-        const tr = view.state.tr.delete(range.from, range.to);
+        const tr = sealKernelTransaction(view.state.tr.delete(range.from, range.to));
         view.dispatch(tr);
         commitIfDirty("shortcut", false);
       },
@@ -2934,7 +2964,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const buildBasePlugins = (): Plugin[] => [
-      keymap(buildSharedFormattingBindings({
+      createTcbInputGuardPlugin(),
+      createTcbTokenPinPlugin(),
+      keymap(sealKeymapCommands(buildSharedFormattingBindings({
         "Mod-a": handleSelectAll,
         "Mod-z": runUndo,
         "Mod-Shift-z": runRedo,
@@ -2985,7 +3017,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               return true;
             }
           }
-          return chainCommands(goToNextCell(1), sinkListItem(pageSchema.nodes.list_item))(view.state, view.dispatch);
+          return chainCommands(goToNextCell(1), sinkListItem(pageSchema.nodes.list_item))(
+            view.state,
+            (tr) => view.dispatch(sealKernelTransaction(tr)),
+          );
         },
         "Shift-Tab": chainCommands(goToNextCell(-1), liftListItem(pageSchema.nodes.list_item)),
         Enter: handleMentionEnter,
@@ -2993,15 +3028,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ArrowDown: () => handleVerticalNav("down"),
         ArrowLeft: () => handleHorizontalNav("left"),
         ArrowRight: () => handleHorizontalNav("right"),
-      })),
+      }))),
       ...buildSharedMarkdownPlugins({
         references: () => referenceTargetsRef.current,
         preMarkdownPlugins: [
-          keymap({
+          keymap(sealKeymapCommands({
             Enter: handleSplitEnter,
             Backspace: handleBackspace,
             Delete: handleDelete,
-          }),
+          })),
         ],
         postMarkdownPlugins: [
           liveBlockPictureRowDecorations(),
@@ -3093,7 +3128,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (diffTr) {
           diffTr.setMeta("liveBlockSync", true);
           diffTr.setMeta("liveBlockCrdtReconcile", true);
-          view.dispatch(diffTr);
+          view.dispatch(sealKernelTransaction(diffTr));
         }
         hasUserDocChange = preSyncHasUserChange;
         setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
@@ -3103,7 +3138,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (diffTr) {
           diffTr.setMeta("liveBlockSync", true);
           diffTr.setMeta("liveBlockCrdtReconcile", true);
-          view.dispatch(diffTr);
+          view.dispatch(sealKernelTransaction(diffTr));
         }
         setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
       } else {
@@ -3420,6 +3455,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
+          tcbDomEnvelope?.markTransactionApplied(transaction);
           notifyCommentDocChangedRef.current(this);
           const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
             | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
@@ -3509,14 +3545,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       get value() {
         return view.isDestroyed ? "" : editableMarkdownOf(view.state.doc);
       },
-      set value(next: string) {
-        if (view.isDestroyed) return;
-        const cur = editableMarkdownOf(view.state.doc);
-        if (cur === next) return;
-        const doc = buildInitialDoc(next);
-        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
-        tr.setMeta("liveBlockExternal", true);
-        view.dispatch(tr);
+      set value(_next: string) {
+        // Unidirectional TCB boundary: whole-body string assignment via `ComposerField.value = ...`
+        // is fail-closed and never dispatches an unverified ProseMirror overwrite.
       },
       get selectionStart() {
         if (view.isDestroyed) return 0;
@@ -3569,15 +3600,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     fieldRef.current = fieldAdapter;
     (view.dom as HTMLElement & { composerField?: ComposerField }).composerField = fieldAdapter;
 
-    applyExternalDraftRef.current = (next: string, nextCursor?: number): string | null => {
+    applyExternalDraftRef.current = (next: string, nextCursor?: number, baseDraft?: string): string | null => {
       if (view.isDestroyed) return null;
       const cur = editableMarkdownOf(view.state.doc);
       if (cur === next) return cur;
-      const patch = minimalTextPatch(cur, next);
+      const patch = baseDraft !== undefined
+        ? planStaleSafeCompletionPatch(cur, baseDraft, next)
+        : { ...minimalTextPatch(cur, next), allowed: true as const };
+      if (!patch.allowed) {
+        return cur;
+      }
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, cur);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, cur);
-      const tr = view.state.tr.insertText(patch.insert, pmFrom, pmTo);
-      if (nextCursor !== undefined) {
+      const tr = sealKernelTransaction(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
+      if (nextCursor !== undefined && (baseDraft === undefined || cur === baseDraft)) {
         const cursorDelta = nextCursor - (patch.start + patch.insert.length);
         const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
         tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
@@ -3589,16 +3625,45 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     applyMentionRef.current = (candidate: InlineMentionCandidate) => {
-      const active = mentionQueryRef.current;
-      if (!active || view.isDestroyed) return;
+      if (!mentionQueryRef.current || view.isDestroyed) return;
       const insertText = `@${candidate.token} `;
-      view.dispatch(view.state.tr.insertText(insertText, active.from, active.to));
+      const result = dispatchPinnedCompletionFromLiveAnchor(view, insertText);
       setMentionQuery(null);
       view.focus();
-      scheduleAutoCommit();
+      if (result.allowed) scheduleAutoCommit();
     };
 
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
+    tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
+      readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
+      applyTrustedInsert: (from, to, text, txToken) => {
+        if (view.isDestroyed || text.length === 0) return;
+        // Dedup is enforced by transaction identity (`txToken`) inside `attachTcbDomInputEnvelope`,
+        // NEVER by peeking at adjacent characters (so inserting a duplicate "字" at `a|字z` produces `a字字z`).
+        const selFrom = view.state.selection.from;
+        const pmFrom = from === to && flatTextOffsetOfProseMirrorPos(view.state.doc, selFrom) === from
+          ? selFrom
+          : proseMirrorPosOfFlatTextOffset(view.state.doc, from, from < to);
+        const pmTo = to === from
+          ? pmFrom
+          : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to, false));
+        view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo), { txToken }));
+      },
+      applyHistoryIntent: (dir) => {
+        if (dir === "undo") runUndo();
+        else runRedo();
+      },
+      reconcileDomFromAuthoritative: () => {
+        if (view.isDestroyed) return;
+        // Force ProseMirror to re-sync DOM from authoritative `view.state.doc` without altering doc state.
+        view.updateState(view.state);
+      },
+      onImeEffect: (effect) => {
+        if (effect.kind === "emit_authored_insert" && !view.isDestroyed) {
+          scheduleAutoCommit();
+        }
+      },
+    });
     if (propsRef.current.programs?.length) {
       view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
     }
@@ -3777,9 +3842,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         !blurredBeforeUnmount
         && (imeGuard.isComposing() || (!view.isDestroyed && view.composing));
       if (!view.isDestroyed && !activeImeComposing) {
-        // Synchronously read any pending ProseMirror `DOMObserver` mutations (e.g.
-        // voice-dictation / `compositionend` text written before the 20ms settle timer)
-        // so `currentMarkdown()` and `ySyncPlugin` capture the finalized text before destroy.
+        // Verify pending DOM batch against the captured trusted `beforeinput` envelope
+        // before reading `DOMObserver`, purging any untrusted DOM tamper while preserving
+        // finalized trusted user edits.
+        tcbDomEnvelope?.verifyDomBatchOrRecover(view.dom.textContent ?? "");
         flushViewDomObserver(view);
       }
       const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();
@@ -3850,6 +3916,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       writeLoop.stop();
       clearTimers();
+      tcbDomEnvelope?.destroy();
+      tcbDomEnvelope = null;
       imeGuard.destroy();
       if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       crdtUnsubscribe?.();
