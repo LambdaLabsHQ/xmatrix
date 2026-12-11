@@ -30,6 +30,13 @@ export function appOrigin(env: Pick<Env, "APP_URL">): string {
   return deploymentOrigin(env.APP_URL, "APP_URL").origin;
 }
 
+/** Canonical share/public site origin (e.g. `https://xmatrix.page`), falling back to `APP_URL`. */
+export function shareSiteOrigin(env: Pick<Env, "APP_URL" | "SHARE_SITE_URL">): string {
+  return env.SHARE_SITE_URL?.trim()
+    ? deploymentOrigin(env.SHARE_SITE_URL, "SHARE_SITE_URL").origin
+    : appOrigin(env);
+}
+
 /**
  * Every Web origin this Hub serves: the stable app and, when the deployment
  * has one, the beta app every beta release deploys. Trust checks accept

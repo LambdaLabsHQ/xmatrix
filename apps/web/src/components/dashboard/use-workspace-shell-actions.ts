@@ -6,7 +6,8 @@ import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, dec
 import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
 
-import { pageShellActions } from "./page-shell-actions";
+import { pageShellActions, parseInternalPageLink } from "./page-shell-actions";
+import { pageApi } from "@/lib/pages/page-client";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
@@ -1770,10 +1771,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ...(invocationSelections ? { invocationSelections } : {}) });
   };
 
-  const { openPage, closePage, internalPageLink, startPageConversation, openPageConversation,
+  const { openPage, closePage, startPageConversation, openPageConversation,
     closePageConversation } = pageShellActions({
     token: s.token, user: s.user, view: s.view, beginConversation, selectedPageId: s.selectedPageId, selectedChannelId: s.selectedChannelId, currentSpaceId: s.currentSpaceId, spaces: s.spaces, setView,
-    setSelectedPageId: s.setSelectedPageId, setSelectedChannelId, setBrowserPath,
+    setSelectedPageId: s.setSelectedPageId, setSelectedChannelId, setBrowserPath, setBrowserHash,
+    setWorkingSpaceId, setPendingExplicitSpaceId,
     focusComposer: (channelId: string) => composerDraftAtom.focusChannel(channelKey(channelId)),
     seedComposer,
     jumpToMessage: queueMessageJump,
@@ -1922,29 +1924,64 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   useEffect(() => subscribeEmbedOpen(handleEmbedOpen), [handleEmbedOpen]);
 
   function openInternalAppLink(href: string): boolean {
-    const pageLink = internalPageLink(href, appAddressHref());
+    const pageLink = parseInternalPageLink(href, appAddressHref());
     if (pageLink) {
-      openPage(pageLink);
-      return true;
+      if (pageLink.pageId) {
+        const spaceId = resolveSpaceRouteKey(s.spacesRef.current, pageLink.spaceKey);
+        openPage(pageLink.pageId, {
+          ...(spaceId ? { spaceId } : {}),
+          ...(pageLink.hash ? { hash: pageLink.hash } : {}),
+        });
+        return true;
+      }
+      if (pageLink.publicId) {
+        void openInternalShortPageLink(pageLink.publicId, pageLink.hash, href);
+        return true;
+      }
     }
     const internalLink = parseInternalChannelLink(href, appAddressHref());
     if (internalLink) {
-      void openInternalChannelLink(internalLink);
+      void openInternalChannelLink(internalLink, href);
       return true;
     }
     return false;
   }
 
+  async function openInternalShortPageLink(publicId: string, hash: string | undefined, fallbackHref: string): Promise<void> {
+    if (!s.token) {
+      window.open(fallbackHref, "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      const { target } = await pageApi.resolveShare("page", publicId, s.token);
+      if (target.audience === "member") {
+        setHistoryError(null);
+        openPage(target.targetId, { spaceId: target.spaceId, ...(hash ? { hash } : {}) });
+        return;
+      }
+      const readerUrl = new URL(`/p/${encodeURIComponent(publicId)}${hash ?? ""}`, appAddressOrigin()).toString();
+      window.open(readerUrl, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      if (error instanceof XMatrixApiError && error.status === 404) {
+        setHistoryError("This page does not exist or you do not have access to it.");
+        return;
+      }
+      setHistoryError(userErrorMessage(error, "Couldn't open this page link"));
+    }
+  }
+
   async function openInternalChannelLink(link: {
     spaceKey: string | null;
     channelKey: string;
+    publicId?: string;
     documentAddress?: ChannelDocumentFragment;
     messageId?: string;
-  }): Promise<void> {
+  }, fallbackHref?: string): Promise<void> {
     const currentSpaces = s.spacesRef.current;
     const currentChannels = s.channelsRef.current;
     const currentSpaceId = resolveSpaceRouteKey(currentSpaces, link.spaceKey);
-    const currentChannel = resolveChannelRouteKey(currentChannels, link.channelKey, currentSpaceId);
+    const lookupKey = link.publicId || link.channelKey;
+    const currentChannel = resolveChannelRouteKey(currentChannels, lookupKey, currentSpaceId);
     if (currentChannel) {
       setHistoryError(null);
       navigateToChannel(currentChannel.id, link.messageId, undefined, link.documentAddress);
@@ -1952,11 +1989,65 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
 
     if (!s.token) {
+      if (fallbackHref && link.publicId) {
+        window.open(fallbackHref, "_blank", "noopener,noreferrer");
+        return;
+      }
       setHistoryError("Sign in to open this channel link.");
       return;
     }
 
     try {
+      const commitRefreshedCatalogTarget = (
+        nextChannels: ChannelSnapshot[],
+        nextSpaces: SerializedSpace[],
+        found: ChannelSnapshot | null,
+      ) => {
+        if (!found) {
+          setHistoryError("This channel does not exist or you do not have access to it.");
+          return;
+        }
+        setChannels(nextChannels);
+        s.spacesRef.current = nextSpaces;
+        setSpaces(s.spacesRef.current);
+        setHistoryError(null);
+        navigateToChannel(found.id, link.messageId, undefined, link.documentAddress);
+      };
+
+      const openResolvedChannel = (resolvedChannel: ChannelSnapshot) => {
+        setChannels((current) => replaceChannel(current, resolvedChannel));
+        setHistoryError(null);
+        navigateToChannel(resolvedChannel.id, link.messageId, undefined, link.documentAddress);
+      };
+
+      if (link.publicId) {
+        const { target } = await pageApi.resolveShare("channel", link.publicId, s.token);
+        if (target.audience !== "member") {
+          const hash = link.documentAddress ? formatChannelDocumentHash(link.documentAddress) : "";
+          const readerUrl = new URL(`/f/${encodeURIComponent(link.publicId)}${hash}`, appAddressOrigin()).toString();
+          window.open(readerUrl, "_blank", "noopener,noreferrer");
+          return;
+        }
+        s.preloadChannelHistory(target.targetId);
+        const resolved = await fetchChannelCatalogResolve({
+          token: s.token,
+          spaceId: target.spaceId,
+          channelIds: [target.targetId],
+          includeParticipants: true,
+        }).catch(() => null);
+        const resolvedChannel = resolved?.channels.find((ch) => ch.id === target.targetId) ?? null;
+        if (resolvedChannel) {
+          openResolvedChannel(resolvedChannel);
+          return;
+        }
+        const [nextChannels, nextSpaces] = await Promise.all([
+          fetchChannels(s.token),
+          fetchSpaces(s.token),
+        ]);
+        commitRefreshedCatalogTarget(nextChannels, nextSpaces, nextChannels.find((ch) => ch.id === target.targetId) ?? null);
+        return;
+      }
+
       // Fast path: when the target Space is already known, resolve ONLY the
       // single linked Channel via POST /api/channels/resolve (and preload its
       // history in parallel if the key is a UUID) instead of fetching every
@@ -1977,9 +2068,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           ? resolveChannelRouteKey(resolved.channels, link.channelKey, currentSpaceId)
           : null;
         if (resolvedChannel) {
-          setChannels((current) => replaceChannel(current, resolvedChannel));
-          setHistoryError(null);
-          navigateToChannel(resolvedChannel.id, link.messageId);
+          openResolvedChannel(resolvedChannel);
           return;
         }
       }
@@ -1988,18 +2077,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         fetchSpaces(s.token),
       ]);
       const nextSpaceId = resolveSpaceRouteKey(nextSpaces, link.spaceKey);
-      const nextChannel = resolveChannelRouteKey(nextChannels, link.channelKey, nextSpaceId);
-      if (!nextChannel) {
+      commitRefreshedCatalogTarget(nextChannels, nextSpaces, resolveChannelRouteKey(nextChannels, link.channelKey, nextSpaceId));
+    } catch (error) {
+      if (error instanceof XMatrixApiError && error.status === 404) {
         setHistoryError("This channel does not exist or you do not have access to it.");
         return;
       }
-
-      setChannels(nextChannels);
-      s.spacesRef.current = nextSpaces;
-      setSpaces(s.spacesRef.current);
-      setHistoryError(null);
-      navigateToChannel(nextChannel.id, link.messageId, undefined, link.documentAddress);
-    } catch (error) {
       setHistoryError(userErrorMessage(error, "Couldn't open this channel link"));
     }
   }

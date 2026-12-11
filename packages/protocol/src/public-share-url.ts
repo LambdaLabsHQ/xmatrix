@@ -60,7 +60,10 @@ export function derivePublicSlugFromTitle(title: string | null | undefined): str
 export function formatPublicShareSegment(publicId: string, slug?: string | null): string {
   const normalizedId = publicId.trim().toLowerCase();
   const normalizedSlug = normalizePublicSlug(slug);
-  return normalizedSlug ? `${normalizedSlug}-${normalizedId}` : normalizedId;
+  if (!normalizedSlug) return normalizedId;
+  const candidate = `${normalizedSlug}-${normalizedId}`;
+  // Never emit a segment that collides with the 8-4-4-4-12 UUID shape rejected by `parsePublicShareSegment`.
+  return UUID_PATTERN.test(candidate) ? normalizedId : candidate;
 }
 
 /** Computes the canonical single-segment path parameter for a published Page or Flow. */
@@ -69,6 +72,12 @@ export function canonicalPublicShareSegment(input: {
   publicSlug?: string | null;
   title?: string | null;
 }): string {
+  // Empty string `""` explicitly locks the canonical URL to bare `<publicId>` (e.g., first
+  // published with a non-Latin title or owner cleared the custom slug), whereas `null`/`undefined`
+  // keeps legacy Latin-title auto-derivation for already-published rows.
+  if (input.publicSlug === "") {
+    return formatPublicShareSegment(input.publicId, null);
+  }
   const effectiveSlug = normalizePublicSlug(input.publicSlug) ?? derivePublicSlugFromTitle(input.title);
   return formatPublicShareSegment(input.publicId, effectiveSlug);
 }
@@ -80,6 +89,131 @@ export function publicSharePath(
 ): `/${"p" | "f"}/${string}` {
   const prefix = kind === "channel" ? "f" : "p";
   return `/${prefix}/${canonicalPublicShareSegment(input)}`;
+}
+
+/**
+ * Returns the unified canonical share path for a Page or Flow.
+ *
+ * - Published documents include their semantic slug (`<slug>-<publicId>` when
+ *   derived or custom-set) for human readability and SEO.
+ * - Unpublished (Space-only / guest-only) documents emit the opaque 12-char
+ *   `publicId` alone (`/p/<publicId>` or `/f/<publicId>`) so private titles are
+ *   never leaked in the URL.
+ */
+export function unifiedSharePath(
+  kind: PublicShareKind,
+  input: {
+    publicId: string;
+    publicSlug?: string | null;
+    title?: string | null;
+    published?: boolean;
+  },
+): `/${"p" | "f"}/${string}` {
+  if (input.published) {
+    return publicSharePath(kind, input);
+  }
+  const prefix = kind === "channel" ? "f" : "p";
+  return `/${prefix}/${input.publicId.trim().toLowerCase()}`;
+}
+
+/** Parsed single-segment unified share link (`/p/<seg>` or `/f/<seg>`). */
+export interface ParsedShareShortLink {
+  readonly kind: PublicShareKind;
+  readonly publicId: string;
+  readonly slug: string | null;
+  readonly hash: string;
+  readonly origin: string;
+}
+
+/**
+ * Authorized resolution result for `GET /api/share/resolve/:kind/:publicId`.
+ * Returned only when the caller may read the target (Space member, invited guest,
+ * or public reader); missing and unauthorized targets both answer 404.
+ */
+export interface ShareResolveResult {
+  readonly kind: PublicShareKind;
+  readonly spaceId: string;
+  readonly targetId: string;
+  readonly publicId: string;
+  readonly publicSlug: string | null;
+  readonly published: boolean;
+  readonly audience: "member" | "guest" | "public";
+}
+
+/**
+ * Parses a single-segment Page or Flow share URL (`/p/<seg>` or `/f/<seg>`),
+ * preserving any `#fragment` (section, block, doc, or message anchor).
+ *
+ * Rejects legacy 2-segment `/p/<space>/<page>` paths, bare UUIDs, and origins
+ * outside `allowedOrigins` when that list is supplied.
+ */
+export function parseShareShortLink(
+  href: string,
+  options?: { base?: string; allowedOrigins?: readonly string[] },
+): ParsedShareShortLink | null {
+  if (typeof href !== "string" || !href.trim()) return null;
+  let url: URL;
+  try {
+    url = options?.base ? new URL(href, options.base) : new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (options?.allowedOrigins && options.allowedOrigins.length > 0) {
+    const allowed = options.allowedOrigins.some((origin) => {
+      try {
+        return new URL(origin).origin === url.origin;
+      } catch {
+        return origin === url.origin;
+      }
+    });
+    if (!allowed) return null;
+  }
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length !== 2) return null;
+  const [prefix, rawSegment] = segments;
+  const kind: PublicShareKind | null = prefix === "p" ? "page" : prefix === "f" ? "channel" : null;
+  if (!kind || !rawSegment) return null;
+  let decoded = rawSegment;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    return null;
+  }
+  const parsed = parsePublicShareSegment(decoded);
+  if (!parsed) return null;
+  return {
+    kind,
+    publicId: parsed.publicId,
+    slug: parsed.slug,
+    hash: url.hash,
+    origin: url.origin,
+  };
+}
+
+/**
+ * Extracts unique 12-char `publicId`s referenced by single-segment `/p/<seg>` or `/f/<seg>`
+ * URLs in free-form Markdown or message text. Excludes legacy 2-segment `/p/<space>/<page>`
+ * paths and standard UUID segments.
+ */
+export function extractShareShortIds(text: string, kind: PublicShareKind): string[] {
+  if (typeof text !== "string" || !text) return [];
+  const prefix = kind === "channel" ? "f" : "p";
+  const pattern = new RegExp(
+    `(?:https?:\\/\\/[^\\s<>()[\\]"']+|^|[\\s([<"'` + "`" + `])\\/${prefix}\\/([A-Za-z0-9-]+)(?=$|[\\s#?)\\]>"'` + "`" + `,.;:!。，；：！？])`,
+    "gu",
+  );
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(pattern)) {
+    const rawSegment = match[1];
+    if (!rawSegment) continue;
+    const parsed = parsePublicShareSegment(rawSegment);
+    if (!parsed || seen.has(parsed.publicId)) continue;
+    seen.add(parsed.publicId);
+    ids.push(parsed.publicId);
+  }
+  return ids;
 }
 
 /**

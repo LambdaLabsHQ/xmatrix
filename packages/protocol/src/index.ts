@@ -223,7 +223,7 @@ export {
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
-  pageOutline, pageReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
+  pageOutline, pageReferencesIn, pageShortIdReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
   replacePageSection, sanitizePageTitle,
   parseGitHubFileReference,
 } from "./page-markdown.js";

@@ -6,7 +6,7 @@ import type { DatabaseRequestContext } from "./context.js";
 import { readsOnly } from "./space-roles.js";
 import { lockTransfer, requireTransferAdmin, transferSnapshot, transferView, validateTransfer, type TransferRole, type TransferRow } from "./channel-transfer.js";
 import type { QueryResultRow } from "pg";
-import { channelVisibilityScope, ACTIVE_RUN_STATUS_SQL, isActiveRunStatus, portableNameKey, TERMINAL_RUN_STATUS_SQL, sha256Hex } from "@xmatrix/protocol";
+import { channelVisibilityScope, ACTIVE_RUN_STATUS_SQL, derivePublicSlugFromTitle, isActiveRunStatus, portableNameKey, TERMINAL_RUN_STATUS_SQL, sha256Hex } from "@xmatrix/protocol";
 import { spaceBilling, type BillingRejection, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { assertAccountSpaceActionAdmitted, assertAccountSpaceClosureAuthorization, type AccountSpaceClosureAuthorization } from "./account-space-closure-authorization.js";
 import { commandDigest as digest } from "./command-digest.js";
@@ -50,6 +50,7 @@ import {
   type SpacePurgeStep,
 } from "./space-deletion.js";
 import { channelPresentation, channelIdentity, type ChannelPresentationRow } from "./channel-metadata.js";
+import { generatePublicShareId, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 
 const MAX_PAGE = 200;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -730,6 +731,7 @@ export class PostgresSpaceControlRepository {
   private readonly channelDirectory: PostgresChannelSpaceDirectory;
   private readonly entityDirectory: PostgresEntitySpaceDirectory;
   private readonly membershipDirectory: PostgresUserSpaceMembershipDirectory;
+  private readonly publicShareRoutes: PostgresPublicShareRouteDirectory;
 
   constructor(
     private readonly database: AuthorityDatabase,
@@ -744,6 +746,7 @@ export class PostgresSpaceControlRepository {
     this.channelDirectory = new PostgresChannelSpaceDirectory(database);
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
     this.membershipDirectory = new PostgresUserSpaceMembershipDirectory(database);
+    this.publicShareRoutes = new PostgresPublicShareRouteDirectory(database);
   }
 
   /**
@@ -799,11 +802,12 @@ export class PostgresSpaceControlRepository {
     }, (transaction) => transaction.query<QueryResultRow & {
       channel_id: string;
       space_id: string;
+      public_id: string | null;
       version: string | number;
       updated_at: string;
     }>({
-      name: "channel_space_directory_source_v1",
-      text: `SELECT channel_id, space_id, version, updated_at FROM data.channels
+      name: "channel_space_directory_source_v2",
+      text: `SELECT channel_id, space_id, public_id, version, updated_at FROM data.channels
         WHERE channel_id = ANY($1::text[]) ORDER BY channel_id LIMIT 10000`,
       values: [channelIds],
       maxRows: 10_000,
@@ -837,6 +841,18 @@ export class PostgresSpaceControlRepository {
         updatedAt: row.updated_at,
       };
     }));
+    const targetsBySpace = new Map<string, string[]>();
+    for (const row of rows) {
+      const list = targetsBySpace.get(row.space_id) ?? [];
+      list.push(row.channel_id);
+      targetsBySpace.set(row.space_id, list);
+    }
+    for (const [targetSpaceId, targetIds] of targetsBySpace) {
+      await this.publicShareRoutes.syncTargetSpace(
+        { requestId, operation: "channel.public_route.sync_space" },
+        { kind: "channel", targetIds, targetSpaceId },
+      );
+    }
   }
 
   private async publishCurrentMembershipRoute(
@@ -1715,17 +1731,18 @@ export class PostgresSpaceControlRepository {
       const metadata = { ...requested, xmatrixCreatedByUserId: principalId,
         ...(participant ? { intakeOf: principalId } : {}) };
       const nameKey = channelNameStorageKey(name, channelId);
+      const initialPublicId = generatePublicShareId();
       const now = new Date().toISOString();
-      const inserted = await transaction.query<QueryResultRow & { channel_id: string; search_rank_sequence: string }>({
-        name: "channel_create_v4",
+      const inserted = await transaction.query<QueryResultRow & { channel_id: string; search_rank_sequence: string; public_id: string | null }>({
+        name: "channel_create_v5",
         text: `INSERT INTO data.channels
-          (channel_id, space_id, name, name_key, mode,
+          (channel_id, space_id, name, name_key, mode, public_id,
            search_rank_sequence, version, metadata_json, created_at, updated_at, activity_at)
-          VALUES ($1, $2, $3, $4, $5,
+          VALUES ($1, $2, $3, $4, $5, $6,
             'pg:' || lpad(nextval('data.search_rank_sequence_v1')::text, 20, '0'),
-            1, $6::jsonb, $7, $7, $7)
-          ON CONFLICT DO NOTHING RETURNING channel_id, search_rank_sequence`,
-        values: [channelId, spaceId, name, nameKey, input.mode,
+            1, $7::jsonb, $8, $8, $8)
+          ON CONFLICT DO NOTHING RETURNING channel_id, search_rank_sequence, public_id`,
+        values: [channelId, spaceId, name, nameKey, input.mode, initialPublicId,
           JSON.stringify(metadata), now], maxRows: 1,
       });
       if (!inserted[0]) {
@@ -1770,7 +1787,8 @@ export class PostgresSpaceControlRepository {
       });
       const channelRow: ChannelRow = {
         channel_id: channelId, space_id: spaceId,
-        name, mode: input.mode, metadata_json: metadata, version: 1,
+        name, mode: input.mode, public_id: inserted[0].public_id ?? initialPublicId, public_slug: null,
+        metadata_json: metadata, version: 1,
         created_at: now, updated_at: now,
       };
       const visibleHumanIds = input.mode === "closed"
@@ -1799,6 +1817,23 @@ export class PostgresSpaceControlRepository {
       state: "active",
       updatedAt: typeof result.updatedAt === "string" ? result.updatedAt : new Date().toISOString(),
     });
+    const createdChannel = result.channel as Record<string, unknown> | undefined;
+    const preferredPublicId = typeof createdChannel?.publicId === "string" ? createdChannel.publicId : null;
+    const ensuredPublicId = await this.publicShareRoutes.ensureRoute(
+      { requestId, operation: "channel.public_route.ensure" },
+      { kind: "channel", spaceId, targetId: channelId, preferredPublicId },
+    );
+    if (ensuredPublicId !== preferredPublicId) {
+      await this.inSpace(requestId, "channel.public_id.sync", placement, async (transaction) => {
+        await transaction.query({
+          name: "channel_create_public_id_sync_v1",
+          text: "UPDATE data.channels SET public_id = $3 WHERE space_id = $1 AND channel_id = $2",
+          values: [spaceId, channelId, ensuredPublicId],
+          maxRows: 0,
+        });
+      });
+      if (createdChannel) createdChannel.publicId = ensuredPublicId;
+    }
     return result;
   }
 
@@ -1838,8 +1873,8 @@ export class PostgresSpaceControlRepository {
       // The shared predicate checks current Space membership and Channel grants
       // in the same statement as the row, without a list cursor or catalog head.
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_get_v5",
-        text: `SELECT c.channel_id,c.space_id,c.name,c.mode,
+        name: "channel_get_v6",
+        text: `SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,
             c.metadata_json,c.version,c.created_at,c.updated_at,
             s.owner_user_id AS created_by_fallback,
             COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
@@ -2701,8 +2736,8 @@ export class PostgresSpaceControlRepository {
       const role = await requireSpacePrincipal(transaction, "channel_list", spaceId, input.principal.kind,
         principalId);
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_list_v11",
-        text: `SELECT c.channel_id, c.space_id, c.name, c.mode,
+        name: "channel_list_v12",
+        text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.public_id, c.public_slug,
             c.metadata_json, c.version, c.created_at, c.updated_at,
             $3::text AS creator_role, s.owner_user_id AS created_by_fallback,
             EXISTS (SELECT 1 FROM data.channel_access a
@@ -3321,16 +3356,18 @@ export class PostgresSpaceControlRepository {
             { ...root, name: nextName, metadata_json: nextMetadata }, input);
         }
         entityVersion += 1;
+        const legacyLockedSlug = derivePublicSlugFromTitle(root.name);
         const updated = await transaction.query<ChannelRow>({
-          name: "channel_configure_v3",
+          name: "channel_configure_v5",
           text: `UPDATE data.channels SET name = $2, name_key = $3, mode = $4, metadata_json = $5::jsonb,
+              public_slug = CASE WHEN $9::text IS NOT NULL AND published_at IS NOT NULL AND public_slug IS NULL AND name <> $2 THEN $9 ELSE public_slug END,
               version = $6, updated_at = $7,
               activity_at=GREATEST(COALESCE(activity_at,updated_at),$7::timestamptz)
             WHERE channel_id = $1 AND version = $8
-            RETURNING channel_id, space_id, name, mode,
+            RETURNING channel_id, space_id, name, mode, public_id, public_slug,
               metadata_json, version, search_rank_sequence, created_at, updated_at`,
           values: [channelId, nextName, channelNameStorageKey(nextName, channelId), nextMode,
-            JSON.stringify(nextMetadata), entityVersion, at, expectedVersion],
+            JSON.stringify(nextMetadata), entityVersion, at, expectedVersion, legacyLockedSlug],
           maxRows: 1,
         });
         if (!updated[0]) throw new SpaceControlError("conflict", 409, "channel changed");

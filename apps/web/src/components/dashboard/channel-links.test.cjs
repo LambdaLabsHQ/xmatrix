@@ -153,3 +153,34 @@ test("the short /channels/<id> address an Agent writes opens in the app, not in 
   assert.equal(parseInternalChannelLink("/channels", "https://xmatrix.example/app"), null);
   assert.equal(parseInternalChannelLink(`https://example.com/channels/${id}`, "https://xmatrix.example/app"), null);
 });
+
+test("unified /f/<seg> short links on allowed share origins resolve in-app with anchors and publicId cache hits", () => {
+  const withPublicId = { ...channel, publicId: "a1b2c3d4e5f6" };
+  // Beta app intercepts prod share-site short links in-app without leaving Beta.
+  assert.deepEqual(
+    parseInternalChannelLink("https://xmatrix.page/f/launch-a1b2c3d4e5f6#doc:m1", "https://beta.xmatrix.sh/app"),
+    {
+      spaceKey: null,
+      channelKey: "",
+      publicId: "a1b2c3d4e5f6",
+      documentAddress: { kind: "block", blockId: "m1" },
+      messageId: "m1",
+    },
+  );
+  assert.deepEqual(
+    parseInternalChannelLink("https://beta.xmatrix.page/f/a1b2c3d4e5f6#section:rollout~2", "https://beta.xmatrix.sh/app"),
+    {
+      spaceKey: null,
+      channelKey: "",
+      publicId: "a1b2c3d4e5f6",
+      documentAddress: { kind: "section", slug: "rollout", occurrence: 1 },
+      messageId: undefined,
+    },
+  );
+  assert.equal(resolveChannelRouteKey([withPublicId], "a1b2c3d4e5f6", null)?.id, channel.id);
+  // Untrusted external origins are never intercepted.
+  assert.equal(
+    parseInternalChannelLink("https://evil.example/f/a1b2c3d4e5f6", "https://xmatrix.sh/app"),
+    null,
+  );
+});

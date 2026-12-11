@@ -1,5 +1,11 @@
 import type { QueryResultRow } from "pg";
-import { canonicalPublicShareSegment, type ChannelGuestRecord, type ChannelSharingState } from "@xmatrix/protocol";
+import {
+  canonicalPublicShareSegment,
+  derivePublicSlugFromTitle,
+  type ChannelGuestRecord,
+  type ChannelSharingState,
+  type ShareResolveResult,
+} from "@xmatrix/protocol";
 import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { inActiveSpace } from "./page-control.js";
@@ -189,44 +195,58 @@ async function readChannelMessagesStamp(
   };
 }
 
+const CHANNEL_READER_BATCH_SIZE = 500;
+const CHANNEL_READER_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
 async function readChannelBlocks(
   tx: DatabaseTransaction,
   spaceId: string,
   channelId: string,
 ): Promise<ChannelReaderBlockRow[]> {
-  const rows = await tx.query<QueryResultRow & {
-    message_id: string;
-    position: string | null;
-    timeline_sequence: string | number;
-    payload_bundle_base64: string | null;
-    author_kind: string;
-    author_id: string;
-    sent_at: Date | string;
-  }>({
-    name: "channel_sharing_reader_blocks_v1",
-    text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at
-      FROM data.messages
-      WHERE space_id = $1 AND channel_id = $2
-        AND container_kind = 'channel'
-        AND deleted_at IS NULL AND recalled_at IS NULL
-        AND message_kind = 'xmatrix.message.text'
-        AND payload_bundle_base64 IS NOT NULL
-      ORDER BY position ASC NULLS LAST, timeline_sequence ASC
-      LIMIT 200`,
-    values: [spaceId, channelId],
-    maxRows: 200,
-  });
-  return rows
-    .filter((row) => typeof row.payload_bundle_base64 === "string" && row.payload_bundle_base64.length > 0)
-    .map((row) => ({
-      messageId: String(row.message_id),
-      position: row.position === null ? null : String(row.position),
-      sequence: Number(row.timeline_sequence),
-      payloadBundleBase64: String(row.payload_bundle_base64),
-      authorKind: String(row.author_kind),
-      authorId: String(row.author_id),
-      sentAt: toIsoString(row.sent_at),
-    }));
+  const out: ChannelReaderBlockRow[] = [];
+  let totalPayloadBytes = 0;
+  for (let offset = 0; ; offset += CHANNEL_READER_BATCH_SIZE) {
+    const rows = await tx.query<QueryResultRow & {
+      message_id: string;
+      position: string | null;
+      timeline_sequence: string | number;
+      payload_bundle_base64: string | null;
+      author_kind: string;
+      author_id: string;
+      sent_at: Date | string;
+    }>({
+      name: "channel_sharing_reader_blocks_v3",
+      text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at
+        FROM data.messages
+        WHERE space_id = $1 AND channel_id = $2
+          AND container_kind = 'channel'
+          AND deleted_at IS NULL AND recalled_at IS NULL
+          AND message_kind = 'xmatrix.message.text'
+          AND payload_bundle_base64 IS NOT NULL
+        ORDER BY position ASC NULLS LAST, timeline_sequence ASC
+        LIMIT $3 OFFSET $4`,
+      values: [spaceId, channelId, CHANNEL_READER_BATCH_SIZE, offset],
+      maxRows: CHANNEL_READER_BATCH_SIZE,
+    });
+    for (const row of rows) {
+      if (typeof row.payload_bundle_base64 !== "string" || row.payload_bundle_base64.length === 0) continue;
+      totalPayloadBytes += row.payload_bundle_base64.length;
+      if (totalPayloadBytes > CHANNEL_READER_MAX_PAYLOAD_BYTES && out.length > 0) {
+        return out;
+      }
+      out.push({
+        messageId: String(row.message_id),
+        position: row.position === null ? null : String(row.position),
+        sequence: Number(row.timeline_sequence),
+        payloadBundleBase64: String(row.payload_bundle_base64),
+        authorKind: String(row.author_kind),
+        authorId: String(row.author_id),
+        sentAt: toIsoString(row.sent_at),
+      });
+    }
+    if (rows.length < CHANNEL_READER_BATCH_SIZE) break;
+  }
+  return out;
 }
 
 function serializeSharing(row: ChannelShareRow, guests: readonly ChannelGuestRecord[]): ChannelSharingState {
@@ -302,13 +322,35 @@ export class PostgresChannelSharingRepository {
     return inActiveSpace(this.database, { requestId, operation, spaceId }, ChannelSharingSpaceError, fn);
   }
 
-  private async withPublishedPublicId(
+  private async withEnsuredPublicId(
     requestId: string,
     state: ChannelSharingState,
   ): Promise<ChannelSharingState> {
-    if (!state.published || state.publicId) return state;
+    if (state.publicId) return state;
     const publicId = await this.ensureChannelPublicId(requestId, state.spaceId, state.channelId);
     return { ...state, publicId };
+  }
+
+  private async resolveChannelRoute<T>(
+    requestId: string,
+    operation: string,
+    publicId: string,
+    load: (route: { publicId: string; spaceId: string; targetId: string }) => Promise<T | null>,
+  ): Promise<T | null> {
+    const first = await this.publicShareRoutes.resolve({ requestId, operation }, "channel", publicId);
+    if (!first) return null;
+    const loaded = await load(first);
+    if (loaded !== null) return loaded;
+    // A cross-Space Flow move updates `control.public_share_routes.space_id`; retry once
+    // bypassing the local placement-hint cache if the channel is no longer in the hinted Space.
+    const refreshed = await this.publicShareRoutes.resolve(
+      { requestId, operation: `${operation}.refresh` },
+      "channel",
+      publicId,
+      { bypassCache: true },
+    );
+    if (!refreshed || refreshed.spaceId === first.spaceId) return null;
+    return load(refreshed);
   }
 
   async sharing(input: {
@@ -338,7 +380,7 @@ export class PostgresChannelSharingRepository {
         : [];
       return serializeSharing(row, guests);
     });
-    return this.withPublishedPublicId(input.requestId, state);
+    return this.withEnsuredPublicId(input.requestId, state);
   }
 
   async setPublication(input: {
@@ -360,6 +402,12 @@ export class PostgresChannelSharingRepository {
       if (nextPublished && row.mode !== "open") {
         throw new SpaceControlError("channel_restricted", 409, "A private channel cannot be published to anyone with the link");
       }
+      // Lock non-empty Latin title slugs on first publication so later title edits keep the URL
+      // stable. Empty-string (`""`) bare-ID locking activates in Phase 2 once Stable Web understands `""`.
+      const lockInitialSlug = row.published_at === null && nextPublished && !hasSlugUpdate && row.public_slug === null;
+      const derivedSlug = lockInitialSlug ? derivePublicSlugFromTitle(row.name) : null;
+      const writeSlug = hasSlugUpdate || derivedSlug !== null;
+      const effectiveSlug = hasSlugUpdate ? nextSlug : derivedSlug;
       const [updated] = await tx.query<ChannelShareRow>({
         name: "channel_sharing_set_publication_v2",
         text: `UPDATE data.channels
@@ -369,13 +417,13 @@ export class PostgresChannelSharingRepository {
               updated_at = now()
           WHERE space_id = $1 AND channel_id = $2
           RETURNING channel_id, space_id, name, mode, published_at, public_id, public_slug, agent_suggest_only, updated_at`,
-        values: [input.spaceId, input.channelId, nextPublished, hasSlugUpdate, nextSlug],
+        values: [input.spaceId, input.channelId, nextPublished, writeSlug, effectiveSlug],
         maxRows: 1,
       });
       const guests = await listGuests(tx, input.spaceId, input.channelId);
       return serializeSharing(updated!, guests);
     });
-    return this.withPublishedPublicId(input.requestId, state);
+    return this.withEnsuredPublicId(input.requestId, state);
   }
 
   async setAgentSuggestOnly(input: {
@@ -555,19 +603,19 @@ export class PostgresChannelSharingRepository {
     readonly requestId: string;
     readonly publicId: string;
   }): Promise<ChannelReaderMeta | null> {
-    const route = await this.publicShareRoutes.resolve(
-      { requestId: input.requestId, operation: "channel-sharing.public.resolve" },
-      "channel",
+    return this.resolveChannelRoute(
+      input.requestId,
+      "channel-sharing.public.resolve",
       input.publicId,
+      async (route) => {
+        const meta = await this.readPublicMeta({
+          requestId: input.requestId,
+          spaceId: route.spaceId,
+          channelId: route.targetId,
+        });
+        return meta && meta.publicId === route.publicId ? meta : null;
+      },
     );
-    if (!route) return null;
-    const meta = await this.readPublicMeta({
-      requestId: input.requestId,
-      spaceId: route.spaceId,
-      channelId: route.targetId,
-    });
-    if (!meta || meta.publicId !== route.publicId) return null;
-    return meta;
   }
 
   /**
@@ -579,32 +627,138 @@ export class PostgresChannelSharingRepository {
     readonly requestId: string;
     readonly publicId: string;
   }): Promise<PublicShareHead | null> {
-    const route = await this.publicShareRoutes.resolve(
-      { requestId: input.requestId, operation: "channel-sharing.public.head.resolve" },
-      "channel",
+    return this.resolveChannelRoute(
+      input.requestId,
+      "channel-sharing.public.head.resolve",
       input.publicId,
+      (route) => this.run(input.requestId, "channel-sharing.public-head", route.spaceId, async (tx) => {
+        const row = await queryChannelWithSpace(tx, route.spaceId, route.targetId, true);
+        if (!row || row.public_id !== route.publicId) return null;
+        const stamp = await readChannelMessagesStamp(tx, route.spaceId, route.targetId);
+        const etag = await buildPublicChannelEtag({
+          publicId: row.public_id,
+          publicSlug: row.public_slug ?? null,
+          title: row.name,
+          version: Number(row.version ?? 0),
+          updatedAt: toIsoString(row.updated_at),
+          spaceName: row.space_name,
+          ...stamp,
+        });
+        const canonicalSegment = canonicalPublicShareSegment({
+          publicId: row.public_id,
+          publicSlug: row.public_slug ?? null,
+          title: row.name,
+        });
+        return { publicId: row.public_id, canonicalSegment, etag };
+      }),
     );
-    if (!route) return null;
-    return this.run(input.requestId, "channel-sharing.public-head", route.spaceId, async (tx) => {
-      const row = await queryChannelWithSpace(tx, route.spaceId, route.targetId, true);
-      if (!row || row.public_id !== route.publicId) return null;
-      const stamp = await readChannelMessagesStamp(tx, route.spaceId, route.targetId);
-      const etag = await buildPublicChannelEtag({
-        publicId: row.public_id,
-        publicSlug: row.public_slug ?? null,
-        title: row.name,
-        version: Number(row.version ?? 0),
-        updatedAt: toIsoString(row.updated_at),
-        spaceName: row.space_name,
-        ...stamp,
-      });
-      const canonicalSegment = canonicalPublicShareSegment({
-        publicId: row.public_id,
-        publicSlug: row.public_slug ?? null,
-        title: row.name,
-      });
-      return { publicId: row.public_id, canonicalSegment, etag };
-    });
+  }
+
+  async readSharedMetaByPublicId(input: {
+    readonly requestId: string;
+    readonly publicId: string;
+    readonly userId: string;
+    readonly email: string;
+  }): Promise<ChannelReaderMeta | null> {
+    return this.resolveChannelRoute(
+      input.requestId,
+      "channel-sharing.shared.resolve",
+      input.publicId,
+      async (route) => {
+        const meta = await this.readSharedMeta({
+          requestId: input.requestId,
+          spaceId: route.spaceId,
+          channelId: route.targetId,
+          userId: input.userId,
+          email: input.email,
+        });
+        if (!meta) return null;
+        if (meta.publicId && meta.publicId !== route.publicId) return null;
+        return { ...meta, publicId: route.publicId };
+      },
+    );
+  }
+
+  /**
+   * Resolves a Flow's opaque 12-char `publicId` for an authenticated human or Agent Run,
+   * authorizing against the channel's current Space ownership and returning `null` when
+   * missing or unauthorized (never leaking existence).
+   */
+  async resolveByPublicId(input: {
+    readonly requestId: string;
+    readonly publicId: string;
+    readonly principalKind: "user" | "agent";
+    readonly principalId: string;
+    readonly email?: string;
+  }): Promise<ShareResolveResult | null> {
+    const email = input.email ? parseGuestEmail(input.email) : null;
+    return this.resolveChannelRoute(
+      input.requestId,
+      "channel-sharing.resolve",
+      input.publicId,
+      (route) => this.run(input.requestId, "channel-sharing.resolve-target", route.spaceId, async (tx) => {
+        const row = await queryChannelWithSpace(tx, route.spaceId, route.targetId, false);
+        if (!row) return null;
+        if (row.public_id && row.public_id !== route.publicId) return null;
+        const published = row.mode === "open" && row.published_at !== null;
+        const [memberRead] = await tx.query<QueryResultRow & { can_read: boolean }>({
+          name: "channel_sharing_resolve_capability_v1",
+          text: `SELECT (${channelCapabilityPredicate({
+              capability: "message_content_read",
+              channelAlias: "c",
+              principalKindSql: "$3",
+              principalIdSql: "$4",
+            })}) AS can_read
+            FROM data.channels c
+            WHERE c.space_id = $1 AND c.channel_id = $2
+            LIMIT 1`,
+          values: [route.spaceId, route.targetId, input.principalKind, input.principalId],
+          maxRows: 1,
+        });
+        if (memberRead?.can_read === true) {
+          return {
+            kind: "channel",
+            spaceId: route.spaceId,
+            targetId: route.targetId,
+            publicId: route.publicId,
+            publicSlug: row.public_slug ?? null,
+            published,
+            audience: "member",
+          };
+        }
+        if (input.principalKind === "user" && email) {
+          const [guest] = await tx.query<QueryResultRow & { email: string }>({
+            name: "channel_sharing_reader_guest_v1",
+            text: "SELECT email FROM data.channel_guests WHERE space_id = $1 AND channel_id = $2 AND email = $3 LIMIT 1",
+            values: [route.spaceId, route.targetId, email],
+            maxRows: 1,
+          });
+          if (guest) {
+            return {
+              kind: "channel",
+              spaceId: route.spaceId,
+              targetId: route.targetId,
+              publicId: route.publicId,
+              publicSlug: row.public_slug ?? null,
+              published,
+              audience: "guest",
+            };
+          }
+        }
+        if (published) {
+          return {
+            kind: "channel",
+            spaceId: route.spaceId,
+            targetId: route.targetId,
+            publicId: route.publicId,
+            publicSlug: row.public_slug ?? null,
+            published: true,
+            audience: "public",
+          };
+        }
+        return null;
+      }),
+    );
   }
 
   async readSharedMeta(input: {
