@@ -8,6 +8,7 @@ const {
   isPageSessionDrawn,
   projectPageViewport,
   reconcileCommentDraftAfterSend,
+  shouldRestoreCommentDraftAfterFailure,
   stashUnsentComment,
   stepPageSession,
 } = require("./page-session-state.ts");
@@ -176,4 +177,29 @@ test("Law 7: delayed comment send receipt only closes the exact confirmed draftI
     reconcileCommentDraftAfterSend(reopenedSameDraft, sentDraft, stashA),
     { closeCurrentDraft: true, clearUnsent: true, sentAnchorKey: keyA },
   );
+
+  // 6. Failure of a superseded older request (newer version succeeded OR user cleared and closed)
+  // MUST NOT resurrect the stale draft into `unsent`, while failure of the latest draft stays recoverable.
+  const latestByAnchor = new Map([[keyA, 2]]);
+  assert.deepEqual(
+    shouldRestoreCommentDraftAfterFailure(null, sentDraft, new Map(), latestByAnchor),
+    { restoreToUnsent: false, sentAnchorKey: keyA },
+    "superseded failed request must not resurrect stale text",
+  );
+  latestByAnchor.set(keyA, 1);
+  assert.deepEqual(
+    shouldRestoreCommentDraftAfterFailure(null, sentDraft, new Map(), latestByAnchor),
+    { restoreToUnsent: true, sentAnchorKey: keyA },
+    "latest failed request that is no longer open remains recoverable",
+  );
+
+  // 7. Stashing 65+ distinct passages never evicts earlier unsent drafts.
+  const manyStashes = new Map();
+  for (let i = 1; i <= 70; i++) {
+    const key = commentAnchorKey(`blk-${i}`, { quote: `Q-${i}`, from: { clock: i }, to: { clock: i + 1 } });
+    stashUnsentComment(manyStashes, { draftId: i, anchorKey: key, quote: `Q-${i}`, text: `Draft ${i}` });
+  }
+  const firstKey = commentAnchorKey("blk-1", { quote: "Q-1", from: { clock: 1 }, to: { clock: 2 } });
+  assert.equal(manyStashes.size, 70);
+  assert.equal(manyStashes.get(firstKey)?.text, "Draft 1", "earlier unsent drafts must never be evicted");
 });

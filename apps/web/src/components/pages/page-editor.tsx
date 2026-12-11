@@ -92,6 +92,7 @@ import {
 import {
   commentAnchorKey,
   reconcileCommentDraftAfterSend,
+  shouldRestoreCommentDraftAfterFailure,
   stashUnsentComment,
   type UnsentCommentStash,
 } from "./page-session-state";
@@ -627,9 +628,11 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   const nextDraftIdRef = useRef(0);
   /** Comments closed before being confirmed, keyed per anchored passage (`anchorKey`). */
   const unsent = useRef<Map<string, UnsentCommentStash>>(new Map());
+  const latestDraftIdByAnchorRef = useRef<Map<string, number>>(new Map());
   const sendingDraftIdsRef = useRef<Set<number>>(new Set());
   useEffect(() => {
     unsent.current.clear();
+    latestDraftIdByAnchorRef.current.clear();
     sendingDraftIdsRef.current.clear();
   }, [session]);
   const setCommentDraft = useCallback((next: PageInlineCommentDraft | null) => {
@@ -771,21 +774,20 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     if (prevDraft && prevDraft.text.trim()) {
       const prevKey = commentAnchorKey(prevDraft.blockId, prevDraft.anchor);
       if (prevKey !== anchorKey) {
-        stashUnsentComment(
-          unsent.current,
-          {
-            draftId: prevDraft.draftId ?? ++nextDraftIdRef.current,
-            anchorKey: prevKey,
-            quote: prevDraft.anchor.quote,
-            text: prevDraft.text,
-          },
-          sendingDraftIdsRef.current,
-        );
+        const prevDraftId = prevDraft.draftId ?? ++nextDraftIdRef.current;
+        latestDraftIdByAnchorRef.current.set(prevKey, prevDraftId);
+        stashUnsentComment(unsent.current, {
+          draftId: prevDraftId,
+          anchorKey: prevKey,
+          quote: prevDraft.anchor.quote,
+          text: prevDraft.text,
+        });
       }
     }
     const restored = unsent.current.get(anchorKey) ?? null;
     const draftId = restored ? restored.draftId : ++nextDraftIdRef.current;
     const text = restored ? restored.text : "";
+    latestDraftIdByAnchorRef.current.set(anchorKey, draftId);
     setCommentDraft({ draftId, blockId, anchor, text });
     return true;
   }, [session, setCommentDraft]);
@@ -800,17 +802,19 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draftAnchorKey = commentAnchorKey(draft.blockId, draft.anchor);
     if (!collapse && draft.text.trim()) {
       const draftId = draft.draftId ?? ++nextDraftIdRef.current;
-      stashUnsentComment(
-        unsent.current,
-        {
-          draftId,
-          anchorKey: draftAnchorKey,
-          quote: draft.anchor.quote,
-          text: draft.text,
-        },
-        sendingDraftIdsRef.current,
-      );
+      latestDraftIdByAnchorRef.current.set(draftAnchorKey, draftId);
+      stashUnsentComment(unsent.current, {
+        draftId,
+        anchorKey: draftAnchorKey,
+        quote: draft.anchor.quote,
+        text: draft.text,
+      });
     } else {
+      if (!collapse) {
+        // User explicitly emptied and closed this passage's draft: advance the watermark
+        // so any earlier in-flight failure for this passage cannot resurrect cleared text.
+        latestDraftIdByAnchorRef.current.set(draftAnchorKey, ++nextDraftIdRef.current);
+      }
       const existing = unsent.current.get(draftAnchorKey);
       if (existing && (!collapse || existing.draftId === draft.draftId)) {
         unsent.current.delete(draftAnchorKey);
@@ -829,13 +833,19 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draft = draftRef.current;
     if (!draft) return;
     if (text === draft.text) return;
-    setCommentDraft({ ...draft, draftId: ++nextDraftIdRef.current, text });
+    const nextDraftId = ++nextDraftIdRef.current;
+    latestDraftIdByAnchorRef.current.set(commentAnchorKey(draft.blockId, draft.anchor), nextDraftId);
+    setCommentDraft({ ...draft, draftId: nextDraftId, text });
   }, [setCommentDraft]);
   const handleDraftSend = useCallback((comment: PageCommentText) => {
     const sentDraft = draftRef.current;
     if (!sentDraft) return;
     const sentId = sentDraft.draftId ?? ++nextDraftIdRef.current;
     const normalizedSentDraft = sentDraft.draftId === sentId ? sentDraft : { ...sentDraft, draftId: sentId };
+    const sentAnchorKey = commentAnchorKey(normalizedSentDraft.blockId, normalizedSentDraft.anchor);
+    if (!latestDraftIdByAnchorRef.current.has(sentAnchorKey)) {
+      latestDraftIdByAnchorRef.current.set(sentAnchorKey, sentId);
+    }
     if (sendingDraftIdsRef.current.has(sentId)) return;
     const submit = passageActions.current?.comment;
     if (!submit) return;
@@ -853,20 +863,19 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       },
       () => {
         sendingDraftIdsRef.current.delete(sentId);
-        // Keep the failed draft recoverable: if still open it stays open; if the user closed or
-        // switched away while in flight, ensure its stash entry remains available on reopen.
-        const sentKey = commentAnchorKey(normalizedSentDraft.blockId, normalizedSentDraft.anchor);
-        if (draftRef.current?.draftId !== sentId && !unsent.current.has(sentKey) && normalizedSentDraft.text.trim()) {
-          stashUnsentComment(
-            unsent.current,
-            {
-              draftId: sentId,
-              anchorKey: sentKey,
-              quote: normalizedSentDraft.anchor.quote,
-              text: normalizedSentDraft.text,
-            },
-            sendingDraftIdsRef.current,
-          );
+        const failureDecision = shouldRestoreCommentDraftAfterFailure(
+          draftRef.current,
+          normalizedSentDraft,
+          unsent.current,
+          latestDraftIdByAnchorRef.current,
+        );
+        if (failureDecision.restoreToUnsent) {
+          stashUnsentComment(unsent.current, {
+            draftId: sentId,
+            anchorKey: failureDecision.sentAnchorKey,
+            quote: normalizedSentDraft.anchor.quote,
+            text: normalizedSentDraft.text,
+          });
         }
       },
     );

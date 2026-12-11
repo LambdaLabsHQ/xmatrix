@@ -167,26 +167,40 @@ export function commentAnchorKey(
   return JSON.stringify([blockId, anchor.quote, anchor.from ?? null, anchor.to ?? null]);
 }
 
-const MAX_UNSENT_COMMENT_STASHES = 64;
-
 /**
  * Stashes an unsent inline comment draft by its exact `anchorKey` without clobbering
- * drafts stashed on other passages. Maintains bounded LRU order (evicting oldest non-in-flight).
+ * or evicting drafts stashed on other passages in the active Page session.
  */
 export function stashUnsentComment(
   stashes: Map<string, UnsentCommentStash>,
   entry: UnsentCommentStash,
-  inFlightDraftIds?: ReadonlySet<number>,
 ): void {
-  stashes.delete(entry.anchorKey);
   stashes.set(entry.anchorKey, entry);
-  if (stashes.size <= MAX_UNSENT_COMMENT_STASHES) return;
-  for (const [key, item] of stashes) {
-    if (stashes.size <= MAX_UNSENT_COMMENT_STASHES) break;
-    if (key === entry.anchorKey) continue;
-    if (inFlightDraftIds?.has(item.draftId)) continue;
-    stashes.delete(key);
+}
+
+/**
+ * Decides whether a failed comment submission should restore its draft into the `unsent` stash.
+ * Restores ONLY when the failed `sentDraft` is still the latest draft watermark for its passage
+ * (never resurrects a draft superseded by newer edits, a confirmed newer send, or an explicit clear).
+ */
+export function shouldRestoreCommentDraftAfterFailure<T extends CommentDraftIdentity>(
+  currentDraft: T | null,
+  sentDraft: T,
+  unsent: ReadonlyMap<string, UnsentCommentStash>,
+  latestDraftIdByAnchor: ReadonlyMap<string, number>,
+): { readonly restoreToUnsent: boolean; readonly sentAnchorKey: string } {
+  const sentId = sentDraft.draftId;
+  const sentAnchorKey = commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
+  if (sentId === undefined || !sentDraft.text.trim()) {
+    return { restoreToUnsent: false, sentAnchorKey };
   }
+  const stillLatestForAnchor = latestDraftIdByAnchor.get(sentAnchorKey) === sentId;
+  const currentlyOpen =
+    currentDraft !== null
+    && currentDraft.draftId === sentId
+    && commentAnchorKey(currentDraft.blockId, currentDraft.anchor) === sentAnchorKey;
+  const restoreToUnsent = stillLatestForAnchor && !currentlyOpen && !unsent.has(sentAnchorKey);
+  return { restoreToUnsent, sentAnchorKey };
 }
 
 /**
