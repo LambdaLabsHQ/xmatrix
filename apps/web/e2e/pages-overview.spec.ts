@@ -678,10 +678,53 @@ test.describe("on a phone", () => {
 
     // Opens the Space's reusable Memory Dream Flow directly instead of a custom static card board.
     await expect(browser.locator("[data-list-transition]")).toHaveCount(0);
-    await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Memory Dream");
+    await expect(browser.locator(".app-mobile-channel-detail-bar .app-mobile-bar-title")).toHaveText("Memory Dream");
     await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
     const runBtn = browser.getByTestId("dream-flow-run-button");
     await expect(runBtn).toBeVisible();
+    await expect(runBtn).toHaveAccessibleName("Run Memory Dream now");
+
+    const topbarGeometry = await browser.evaluate(() => {
+      const bar = document.querySelector<HTMLElement>(".app-mobile-channel-detail-bar");
+      const sign = bar?.querySelector<HTMLElement>(".app-mobile-back-sign");
+      const btn = bar?.querySelector<HTMLElement>('[data-testid="dream-flow-run-button"]');
+      if (!bar || !sign || !btn) return null;
+      const btnRect = btn.getBoundingClientRect();
+      const signRect = sign.getBoundingClientRect();
+      const style = getComputedStyle(btn);
+      const childOverflows = Array.from(btn.querySelectorAll<Element>("*")).some((child) => {
+        const r = child.getBoundingClientRect();
+        return r.left < btnRect.left - 0.5 || r.right > btnRect.right + 0.5 || r.top < btnRect.top - 0.5 || r.bottom > btnRect.bottom + 0.5;
+      });
+      const siblings = Array.from(btn.parentElement?.children ?? []).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement && el !== btn && el.checkVisibility(),
+      );
+      const overlapsSibling = siblings.some((el) => {
+        const r = el.getBoundingClientRect();
+        return Math.min(btnRect.right, r.right) - Math.max(btnRect.left, r.left) > 0.5;
+      });
+      return {
+        scrollWidth: btn.scrollWidth,
+        clientWidth: btn.clientWidth,
+        width: Math.round(btnRect.width),
+        height: Math.round(btnRect.height),
+        childOverflows,
+        overlapsSign: btnRect.left < signRect.right - 0.5,
+        overlapsSibling,
+        boxShadow: style.boxShadow,
+        backgroundColor: style.backgroundColor,
+      };
+    });
+    expect(topbarGeometry).not.toBeNull();
+    expect(topbarGeometry!.scrollWidth, "mobile Dream button content does not overflow horizontally").toBeLessThanOrEqual(topbarGeometry!.clientWidth + 1);
+    expect(topbarGeometry!.childOverflows, "mobile Dream button children stay inside its bounds").toBe(false);
+    expect(topbarGeometry!.overlapsSign, "mobile Dream button does not overlap the wood back sign").toBe(false);
+    expect(topbarGeometry!.overlapsSibling, "mobile Dream button does not overlap sibling topbar glyphs").toBe(false);
+    expect(topbarGeometry!.width).toBe(40);
+    expect(topbarGeometry!.height).toBe(40);
+    expect(topbarGeometry!.boxShadow).toBe("none");
+    expect(topbarGeometry!.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
     await runBtn.tap();
     await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-run")).length).toBe(1);
   });

@@ -233,6 +233,7 @@ export function scanWholeRepoDeclarativeInvariants(repoRoot) {
   // 4. Prompts, Skills, and CLI send help: zero active imperative agent control instructions.
   const guidanceFiles = [
     ...walkFiles(path.join(repoRoot, "packages/cli-rs/crates/core/prompts"), (n) => n.endsWith(".md")),
+    ...walkFiles(path.join(repoRoot, "packages/hub/prompts"), (n) => n.endsWith(".md")),
     ...walkFiles(path.join(repoRoot, "packages/cli-rs/crates/args/help"), (n) => n.endsWith(".txt")),
     ...walkFiles(path.join(repoRoot, "apps/web/public/prompts"), (n) => n.endsWith(".md")),
     ...walkFiles(path.join(repoRoot, "apps/web/public/skills"), (n) => n.endsWith(".md")),

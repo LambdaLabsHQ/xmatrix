@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  environmentHeadroom, jointRanking, quotaRecoveryModel, registrationLaunchChooser,
+  environmentHeadroom, fitRoutingStateToInputBudget, jointRanking, quotaRecoveryModel, registrationLaunchChooser,
 } from "../src/registration-launch-choice.ts";
 const candidates = ['first', 'last'].map(id => ({ key: { spaceId: 'space', ownerUserId: id, machineId: id, harness: 'codex' },
   description: id, models: ['small', 'large'], workspaceReferences: ['workspace-a', 'workspace-b'], workspaces: ['a', 'b'].map(letter => ({ reference: `workspace-${letter}`, machineId: id, canonicalCwd: `/projects/${letter}`, description: `Project ${letter}` })) }));
@@ -1404,4 +1404,69 @@ test('scoped-only quota pace uses target model windows and fit exposes observed/
   const payloadOf = key => JSON.parse(calls[0].questions[key].instructions.slice(calls[0].questions[key].instructions.indexOf('{')));
   assert.deepEqual(payloadOf('fit_0'), { harness: 'antigravity', descriptions: [], models: ['gemini-4-neon'] });
   assert.deepEqual(payloadOf('fit_1'), { harness: 'cursor', descriptions: [], models: ['Auto'] });
+});
+
+test('oversized launch prompts (such as 180 KiB Memory Dream trees) are bounded to Jev MAX_INPUT_BYTES while preserving head/tail signal and valid UTF-16', async () => {
+  const { MAX_INPUT_BYTES } = await import('@xmatrix/decision-model');
+  const { digestCanonicalCloneCborV1, utf8ByteLength } = await import('@xmatrix/protocol');
+  const header = 'You are running this Space\'s Memory Dream pass.\n<memory-tree>\n';
+  const entry = '- page-id-1234 | 记忆树整理测试 🚀 "quoted\\line" | r42 | 1200 chars\n';
+  const footer = '\n</memory-tree>\nTRAILING_SIGNAL_END';
+  const hugeMessage = header + entry.repeat(2_600) + footer;
+  assert.ok(utf8ByteLength(hugeMessage) > 180_000);
+
+  const calls = [];
+  const result = await registrationLaunchChooser(async input => {
+    calls.push(input);
+    return answer(input);
+  })({
+    message: hugeMessage,
+    tags: {},
+    automaticHarness: true,
+    managedWorkspace: true,
+    candidates: twoPhaseCandidates,
+  });
+
+  assert.equal(calls.length, 2, 'both environment and parameter waves succeed');
+  for (const call of calls) {
+    assert.ok(utf8ByteLength(JSON.stringify(call)) <= MAX_INPUT_BYTES, 'every Jev call stays within MAX_INPUT_BYTES');
+    assert.equal(call.state.messageTruncated, true);
+    assert.equal(call.state.message.isWellFormed(), true, 'truncation never splits UTF-16 surrogate pairs');
+    assert.ok(call.state.message.startsWith(header), 'opening instructions stay intact for Jev');
+    assert.ok(call.state.message.endsWith(footer), 'trailing context stays intact for Jev');
+    assert.match(call.state.message, /truncated for routing/u);
+  }
+  assert.equal(
+    result.parameterEvidence.inputDigest,
+    await digestCanonicalCloneCborV1(calls),
+    'evidence digest matches the exact bounded inputs Jev evaluated',
+  );
+});
+
+test('fitRoutingStateToInputBudget returns normal inputs untouched and trims channelContext before starving message budget', async () => {
+  const { MAX_INPUT_BYTES } = await import('@xmatrix/decision-model');
+  const { utf8ByteLength } = await import('@xmatrix/protocol');
+  const smallState = { message: '@auto fix layout' };
+  const smallQuestions = { workspace: { type: 'choice', instructions: 'Pick', criteria: { workspace_0: 'a', workspace_1: 'b' } } };
+  assert.equal(fitRoutingStateToInputBudget(smallState, smallQuestions), smallState);
+
+  const bulkyCriteria = Object.fromEntries(
+    Array.from({ length: 40 }, (_, i) => [`workspace_${i}`, 'x'.repeat(1_300)]),
+  );
+  const bulkyQuestions = { workspace: { type: 'choice', instructions: 'Pick workspace', criteria: bulkyCriteria } };
+  const withContext = {
+    message: 'TASK_START ' + 'detail '.repeat(2_000) + ' TASK_END',
+    channelContext: {
+      channelId: 'ch-1',
+      historyTruncated: false,
+      messages: Array.from({ length: 12 }, (_, i) => ({ sequence: i + 1, body: `history-${i}-` + 'y'.repeat(800) })),
+    },
+  };
+  const bounded = fitRoutingStateToInputBudget(withContext, bulkyQuestions, MAX_INPUT_BYTES);
+  assert.ok(utf8ByteLength(JSON.stringify({ state: bounded, questions: bulkyQuestions })) <= MAX_INPUT_BYTES);
+  assert.ok(bounded.message.length >= 2_000, 'message retains healthy routing budget even with bulky questions + channelContext');
+  assert.ok(
+    bounded.channelContextTruncated === true || bounded.channelContext?.historyTruncated === true,
+    'channelContext yields space before starving message',
+  );
 });

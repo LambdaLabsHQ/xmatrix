@@ -38,8 +38,8 @@ const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
 const PREVIEW = 2;
 
 /**
- * What the Agent messages on screen changed on pages, by message. Each is read once for the messages shown: a
- * message is sent after the edits it follows, so a new message is a new question and nothing needs to poll.
+ * What the Agent messages on screen changed on pages, by message. Re-reads automatically when new Agent
+ * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
   messageIds: readonly string[]): ReadonlyMap<string, readonly PageMessageEdit[]> {

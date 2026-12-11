@@ -122,6 +122,37 @@ test("orderUnifiedDesktopFlowChannels pins only the 3 newest Needs you at the to
     result.waitingChannels.map((c) => c.id),
     ["new-needs-1", "new-needs-2", "pinned-needs", "old-needs-2", "old-needs-1"],
   );
+  // Boundary divider sits on the last pinned Flow before the unpinned recency stream.
+  assert.equal(result.lastPinnedBoundaryChannelId, "pinned-1");
+});
+
+test("orderUnifiedDesktopFlowChannels reports lastPinnedBoundaryChannelId only when unpinned Flows follow the pinned band", () => {
+  const twoPinned = orderUnifiedDesktopFlowChannels({
+    channels: [makeChannel("p1"), makeChannel("p2"), makeChannel("r1")],
+    pinnedChannelIds: new Set(["p1", "p2"]),
+  });
+  assert.equal(twoPinned.lastPinnedBoundaryChannelId, "p2");
+
+  const pinnedOnly = orderUnifiedDesktopFlowChannels({
+    channels: [makeChannel("p1"), makeChannel("p2")],
+    pinnedChannelIds: new Set(["p1", "p2"]),
+  });
+  assert.equal(pinnedOnly.lastPinnedBoundaryChannelId, null);
+
+  const noPinned = orderUnifiedDesktopFlowChannels({
+    channels: [makeChannel("r1"), makeChannel("r2")],
+    pinnedChannelIds: new Set(),
+  });
+  assert.equal(noPinned.lastPinnedBoundaryChannelId, null);
+
+  const pinnedOnlyInNeedsYou = orderUnifiedDesktopFlowChannels({
+    channels: [
+      makeChannel("p-needs", { attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+      makeChannel("r1"),
+    ],
+    pinnedChannelIds: new Set(["p-needs"]),
+  });
+  assert.equal(pinnedOnlyInNeedsYou.lastPinnedBoundaryChannelId, null);
 });
 
 test("channelHasActiveWorkingAgent ignores idle and sleeping resident agents", () => {

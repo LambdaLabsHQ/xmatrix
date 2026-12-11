@@ -54,6 +54,18 @@ export interface ResolvedBlockStreamView {
 }
 
 /**
+ * Single-source-of-truth unidirectional projection of a block's live stream state
+ * from the monotonic `(entityVersion, liveRev)` semilattice.
+ * Never depends on local click/edit UI state.
+ */
+export interface BlockStreamProjection {
+  readonly view: ResolvedBlockStreamView | undefined;
+  readonly streaming: boolean;
+  readonly persistedOverlayBody: string | undefined;
+  readonly authoritativeEntityVersion: number | undefined;
+}
+
+/**
  * Channel-scoped local commit checkpoint (from a CRDT flush/committed notice
  * or an in-flight HTTP edit) owned by `ChannelBlockStreamStore` rather than
  * ephemeral `MessageRow` component state so Read and Edit mode project the
@@ -120,6 +132,40 @@ export function resolveBlockStreamView(
     }
   }
   return undefined;
+}
+
+/**
+ * Projects a block's active stream view, persisted handoff overlay (when DO
+ * committed ahead of `historyBook`), and highest known persisted `entityVersion`
+ * purely from the monotonic lattice entry and history row.
+ */
+export function resolveBlockStreamProjection(
+  entry: BlockStreamEntry | undefined,
+  message: { readonly body: string; readonly entityVersion?: number },
+): BlockStreamProjection {
+  const view = resolveBlockStreamView(entry, message.entityVersion);
+  const streaming = Boolean(view?.streaming);
+  const persistedOverlayBody = !streaming
+    ? (view?.text
+      ?? (entry?.status === "persisted" && entry.body.length > 0 && message.body.length === 0
+        ? entry.body
+        : undefined))
+    : undefined;
+  const msgVer = typeof message.entityVersion === "number" && message.entityVersion >= 1
+    ? message.entityVersion
+    : undefined;
+  const entryPersistedVer = entry?.status === "persisted" && entry.entityVersion >= 1
+    ? entry.entityVersion
+    : undefined;
+  const authoritativeEntityVersion = msgVer !== undefined && entryPersistedVer !== undefined
+    ? Math.max(msgVer, entryPersistedVer)
+    : (entryPersistedVer ?? msgVer);
+  return {
+    view,
+    streaming,
+    persistedOverlayBody,
+    authoritativeEntityVersion,
+  };
 }
 
 function buildNewRows(entries: ReadonlyMap<string, BlockStreamEntry>): BlockStreamNewRowRef[] {
@@ -402,6 +448,8 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     },
     newBlocks: (): readonly BlockStreamNewRowRef[] => newRows,
     entry: (blockId: string): BlockStreamEntry | undefined => entries.get(blockId),
+    isStreaming: (blockId: string, messageEntityVersion?: number): boolean =>
+      Boolean(resolveBlockStreamView(entries.get(blockId), messageEntityVersion)?.streaming),
     localCommit: (blockId: string): LocalBlockCommitEntry | undefined => localCommits.get(blockId),
   };
 }

@@ -189,7 +189,8 @@ import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
 import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
-import { findSpaceDreamChannel, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
+import { DreamRulesDialog, findSpaceDreamChannel, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
+import { spacePreferredLanguage } from "./workspace-shell-formatters";
 import { pageApi } from "@/lib/pages/page-client";
 import { shouldOpenPageInRecentChanges } from "@/components/pages/page-recent-changes-model";
 import { useFleetStatus } from "./status-view";
@@ -270,9 +271,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
   const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
   const [channelShareAnchor, setChannelShareAnchor] = useState<HTMLElement | null>(null);
+  const [dreamRulesAnchor, setDreamRulesAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
     setChannelHistoryOpen(false);
     setChannelShareAnchor(null);
+    setDreamRulesAnchor(null);
   }, [model.selectedChannel?.id]);
   const {
     children,
@@ -2990,6 +2993,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           showVoice={!isMobileViewport && placement === "main"}
           onRunSpaceDream={!isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
           dreamTriggering={dreamTriggering}
+          dreamRulesOpen={placement === "main" && Boolean(dreamRulesAnchor)}
+          onToggleDreamRules={!isMobileViewport && placement === "main" && token && isSpaceDreamChannel(selectedChannel)
+            ? (anchor) => setDreamRulesAnchor((current) => (current ? null : anchor))
+            : undefined}
           actions={placement === "beside-page" ? (
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
@@ -3167,6 +3174,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           spaces={spaces}
           admin={Boolean(currentSpace && ["owner", "admin"].includes(transferSpaceRole(currentSpace, user.id) || ""))}
           canEdit={Boolean(currentSpace && transferSpaceRole(currentSpace, user.id) !== "viewer")}
+        />
+      )}
+      {placement === "main" && !companion && !isDraftSurface && selectedChannel && currentSpaceId && token && isSpaceDreamChannel(selectedChannel) && (
+        <DreamRulesDialog
+          open={Boolean(dreamRulesAnchor)}
+          anchor={dreamRulesAnchor}
+          onClose={() => setDreamRulesAnchor(null)}
+          spaceId={currentSpaceId}
+          token={token}
+          language={spacePreferredLanguage(currentSpace ?? null) ?? "en"}
+          pages={pageTree.data ?? NO_PAGES}
+          onOpenPage={openPage}
+          onPagesChanged={() => void pageTree.refetch()}
         />
       )}
       </AnimationActivityScope>
@@ -3541,6 +3561,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               showVoice={isMobileViewport}
               onRunSpaceDream={isMobileViewport && selectedChannel && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
               dreamTriggering={dreamTriggering}
+              dreamRulesOpen={Boolean(dreamRulesAnchor)}
+              onToggleDreamRules={isMobileViewport && token && selectedChannel && isSpaceDreamChannel(selectedChannel)
+                ? (anchor) => setDreamRulesAnchor((current) => (current ? null : anchor))
+                : undefined}
               searching={workspaceSearchOpen}
               companion={companionBar}
             />

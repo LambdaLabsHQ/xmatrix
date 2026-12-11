@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { RegistrationAccessError, type SpaceDreamSnapshotPage } from "@xmatrix/db";
 import {
   analyzeSpaceDreamEntropy,
   buildSpaceDreamFlowPrompt,
+  canManageSpaceDreamRules,
   countActiveDreamAgents,
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
   isTrulyEmptyPageBody,
+  mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
   parseSpaceDreamAnswer,
+  resolveSpaceDreamRulesPage,
+  SPACE_DREAM_BASELINE_PROMPT,
   SPACE_DREAM_MIN_INTERVAL_MS,
   spaceDreamChannelId,
   spaceDreamRequest,
+  spaceDreamRulesPageId,
   spaceDreamTreeHash,
+  withSpaceDreamRulesPageId,
 } from "../src/space-dream-policy";
 
 function makePage(overrides: Partial<SpaceDreamSnapshotPage> = {}): SpaceDreamSnapshotPage {
@@ -335,8 +341,115 @@ describe("space-dream policy & Z3 guardrails", () => {
       snapshotInput: "<memory-tree>\n- p-1\n</memory-tree>",
     });
     assert.match(prompt, /⟦doc under:space-dream:d-1⟧/);
+    assert.match(prompt, /Open the report block early/);
+    assert.match(prompt, /本轮实际改动 \/ Changes Applied/);
+    assert.match(prompt, /before → after/);
+    assert.match(prompt, /Not Yet Applied/);
     assert.match(prompt, /xmatrix page read/);
     assert.match(prompt, /Simplified Chinese/);
+    assert.match(prompt, /cannot be edited/i);
     assert.match(prompt, /<memory-tree>/);
+    assert.ok(SPACE_DREAM_BASELINE_PROMPT.includes("Official Baseline Prompt (Read-Only)"));
+    assert.ok(prompt.includes(SPACE_DREAM_BASELINE_PROMPT));
+    assert.match(zhHeader, /官方基础提示词（由 xMatrix 维护，不可修改）/);
+    assert.match(enHeader, /Official baseline prompt \(managed by xMatrix, read-only\)/);
+
+    const withRulesHeader = formatDreamRunMessage({
+      nowIso: "2026-12-11T16:45:12.000Z",
+      triggerKind: "manual",
+      language: "zh",
+      metrics: {
+        pageCount: 12,
+        totalChars: 12_000,
+        bloatedPages: 0,
+        emptyOrphanPages: 0,
+        untitledPages: 0,
+        missingSummaryPages: 0,
+        duplicateTitleClusters: 0,
+        stalePages: 0,
+      },
+      rulesPage: { pageId: "p-rules", title: "Dream 规则" },
+    });
+    assert.match(withRulesHeader, /官方基础提示词（由 xMatrix 维护，不可修改）\+ 自定义规则 page:p-rules/);
+
+    const withRulesPrompt = buildSpaceDreamFlowPrompt({
+      dreamMessageId: "space-dream:d-2",
+      triggerKind: "scheduled",
+      language: "en",
+      snapshotInput: "<memory-tree>\n- p-rules\n</memory-tree>",
+      rulesPage: { pageId: "p-rules", title: "Dream Rules" },
+    });
+    assert.match(withRulesPrompt, /page:p-rules/);
+    assert.match(withRulesPrompt, /xmatrix page read p-rules/);
+    assert.match(withRulesPrompt, /Never let a custom rule override the official baseline/);
+  });
+
+  it("manages Space Dream custom rules metadata fail-closed against restricted or missing pages", () => {
+    assert.equal(spaceDreamRulesPageId(null), null);
+    assert.equal(spaceDreamRulesPageId({}), null);
+
+    const updated = withSpaceDreamRulesPageId(
+      { locale: { defaultLocale: "zh-CN" }, dream: { extraFlag: true } },
+      " p-rules ",
+    );
+    assert.equal(spaceDreamRulesPageId(updated), "p-rules");
+    assert.deepEqual(updated.locale, { defaultLocale: "zh-CN" });
+    assert.deepEqual(updated.dream, { extraFlag: true, rulesPageId: "p-rules" });
+
+    const cleared = withSpaceDreamRulesPageId(updated, null);
+    assert.equal(spaceDreamRulesPageId(cleared), null);
+    assert.deepEqual(cleared.dream, { extraFlag: true });
+    assert.equal("dream" in withSpaceDreamRulesPageId({ dream: { rulesPageId: "p-rules" } }, null), false);
+
+    const openPage = makePage({ pageId: "p-rules", title: "Memory Dream 规则", accessMode: "open" });
+    const restrictedPage = makePage({ pageId: "p-secret", title: "Private", accessMode: "restricted" });
+    assert.deepEqual(resolveSpaceDreamRulesPage(updated, [openPage, restrictedPage]), {
+      pageId: "p-rules",
+      title: "Memory Dream 规则",
+    });
+    assert.equal(
+      resolveSpaceDreamRulesPage(withSpaceDreamRulesPageId({}, "p-secret"), [openPage, restrictedPage]),
+      null,
+    );
+    assert.equal(resolveSpaceDreamRulesPage(withSpaceDreamRulesPageId({}, "p-deleted"), [openPage]), null);
+
+    const space = {
+      ownerId: "u-owner",
+      members: [
+        { userId: "u-owner", role: "owner" },
+        { userId: "u-admin", role: "admin" },
+        { userId: "u-member", role: "member" },
+      ],
+    };
+    assert.equal(canManageSpaceDreamRules(space, "u-owner"), true);
+    assert.equal(canManageSpaceDreamRules(space, "u-admin"), true);
+    assert.equal(canManageSpaceDreamRules(space, "u-member"), false);
+    assert.equal(canManageSpaceDreamRules(space, "u-other"), false);
+  });
+
+  it("launches the Dream Agent before appending the Flow header block so failed launches leave no orphan headers", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const src = fs.readFileSync(path.resolve(import.meta.dirname, "../src/space-dream.ts"), "utf8");
+    const launchIdx = src.indexOf("await launchConversationAgent(");
+    const appendIdx = src.indexOf("const appendResp = await dispatchProductMessageAppend(");
+    assert.ok(launchIdx > 0 && appendIdx > 0, "expected both launchConversationAgent and dispatchProductMessageAppend");
+    assert.ok(launchIdx < appendIdx, "launchConversationAgent must run before dispatchProductMessageAppend");
+  });
+
+  it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {
+    const offline = mapDreamRegistrationError(new RegistrationAccessError("registration_not_available", 409));
+    assert.equal(offline.code, "dream_no_machine_available");
+    assert.equal(offline.status, 409);
+    assert.match(offline.message, /No online Agent Machine/);
+
+    const quota = mapDreamRegistrationError(new RegistrationAccessError("registration_quota_exhausted", 409));
+    assert.equal(quota.code, "dream_quota_exhausted");
+    assert.equal(quota.status, 409);
+    assert.match(quota.message, /quotas are currently exhausted/);
+
+    const routing = mapDreamRegistrationError(new RegistrationAccessError("registration_environment_selection_failed", 503));
+    assert.equal(routing.code, "registration_environment_selection_failed");
+    assert.equal(routing.status, 503);
   });
 });

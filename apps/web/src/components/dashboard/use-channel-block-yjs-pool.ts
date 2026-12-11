@@ -75,6 +75,7 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   const prewarmBlockRef = useRef((blockId: string) => {
     const cur = latestRef.current;
     if (!cur.channelId || !cur.token || !blockId) return;
+    if (blockStreamStoreRef.current?.isStreaming(blockId)) return;
     void preloadLiveBlockEditor();
     pool.prewarm({
       channelId: cur.channelId,

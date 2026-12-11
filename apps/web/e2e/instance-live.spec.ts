@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import { E2E_CHANNEL, routeHumanSocket, type HumanSocketFrame } from "./workspace-fixtures";
 
@@ -220,4 +221,185 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
   live({ segmentId: "segment-5", state: "idle" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
+});
+
+test("clicking an AI block while streaming in place or during persisted handoff never blanks its text", async ({ page }) => {
+  const space = workingAgentsSpace(1, "live");
+  const agent = space.agents[0]!;
+  const instanceId = agent.instances[0]!.id;
+  const agentFrom = {
+    kind: "agent" as const,
+    label: agent.name,
+    userId: "e2e-user",
+    email: agent.email,
+    identityId: agent.id,
+    instanceId,
+    channelInstanceId: "1",
+    instanceLabel: agent.instances[0]!.label,
+  };
+  const baseHistory = channelHistory(2, "stream-click", (row) => (
+    row === 1 ? "Earlier human context." : "Initial short draft."
+  ));
+  const history = [
+    { ...baseHistory[0]!, messageId: "human-block-0" },
+    {
+      ...baseHistory[1]!,
+      messageId: "agent-block-1",
+      entityVersion: 1,
+      from: agentFrom,
+    },
+  ];
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Initial short draft.", {
+    fixtures: async () => {
+      await fixtureRule(page, {
+        id: "agent-block-yjs-ticket",
+        pattern: new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/agent-block-1/yjs$`, "u"),
+        method: "POST",
+        responder: { status: 404, json: { error: "not_needed_in_test" } },
+      });
+      await fixtureRule(page, {
+        id: "agent-block-patch",
+        pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/agent-block-1`,
+        method: "PATCH",
+        responder: {
+          kind: "json",
+          json: {
+            message: {
+              ...history[1],
+              body: "Unexpected patch",
+              entityVersion: 3,
+            },
+          },
+        },
+      });
+      await fixtureRule(page, {
+        id: "new-block-patch",
+        pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/agent-new-2`,
+        method: "PATCH",
+        responder: {
+          kind: "json",
+          json: {
+            message: {
+              ...history[1],
+              messageId: "agent-new-2",
+              body: "Unexpected patch",
+              entityVersion: 2,
+            },
+          },
+        },
+      });
+    },
+  });
+
+  const agentRow = page.locator('[data-timeline-row-id="message:agent-block-1"]');
+  const humanRow = page.locator('[data-timeline-row-id="message:human-block-0"]');
+
+  // 1. AI begins streaming an in-place edit (`entityVersion: 1, status: "streaming"`) over `agent-block-1`.
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "agent-block-1",
+    entityVersion: 1,
+    liveRev: 1,
+    status: "streaming",
+    body: "Streaming live paragraph one. ",
+  });
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "agent-block-1",
+    entityVersion: 1,
+    liveRev: 2,
+    status: "streaming",
+    baseLiveRev: 1,
+    append: "Streaming live paragraph two.",
+  });
+  await expect(agentRow).toContainText("Streaming live paragraph one. Streaming live paragraph two.");
+  await expect(agentRow.locator('[data-coeditable-block="true"]')).toHaveCount(0);
+
+  // Clicking the streaming AI block repeatedly MUST NOT open edit mode, blank/revert text, or prewarm CRDT.
+  await agentRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  await expect(agentRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+  await expect(agentRow).toContainText("Streaming live paragraph one. Streaming live paragraph two.");
+  await expect(agentRow).not.toContainText("Initial short draft.");
+
+  await agentRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  await expect(agentRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+  await expect(agentRow).toContainText("Streaming live paragraph one. Streaming live paragraph two.");
+  expect((await fixtureRequestBodies(page, "agent-block-yjs-ticket")).length).toBe(0);
+
+  // Subsequent streaming deltas continue appending smoothly without interruption.
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "agent-block-1",
+    entityVersion: 1,
+    liveRev: 3,
+    status: "streaming",
+    baseLiveRev: 2,
+    append: " Still typing smoothly.",
+  });
+  await expect(agentRow).toContainText("Streaming live paragraph one. Streaming live paragraph two. Still typing smoothly.");
+
+  // 2. AI closes its stream -> persisted `(2, 0)` arrives ahead of `channel_message_updated` (history still has v1).
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "agent-block-1",
+    entityVersion: 2,
+    liveRev: 0,
+    status: "persisted",
+    body: "Streaming live paragraph one. Streaming live paragraph two. Still typing smoothly.",
+  });
+  // Once smooth reveal finishes, the block becomes co-editable with the persisted v2 body (never stale v1).
+  await expect(agentRow.locator('[data-coeditable-block="true"]')).toHaveCount(1);
+  await agentRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  const editSurface = agentRow.locator('[data-live-block-editor="edit"]');
+  await expect(editSurface).toBeVisible();
+  await expect(editSurface).toContainText("Streaming live paragraph one. Streaming live paragraph two. Still typing smoothly.");
+  await expect(editSurface).not.toContainText("Initial short draft.");
+
+  // Clicking away without editing sends zero spurious PATCHes and preserves v2 display text.
+  await humanRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  await expect(editSurface).toHaveCount(0);
+  await expect(agentRow).toContainText("Streaming live paragraph one. Streaming live paragraph two. Still typing smoothly.");
+  expect((await fixtureRequestBodies(page, "agent-block-patch")).length).toBe(0);
+
+  // 3. Brand-new AI block persisted `(1, 0)` ahead of `channel_message_received` (provisional `message.body === ""`):
+  // clicking after drain opens the persisted text (never empty) and blurs cleanly without spurious PATCHes.
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "agent-new-2",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "Brand new AI reply.",
+    from: agentFrom,
+  });
+  const newRow = page.locator('[data-timeline-row-id="message:agent-new-2"]');
+  await expect(newRow).toContainText("Brand new AI reply.");
+  await newRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  await expect(newRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+  await expect(newRow).toContainText("Brand new AI reply.");
+
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "agent-new-2",
+    entityVersion: 1,
+    liveRev: 0,
+    status: "persisted",
+    body: "Brand new AI reply.",
+  });
+  await expect(newRow.locator('[data-coeditable-block="true"]')).toHaveCount(1);
+  await newRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  const newEditSurface = newRow.locator('[data-live-block-editor="edit"]');
+  await expect(newEditSurface).toBeVisible();
+  await expect(newEditSurface).toContainText("Brand new AI reply.");
+  await humanRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+  await expect(newEditSurface).toHaveCount(0);
+  await expect(newRow).toContainText("Brand new AI reply.");
+  expect((await fixtureRequestBodies(page, "new-block-patch")).length).toBe(0);
 });

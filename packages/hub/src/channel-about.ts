@@ -371,7 +371,15 @@ export async function reconcileChannelAbout(
     spaceId: schedule.spaceId,
     nowMs,
   }).catch(() => undefined);
-  if (organizer && !organizer.started && organizer.reason === "defer_active_churn") {
+  if (
+    organizer
+    && !organizer.started
+    && (
+      organizer.reason === "defer_active_churn"
+      || organizer.reason === "defer_cooldown"
+      || organizer.reason === "defer_in_flight"
+    )
+  ) {
     await deferChannelAboutSchedule(database, {
       spaceId: schedule.spaceId,
       channelId,
