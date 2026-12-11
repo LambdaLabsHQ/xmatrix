@@ -110,9 +110,9 @@ pub fn channel_edit_row_chrome_delta(Bool, Bool, Int32, Bool, Int32, Bool, Int32
 
 pub fn channel_edit_row_slot_visible(Int32, Bool, Bool, Bool) -> Bool
 
-pub fn channel_edit_seed_from_display(Bool, Bool) -> Bool
+pub fn channel_edit_seed_plan(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
-pub fn channel_edit_surface_mode(Bool, Bool) -> Int32
+pub fn channel_edit_stream_surface_mode(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> Int32
 

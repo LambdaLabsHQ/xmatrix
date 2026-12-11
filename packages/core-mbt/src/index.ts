@@ -1795,11 +1795,24 @@ const CHANNEL_EDIT_ROW_SLOT_KINDS = {
 
 export type ChannelEditRowSlotKind = keyof typeof CHANNEL_EDIT_ROW_SLOT_KINDS;
 
-export const channelEditSurfaceMode = (
-  editRequested: boolean,
-  editorChunkReady: boolean,
-): "read" | "edit" =>
-  mbt.channel_edit_surface_mode(editRequested, editorChunkReady) === 1 ? "edit" : "read";
+export const channelEditStreamSurfaceMode = (input: {
+  readonly editRequested: boolean;
+  readonly editorChunkReady: boolean;
+  readonly isWritingNew: boolean;
+  readonly isStreamActive: boolean;
+  readonly isSmoothDraining: boolean;
+  readonly wasAlreadyEditing: boolean;
+}): "read" | "edit" =>
+  mbt.channel_edit_stream_surface_mode(
+    input.editRequested,
+    input.editorChunkReady,
+    input.isWritingNew,
+    input.isStreamActive,
+    input.isSmoothDraining,
+    input.wasAlreadyEditing,
+  ) === 1
+    ? "edit"
+    : "read";
 
 export const channelEditRowSlotVisible = (
   slotKind: ChannelEditRowSlotKind,
@@ -1883,11 +1896,33 @@ export const channelEditInlineCodeRefPromoted = (
   caretInside: boolean,
 ): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
 
-export const channelEditSeedFromDisplay = (
-  hasLiveDisplayOverride: boolean,
-  displayDiffersFromCommitted: boolean,
-): boolean =>
-  mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
+export type ChannelEditSeedPlan =
+  | "block_entry_streaming"
+  | "seed_from_committed"
+  | "seed_from_persisted_overlay"
+  | "seed_from_remote_draft";
+
+export const channelEditSeedPlan = (input: {
+  readonly isWritingNew: boolean;
+  readonly isStreamActive: boolean;
+  readonly isSmoothDraining: boolean;
+  readonly hasPersistedOverlay: boolean;
+  readonly hasRemoteDraft: boolean;
+  readonly seedDiffersFromHistory: boolean;
+}): ChannelEditSeedPlan => {
+  const code = mbt.channel_edit_seed_plan(
+    input.isWritingNew,
+    input.isStreamActive,
+    input.isSmoothDraining,
+    input.hasPersistedOverlay,
+    input.hasRemoteDraft,
+    input.seedDiffersFromHistory,
+  );
+  if (code === 0) return "block_entry_streaming";
+  if (code === 2) return "seed_from_persisted_overlay";
+  if (code === 3) return "seed_from_remote_draft";
+  return "seed_from_committed";
+};
 
 export function replaceMarkdownBracketTargets(
   text: string,
