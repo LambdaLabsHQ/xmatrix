@@ -78,7 +78,7 @@ export type FixtureResponder =
    * client has already shown it under.
    */
   | {
-      kind: "channelCreate"; channel: Record<string, unknown>; userId: string;
+      kind: "channelCreate"; channel: Record<string, unknown>; userId: string; loseFirstReceipt?: boolean;
       /** Answer only once the spec calls `releaseFixture(page, id)`, as `deferred` does. */
       held?: boolean;
     }
@@ -493,7 +493,9 @@ function installInterceptor({
         const id = [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20),
           digest.slice(20, 32)].join("-");
         const created = `created:${rule.id}`;
-        store.state[created] = [...((store.state[created] as string[] | undefined) ?? []), id];
+        const attempts = (store.state[created] as string[] | undefined) ?? [];
+        store.state[created] = [...attempts, id];
+        if (rule.responder.loseFirstReceipt && attempts.length === 0) return jsonResponse({}, 502);
         return jsonResponse({ channel: { ...channel, id } }, 200);
       }
 
@@ -746,7 +748,7 @@ export const CREATED_CHANNEL_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 /** Channel creates, each answered with this Channel under the id the Hub would give it. */
 export async function fixtureChannelCreate(page: Page, id: string, channel: Record<string, unknown>,
-  options: { held?: boolean } = {}): Promise<void> {
+  options: { held?: boolean; loseFirstReceipt?: boolean } = {}): Promise<void> {
   await fixtureRule(page, { id, pattern: /\/api\/xmatrix\/channels$/u, method: "POST",
     responder: { kind: "channelCreate", channel, userId: "e2e-user", ...options } });
 }

@@ -271,6 +271,12 @@ export interface LiveBlockCommitMeta {
   readonly keepOpen?: boolean;
 }
 
+export interface LiveBlockOpeningReceipt {
+  readonly blockId: string;
+  readonly body: string;
+  readonly attachments: readonly ChannelAttachment[];
+}
+
 export interface LiveBlockCrdtSessionConfig {
   readonly channelId: string;
   readonly token: string;
@@ -358,7 +364,8 @@ export interface LiveBlockEditorProps {
   ) => Promise<ChannelAttachment | null>;
   readonly onBodyChange?: (body: string) => void;
   readonly onInvocationDraftChange?: (draft: ComposerInvocationDraft | undefined) => void;
-  readonly onCommit: (body: string, meta: LiveBlockCommitMeta) => void | string | null | Promise<void | string | null>;
+  readonly onCommit: (body: string, meta: LiveBlockCommitMeta) =>
+    void | string | null | LiveBlockOpeningReceipt | Promise<void | string | null | LiveBlockOpeningReceipt>;
   /**
    * Called synchronously when an unbound `insert` editor's first `pause`/`keepup`
    * persist returns its server `blockId`. The editor stays mounted in place with
@@ -1726,6 +1733,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
     };
 
+    let openingCommitNeedsRetry = false;
     const rollbackFailedCommit = (
       error: unknown,
       prevBaseline: string,
@@ -1752,8 +1760,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const executeCommitRequest = (request: LiveBlockCommitRequest): boolean | Promise<void> => {
-      const { reason, closeAfter, settleAutoSummon = false, settleEditNotify = false } = request;
+      const { reason, settleAutoSummon = false, settleEditNotify = false } = request;
+      // First reconcile the immutable opening send, then land any later typing
+      // as an edit to its block. Closing here would drop that later typing.
+      const closeAfter = request.closeAfter && !openingCommitNeedsRetry;
       if (dismissed || uploadingCountRef.current > 0 || view.isDestroyed) return false;
+      if (openingCommitNeedsRetry && reason !== "shortcut") return false;
       const isBoundInsert = propsRef.current.mode === "insert" && boundBlockId !== null;
       const rawMd = currentMarkdown();
       const allAttachments = attachedFilesRef.current;
@@ -2015,17 +2027,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       return (async () => {
         try {
-          const committedId = await commitPromise;
+          const receipt = await commitPromise;
+          const opening = receipt && typeof receipt === "object" ? receipt : null;
+          const committedId = opening?.blockId ?? receipt;
+          if (opening) {
+            landBaseline(opening.body);
+            openingCommitNeedsRetry = false;
+          }
           if (typeof committedId === "string" && committedId.length > 0) {
             latestResolvedBlockId = committedId;
           }
           preHttpCommitServerBody = httpBaseBody;
-          lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, attachments);
+          lastConfirmedServerBody = normalizeAttachmentRefs(opening?.body ?? wireBody, opening?.attachments ?? attachments);
           if (notifyAgents) {
             lastNotifiedServerBody = lastConfirmedServerBody;
           }
           recordCommittedAttachments(
-            attachments,
+            opening?.attachments ?? attachments,
             (propsRef.current.mode === "edit" || isBoundInsert) ? attachmentPlaceMap : null,
             propsRef.current.mode === "edit" && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
           );
@@ -2038,10 +2056,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             hasLocalHttpCommit = true;
             hasReceivedPostCommitSync = false;
           }
-          if (!holdsCommands) clearCommittedAgentPicks();
+          if (!holdsCommands && (!opening || currentMarkdown().trim() === opening.body.trim())) {
+            clearCommittedAgentPicks();
+          }
           if (activeBoundId) return;
           const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
-          const queuedCloseClean = writeLoop.hasQueuedClose() && currentMarkdown().trim() === builtBody.trim();
+          const queuedCloseClean = writeLoop.hasQueuedClose()
+            && currentMarkdown().trim() === (opening?.body ?? builtBody).trim();
           const resolvedAction = liveInsertCommitResolvedAction({
             isInsert: propsRef.current.mode === "insert",
             closeAfter: shouldCloseAfter,
@@ -2063,6 +2084,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             dismissAndClose();
           }
         } catch (error: unknown) {
+          if (propsRef.current.startsConversation && !shouldCloseAfter && !boundBlockId) {
+            openingCommitNeedsRetry = true;
+          }
           rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks, prevLocalLandedAt);
         }
       })();
@@ -2133,7 +2157,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
       if (action === "schedule_auto_commit") {
         if (docDiverged) hasUserDocChange = true;
-        scheduleAutoCommit();
+        if (!openingCommitNeedsRetry) scheduleAutoCommit();
       } else if (action === "flush_unmount_snapshot" && unmountFlushSnapshot && targetBlockId) {
         const snapshot = unmountFlushSnapshot;
         unmountFlushSnapshot = null;
@@ -2219,6 +2243,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         writeLoop.cancelTimers();
         return;
       }
+      if (openingCommitNeedsRetry) return;
       const unsentCount = boundBlockId !== null
         ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id)).length
         : attachedFilesRef.current.length;
