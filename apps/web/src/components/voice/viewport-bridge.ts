@@ -6,6 +6,8 @@
  * editor/timeline internals and yields immediately on manual user scrolling.
  */
 
+import { trimEnd } from "@xmatrix/protocol";
+
 export type VoiceContainerKind = "channel" | "page";
 
 export interface ViewportBlockSummary {
@@ -383,7 +385,7 @@ function parseNaturalViewportDirective(text: string): VoiceDirective | null {
 }
 
 function cleanDelegatedTarget(raw: string): string {
-  return raw.replace(/[。！？.!?]+$/u, "").replace(/^(?:页面|文档|频道|page|channel)\s*[:：]?\s*/iu, "").trim();
+  return trimEnd(raw, "。！？.!?").replace(/^(?:页面|文档|频道|page|channel)\s*[:：]?\s*/iu, "").trim();
 }
 
 /**
@@ -432,7 +434,7 @@ export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
 
   const focusMatch = /(?:focus|highlight|scroll\s+to|jump\s+to|高亮|定位到|跳到)\s*[:：]?\s*(.+)$/iu.exec(trimmed);
   if (focusMatch && focusMatch[1]) {
-    const target = focusMatch[1].replace(/[。！？.!?]+$/u, "").trim();
+    const target = trimEnd(focusMatch[1], "。！？.!?").trim();
     if (target) return [{ kind: "focus", target }];
   }
   return [];
