@@ -1,3 +1,4 @@
+import { MAX_INPUT_BYTES, type JevInput } from "@xmatrix/decision-model";
 import {
   launchNetworkFreshnessFactor,
   launchParetoDominates,
@@ -5,7 +6,7 @@ import {
 } from "@xmatrix/core-mbt";
 import { launchHarnessParameters, launchRefusal, validateHarnessParameterValues,
   routingDefaultCatalogRow, routingModelOptionNamed, routingQuotaScopeConstrains, routingQuotaVerdict, routingQuotaPace,
-  MACHINE_NETWORK_FRESH_MS, machineNetworkObservation,
+  MACHINE_NETWORK_FRESH_MS, machineNetworkObservation, utf8ByteLength,
   type EndpointNetworkObservation, type MachineNetworkObservation, type QuotaRetryModel, type QuotaRetryRegistration,
   type RoutingModelOption } from "@xmatrix/protocol";
 import { RegistrationAccessError, type RegistrationLaunchCandidate, type RegistrationLaunchChooser,
@@ -93,6 +94,111 @@ function selectionFailure(phase: "environment" | "parameter", error: unknown): R
   if (error instanceof RoutingEvidenceUnavailable) return new RegistrationAccessError("registration_evidence_unavailable", 503);
   if (error instanceof RoutingEvaluationFailed) return new RegistrationAccessError(`registration_${phase}_${error.code}`, 503);
   return new RegistrationAccessError(`registration_${phase}_selection_failed`, 503);
+}
+
+const ROUTING_TRUNCATION_MARKER = "\n…[truncated for routing]…\n";
+const MIN_ROUTING_MESSAGE_BYTES = 4_096;
+const MIN_HEAD_TAIL_CHARS = 128;
+
+function safeUtf16Prefix(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  if (maxUnits >= text.length) return text;
+  let end = maxUnits;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+function safeUtf16Suffix(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  if (maxUnits >= text.length) return text;
+  let start = text.length - maxUnits;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  return text.slice(start);
+}
+
+function headTailRoutingSlice(text: string, keepChars: number): string {
+  if (keepChars >= text.length) return text;
+  const head = Math.floor(keepChars * 0.75);
+  const tail = keepChars - head;
+  return `${safeUtf16Prefix(text, head)}${ROUTING_TRUNCATION_MARKER}${safeUtf16Suffix(text, tail)}`;
+}
+
+/**
+ * Ensures a Jev routing evaluation payload (`{ state, questions }`) stays within
+ * `MAX_INPUT_BYTES` without truncating the full prompt delivered to the launched Agent.
+ * Inputs already within budget are returned unchanged; oversized messages preserve both
+ * their opening instructions/summon header and trailing context via head+tail slicing.
+ */
+export function fitRoutingStateToInputBudget(
+  state: JevInput["state"],
+  questions: JevInput["questions"],
+  maxBytes = MAX_INPUT_BYTES,
+): JevInput["state"] {
+  const byteSize = (candidateState: JevInput["state"]) =>
+    utf8ByteLength(JSON.stringify({ state: candidateState, questions }));
+  if (byteSize(state) <= maxBytes) return state;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return state;
+
+  const base: Record<string, unknown> = { ...state };
+  const message = typeof state.message === "string" ? state.message : "";
+
+  const reserveForMessage = (candidate: Record<string, unknown>) =>
+    maxBytes - byteSize({ ...candidate, message: "", messageTruncated: true } as JevInput["state"]);
+
+  if (base.channelContext && typeof base.channelContext === "object" && !Array.isArray(base.channelContext)) {
+    if (reserveForMessage(base) < MIN_ROUTING_MESSAGE_BYTES) {
+      const ctx = { ...(base.channelContext as Record<string, unknown>) };
+      if (Array.isArray(ctx.messages) && ctx.messages.length > 0) {
+        const remaining = [...ctx.messages];
+        while (
+          remaining.length > 0
+          && reserveForMessage({ ...base, channelContext: { ...ctx, messages: remaining, historyTruncated: true } })
+            < MIN_ROUTING_MESSAGE_BYTES
+        ) {
+          remaining.shift();
+        }
+        base.channelContext = { ...ctx, messages: remaining, historyTruncated: true };
+      }
+      if (reserveForMessage(base) < MIN_ROUTING_MESSAGE_BYTES) {
+        delete base.channelContext;
+        base.channelContextTruncated = true;
+      }
+    }
+  }
+
+  const withMessage = (nextMessage: string, truncated: boolean) => ({
+    ...base,
+    message: nextMessage,
+    ...(truncated ? { messageTruncated: true } : {}),
+  }) as JevInput["state"];
+
+  if (byteSize(withMessage(message, false)) <= maxBytes) {
+    return withMessage(message, false);
+  }
+  if (byteSize(withMessage("", true)) > maxBytes) {
+    return withMessage("", true);
+  }
+
+  const useHeadTail = message.length > MIN_HEAD_TAIL_CHARS
+    && byteSize(withMessage(headTailRoutingSlice(message, MIN_HEAD_TAIL_CHARS), true)) <= maxBytes;
+  let lo = useHeadTail ? MIN_HEAD_TAIL_CHARS : 0;
+  let hi = message.length - 1;
+  let best = useHeadTail ? headTailRoutingSlice(message, MIN_HEAD_TAIL_CHARS) : "";
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = useHeadTail
+      ? headTailRoutingSlice(message, mid)
+      : (mid > 0 ? `${safeUtf16Prefix(message, mid)}…` : "");
+    if (byteSize(withMessage(candidate, true)) <= maxBytes) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return withMessage(best, true);
 }
 
 /** The catalog row the runtime starts on when given no model: the row marked
@@ -644,7 +750,7 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       const options = Object.entries(input.questions).map(([key, question]) =>
         [key, question.type === "choice" ? Object.keys(question.criteria) : []] as const);
       if (!options.every(([, choices]) => choices.length === 1)) {
-        input.state = await ensureState();
+        input.state = fitRoutingStateToInputBudget(await ensureState(), input.questions);
         return evaluateRoutingChoices(input, evaluate);
       }
       return Object.fromEntries(options.map(([key, [choice]]) => {

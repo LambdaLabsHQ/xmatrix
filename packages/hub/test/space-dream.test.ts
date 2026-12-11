@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { RegistrationAccessError, type SpaceDreamSnapshotPage } from "@xmatrix/db";
 import {
   analyzeSpaceDreamEntropy,
   buildSpaceDreamFlowPrompt,
@@ -9,6 +9,7 @@ import {
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
   isTrulyEmptyPageBody,
+  mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
   parseSpaceDreamAnswer,
   SPACE_DREAM_MIN_INTERVAL_MS,
@@ -338,5 +339,21 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.match(prompt, /xmatrix page read/);
     assert.match(prompt, /Simplified Chinese/);
     assert.match(prompt, /<memory-tree>/);
+  });
+
+  it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {
+    const offline = mapDreamRegistrationError(new RegistrationAccessError("registration_not_available", 409));
+    assert.equal(offline.code, "dream_no_machine_available");
+    assert.equal(offline.status, 409);
+    assert.match(offline.message, /No online Agent Machine/);
+
+    const quota = mapDreamRegistrationError(new RegistrationAccessError("registration_quota_exhausted", 409));
+    assert.equal(quota.code, "dream_quota_exhausted");
+    assert.equal(quota.status, 409);
+    assert.match(quota.message, /quotas are currently exhausted/);
+
+    const routing = mapDreamRegistrationError(new RegistrationAccessError("registration_environment_selection_failed", 503));
+    assert.equal(routing.code, "registration_environment_selection_failed");
+    assert.equal(routing.status, 503);
   });
 });
