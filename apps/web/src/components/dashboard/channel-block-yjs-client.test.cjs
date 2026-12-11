@@ -1056,6 +1056,31 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
         assert.deepEqual(runs[1][1], { strong: {} });
         assert.equal(runs[1][2], pDoc.clientID);
         assert.ok(runs[1][4]?.strong && runs[1][4].strong[0] === pDoc.clientID, "must preserve CRDT format mark IDs on deletedChildren (#181)");
+        // #185: Verify deleted character tombstones are emitted in deletedChildren runs for YATA alignment
+        const tDoc = new Y.Doc();
+        try {
+          const tFrag = tDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+          prosemirrorToYXmlFragment(markdownToPageDoc("abc"), tFrag);
+          tDoc.transact(() => {
+            const t = tFrag.get(0).get(0);
+            t.insert(1, "Y");
+            t.delete(2, 1); // delete 'b' -> leaves tombstone between 'Y' and 'c'
+          });
+          tDoc.transact((tr) => {
+            tFrag.delete(0, tFrag.length);
+            const np = new Y.XmlElement("paragraph");
+            const nt = new Y.XmlText();
+            nt.insert(0, "xyz");
+            np.insert(0, [nt]);
+            tFrag.insert(0, [np]);
+            assert.equal(recordYjsRecoveryOp(tDoc, tFrag, "op-185-tomb", 0, 3, "xyz", tr), true);
+          });
+          const tombRec = tDoc.getMap("xmatrix_recovery_ops").get("op-185-tomb");
+          const tombRuns = tombRec.deletedChildren?.[0]?.[4]?.children?.[0]?.runs ?? [];
+          assert.ok(tombRuns.some((r) => r[0] === "" && r[5] === 1), "must emit tombstone run for deleted 'b' (#185)");
+        } finally {
+          tDoc.destroy();
+        }
       } finally {
         pDoc.destroy();
       }

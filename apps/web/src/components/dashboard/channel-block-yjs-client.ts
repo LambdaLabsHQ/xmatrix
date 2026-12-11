@@ -158,8 +158,10 @@ type YjsSerializedTextRun = readonly [
   number,
   number,
   Record<string, YjsMarkIdTuple> | null,
+  number?,
 ];
 type YjsSerializedXmlNode =
+  | { readonly t: "del"; readonly id: YjsMarkIdTuple }
   | { readonly t: "text"; readonly id: YjsMarkIdTuple; readonly runs: readonly YjsSerializedTextRun[] }
   | {
       readonly t: "el";
@@ -272,6 +274,10 @@ function collectTransactionRecoveryDeltas(
                 keys.length > 0 ? { ...attrMarkIds } : null,
               ]);
             }
+          } else if (cur.deleted && cur.countable && !isItemCreated(cur.id) && cur.length > 0) {
+            // Preserve pre-tx-2 deleted character tombstones so YATA ordering across deleted
+            // baseline characters matches native Yjs 1:1 (#185)!
+            runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length]);
           }
           cur = cur.right;
         }
@@ -305,6 +311,8 @@ function collectTransactionRecoveryDeltas(
             trackLocal(childCur.id, 1);
             children.push(build(child, [childCur.id.client, childCur.id.clock]));
           }
+        } else if (childCur.deleted && childCur.countable && !isItemCreated(childCur.id)) {
+          children.push({ t: "del", id: [childCur.id.client, childCur.id.clock] });
         }
         childCur = childCur.right;
       }

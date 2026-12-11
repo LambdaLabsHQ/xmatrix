@@ -3366,47 +3366,39 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       setRecoveryAnchor(doc, ht, opId, 0, 3, "xyz", tr, undefined, undefined, undefined, deletedChildren);
     }, "local");
   };
+  const buildParaDeletedChild = (p1, doc, maxClock, runs) => {
+    const p1Id = p1._item.id;
+    const t1Id = p1.get(0)._item.id;
+    return [
+      [
+        p1Id.client,
+        p1Id.clock,
+        doc.clientID,
+        maxClock,
+        { t: "el", id: [p1Id.client, p1Id.clock], name: "paragraph", attrs: null, attrMarkIds: null, children: [{ t: "text", id: [t1Id.client, t1Id.clock], runs }] },
+      ],
+    ];
+  };
+  const runTx1AndReplace = (doc, frag, opId, tx1Fn, buildRuns) => {
+    const p1 = frag.get(0);
+    const t1 = p1.get(0);
+    const base = t1._start.id;
+    let tx1Clock = 0;
+    doc.transact((tr) => {
+      tx1Clock = tr.beforeState?.get(doc.clientID) ?? 0;
+      tx1Fn(t1);
+    }, "local");
+    replaceWithHeadingAndRecord(doc, frag, opId, buildParaDeletedChild(p1, doc, tx1Clock, buildRuns(base, tx1Clock)));
+  };
   await runDualWindowReplacedParaCase({
     label: "181-rabc-bang",
     opId: "orph-181-dual",
     mutateA: (_doc, frag) => frag.get(0).get(0).insert(0, "R"),
-    mutateB: (doc, frag, opId) => {
-      const p1 = frag.get(0);
-      const t1 = p1.get(0);
-      const p1Id = p1._item.id;
-      const t1Id = t1._item.id;
-      const baseItem = t1._start;
-      let bangClock = 0;
-      doc.transact((tr) => {
-        bangClock = tr.beforeState?.get(doc.clientID) ?? 0;
-        t1.insert(3, "!");
-      }, "local");
-      replaceWithHeadingAndRecord(doc, frag, opId, [
-        [
-          p1Id.client,
-          p1Id.clock,
-          doc.clientID,
-          bangClock,
-          {
-            t: "el",
-            id: [p1Id.client, p1Id.clock],
-            name: "paragraph",
-            attrs: null,
-            attrMarkIds: null,
-            children: [
-              {
-                t: "text",
-                id: [t1Id.client, t1Id.clock],
-                runs: [
-                  ["abc", null, baseItem.id.client, baseItem.id.clock, null],
-                  ["!", null, doc.clientID, bangClock, null],
-                ],
-              },
-            ],
-          },
-        ],
-      ]);
-    },
+    mutateB: (doc, frag, opId) =>
+      runTx1AndReplace(doc, frag, opId, (t1) => t1.insert(3, "!"), (base, ck) => [
+        ["abc", null, base.client, base.clock, null],
+        ["!", null, doc.clientID, ck, null],
+      ]),
     expectedAfterA: "Rabc",
     expectedFinal: "Rabc!",
     expectedXml: "Rabc!",
@@ -3434,47 +3426,44 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       clientA,
       clientB,
       mutateA: (_doc, frag) => frag.get(0).get(0).insert(2, "X"),
-      mutateB: (doc, frag, opId) => {
-        const p1 = frag.get(0);
-        const t1 = p1.get(0);
-        const p1Id = p1._item.id;
-        const t1Id = t1._item.id;
-        const baseItem = t1._start;
-        let yClock = 0;
-        doc.transact((tr) => {
-          yClock = tr.beforeState?.get(doc.clientID) ?? 0;
-          t1.insert(2, "Y");
-        }, "local");
-        replaceWithHeadingAndRecord(doc, frag, opId, [
-          [
-            p1Id.client,
-            p1Id.clock,
-            doc.clientID,
-            yClock,
-            {
-              t: "el",
-              id: [p1Id.client, p1Id.clock],
-              name: "paragraph",
-              attrs: null,
-              attrMarkIds: null,
-              children: [
-                {
-                  t: "text",
-                  id: [t1Id.client, t1Id.clock],
-                  runs: [
-                    ["ab", null, baseItem.id.client, baseItem.id.clock, null],
-                    ["Y", null, doc.clientID, yClock, null],
-                    ["c", null, baseItem.id.client, baseItem.id.clock + 2, null],
-                  ],
-                },
-              ],
-            },
-          ],
-        ]);
-      },
+      mutateB: (doc, frag, opId) =>
+        runTx1AndReplace(doc, frag, opId, (t1) => t1.insert(2, "Y"), (base, ck) => [
+          ["ab", null, base.client, base.clock, null],
+          ["Y", null, doc.clientID, ck, null],
+          ["c", null, base.client, base.clock + 2, null],
+        ]),
       expectedAfterA: "abXc",
       expectedFinal: expected,
       expectedXml: expected,
     });
   }
+  // #185: Tombstone-preserving YATA ordering when a baseline char (`b`) between two concurrent
+  // insertions is deleted! A inserts `X` after `b` (`abXc`); B inserts `Y` BEFORE `b` then deletes `b`
+  // (`aYc`), then replaces paragraph. Native Yjs yields `aYXc` EVEN when clientA < clientB!
+  await runDualWindowReplacedParaCase({
+    label: "185-tombstone-yata-a-after-b-b-before-b-del-b",
+    opId: "orph-185-tomb",
+    clientA: 20,
+    clientB: 30,
+    mutateA: (_doc, frag) => frag.get(0).get(0).insert(2, "X"),
+    mutateB: (doc, frag, opId) =>
+      runTx1AndReplace(
+        doc,
+        frag,
+        opId,
+        (t1) => {
+          t1.insert(1, "Y");
+          t1.delete(2, 1);
+        },
+        (base, ck) => [
+          ["a", null, base.client, base.clock, null],
+          ["Y", null, doc.clientID, ck, null],
+          ["", null, base.client, base.clock + 1, null, 1],
+          ["c", null, base.client, base.clock + 2, null],
+        ],
+      ),
+    expectedAfterA: "abXc",
+    expectedFinal: "aYXc",
+    expectedXml: "aYXc",
+  });
 });
