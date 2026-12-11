@@ -200,6 +200,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({
           of={{ kind: "user", id: profile.userId, name: profile.displayName }}
           size="md"
           showKindBadge={false}
+          glass
           className="app-rail-user-avatar"
         />
       </button>

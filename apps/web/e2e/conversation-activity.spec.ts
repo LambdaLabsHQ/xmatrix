@@ -278,6 +278,8 @@ test("avatar status stays still while live work and rest states change", async (
   };
 
   await expect(dot).toBeVisible();
+  await expect(face).toHaveCSS("box-shadow", "none");
+  await expect(face).toHaveCSS("backdrop-filter", "none");
   await expect(avatar).toHaveAttribute("aria-label", /busy/);
   await expect(dot).toHaveCSS("background-color", "oklch(0.769 0.188 70.08)");
   await still();
