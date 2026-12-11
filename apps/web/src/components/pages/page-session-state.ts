@@ -146,35 +146,50 @@ export function projectPageViewport(input: {
 }
 
 export interface CommentDraftIdentity {
+  readonly draftId?: number;
   readonly blockId: string;
-  readonly anchor: { readonly quote: string };
+  readonly anchor: { readonly quote: string; readonly from?: unknown; readonly to?: unknown };
   readonly text: string;
 }
 
 export interface UnsentCommentStash {
+  readonly draftId: number;
+  readonly anchorKey: string;
   readonly quote: string;
   readonly text: string;
+}
+
+/** Stable key identifying a specific anchored passage (block + quote + CRDT endpoints). */
+export function commentAnchorKey(
+  blockId: string,
+  anchor: { readonly quote: string; readonly from?: unknown; readonly to?: unknown },
+): string {
+  return JSON.stringify([blockId, anchor.quote, anchor.from ?? null, anchor.to ?? null]);
 }
 
 /**
  * Decides whether a confirmed comment submission receipt may close the currently open
  * inline comment box or clear the stashed `unsent` draft.
- * Only the exact draft instance confirmed by the receipt may be closed; any newer edits
- * typed while the request was in flight or any draft opened on another passage stay intact.
+ * Only the exact `draftId` + `text` confirmed by the receipt may be closed or cleared;
+ * any newer edits typed while the request was in flight or any draft on another passage
+ * (even with identical quoted text and comment text) stay untouched.
  */
 export function reconcileCommentDraftAfterSend<T extends CommentDraftIdentity>(
   currentDraft: T | null,
   sentDraft: T,
   unsent: UnsentCommentStash | null,
 ): { readonly closeCurrentDraft: boolean; readonly clearUnsent: boolean } {
+  const sentId = sentDraft.draftId;
   const closeCurrentDraft =
     currentDraft !== null
-    && currentDraft === sentDraft
+    && (sentId !== undefined ? currentDraft.draftId === sentId : currentDraft === sentDraft)
     && currentDraft.text === sentDraft.text
-    && currentDraft.anchor.quote === sentDraft.anchor.quote;
+    && commentAnchorKey(currentDraft.blockId, currentDraft.anchor) === commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
   const clearUnsent =
     unsent !== null
-    && unsent.quote === sentDraft.anchor.quote
-    && unsent.text === sentDraft.text;
+    && sentId !== undefined
+    && unsent.draftId === sentId
+    && unsent.text === sentDraft.text
+    && unsent.anchorKey === commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
   return { closeCurrentDraft, clearUnsent };
 }

@@ -40,6 +40,7 @@ import { PageCommentCard } from "./page-comment-card";
 const DRAFT_COMMENT_ID = "__page_comment_draft__";
 
 export interface PageInlineCommentDraft {
+  readonly draftId?: number;
   readonly blockId: string;
   readonly anchor: { readonly quote: string; readonly from: unknown; readonly to: unknown };
   readonly text: string;
