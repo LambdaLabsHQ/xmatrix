@@ -18,7 +18,7 @@ import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import type { PlacedMemoryCursor } from "./channel-attention-projection";
-import { assignFlowLinkedMemoryEntries } from "./flow-linked-memory-model";
+import { assignFlowLinkedMemoryEntries, groupFlowMemoryTrailItems } from "./flow-linked-memory-model";
 import { InlineRowPreview } from "./inline-row-preview";
 import { MemoryActivityBadge } from "./memory-activity-badge";
 import {
@@ -474,7 +474,12 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
           onClick={() => onUnlink(item.pageId)}
           className={actionClass(
             { variant: "quiet", size: "icon-sm" },
-            "-mr-1.5 cursor-pointer text-muted-foreground opacity-70 hover:text-foreground hover:opacity-100",
+            cn(
+              "-mr-1.5 cursor-pointer text-muted-foreground transition-opacity hover:text-foreground hover:opacity-100",
+              item.activity === "read"
+                ? "opacity-25 group-hover/ref:opacity-85 focus-visible:opacity-100 pointer-coarse:opacity-65"
+                : "opacity-70",
+            ),
           )}
         >
           <X className="size-3.5" aria-hidden="true" />
@@ -484,11 +489,91 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
   );
 });
 
+const CompactMemoryReadGroup = memo(function CompactMemoryReadGroup({
+  items,
+  readers,
+  channelId,
+  messageId,
+  onUnlink,
+  unlinkPending,
+}: {
+  readonly items: readonly ProjectedMemoryTrailItem[];
+  readonly readers: readonly { readonly id: string; readonly label: string }[];
+  readonly channelId: string;
+  readonly messageId?: string;
+  readonly onUnlink?: (pageId: string) => void;
+  readonly unlinkPending?: boolean;
+}) {
+  const scope = usePageReferenceScope();
+  if (!scope || items.length === 0) return null;
+  const opening = messageId ? { from: { channelId, messageId } } : undefined;
+
+  return (
+    <div
+      data-testid="flow-linked-memory-read-group"
+      data-memory-activity="read"
+      onClick={(event) => event.stopPropagation()}
+      className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_11%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2 md:px-4"
+    >
+      <div className="flex shrink-0 items-center gap-1.5">
+        <MemoryActivityBadge
+          activity="read"
+          readers={readers.length > 0 ? readers : undefined}
+          testId="flow-linked-memory-badge"
+        />
+        <span className="text-[11.5px] font-medium tabular-nums text-muted-foreground/85">
+          {items.length} pages
+        </span>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        {items.map((item) => {
+          const displayTitle = sanitizePageTitle(item.pageTitle) ?? "Memory";
+          return (
+            <span
+              key={item.key}
+              data-testid="flow-linked-memory-ref"
+              data-page-id={item.pageId}
+              data-memory-activity={item.activity}
+              className="group/chip inline-flex max-w-full items-center gap-1 rounded-[7px] bg-[color-mix(in_oklch,var(--foreground)_5%,var(--app-panel-paper,var(--background)))] py-0.5 pr-1.5 pl-2 text-[12.5px] font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))]"
+            >
+              <button
+                type="button"
+                onClick={() => scope.onOpenPage(item.pageId, null, opening)}
+                className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <span className="truncate">{displayTitle}</span>
+                <ArrowUpRight
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-muted-foreground/75 transition-colors group-hover/chip:text-foreground"
+                />
+              </button>
+              {onUnlink ? (
+                <button
+                  type="button"
+                  data-testid="flow-linked-memory-unlink"
+                  title={`Unlink ${displayTitle} from this flow`}
+                  aria-label={`Unlink ${displayTitle}`}
+                  disabled={unlinkPending}
+                  onClick={() => onUnlink(item.pageId)}
+                  className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/chip:opacity-80 focus-visible:opacity-100 pointer-coarse:opacity-65"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              ) : null}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 /**
  * Renders linked/read Memory pages directly inside the Flow document stream:
  * - Cursor-trail section visits (`blockId !== ""`) embed live WYSIWYG `MemoryLiveBlockWindow` slices
  *   with active Agent cursor pills when the Agent is focused there.
- * - Whole-page trail reads/links (`blockId === ""`) render compact flat-paper reference slips.
+ * - Consecutive whole-page trail reads (`>= 2`) collapse into one compact flat-paper digest strip.
+ * - Single whole-page trail reads/links (`blockId === ""`) render compact flat-paper reference slips.
  * - Secondary `outline` / `injected` visits render compact context chips without inflating the Flow.
  */
 export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
@@ -520,6 +605,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
     return null;
   }
 
+  const groupedTrailSlots = groupFlowMemoryTrailItems(trailItems);
   const sectionEntries = legacyEntries.filter((entry) => entry.blockId.trim().length > 0);
   const wholePageEntries = legacyEntries.filter((entry) => entry.blockId.trim().length === 0);
   const opening = messageId ? { from: { channelId, messageId } } : undefined;
@@ -529,16 +615,28 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
       data-testid="flow-linked-memory"
       className={cn("mt-2 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2", className)}
     >
-      {trailItems.map((item) => (
-        <TrailMemoryEntryCard
-          key={item.key}
-          item={item}
-          channelId={channelId}
-          messageId={messageId}
-          canWriteFlow={canWriteFlow}
-          onUnlink={(pageId) => unlink.mutate(pageId)}
-          unlinkPending={unlink.isPending}
-        />
+      {groupedTrailSlots.map((slot) => (
+        slot.kind === "read-group" ? (
+          <CompactMemoryReadGroup
+            key={slot.key}
+            items={slot.items}
+            readers={slot.readers}
+            channelId={channelId}
+            messageId={messageId}
+            onUnlink={(pageId) => unlink.mutate(pageId)}
+            unlinkPending={unlink.isPending}
+          />
+        ) : (
+          <TrailMemoryEntryCard
+            key={slot.item.key}
+            item={slot.item}
+            channelId={channelId}
+            messageId={messageId}
+            canWriteFlow={canWriteFlow}
+            onUnlink={(pageId) => unlink.mutate(pageId)}
+            unlinkPending={unlink.isPending}
+          />
+        )
       ))}
       {sectionEntries.map((entry) => (
         <MemoryLiveBlockWindow
