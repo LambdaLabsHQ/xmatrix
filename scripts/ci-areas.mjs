@@ -177,7 +177,8 @@ export function affectedPartitions(changedFiles) {
     hubDeployPolicy ||
     touches(files, "packages/hub", "packages/core-mbt", "packages/db", "packages/protocol",
       "packages/cli-rs/crates/core/prompts", "scripts/run-auto-routing-repro.mjs", "scripts/verify-moonbit.mjs",
-      "scripts/ci-budget.mjs", "scripts/ci-budgets.json");
+      "scripts/ci-budget.mjs", "scripts/ci-budgets.json",
+      ".github/actions/hub-caches-restore", ".github/actions/hub-caches-save");
   const desktop =
     rootShared ||
     setupPnpmAction ||
