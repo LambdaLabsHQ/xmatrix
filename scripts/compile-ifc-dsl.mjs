@@ -20,14 +20,17 @@
  * structs, reducers, and Z3 `proof_ensure` Goguen-Meseguer inductive trace
  * non-interference lemmas.
  */
-import fs from "node:fs";
-import path from "node:path";
-import process from "node:process";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { argv, exit } from "node:process";
 import { fileURLToPath } from "node:url";
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DEFAULT_SRC = path.join(rootDir, "packages/core-mbt/ifc/unidirectional_doc.ifc");
-const DEFAULT_OUT = path.join(rootDir, "packages/core-mbt/mbt/unidirectional_ifc_generated.mbt");
+const fs = { readFileSync, writeFileSync, existsSync };
+const path = { dirname, join, resolve };
+const process = { argv, exit };
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_SRC = join(repoRoot, "packages/core-mbt/ifc/unidirectional_doc.ifc");
+const DEFAULT_OUT = join(repoRoot, "packages/core-mbt/mbt/unidirectional_ifc_generated.mbt");
 
 export const LEVEL_RANK = Object.freeze({ L0: 0, L1: 1, L2: 2, L3: 3 });
 const RANK_TO_LEVEL = Object.freeze(["L0", "L1", "L2", "L3"]);

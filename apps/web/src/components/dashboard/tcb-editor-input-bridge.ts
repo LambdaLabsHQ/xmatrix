@@ -21,14 +21,19 @@ import { Plugin, PluginKey, TextSelection, type Command, type Transaction } from
 import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import { ifcResolveAnchorDecision } from "@xmatrix/core-mbt";
 import {
+  applySemanticInsertWithLedger,
+  createInitialIfcDocState,
   createInitialImeEnvelopeState,
   planPinnedCompletion,
   reduceImeEnvelope,
+  stepUnidirectionalKernel,
   type ImeEffect,
   type ImeEnvelopeState,
   type LiveTokenPinInput,
   type PinnedCompletionPlan,
+  type SettledOpEntry,
 } from "./tcb-editor-pure-reducers";
 
 // Module-private capability seal: external React/completion/preview code CANNOT
@@ -76,8 +81,6 @@ type TokenPinMeta =
 
 export const tcbTokenPinPluginKey = new PluginKey<PinnedTokenAnchor | null>("xmatrixTcbTokenPin");
 
-let nextTokenPinSeq = 1;
-
 /**
  * ProseMirror plugin maintaining a live transaction-mapped `LiveTokenPin` anchor.
  * Tracks every document mutation via `tr.mapping.mapResult` so:
@@ -87,6 +90,7 @@ let nextTokenPinSeq = 1;
  *     ORIGINAL token span rather than hijacking the newly prepended token.
  */
 export function createTcbTokenPinPlugin(): Plugin<PinnedTokenAnchor | null> {
+  let nextTokenPinSeq = 1;
   return new Plugin<PinnedTokenAnchor | null>({
     key: tcbTokenPinPluginKey,
     state: {
@@ -599,6 +603,14 @@ export interface TrustedDomEnvelope {
   readonly preEditText: string;
   readonly selectionStart: number;
   readonly selectionEnd: number;
+  readonly anchorOrphaned: boolean;
+}
+
+export interface OrphanedPendingInput {
+  readonly text: string;
+  readonly txToken: number;
+  readonly sessionId?: number;
+  readonly reason: "anchor_deleted";
 }
 
 export interface DomBridgeCallbacks {
@@ -607,12 +619,14 @@ export interface DomBridgeCallbacks {
   readonly applyHistoryIntent: (direction: "undo" | "redo") => void;
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
+  readonly onOrphanedPending?: (entry: OrphanedPendingInput) => void;
   readonly onImeEffect?: (effect: ImeEffect) => void;
 }
 
 export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
   readonly getPendingInputIdentity: () => TcbInputIdentity | null;
+  readonly getOrphanedPending: () => readonly OrphanedPendingInput[];
   readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
@@ -623,29 +637,102 @@ export interface DomEnvelopeController {
   readonly destroy: () => void;
 }
 
-let nextDomTxToken = 1;
+function assessUnrelatedAnchorConflict(
+  tr: Transaction,
+  prevFrom: number,
+  prevTo: number,
+): {
+  readonly anchorItemLive: boolean;
+  readonly targetSpanOverlapped: boolean;
+  readonly decision: "apply_at_anchor" | "orphaned_pending";
+  readonly from: number;
+  readonly to: number;
+} {
+  const prevDoc = tr.docs[0];
+  const isNonEmptySelection = prevFrom < prevTo;
+  const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, prevFrom, isNonEmptySelection);
+  const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, prevTo, false);
+  const startRes = tr.mapping.mapResult(oldPmFrom, 1);
+  const endRes = tr.mapping.mapResult(oldPmTo, -1);
 
-/**
- * Thin imperative DOM adapter: captures browser events on `dom`, delegates EVERY
- * decision to the pure reducer `reduceImeEnvelope`, tracks exact transaction-level
- * application tokens (`txToken`) and IME session update sequences (`imeSessionId`,
- * `imeUpdateSeq`) for idempotent dedup (never peeking at adjacent characters), and
- * detects mid-input DOM tampering so rogue DOM mutations never enter `NativeInput`
- * while real user keystrokes/IME text remain preserved.
- */
+  let anchorItemLive = true;
+  let targetSpanOverlapped = false;
+  if (isNonEmptySelection) {
+    if (startRes.deleted || endRes.deleted || startRes.pos >= endRes.pos) {
+      anchorItemLive = false;
+      targetSpanOverlapped = true;
+    } else {
+      const prevSlice = prevDoc.textBetween(oldPmFrom, oldPmTo, "\n", "\n");
+      const nextSlice = tr.doc.textBetween(startRes.pos, endRes.pos, "\n", "\n");
+      if (nextSlice !== prevSlice) {
+        targetSpanOverlapped = true;
+      }
+    }
+  } else {
+    const leftRes = tr.mapping.mapResult(oldPmFrom, -1);
+    if (startRes.deleted && leftRes.deleted) {
+      anchorItemLive = false;
+      targetSpanOverlapped = true;
+    }
+  }
+
+  const verdict = ifcResolveAnchorDecision({
+    predecessorDiscarded: false,
+    anchorItemLive,
+    hasCausalDiff: true,
+    contextUniqueAndMatched: anchorItemLive && !targetSpanOverlapped,
+    targetSpanOverlapped,
+  });
+
+  const mappedFrom = flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
+  const mappedTo = Math.max(mappedFrom, flatTextOffsetOfProseMirrorPos(tr.doc, endRes.pos));
+  return {
+    anchorItemLive,
+    targetSpanOverlapped,
+    decision: verdict === "apply_at_anchor" ? "apply_at_anchor" : "orphaned_pending",
+    from: mappedFrom,
+    to: mappedTo,
+  };
+}
+
 export function attachTcbDomInputEnvelope(
   dom: HTMLElement,
   callbacks: DomBridgeCallbacks,
 ): DomEnvelopeController {
+  let nextDomTxToken = 1;
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
+  let kernelDocState = createInitialIfcDocState();
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
   let lastImeSessionTxToken: number | null = null;
   let imeCandidateUpdateSeq = 0;
   const appliedTxTokens = new Set<number>();
-  const imeAppliedUpdateSeqBySession = new Map<number, number>();
+  const settledLedger: SettledOpEntry[] = [];
+  const imeAppliedBySession = new Map<
+    number,
+    { readonly updateSeq: number; readonly from: number; readonly to: number }
+  >();
+  const orphanedPendingQueue: OrphanedPendingInput[] = [];
+
+  function recordOrphanedPending(entry: OrphanedPendingInput) {
+    orphanedPendingQueue.push(entry);
+    if (orphanedPendingQueue.length > 64) {
+      orphanedPendingQueue.shift();
+    }
+    callbacks.onOrphanedPending?.(entry);
+  }
 
   function recordAppliedToken(txToken: number) {
-    appliedTxTokens.add(txToken);
+    if (!appliedTxTokens.has(txToken)) {
+      appliedTxTokens.add(txToken);
+      settledLedger.push({
+        opId: `dom-tx-${txToken}`,
+        disposition: "applied",
+        appliedVersion: Number(kernelDocState.committedVersion) + 1,
+      });
+      if (settledLedger.length > 128) {
+        settledLedger.shift();
+      }
+    }
     if (appliedTxTokens.size > 128) {
       const oldest = appliedTxTokens.values().next().value;
       if (oldest !== undefined) appliedTxTokens.delete(oldest);
@@ -654,27 +741,37 @@ export function attachTcbDomInputEnvelope(
 
   function applyInsertOnce(from: number, to: number, text: string, txToken: number) {
     if (appliedTxTokens.has(txToken)) return;
+    const step = stepUnidirectionalKernel(kernelDocState, {
+      kind: "authored_op",
+      opBodyHash: BigInt(text.length + txToken * 31),
+      opCommitNow: true,
+    });
+    kernelDocState = step.next;
+    if (step.writePlanKind !== "atomic_commit_plan") return;
     recordAppliedToken(txToken);
     callbacks.applyTrustedInsert(from, to, text, txToken);
   }
 
-  function transitionImeState(nextState: ImeEnvelopeState) {
+  function transitionImeState(nextState: ImeEnvelopeState, alreadyCountedCandidate?: string) {
     const prevSessionId = imeState.core.sessionId;
-    const prevCandidate = imeState.candidateText;
+    const prevCandidate = alreadyCountedCandidate ?? imeState.candidateText;
     imeState = nextState;
     if (imeState.core.phase === "idle") {
       imeCandidateUpdateSeq = 0;
+      lastImeSessionTxToken = null;
       return;
     }
     if (imeState.core.sessionId !== prevSessionId) {
       imeCandidateUpdateSeq = imeState.candidateText.length > 0 ? 1 : 0;
-      if (lastImeSessionTxToken === null) {
-        lastImeSessionTxToken = nextDomTxToken++;
-      }
+      // Allocate a fresh per-update token for this new session/candidate.
+      lastImeSessionTxToken = nextDomTxToken++;
       return;
     }
     if (imeState.candidateText.length > 0 && imeState.candidateText !== prevCandidate) {
       imeCandidateUpdateSeq += 1;
+      // Every distinct candidate update gets its OWN `txToken` so an earlier natively-applied
+      // candidate (e.g. `zi`, seq=1) NEVER blocks fallback insertion of a later candidate (`字`, seq=2).
+      lastImeSessionTxToken = nextDomTxToken++;
     }
   }
 
@@ -686,14 +783,27 @@ export function attachTcbDomInputEnvelope(
         // Deduplicate ONLY when a real ProseMirror transaction carrying our unforgeable
         // `(imeSessionId, imeUpdateSeq)` identity already wrote this exact candidate update
         // into `EditorState` — NEVER by inspecting adjacent text characters!
-        const appliedSeq = imeAppliedUpdateSeqBySession.get(effect.sessionId);
+        const applied = imeAppliedBySession.get(effect.sessionId);
         const alreadyAppliedExactCandidate =
-          appliedSeq !== undefined && appliedSeq > 0 && appliedSeq === imeCandidateUpdateSeq;
+          applied !== undefined && applied.updateSeq > 0 && applied.updateSeq === imeCandidateUpdateSeq;
         if (!alreadyAppliedExactCandidate) {
-          applyInsertOnce(effect.from, effect.to, effect.text, txToken);
+          // If an earlier candidate of this same session (e.g. `zi`) was already applied natively
+          // into `EditorState`, replace THAT exact applied span so `prefixzi` becomes `prefix字`.
+          const replaceFrom = applied ? applied.from : effect.from;
+          const replaceTo = applied ? applied.to : effect.to;
+          applyInsertOnce(replaceFrom, replaceTo, effect.text, txToken);
         } else {
           recordAppliedToken(txToken);
         }
+      } else if (effect.kind === "emit_orphaned_pending") {
+        const txToken = lastImeSessionTxToken ?? nextDomTxToken++;
+        lastImeSessionTxToken = null;
+        recordOrphanedPending({
+          text: effect.text,
+          txToken,
+          sessionId: effect.sessionId,
+          reason: effect.reason,
+        });
       } else if (effect.kind === "emit_history_intent") {
         callbacks.applyHistoryIntent(effect.direction);
       }
@@ -769,8 +879,11 @@ export function attachTcbDomInputEnvelope(
     const sel = currentSelectionOffsets();
     const text = e.data ?? "";
     const kind = text.length === 0 ? "composition_cancel" : "composition_end";
+    let countedCandidate: string | undefined;
     if (kind === "composition_end" && text.length > 0 && text !== imeState.candidateText) {
       imeCandidateUpdateSeq += 1;
+      lastImeSessionTxToken = nextDomTxToken++;
+      countedCandidate = text;
     }
     const res = reduceImeEnvelope(imeState, {
       kind,
@@ -781,7 +894,7 @@ export function attachTcbDomInputEnvelope(
       targetTo: sel.to,
     });
     runEffects(res.effects);
-    transitionImeState(res.next);
+    transitionImeState(res.next, countedCandidate);
   };
 
   const onBeforeInput = (e: InputEvent) => {
@@ -855,6 +968,7 @@ export function attachTcbDomInputEnvelope(
         preEditText: callbacks.readAuthoritativeText(),
         selectionStart: sel.from,
         selectionEnd: sel.to,
+        anchorOrphaned: false,
       };
       lastTrustedEnvelope = captured;
     } else {
@@ -943,6 +1057,7 @@ export function attachTcbDomInputEnvelope(
 
   return {
     getImeState: () => imeState,
+    getOrphanedPending: () => [...orphanedPendingQueue],
     getPendingInputIdentity() {
       if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
         return {
@@ -965,27 +1080,49 @@ export function attachTcbDomInputEnvelope(
         if (tr.docChanged && tr.docs.length > 0) {
           const prevDoc = tr.docs[0];
           if (lastTrustedEnvelope) {
-            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, lastTrustedEnvelope.selectionStart);
-            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, lastTrustedEnvelope.selectionEnd);
-            const newPmFrom = tr.mapping.map(oldPmFrom, 1);
-            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, -1));
+            const assessed = assessUnrelatedAnchorConflict(
+              tr,
+              lastTrustedEnvelope.selectionStart,
+              lastTrustedEnvelope.selectionEnd,
+            );
             lastTrustedEnvelope = {
               ...lastTrustedEnvelope,
               preEditText: tr.doc.textContent,
-              selectionStart: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
-              selectionEnd: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
+              selectionStart: assessed.from,
+              selectionEnd: assessed.to,
+              anchorOrphaned:
+                lastTrustedEnvelope.anchorOrphaned || assessed.decision !== "apply_at_anchor",
             };
           }
           if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
-            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, imeState.targetFrom);
-            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, imeState.targetTo);
-            const newPmFrom = tr.mapping.map(oldPmFrom, 1);
-            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, -1));
-            imeState = {
-              ...imeState,
-              targetFrom: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
-              targetTo: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
-            };
+            const assessed = assessUnrelatedAnchorConflict(
+              tr,
+              imeState.targetFrom,
+              imeState.targetTo,
+            );
+            const conflictRes = reduceImeEnvelope(imeState, {
+              kind: "anchor_conflict",
+              isTrusted: true,
+              isComposing: imeState.core.phase === "composing",
+              data: null,
+              targetFrom: assessed.from,
+              targetTo: assessed.to,
+              anchorItemLive: assessed.anchorItemLive,
+              targetSpanOverlapped: assessed.targetSpanOverlapped,
+            });
+            imeState = conflictRes.next;
+            const appliedSpan = imeAppliedBySession.get(imeState.core.sessionId);
+            if (appliedSpan) {
+              const spanPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, appliedSpan.from, appliedSpan.from < appliedSpan.to);
+              const spanPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, appliedSpan.to, false);
+              const mappedSpanFrom = tr.mapping.map(spanPmFrom, 1);
+              const mappedSpanTo = Math.max(mappedSpanFrom, tr.mapping.map(spanPmTo, -1));
+              imeAppliedBySession.set(imeState.core.sessionId, {
+                updateSeq: appliedSpan.updateSeq,
+                from: flatTextOffsetOfProseMirrorPos(tr.doc, mappedSpanFrom),
+                to: flatTextOffsetOfProseMirrorPos(tr.doc, mappedSpanTo),
+              });
+            }
           }
         }
         return;
@@ -998,13 +1135,29 @@ export function attachTcbDomInputEnvelope(
         }
       }
       if (idMeta.imeSessionId !== undefined && idMeta.imeUpdateSeq !== undefined && idMeta.imeUpdateSeq > 0) {
-        const prevSeq = imeAppliedUpdateSeqBySession.get(idMeta.imeSessionId) ?? 0;
-        if (idMeta.imeUpdateSeq > prevSeq) {
-          imeAppliedUpdateSeqBySession.set(idMeta.imeSessionId, idMeta.imeUpdateSeq);
+        const prevApplied = imeAppliedBySession.get(idMeta.imeSessionId);
+        if (!prevApplied || idMeta.imeUpdateSeq >= prevApplied.updateSeq) {
+          let nextFrom = prevApplied ? prevApplied.from : imeState.targetFrom;
+          let nextTo = prevApplied ? prevApplied.to : imeState.targetTo;
+          if (tr.docChanged && tr.docs.length > 0) {
+            const prevDoc = tr.docs[0];
+            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, nextFrom, nextFrom < nextTo);
+            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, nextTo, false);
+            // Expansion mapping: start sticks left (-1), end sticks right (+1) to enclose the applied candidate.
+            const newPmFrom = tr.mapping.map(oldPmFrom, -1);
+            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, 1));
+            nextFrom = flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom);
+            nextTo = flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo);
+          }
+          imeAppliedBySession.set(idMeta.imeSessionId, {
+            updateSeq: idMeta.imeUpdateSeq,
+            from: nextFrom,
+            to: nextTo,
+          });
         }
-        if (imeAppliedUpdateSeqBySession.size > 64) {
-          const oldest = imeAppliedUpdateSeqBySession.keys().next().value;
-          if (oldest !== undefined) imeAppliedUpdateSeqBySession.delete(oldest);
+        if (imeAppliedBySession.size > 64) {
+          const oldest = imeAppliedBySession.keys().next().value;
+          if (oldest !== undefined) imeAppliedBySession.delete(oldest);
         }
       }
     },
@@ -1013,6 +1166,20 @@ export function attachTcbDomInputEnvelope(
       const env = lastTrustedEnvelope;
       lastTrustedEnvelope = null;
       const authText = callbacks.readAuthoritativeText();
+
+      if (env && env.anchorOrphaned && !appliedTxTokens.has(env.txToken)) {
+        if (env.data) {
+          recordOrphanedPending({
+            text: env.data,
+            txToken: env.txToken,
+            reason: "anchor_deleted",
+          });
+        }
+        if (observedDomText !== authText) {
+          callbacks.reconcileDomFromAuthoritative(authText);
+        }
+        return { accepted: false, tampered: false, resultingText: authText };
+      }
 
       // If DOM already equals the authoritative editor document (e.g. after Undo/Backspace/normal
       // ProseMirror flush), there is zero DOM tamper and zero un-flushed text to replay!
@@ -1027,6 +1194,34 @@ export function attachTcbDomInputEnvelope(
       }
 
       const insertStr = env.data ?? "";
+      // Consult Z3-proved `OpId` ledger for pure insertions so already-settled txTokens
+      // stay permanently idempotent even if a later Undo erased the characters from `authText`.
+      if (env.selectionStart === env.selectionEnd) {
+        const ledgerCheck = applySemanticInsertWithLedger({
+          currentDoc: authText,
+          currentVersion: Number(kernelDocState.committedVersion),
+          settled: settledLedger,
+          op: {
+            opId: `dom-tx-${env.txToken}`,
+            clientSeq: env.txToken,
+            prevOpId: null,
+            dependsOnOpId: null,
+            basePos: env.selectionStart,
+            insertText: insertStr,
+            leftCtx: "",
+            rightCtx: "",
+            anchorItemLive: !env.anchorOrphaned,
+          },
+          remoteDiffsSinceBase: [],
+          hasCausalDiff: true,
+          targetSpanOverlapped: env.anchorOrphaned,
+          undoOccurredLater: false,
+        });
+        if (ledgerCheck.status === "idempotent_skip") {
+          callbacks.reconcileDomFromAuthoritative(authText);
+          return { accepted: true, tampered: false, resultingText: authText };
+        }
+      }
       const expectedText =
         env.preEditText.slice(0, env.selectionStart)
         + insertStr

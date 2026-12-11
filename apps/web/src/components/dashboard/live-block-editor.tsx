@@ -3643,10 +3643,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const selFrom = view.state.selection.from;
         const pmFrom = from === to && flatTextOffsetOfProseMirrorPos(view.state.doc, selFrom) === from
           ? selFrom
-          : proseMirrorPosOfFlatTextOffset(view.state.doc, from);
+          : proseMirrorPosOfFlatTextOffset(view.state.doc, from, from < to);
         const pmTo = to === from
           ? pmFrom
-          : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to));
+          : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to, false));
         view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo), { txToken }));
       },
       applyHistoryIntent: (dir) => {

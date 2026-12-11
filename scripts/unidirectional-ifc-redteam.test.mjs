@@ -635,100 +635,73 @@ test("OpId ledger: FIFO gap blocking, PG crash retry idempotency, post-Undo perm
   const { applySemanticInsertWithLedger } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
   );
+  const op1 = {
+    opId: "op-1",
+    clientSeq: 1,
+    prevOpId: null,
+    dependsOnOpId: null,
+    basePos: 1,
+    insertText: "L",
+    leftCtx: "a",
+    rightCtx: "bc",
+    anchorItemLive: true,
+  };
+  const op5 = {
+    opId: "op-5",
+    clientSeq: 5,
+    prevOpId: "op-4",
+    dependsOnOpId: "op-4",
+    basePos: 4,
+    insertText: " world",
+    leftCtx: "hello",
+    rightCtx: "",
+    anchorItemLive: true,
+  };
+  const runLedger = (overrides) =>
+    applySemanticInsertWithLedger({
+      currentDoc: "base",
+      currentVersion: 3,
+      settled: [],
+      op: op5,
+      remoteDiffsSinceBase: [],
+      hasCausalDiff: true,
+      targetSpanOverlapped: false,
+      undoOccurredLater: false,
+      ...overrides,
+    });
 
   // 1. Cross-base OT rebase: base "abc", local Insert(1, "L"), remote Insert(0, "x") -> "xaLbc" (NOT "xLabc"!)
-  const rebased = applySemanticInsertWithLedger({
+  const rebased = runLedger({
     currentDoc: "xabc",
     currentVersion: 2,
-    settled: [],
-    op: {
-      opId: "op-1",
-      clientSeq: 1,
-      prevOpId: null,
-      dependsOnOpId: null,
-      basePos: 1,
-      insertText: "L",
-      leftCtx: "a",
-      rightCtx: "bc",
-      anchorItemLive: true,
-    },
+    op: op1,
     remoteDiffsSinceBase: [{ pos: 0, text: "x" }],
-    hasCausalDiff: true,
-    targetSpanOverlapped: false,
-    undoOccurredLater: false,
   });
   assert.equal(rebased.status, "applied");
   assert.equal(rebased.nextDoc, "xaLbc");
 
   // 2. Crash recovery / retry of op-1 after PG commit (and even after a later Undo erased "L" from currentDoc!):
   //    op-1 stays permanently Applied and is NEVER replayed!
-  const retryAfterUndo = applySemanticInsertWithLedger({
+  const retryAfterUndo = runLedger({
     currentDoc: "xabc",
     currentVersion: 4,
     settled: rebased.nextSettled,
-    op: {
-      opId: "op-1",
-      clientSeq: 1,
-      prevOpId: null,
-      dependsOnOpId: null,
-      basePos: 1,
-      insertText: "L",
-      leftCtx: "a",
-      rightCtx: "bc",
-      anchorItemLive: true,
-    },
-    remoteDiffsSinceBase: [],
-    hasCausalDiff: true,
-    targetSpanOverlapped: false,
+    op: op1,
     undoOccurredLater: true,
   });
   assert.equal(retryAfterUndo.status, "idempotent_skip");
   assert.equal(retryAfterUndo.nextDoc, "xabc");
 
   // 3. Gapped frontier: op-4 rejected_needs_rebase -> op-5 MUST be blocked by FIFO (cannot skip op-4!)
-  const blockedFifo = applySemanticInsertWithLedger({
-    currentDoc: "base",
-    currentVersion: 3,
+  const blockedFifo = runLedger({
     settled: [{ opId: "op-4", disposition: "rejected_needs_rebase", appliedVersion: 0 }],
-    op: {
-      opId: "op-5",
-      clientSeq: 5,
-      prevOpId: "op-4",
-      dependsOnOpId: "op-4",
-      basePos: 4,
-      insertText: " world",
-      leftCtx: "hello",
-      rightCtx: "",
-      anchorItemLive: true,
-    },
-    remoteDiffsSinceBase: [],
-    hasCausalDiff: true,
-    targetSpanOverlapped: false,
-    undoOccurredLater: false,
   });
   assert.equal(blockedFifo.status, "blocked_fifo");
 
   // 4. User explicitly discards op-4 -> FIFO satisfied, yet op-5 depended on op-4's vanished anchor:
   //    MUST enter orphaned_pending preserving " world" verbatim, NEVER writing to nearest position!
-  const orphaned = applySemanticInsertWithLedger({
-    currentDoc: "base",
-    currentVersion: 3,
+  const orphaned = runLedger({
     settled: [{ opId: "op-4", disposition: "discarded_by_user", appliedVersion: 0 }],
-    op: {
-      opId: "op-5",
-      clientSeq: 5,
-      prevOpId: "op-4",
-      dependsOnOpId: "op-4",
-      basePos: 4,
-      insertText: " world",
-      leftCtx: "hello",
-      rightCtx: "",
-      anchorItemLive: true,
-    },
-    remoteDiffsSinceBase: [],
-    hasCausalDiff: true,
-    targetSpanOverlapped: false,
-    undoOccurredLater: false,
   });
   assert.equal(orphaned.status, "orphaned_pending");
   assert.equal(orphaned.nextDoc, "base");
@@ -739,8 +712,19 @@ test("OpId ledger: FIFO gap blocking, PG crash retry idempotency, post-Undo perm
 // 18. Real Chromium Browser Suite (IME 5-Case + DOM Tamper + filterTransaction)
 // ============================================================================
 
-test("Chromium real browser: IME 5-case (pre-saved dispatchEvent, iframe, programmatic blur, same-value update, confirm once) + mid-input DOM tamper", async () => {
+function getPlaywrightIfChromiumAvailable(t) {
   const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
+  const exe = pw.chromium.executablePath();
+  if (!exe || !fs.existsSync(exe)) {
+    t.skip("Playwright Chromium binary not installed in lightweight node-tests runner");
+    return null;
+  }
+  return pw;
+}
+
+test("Chromium real browser: IME 5-case (pre-saved dispatchEvent, iframe, programmatic blur, same-value update, confirm once) + mid-input DOM tamper", async (t) => {
+  const pw = getPlaywrightIfChromiumAvailable(t);
+  if (!pw) return;
   const { reduceImeEnvelope, createInitialImeEnvelopeState } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
   );
@@ -960,85 +944,48 @@ test("Real ProseMirror createTcbTokenPinPlugin tracks token identity across prep
   assert.equal(plan.verdict, "reject_deleted_item");
 });
 
-test("Multi-paragraph ProseMirror recovery maps flat text offset inside paragraph 2 without splitting into a new paragraph (Codex #68)", () => {
-  const { EditorState } = webRequire("prosemirror-state");
+function createSimplePmSchema() {
   const { Schema } = webRequire("prosemirror-model");
-  const {
-    createTcbInputGuardPlugin,
-    flatTextOffsetOfProseMirrorPos,
-    proseMirrorPosOfFlatTextOffset,
-    sealKernelTransaction,
-  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
-
-  const schema = new Schema({
+  return new Schema({
     nodes: {
       doc: { content: "paragraph+" },
-      paragraph: { content: "text*", toDOM: () => ["p", 0] },
+      paragraph: { content: "text*", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
       text: {},
     },
   });
-  let state = EditorState.create({
-    schema,
-    doc: schema.node("doc", null, [
-      schema.node("paragraph", null, [schema.text("abc")]),
-      schema.node("paragraph", null, [schema.text("xyz")]),
-    ]),
-    plugins: [createTcbInputGuardPlugin()],
-  });
+}
 
-  // Flat offset 4 = after 'x' in second paragraph ("abc" + "x"); ProseMirror pos MUST be 7, NOT 5 (boundary)!
-  const pmPos = proseMirrorPosOfFlatTextOffset(state.doc, 4);
-  assert.equal(pmPos, 7, "flat offset 4 in <p>abc</p><p>xyz</p> must map to PM pos 7 (after 'x'), never boundary 5");
-  assert.equal(flatTextOffsetOfProseMirrorPos(state.doc, 7), 4);
-
-  state = state.apply(sealKernelTransaction(state.tr.insertText("字", pmPos, pmPos)));
-  const paragraphs = [];
-  state.doc.forEach((child) => paragraphs.push(child.textContent));
-  assert.deepEqual(paragraphs, ["abc", "x字yz"], "must insert '字' after 'x' in paragraph 2 without creating a third paragraph");
-});
-
-test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while applying an already-applied transaction only once (Codex #70)", () => {
-  const { EditorState, TextSelection } = webRequire("prosemirror-state");
-  const { Schema } = webRequire("prosemirror-model");
-  const {
-    attachTcbDomInputEnvelope,
-    createTcbInputGuardPlugin,
-    flatTextOffsetOfProseMirrorPos,
-    proseMirrorPosOfFlatTextOffset,
-    sealKernelTransaction,
-  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
-
-  const schema = new Schema({
-    nodes: {
-      doc: { content: "paragraph+" },
-      paragraph: { content: "text*", toDOM: () => ["p", 0] },
-      text: {},
-    },
-  });
-  let state = EditorState.create({
-    schema,
-    doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("a字z")])]),
-    plugins: [createTcbInputGuardPlugin()],
-  });
-  // Caret at `a|字z` (ProseMirror pos 2 -> flat offset 1)
-  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
-
+function createFakeDom(getDocText, getSelectionOffsets) {
   const listeners = new Map();
   const fakeDom = {
-    textContent: "a字z",
-    contains: () => true,
+    textContent: getDocText(),
+    contains: () => Boolean(getSelectionOffsets),
     ownerDocument: {
       defaultView: {
-        getSelection: () => ({
-          rangeCount: 1,
-          getRangeAt: () => ({ startContainer: {}, startOffset: 1, endContainer: {}, endOffset: 1 }),
-        }),
+        getSelection: () => {
+          if (!getSelectionOffsets) return { rangeCount: 0 };
+          const sel = getSelectionOffsets();
+          return {
+            rangeCount: 1,
+            getRangeAt: () => ({
+              startContainer: fakeDom,
+              startOffset: sel.from,
+              endContainer: fakeDom,
+              endOffset: sel.to,
+            }),
+          };
+        },
       },
-      createRange: () => ({
-        selectNodeContents: () => {},
-        setEnd: () => {},
-        toString: () => "a",
-      }),
+      createRange: () => {
+        let endOff = 0;
+        return {
+          selectNodeContents: () => {},
+          setEnd: (_node, off) => {
+            endOff = off;
+          },
+          toString: () => getDocText().slice(0, endOff),
+        };
+      },
       addEventListener: () => {},
       removeEventListener: () => {},
     },
@@ -1049,246 +996,262 @@ test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while
       listeners.delete(type);
     },
   };
+  return { fakeDom, listeners };
+}
 
+function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFlat, options = {}) {
+  const { EditorState, TextSelection } = webRequire("prosemirror-state");
+  const { ySyncPluginKey } = webRequire("y-prosemirror");
+  const bridge = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+  const schema = createSimplePmSchema();
+  const doc = schema.node("doc", null, [schema.node("paragraph", null, [schema.text(initialText)])]);
+  const pmFrom = bridge.proseMirrorPosOfFlatTextOffset(doc, selFromFlat, selFromFlat < selToFlat);
+  const pmTo = bridge.proseMirrorPosOfFlatTextOffset(doc, selToFlat, false);
+  let state = EditorState.create({
+    schema,
+    doc,
+    selection: TextSelection.create(doc, pmFrom, pmTo),
+    plugins: options.withGuard ? [bridge.createTcbInputGuardPlugin()] : [],
+  });
   let applyCount = 0;
-  const ctrl = attachTcbDomInputEnvelope(fakeDom, {
+  const imeEffects = [];
+  const orphaned = [];
+  const { fakeDom, listeners } = createFakeDom(
+    () => state.doc.textContent,
+    () => ({
+      from: bridge.flatTextOffsetOfProseMirrorPos(state.doc, state.selection.from),
+      to: bridge.flatTextOffsetOfProseMirrorPos(state.doc, state.selection.to),
+    }),
+  );
+  const ctrl = bridge.attachTcbDomInputEnvelope(fakeDom, {
     readAuthoritativeText: () => state.doc.textContent,
-    applyTrustedInsert(from, to, text) {
+    applyTrustedInsert(from, to, text, txToken) {
       applyCount += 1;
-      const selFrom = state.selection.from;
-      const pmFrom = from === to && flatTextOffsetOfProseMirrorPos(state.doc, selFrom) === from
-        ? selFrom
-        : proseMirrorPosOfFlatTextOffset(state.doc, from);
-      const pmTo = to === from ? pmFrom : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(state.doc, to));
-      state = state.apply(sealKernelTransaction(state.tr.insertText(text, pmFrom, pmTo)));
+      const pFrom = bridge.proseMirrorPosOfFlatTextOffset(state.doc, from, from < to);
+      const pTo = to === from ? pFrom : Math.max(pFrom, bridge.proseMirrorPosOfFlatTextOffset(state.doc, to, false));
+      const tr = bridge.sealKernelTransaction(state.tr.insertText(text, pFrom, pTo), { txToken });
+      state = state.apply(tr);
+      ctrl.markTransactionApplied(tr);
       fakeDom.textContent = state.doc.textContent;
     },
     applyHistoryIntent: () => {},
     reconcileDomFromAuthoritative(t) {
       fakeDom.textContent = t;
     },
+    onOrphanedPending(entry) {
+      orphaned.push(entry);
+    },
+    onImeEffect(e) {
+      imeEffects.push(e);
+    },
+  });
+  return {
+    bridge,
+    ySyncPluginKey,
+    getState: () => state,
+    getApplyCount: () => applyCount,
+    applyTr(tr) {
+      state = state.apply(tr);
+      ctrl.markTransactionApplied(tr);
+      fakeDom.textContent = state.doc.textContent;
+    },
+    applyRemote(mutate) {
+      const tr = mutate(state.tr).setMeta(ySyncPluginKey, {
+        isChangeOrigin: true,
+        isUndoRedoOperation: false,
+      });
+      state = state.apply(tr);
+      ctrl.markTransactionApplied(tr);
+      fakeDom.textContent = state.doc.textContent;
+    },
+    fireBeforeInput(inputType, data, isComposing = false) {
+      listeners.get("beforeinput")({
+        isTrusted: true,
+        isComposing,
+        inputType,
+        data,
+        cancelable: !isComposing,
+        preventDefault: () => {},
+      });
+    },
+    fireCompositionStart(data = "") {
+      listeners.get("compositionstart")({ isTrusted: true, data });
+    },
+    fireCompositionEnd(data, isTrusted = true) {
+      listeners.get("compositionend")({ isTrusted, data });
+    },
+    fakeDom,
+    ctrl,
+    imeEffects,
+    orphaned,
+  };
+}
+
+test("Multi-paragraph ProseMirror recovery maps flat text offset inside paragraph 2 without splitting into a new paragraph (Codex #68)", () => {
+  const { EditorState } = webRequire("prosemirror-state");
+  const bridge = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+  const schema = createSimplePmSchema();
+  let state = EditorState.create({
+    schema,
+    doc: schema.node("doc", null, [
+      schema.node("paragraph", null, [schema.text("abc")]),
+      schema.node("paragraph", null, [schema.text("xyz")]),
+    ]),
+    plugins: [bridge.createTcbInputGuardPlugin()],
   });
 
+  // Flat offset 4 = after 'x' in second paragraph ("abc" + "x"); ProseMirror pos MUST be 7, NOT 5 (boundary)!
+  const pmPos = bridge.proseMirrorPosOfFlatTextOffset(state.doc, 4);
+  assert.equal(pmPos, 7, "flat offset 4 in <p>abc</p><p>xyz</p> must map to PM pos 7 (after 'x'), never boundary 5");
+  assert.equal(bridge.flatTextOffsetOfProseMirrorPos(state.doc, 7), 4);
+
+  state = state.apply(bridge.sealKernelTransaction(state.tr.insertText("字", pmPos, pmPos)));
+  const paragraphs = [];
+  state.doc.forEach((child) => paragraphs.push(child.textContent));
+  assert.deepEqual(paragraphs, ["abc", "x字yz"], "must insert '字' after 'x' in paragraph 2 without creating a third paragraph");
+});
+
+test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while applying an already-applied transaction only once (Codex #70)", () => {
+  const h = createPmEnvelopeHarness("a字z", 1, 1, { withGuard: true });
+
   // Case A: Unapplied duplicate char '字' at `a|字z` MUST be inserted -> `a字字z` (NOT skipped because right char is also '字'!)
-  listeners.get("beforeinput")({
-    isTrusted: true,
-    isComposing: false,
-    inputType: "insertText",
-    data: "字",
-    cancelable: true,
-    preventDefault: () => {},
-  });
-  fakeDom.textContent = "a字字z";
-  const res1 = ctrl.verifyDomBatchOrRecover(fakeDom.textContent);
+  h.fireBeforeInput("insertText", "字", false);
+  h.fakeDom.textContent = "a字字z";
+  const res1 = h.ctrl.verifyDomBatchOrRecover(h.fakeDom.textContent);
   assert.equal(res1.accepted, true);
-  assert.equal(state.doc.textContent, "a字字z", "duplicate char '字' at a|字z must produce a字字z");
-  assert.equal(applyCount, 1);
+  assert.equal(h.getState().doc.textContent, "a字字z", "duplicate char '字' at a|字z must produce a字字z");
+  assert.equal(h.getApplyCount(), 1);
 
   // Case B: Next '字' IS already applied by ProseMirror (`dispatchTransaction` calls `markTransactionApplied(tr)`
   //         carrying the exact pending input identity) -> subsequent recovery call MUST NOT apply a second time!
-  listeners.get("beforeinput")({
-    isTrusted: true,
-    isComposing: false,
-    inputType: "insertText",
-    data: "字",
-    cancelable: true,
-    preventDefault: () => {},
-  });
-  const pendingId = ctrl.getPendingInputIdentity();
+  h.fireBeforeInput("insertText", "字", false);
+  const pendingId = h.ctrl.getPendingInputIdentity();
   assert.ok(pendingId && pendingId.txToken !== undefined, "pending input must carry a concrete txToken");
-  const appliedTr = sealKernelTransaction(state.tr.insertText("字", 2, 2), pendingId);
-  state = state.apply(appliedTr);
-  fakeDom.textContent = state.doc.textContent;
-  ctrl.markTransactionApplied(appliedTr);
-  const res2 = ctrl.verifyDomBatchOrRecover(fakeDom.textContent);
+  h.applyTr(h.bridge.sealKernelTransaction(h.getState().tr.insertText("字", 2, 2), pendingId));
+  const res2 = h.ctrl.verifyDomBatchOrRecover(h.fakeDom.textContent);
   assert.equal(res2.accepted, true);
-  assert.equal(state.doc.textContent, "a字字字z", "already-applied transaction must apply exactly once");
-  assert.equal(applyCount, 1, "already-applied transaction must not re-enter applyTrustedInsert");
-  ctrl.destroy();
+  assert.equal(h.getState().doc.textContent, "a字字字z", "already-applied transaction must apply exactly once");
+  assert.equal(h.getApplyCount(), 1, "already-applied transaction must not re-enter applyTrustedInsert");
+  h.ctrl.destroy();
 });
 
 test("Concurrent unrelated ProseMirror / remote Yjs transactions NEVER falsely confirm local IME candidates or pending inputs (#74)", () => {
-  const {
-    attachTcbDomInputEnvelope,
-    flatTextOffsetOfProseMirrorPos,
-    proseMirrorPosOfFlatTextOffset,
-    sealKernelTransaction,
-  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
-  const { EditorState, TextSelection } = require(
-    path.join(rootDir, "apps/web/node_modules/prosemirror-state"),
-  );
-  const { Schema } = require(
-    path.join(rootDir, "apps/web/node_modules/prosemirror-model"),
-  );
-  const { ySyncPluginKey } = require(
-    path.join(rootDir, "apps/web/node_modules/y-prosemirror"),
-  );
-
-  const schema = new Schema({
-    nodes: {
-      doc: { content: "paragraph+" },
-      paragraph: { content: "text*", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
-      text: {},
-    },
-  });
-
-  function makeHarness(initialText, caretFlatOffset) {
-    const doc = schema.node("doc", null, [schema.node("paragraph", null, [schema.text(initialText)])]);
-    const caretPm = proseMirrorPosOfFlatTextOffset(doc, caretFlatOffset);
-    let state = EditorState.create({
-      schema,
-      doc,
-      selection: TextSelection.create(doc, caretPm),
-    });
-    const listeners = new Map();
-    const fakeDom = {
-      textContent: state.doc.textContent,
-      contains: () => true,
-      ownerDocument: {
-        defaultView: {
-          getSelection: () => ({
-            rangeCount: 1,
-            getRangeAt: () => ({
-              startContainer: fakeDom,
-              startOffset: flatTextOffsetOfProseMirrorPos(state.doc, state.selection.from),
-              endContainer: fakeDom,
-              endOffset: flatTextOffsetOfProseMirrorPos(state.doc, state.selection.to),
-            }),
-          }),
-        },
-        createRange: () => {
-          let endOff = 0;
-          return {
-            selectNodeContents: () => {},
-            setEnd: (_node, off) => {
-              endOff = off;
-            },
-            toString: () => state.doc.textContent.slice(0, endOff),
-          };
-        },
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      },
-      addEventListener(type, fn) {
-        listeners.set(type, fn);
-      },
-      removeEventListener(type) {
-        listeners.delete(type);
-      },
-    };
-    const ctrl = attachTcbDomInputEnvelope(fakeDom, {
-      readAuthoritativeText: () => state.doc.textContent,
-      applyTrustedInsert(from, to, text, txToken) {
-        const pmFrom = proseMirrorPosOfFlatTextOffset(state.doc, from);
-        const pmTo = to === from ? pmFrom : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(state.doc, to));
-        const tr = sealKernelTransaction(state.tr.insertText(text, pmFrom, pmTo), { txToken });
-        state = state.apply(tr);
-        ctrl.markTransactionApplied(tr);
-        fakeDom.textContent = state.doc.textContent;
-      },
-      applyHistoryIntent: () => {},
-      reconcileDomFromAuthoritative(t) {
-        fakeDom.textContent = t;
-      },
-    });
-    return {
-      getState: () => state,
-      applyUnrelated: (tr) => {
-        state = state.apply(tr);
-        ctrl.markTransactionApplied(tr);
-        fakeDom.textContent = state.doc.textContent;
-      },
-      listeners,
-      fakeDom,
-      ctrl,
-    };
-  }
-
-  // Subcase A (#74 exact counterexample):
-  // Doc is `prefix｜字`. Local IME composes another `字` at caret (offset 6).
-  // Before ProseMirror applies composition, an unrelated transaction appends `.` at the end (`prefix字.`).
-  // Unrelated tx MUST NOT consume the IME candidate even though right-of-caret already has `字`.
-  // On confirm, doc MUST become `prefix字字.`!
+  // Subcase A (#74 exact counterexample): `prefix｜字` + unrelated `.` at end during IME `字` -> `prefix字字.`
   {
-    const h = makeHarness("prefix字", 6);
-    h.listeners.get("compositionstart")({ isTrusted: true, data: "" });
-    h.listeners.get("beforeinput")({
-      isTrusted: true,
-      isComposing: true,
-      inputType: "insertCompositionText",
-      data: "字",
-      cancelable: false,
-      preventDefault: () => {},
-    });
-    const endPos = proseMirrorPosOfFlatTextOffset(h.getState().doc, h.getState().doc.textContent.length);
-    const unrelatedDotTr = sealKernelTransaction(h.getState().tr.insertText(".", endPos, endPos));
-    h.applyUnrelated(unrelatedDotTr);
+    const h = createPmEnvelopeHarness("prefix字", 6);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "字", true);
+    const endPos = h.bridge.proseMirrorPosOfFlatTextOffset(h.getState().doc, h.getState().doc.textContent.length);
+    h.applyTr(h.bridge.sealKernelTransaction(h.getState().tr.insertText(".", endPos, endPos)));
     assert.equal(h.getState().doc.textContent, "prefix字.");
-
-    h.listeners.get("compositionend")({ isTrusted: true, data: "字" });
-    assert.equal(
-      h.getState().doc.textContent,
-      "prefix字字.",
-      "unrelated trailing edit must NOT falsely mark local IME candidate as applied",
-    );
+    h.fireCompositionEnd("字", true);
+    assert.equal(h.getState().doc.textContent, "prefix字字.");
     h.ctrl.destroy();
   }
 
-  // Subcase B: Concurrent remote Yjs edit prepends `R` at start while IME composes `字` at `prefix｜字`.
-  // Confirm must rebase through `tr.mapping` and produce `Rprefix字字` (neither lost nor mispositioned).
+  // Subcase B: Concurrent remote Yjs edit prepends `R` at start while IME composes `字` at `prefix｜字` -> `Rprefix字字`
   {
-    const h = makeHarness("prefix字", 6);
-    h.listeners.get("compositionstart")({ isTrusted: true, data: "" });
-    h.listeners.get("beforeinput")({
-      isTrusted: true,
-      isComposing: true,
-      inputType: "insertCompositionText",
-      data: "字",
-      cancelable: false,
-      preventDefault: () => {},
-    });
-    const remoteTr = h.getState().tr
-      .insertText("R", 1, 1)
-      .setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: false });
-    h.applyUnrelated(remoteTr);
+    const h = createPmEnvelopeHarness("prefix字", 6);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "字", true);
+    h.applyRemote((tr) => tr.insertText("R", 1, 1));
     assert.equal(h.getState().doc.textContent, "Rprefix字");
-
-    h.listeners.get("compositionend")({ isTrusted: true, data: "字" });
-    assert.equal(
-      h.getState().doc.textContent,
-      "Rprefix字字",
-      "concurrent remote prepend must rebase pending IME offset without consuming it",
-    );
+    h.fireCompositionEnd("字", true);
+    assert.equal(h.getState().doc.textContent, "Rprefix字字");
     h.ctrl.destroy();
   }
 
-  // Subcase C: Concurrent remote Yjs edit during pending trusted `beforeinput(insertText, "X")`
-  // MUST NOT consume `lastTrustedEnvelope` via text-diff or unrelated markTransactionApplied.
+  // Subcase C: Concurrent remote Yjs edit during pending trusted `beforeinput(insertText, "X")` preserves `X`
   {
-    const h = makeHarness("prefix", 6);
-    h.listeners.get("beforeinput")({
-      isTrusted: true,
-      isComposing: false,
-      inputType: "insertText",
-      data: "X",
-      cancelable: true,
-      preventDefault: () => {},
-    });
-    const endPos = proseMirrorPosOfFlatTextOffset(h.getState().doc, 6);
-    const remoteDotTr = h.getState().tr
-      .insertText(".", endPos, endPos)
-      .setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: false });
-    h.applyUnrelated(remoteDotTr);
+    const h = createPmEnvelopeHarness("prefix", 6);
+    h.fireBeforeInput("insertText", "X", false);
+    const endPos = h.bridge.proseMirrorPosOfFlatTextOffset(h.getState().doc, 6);
+    h.applyRemote((tr) => tr.insertText(".", endPos, endPos));
     assert.equal(h.getState().doc.textContent, "prefix.");
-
-    // DOM now reflects both remote `.` and user's un-flushed `X`:
     const res = h.ctrl.verifyDomBatchOrRecover("prefix.X");
     assert.equal(res.accepted, true);
-    assert.equal(
-      h.getState().doc.textContent,
-      "prefix.X",
-      "pending local insert envelope must survive concurrent remote Yjs edit",
-    );
+    assert.equal(h.getState().doc.textContent, "prefix.X");
+    h.ctrl.destroy();
+  }
+});
+
+test("IME per-candidate update identity replaces stale native candidate 'zi' with final '字' AND fails closed to OrphanedPending when collaborator deletes selected range ab[cd]ef (#78)", () => {
+  // Case 1a (#78-1): Native PM applies `zi` (seq=1), final confirm `字` (seq=2) replaces `zi` -> `prefix字`
+  {
+    const h = createPmEnvelopeHarness("prefix", 6);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "zi", true);
+    const id1 = h.ctrl.getPendingInputIdentity();
+    assert.ok(id1 && id1.imeUpdateSeq === 1 && id1.txToken !== undefined);
+    h.applyTr(h.bridge.sealKernelTransaction(h.getState().tr.insertText("zi", 7, 7), id1));
+    assert.equal(h.getState().doc.textContent, "prefixzi");
+
+    h.fireBeforeInput("insertCompositionText", "字", true);
+    const id2 = h.ctrl.getPendingInputIdentity();
+    assert.ok(id2 && id2.imeUpdateSeq === 2 && id2.txToken !== id1.txToken);
+    h.fireCompositionEnd("字", true);
+    assert.equal(h.getState().doc.textContent, "prefix字");
+    h.ctrl.destroy();
+  }
+
+  // Case 1b (#78-1 + concurrent prepend + untrusted compositionend -> UncertainCandidate -> independent confirm)
+  {
+    const h = createPmEnvelopeHarness("prefix", 6);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "zi", true);
+    const id1 = h.ctrl.getPendingInputIdentity();
+    h.applyTr(h.bridge.sealKernelTransaction(h.getState().tr.insertText("zi", 7, 7), id1));
+    h.applyRemote((tr) => tr.insertText("R", 1, 1));
+    assert.equal(h.getState().doc.textContent, "Rprefixzi");
+
+    h.fireBeforeInput("insertCompositionText", "字", true);
+    h.fireCompositionEnd("字", false);
+    assert.equal(h.getState().doc.textContent, "Rprefixzi");
+    h.fireBeforeInput("insertText", "!", false);
+    assert.equal(h.getState().doc.textContent, "Rprefix字");
+    h.ctrl.destroy();
+  }
+
+  // Case 2a (#78-2): Selection `ab[cd]ef`, collaborator deletes `cd` -> confirm `字` enters OrphanedPending, doc stays `abef`
+  {
+    const h = createPmEnvelopeHarness("abcdef", 2, 4);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "字", true);
+    h.applyRemote((tr) => tr.delete(3, 5));
+    assert.equal(h.getState().doc.textContent, "abef");
+
+    h.fireCompositionEnd("字", true);
+    assert.equal(h.getState().doc.textContent, "abef");
+    assert.equal(h.ctrl.getOrphanedPending().length, 1);
+    assert.equal(h.ctrl.getOrphanedPending()[0].text, "字");
+    assert.equal(h.ctrl.getOrphanedPending()[0].reason, "anchor_deleted");
+    assert.ok(h.imeEffects.some((e) => e.kind === "emit_orphaned_pending" && e.text === "字"));
+    assert.ok(!h.imeEffects.some((e) => e.kind === "emit_authored_insert"));
+    h.ctrl.destroy();
+  }
+
+  // Case 2b: Positive control — collaborator appends `.` outside `ab[cd]ef` -> confirm replaces `cd` -> `ab字ef.`
+  {
+    const h = createPmEnvelopeHarness("abcdef", 2, 4);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "字", true);
+    h.applyRemote((tr) => tr.insertText(".", 7, 7));
+    h.fireCompositionEnd("字", true);
+    assert.equal(h.getState().doc.textContent, "ab字ef.");
+    assert.equal(h.ctrl.getOrphanedPending().length, 0);
+    h.ctrl.destroy();
+  }
+
+  // Case 2c: Non-IME trusted `beforeinput(insertText, "字")` on `ab[cd]ef` + collaborator deletes `cd` -> OrphanedPending
+  {
+    const h = createPmEnvelopeHarness("abcdef", 2, 4);
+    h.fireBeforeInput("insertText", "字", false);
+    h.applyRemote((tr) => tr.delete(3, 5));
+    const res = h.ctrl.verifyDomBatchOrRecover("ab字ef");
+    assert.equal(res.accepted, false);
+    assert.equal(h.getState().doc.textContent, "abef");
+    assert.equal(h.ctrl.getOrphanedPending().length, 1);
+    assert.equal(h.ctrl.getOrphanedPending()[0].text, "字");
     h.ctrl.destroy();
   }
 });
@@ -1297,24 +1260,8 @@ test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted use
   const { attachTcbDomInputEnvelope } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
   );
-  const listeners = new Map();
-  const fakeDom = {
-    textContent: "hello",
-    contains: () => false,
-    ownerDocument: {
-      defaultView: { getSelection: () => ({ rangeCount: 0 }) },
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    },
-    addEventListener(type, fn) {
-      listeners.set(type, fn);
-    },
-    removeEventListener(type) {
-      listeners.delete(type);
-    },
-  };
-
   let authText = "hello";
+  const { fakeDom, listeners } = createFakeDom(() => authText, null);
   const tampers = [];
   const historyIntents = [];
   const ctrl = attachTcbDomInputEnvelope(fakeDom, {
@@ -1363,8 +1310,9 @@ test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted use
   ctrl.destroy();
 });
 
-test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async () => {
-  const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
+test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async (t) => {
+  const pw = getPlaywrightIfChromiumAvailable(t);
+  if (!pw) return;
   const esbuild = require(path.join(rootDir, "node_modules/.pnpm/node_modules/esbuild"));
 
   const built = await esbuild.build({

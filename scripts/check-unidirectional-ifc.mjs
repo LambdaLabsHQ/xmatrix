@@ -215,23 +215,23 @@ function isDeclarationName(node) {
   return false;
 }
 
-function isSymbolDeclaredInUserCode(sym) {
+function symbolHasDeclarationMatching(sym, predicate) {
   if (!sym) return false;
-  const decls = sym.getDeclarations?.() ?? [];
-  return decls.some((d) => {
+  return (sym.getDeclarations?.() ?? []).some((d) => {
     const sf = d.getSourceFile();
-    return sf && !sf.isDeclarationFile;
+    return Boolean(sf && predicate(sf));
   });
 }
 
+function isSymbolDeclaredInUserCode(sym) {
+  return symbolHasDeclarationMatching(sym, (sf) => !sf.isDeclarationFile);
+}
+
 function isSymbolFromPurePackage(sym) {
-  if (!sym) return false;
-  const decls = sym.getDeclarations?.() ?? [];
-  return decls.some((d) => {
-    const sf = d.getSourceFile();
-    if (!sf) return false;
-    return sf.fileName.includes("packages/core-mbt/") || sf.fileName.includes("@xmatrix/core-mbt");
-  });
+  return symbolHasDeclarationMatching(
+    sym,
+    (sf) => sf.fileName.includes("packages/core-mbt/") || sf.fileName.includes("@xmatrix/core-mbt"),
+  );
 }
 
 // ============================================================================

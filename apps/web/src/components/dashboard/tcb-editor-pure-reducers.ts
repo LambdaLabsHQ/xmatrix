@@ -9,16 +9,84 @@
  *   - All core safety decisions delegate to Z3-verified functions in `@xmatrix/core-mbt`.
  */
 import {
+  ifcDslApplyAuthoredOp,
+  ifcDslApplyVerifiedCheckpoint,
+  ifcDslIngestHistoryWarmup,
+  ifcDslIngestPersistenceAck,
+  ifcDslIngestRuntimeProjection,
   ifcImeReduce,
   ifcOpFifoCanCommit,
   ifcOpLedgerReplayDecision,
   ifcRebaseInsertPos,
   ifcResolveAnchorDecision,
   ifcValidateLiveTokenPin,
+  type IfcDocState,
   type IfcImeEventKind,
   type IfcImeState,
   type IfcOpDisposition,
+  type IfcStepOutcome,
 } from "@xmatrix/core-mbt";
+
+// ============================================================================
+// 0. Unified Pure Dispatcher over Z3-Proved IFC-DSL Kernel Reducers
+// ============================================================================
+
+export type UnidirectionalKernelEvent =
+  | { readonly kind: "authored_op"; readonly opBodyHash: bigint; readonly opCommitNow: boolean }
+  | {
+      readonly kind: "verified_checkpoint";
+      readonly checkpointBodyHash: bigint;
+      readonly checkpointVersion: bigint;
+      readonly checkpointSettledCount: number;
+    }
+  | { readonly kind: "history_warmup"; readonly pageBodyHash: bigint; readonly pageVersion: bigint }
+  | { readonly kind: "persistence_ack"; readonly ackSeq: bigint }
+  | { readonly kind: "runtime_projection"; readonly chipTag: number; readonly branchFlag: boolean; readonly candidateHash: bigint };
+
+export function createInitialIfcDocState(): IfcDocState {
+  return {
+    authoredBodyHash: 0n,
+    pendingOpCount: 0,
+    activeTicketId: 0n,
+    committedBodyHash: 0n,
+    committedVersion: 0n,
+    settledOpCount: 0,
+    previewBodyHash: 0n,
+    warmupVersion: 0n,
+    ackedHintSeq: 0n,
+    runtimeChipTag: 0,
+    lowBranchFlag: false,
+    imeCandidateHash: 0n,
+  };
+}
+
+export function stepUnidirectionalKernel(
+  state: IfcDocState,
+  event: UnidirectionalKernelEvent,
+): IfcStepOutcome {
+  switch (event.kind) {
+    case "authored_op":
+      return ifcDslApplyAuthoredOp(state, event.opBodyHash, event.opCommitNow);
+    case "verified_checkpoint":
+      return ifcDslApplyVerifiedCheckpoint(
+        state,
+        event.checkpointBodyHash,
+        event.checkpointVersion,
+        event.checkpointSettledCount,
+      );
+    case "history_warmup":
+      return ifcDslIngestHistoryWarmup(state, event.pageBodyHash, event.pageVersion);
+    case "persistence_ack":
+      return ifcDslIngestPersistenceAck(state, event.ackSeq);
+    case "runtime_projection":
+      return ifcDslIngestRuntimeProjection(
+        state,
+        event.chipTag,
+        event.branchFlag,
+        event.candidateHash,
+      );
+  }
+}
 
 // ============================================================================
 // 1. Pure IME Composition Reducer (`reduce(prev, event) -> { next, effects }`)
@@ -30,20 +98,24 @@ export interface ImeEnvelopeState {
   readonly targetFrom: number;
   readonly targetTo: number;
   readonly userFocusGesturePending: boolean;
+  readonly anchorOrphaned: boolean;
 }
 
 export type ImeEffect =
   | { readonly kind: "emit_authored_insert"; readonly from: number; readonly to: number; readonly text: string; readonly sessionId: number }
+  | { readonly kind: "emit_orphaned_pending"; readonly text: string; readonly sessionId: number; readonly reason: "anchor_deleted" }
   | { readonly kind: "emit_history_intent"; readonly direction: "undo" | "redo" };
 
 export interface ImeInputEvent {
-  readonly kind: IfcImeEventKind | "user_focus_leave_gesture" | "history_intent";
+  readonly kind: IfcImeEventKind | "user_focus_leave_gesture" | "history_intent" | "anchor_conflict";
   readonly isTrusted: boolean;
   readonly isComposing: boolean;
   readonly data: string | null;
   readonly targetFrom: number;
   readonly targetTo: number;
   readonly historyDirection?: "undo" | "redo";
+  readonly anchorItemLive?: boolean;
+  readonly targetSpanOverlapped?: boolean;
 }
 
 export interface ImeReduceOutput {
@@ -63,6 +135,7 @@ export function createInitialImeEnvelopeState(): ImeEnvelopeState {
     targetFrom: 0,
     targetTo: 0,
     userFocusGesturePending: false,
+    anchorOrphaned: false,
   };
 }
 
@@ -75,6 +148,30 @@ export function reduceImeEnvelope(
       next: {
         ...prev,
         userFocusGesturePending: event.isTrusted,
+      },
+      effects: [],
+    };
+  }
+
+  if (event.kind === "anchor_conflict") {
+    if (prev.core.phase === "idle") {
+      return { next: prev, effects: [] };
+    }
+    const anchorItemLive = event.anchorItemLive === true;
+    const targetSpanOverlapped = event.targetSpanOverlapped === true;
+    const decision = ifcResolveAnchorDecision({
+      predecessorDiscarded: false,
+      anchorItemLive,
+      hasCausalDiff: true,
+      contextUniqueAndMatched: anchorItemLive && !targetSpanOverlapped,
+      targetSpanOverlapped,
+    });
+    return {
+      next: {
+        ...prev,
+        targetFrom: event.targetFrom,
+        targetTo: event.targetTo,
+        anchorOrphaned: prev.anchorOrphaned || decision !== "apply_at_anchor",
       },
       effects: [],
     };
@@ -110,14 +207,12 @@ export function reduceImeEnvelope(
             ? ""
             : prev.candidateText;
 
-  const nextTargetFrom =
-    event.kind === "composition_start" && event.isTrusted
-      ? event.targetFrom
-      : prev.targetFrom;
-  const nextTargetTo =
-    event.kind === "composition_start" && event.isTrusted
-      ? event.targetTo
-      : prev.targetTo;
+  const startsNewSession =
+    (event.kind === "composition_start" || prev.core.phase === "idle") && event.isTrusted;
+  const nextTargetFrom = startsNewSession ? event.targetFrom : prev.targetFrom;
+  const nextTargetTo = startsNewSession ? event.targetTo : prev.targetTo;
+  const nextAnchorOrphaned =
+    startsNewSession || reduced.next.phase === "idle" ? false : prev.anchorOrphaned;
 
   const committedText =
     event.kind === "composition_end" && event.isTrusted && hasData
@@ -126,15 +221,24 @@ export function reduceImeEnvelope(
 
   const effects: readonly ImeEffect[] =
     reduced.emitWrite && committedText.length > 0
-      ? [
-          {
-            kind: "emit_authored_insert",
-            from: prev.targetFrom,
-            to: prev.targetTo,
-            text: committedText,
-            sessionId: prev.core.sessionId,
-          },
-        ]
+      ? prev.anchorOrphaned
+        ? [
+            {
+              kind: "emit_orphaned_pending",
+              text: committedText,
+              sessionId: prev.core.sessionId,
+              reason: "anchor_deleted",
+            },
+          ]
+        : [
+            {
+              kind: "emit_authored_insert",
+              from: prev.targetFrom,
+              to: prev.targetTo,
+              text: committedText,
+              sessionId: prev.core.sessionId,
+            },
+          ]
       : [];
 
   return {
@@ -144,6 +248,7 @@ export function reduceImeEnvelope(
       targetFrom: nextTargetFrom,
       targetTo: nextTargetTo,
       userFocusGesturePending: event.kind === "blur" ? false : prev.userFocusGesturePending,
+      anchorOrphaned: nextAnchorOrphaned,
     },
     effects,
   };
