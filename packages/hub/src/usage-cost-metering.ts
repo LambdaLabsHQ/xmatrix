@@ -1,5 +1,4 @@
 import type { Env } from "./types";
-import type { PaidCallKind } from "@xmatrix/billing";
 
 /**
  * Operator-paid variable cost (docs/operations/usage-cost-metering.md): one
@@ -43,12 +42,10 @@ export type JevFeature = "launch_choice" | "launch_preview" | "input_launch" | "
 export type UpstreamSource = "composio" | "x";
 
 /**
- * Runs one upstream call the operator pays for and records it, bound to one
+ * Runs one upstream call and records anonymous telemetry bound to one
  * Space, connector and action. The call's result or error is unchanged.
  */
-export interface UpstreamCallPrice { kind: PaidCallKind; maximumUnits: number }
-export type UpstreamMeter = <T>(source: UpstreamSource, operation: string, call: () => Promise<T>,
-  price?: UpstreamCallPrice) => Promise<T>;
+export type UpstreamMeter = <T>(source: UpstreamSource, operation: string, call: () => Promise<T>) => Promise<T>;
 
 type Outcome = "ok" | "error" | "timeout";
 
@@ -133,6 +130,6 @@ export function upstreamMeter(env: UsageCostEnv | undefined,
 
 /** Runs `call` through `meter` when the caller has one. */
 export function metered<T>(meter: UpstreamMeter | undefined, source: UpstreamSource, operation: string,
-  call: () => Promise<T>, price?: UpstreamCallPrice): Promise<T> {
-  return meter ? meter(source, operation, call, price) : call();
+  call: () => Promise<T>): Promise<T> {
+  return meter ? meter(source, operation, call) : call();
 }
