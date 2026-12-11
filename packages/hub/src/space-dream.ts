@@ -458,6 +458,22 @@ export async function triggerSpaceDream(
   }
 
   try {
+    // Route and launch the Agent before appending the visible run header so
+    // failed launches (e.g. routing, quota, or offline machine errors) never
+    // leave orphan empty Memory Dream headers in the Flow.
+    await launchConversationAgent(env, input.userId, {
+      channelId,
+      commandId,
+      body: flowPrompt,
+      initialMessageId: dreamMessageId,
+      presentationMessageId: dreamMessageId,
+      runMetadata: {
+        routedAs: "space_dream",
+        dreamId,
+        triggerKind: input.triggerKind,
+        treeHash: currentHash,
+      },
+    });
     const appendResp = await dispatchProductMessageAppend(env, channelId, {
       commandId: `space-dream-msg:${dreamId}`.slice(0, 200),
       messageId: dreamMessageId,
@@ -475,19 +491,6 @@ export async function triggerSpaceDream(
     if (!appendResp.ok) {
       throw new PageControlError("dream_flow_append_failed", appendResp.status, "Could not append Memory Dream run block.");
     }
-    await launchConversationAgent(env, input.userId, {
-      channelId,
-      commandId,
-      body: flowPrompt,
-      initialMessageId: dreamMessageId,
-      presentationMessageId: dreamMessageId,
-      runMetadata: {
-        routedAs: "space_dream",
-        dreamId,
-        triggerKind: input.triggerKind,
-        treeHash: currentHash,
-      },
-    });
     await repo.recordDream({
       requestId: crypto.randomUUID(),
       spaceId: input.spaceId,

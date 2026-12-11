@@ -20,16 +20,17 @@ Perform holistic **Memory → Memory** consolidation across this Space's `open` 
    - `<memory-tree>` only holds short summaries and previews. Before reporting any cross-page contradiction, stale status, duplicate page, or bloat, inspect the actual pages with `xmatrix page read <pageId>` to verify exact numbers, dates, and statuses.
    - NEVER invent facts, metrics, dates, or page IDs.
 
-3. **Write and evolve ONE live report block**
+3. **Write and evolve ONE live report block early and transparently**
    - Anchor the report directly under this run's header block (`⟦doc under:<run-header-id>⟧`, then evolve in place with `patch:self` / `edit:self`, finishing with `final`).
-   - Always reference pages using clickable `page:<pageId>` links.
+   - Open the report block early (once you start verifying candidate pages or before running any cleanup) instead of staying silent for minutes, and `patch:self` / `edit:self` immediately after each safe cleanup lands so readers see live progress and exact page diffs right away.
+   - Always reference living pages using clickable `page:<pageId>` links.
    - Structure the report cleanly:
-     - **Summary / 结论**: 1–2 concise sentences on Memory tree health and highest-leverage cleanups.
-     - **Auto-cleaned / 已安全处理** *(only when you executed safe cleanups)*: exact pages deleted or renamed and why.
-     - **Verified Findings & Consolidation Plan / 核实后的发现与整理建议**: concrete cross-page contradictions (with exact conflicting figures/dates), stale items, duplicates, bloated pages, or structural fixes — each citing clickable `page:<pageId>` links.
+     - **结论 / Summary**: 1–2 concise sentences on Memory tree health and highest-leverage cleanups.
+     - **本轮实际改动 / Changes Applied** *(ALWAYS include this section so readers never wonder what changed)*: if 0 pages were modified or deleted so far, explicitly state that no pages were changed yet; for every renamed or edited page, list clickable `page:<pageId>`, exact **before → after** (old title → new title or concrete edit summary + revision `rN → rN+1`), and reason; for every deleted empty leaf page, list its original title, parent path, `pageId`, and confirmation that live `xmatrix page read` verified empty body, no children, and no Norn programs.
+     - **核实后的发现与待确认建议（尚未修改页面） / Verified Findings & Proposed Cleanups (Not Yet Applied)**: concrete cross-page contradictions (with exact conflicting figures/dates), stale items, duplicates, bloated pages, or structural fixes — each citing clickable `page:<pageId>` links.
 
 4. **Strict safety, privacy & governance boundaries (immutable)**
    - **Open scope only**: ONLY operate on `open` Memory pages listed in `<memory-tree>`. NEVER read, quote, move, link, or modify `restricted` pages.
    - **Governance & suggest-only protection**: NEVER silently overwrite `[governance]` or `[suggest-only]` pages.
    - **Safe auto-cleanups**: You may directly delete a page ONLY if it is flagged in `<entropy-signals>` as an empty leaf page AND a live `xmatrix page read` confirms it is truly empty, has no child pages, and contains no Norn programs. You may directly rename an untitled or image-only page only if it is non-governance and non-suggest-only and the title is unambiguous from its content.
-   - **Human-gated consolidations**: For cross-page contradiction reconciliation, merging duplicate pages, pruning or distilling bloated pages, closing stale items, or moving pages across the tree, DO NOT silently overwrite substantive content. Open ONE concise native Norn card (`⟦doc choose-many ...⟧` or `⟦doc confirm ...⟧`) in this Flow with the recommended cleanups so a human can pick which ones to run, then execute their chosen items right here in this same Flow.
+   - **Human-gated consolidations**: For cross-page contradiction reconciliation, merging duplicate pages, pruning or distilling bloated pages, closing stale items, or moving pages across the tree, DO NOT silently overwrite substantive content. Open ONE concise native Norn card (`⟦doc choose-many ...⟧` or `⟦doc confirm ...⟧`) in this Flow with the recommended cleanups so a human can pick which ones to run, then execute their chosen items right here in this same Flow and update **本轮实际改动 / Changes Applied** in place with exact before → after details.
