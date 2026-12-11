@@ -152,12 +152,21 @@ type YjsDeletedTextSliceTuple = readonly [
   string,
   Record<string, unknown> | null,
 ];
+type YjsSerializedTextRun = readonly [
+  string,
+  Record<string, unknown> | null,
+  number,
+  number,
+  Record<string, YjsMarkIdTuple> | null,
+];
 type YjsSerializedXmlNode =
-  | { readonly t: "text"; readonly runs: ReadonlyArray<readonly [string, Record<string, unknown> | null]> }
+  | { readonly t: "text"; readonly id: YjsMarkIdTuple; readonly runs: readonly YjsSerializedTextRun[] }
   | {
       readonly t: "el";
+      readonly id: YjsMarkIdTuple;
       readonly name: string;
       readonly attrs: Record<string, unknown> | null;
+      readonly attrMarkIds: Record<string, YjsMarkIdTuple> | null;
       readonly children: readonly YjsSerializedXmlNode[];
     };
 type YjsDeletedChildTuple = readonly [
@@ -232,28 +241,44 @@ function collectTransactionRecoveryDeltas(
         if (end > maxLocalClock) maxLocalClock = end;
       }
     };
-    const build = (n: Y.XmlElement | Y.XmlText): YjsSerializedXmlNode => {
+    const build = (
+      n: Y.XmlElement | Y.XmlText,
+      nodeId: YjsMarkIdTuple,
+    ): YjsSerializedXmlNode => {
       if (n instanceof Y.XmlText) {
-        const runs: Array<readonly [string, Record<string, unknown> | null]> = [];
+        const runs: YjsSerializedTextRun[] = [];
         const attrs: Record<string, unknown> = {};
+        const attrMarkIds: Record<string, YjsMarkIdTuple> = {};
         let cur = (n as unknown as { _start: YjsRawListItem | null })._start;
         while (cur) {
           if (wasLiveBeforeTx(cur)) {
             if (!cur.countable && typeof cur.content?.key === "string") {
               trackLocal(cur.id, cur.length);
-              if (cur.content.value === null) delete attrs[cur.content.key];
-              else attrs[cur.content.key] = cur.content.value;
+              if (cur.content.value === null) {
+                delete attrs[cur.content.key];
+                delete attrMarkIds[cur.content.key];
+              } else {
+                attrs[cur.content.key] = cur.content.value;
+                attrMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
+              }
             } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
               trackLocal(cur.id, cur.length);
               const keys = Object.keys(attrs);
-              runs.push([cur.content.str, keys.length > 0 ? { ...attrs } : null]);
+              runs.push([
+                cur.content.str,
+                keys.length > 0 ? { ...attrs } : null,
+                cur.id.client,
+                cur.id.clock,
+                keys.length > 0 ? { ...attrMarkIds } : null,
+              ]);
             }
           }
           cur = cur.right;
         }
-        return { t: "text", runs };
+        return { t: "text", id: nodeId, runs };
       }
       const attrsObj: Record<string, unknown> = {};
+      const attrMarksObj: Record<string, YjsMarkIdTuple> = {};
       const rawMap = (n as unknown as { _map?: Map<string, YjsRawListItem> })._map;
       if (rawMap) {
         for (const [key, head] of rawMap.entries()) {
@@ -263,6 +288,7 @@ function collectTransactionRecoveryDeltas(
               if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
                 trackLocal(cur.id, 1);
                 attrsObj[key] = cur.content.arr[cur.content.arr.length - 1];
+                attrMarksObj[key] = [cur.id.client, cur.id.clock];
               }
               break;
             }
@@ -277,19 +303,22 @@ function collectTransactionRecoveryDeltas(
           const child = childCur.content?.type;
           if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
             trackLocal(childCur.id, 1);
-            children.push(build(child));
+            children.push(build(child, [childCur.id.client, childCur.id.clock]));
           }
         }
         childCur = childCur.right;
       }
+      const hasAttrs = Object.keys(attrsObj).length > 0;
       return {
         t: "el",
+        id: nodeId,
         name: n.nodeName,
-        attrs: Object.keys(attrsObj).length > 0 ? attrsObj : null,
+        attrs: hasAttrs ? attrsObj : null,
+        attrMarkIds: hasAttrs ? attrMarksObj : null,
         children,
       };
     };
-    return { spec: build(node), maxLocalClock };
+    return { spec: build(node, [rootItemId.client, rootItemId.clock]), maxLocalClock };
   };
 
   while (stack.length > 0) {

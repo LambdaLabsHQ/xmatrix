@@ -3312,4 +3312,91 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "abc!",
     1,
   );
+  // #181: Dual-window concurrent edit on the SAME deleted paragraph:
+  // Window A prepends `R` & commits `Rabc` + revokes recovery; Window B (stale from `abc`)
+  // appends `!` in tx 1 and replaces paragraph with heading `## xyz` in tx 2.
+  // Revocation MUST CRDT-merge both windows' independent edits to `Rabc!` (zero loss of `R` OR `!`)!
+  {
+    const commits181 = [];
+    const h181 = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: async (input) => {
+        commits181.push(input);
+        return { entityVersion: 1 + commits181.length, editedAt: "2026-12-11T07:03:00.000Z", body: input.body };
+      },
+    });
+    const winA = makeYjsPeer("c-181-a", { id: "u-daniel", label: "Daniel" });
+    const winB = makeYjsPeer("c-181-b", { id: "u-daniel", label: "Daniel" });
+    try {
+      await h181.join(winA);
+      await h181.join(winB);
+      // Window B offline: appends `!` in tx 1, then replaces paragraph with heading `## xyz` in tx 2:
+      const mergedFrameB = encodeLocalTransactionFrame(winB, (doc, frag) => {
+        const p1 = frag.get(0);
+        const t1 = p1.get(0);
+        const p1Id = p1._item.id;
+        const t1Id = t1._item.id;
+        const baseItem = t1._start;
+        let bangClock = 0;
+        doc.transact((tr) => {
+          bangClock = tr.beforeState?.get(doc.clientID) ?? 0;
+          t1.insert(3, "!");
+        }, "local");
+        doc.transact((tr) => {
+          frag.delete(0, frag.length);
+          const heading = new Y.XmlElement("heading");
+          heading.setAttribute("level", 2);
+          const ht = new Y.XmlText();
+          ht.insert(0, "xyz");
+          heading.insert(0, [ht]);
+          frag.insert(0, [heading]);
+          setRecoveryAnchor(doc, ht, "orph-181-dual", 0, 3, "xyz", tr, undefined, undefined, undefined, [
+            [
+              p1Id.client,
+              p1Id.clock,
+              doc.clientID,
+              bangClock,
+              {
+                t: "el",
+                id: [p1Id.client, p1Id.clock],
+                name: "paragraph",
+                attrs: null,
+                attrMarkIds: null,
+                children: [
+                  {
+                    t: "text",
+                    id: [t1Id.client, t1Id.clock],
+                    runs: [
+                      ["abc", null, baseItem.id.client, baseItem.id.clock, null],
+                      ["!", null, doc.clientID, bangClock, null],
+                    ],
+                  },
+                ],
+              },
+            ],
+          ]);
+        }, "local");
+      });
+      // Window A prepends `R`, commits `Rabc`, and revokes `orph-181-dual`:
+      await h181.session.receive(winA.id, winA.mutate((_doc, frag) => frag.get(0).get(0).insert(0, "R")));
+      await h181.session.flush({ notifyAgents: true, reason: "blur" });
+      await h181.session.receive(winA.id, winA.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set("orph-181-dual", { revoked: true });
+      }));
+      // Window B's merged frame arrives: MUST merge Window A's `R` + baseline `abc` + Window B's `!` -> `Rabc!`
+      await h181.session.receive(winB.id, mergedFrameB);
+      assert.equal(h181.session.currentMarkdown(), "Rabc!", "server must CRDT-merge Window A 'R' and Window B '!' to 'Rabc!' (#181)");
+      assert.equal(winA.fragment.get(0).get(0).toString(), "Rabc!", "Window A must converge to 'Rabc!' (#181)");
+      assert.equal(winB.fragment.get(0).get(0).toString(), "Rabc!", "Window B must converge to 'Rabc!' (#181)");
+      await h181.session.disconnect(winA.id);
+      await h181.session.disconnect(winB.id);
+      assert.equal(commits181.length, 2);
+      assert.equal(commits181[0].body, "Rabc");
+      assert.equal(commits181[1].body, "Rabc!", "authoritative final commit must preserve both windows' edits 'Rabc!' (#181)");
+    } finally {
+      winA.destroy();
+      winB.destroy();
+    }
+  }
 });

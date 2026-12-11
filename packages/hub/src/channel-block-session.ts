@@ -145,12 +145,22 @@ export type YjsDeletedTextSliceTuple = readonly [
   attrs: Readonly<Record<string, unknown>> | null,
 ];
 
+export type YjsSerializedTextRun = readonly [
+  str: string,
+  attrs: Readonly<Record<string, unknown>> | null,
+  client?: number,
+  clock?: number,
+  attrMarkIds?: Readonly<Record<string, YjsMarkIdTuple>> | null,
+];
+
 export type YjsSerializedXmlNode =
-  | { readonly t: "text"; readonly runs: ReadonlyArray<readonly [string, Readonly<Record<string, unknown>> | null]> }
+  | { readonly t: "text"; readonly id?: YjsMarkIdTuple; readonly runs: readonly YjsSerializedTextRun[] }
   | {
       readonly t: "el";
+      readonly id?: YjsMarkIdTuple;
       readonly name: string;
       readonly attrs: Readonly<Record<string, unknown>> | null;
+      readonly attrMarkIds?: Readonly<Record<string, YjsMarkIdTuple>> | null;
       readonly children: readonly YjsSerializedXmlNode[];
     };
 
@@ -580,33 +590,64 @@ function parseDeletedTextSliceTuples(raw: unknown): readonly YjsDeletedTextSlice
   });
 }
 
+function parseAttrMarkIdMap(raw: unknown): Readonly<Record<string, YjsMarkIdTuple>> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out: Record<string, YjsMarkIdTuple> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const parsed = parseMarkIdTuple(v);
+    if (parsed) out[k] = parsed;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode | undefined {
   if (depth > 32 || !raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const obj = raw as { t?: unknown; runs?: unknown; name?: unknown; attrs?: unknown; children?: unknown };
+  const obj = raw as {
+    t?: unknown;
+    id?: unknown;
+    runs?: unknown;
+    name?: unknown;
+    attrs?: unknown;
+    attrMarkIds?: unknown;
+    children?: unknown;
+  };
+  const nodeId = parseMarkIdTuple(obj.id) ?? undefined;
   if (obj.t === "text") {
     if (!Array.isArray(obj.runs)) return undefined;
-    const runs: Array<readonly [string, Readonly<Record<string, unknown>> | null]> = [];
+    const runs: YjsSerializedTextRun[] = [];
     for (const r of obj.runs) {
-      if (!Array.isArray(r) || r.length !== 2 || typeof r[0] !== "string") return undefined;
+      if (!Array.isArray(r) || (r.length !== 2 && r.length !== 5) || typeof r[0] !== "string") return undefined;
       const attrs = r[1] && typeof r[1] === "object" && !Array.isArray(r[1])
         ? r[1] as Readonly<Record<string, unknown>>
         : null;
-      runs.push([r[0], attrs]);
+      if (r.length === 5 && typeof r[2] === "number" && typeof r[3] === "number") {
+        runs.push([r[0], attrs, r[2], r[3], parseAttrMarkIdMap(r[4])]);
+      } else {
+        runs.push([r[0], attrs]);
+      }
     }
-    return { t: "text", runs };
+    return { t: "text", ...(nodeId ? { id: nodeId } : {}), runs };
   }
   if (obj.t === "el") {
     if (typeof obj.name !== "string" || obj.name.length === 0 || !Array.isArray(obj.children)) return undefined;
     const attrs = obj.attrs && typeof obj.attrs === "object" && !Array.isArray(obj.attrs)
       ? obj.attrs as Readonly<Record<string, unknown>>
       : null;
+    const attrMarkIds = parseAttrMarkIdMap(obj.attrMarkIds);
     const children: YjsSerializedXmlNode[] = [];
     for (const c of obj.children) {
       const parsed = parseSerializedXmlNode(c, depth + 1);
       if (!parsed) return undefined;
       children.push(parsed);
     }
-    return { t: "el", name: obj.name, attrs, children };
+    return {
+      t: "el",
+      ...(nodeId ? { id: nodeId } : {}),
+      name: obj.name,
+      attrs,
+      ...(attrMarkIds ? { attrMarkIds } : {}),
+      children,
+    };
   }
   return undefined;
 }
@@ -835,8 +876,270 @@ interface PreSyncFragmentSnapshot {
   readonly rangesByNode: ReadonlyMap<Y.XmlText, readonly SavedPreSyncTextRange[]>;
   /** Recursive pre-sync child clones for every container (`Y.XmlFragment` and descendant `Y.XmlElement`s, #158-2). */
   readonly childrenByContainer: ReadonlyMap<Y.XmlFragment | Y.XmlElement, ReadonlyMap<string, Y.XmlElement | Y.XmlText>>;
+  /** Recursive CRDT-identified pre-sync node trees so concurrent edits from both windows merge losslessly (#181). */
+  readonly childSpecsByContainer: ReadonlyMap<Y.XmlFragment | Y.XmlElement, ReadonlyMap<string, YjsSerializedXmlNode>>;
   /** Recursive pre-sync attribute maps + CRDT mark IDs for every `Y.XmlElement` (#175). */
   readonly elementAttrsByNode: ReadonlyMap<Y.XmlElement, ReadonlyMap<string, SavedPreSyncElementAttr>>;
+}
+
+function forEachLiveContainerChild(
+  container: Y.XmlFragment | Y.XmlElement,
+  visit: (child: Y.XmlElement | Y.XmlText, id: YjsMarkIdTuple) => void,
+): void {
+  let cur = firstYjsItem(container);
+  while (cur) {
+    if (!cur.deleted && cur.countable) {
+      const child = cur.content?.type;
+      if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+        visit(child, [cur.id.client, cur.id.clock]);
+      }
+    }
+    cur = cur.right;
+  }
+}
+
+function serializeLiveXmlNodeForPreSync(
+  node: Y.XmlElement | Y.XmlText,
+  nodeId: YjsMarkIdTuple,
+): YjsSerializedXmlNode {
+  if (node instanceof Y.XmlText) {
+    const runs: YjsSerializedTextRun[] = [];
+    const activeAttrs: Record<string, unknown> = {};
+    const activeMarkIds: Record<string, YjsMarkIdTuple> = {};
+    let cur = firstYjsItem(node);
+    while (cur) {
+      if (!cur.deleted && !cur.countable && typeof cur.content?.key === "string") {
+        if (cur.content.value === null) {
+          delete activeAttrs[cur.content.key];
+          delete activeMarkIds[cur.content.key];
+        } else {
+          activeAttrs[cur.content.key] = cur.content.value;
+          activeMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
+        }
+      } else if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
+        const hasAttrs = Object.keys(activeAttrs).length > 0;
+        runs.push([
+          cur.content.str,
+          hasAttrs ? { ...activeAttrs } : null,
+          cur.id.client,
+          cur.id.clock,
+          hasAttrs ? { ...activeMarkIds } : null,
+        ]);
+      }
+      cur = cur.right;
+    }
+    return { t: "text", id: nodeId, runs };
+  }
+  const attrs: Record<string, unknown> = {};
+  const attrMarkIds: Record<string, YjsMarkIdTuple> = {};
+  const rawMap = readXmlElementMap(node);
+  if (rawMap) {
+    for (const [key, head] of rawMap.entries()) {
+      if (!head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0) {
+        attrs[key] = head.content.arr[head.content.arr.length - 1];
+        attrMarkIds[key] = [head.id.client, head.id.clock];
+      }
+    }
+  }
+  const children: YjsSerializedXmlNode[] = [];
+  forEachLiveContainerChild(node, (child, id) => {
+    children.push(serializeLiveXmlNodeForPreSync(child, id));
+  });
+  const hasAttrs = Object.keys(attrs).length > 0;
+  return {
+    t: "el",
+    id: nodeId,
+    name: node.nodeName,
+    attrs: hasAttrs ? attrs : null,
+    attrMarkIds: hasAttrs ? attrMarkIds : null,
+    children,
+  };
+}
+
+function mergeSavedWithRecordedXmlNode(
+  saved: YjsSerializedXmlNode,
+  recorded: YjsSerializedXmlNode,
+  beforeStateVector: ReadonlyMap<number, number> | null,
+  frameDeletedIds: readonly YjsDeletedIdTuple[],
+  explicitDeletedRanges: readonly YjsDeletedIdTuple[],
+): YjsSerializedXmlNode {
+  const deletedByTx1 = (client: number, clock: number): boolean =>
+    wasMarkDeletedByNonRevokedFrameTx({ client, clock }, frameDeletedIds, explicitDeletedRanges);
+
+  if (saved.t === "text" && recorded.t === "text") {
+    if (recorded.runs.some((r) => typeof r[2] !== "number" || typeof r[3] !== "number")) {
+      return recorded;
+    }
+    type CharEntry = {
+      readonly key: string;
+      readonly ch: string;
+      readonly attrs: Record<string, unknown>;
+      readonly attrMarkIds: Record<string, YjsMarkIdTuple>;
+      readonly isNew: boolean;
+    };
+    const expandRuns = (runs: readonly YjsSerializedTextRun[], filterTx1Deleted: boolean): CharEntry[] => {
+      const chars: CharEntry[] = [];
+      for (const run of runs) {
+        const [str, attrs, client, clock, attrMarkIds] = run;
+        if (typeof client !== "number" || typeof clock !== "number") continue;
+        for (let i = 0; i < str.length; i += 1) {
+          const chClock = clock + i;
+          if (filterTx1Deleted && deletedByTx1(client, chClock)) continue;
+          chars.push({
+            key: `${client}:${chClock}`,
+            ch: str[i]!,
+            attrs: attrs ? { ...attrs } : {},
+            attrMarkIds: attrMarkIds ? { ...attrMarkIds } : {},
+            isNew: isMarkCreatedInCurrentFrame([client, chClock], beforeStateVector),
+          });
+        }
+      }
+      return chars;
+    };
+    const mergedChars = expandRuns(saved.runs, true);
+    const recordedChars = expandRuns(recorded.runs, false);
+    const recordedPreMap = new Map<string, CharEntry>();
+    for (const rc of recordedChars) {
+      if (!rc.isNew) recordedPreMap.set(rc.key, rc);
+    }
+    // Apply tx-1 formatting edits onto surviving pre-existing chars while preserving sibling Window A formatting:
+    for (const mc of mergedChars) {
+      const rec = recordedPreMap.get(mc.key);
+      if (!rec) continue;
+      for (const [k, markId] of Object.entries(mc.attrMarkIds)) {
+        if (!(k in rec.attrs) && deletedByTx1(markId[0], markId[1])) {
+          delete mc.attrs[k];
+          delete mc.attrMarkIds[k];
+        }
+      }
+      for (const [k, v] of Object.entries(rec.attrs)) {
+        const recMark = rec.attrMarkIds[k];
+        if (isMarkCreatedInCurrentFrame(recMark, beforeStateVector)) {
+          mc.attrs[k] = v;
+          if (recMark) mc.attrMarkIds[k] = recMark;
+        }
+      }
+    }
+    // Splice contiguous new tx-1 character runs at their exact baseline anchor in `mergedChars`:
+    let rIdx = 0;
+    while (rIdx < recordedChars.length) {
+      if (!recordedChars[rIdx]!.isNew) {
+        rIdx += 1;
+        continue;
+      }
+      let rEnd = rIdx;
+      while (rEnd < recordedChars.length && recordedChars[rEnd]!.isNew) rEnd += 1;
+      let insertAt = -1;
+      for (let b = rIdx - 1; b >= 0; b -= 1) {
+        if (recordedChars[b]!.isNew) continue;
+        const found = mergedChars.findIndex((m) => m.key === recordedChars[b]!.key);
+        if (found !== -1) {
+          insertAt = found + 1;
+          break;
+        }
+      }
+      if (insertAt === -1) {
+        for (let f = rEnd; f < recordedChars.length; f += 1) {
+          if (recordedChars[f]!.isNew) continue;
+          const found = mergedChars.findIndex((m) => m.key === recordedChars[f]!.key);
+          if (found !== -1) {
+            insertAt = found;
+            break;
+          }
+        }
+      }
+      if (insertAt === -1) insertAt = mergedChars.length;
+      mergedChars.splice(insertAt, 0, ...recordedChars.slice(rIdx, rEnd));
+      rIdx = rEnd;
+    }
+    const mergedRuns: YjsSerializedTextRun[] = [];
+    for (const mc of mergedChars) {
+      const attrKeys = Object.keys(mc.attrs);
+      const attrs = attrKeys.length > 0 ? mc.attrs : null;
+      const last = mergedRuns[mergedRuns.length - 1];
+      if (last && JSON.stringify(last[1]) === JSON.stringify(attrs)) {
+        mergedRuns[mergedRuns.length - 1] = [last[0] + mc.ch, last[1]];
+      } else {
+        mergedRuns.push([mc.ch, attrs]);
+      }
+    }
+    return { t: "text", ...(saved.id ? { id: saved.id } : {}), runs: mergedRuns };
+  }
+
+  if (saved.t === "el" && recorded.t === "el") {
+    if (recorded.children.some((c) => !c.id)) {
+      return recorded;
+    }
+    const mergedAttrs: Record<string, unknown> = saved.attrs ? { ...saved.attrs } : {};
+    if (saved.attrMarkIds) {
+      for (const [k, markId] of Object.entries(saved.attrMarkIds)) {
+        if ((!recorded.attrs || !(k in recorded.attrs)) && deletedByTx1(markId[0], markId[1])) {
+          delete mergedAttrs[k];
+        }
+      }
+    }
+    if (recorded.attrs) {
+      for (const [k, v] of Object.entries(recorded.attrs)) {
+        const recMark = recorded.attrMarkIds?.[k];
+        if (isMarkCreatedInCurrentFrame(recMark, beforeStateVector)) {
+          mergedAttrs[k] = v;
+        }
+      }
+    }
+    const recordedById = new Map<string, YjsSerializedXmlNode>();
+    for (const rc of recorded.children) {
+      if (rc.id) recordedById.set(`${rc.id[0]}:${rc.id[1]}`, rc);
+    }
+    const mergedChildren: YjsSerializedXmlNode[] = [];
+    for (const sc of saved.children) {
+      if (sc.id && deletedByTx1(sc.id[0], sc.id[1])) continue;
+      const rc = sc.id ? recordedById.get(`${sc.id[0]}:${sc.id[1]}`) : undefined;
+      mergedChildren.push(
+        rc
+          ? mergeSavedWithRecordedXmlNode(sc, rc, beforeStateVector, frameDeletedIds, explicitDeletedRanges)
+          : sc,
+      );
+    }
+    const childKey = (n: YjsSerializedXmlNode): string | null => (n.id ? `${n.id[0]}:${n.id[1]}` : null);
+    for (let i = 0; i < recorded.children.length; i += 1) {
+      const rc = recorded.children[i]!;
+      if (!rc.id || !isMarkCreatedInCurrentFrame(rc.id, beforeStateVector)) continue;
+      const rcKey = `${rc.id[0]}:${rc.id[1]}`;
+      if (mergedChildren.some((m) => childKey(m) === rcKey)) continue;
+      let insertAt = -1;
+      for (let b = i - 1; b >= 0; b -= 1) {
+        const prevKey = childKey(recorded.children[b]!);
+        if (!prevKey) continue;
+        const found = mergedChildren.findIndex((m) => childKey(m) === prevKey);
+        if (found !== -1) {
+          insertAt = found + 1;
+          break;
+        }
+      }
+      if (insertAt === -1) {
+        for (let f = i + 1; f < recorded.children.length; f += 1) {
+          const nextKey = childKey(recorded.children[f]!);
+          if (!nextKey) continue;
+          const found = mergedChildren.findIndex((m) => childKey(m) === nextKey);
+          if (found !== -1) {
+            insertAt = found;
+            break;
+          }
+        }
+      }
+      if (insertAt === -1) insertAt = mergedChildren.length;
+      mergedChildren.splice(insertAt, 0, rc);
+    }
+    return {
+      t: "el",
+      ...(saved.id ? { id: saved.id } : {}),
+      name: saved.name,
+      attrs: Object.keys(mergedAttrs).length > 0 ? mergedAttrs : null,
+      children: mergedChildren,
+    };
+  }
+
+  return recorded;
 }
 
 type YjsRawAttrItem = {
@@ -867,37 +1170,35 @@ function setXmlElementAttrRaw(el: Y.XmlElement, key: string, value: unknown): vo
 function capturePreSyncContainerChildren(
   container: Y.XmlFragment | Y.XmlElement,
   out: Map<Y.XmlFragment | Y.XmlElement, Map<string, Y.XmlElement | Y.XmlText>>,
+  specsOut: Map<Y.XmlFragment | Y.XmlElement, Map<string, YjsSerializedXmlNode>>,
   elementAttrsOut: Map<Y.XmlElement, Map<string, SavedPreSyncElementAttr>>,
 ): void {
   const map = new Map<string, Y.XmlElement | Y.XmlText>();
-  let cur = firstYjsItem(container);
-  while (cur) {
-    if (!cur.deleted && cur.countable) {
-      const child = cur.content?.type;
-      if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
-        map.set(`${cur.id.client}:${cur.id.clock}`, child.clone());
-        if (child instanceof Y.XmlElement) {
-          const savedAttrs = new Map<string, SavedPreSyncElementAttr>();
-          const rawMap = readXmlElementMap(child);
-          if (rawMap) {
-            for (const [key, head] of rawMap.entries()) {
-              if (!head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0) {
-                savedAttrs.set(key, {
-                  value: head.content.arr[head.content.arr.length - 1],
-                  markId: { client: head.id.client, clock: head.id.clock },
-                });
-              }
-            }
+  const specMap = new Map<string, YjsSerializedXmlNode>();
+  forEachLiveContainerChild(container, (child, id) => {
+    const childKey = `${id[0]}:${id[1]}`;
+    map.set(childKey, child.clone());
+    specMap.set(childKey, serializeLiveXmlNodeForPreSync(child, id));
+    if (child instanceof Y.XmlElement) {
+      const savedAttrs = new Map<string, SavedPreSyncElementAttr>();
+      const rawMap = readXmlElementMap(child);
+      if (rawMap) {
+        for (const [key, head] of rawMap.entries()) {
+          if (!head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0) {
+            savedAttrs.set(key, {
+              value: head.content.arr[head.content.arr.length - 1],
+              markId: { client: head.id.client, clock: head.id.clock },
+            });
           }
-          elementAttrsOut.set(child, savedAttrs);
-          capturePreSyncContainerChildren(child, out, elementAttrsOut);
         }
       }
+      elementAttrsOut.set(child, savedAttrs);
+      capturePreSyncContainerChildren(child, out, specsOut, elementAttrsOut);
     }
-    cur = cur.right;
-  }
+  });
   if (map.size > 0) {
     out.set(container, map);
+    specsOut.set(container, specMap);
   }
 }
 
@@ -936,13 +1237,15 @@ function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmen
     rangesByNode.set(node, ranges);
   }
   const childrenByContainer = new Map<Y.XmlFragment | Y.XmlElement, Map<string, Y.XmlElement | Y.XmlText>>();
+  const childSpecsByContainer = new Map<Y.XmlFragment | Y.XmlElement, Map<string, YjsSerializedXmlNode>>();
   const elementAttrsByNode = new Map<Y.XmlElement, Map<string, SavedPreSyncElementAttr>>();
-  capturePreSyncContainerChildren(fragment, childrenByContainer, elementAttrsByNode);
+  capturePreSyncContainerChildren(fragment, childrenByContainer, childSpecsByContainer, elementAttrsByNode);
   return {
     markdown: readShardFragment(fragment),
     nodes,
     rangesByNode,
     childrenByContainer,
+    childSpecsByContainer,
     elementAttrsByNode,
   };
 }
@@ -1040,8 +1343,10 @@ function collectLiveContainers(
 function restoreDroppedChildrenInContainer(
   container: Y.XmlFragment | Y.XmlElement,
   savedChildrenById: ReadonlyMap<string, Y.XmlElement | Y.XmlText>,
+  savedChildSpecsById: ReadonlyMap<string, YjsSerializedXmlNode>,
   deletedChildrenById: ReadonlyMap<string, YjsDeletedChildTuple>,
   beforeStateVector: ReadonlyMap<number, number> | null,
+  frameDeletedIds: readonly YjsDeletedIdTuple[],
   explicitDeletedRanges: readonly YjsDeletedIdTuple[],
   excisedTextNodes: ReadonlySet<Y.XmlText>,
   createdIdentityRanges: ReadonlyArray<{ readonly client: number; readonly minClock: number; readonly maxClock: number }>,
@@ -1099,8 +1404,9 @@ function restoreDroppedChildrenInContainer(
     if (!item.deleted) continue;
     const key = `${item.id.client}:${item.id.clock}`;
     const saved = savedChildrenById.get(key);
+    const savedSpec = savedChildSpecsById.get(key);
     const recorded = deletedChildrenById.get(key);
-    const useRecorded = Boolean(
+    const hasNewerLocal = Boolean(
       recorded
       && (!saved || isMarkCreatedInCurrentFrame([recorded[2], recorded[3]], beforeStateVector)),
     );
@@ -1108,7 +1414,21 @@ function restoreDroppedChildrenInContainer(
       && intersectDeletedSliceWithExplicitIds(item.id.client, item.id.clock, 1, explicitDeletedRanges).length > 0;
     const matchedLegacy = legacyContainerAdjacent[i] === 1;
     if (matchedExplicit || matchedLegacy) {
-      const clone = useRecorded ? materializeDeletedXmlNode(recorded![4]) : saved;
+      let clone: Y.XmlElement | Y.XmlText | undefined;
+      if (hasNewerLocal && recorded) {
+        const mergedSpec = savedSpec
+          ? mergeSavedWithRecordedXmlNode(
+              savedSpec,
+              recorded[4],
+              beforeStateVector,
+              frameDeletedIds,
+              explicitDeletedRanges,
+            )
+          : recorded[4];
+        clone = materializeDeletedXmlNode(mergedSpec);
+      } else {
+        clone = saved;
+      }
       if (clone) {
         childInsertions.push({ index: liveIndices[i]!, clone });
       }
@@ -1329,15 +1649,19 @@ function restorePreExistingContentDeletedByRevokedOp(
   // same-frame paragraphs/items captured in `deletedChildren` — while removing ONLY
   // revoked-op nodes (`createdIdentityRanges`) and preserving user-inserted leaves!
   const emptySavedChildren: ReadonlyMap<string, Y.XmlElement | Y.XmlText> = new Map();
+  const emptySavedSpecs: ReadonlyMap<string, YjsSerializedXmlNode> = new Map();
   for (const container of liveContainers) {
     const savedChildren = snapshot.childrenByContainer.get(container) ?? emptySavedChildren;
+    const savedSpecs = snapshot.childSpecsByContainer.get(container) ?? emptySavedSpecs;
     if (savedChildren.size === 0 && deletedChildrenById.size === 0) continue;
     if (
       restoreDroppedChildrenInContainer(
         container,
         savedChildren,
+        savedSpecs,
         deletedChildrenById,
         beforeStateVector,
+        frameDeletedIds,
         explicitDeletedRanges,
         excisedTextNodes,
         createdIdentityRanges,
