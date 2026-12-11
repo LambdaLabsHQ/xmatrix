@@ -318,12 +318,12 @@
   }
 
   /* A nested list follows its item's text inline, so first:mt-0 would glue it
-     to that text. Give it the same 4px an item has from its sibling, so a
+     to that text. Give it the same 6px an item has from its sibling, so a
      child never sits farther from its parent than siblings sit apart.
      List items wrap their content in `li > div`, matching ProseMirror `ListItemView`. */
   .xmatrix-app .rich-message li > :is(ul, ol),
   .xmatrix-app .rich-message li > div > :is(ul, ol) {
-    margin-top: 0.25rem;
+    margin-top: 0.375rem;
   }
 
   .xmatrix-app :is(.app-search, .app-composer-box:not(.app-composer-box-paper), .bg-popover) {

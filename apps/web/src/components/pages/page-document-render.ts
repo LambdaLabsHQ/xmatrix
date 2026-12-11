@@ -7,6 +7,13 @@ import {
   summarizeTaskItems,
 } from "@/components/document/task-list-model";
 import {
+  CALLOUT_CARD_BASE_CLASS,
+  CALLOUT_CARD_TONE_CLASS,
+  CALLOUT_HEADER_BASE_CLASS,
+  CALLOUT_HEADER_TONE_CLASS,
+  parseCalloutMarker,
+} from "@/components/document/callout-model";
+import {
   TASK_CARD_CLASS,
   TASK_LIST_CLASS,
   TASK_SUBLIST_CLASS,
@@ -81,6 +88,38 @@ function decorateStaticTaskLists(target: HTMLElement): void {
   }
 }
 
+function decorateStaticCallouts(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const bq of Array.from(target.querySelectorAll("blockquote"))) {
+    const firstP = bq.firstElementChild;
+    if (!firstP || firstP.tagName !== "P") continue;
+    const firstNode = firstP.firstChild;
+    if (!firstNode || firstNode.nodeType !== 3) continue;
+    const parsed = parseCalloutMarker(firstNode.textContent ?? "");
+    if (!parsed) continue;
+    if (parsed.remainder) {
+      firstNode.textContent = parsed.remainder;
+    } else {
+      firstNode.remove();
+      if (firstP.firstChild instanceof HTMLElement && firstP.firstChild.tagName === "BR") {
+        firstP.firstChild.remove();
+      }
+      if (!firstP.firstChild) firstP.remove();
+    }
+    const aside = doc.createElement("aside");
+    aside.dataset.callout = parsed.kind;
+    aside.className = `${CALLOUT_CARD_BASE_CLASS} ${CALLOUT_CARD_TONE_CLASS[parsed.kind]}`;
+    const header = doc.createElement("div");
+    header.className = `${CALLOUT_HEADER_BASE_CLASS} ${CALLOUT_HEADER_TONE_CLASS[parsed.kind]}`;
+    header.textContent = parsed.label;
+    const body = doc.createElement("div");
+    body.className = "[&>*:first-child]:mt-0";
+    while (bq.firstChild) body.append(bq.firstChild);
+    aside.append(header, body);
+    bq.replaceWith(aside);
+  }
+}
+
 /** Draws a document into `target`, each of its top-level blocks one child, as the editor draws a page. */
 function draw(
   doc: DocNode,
@@ -110,6 +149,7 @@ function draw(
   }
   if (!options?.compactTasks) {
     decorateStaticTaskLists(target);
+    decorateStaticCallouts(target);
   }
   markShortCells(target);
   if (options?.deferCodeHighlight && typeof requestAnimationFrame === "function") {
