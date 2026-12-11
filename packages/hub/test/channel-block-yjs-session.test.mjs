@@ -3312,91 +3312,169 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "abc!",
     1,
   );
-  // #181: Dual-window concurrent edit on the SAME deleted paragraph:
-  // Window A prepends `R` & commits `Rabc` + revokes recovery; Window B (stale from `abc`)
-  // appends `!` in tx 1 and replaces paragraph with heading `## xyz` in tx 2.
-  // Revocation MUST CRDT-merge both windows' independent edits to `Rabc!` (zero loss of `R` OR `!`)!
-  {
-    const commits181 = [];
-    const h181 = createHarness({
+  // #181 + #183-1 + #183-2: Dual-window concurrent edits on a deleted paragraph:
+  //  - #181: A prepends `R`, B appends `!` + replaces with heading -> `Rabc!`
+  //  - #183-1: A bolds `c` (`ab**c**`), B deletes `b` (0 created items!) + replaces -> `a**c**`
+  //  - #183-2: A inserts `X` at `ab|c`, B inserts `Y` at `ab|c` + replaces -> exact Yjs YATA order
+  //    (`abXYc` when clientA < clientB, `abYXc` when clientA > clientB)!
+  const runDualWindowReplacedParaCase = async (cfg) => {
+    const commits = [];
+    const h = createHarness({
       initialBody: "abc",
       initialVersion: 1,
       onCommit: async (input) => {
-        commits181.push(input);
-        return { entityVersion: 1 + commits181.length, editedAt: "2026-12-11T07:03:00.000Z", body: input.body };
+        commits.push(input);
+        return { entityVersion: 1 + commits.length, editedAt: "2026-12-11T07:10:00.000Z", body: input.body };
       },
     });
-    const winA = makeYjsPeer("c-181-a", { id: "u-daniel", label: "Daniel" });
-    const winB = makeYjsPeer("c-181-b", { id: "u-daniel", label: "Daniel" });
+    const winA = makeYjsPeer(`c-${cfg.label}-a`, { id: "u-daniel", label: "Daniel" });
+    const winB = makeYjsPeer(`c-${cfg.label}-b`, { id: "u-daniel", label: "Daniel" });
+    if (cfg.clientA !== undefined) winA.doc.clientID = cfg.clientA;
+    if (cfg.clientB !== undefined) winB.doc.clientID = cfg.clientB;
     try {
-      await h181.join(winA);
-      await h181.join(winB);
-      // Window B offline: appends `!` in tx 1, then replaces paragraph with heading `## xyz` in tx 2:
-      const mergedFrameB = encodeLocalTransactionFrame(winB, (doc, frag) => {
+      await h.join(winA);
+      await h.join(winB);
+      const mergedFrameB = encodeLocalTransactionFrame(winB, (doc, frag) => cfg.mutateB(doc, frag, cfg.opId));
+      await h.session.receive(winA.id, winA.mutate((doc, frag) => cfg.mutateA(doc, frag)));
+      await h.session.flush({ notifyAgents: true, reason: "blur" });
+      await h.session.receive(winA.id, winA.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set(cfg.opId, { revoked: true });
+      }));
+      await h.session.receive(winB.id, mergedFrameB);
+      assert.equal(h.session.currentMarkdown(), cfg.expectedFinal, `${cfg.label}: server mismatch`);
+      assert.equal(winA.fragment.get(0).get(0).toString(), cfg.expectedXml, `${cfg.label}: winA mismatch`);
+      assert.equal(winB.fragment.get(0).get(0).toString(), cfg.expectedXml, `${cfg.label}: winB mismatch`);
+      await h.session.disconnect(winA.id);
+      await h.session.disconnect(winB.id);
+      assert.equal(commits.length, 2, `${cfg.label}: must commit A then merged A+B`);
+      assert.equal(commits[0].body, cfg.expectedAfterA);
+      assert.equal(commits[1].body, cfg.expectedFinal);
+    } finally {
+      winA.destroy();
+      winB.destroy();
+    }
+  };
+  const replaceWithHeadingAndRecord = (doc, frag, opId, deletedChildren) => {
+    doc.transact((tr) => {
+      frag.delete(0, frag.length);
+      const heading = new Y.XmlElement("heading");
+      heading.setAttribute("level", 2);
+      const ht = new Y.XmlText();
+      ht.insert(0, "xyz");
+      heading.insert(0, [ht]);
+      frag.insert(0, [heading]);
+      setRecoveryAnchor(doc, ht, opId, 0, 3, "xyz", tr, undefined, undefined, undefined, deletedChildren);
+    }, "local");
+  };
+  await runDualWindowReplacedParaCase({
+    label: "181-rabc-bang",
+    opId: "orph-181-dual",
+    mutateA: (_doc, frag) => frag.get(0).get(0).insert(0, "R"),
+    mutateB: (doc, frag, opId) => {
+      const p1 = frag.get(0);
+      const t1 = p1.get(0);
+      const p1Id = p1._item.id;
+      const t1Id = t1._item.id;
+      const baseItem = t1._start;
+      let bangClock = 0;
+      doc.transact((tr) => {
+        bangClock = tr.beforeState?.get(doc.clientID) ?? 0;
+        t1.insert(3, "!");
+      }, "local");
+      replaceWithHeadingAndRecord(doc, frag, opId, [
+        [
+          p1Id.client,
+          p1Id.clock,
+          doc.clientID,
+          bangClock,
+          {
+            t: "el",
+            id: [p1Id.client, p1Id.clock],
+            name: "paragraph",
+            attrs: null,
+            attrMarkIds: null,
+            children: [
+              {
+                t: "text",
+                id: [t1Id.client, t1Id.clock],
+                runs: [
+                  ["abc", null, baseItem.id.client, baseItem.id.clock, null],
+                  ["!", null, doc.clientID, bangClock, null],
+                ],
+              },
+            ],
+          },
+        ],
+      ]);
+    },
+    expectedAfterA: "Rabc",
+    expectedFinal: "Rabc!",
+    expectedXml: "Rabc!",
+  });
+  await runDualWindowReplacedParaCase({
+    label: "183-1-delete-b-keep-bold-c",
+    opId: "orph-183-del-b",
+    mutateA: (_doc, frag) => frag.get(0).get(0).format(2, 1, { strong: {} }),
+    mutateB: (doc, frag, opId) => {
+      doc.transact(() => frag.get(0).get(0).delete(1, 1), "local");
+      // Pure deletion creates 0 CRDT items, so client omits `deletedChildren`:
+      replaceWithHeadingAndRecord(doc, frag, opId, undefined);
+    },
+    expectedAfterA: "ab**c**",
+    expectedFinal: "a**c**",
+    expectedXml: "a<strong>c</strong>",
+  });
+  for (const [label, clientA, clientB, expected] of [
+    ["183-2-yata-a-lt-b", 20, 30, "abXYc"],
+    ["183-2-yata-a-gt-b", 50, 30, "abYXc"],
+  ]) {
+    await runDualWindowReplacedParaCase({
+      label,
+      opId: `orph-${label}`,
+      clientA,
+      clientB,
+      mutateA: (_doc, frag) => frag.get(0).get(0).insert(2, "X"),
+      mutateB: (doc, frag, opId) => {
         const p1 = frag.get(0);
         const t1 = p1.get(0);
         const p1Id = p1._item.id;
         const t1Id = t1._item.id;
         const baseItem = t1._start;
-        let bangClock = 0;
+        let yClock = 0;
         doc.transact((tr) => {
-          bangClock = tr.beforeState?.get(doc.clientID) ?? 0;
-          t1.insert(3, "!");
+          yClock = tr.beforeState?.get(doc.clientID) ?? 0;
+          t1.insert(2, "Y");
         }, "local");
-        doc.transact((tr) => {
-          frag.delete(0, frag.length);
-          const heading = new Y.XmlElement("heading");
-          heading.setAttribute("level", 2);
-          const ht = new Y.XmlText();
-          ht.insert(0, "xyz");
-          heading.insert(0, [ht]);
-          frag.insert(0, [heading]);
-          setRecoveryAnchor(doc, ht, "orph-181-dual", 0, 3, "xyz", tr, undefined, undefined, undefined, [
-            [
-              p1Id.client,
-              p1Id.clock,
-              doc.clientID,
-              bangClock,
-              {
-                t: "el",
-                id: [p1Id.client, p1Id.clock],
-                name: "paragraph",
-                attrs: null,
-                attrMarkIds: null,
-                children: [
-                  {
-                    t: "text",
-                    id: [t1Id.client, t1Id.clock],
-                    runs: [
-                      ["abc", null, baseItem.id.client, baseItem.id.clock, null],
-                      ["!", null, doc.clientID, bangClock, null],
-                    ],
-                  },
-                ],
-              },
-            ],
-          ]);
-        }, "local");
-      });
-      // Window A prepends `R`, commits `Rabc`, and revokes `orph-181-dual`:
-      await h181.session.receive(winA.id, winA.mutate((_doc, frag) => frag.get(0).get(0).insert(0, "R")));
-      await h181.session.flush({ notifyAgents: true, reason: "blur" });
-      await h181.session.receive(winA.id, winA.mutate((doc) => {
-        doc.getMap("xmatrix_recovery_ops").set("orph-181-dual", { revoked: true });
-      }));
-      // Window B's merged frame arrives: MUST merge Window A's `R` + baseline `abc` + Window B's `!` -> `Rabc!`
-      await h181.session.receive(winB.id, mergedFrameB);
-      assert.equal(h181.session.currentMarkdown(), "Rabc!", "server must CRDT-merge Window A 'R' and Window B '!' to 'Rabc!' (#181)");
-      assert.equal(winA.fragment.get(0).get(0).toString(), "Rabc!", "Window A must converge to 'Rabc!' (#181)");
-      assert.equal(winB.fragment.get(0).get(0).toString(), "Rabc!", "Window B must converge to 'Rabc!' (#181)");
-      await h181.session.disconnect(winA.id);
-      await h181.session.disconnect(winB.id);
-      assert.equal(commits181.length, 2);
-      assert.equal(commits181[0].body, "Rabc");
-      assert.equal(commits181[1].body, "Rabc!", "authoritative final commit must preserve both windows' edits 'Rabc!' (#181)");
-    } finally {
-      winA.destroy();
-      winB.destroy();
-    }
+        replaceWithHeadingAndRecord(doc, frag, opId, [
+          [
+            p1Id.client,
+            p1Id.clock,
+            doc.clientID,
+            yClock,
+            {
+              t: "el",
+              id: [p1Id.client, p1Id.clock],
+              name: "paragraph",
+              attrs: null,
+              attrMarkIds: null,
+              children: [
+                {
+                  t: "text",
+                  id: [t1Id.client, t1Id.clock],
+                  runs: [
+                    ["ab", null, baseItem.id.client, baseItem.id.clock, null],
+                    ["Y", null, doc.clientID, yClock, null],
+                    ["c", null, baseItem.id.client, baseItem.id.clock + 2, null],
+                  ],
+                },
+              ],
+            },
+          ],
+        ]);
+      },
+      expectedAfterA: "abXc",
+      expectedFinal: expected,
+      expectedXml: expected,
+    });
   }
 });
