@@ -87,6 +87,14 @@ export const pageApi = {
       method: "POST",
       body: {},
     }),
+  /** Sets or clears the Space's open Memory Page holding additive custom Memory Dream rules. */
+  setDreamRulesPage: (spaceId: string, token: string, pageId: string | null) =>
+    xmatrixApiRequest<SpaceDreamRead>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/dream/rules`,
+      token,
+      method: "PUT",
+      body: { pageId },
+    }),
   /** Applies a direct Z3-guarded Dream proposal (`delete_empty`, `rename_page`, or `reparent_page`). */
   applyDreamProposal: (spaceId: string, dreamId: string, proposalId: string, token: string) =>
     xmatrixApiRequest<{ dream: SpaceDreamRecord }>({
