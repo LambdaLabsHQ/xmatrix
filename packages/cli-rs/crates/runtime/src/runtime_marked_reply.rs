@@ -1368,8 +1368,14 @@ async fn deliver(send: Outgoing) {
                 }
                 return;
             }
-            Err(BlockStreamCloseError::Refused { error, .. }) => {
-                if bs.mode == BlockStreamMode::Append && is_missing_or_uneditable(&error) {
+            Err(BlockStreamCloseError::Refused { code, error }) => {
+                if matches!(
+                    code.as_deref(),
+                    Some("block_stream_not_open") | Some("block_stream_unavailable")
+                ) {
+                    // Transient WS reconnect or DO hibernation closed the ephemeral stream before
+                    // close arrived: fall through to HTTP so the AI reply is never silently lost.
+                } else if bs.mode == BlockStreamMode::Append && is_missing_or_uneditable(&error) {
                     locked(&PROGRESS_BLOCKS).remove(&channel_id);
                 } else {
                     if reply.edit.as_deref() == Some(SELF_BLOCK_REF)
