@@ -3768,6 +3768,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   });
   const win199A = makeYjsPeer("c-199-a", { id: "u-daniel", label: "Daniel" });
   const win199B = makeYjsPeer("c-199-b", { id: "u-daniel", label: "Daniel" });
+  const win199C = makeYjsPeer("c-199-c", { id: "u-daniel", label: "Daniel" });
   try {
     await h199.join(win199A);
     await h199.join(win199B);
@@ -3801,25 +3802,58 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     await h199.session.receive(win199B.id, mergedWithSkip);
     assert.equal(h199.session.currentMarkdown(), "abc", "Hub MUST defer Y.Skip-gapped merged update and keep 'abc' (#199)");
     assert.equal(win199A.fragment.get(0)?.get(0)?.toString(), "abc", "Window A MUST stay 'abc' (#199)");
+    // #210: Third window C ALSO sends an unrelated out-of-order update (missing C's own Frame 1)
+    // into the queue; C's gap MUST NOT block Window B from unlocking once B's middle Frame 2 arrives!
+    await h199.join(win199C);
+    const updatesC = [];
+    const onC = (u, origin) => {
+      if (origin === "local") updatesC.push(new Uint8Array(u));
+    };
+    win199C.doc.on("update", onC);
+    try {
+      win199C.doc.transact(() => {
+        const pC = new Y.XmlElement("paragraph");
+        const tC = new Y.XmlText();
+        tC.insert(0, "C");
+        pC.insert(0, [tC]);
+        win199C.fragment.insert(1, [pC]);
+      }, "local");
+      win199C.doc.transact(() => win199C.fragment.get(1).get(0).insert(1, "Z"), "local");
+    } finally {
+      win199C.doc.off("update", onC);
+    }
+    assert.equal(updatesC.length, 2);
+    await h199.session.receive(win199C.id, encodeUpdateFrame(updatesC[1]));
+    assert.equal(h199.persisted?.pendingOutOfOrderUpdates?.length, 2, "both B and C out-of-order frames must be queued (#210)");
     await h199.session.flush({ notifyAgents: true, reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
     assert.equal(tombstones199.length, 0, "blur flush during Y.Skip-gapped deferral MUST NOT tombstone block (#199)");
     assert.equal(commits199.length, 0);
-    // Now delayed middle Frame 2 (`?`) arrives, filling the gap and unlocking both:
+    // Now delayed middle Frame 2 (`?`) arrives from B -> MUST unlock ONLY B (`abc!?`) while C stays queued!
     await h199.session.receive(win199B.id, middleFrame2);
-    assert.equal(h199.session.currentMarkdown(), "abc!?", "Hub must converge to 'abc!?' once middle frame fills Y.Skip gap (#199)");
-    assert.equal(win199A.fragment.get(0)?.get(0)?.toString(), "abc!?", "Window A must converge to 'abc!?' (#199)");
-    assert.equal(win199B.fragment.get(0)?.get(0)?.toString(), "abc!?", "Window B must converge to 'abc!?' (#199)");
+    assert.equal(h199.session.currentMarkdown(), "abc!?", "Hub must converge to 'abc!?' even while C stays incomplete (#199, #210)");
+    assert.equal(win199A.fragment.get(0)?.get(0)?.toString(), "abc!?", "Window A must converge to 'abc!?' (#199, #210)");
+    assert.equal(win199B.fragment.get(0)?.get(0)?.toString(), "abc!?", "Window B must converge to 'abc!?' (#199, #210)");
+    assert.equal(h199.persisted?.pendingOutOfOrderUpdates?.length, 1, "unrelated incomplete C frame must remain queued (#210)");
     assert.ok(
       win199AFrames.every((t) => t !== "" && !t.includes("xyz")),
       `Window A must NEVER observe empty or 'xyz', saw: ${JSON.stringify(win199AFrames)}`,
     );
+    await h199.session.flush({ notifyAgents: true, reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
+    assert.equal(commits199.length, 1, "blur flush after B unlocks MUST commit 'abc!?' even while C waits (#210)");
+    assert.equal(commits199[0].body, "abc!?");
+    // Now C's missing Frame 1 (`C`) arrives -> C unlocks cleanly too (`abc!?\n\nCZ`)!
+    await h199.session.receive(win199C.id, encodeUpdateFrame(updatesC[0]));
+    assert.equal(h199.persisted?.pendingOutOfOrderUpdates, undefined, "C queue must drain cleanly once C Frame 1 arrives (#210)");
+    assert.equal(h199.session.currentMarkdown(), "abc!?\n\nCZ");
     await h199.session.disconnect(win199A.id);
     await h199.session.disconnect(win199B.id);
+    await h199.session.disconnect(win199C.id);
     assert.equal(tombstones199.length, 0);
-    assert.equal(commits199.length, 1);
-    assert.equal(commits199[0].body, "abc!?");
+    assert.equal(commits199.length, 2);
+    assert.equal(commits199[1].body, "abc!?\n\nCZ");
   } finally {
     win199A.destroy();
     win199B.destroy();
+    win199C.destroy();
   }
 });
