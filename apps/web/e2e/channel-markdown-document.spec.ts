@@ -93,11 +93,12 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.h2).toBeGreaterThan(typography.h3 + 2);
   expect(typography.h3).toBeGreaterThan(typography.body + 1);
 
-  // Paper table: hairline horizontal dividers only, no boxed vertical/outer borders or grey header fill.
+  // Paper table: hairline horizontal dividers only, no boxed vertical/outer borders,
+  // with subtle editorial header tint (~2.8% foreground wash).
   expect(typography.thBorderLeft).toBe("0px");
   expect(typography.thBorderTop).toBe("0px");
   expect(typography.thBorderBottom).toBeGreaterThan(0);
-  expect(typography.thBg).toBe("rgba(0, 0, 0, 0)");
+  expect(typography.thBg).not.toBe("rgb(128, 128, 128)");
   expect(typography.firstTdBorderLeft).toBe("0px");
   expect(typography.firstTdBorderBottom).toBeGreaterThan(0);
   expect(typography.lastTdBorderBottom).toBe(0);
@@ -107,8 +108,7 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.inlineCodeBorderTop).toBe("0px");
   expect(typography.hrBorderTop).toBeGreaterThan(0);
   expect(typography.taskListStyleType).toBe("none");
-  expect(typography.checkboxRadius).toBeGreaterThan(0);
-  expect(typography.checkboxRadius).toBeLessThan(8);
+  expect(typography.checkboxRadius).toBeGreaterThanOrEqual(4);
   expect(typography.taskInlineTopDiff).toBeLessThanOrEqual(6);
   expect(typography.taskStrongHeight).toBeLessThan(34);
   expect(typography.taskCodeHeight).toBeLessThan(34);

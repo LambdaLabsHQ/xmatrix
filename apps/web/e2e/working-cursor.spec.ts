@@ -1969,10 +1969,15 @@ test("clicking an offscreen cursor pill scrolls directly to the cursor inside a 
   await expect(commentTargetCaret).toBeVisible();
   await expectInTimelineViewport(commentTargetCaret);
 
-  // 2. Scroll to the TOP of the tall diff block so the tall block itself is partially on screen,
-  // while tallAgent's cursor at the bottom of that same tall block sits offscreen below.
+  // 2. Scroll to the TOP of the tall diff block (expanding its long-code fold if collapsed by default)
+  // so the tall block itself is partially on screen while tallAgent's cursor at the bottom sits offscreen below.
   const scrollRoot = page.locator(".app-message-timeline");
-  await page.locator(`[id="message:${tallRow.messageId}"]`).scrollIntoViewIfNeeded();
+  const tallRowLocator = page.locator(`[id="message:${tallRow.messageId}"]`);
+  await tallRowLocator.scrollIntoViewIfNeeded();
+  const expandCodeBtn = tallRowLocator.getByRole("button", { name: /Show all \d+ lines/i });
+  if (await expandCodeBtn.isVisible().catch(() => false)) {
+    await expandCodeBtn.click();
+  }
   await scrollRoot.evaluate((root, id) => {
     const row = document.getElementById(`message:${id}`);
     if (!row) return;

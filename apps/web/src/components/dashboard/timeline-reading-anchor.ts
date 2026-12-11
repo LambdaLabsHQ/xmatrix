@@ -29,12 +29,21 @@ const READING_ANCHOR_SETTLE_MS = 750;
 const READING_ANCHOR_MAX_MS = 10_000;
 const USER_SCROLL_TAIL_MS = 200;
 
-/* The row wrapper carries the anchor id; its last child is the message row
-   itself, below any day divider the wrapper also renders. */
+/* The row wrapper carries the anchor id; its message content is the last child
+   before any transient `[data-live-insert-slot]` editor mounted beneath the row
+   (and below any day divider the wrapper also renders). */
+function readingRowContentElement(row: HTMLElement): HTMLElement {
+  let child = row.lastElementChild as HTMLElement | null;
+  while (child && typeof child.hasAttribute === "function" && child.hasAttribute("data-live-insert-slot")) {
+    child = child.previousElementSibling as HTMLElement | null;
+  }
+  return child ?? row;
+}
+
 function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | null {
   const row = root.ownerDocument.getElementById(rowId);
   if (!row || !root.contains(row)) return null;
-  return (row.lastElementChild as HTMLElement | null) ?? row;
+  return readingRowContentElement(row);
 }
 
 interface ReadingFallbackAnchor {
@@ -58,7 +67,7 @@ function captureReadingAnchorSnapshot(root: HTMLElement): {
     ? activeElement.closest<HTMLElement>("[id^='message:']")
     : null;
   if (focusedRow && root.contains(focusedRow)) {
-    const content = (focusedRow.lastElementChild as HTMLElement | null) ?? focusedRow;
+    const content = readingRowContentElement(focusedRow);
     const rect = content.getBoundingClientRect();
     if (rect.bottom > rootTop && rect.top < rootBottom) {
       return { anchor: { rowId: focusedRow.id, offset: rect.top - rootTop }, fallbacks: [] };
@@ -69,7 +78,7 @@ function captureReadingAnchorSnapshot(root: HTMLElement): {
   let clippedFallbackPrecedingCount = 0;
   const preceding: ReadingFallbackAnchor[] = [];
   for (const row of root.querySelectorAll<HTMLElement>("[id^='message:']")) {
-    const content = (row.lastElementChild as HTMLElement | null) ?? row;
+    const content = readingRowContentElement(row);
     const rect = content.getBoundingClientRect();
     const offset = rect.top - rootTop;
     if (rect.bottom <= rootTop) {
