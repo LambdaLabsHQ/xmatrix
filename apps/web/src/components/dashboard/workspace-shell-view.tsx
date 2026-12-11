@@ -188,6 +188,7 @@ import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
 import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
+import { shouldOpenPageInRecentChanges } from "@/components/pages/page-recent-changes-model";
 import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
@@ -961,7 +962,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, []);
   const openPageAt = useStableCallback((pageId: string, blockId?: string | null, opening?: PageEditOpening) => {
     const bridge = pageSectionBridgeRef.current;
-    const hasFocus = Boolean(blockId) || Boolean(opening?.from) || Boolean(opening?.focusTexts?.length);
+    const hasFocus = Boolean(blockId) || Boolean(opening?.from) || Boolean(opening?.focusTexts?.length) || Boolean(opening?.initialMode);
     if (!hasFocus) {
       bridge.pending = null;
       openPage(pageId);
@@ -983,6 +984,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       openPage(pageId);
     }
   });
+  const openPageFromMemoryList = useStableCallback(
+    (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => {
+      if (pageId === OVERVIEW_PAGE_ID || pageId === NEW_PAGE_ID) {
+        openPage(pageId);
+        return;
+      }
+      if (shouldOpenPageInRecentChanges(options?.fromRecent ? "recent" : "tree", options?.headRevision)) {
+        openPageAt(pageId, null, { initialMode: "changes" });
+        return;
+      }
+      openPage(pageId);
+    },
+  );
   // `#` completion and `channel:<id>` chips read the channels this reader can see.
   const navigateToChannelRef = useRef(navigateToChannel);
   navigateToChannelRef.current = navigateToChannel;
@@ -3066,7 +3080,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // who opens Pages.
   const pagesDockPane = dockTabMounted("pages") ? (
     <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={null}
-      onSelectPage={openPage} channels={spaceChannels} creation={pageCreation} layout="phone" />
+      onSelectPage={openPageFromMemoryList} channels={spaceChannels} creation={pageCreation} layout="phone" />
   ) : null;
 
   // One Pages document surface, whether read on the desktop, pushed over the
@@ -3320,7 +3334,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                       spaceId={currentSpaceId}
                       token={token ?? ""}
                       selectedPageId={selectedPageId}
-                      onSelectPage={openPage}
+                      onSelectPage={openPageFromMemoryList}
                       channels={spaceChannels}
                       creation={pageCreation}
                       linkedPageIds={linkedMemoryPageIds}

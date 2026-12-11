@@ -4,7 +4,7 @@ import {
   type PageAwareness, type PageBlame, type PageBriefingRead, type PageComment, type PageCommentReply, type PageCommentStatus,
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
-  type PageLink, type PageLatestResult, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
+  type PageLink, type PageLatestResult, type PageOverview, type PageRecentChangeEntry, type PageRecentChangesFeed, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
   type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
 } from "@xmatrix/protocol";
 
@@ -14,7 +14,7 @@ export type { ChannelSharingState };
 export type PublicPagePresentRow = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
 export type {
-  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLatestResult, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
+  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLatestResult, PageLinkAnchor, PageLink, PageOverview, PageRecentChangeEntry, PageRecentChangesFeed, PageResult, PageRevision,
   PageRevisionMoment, PageSummary, PageTreeActivity, PageTreeAgent,
 };
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -306,6 +306,24 @@ export const pageApi = {
   history: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<{ revisions: PageRevision[] }>({ url: WEB_PROXY_ROUTES.space_page_history(spaceId, pageId),
       token, signal }),
+  recentChanges: (
+    spaceId: string,
+    pageId: string,
+    token: string,
+    options?: { before?: number; limit?: number },
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options?.before === "number" && options.before > 0) params.set("before", String(options.before));
+    if (typeof options?.limit === "number" && options.limit > 0) params.set("limit", String(options.limit));
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return xmatrixHubRead<PageRecentChangesFeed>({
+      hubPath: `${hubPage(spaceId, pageId, "recent-changes")}${query}`,
+      webUrl: `${WEB_PROXY_ROUTES.space_page_recent_changes(spaceId, pageId)}${query}`,
+      token,
+      signal,
+    });
+  },
   promote: (spaceId: string, pageId: string, token: string, revision: number, baseRevision: number) =>
     xmatrixApiRequest<{ revision: PageRevision }>({ url: WEB_PROXY_ROUTES.space_page_promote(spaceId, pageId, revision),
       token, method: "POST", body: { baseRevision } }),

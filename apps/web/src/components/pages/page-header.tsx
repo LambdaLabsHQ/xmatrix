@@ -55,7 +55,8 @@ export interface PageHeaderProps {
   readonly title: string;
   readonly pending: boolean;
   readonly phone: boolean;
-  readonly mode: "page" | "history";
+  readonly mode: "page" | "changes" | "history";
+  readonly onSelectMode?: (mode: "page" | "changes") => void;
   readonly canEdit: boolean;
   readonly drawn: boolean;
   readonly offline: boolean;
@@ -99,6 +100,7 @@ export function PageHeader(props: PageHeaderProps) {
     pending,
     phone,
     mode,
+    onSelectMode,
     canEdit,
     drawn,
     offline,
@@ -170,6 +172,55 @@ export function PageHeader(props: PageHeaderProps) {
 
   const showInsertMedia = Boolean(canEdit && drawn && onInsertMedia);
   const showChanges = Boolean(drawn && changeCount > 0);
+  const modeSwitch = !pending && page && onSelectMode && (page.headRevision > 1 || mode === "changes") ? (
+    <div
+      role="group"
+      aria-label="Page view"
+      data-testid="page-view-mode-toggle"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 bg-foreground/[0.045] p-[2px]",
+        phone ? "rounded-full" : "rounded-[10px]",
+      )}
+    >
+      <button
+        type="button"
+        data-testid="page-view-mode-changes"
+        aria-pressed={mode === "changes"}
+        onClick={() => onSelectMode("changes")}
+        className={cn(
+          "inline-flex cursor-pointer items-center gap-1 px-2.5 py-0.5 text-[12px] leading-[18px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+          phone ? "rounded-full" : "rounded-[7px]",
+          mode === "changes"
+            ? "bg-[var(--app-panel-paper,var(--background))] font-[640] text-foreground shadow-[0_1px_2px_oklch(0_0_0/0.06)]"
+            : "font-[520] text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <span>Changes</span>
+        {visitFresh && mode !== "changes" && (
+          <span
+            aria-label="New changes since your last visit"
+            data-testid="page-changes-new"
+            className="size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+          />
+        )}
+      </button>
+      <button
+        type="button"
+        data-testid="page-view-mode-document"
+        aria-pressed={mode === "page"}
+        onClick={() => onSelectMode("page")}
+        className={cn(
+          "inline-flex cursor-pointer items-center px-2.5 py-0.5 text-[12px] leading-[18px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+          phone ? "rounded-full" : "rounded-[7px]",
+          mode === "page"
+            ? "bg-[var(--app-panel-paper,var(--background))] font-[640] text-foreground shadow-[0_1px_2px_oklch(0_0_0/0.06)]"
+            : "font-[520] text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <span>{phone ? "Doc" : "Document"}</span>
+      </button>
+    </div>
+  ) : null;
 
   return (
     <DocumentHeaderFrame
@@ -202,6 +253,8 @@ export function PageHeader(props: PageHeaderProps) {
             <span className="truncate">{breadcrumbs[breadcrumbs.length - 1]!.title}</span>
           </button>
         )}
+
+        {phone && modeSwitch}
 
         {!phone && breadcrumbs.length > 0 && (
           <nav
@@ -290,6 +343,8 @@ export function PageHeader(props: PageHeaderProps) {
 
         {!pending && (
           <>
+            {!phone && modeSwitch}
+
             <Button
               variant="ghost"
               size="sm"

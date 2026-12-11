@@ -1139,15 +1139,29 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       conversationId }) };
   }));
 
-  app.get(`${base}/:pageId/history`, async (c) => run(c, async () => {
+  const readRevisionFeed = async <T>(
+    c: Parameters<typeof principal>[0],
+    spaceId: string,
+    pageId: string,
+    load: (input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal; before?: number; limit?: number }) => Promise<T>,
+  ) => {
     const before = c.req.query("before");
     const limit = c.req.query("limit");
-    return repository(c.env).history({
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+    return load({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      pageId,
       principal: await principal(c),
-      ...(before ? { before: Number(before) } : {}), ...(limit ? { limit: Number(limit) } : {}),
+      ...(before ? { before: Number(before) } : {}),
+      ...(limit ? { limit: Number(limit) } : {}),
     });
-  }));
+  };
+
+  app.get(`${base}/:pageId/history`, async (c) => run(c, () =>
+    readRevisionFeed(c, c.req.param("spaceId"), c.req.param("pageId"), (input) => repository(c.env).history(input))));
+
+  app.get(`${base}/:pageId/recent-changes`, async (c) => run(c, () =>
+    readRevisionFeed(c, c.req.param("spaceId"), c.req.param("pageId"), (input) => repository(c.env).pageRecentChanges(input))));
 
   // A GitHub file the page embeds (pages-live-document.md §6.5), read through
   // as the caller: only a file the page's head text references, only through

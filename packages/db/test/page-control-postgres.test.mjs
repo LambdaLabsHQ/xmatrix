@@ -1739,3 +1739,49 @@ integration("pages over 256 KiB persist and edit cleanly in legacy and blocks st
     await client.end();
   }
 });
+
+integration("pageRecentChanges returns paginated newest-first diff glimpses with recorded outcomes", async () => {
+  const { client, ids, pages, owner } = await pageTest("recent-changes-feed");
+  try {
+    const r = () => crypto.randomUUID();
+    const { page } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Design",
+      body: "# Design\n\n## Lists\n\nInitial list rule.\n\n## Mobile\n\nKeep clean.\n",
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, principal: owner, pageId: page.pageId, baseRevision: 1,
+      body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\n",
+    });
+    await pages.recordSummary({
+      requestId: r(), spaceId: ids.space, pageId: page.pageId, revision: 2,
+      summary: "Switched to Recent flat list.", result: { kind: "decided", text: "Default Memory to Recent" },
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, principal: owner, pageId: page.pageId, baseRevision: 2,
+      body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\nOpen Recent in vertical change feed.\n",
+    });
+
+    const first = await pages.pageRecentChanges({
+      requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, limit: 2,
+    });
+    assert.equal(first.headRevision, 3);
+    assert.equal(first.hasMore, true);
+    assert.equal(first.nextBeforeRevision, 2);
+    assert.deepEqual(first.entries.map((entry) => entry.revision), [3, 2]);
+    assert.equal(first.entries[0].addedLines, 1);
+    assert.equal(first.entries[0].removedLines, 0);
+    assert.equal(first.entries[0].glimpses[0].blockId, "mobile");
+    assert.deepEqual(first.entries[1].result, { kind: "decided", text: "Default Memory to Recent" });
+    assert.equal(first.entries[1].glimpses[0].blockId, "lists");
+
+    const second = await pages.pageRecentChanges({
+      requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, limit: 2, before: first.nextBeforeRevision,
+    });
+    assert.equal(second.hasMore, false);
+    assert.equal(second.nextBeforeRevision, null);
+    assert.deepEqual(second.entries.map((entry) => entry.revision), [1]);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
