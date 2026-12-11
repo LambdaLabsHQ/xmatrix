@@ -81,7 +81,6 @@ import {
 } from "./page-margin-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DREAM_PAGE_ID, isVirtualPageId, OVERVIEW_PAGE_ID } from "./page-overview-model";
-import { MemoryDreamView } from "./page-overview-dream";
 import { PageOverviewView, type PageOverviewProps } from "./page-overview";
 import { discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
@@ -1933,7 +1932,14 @@ function PagesView({
 type PagesViewProps = Parameters<typeof PagesView>[0];
 type PagesOverviewActions = Pick<PageOverviewProps, "channels" | "onMarkDone" | "onOpenSection" | "systemStatus"> & { onLand: () => void };
 
-export function PagesSurface({ overview, ...page }: PagesViewProps & { overview: PagesOverviewActions }) {
+export function PagesSurface({
+  overview,
+  onOpenDreamFlow,
+  ...page
+}: PagesViewProps & {
+  overview: PagesOverviewActions;
+  onOpenDreamFlow?: () => void;
+}) {
   const tree = usePageTree(page.spaceId, page.token);
   const [startedEmpty, setStartedEmpty] = useState<string | null>(null);
   const empty = tree.data?.length === 0 ? page.spaceId : page.selectedPageId ? null : startedEmpty;
@@ -1947,7 +1953,7 @@ export function PagesSurface({ overview, ...page }: PagesViewProps & { overview:
   const landed = landing && tree.data !== undefined;
   useEffect(() => { if (landed) land.current(); }, [landed]);
   if (page.spaceId && hasPages && page.selectedPageId === DREAM_PAGE_ID) {
-    return <PagesDream spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} page={page} />;
+    return <PagesDreamRedirect onOpenDreamFlow={onOpenDreamFlow} />;
   }
   if (page.spaceId && hasPages && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {
     return <PagesOverview spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} overview={overview} page={page} />;
@@ -1986,27 +1992,13 @@ function PagesDockedBoard({ page, children }: { page: PagesViewProps; children: 
   );
 }
 
-function PagesDream({ spaceId, pages, page }: {
-  spaceId: string; pages: readonly PageSummary[]; page: PagesViewProps;
-}) {
-  const openConversation = (conversationId: string) => {
-    if (page.conversation(conversationId)) page.onOpenConversation(conversationId);
-    else void page.onResolveConversation(conversationId).then((found) => { if (found) page.onOpenConversation(conversationId); });
-  };
-  return (
-    <PagesDockedBoard page={page}>
-      <MemoryDreamView
-        key={spaceId}
-        spaceId={spaceId}
-        token={page.token}
-        layout={page.layout ?? "desktop"}
-        pages={pages}
-        onOpenSection={page.onOpenSection}
-        onOpenConversation={openConversation}
-        onDiscuss={page.onDiscuss}
-      />
-    </PagesDockedBoard>
-  );
+function PagesDreamRedirect({ onOpenDreamFlow }: { onOpenDreamFlow?: () => void }) {
+  const openRef = useRef(onOpenDreamFlow);
+  openRef.current = onOpenDreamFlow;
+  useEffect(() => {
+    openRef.current?.();
+  }, []);
+  return null;
 }
 
 function PagesOverview({ spaceId, pages, overview, page }: {

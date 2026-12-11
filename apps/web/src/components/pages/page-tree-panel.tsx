@@ -35,7 +35,7 @@ import {
   pageRevisionBodyQueryKey,
 } from "./page-recent-changes";
 import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
-import { DREAM_PAGE_ID, isVirtualPageId, OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
+import { isVirtualPageId, OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { MemoryDreamHeaderButton } from "./page-overview-dream";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
@@ -53,8 +53,6 @@ import {
   writeCachedPageDocument,
   writeCachedPageTree,
 } from "@/lib/pages/page-presentation-cache";
-
-const NO_PAGES: readonly PageSummary[] = [];
 
 export function usePageTree(spaceId: string | null, token: string, options: { live?: boolean; enabled?: boolean } = {}) {
   const { user } = useAuth();
@@ -635,6 +633,9 @@ export function PageTreePanel({
   active = true,
   hideOverview = false,
   linkedPageIds,
+  selectedChannelId,
+  onOpenDreamFlow,
+  dreamOpening = false,
 }: {
   spaceId: string | null;
   token: string;
@@ -653,6 +654,12 @@ export function PageTreePanel({
   hideOverview?: boolean;
   /** Memory pages linked to the currently open Flow (subtle brass `↗` indicator, no competing row fill). */
   linkedPageIds?: ReadonlySet<string>;
+  /** Currently open Flow channel ID, used to reflect active state on the Memory Dream entry. */
+  selectedChannelId?: string | null;
+  /** Opens (or creates & starts) the Space's reusable Memory Dream Flow. */
+  onOpenDreamFlow?: () => void;
+  /** True while creating or resolving the Space's reusable Memory Dream Flow. */
+  dreamOpening?: boolean;
 }) {
   const paneActive = useAnimationActivity();
   const [viewMode, setViewMode] = useState<MemoryListMode>(DEFAULT_MEMORY_LIST_MODE);
@@ -827,13 +834,15 @@ export function PageTreePanel({
           mark={{ icon: Layers, tone: "primary" }}
           trailing={
             <div className="flex items-center gap-1.5">
-              <MemoryDreamHeaderButton
-                spaceId={spaceId}
-                token={token}
-                pages={tree.data ?? NO_PAGES}
-                active={active && selectedPageId === DREAM_PAGE_ID}
-                onOpen={() => onSelectPage(DREAM_PAGE_ID)}
-              />
+              {onOpenDreamFlow && (
+                <MemoryDreamHeaderButton
+                  spaceId={spaceId}
+                  channels={channels}
+                  selectedChannelId={selectedChannelId}
+                  opening={dreamOpening}
+                  onOpen={onOpenDreamFlow}
+                />
+              )}
               <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} />
             </div>
           }
@@ -886,14 +895,14 @@ export function PageTreePanel({
           <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {roots.length > 0 && (
+            {roots.length > 0 && onOpenDreamFlow && (
               <MemoryDreamHeaderButton
                 spaceId={spaceId}
-                token={token}
-                pages={tree.data ?? NO_PAGES}
-                active={active && selectedPageId === DREAM_PAGE_ID}
+                channels={channels}
+                selectedChannelId={selectedChannelId}
+                opening={dreamOpening}
                 compact
-                onOpen={() => onSelectPage(DREAM_PAGE_ID)}
+                onOpen={onOpenDreamFlow}
               />
             )}
             <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />

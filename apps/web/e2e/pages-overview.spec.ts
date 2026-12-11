@@ -64,10 +64,10 @@ const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliv
 const OLD_REQUEST = { ...REQUEST, messageId: "norn:r0oldold:1", deliveredAt: ago(60 * 24 * 16),
   card: { ...REQUEST.card, ref: "r0oldold", verb: "confirm", text: "Merge the font change as in the picture above?", options: [] } };
 
-async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown; machineDaemons?: unknown[] } = {}) {
+async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown; machineDaemons?: unknown[]; channels?: unknown[] } = {}) {
   await installWorkspaceStubs(browser, {
     spaces: [E2E_SPACE],
-    channels: [E2E_CHANNEL, waiting],
+    channels: (options.channels as typeof E2E_CHANNEL[] | undefined) ?? [E2E_CHANNEL, waiting],
     ...(options.machineDaemons ? { machineDaemons: options.machineDaemons } : {}),
   });
   await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
@@ -638,33 +638,36 @@ test.describe("on a phone", () => {
     expect(Math.abs(panelBox!.width - statusBox!.width)).toBeLessThanOrEqual(1);
   });
 
-  test("phone opens Memory Dream directly from the Memory header and returns to the Memory list", async ({ page: browser }) => {
-    await stubOverview(browser);
-    const dreamDone = {
-      state: "done",
-      behind: false,
+  test("phone opens the reusable Memory Dream Flow directly from the Memory header and exposes Dream now in the Flow top bar", async ({ page: browser }) => {
+    const dreamChannel = {
+      ...E2E_CHANNEL,
+      id: "channel-memory-dream",
+      name: "Memory Dream",
+      metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
+    };
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, dreamChannel] });
+    await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
+      state: "running",
+      channelId: dreamChannel.id,
+      channelExists: true,
+      activeAgentCount: 1,
       dream: {
-        dreamId: "dream-phone-1",
-        spaceId: E2E_SPACE.id,
+        dreamId: "dream-phone-2",
         scope: "open",
-        state: "done",
+        state: "running",
         triggerKind: "manual",
         treeHash: "h1",
         pageCount: PAGES.length,
         metrics: { pageCount: PAGES.length, totalChars: 12000, bloatedPages: 0, emptyOrphanPages: 1, untitledPages: 0, duplicateTitleClusters: 0, stalePages: 0, missingSummaryPages: 0 },
-        report: {
-          lead: "One empty draft can be cleaned up.",
-          findings: [{ id: "f1", kind: "orphan", severity: "low", title: "Empty Archive note", detail: "Archive has no content.", pages: ["p-archive"] }],
-          proposals: [{ id: "p1", kind: "delete_empty", title: "Delete empty Archive note", rationale: "Empty leaf page.", targetPageId: "p-archive", sourcePageIds: [] }],
-        },
+        report: null,
         proposalStates: {},
         errorText: null,
-        startedAt: ago(5),
-        completedAt: ago(4),
-        updatedAt: ago(4),
+        startedAt: ago(0),
+        completedAt: null,
+        updatedAt: ago(0),
       },
-    };
-    await fixtureJson(browser, "space-dream-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream$/u, dreamDone, { method: "GET" });
+      earlier: null,
+    }, { method: "POST" });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     const dock = browser.getByRole("navigation", { name: "Primary" });
     await dock.getByRole("button", { name: "Memory" }).tap();
@@ -673,112 +676,65 @@ test.describe("on a phone", () => {
     await expect(dreamEntry).toBeVisible();
     await dreamEntry.tap();
 
-    const dreamBoard = browser.getByTestId("overview-dream");
-    await expect(dreamBoard).toBeVisible();
-    await expect(browser.locator("[data-list-transition]")).toHaveCount(0);
+    // Opens the Space's reusable Memory Dream Flow directly instead of a custom static card board.
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Memory Dream");
-    expect(await browser.locator(".app-mobile-dock-track").evaluate((el) =>
-      (el as HTMLElement).style.getPropertyValue("--app-mobile-dock-slot").trim())).toBe("1");
-    const runBtn = dreamBoard.getByTestId("overview-dream-run-button");
+    await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
+    const runBtn = browser.getByTestId("dream-flow-run-button");
     await expect(runBtn).toBeVisible();
-    const [runBox, proposalsBox, findingsBox] = await Promise.all([
-      runBtn.boundingBox(),
-      dreamBoard.getByTestId("overview-dream-proposals").boundingBox(),
-      dreamBoard.getByTestId("overview-dream-findings").boundingBox(),
-    ]);
-    expect(runBox!.y, "Dream now sits at the top of the phone Memory Dream board").toBeLessThan(160);
-    expect(proposalsBox!.y, "Suggested cleanups appear above Findings").toBeLessThan(findingsBox!.y);
-
-    await browser.getByRole("button", { name: "Back to memory" }).tap();
-    await expect(dreamBoard).toHaveCount(0);
-    await expect(memoryList).toBeVisible();
+    await runBtn.tap();
+    await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-run")).length).toBe(1);
   });
 });
 
-test("desktop opens Memory Dream directly from the Memory sidebar header, triggers Dream now, and keeps Overview free of the buried dream block", async ({ page: browser }) => {
+test("desktop opens the reusable Memory Dream Flow from the Memory sidebar header, triggers Dream now in the Flow header, and keeps Overview free of the buried dream block", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1440, height: 900 });
-  await stubOverview(browser);
-  const metrics = {
-    pageCount: PAGES.length,
-    totalChars: 24000,
-    bloatedPages: 1,
-    emptyOrphanPages: 1,
-    untitledPages: 0,
-    duplicateTitleClusters: 0,
-    stalePages: 0,
-    missingSummaryPages: 0,
+  const dreamChannel = {
+    ...E2E_CHANNEL,
+    id: "channel-memory-dream",
+    name: "Memory Dream",
+    metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
   };
-  const completedDream = {
-    dreamId: "dream-desktop-1",
-    spaceId: E2E_SPACE.id,
-    scope: "open",
-    state: "done",
-    triggerKind: "manual",
-    treeHash: "h-desktop",
-    pageCount: PAGES.length,
-    metrics,
-    report: {
-      lead: "One empty leaf page and one outdated summary need attention.",
-      findings: [
-        { id: "f1", kind: "orphan", severity: "low", title: "Archive is empty", detail: "Archive has no body content.", pages: ["p-archive"] },
-      ],
-      proposals: [
-        { id: "p-apply", kind: "delete_empty", title: "Delete empty Archive page", rationale: "Empty leaf page with no children.", targetPageId: "p-archive", sourcePageIds: [] },
-        { id: "p-dismiss", kind: "prune_page", title: "Trim old Relay notes", rationale: "Keep only current truth.", targetPageId: "p-relay", sourcePageIds: [] },
-      ],
+  await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, dreamChannel] });
+  await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
+    state: "running",
+    channelId: dreamChannel.id,
+    channelExists: true,
+    activeAgentCount: 1,
+    dream: {
+      dreamId: "dream-desktop-2",
+      scope: "open",
+      state: "running",
+      triggerKind: "manual",
+      treeHash: "h-desktop",
+      pageCount: PAGES.length,
+      metrics: { pageCount: PAGES.length, totalChars: 24000, bloatedPages: 1, emptyOrphanPages: 1, untitledPages: 0, duplicateTitleClusters: 0, stalePages: 0, missingSummaryPages: 0 },
+      report: null,
+      proposalStates: {},
+      errorText: null,
+      startedAt: ago(0),
+      completedAt: null,
+      updatedAt: ago(0),
     },
-    proposalStates: {},
-    errorText: null,
-    startedAt: ago(10),
-    completedAt: ago(9),
-    updatedAt: ago(9),
-  };
-  await fixtureJson(browser, "space-dream-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream$/u,
-    { state: "done", behind: false, dream: completedDream }, { method: "GET" });
-  await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u,
-    { state: "running", dream: { ...completedDream, dreamId: "dream-desktop-2", state: "running", report: null, completedAt: null }, earlier: completedDream },
-    { method: "POST" });
-  await fixtureJson(browser, "space-dream-apply", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/[^/]+\/proposals\/p-apply\/apply$/u,
-    { dream: { ...completedDream, proposalStates: { "p-apply": { status: "applied", byUserId: "e2e-user", at: ago(0) } } } },
-    { method: "POST" });
-  await fixtureJson(browser, "space-dream-dismiss", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/[^/]+\/proposals\/p-dismiss\/state$/u,
-    { dream: { ...completedDream, proposalStates: { "p-dismiss": { status: "dismissed", byUserId: "e2e-user", at: ago(0) } } } },
-    { method: "PUT" });
+    earlier: null,
+  }, { method: "POST" });
 
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
   const sidebar = browser.getByTestId("unified-flow-memory-sidebar");
   const dreamEntry = sidebar.getByTestId("memory-section-header").getByTestId("memory-dream-entry");
   await expect(dreamEntry).toBeVisible();
 
-  // Open Memory Dream directly from the Memory header without visiting Overview.
+  // Clicking Dream opens the reusable Memory Dream Flow directly without any bespoke static card wall.
   await dreamEntry.click();
-  await expect(browser).toHaveURL(/page=dream/u);
   await expect(dreamEntry).toHaveAttribute("data-active", "true");
+  await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
 
-  const board = browser.getByTestId("overview-dream");
-  await expect(board).toBeVisible();
-  const runBtn = board.getByTestId("overview-dream-run-button");
+  const runBtn = browser.getByTestId("dream-flow-run-button");
   await expect(runBtn).toBeVisible();
-  const [runBox, proposalsBox, findingsBox] = await Promise.all([
-    runBtn.boundingBox(),
-    board.getByTestId("overview-dream-proposals").boundingBox(),
-    board.getByTestId("overview-dream-findings").boundingBox(),
-  ]);
-  expect(runBox!.y, "Dream now button is pinned in the top band above the fold").toBeLessThan(120);
-  expect(proposalsBox!.y, "Suggested cleanups appear above Findings").toBeLessThan(findingsBox!.y);
-  await expect(dreamEntry.getByTestId("memory-dream-entry-count")).toHaveText("2");
+  const runBox = await runBtn.boundingBox();
+  expect(runBox!.y, "Dream now button sits inside the Flow header bar").toBeLessThan(120);
 
-  // Direct Apply and Dismiss hit their proposal endpoints.
-  await board.getByTestId("overview-dream-proposal").first().getByRole("button", { name: "Apply" }).click();
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-apply")).length).toBe(1);
-  await board.getByTestId("overview-dream-proposal").nth(1).getByRole("button", { name: "Dismiss" }).click();
-  await expect.poll(async () => await fixtureRequestBodies(browser, "space-dream-dismiss")).toEqual([{ status: "dismissed" }]);
-
-  // Triggering Dream now starts a manual dream run and reflects Dreaming in the Memory header.
   await runBtn.click();
   await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-run")).length).toBe(1);
-  await expect(board.getByTestId("overview-dream-running")).toBeVisible();
-  await expect(dreamEntry).toContainText("Dreaming");
 
   // Opening Overview confirms Memory Dream is no longer buried at the bottom of Overview briefings.
   await sidebar.getByTestId("page-overview-row").click();

@@ -1117,9 +1117,25 @@ export interface SpaceDreamRecord {
   updatedAt: string;
 }
 
-/** Current Space Dream state for a Space Overview reader. */
+/** Metadata marker identifying a Space's reusable Memory Dream Flow channel. */
+export const SPACE_DREAM_CHANNEL_CREATED_BY = "space-dream";
+
+/** Default title of a Space's reusable Memory Dream Flow channel. */
+export const SPACE_DREAM_CHANNEL_TITLE = "Memory Dream";
+
+/** Shared Flow linkage metadata attached to every SpaceDreamRead variant. */
+export interface SpaceDreamFlowLink {
+  /** Deterministic reusable Memory Dream Flow channel ID for this Space. */
+  channelId?: string;
+  /** Whether the Space's Memory Dream Flow channel has been opened. */
+  channelExists?: boolean;
+  /** Number of currently active/working Agent instances in the Memory Dream Flow. */
+  activeAgentCount?: number;
+}
+
+/** Current Space Dream state for a Space Overview / Memory Dream reader. */
 export type SpaceDreamRead =
-  | { state: "none"; metrics: SpaceDreamMetrics }
-  | { state: "running"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null }
-  | { state: "done"; dream: SpaceDreamRecord; behind: boolean }
-  | { state: "failed"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null };
+  | ({ state: "none"; metrics: SpaceDreamMetrics } & SpaceDreamFlowLink)
+  | ({ state: "running"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null } & SpaceDreamFlowLink)
+  | ({ state: "done"; dream: SpaceDreamRecord; behind: boolean } & SpaceDreamFlowLink)
+  | ({ state: "failed"; dream: SpaceDreamRecord; earlier: SpaceDreamRecord | null } & SpaceDreamFlowLink);

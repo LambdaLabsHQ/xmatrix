@@ -28,6 +28,7 @@ import {
   MOBILE_SPACE_SHEET_HEADER_CLASS,
 } from "./workspace-shell-constants";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
+import { DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
 
 
@@ -599,6 +600,8 @@ export function TopWorkspaceBar({
   onSelectSpace,
   onClosePageConversation,
   showVoice = false,
+  onRunSpaceDream,
+  dreamTriggering = false,
   searching = false,
   ghost,
   companion,
@@ -619,6 +622,10 @@ export function TopWorkspaceBar({
   onClosePageConversation?: () => void;
   /** Mount the live Codex Voice button on the mobile top bar (avoids hidden duplicates on desktop). */
   showVoice?: boolean;
+  /** Triggers a new Memory Dream pass when viewing the Space's reusable Memory Dream Flow. */
+  onRunSpaceDream?: () => void;
+  /** True while a Memory Dream trigger request is in flight. */
+  dreamTriggering?: boolean;
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
@@ -894,6 +901,14 @@ export function TopWorkspaceBar({
         )}
       >
         {companion && <CompanionActions companion={companion} />}
+        {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
+          <DreamFlowRunButton
+            channel={channel}
+            triggering={dreamTriggering}
+            compact
+            onRun={onRunSpaceDream}
+          />
+        )}
         {!ghost && showVoice && !companion && conversationOpen && channel && (
           <CodexVoiceControl
             variant="mobile-topbar"
@@ -1463,6 +1478,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   onToggleShare,
   onOpenSearch,
   showVoice = true,
+  onRunSpaceDream,
+  dreamTriggering = false,
   actions,
 }: {
   channel: ChannelSnapshot | null;
@@ -1482,6 +1499,10 @@ export const ChannelHeader = memo(function ChannelHeader({
   onOpenSearch: () => void;
   /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
   showVoice?: boolean;
+  /** Triggers a new Memory Dream pass when viewing the Space's reusable Memory Dream Flow. */
+  onRunSpaceDream?: () => void;
+  /** True while a Memory Dream trigger request is in flight. */
+  dreamTriggering?: boolean;
   /** Controls of where the conversation is shown, such as closing it beside a page. */
   actions?: React.ReactNode;
 }) {
@@ -1572,6 +1593,13 @@ export const ChannelHeader = memo(function ChannelHeader({
       }
       actions={
         <>
+          {channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
+            <DreamFlowRunButton
+              channel={channel}
+              triggering={dreamTriggering}
+              onRun={onRunSpaceDream}
+            />
+          )}
           {channel && showVoice && (
             <CodexVoiceControl
               spaceId={channel.spaceId}
