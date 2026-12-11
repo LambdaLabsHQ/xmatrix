@@ -144,3 +144,37 @@ export function projectPageViewport(input: {
     ? { top: sugTop - 4, away: awayInViewport(sugAt, viewport, 0, bottomRoom) } : null;
   return { suggestionMark };
 }
+
+export interface CommentDraftIdentity {
+  readonly blockId: string;
+  readonly anchor: { readonly quote: string };
+  readonly text: string;
+}
+
+export interface UnsentCommentStash {
+  readonly quote: string;
+  readonly text: string;
+}
+
+/**
+ * Decides whether a confirmed comment submission receipt may close the currently open
+ * inline comment box or clear the stashed `unsent` draft.
+ * Only the exact draft instance confirmed by the receipt may be closed; any newer edits
+ * typed while the request was in flight or any draft opened on another passage stay intact.
+ */
+export function reconcileCommentDraftAfterSend<T extends CommentDraftIdentity>(
+  currentDraft: T | null,
+  sentDraft: T,
+  unsent: UnsentCommentStash | null,
+): { readonly closeCurrentDraft: boolean; readonly clearUnsent: boolean } {
+  const closeCurrentDraft =
+    currentDraft !== null
+    && currentDraft === sentDraft
+    && currentDraft.text === sentDraft.text
+    && currentDraft.anchor.quote === sentDraft.anchor.quote;
+  const clearUnsent =
+    unsent !== null
+    && unsent.quote === sentDraft.anchor.quote
+    && unsent.text === sentDraft.text;
+  return { closeCurrentDraft, clearUnsent };
+}

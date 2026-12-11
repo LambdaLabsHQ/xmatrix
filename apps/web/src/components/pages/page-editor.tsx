@@ -89,6 +89,7 @@ import {
   pageRecentDiff, recentDiffKey, showRecentDiff, stepRecentDiff,
   type RecentDiffControl, type RecentDiffReport,
 } from "./page-recent-diff";
+import { reconcileCommentDraftAfterSend } from "./page-session-state";
 
 /** The page's own controls over the suggestions laid over it. */
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
@@ -778,20 +779,26 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draft = draftRef.current;
     if (draft) setCommentDraft({ ...draft, text });
   }, [setCommentDraft]);
-  const sendingCommentRef = useRef(false);
+  const sendingDraftsRef = useRef<WeakSet<PageInlineCommentDraft>>(new WeakSet());
   const handleDraftSend = useCallback((comment: PageCommentText) => {
-    const draft = draftRef.current;
-    if (!draft || sendingCommentRef.current) return;
+    const sentDraft = draftRef.current;
+    if (!sentDraft || sendingDraftsRef.current.has(sentDraft)) return;
     const submit = passageActions.current?.comment;
     if (!submit) return;
-    sendingCommentRef.current = true;
-    void Promise.resolve(submit(draft.blockId, draft.anchor, comment)).then(
+    sendingDraftsRef.current.add(sentDraft);
+    void Promise.resolve(submit(sentDraft.blockId, sentDraft.anchor, comment)).then(
       () => {
-        sendingCommentRef.current = false;
-        closeComment({ collapse: true });
+        sendingDraftsRef.current.delete(sentDraft);
+        const decision = reconcileCommentDraftAfterSend(draftRef.current, sentDraft, unsent.current);
+        if (decision.clearUnsent) {
+          unsent.current = null;
+        }
+        if (decision.closeCurrentDraft) {
+          closeComment({ collapse: true });
+        }
       },
       () => {
-        sendingCommentRef.current = false;
+        sendingDraftsRef.current.delete(sentDraft);
         // Keep the inline comment draft open with the user's text intact so they can retry.
       },
     );

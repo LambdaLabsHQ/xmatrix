@@ -6,6 +6,7 @@ const {
   initialPageSession,
   isPageSessionDrawn,
   projectPageViewport,
+  reconcileCommentDraftAfterSend,
   stepPageSession,
 } = require("./page-session-state.ts");
 
@@ -121,4 +122,38 @@ test("Law 6: parked offline session with hasSyncedOnce stays in live editor mode
   const recovered = stepPageSession(reset, { type: "synced" });
   assert.equal(recovered.synced, true);
   assert.equal(recovered.notice, null);
+});
+
+test("Law 7: delayed comment send receipt only closes the exact confirmed draft and never wipes newer edits or another passage's draft", () => {
+  const sentDraft = { blockId: "blk-1", anchor: { quote: "Passage A" }, text: "First comment" };
+
+  // 1. Unchanged confirmed draft still open -> closes cleanly.
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(sentDraft, sentDraft, null),
+    { closeCurrentDraft: true, clearUnsent: false },
+  );
+
+  // 2. User continued typing in the same comment box while submit was in flight -> keep open!
+  const editedDraft = { ...sentDraft, text: "First comment + extra follow-up" };
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(editedDraft, sentDraft, null),
+    { closeCurrentDraft: false, clearUnsent: false },
+  );
+
+  // 3. User switched to a different passage and started another draft -> keep open!
+  const otherPassageDraft = { blockId: "blk-2", anchor: { quote: "Passage B" }, text: "Draft on B" };
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(otherPassageDraft, sentDraft, null),
+    { closeCurrentDraft: false, clearUnsent: false },
+  );
+
+  // 4. User closed the box before receipt arrived: clear unsent ONLY if it matches the exact confirmed draft.
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(null, sentDraft, { quote: "Passage A", text: "First comment" }),
+    { closeCurrentDraft: false, clearUnsent: true },
+  );
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(null, sentDraft, { quote: "Passage A", text: "First comment + edited before blur" }),
+    { closeCurrentDraft: false, clearUnsent: false },
+  );
 });
