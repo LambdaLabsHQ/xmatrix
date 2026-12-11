@@ -332,7 +332,7 @@ for (const [device, context] of [
       if (device === "mobile") {
         await page.getByRole("button", { name: "Back" }).first().click();
       }
-      await container.getByTestId("memory-view-tree").click();
+      await container.getByTestId("memory-view-toggle").click();
       await expect(container).toHaveAttribute("data-memory-view", "tree");
       await container.locator('.app-page-row[data-page-id="p-design"]').getByRole("button", { name: /Design System/u }).click();
       await expect(page.getByTestId("page-editor")).toBeVisible({ timeout: 20_000 });
