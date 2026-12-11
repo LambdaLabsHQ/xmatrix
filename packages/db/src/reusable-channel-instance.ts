@@ -5,6 +5,7 @@ import {
   type AutoLaunchTags,
   type LaunchReusePolicy,
 } from "@xmatrix/protocol";
+import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 
 export interface ReusableInstanceCandidateRow {
   readonly instanceId: string;
@@ -24,6 +25,9 @@ export interface ReusableInstanceCandidateRow {
   readonly bindingSpaceId: string | null;
   readonly grantState: string | null;
   readonly policyState: string | null;
+  readonly ownerIsMember: boolean;
+  readonly callerMayLaunch: boolean;
+  readonly executionFenceValid: boolean;
   readonly hasActiveExec: boolean;
   readonly lastCompletedMs: number | null;
   readonly isLiveEligible: boolean;
@@ -65,6 +69,15 @@ export const REUSABLE_CHANNEL_INSTANCES_SQL = `SELECT
   reg.display_name,
   acc.grant_state,
   acc.policy_state,
+  TRUE AS owner_is_member,
+  (
+    actor_member.role IN ('owner','admin','member')
+    OR (actor_member.role = 'participant' AND actor_member.user_id = b.owner_user_id)
+  ) AS caller_may_launch,
+  (
+    b.grant_execution_revision = acc.grant_execution_revision
+    AND b.policy_execution_revision = acc.policy_execution_revision
+  ) AS execution_fence_valid,
   COALESCE(exec_stats.has_active_exec, FALSE) AS has_active_exec,
   exec_stats.last_completed_ms,
   (
@@ -89,13 +102,19 @@ export const REUSABLE_CHANNEL_INSTANCES_SQL = `SELECT
   ) AS is_resting_eligible
 FROM data.instances i
 JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
-LEFT JOIN data.run_agent_registrations b ON b.run_id = r.run_id
+JOIN data.channels c ON c.channel_id = i.channel_id AND c.space_id = $2
+JOIN data.run_agent_registrations b
+  ON b.run_id = r.run_id AND b.space_id = c.space_id AND b.owner_user_id = r.owner_user_id
+JOIN data.space_members owner_member
+  ON owner_member.space_id = b.space_id AND owner_member.user_id = b.owner_user_id
+JOIN data.space_members actor_member
+  ON actor_member.space_id = c.space_id AND actor_member.user_id = $3
+JOIN data.space_agent_registration_access acc
+  ON acc.space_id = b.space_id AND acc.owner_user_id = b.owner_user_id
+  AND acc.machine_id = b.machine_id AND acc.harness = b.harness
 LEFT JOIN data.space_agent_registrations reg
   ON reg.space_id = b.space_id AND reg.owner_user_id = b.owner_user_id
   AND reg.machine_id = b.machine_id AND reg.harness = b.harness
-LEFT JOIN data.space_agent_registration_access acc
-  ON acc.space_id = b.space_id AND acc.owner_user_id = b.owner_user_id
-  AND acc.machine_id = b.machine_id AND acc.harness = b.harness
 LEFT JOIN LATERAL (
   SELECT
     BOOL_OR(e.state IN ('accepted','running')) AS has_active_exec,
@@ -104,6 +123,22 @@ LEFT JOIN LATERAL (
   WHERE e.run_id = i.run_id
 ) exec_stats ON TRUE
 WHERE i.channel_id = $1
+  AND c.space_id = $2
+  AND c.archived_at IS NULL
+  AND (${channelCapabilityPredicate({
+    capability: "runtime_new_work",
+    channelAlias: "c",
+    principalKindSql: "'user'",
+    principalIdSql: "$3",
+  })})
+  AND (
+    actor_member.role IN ('owner','admin','member')
+    OR (actor_member.role = 'participant' AND actor_member.user_id = b.owner_user_id)
+  )
+  AND acc.grant_state = 'active'
+  AND acc.policy_state = 'enabled'
+  AND b.grant_execution_revision = acc.grant_execution_revision
+  AND b.policy_execution_revision = acc.policy_execution_revision
   AND (
     (
       i.status IN ('online','idle','busy')
@@ -209,6 +244,9 @@ export function parseReusableInstanceRow(raw: Record<string, unknown>): Reusable
     bindingSpaceId: firstNonEmptyString(raw.binding_space_id),
     grantState: firstNonEmptyString(raw.grant_state),
     policyState: firstNonEmptyString(raw.policy_state),
+    ownerIsMember: raw.owner_is_member === true,
+    callerMayLaunch: raw.caller_may_launch === true,
+    executionFenceValid: raw.execution_fence_valid === true,
     hasActiveExec: raw.has_active_exec === true,
     lastCompletedMs: lastCompletedMs !== null && Number.isFinite(lastCompletedMs) ? lastCompletedMs : null,
     isLiveEligible: raw.is_live_eligible === true,
@@ -224,13 +262,16 @@ export function parseReusableInstanceRow(raw: Record<string, unknown>): Reusable
  *  1. resting (`sleeping` / `interrupted`)
  *  2. live & busy (only under `policy === "any"`)
  *
- * Fails closed whenever an explicit target or launch condition (`harness`,
- * `machine`, `repo`, `pwd`, `model`, `effort`) is not satisfied.
+ * Fails closed whenever registration authorization (`spaceId`, active binding,
+ * Space membership, caller launch authority, grant/policy state, execution fence)
+ * or an explicit target/launch condition (`harness`, `machine`, `repo`, `pwd`,
+ * `model`, `effort`) is not satisfied.
  */
 export function selectReusableChannelInstance(
   rows: readonly ReusableInstanceCandidateRow[],
   criteria: {
     readonly policy: LaunchReusePolicy;
+    readonly spaceId?: string;
     readonly target?: ReusableInstanceTarget;
     readonly tags?: AutoLaunchTags;
     readonly excludeInstanceIds?: ReadonlySet<string>;
@@ -259,8 +300,18 @@ export function selectReusableChannelInstance(
 
   for (const row of rows) {
     if (criteria.excludeInstanceIds?.has(row.instanceId)) continue;
-    // Registration-backed instances must still hold active grant & enabled policy.
-    if (row.bindingSpaceId !== null && (row.grantState !== "active" || row.policyState !== "enabled")) {
+    // Every reusable Run must hold a current Space-scoped registration binding
+    // whose owner is still a Space member, whose caller is allowed to launch it,
+    // and whose active grant/policy and execution revision fence still match.
+    if (
+      !row.bindingSpaceId ||
+      (criteria.spaceId && row.bindingSpaceId !== criteria.spaceId) ||
+      !row.ownerIsMember ||
+      !row.callerMayLaunch ||
+      row.grantState !== "active" ||
+      row.policyState !== "enabled" ||
+      !row.executionFenceValid
+    ) {
       continue;
     }
     if (criteria.target?.ownerUserId && row.ownerUserId !== criteria.target.ownerUserId) continue;

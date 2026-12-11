@@ -1103,6 +1103,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           const reuseMatch = await this.findReusableInstance({
             commandId: `${commandId}:reuse:${selectionIndex}`.slice(0, 200),
             channelId,
+            actorUserId,
             policy: reusePolicy,
             target,
             tags: options.tags,
@@ -1225,12 +1226,14 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   async findReusableInstance(input: {
     commandId: string;
     channelId: string;
+    actorUserId: string;
     policy: LaunchReusePolicy;
     target?: ReusableInstanceTarget;
     tags?: AutoLaunchTags;
     excludeInstanceIds?: ReadonlySet<string>;
   }): Promise<ReusableChannelInstanceMatch | undefined> {
     const channelId = text(input.channelId);
+    const actorUserId = text(input.actorUserId);
     const commandId = text(input.commandId, 200);
     const rawRows = await this.database.transaction({
       requestId: commandId,
@@ -1238,9 +1241,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       placement: this.placement,
       statement: "single_read",
     }, tx => tx.query({
-      name: "registration_launch_reusable_instances_v1",
+      name: "registration_launch_reusable_instances_v2",
       text: REUSABLE_CHANNEL_INSTANCES_SQL,
-      values: [channelId],
+      values: [channelId, this.placement.spaceId, actorUserId],
       maxRows: 64,
     }));
     const rows = rawRows
@@ -1271,6 +1274,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
     return selectReusableChannelInstance(rows, {
       policy: input.policy,
+      spaceId: this.placement.spaceId,
       ...(input.target ? { target: input.target } : {}),
       ...(input.tags ? { tags: input.tags } : {}),
       ...(input.excludeInstanceIds ? { excludeInstanceIds: input.excludeInstanceIds } : {}),
