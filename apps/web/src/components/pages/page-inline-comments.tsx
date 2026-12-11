@@ -7,7 +7,6 @@ import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { commentSlotPlacementDecision, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { PageComment } from "@/lib/pages/page-client";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "@/components/dashboard/collaborative-selection";
@@ -18,10 +17,9 @@ import {
   type InlineCommentAnchorAlignment,
 } from "@/components/dashboard/inline-comment-anchor-layout";
 import {
-  canSplitProseMirrorTextblock,
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
-  resolveEndTextblockForRange,
+  resolveProseMirrorInlineCommentPlacement,
   type ProseMirrorCommentMeasurementTarget,
 } from "@/components/dashboard/prosemirror-inline-comment-layout";
 import type { CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
@@ -172,37 +170,13 @@ export function buildPageInlineCommentDecorations(
   const decorations: Decoration[] = [];
   for (const { entry, element } of mounts) {
     const resolvedRange = resolveInlineEntryRange(state, fragment, entry);
-    const hasInlineRange = resolvedRange !== null;
-    const from = resolvedRange?.from ?? 0;
-    const to = resolvedRange?.to ?? 0;
-    const resolved = hasInlineRange ? resolveEndTextblockForRange(doc, from, to) : null;
-    const inTextblock = Boolean(resolved?.parent.isTextblock);
-    const placement = commentSlotPlacementDecision({
-      hasInlineRange,
-      fromPos: from,
-      toPos: to,
-      inTextblock,
-      textblockAfter: inTextblock && resolved ? resolved.after() : doc.content.size,
-      docEnd: doc.content.size,
-    });
+    const placement = resolveProseMirrorInlineCommentPlacement(
+      doc,
+      resolvedRange,
+      visualLinePosById.get(entry.id),
+    );
     if (placement.mode === "inline_passage") {
       const isFocused = entry.isDraft || focusedCommentId === entry.id;
-      const canSplitBlock = Boolean(
-        inTextblock
-        && resolved
-        && canSplitProseMirrorTextblock(resolved.parent.type.name)
-        && visualLinePosById.has(entry.id),
-      );
-      const textblockEnd = inTextblock && resolved ? resolved.end() : placement.widgetPos;
-      const anchorEndInBlock = Math.min(placement.highlightTo, textblockEnd);
-      const measuredLineEnd = visualLinePosById.get(entry.id) ?? textblockEnd;
-      const visualSlot = commentVisualLineSlotPos({
-        canSplitBlock,
-        anchorEndPos: anchorEndInBlock,
-        lineEndPos: measuredLineEnd,
-        blockEndPos: textblockEnd,
-        blockAfterPos: placement.widgetPos,
-      });
       const inlineAttrs: Record<string, string> = {
         class: isFocused
           ? "app-collaborative-selection app-reduction-anchor page-discussion page-discussion-focus"
@@ -214,8 +188,8 @@ export function buildPageInlineCommentDecorations(
       if (!entry.isDraft) inlineAttrs["data-conversation"] = `comment:${entry.id}`;
       decorations.push(
         Decoration.inline(placement.highlightFrom, placement.highlightTo, inlineAttrs),
-        Decoration.widget(visualSlot.slotPos, element, {
-          side: visualSlot.splitInline ? 1 : -1,
+        Decoration.widget(placement.slotPos, element, {
+          side: placement.splitInline ? 1 : -1,
           key: entry.key,
           stopEvent: () => true,
           ignoreSelection: true,
