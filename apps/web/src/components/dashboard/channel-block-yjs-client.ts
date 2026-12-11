@@ -153,18 +153,27 @@ export function recordYjsRecoveryOp(
   );
   const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
   const deletedIds: Array<[number, number, number]> = [];
-  if (activeTx?.deleteSet?.clients) {
-    activeTx.deleteSet.clients.forEach((items, client) => {
-      for (const item of items) {
-        if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
-      }
-    });
+  let createdRange: [number, number, number] | undefined;
+  if (activeTx) {
+    if (activeTx.deleteSet?.clients) {
+      activeTx.deleteSet.clients.forEach((items, client) => {
+        for (const item of items) {
+          if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
+        }
+      });
+    }
+    const startClock = activeTx.beforeState?.get(doc.clientID) ?? 0;
+    const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
+    if (endClock > startClock) {
+      createdRange = [doc.clientID, startClock, endClock - startClock];
+    }
   }
   doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
     startRel: Array.from(startRel),
     endRel: Array.from(endRel),
     text,
     deletedIds,
+    ...(createdRange ? { createdRange } : {}),
   });
   return true;
 }

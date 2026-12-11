@@ -1887,20 +1887,23 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
   const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr) => {
-    const deletedIds = tr
-      ? (() => {
-          const out = [];
-          tr.deleteSet.clients.forEach((items, client) => {
-            for (const it of items) out.push([client, it.clock, it.len]);
-          });
-          return out;
-        })()
-      : undefined;
+    let deletedIds;
+    let createdRange;
+    if (tr) {
+      deletedIds = [];
+      tr.deleteSet.clients.forEach((items, client) => {
+        for (const it of items) deletedIds.push([client, it.clock, it.len]);
+      });
+      const startClock = tr.beforeState?.get(doc.clientID) ?? 0;
+      const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
+      if (endClock > startClock) createdRange = [doc.clientID, startClock, endClock - startClock];
+    }
     doc.getMap("xmatrix_recovery_ops").set(opId, {
       startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, start, 0))),
       endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, end, -1))),
       text: snippet,
       ...(deletedIds !== undefined ? { deletedIds } : {}),
+      ...(createdRange !== undefined ? { createdRange } : {}),
     });
   };
   const replaceLeadingParagraphWith = (frag, deleteCount, text) => {
@@ -2746,5 +2749,49 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       assert.equal(list.get(0).get(0).get(0).toString(), "abc");
       assert.equal(list.get(1).get(0).get(0).toString(), "def");
     },
+  );
+  // #161: Structural node (`horizontal_rule`) created INSIDE the revoked recovery transaction MUST
+  // be removed, while an independent user-inserted `horizontal_rule` (before OR after!) stays!
+  await runFormatOrParagraphRevocationCheck(
+    "recovery-owned-hr-removed",
+    "abc\n\ndef",
+    "orph-rec-hr",
+    (doc, frag, opId) => {
+      doc.transact((tr) => {
+        const nextText = replaceLeadingParagraphWith(frag, 1, "xyz");
+        frag.insert(frag.length, [new Y.XmlElement("horizontal_rule")]);
+        setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr);
+      }, "local");
+    },
+    (peer) => {
+      assert.equal(peer.fragment.length, 2, "recovery-owned horizontal_rule MUST be removed (#161)");
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc");
+      assert.equal(peer.fragment.get(1).get(0).toString(), "def");
+    },
+    "abc\n\ndef",
+    0,
+  );
+  await runFormatOrParagraphRevocationCheck(
+    "recovery-hr-removed-user-hr-kept",
+    "abc\n\ndef",
+    "orph-mixed-hr",
+    (doc, frag, opId) => {
+      // Recovery transaction creates BOTH xyz AND a recovery-owned horizontal_rule:
+      doc.transact((tr) => {
+        const nextText = replaceLeadingParagraphWith(frag, 1, "xyz");
+        frag.insert(1, [new Y.XmlElement("horizontal_rule")]);
+        setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr);
+      }, "local");
+      // Separate user transaction appends an independent horizontal_rule at the end:
+      doc.transact(() => frag.insert(frag.length, [new Y.XmlElement("horizontal_rule")]), "local");
+    },
+    (peer) => {
+      assert.equal(peer.fragment.length, 3, "only recovery-owned HR removed, user HR preserved (#161)");
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc");
+      assert.equal(peer.fragment.get(1).get(0).toString(), "def");
+      assert.equal(peer.fragment.get(2).nodeName, "horizontal_rule");
+    },
+    "abc\n\ndef\n\n---",
+    1,
   );
 });

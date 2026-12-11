@@ -123,6 +123,7 @@ export interface ChannelBlockPersistedRevokedAnchorCandidate {
   readonly endBytes: readonly number[];
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
+  readonly createdRange?: YjsDeletedIdTuple;
 }
 
 export interface ChannelBlockPersistedState {
@@ -404,10 +405,13 @@ function exciseYjsItemsByRelativeIdentity(
 
 interface IncomingRevokedRecoveryAnchor {
   readonly opId: string;
+  readonly anchorClient: number;
+  readonly anchorClock: number;
   readonly startBytes: Uint8Array;
   readonly endBytes: Uint8Array;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
+  readonly createdRange?: YjsDeletedIdTuple;
 }
 
 interface DecodedRecoveryAnchorCandidate {
@@ -419,22 +423,29 @@ interface DecodedRecoveryAnchorCandidate {
   readonly endBytes: Uint8Array;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
+  readonly createdRange?: YjsDeletedIdTuple;
+}
+
+function parseSingleIdTuple(raw: unknown): YjsDeletedIdTuple | undefined {
+  if (
+    Array.isArray(raw)
+    && raw.length === 3
+    && typeof raw[0] === "number"
+    && typeof raw[1] === "number"
+    && typeof raw[2] === "number"
+    && raw[2] > 0
+  ) {
+    return [raw[0], raw[1], raw[2]];
+  }
+  return undefined;
 }
 
 function parseDeletedIdTuples(raw: unknown): readonly YjsDeletedIdTuple[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: YjsDeletedIdTuple[] = [];
   for (const entry of raw) {
-    if (
-      Array.isArray(entry)
-      && entry.length === 3
-      && typeof entry[0] === "number"
-      && typeof entry[1] === "number"
-      && typeof entry[2] === "number"
-      && entry[2] > 0
-    ) {
-      out.push([entry[0], entry[1], entry[2]]);
-    }
+    const parsed = parseSingleIdTuple(entry);
+    if (parsed) out.push(parsed);
   }
   return out;
 }
@@ -479,12 +490,14 @@ function decodeRecoveryAnchorCandidates(
           text?: unknown;
           revoked?: unknown;
           deletedIds?: unknown;
+          createdRange?: unknown;
         };
         if (rec.revoked === true || typeof rec.text !== "string" || rec.text.length === 0) continue;
         const startBytes = toUint8Array(rec.startRel);
         const endBytes = toUint8Array(rec.endRel);
         if (!startBytes || !endBytes) continue;
         const deletedIds = parseDeletedIdTuples(rec.deletedIds);
+        const createdRange = parseSingleIdTuple(rec.createdRange);
         out.push({
           idKey: `${item.id.client}:${item.id.clock}`,
           client: item.id.client,
@@ -494,6 +507,7 @@ function decodeRecoveryAnchorCandidates(
           endBytes,
           text: rec.text,
           ...(deletedIds !== undefined ? { deletedIds } : {}),
+          ...(createdRange !== undefined ? { createdRange } : {}),
         });
       }
     }
@@ -516,10 +530,13 @@ function resolveIncomingRevokedAnchors(
       if (revokedOpIds.has(c.directOpId)) {
         matches.push({
           opId: c.directOpId,
+          anchorClient: c.client,
+          anchorClock: c.clock,
           startBytes: c.startBytes,
           endBytes: c.endBytes,
           text: c.text,
           ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
+          ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
         });
       }
     } else {
@@ -542,10 +559,13 @@ function resolveIncomingRevokedAnchors(
             if (found) {
               matches.push({
                 opId: revokedId,
+                anchorClient: found.client,
+                anchorClock: found.clock,
                 startBytes: found.startBytes,
                 endBytes: found.endBytes,
                 text: found.text,
                 ...(found.deletedIds !== undefined ? { deletedIds: found.deletedIds } : {}),
+                ...(found.createdRange !== undefined ? { createdRange: found.createdRange } : {}),
               });
               unresolvedById.delete(`${cur.id.client}:${cur.id.clock}`);
             }
@@ -663,30 +683,44 @@ function mergeRestoreAttributes(
 }
 
 /**
- * True ONLY when `el` is a newly created shell whose subtree actually contained excised
- * recovery text AND has ZERO remaining text or non-text leaf elements (such as
- * `horizontal_rule`, `image`, or `hard_break`) — so legitimate non-text nodes inserted in
- * the same frame are NEVER deleted (#158-1).
+ * True ONLY when a newly created element `el` (with Yjs item `item`) belongs SOLELY to a
+ * revoked recovery op and holds ZERO surviving non-revoked content (#158-1, #161):
+ *  - Any `Y.XmlText` descendant must have 0 remaining text.
+ *  - Any non-text leaf (`horizontal_rule`, `image`, `hard_break`) is removable ONLY if its
+ *    own CRDT `(client, clock)` falls inside `createdIdentityRanges` (created by the revoked
+ *    recovery transaction itself — NEVER a separate user-inserted `horizontal_rule`!).
+ *  - Container elements are removable only when they either matched `createdIdentityRanges`
+ *    or contained an `excisedTextNode` AND every descendant passes recursively.
  */
-function xmlSubtreeHasOnlyEmptyExcisedText(
+function xmlSubtreeBelongsSolelyToRevokedOp(
   el: Y.XmlElement | Y.XmlText,
+  rootItem: YjsTextItemNode,
   excisedTextNodes: ReadonlySet<Y.XmlText>,
+  createdIdentityRanges: ReadonlyArray<{ readonly client: number; readonly minClock: number; readonly maxClock: number }>,
 ): boolean {
-  let sawExcised = false;
-  const check = (node: Y.XmlElement | Y.XmlText): boolean => {
+  let sawRevokedOrigin = itemMatchesIdentityRanges(rootItem, createdIdentityRanges);
+  const check = (node: Y.XmlElement | Y.XmlText, item: YjsTextItemNode | null): boolean => {
     if (node instanceof Y.XmlText) {
-      if (excisedTextNodes.has(node)) sawExcised = true;
+      if (excisedTextNodes.has(node)) sawRevokedOrigin = true;
       return plainTextOfYjsXmlText(node).length === 0;
     }
-    if (node.length === 0) return false;
+    if (node.length === 0) {
+      const leafItem = item ?? (node as unknown as { _item?: YjsTextItemNode | null })._item ?? null;
+      if (!leafItem || !itemMatchesIdentityRanges(leafItem, createdIdentityRanges)) {
+        return false;
+      }
+      sawRevokedOrigin = true;
+      return true;
+    }
     for (let i = 0; i < node.length; i += 1) {
       const child = node.get(i);
       if (!(child instanceof Y.XmlElement || child instanceof Y.XmlText)) return false;
-      if (!check(child)) return false;
+      const childItem = (child as unknown as { _item?: YjsTextItemNode | null })._item ?? null;
+      if (!check(child, childItem)) return false;
     }
     return true;
   };
-  return check(el) && sawExcised;
+  return check(el, rootItem) && sawRevokedOrigin;
 }
 
 function collectLiveContainers(
@@ -707,6 +741,7 @@ function restoreDroppedChildrenInContainer(
   savedChildrenById: ReadonlyMap<string, Y.XmlElement | Y.XmlText>,
   explicitDeletedRanges: readonly YjsDeletedIdTuple[],
   excisedTextNodes: ReadonlySet<Y.XmlText>,
+  createdIdentityRanges: ReadonlyArray<{ readonly client: number; readonly minClock: number; readonly maxClock: number }>,
   hasLegacyAnchor: boolean,
 ): boolean {
   const containerItems: YjsTextItemNode[] = [];
@@ -722,7 +757,7 @@ function restoreDroppedChildrenInContainer(
       if (
         (child instanceof Y.XmlElement || child instanceof Y.XmlText)
         && !savedChildrenById.has(`${cur.id.client}:${cur.id.clock}`)
-        && xmlSubtreeHasOnlyEmptyExcisedText(child, excisedTextNodes)
+        && xmlSubtreeBelongsSolelyToRevokedOp(child, cur, excisedTextNodes, createdIdentityRanges)
       ) {
         emptyRevokedShells.push(child);
       }
@@ -838,28 +873,51 @@ function restorePreExistingContentDeletedByRevokedOp(
 ): boolean {
   const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
   const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
+  const createdIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
   let hasLegacyAnchor = false;
   for (const anchor of excisedAnchors) {
+    if (anchor.createdRange) {
+      createdIdentityRanges.push({
+        client: anchor.createdRange[0],
+        minClock: anchor.createdRange[1],
+        maxClock: anchor.createdRange[1] + anchor.createdRange[2] - 1,
+      });
+    }
     if (anchor.deletedIds !== undefined) {
       for (const tuple of anchor.deletedIds) explicitDeletedRanges.push(tuple);
     } else {
       hasLegacyAnchor = true;
-      try {
-        const sRel = Y.decodeRelativePosition(anchor.startBytes);
-        const eRel = Y.decodeRelativePosition(anchor.endBytes);
-        if (sRel.item && eRel.item && sRel.item.client === eRel.item.client && eRel.item.clock >= sRel.item.clock) {
+    }
+    try {
+      const sRel = Y.decodeRelativePosition(anchor.startBytes);
+      const eRel = Y.decodeRelativePosition(anchor.endBytes);
+      if (sRel.item && eRel.item && sRel.item.client === eRel.item.client && eRel.item.clock >= sRel.item.clock) {
+        if (anchor.deletedIds === undefined) {
           legacyIdentityRanges.push({
             client: sRel.item.client,
             minClock: sRel.item.clock,
             maxClock: eRel.item.clock,
           });
         }
-      } catch {
-        // Malformed relative anchor — skip identity range.
+        if (!anchor.createdRange) {
+          // Legacy fallback without explicit `createdRange`: any node created by this client
+          // between `startRel.item.clock` and the `map.set` anchor's own clock (`anchorClock - 1`)
+          // belongs to this recovery transaction, while later user edits (`clock > anchorClock`) do not (#161).
+          const upperClock = anchor.anchorClient === sRel.item.client && anchor.anchorClock > eRel.item.clock
+            ? anchor.anchorClock - 1
+            : eRel.item.clock;
+          createdIdentityRanges.push({
+            client: sRel.item.client,
+            minClock: sRel.item.clock,
+            maxClock: upperClock,
+          });
+        }
       }
+    } catch {
+      // Malformed relative anchor — skip identity range.
     }
   }
-  if (explicitDeletedRanges.length === 0 && !hasLegacyAnchor) {
+  if (explicitDeletedRanges.length === 0 && !hasLegacyAnchor && createdIdentityRanges.length === 0) {
     return false;
   }
 
@@ -867,8 +925,8 @@ function restorePreExistingContentDeletedByRevokedOp(
   const liveContainers = new Set<Y.XmlFragment | Y.XmlElement>();
   collectLiveContainers(fragment, liveContainers);
   // Restore dropped structural children inside EVERY surviving container (root fragment,
-  // bullet_list, ordered_list, blockquote, etc., #158-2) while NEVER removing legitimate
-  // non-text leaves such as `horizontal_rule` (#158-1)!
+  // bullet_list, ordered_list, blockquote, etc., #158-2) while removing ONLY revoked-op
+  // nodes (`createdIdentityRanges`) and preserving user-inserted non-text leaves (#158-1, #161)!
   for (const [container, savedChildren] of snapshot.childrenByContainer.entries()) {
     if (!liveContainers.has(container)) continue;
     if (
@@ -877,6 +935,7 @@ function restorePreExistingContentDeletedByRevokedOp(
         savedChildren,
         explicitDeletedRanges,
         excisedTextNodes,
+        createdIdentityRanges,
         hasLegacyAnchor,
       )
     ) {
@@ -1209,6 +1268,7 @@ export class ChannelBlockSession {
                 const endBytes = toUint8Array(raw.endBytes);
                 if (startBytes && endBytes) {
                   const deletedIds = parseDeletedIdTuples(raw.deletedIds);
+                  const createdRange = parseSingleIdTuple(raw.createdRange);
                   this.pendingRevokedAnchorCandidates.set(raw.idKey, {
                     idKey: raw.idKey,
                     client: raw.client,
@@ -1218,6 +1278,7 @@ export class ChannelBlockSession {
                     endBytes,
                     text: raw.text,
                     ...(deletedIds !== undefined ? { deletedIds } : {}),
+                    ...(createdRange !== undefined ? { createdRange } : {}),
                   });
                 }
               }
@@ -2659,6 +2720,7 @@ export class ChannelBlockSession {
                   endBytes: Array.from(c.endBytes),
                   text: c.text,
                   ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
+                  ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
                 })),
               }
             : {}),

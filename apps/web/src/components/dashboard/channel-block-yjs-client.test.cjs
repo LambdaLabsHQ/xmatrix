@@ -951,6 +951,7 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
       });
       const repRec = replaceDoc.getMap("xmatrix_recovery_ops").get("op-rep-bc");
       assert.ok(Array.isArray(repRec.deletedIds) && repRec.deletedIds.length === 1 && repRec.deletedIds[0][2] === 2, "must record exact deletedIds length=2 for 'bc'");
+      assert.ok(Array.isArray(repRec.createdRange) && repRec.createdRange[0] === replaceDoc.clientID && repRec.createdRange[2] >= 2, "must record exact createdRange covering items created by recovery transaction (#161)");
     } finally {
       replaceDoc.destroy();
     }
