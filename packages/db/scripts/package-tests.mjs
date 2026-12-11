@@ -6,8 +6,10 @@ import { spec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 
 import { runIfInvoked } from "./cli.mjs";
+import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const repositoryRoot = dirname(dirname(packageRoot));
 const testDirectory = join(packageRoot, "test");
 
 // These fixtures wipe shared tables on the shared integration database, so they
@@ -136,7 +138,24 @@ async function main() {
   const files = packageTestFiles();
   if (files.length === 0) throw new Error("No package tests selected");
   if (!postgresConfigured() && process.env.XMATRIX_DB_TEST_ISOLATION !== "process") {
-    await runSharedUnitFiles(files);
+    const cachePlan = partitionCachedTests({
+      rootDir: repositoryRoot,
+      scope: "db-unit",
+      files: files.map((file) => join("packages", "db", file).replaceAll("\\", "/")),
+      extraFiles: ["packages/db/scripts/package-tests.mjs"],
+    });
+    const activeFiles = cachePlan.enabled
+      ? cachePlan.uncachedFiles.map((file) => file.slice("packages/db/".length))
+      : files;
+    if (cachePlan.enabled) {
+      console.log(
+        `[db-unit] content cache: ${cachePlan.cachedFiles.length}/${files.length} unchanged, `
+          + `${activeFiles.length} to run`,
+      );
+      if (activeFiles.length === 0) return;
+    }
+    await runSharedUnitFiles(activeFiles);
+    cachePlan.recordPassed();
     return;
   }
   for (const chunk of commandChunks(files)) {

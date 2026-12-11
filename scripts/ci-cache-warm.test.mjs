@@ -146,6 +146,18 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.ok(stepByUses(warm.jobs["warm-node"].steps, "./.github/actions/node-checks-caches-save"));
   assert.equal(ciNodeRestore.with["test-pass-lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
 
+  const turbo = JSON.parse(readRepoFile("turbo.json"));
+  for (const taskName of ["@xmatrix/protocol#test", "@xmatrix/db#test:unit"]) {
+    assert.ok(
+      turbo.tasks[taskName]?.passThroughEnv?.includes("XMATRIX_TEST_CONTENT_CACHE_DIR"),
+      `${taskName} passes XMATRIX_TEST_CONTENT_CACHE_DIR through Turbo`,
+    );
+    assert.ok(
+      turbo.tasks[taskName]?.passThroughEnv?.includes("XMATRIX_TEST_CONTENT_CACHE_MODE"),
+      `${taskName} passes XMATRIX_TEST_CONTENT_CACHE_MODE through Turbo`,
+    );
+  }
+
   assert.ok(stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/rust-cli-kache-restore"));
   assert.ok(stepByUses(warm.jobs["warm-rust"].steps, "./.github/actions/rust-cli-kache-restore"));
   assert.ok(stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/rust-cli-kache-save"));

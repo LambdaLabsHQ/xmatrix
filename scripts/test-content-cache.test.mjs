@@ -107,3 +107,104 @@ test("invalidates dependents when an imported @xmatrix/* workspace package chang
   assert.deepEqual(afterSeed.cachedFiles, files);
   assert.deepEqual(afterSeed.uncachedFiles, []);
 });
+
+test("resolves pure re-export barrels by named import, follows export-* and #imports, and fails closed on namespace or non-barrel imports", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/core-mbt/package.json": JSON.stringify({
+      name: "@xmatrix/core-mbt",
+      main: "./dist/index.js",
+      imports: { "#mbt": { default: "./generated/core.js" } },
+    }),
+    "packages/core-mbt/generated/core.js": "export const mbtFn = () => 1;\n",
+    "packages/core-mbt/src/index.ts": "import * as mbt from '#mbt';\nexport const coreHelper = () => mbt.mbtFn();\n",
+    "packages/protocol/package.json": JSON.stringify({
+      name: "@xmatrix/protocol",
+      main: "./dist/index.js",
+      exports: { ".": { default: "./dist/index.js" } },
+      dependencies: { "@xmatrix/core-mbt": "workspace:*" },
+    }),
+    "packages/protocol/src/alpha.ts": "export function alphaFn() { return 1; }\nexport type AlphaType = { ok: boolean };\n",
+    "packages/protocol/src/beta.ts": "import { coreHelper } from '@xmatrix/core-mbt';\nexport const betaFn = () => coreHelper();\n",
+    "packages/protocol/src/index.ts": [
+      "// Pure re-export barrel",
+      "export * from './alpha.js';",
+      "export { betaFn } from './beta.js';",
+      "export * from '@xmatrix/core-mbt';",
+      "",
+    ].join("\n"),
+    "packages/db/package.json": JSON.stringify({
+      name: "@xmatrix/db",
+      main: "./src/index.ts",
+      dependencies: { "@xmatrix/protocol": "workspace:*" },
+    }),
+    "packages/db/migrations/0001.sql": "CREATE TABLE items(id int);\n",
+    "packages/db/scripts/migrate.mjs": "export const apply = () => {};\n",
+    "packages/db/src/store-alpha.ts": "import { alphaFn, type AlphaType } from '@xmatrix/protocol';\nexport const readAlpha = (): AlphaType => ({ ok: alphaFn() > 0 });\n",
+    "packages/db/src/store-beta.ts": "import { betaFn } from '@xmatrix/protocol';\nexport const readBeta = () => betaFn();\n",
+    "packages/db/src/index.ts": [
+      "export { readAlpha } from './store-alpha.js';",
+      "export { readBeta } from './store-beta.js';",
+      "",
+    ].join("\n"),
+    "packages/db/test/alpha-postgres.test.mjs": "import { readAlpha } from '../dist/index.js';\nconsole.log(readAlpha());\n",
+    "packages/db/test/beta-postgres.test.mjs": "import { readBeta } from '../dist/index.js';\nconsole.log(readBeta());\n",
+    "packages/db/test/ns-postgres.test.mjs": "import * as db from '../dist/index.js';\nconsole.log(db);\n",
+    "packages/db/test/migration-only-postgres.test.mjs": "import '../scripts/migrate.mjs';\n",
+  });
+
+  const files = [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+    "packages/db/test/migration-only-postgres.test.mjs",
+  ];
+
+  partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env }).recordPassed();
+
+  // Mutating core-mbt generated output invalidates beta (transitively imports core-mbt) and namespace fail-closed
+  // test, but leaves alpha and migration-only tests cached.
+  await writeFile(path.join(root, "packages/core-mbt/generated/core.js"), "export const mbtFn = () => 2;\n");
+  const afterMbt = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterMbt.uncachedFiles, [
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+  ]);
+  assert.deepEqual(afterMbt.cachedFiles, [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/migration-only-postgres.test.mjs",
+  ]);
+  afterMbt.recordPassed();
+
+  // Mutating protocol/src/alpha.ts invalidates alpha and namespace test only.
+  await writeFile(path.join(root, "packages/protocol/src/alpha.ts"), "export function alphaFn() { return 2; }\nexport type AlphaType = { ok: boolean };\n");
+  const afterAlpha = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterAlpha.uncachedFiles, [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+  ]);
+  assert.deepEqual(afterAlpha.cachedFiles, [
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/migration-only-postgres.test.mjs",
+  ]);
+  afterAlpha.recordPassed();
+
+  // Mutating a PostgreSQL migration invalidates every forcePostgres test.
+  await writeFile(path.join(root, "packages/db/migrations/0001.sql"), "CREATE TABLE items(id bigint);\n");
+  const afterMigration = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterMigration.uncachedFiles, files);
+  assert.deepEqual(afterMigration.cachedFiles, []);
+  afterMigration.recordPassed();
+
+  // Adding an executable statement to a barrel disqualifies pure-barrel pruning and fails closed.
+  await writeFile(
+    path.join(root, "packages/db/src/index.ts"),
+    "export const sideEffect = 1;\nexport { readAlpha } from './store-alpha.js';\nexport { readBeta } from './store-beta.js';\n",
+  );
+  const afterNonBarrel = partitionCachedTests({ rootDir: root, scope: "hub-packages", files, forcePostgres: true, env });
+  assert.deepEqual(afterNonBarrel.uncachedFiles, [
+    "packages/db/test/alpha-postgres.test.mjs",
+    "packages/db/test/beta-postgres.test.mjs",
+    "packages/db/test/ns-postgres.test.mjs",
+  ]);
+  assert.deepEqual(afterNonBarrel.cachedFiles, ["packages/db/test/migration-only-postgres.test.mjs"]);
+});
