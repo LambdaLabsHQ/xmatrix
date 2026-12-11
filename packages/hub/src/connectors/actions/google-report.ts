@@ -1,6 +1,13 @@
-/* Helpers shared by the read-only Google report connectors (Search Console, AdSense, Analytics). */
+/* Helpers shared by the read-only Google report connectors (Search Console, AdSense, AdMob, Analytics). */
 
 const DAY_MS = 86_400_000;
+
+/** Whole calendar days in an IANA time zone, ending yesterday unless `includeToday` is set. */
+export function accountDays(timeZone: string, days: number, includeToday: boolean, now = Date.now()): { start: string; end: string } {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const end = Date.parse(`${today}T00:00:00Z`) - (includeToday ? 0 : DAY_MS);
+  return { start: new Date(end - (days - 1) * DAY_MS).toISOString().slice(0, 10), end: new Date(end).toISOString().slice(0, 10) };
+}
 
 /** A provider value as one table cell: bounded, on one line, without tabs. */
 export function cell(value: unknown): string {

@@ -1,4 +1,5 @@
-import { cell as text, keyedOptions, mappedChoices } from "./google-report";
+import { accountDays, cell as text, keyedOptions, mappedChoices } from "./google-report";
+export { accountDays };
 import { googleHeaders } from "./google-headers";
 import { quoteRetrievedText } from "./common";
 import { createDeclarativeGatewayActions } from "../gateway";
@@ -20,7 +21,6 @@ const METRICS = ["ESTIMATED_EARNINGS", "PAGE_VIEWS", "PAGE_VIEWS_RPM", "IMPRESSI
   "AD_REQUESTS", "AD_REQUESTS_COVERAGE", "ACTIVE_VIEW_VIEWABILITY"];
 const MAX_ROWS = 250;
 const MAX_DAYS = 1_095;
-const DAY_MS = 86_400_000;
 const NO_AUTO_ADS_IN_UNIT_SPLIT = "Auto ads have no ad unit name, so an ad_unit split leaves them out; read them with by=format or by=none.";
 
 export function adsenseAccount(target: string): string | undefined {
@@ -47,12 +47,6 @@ export function adsenseReportOptions(input: string): AdsenseReportOptions | stri
   const domain = options.get("domain")?.toLowerCase();
   if (domain !== undefined && !DOMAIN.test(domain)) return "domain is a host name such as example.com";
   return { dimensions, days, limit, includeToday, ...(domain ? { domain } : {}) };
-}
-
-export function accountDays(timeZone: string, days: number, includeToday: boolean, now = Date.now()): { start: string; end: string } {
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-  const end = Date.parse(`${today}T00:00:00Z`) - (includeToday ? 0 : DAY_MS);
-  return { start: new Date(end - (days - 1) * DAY_MS).toISOString().slice(0, 10), end: new Date(end).toISOString().slice(0, 10) };
 }
 
 export function adsenseReportUrl(account: string, options: AdsenseReportOptions, range: { start: string; end: string }): URL {

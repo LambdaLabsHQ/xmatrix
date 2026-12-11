@@ -236,6 +236,20 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     ],
   }),
   googleActionConnector({
+    id: "googleadmob", name: "Google AdMob", kind: "observability",
+    description: "Read AdMob publisher accounts, apps, ad units, mediation setup, and network or mediation earnings reports for the accounts the connected Google account can see. Read-only.",
+    scopes: ["https://www.googleapis.com/auth/admob.readonly"],
+    actions: [
+      readAction("list_accounts", "List accounts", "List the AdMob publisher accounts of the connected Google account with their reporting time zone and currency.", "*"),
+      readAction("list_apps", "List apps", "List the iOS and Android apps of an AdMob account with their app ID, store link and approval state.", "<pub-…>"),
+      readAction("list_adunits", "List ad units", "List the ad units of an AdMob account (optionally filtered to one app) with their ID, display name, format and ad types.", "<pub-…> [app=ca-app-pub-…~…]"),
+      readAction("report", "Earnings report",
+        "AdMob network or mediation earnings, impressions, clicks, CTR, RPM/eCPM, ad requests, matched requests and match/show rates over whole days in the account reporting time zone, ending yesterday unless include_today. Defaults: type=network by=date days=7 limit=50.",
+        "<pub-…> [type=network|mediation] [by=date,app,ad_unit,format,platform,country,…|none] [days=1-1095] [limit=1-250] [app=ca-app-pub-…~…] [platform=android|ios] [include_today]"),
+      ...restGatewayActions("AdMob", { readOnly: true }),
+    ],
+  }),
+  googleActionConnector({
     id: "googlecalendar", name: "Google Calendar", kind: "docs",
     description: "Read calendars, events and availability; create, edit and delete events under the app permission.",
     scopes: ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly", "https://www.googleapis.com/auth/calendar.events.freebusy"],

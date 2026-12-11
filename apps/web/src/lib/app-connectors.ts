@@ -86,6 +86,11 @@ const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
     "Check ad units, payments, alerts and policy issues without opening AdSense.",
     "Let a program on a schedule track each site's revenue next to its search traffic.",
   ],
+  googleadmob: [
+    "Read daily AdMob network and mediation earnings, impressions, eCPM, match rate and show rate by app, ad unit, format, platform or country.",
+    "Inspect apps, approval state, ad units and mediation setup without opening AdMob.",
+    "Let a program on a schedule track each mobile app's ad revenue next to Play Console and App Store Connect installs.",
+  ],
   googleanalytics: [
     "Read sessions, users and key events by landing page, channel or country, or only organic search traffic.",
     "Follow a page from Search Console clicks to Google Analytics sessions and conversions.",
