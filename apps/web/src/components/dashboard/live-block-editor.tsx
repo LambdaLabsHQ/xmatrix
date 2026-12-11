@@ -56,7 +56,9 @@ import {
   dispatchPinnedCompletionFromLiveAnchor,
   flatTextOffsetOfProseMirrorPos,
   createScopedOrphanedPendingStore,
+  extractRejectedEditDetails,
   pinTokenAnchor,
+  preserveRejectedEditDraft,
   proseMirrorPosOfFlatTextOffset,
   sealKernelTransaction,
   sealKeymapCommands,
@@ -116,6 +118,8 @@ import { referencesKey, type PageReferenceTargets } from "../pages/page-referenc
 import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
+  recordYjsRecoveryOp,
+  removeYjsRecoveryOp,
 } from "./channel-block-yjs-client";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
@@ -402,7 +406,11 @@ export interface LiveBlockEditorProps {
    * Called for subsequent edits (`pause`, `keepup`, `blur`, `shortcut`, `navigate`)
    * on the same mounted editor after `onBindBlock` has bound its `blockId` in place.
    */
-  readonly onEditBoundBlock?: (blockId: string, body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
+  readonly onEditBoundBlock?: (
+    blockId: string,
+    body: string,
+    meta: LiveBlockCommitMeta,
+  ) => void | Promise<LiveBlockOpeningReceipt | void>;
   /**
    * Called when a mounted editor that was bound in place releases ownership of its
    * `blockId` (on explicit close, blur, navigation, or unmount) so the timeline row
@@ -1959,8 +1967,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           else if (deferEditNotify) scheduleEditNotifySettle();
           return undefined;
         };
+        const crdtRecoveryOpIds = tcbDomEnvelope?.collectActiveRecoveryOpIds() ?? [];
         if (attachments.length === 0 && !hasExplicitSelections) {
-          const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
+          const sent = crdtSession!.flush({
+            notifyAgents,
+            reason: flushReason,
+            recoveryOpIds: crdtRecoveryOpIds,
+          });
           if (sent) {
             recordCommandLanding(flushMd);
             landBaseline(flushMd);
@@ -2000,6 +2013,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   notifyAgents,
                   reason: flushReason,
                   ...(invocationSelections !== undefined ? { invocationSelections } : {}),
+                  recoveryOpIds: crdtRecoveryOpIds,
                 });
                 if (sent) {
                   await finalizeCrdtFlush(wireBody, meta);
@@ -2063,7 +2077,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       const activeBoundId = isBoundInsert ? boundBlockId : null;
       const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
-        ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then(() => activeBoundId)
+        ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
         : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
       if (shouldCloseAfter && activeBoundId) {
         releaseBoundOwnership();
@@ -2134,6 +2148,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             dismissAndClose();
           }
         } catch (error: unknown) {
+          const {
+            settledRecoveryOpIds: settledIds,
+            rejectedIncomingBody,
+            currentBody,
+          } = extractRejectedEditDetails(error);
+          if (settledIds.length > 0) {
+            tcbDomEnvelope?.confirmOrphanedPendingCommitted(settledIds);
+          }
+          if (dismissed || view.isDestroyed) {
+            preserveRejectedEditDraft(
+              resolveOrphanedScope(),
+              {
+                text: rejectedIncomingBody ?? wireBody,
+                baseBody: httpBaseBody,
+                ...(currentBody !== undefined ? { currentBody } : {}),
+                ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
+              },
+            );
+          }
           if (propsRef.current.startsConversation && !shouldCloseAfter && !boundBlockId) {
             openingCommitNeedsRetry = true;
           }
@@ -3675,17 +3708,40 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (result.allowed) scheduleAutoCommit();
     };
 
+    function resolveOrphanedScope() {
+      const p = propsRef.current;
+      return {
+        userId: currentUserIdRef.current ?? "me",
+        spaceId: p.completion?.space?.id ?? p.completion?.channel?.spaceId ?? "default",
+        blockKey: `${p.crdtSession?.channelId ?? p.completion?.channel?.id ?? "draft"}:${p.blockId ?? p.draftId}`,
+      };
+    }
+
+    function dispatchWithAtomicRecoveryOp(
+      dispatchFn: () => void,
+      recoveryOpId: string | undefined,
+      from: number,
+      to: number,
+      text: string,
+    ) {
+      const activeCrdt = crdtAttached ? crdtSession : null;
+      if (recoveryOpId && activeCrdt) {
+        // Embed recoveryOpId + Y.RelativePosition anchor atomically in the EXACT SAME
+        // Yjs transaction / SYNC frame as the inserted text (#118-1).
+        activeCrdt.doc.transact(() => {
+          dispatchFn();
+          recordYjsRecoveryOp(activeCrdt.doc, activeCrdt.fragment, recoveryOpId, from, to, text);
+        }, ySyncPluginKey);
+      } else {
+        dispatchFn();
+      }
+    }
+
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
-    const orphanedPendingStore = createScopedOrphanedPendingStore({
-      userId: currentUserIdRef.current ?? "me",
-      spaceId:
-        propsRef.current.completion?.space?.id
-        ?? propsRef.current.completion?.channel?.spaceId
-        ?? "default",
-      blockKey: `${propsRef.current.crdtSession?.channelId ?? "draft"}:${propsRef.current.blockId ?? propsRef.current.draftId}`,
-    });
+    const orphanedPendingStore = createScopedOrphanedPendingStore(resolveOrphanedScope());
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
+      readAuthoritativeMarkdown: () => (view.isDestroyed ? "" : currentMarkdown()),
       applyTrustedInsert: (from, to, text, txToken, recoveryOpId) => {
         if (view.isDestroyed || text.length === 0) return;
         // Dedup is enforced by transaction identity (`txToken`) inside `attachTcbDomInputEnvelope`,
@@ -3697,12 +3753,44 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const pmTo = to === from
           ? pmFrom
           : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to, false));
-        view.dispatch(
-          sealKernelTransaction(
-            view.state.tr.insertText(text, pmFrom, pmTo),
-            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
-          ),
+        dispatchWithAtomicRecoveryOp(
+          () => {
+            view.dispatch(
+              sealKernelTransaction(
+                view.state.tr.insertText(text, pmFrom, pmTo),
+                { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+              ),
+            );
+          },
+          recoveryOpId,
+          from,
+          from + text.length,
+          text,
         );
+      },
+      applyTrustedReplace: (fullText, txToken, recoveryOpId) => {
+        if (view.isDestroyed) return;
+        const nextDoc = markdownToPageDoc(fullText);
+        const plainFullText = nextDoc.textContent;
+        dispatchWithAtomicRecoveryOp(
+          () => {
+            view.dispatch(
+              sealKernelTransaction(
+                view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content),
+                { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+              ),
+            );
+          },
+          recoveryOpId,
+          0,
+          plainFullText.length,
+          plainFullText,
+        );
+      },
+      onRecoveryOpRevoked: (opId) => {
+        if (crdtAttached && crdtSession) {
+          removeYjsRecoveryOp(crdtSession.doc, opId);
+        }
       },
       applyHistoryIntent: (dir) => {
         if (dir === "undo") runUndo();
@@ -3826,6 +3914,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               }
               scheduleCrdtAttach();
             }
+            if (event.settledRecoveryOpIds && event.settledRecoveryOpIds.length > 0) {
+              tcbDomEnvelope?.confirmOrphanedPendingCommitted(event.settledRecoveryOpIds);
+            }
             propsRef.current.crdtSession?.onCommitted?.(event.body, event.entityVersion);
             return;
           }
@@ -3862,6 +3953,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             return;
           }
           if (event.type === "error") {
+            if (event.settledRecoveryOpIds && event.settledRecoveryOpIds.length > 0) {
+              tcbDomEnvelope?.confirmOrphanedPendingCommitted(event.settledRecoveryOpIds);
+            }
+            if (event.rejectedIncomingBody) {
+              preserveRejectedEditDraft(resolveOrphanedScope(), {
+                text: event.rejectedIncomingBody,
+                baseBody: event.baseBody ?? lastConfirmedServerBody,
+                ...(event.currentBody !== undefined ? { currentBody: event.currentBody } : {}),
+                ...(event.settledRecoveryOpIds?.length ? { settledRecoveryOpIds: event.settledRecoveryOpIds } : {}),
+              });
+              setOrphanedPending([...orphanedPendingStore.load()]);
+            }
             if (!crdtAttached) {
               crdtFallback = true;
               view.dom.dataset.liveBlockCrdt = "fallback";
@@ -4322,7 +4425,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                         ? `已插入待服务端逐条确认（操作 ${entry.recoveryOpId.slice(0, 8)}）：「${entry.text}」`
                         : entry.storageStatus === "unpersisted_storage_failed"
                           ? `原选区已被修改（未写入本地存储）：「${entry.text}」`
-                          : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
+                          : entry.reason === "save_conflict_rejected"
+                            ? `保存发生并发冲突，以下未保存内容已为你保留：「${entry.text}」`
+                            : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {entry.state === "pending" ? (
@@ -4344,7 +4449,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                       }}
                       className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90"
                     >
-                      插入到光标处
+                      {entry.applyMode === "replace_document" ? "恢复保留稿" : "插入到光标处"}
                     </button>
                   ) : !hasServerOpQuery ? (
                     <button
