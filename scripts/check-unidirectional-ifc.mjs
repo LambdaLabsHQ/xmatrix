@@ -105,6 +105,14 @@ const WRITE_CAPABILITY_FUNCTIONS = new Set([
   "setBody", "replaceBody", "applyUpdate", "applyExternalDraftRef",
 ]);
 
+// Unidirectional monotonic stream-projection hooks whose subscription/input MUST NOT
+// be conditionally gated or severed by local UI edit/click state (e.g. `!liveEditActive ? id : undefined`).
+const UNCONDITIONAL_STREAM_PROJECTION_HOOKS = new Set([
+  "useBlockStreamEntry",
+  "useBlockLocalCommit",
+  "useSmoothStreamState",
+]);
+
 // --- Shared AST / Symbol Helpers ---
 
 function getLine(sf, node) {
@@ -1519,6 +1527,137 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     }
 
     checkSinks(sf, null);
+
+    // 4. Unidirectional stream-projection non-cutoff gate:
+    //    `useBlockStreamEntry`, `useBlockLocalCommit`, and `useSmoothStreamState`
+    //    must ALWAYS subscribe unconditionally — local UI edit/click state MUST NEVER
+    //    conditionally blank or detach the monotonic `DO -> Store -> Row` read stream.
+    function unwrapExpr(expr) {
+      let cur = expr;
+      while (cur && (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isNonNullExpression(cur))) {
+        cur = cur.expression;
+      }
+      return cur;
+    }
+
+    function hasConditionalBranchAncestor(node) {
+      let cur = node.parent;
+      while (cur) {
+        if (
+          ts.isFunctionDeclaration(cur)
+          || ts.isFunctionExpression(cur)
+          || ts.isArrowFunction(cur)
+          || ts.isMethodDeclaration(cur)
+        ) {
+          return false;
+        }
+        if (ts.isIfStatement(cur) || ts.isConditionalExpression(cur) || ts.isSwitchStatement(cur)) {
+          return true;
+        }
+        if (
+          ts.isBinaryExpression(cur)
+          && (
+            cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+            || cur.operatorToken.kind === ts.SyntaxKind.BarBarToken
+          )
+        ) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    }
+
+    function findConditionalCutoffReason(expr, depth = 0, seenSyms = new Set()) {
+      const node = unwrapExpr(expr);
+      if (!node || depth > 5) return null;
+      if (ts.isConditionalExpression(node)) {
+        return `conditional expression '${node.getText(sf)}'`;
+      }
+      if (
+        ts.isBinaryExpression(node)
+        && (
+          node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          || (
+            node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+            && (
+              findConditionalCutoffReason(node.left, depth + 1, seenSyms) !== null
+              || findConditionalCutoffReason(node.right, depth + 1, seenSyms) !== null
+            )
+          )
+        )
+      ) {
+        return `logical gate '${node.getText(sf)}'`;
+      }
+      if (ts.isIdentifier(node)) {
+        const sym = resolveSymbol(checker, node);
+        if (!sym || seenSyms.has(sym)) return null;
+        seenSyms.add(sym);
+        for (const decl of sym.getDeclarations?.() ?? []) {
+          if (ts.isVariableDeclaration(decl) && decl.initializer) {
+            const inner = findConditionalCutoffReason(decl.initializer, depth + 1, seenSyms);
+            if (inner) return `variable '${node.text}' initialized via ${inner}`;
+          }
+        }
+        // Check if a `let` variable is reassigned inside a conditional branch in the same file.
+        let reassignedInBranch = false;
+        const scanAssign = (n) => {
+          if (reassignedInBranch) return;
+          if (
+            ts.isBinaryExpression(n)
+            && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
+            && ts.isIdentifier(n.left)
+            && resolveSymbol(checker, n.left) === sym
+          ) {
+            if (hasConditionalBranchAncestor(n) || findConditionalCutoffReason(n.right, depth + 1, seenSyms)) {
+              reassignedInBranch = true;
+              return;
+            }
+          }
+          ts.forEachChild(n, scanAssign);
+        };
+        const enclosingFn = getEnclosingFunction(node);
+        if (enclosingFn) scanAssign(enclosingFn);
+        if (reassignedInBranch) {
+          return `conditionally reassigned variable '${node.text}'`;
+        }
+      }
+      return null;
+    }
+
+    function checkUnconditionalStreamHooks(node) {
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapExpr(node.expression);
+        const hookName = ts.isIdentifier(callee)
+          ? callee.text
+          : ts.isPropertyAccessExpression(callee)
+            ? callee.name.text
+            : null;
+        if (hookName && UNCONDITIONAL_STREAM_PROJECTION_HOOKS.has(hookName)) {
+          if (hasConditionalBranchAncestor(node)) {
+            addViolation(
+              "STREAM_PROJECTION_GATED",
+              sf,
+              node,
+              `Unidirectional stream hook '${hookName}' must be subscribed unconditionally (not inside a conditional branch)`,
+            );
+          } else if (node.arguments.length > 0) {
+            const cutoffReason = findConditionalCutoffReason(node.arguments[0]);
+            if (cutoffReason) {
+              addViolation(
+                "STREAM_PROJECTION_GATED",
+                sf,
+                node,
+                `Unidirectional stream hook '${hookName}' primary input must not be conditionally gated (${cutoffReason})`,
+              );
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, checkUnconditionalStreamHooks);
+    }
+
+    checkUnconditionalStreamHooks(sf);
   }
 
   return violations;

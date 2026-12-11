@@ -33,24 +33,49 @@
 ///      between Read and Edit modes.
 
 ///|
-/// Surface render mode for a co-editable Channel block:
-///   0 = ReadBody   (`RichMessageContent` stays mounted)
+/// Stream-aware Channel Read/Edit surface transition algebra:
+///   0 = ReadBody   (`RichMessageContent` stays mounted; live stream uninterrupted)
 ///   1 = LiveEditor (`LiveBlockEditor` mounted in place)
 ///
-/// Proves there is NO collapsed loading placeholder state (`0 <= res <= 1`),
-/// and whenever the lazy editor chunk is not yet ready, `ReadBody` stays mounted.
-#export_name("channel_edit_surface_mode")
-pub fn channel_edit_surface_mode(
+/// Proves universally via Z3:
+///   1. Streaming non-interference: whenever ANY streaming phase is active
+///      (`is_writing_new || is_stream_active || is_smooth_draining`) and the Human
+///      was NOT already editing (`!was_already_editing`), mode is ALWAYS `0` (`ReadBody`).
+///   2. Brand-new unpersisted streams (`is_writing_new == true`) ALWAYS stay `0` (`ReadBody`).
+///   3. Zero collapsed loading stub: whenever `!editor_chunk_ready`, mode is ALWAYS `0`.
+///   4. Active-editor continuity: an already-open Human editor (`was_already_editing`)
+///      on a persisted block (`!is_writing_new`) stays open (`1`) while the DO isolates
+///      concurrent AI stream previews.
+#export_name("channel_edit_stream_surface_mode")
+pub fn channel_edit_stream_surface_mode(
   edit_requested : Bool,
   editor_chunk_ready : Bool,
+  is_writing_new : Bool,
+  is_stream_active : Bool,
+  is_smooth_draining : Bool,
+  was_already_editing : Bool,
 ) -> Int where {
-  proof_ensure: res => (res == 0 || res == 1) &&
-    (if !edit_requested || !editor_chunk_ready { res == 0 } else { res == 1 }),
-} {
-  if edit_requested && editor_chunk_ready {
-    1
+  proof_ensure: res => res == 0 || res == 1,
+  proof_ensure: res => !is_writing_new || res == 0,
+  proof_ensure: res => !((is_stream_active || is_smooth_draining) && !was_already_editing) || res == 0,
+  proof_ensure: res => if !edit_requested || !editor_chunk_ready {
+    res == 0
+  } else if is_writing_new {
+    res == 0
+  } else if (is_stream_active || is_smooth_draining) && !was_already_editing {
+    res == 0
   } else {
+    res == 1
+  },
+} {
+  if !edit_requested || !editor_chunk_ready {
     0
+  } else if is_writing_new {
+    0
+  } else if (is_stream_active || is_smooth_draining) && !was_already_editing {
+    0
+  } else {
+    1
   }
 }
 
@@ -364,19 +389,48 @@ pub fn channel_edit_inline_code_ref_promoted(
 }
 
 ///|
-/// Whether entering edit mode on a block that currently displays a remote live
-/// draft or streaming agent edit must seed `initialBody` from that visible
-/// `displayBody` (preserving `message.body` as `initialBaselineBody`) instead of
-/// snapping back to stale `message.body` before CRDT sync attaches.
-#export_name("channel_edit_seed_from_display")
-pub fn channel_edit_seed_from_display(
-  has_live_display_override : Bool,
-  display_differs_from_committed : Bool,
-) -> Bool where {
-  proof_ensure: res => res ==
-    (has_live_display_override && display_differs_from_committed),
+/// Authoritative edit-entry seed & baseline plan when clicking to edit a Channel block:
+///   0 = block_entry_streaming       (refuse edit entry while AI writes, streams in-place, or drains smoothly)
+///   1 = seed_from_committed         (seed `message.body` as both body & baseline; `initialDirty = false`)
+///   2 = seed_from_persisted_overlay (DO persisted ahead of history: seed `persistedOverlayBody` as BOTH body AND baseline; `initialDirty = false`)
+///   3 = seed_from_remote_draft      (uncommitted remote human draft: seed `remoteDraft.body` with `message.body` as baseline)
+///
+/// Proves universally via Z3:
+///   1. Active streams (`is_writing_new || is_stream_active || is_smooth_draining`)
+///      ALWAYS refuse edit entry (`0`) so unclosed AI previews can NEVER seed or blank `LiveBlockEditor`.
+///   2. Persisted DO overlays ahead of `historyBook` ALWAYS pick `2` (`seed_from_persisted_overlay`)
+///      so committed AI prose is never marked dirty against stale/empty `message.body`.
+///   3. Remote uncommitted drafts only pick `3` when no streaming phase or persisted overlay dominates.
+#export_name("channel_edit_seed_plan")
+pub fn channel_edit_seed_plan(
+  is_writing_new : Bool,
+  is_stream_active : Bool,
+  is_smooth_draining : Bool,
+  has_persisted_overlay : Bool,
+  has_remote_draft : Bool,
+  seed_differs_from_history : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 3,
+  proof_ensure: res => !(is_writing_new || is_stream_active || is_smooth_draining) || res == 0,
+  proof_ensure: res => if is_writing_new || is_stream_active || is_smooth_draining {
+    res == 0
+  } else if has_persisted_overlay && seed_differs_from_history {
+    res == 2
+  } else if has_remote_draft && seed_differs_from_history {
+    res == 3
+  } else {
+    res == 1
+  },
 } {
-  has_live_display_override && display_differs_from_committed
+  if is_writing_new || is_stream_active || is_smooth_draining {
+    0
+  } else if has_persisted_overlay && seed_differs_from_history {
+    2
+  } else if has_remote_draft && seed_differs_from_history {
+    3
+  } else {
+    1
+  }
 }
 
 ///|

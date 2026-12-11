@@ -2075,16 +2075,18 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     runFormattedRecovery("ch1:blk-fmt-untouched", "**abc**de", "**abc**de", "**aXbc**Yde", "**aXbc**Yde");
     runFormattedRecovery("ch1:blk-fmt-concurrent", "**abc**de", "**abc**deZ", "**aXbc**Yde", "**aXbc**YdeZ");
 
-    // (f) Codex #115-2 / #3097 guard: workspace-message-row.tsx MUST NEVER open or seed
-    // LiveBlockEditor from an actively streaming AI block preview.
+    // (f) Codex #115-2 + #3097 + Z3 streaming lock guard: workspace-message-row.tsx MUST route
+    //     edit entry & surface switching through Z3-proved `channelEditSeedPlan` and
+    //     `channelEditStreamSurfaceMode` so unclosed streaming AI previews can NEVER seed LiveBlockEditor.
     const msgRowSrc = fs.readFileSync(
       path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
       "utf8",
     );
     assert.ok(
-      msgRowSrc.includes("if (!message.messageId || isActivelyStreaming) return;")
-        && msgRowSrc.includes("const authoritativePersistedBody = persistedStreamOverlayBody;"),
-      "workspace-message-row edit entrypoints must exclude unclosed streaming AI previews",
+      msgRowSrc.includes("channelEditSeedPlan(")
+        && msgRowSrc.includes('seedPlan === "block_entry_streaming"')
+        && msgRowSrc.includes("channelEditStreamSurfaceMode("),
+      "workspace-message-row edit entrypoints must enforce Z3-proved channelEditSeedPlan & channelEditStreamSurfaceMode",
     );
   } finally {
     if (prevWindow === undefined) delete globalThis.window;
@@ -2346,4 +2348,69 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
   } finally {
     await browser.close();
   }
+});
+
+test("TS IFC gate rejects conditional UI-state cutoff of unidirectional stream hooks (ternary, alias, logical-AND, branch)", () => {
+  const { ifcViolations } = analyzeInMemoryTs(
+    new Map([
+      [
+        "bad-stream-cutoff.ts",
+        `
+        declare function useBlockStreamEntry(blockId: string | undefined): { body: string } | undefined;
+        declare function useSmoothStreamState(text: string | undefined, active: boolean): { text?: string; advancing: boolean };
+
+        export function BadMessageRow(message: { messageId?: string; body: string }, liveEditActive: boolean, streaming: boolean) {
+          // 1. Direct ternary cutoff (!liveEditActive ? id : undefined)
+          const a = useBlockStreamEntry(!liveEditActive ? message.messageId : undefined);
+          // 2. Direct ternary cutoff on smooth stream
+          const b = useSmoothStreamState(!liveEditActive ? message.body : undefined, streaming);
+          // 3. Aliased ternary evasion
+          const aliasedId = liveEditActive ? undefined : message.messageId;
+          const c = useBlockStreamEntry(aliasedId);
+          // 4. Logical-AND / OR evasion
+          const d = useBlockStreamEntry((!liveEditActive && message.messageId) || undefined);
+          // 5. Branch-reassigned let variable evasion
+          let branchedBody: string | undefined = message.body;
+          if (liveEditActive) {
+            branchedBody = undefined;
+          }
+          const e = useSmoothStreamState(branchedBody, streaming);
+          return [a, b, c, d, e];
+        }
+        `,
+      ],
+    ]),
+    { checkPurity: false },
+  );
+  const streamGated = ifcViolations.filter((v) => v.code === "STREAM_PROJECTION_GATED");
+  assert.equal(
+    streamGated.length,
+    5,
+    `expected all 5 conditional stream-hook cutoffs to be rejected, got ${JSON.stringify(ifcViolations, null, 2)}`,
+  );
+
+  // Clean unconditional subscriptions (including monotonic `??` overlay chains) MUST pass with 0 violations.
+  const { ifcViolations: cleanViolations } = analyzeInMemoryTs(
+    new Map([
+      [
+        "good-stream-unconditional.ts",
+        `
+        declare function useBlockStreamEntry(blockId: string | undefined): { body: string } | undefined;
+        declare function useSmoothStreamState(text: string | undefined, active: boolean): { text?: string; advancing: boolean };
+
+        export function GoodMessageRow(message: { messageId?: string; body: string }, overlay: string | undefined, streaming: boolean) {
+          const entry = useBlockStreamEntry(message.messageId);
+          const raw = entry?.body ?? overlay ?? message.body;
+          const smooth = useSmoothStreamState(raw, streaming);
+          return { entry, smooth };
+        }
+        `,
+      ],
+    ]),
+    { checkPurity: false },
+  );
+  assert.deepEqual(
+    cleanViolations.filter((v) => v.code === "STREAM_PROJECTION_GATED"),
+    [],
+  );
 });
