@@ -79,6 +79,9 @@ import { AttachmentLightbox,ImageGalleryLightbox,LIGHTBOX_BUTTON_CLASS,type Gall
 import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME,BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
+import { fetchChannelMessageSettledOps } from "./workspace-admin-views";
+import type { LiveBlockOpeningReceipt } from "./live-block-editor";
+import { extractRejectedEditDetails, preserveRejectedEditDraft } from "./tcb-editor-input-bridge";
 import { MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -831,21 +834,32 @@ export const MessageRow = memo(function MessageRow({
     } catch { /* row-level unavailable state remains visible */ }
   }
 
-  const requestEdit = () => {
+  const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
     if (!message.messageId) return;
-    const editSeedBody = blockStreamView
-      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
-      : displayBody;
+    // Unclosed AI stream previews (`blockStreamView?.streaming === true`) are strictly
+    // display-only projections and MUST NEVER seed the Human editor as initialBody/dirty text.
+    const persistedStreamView = blockStreamView && !blockStreamView.streaming ? blockStreamView : undefined;
+    const authoritativeSeedRaw =
+      persistedStreamView?.text
+      ?? blockStreamHandoffBody
+      ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+      ?? optimisticCrdtBody
+      ?? message.body;
+    const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || blockStreamView !== undefined),
+      Boolean(remoteEditDraft || persistedStreamView !== undefined),
       editSeedBody !== message.body,
     );
     onRequestLiveEdit?.(
       message.messageId,
-      { kind: "end" },
+      caret,
       seedFromDisplay ? editSeedBody : undefined,
       seedFromDisplay ? message.body : undefined,
     );
+  };
+
+  const requestEdit = () => {
+    openLiveEditAt({ kind: "end" });
   };
   const cancelEdit = () => {
     onCancelLiveEdit?.(message.messageId);
@@ -1277,19 +1291,7 @@ export const MessageRow = memo(function MessageRow({
       || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
     ) return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
-    const editSeedBody = blockStreamView
-      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
-      : displayBody;
-    const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || blockStreamView !== undefined),
-      editSeedBody !== message.body,
-    );
-    onRequestLiveEdit?.(
-      message.messageId,
-      { kind: "coords", left: event.clientX, top: event.clientY },
-      seedFromDisplay ? editSeedBody : undefined,
-      seedFromDisplay ? message.body : undefined,
-    );
+    openLiveEditAt({ kind: "coords", left: event.clientX, top: event.clientY });
   };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
@@ -1979,9 +1981,19 @@ export const MessageRow = memo(function MessageRow({
                     ...(typeof message.entityVersion === "number" ? { expectedEntityVersion: message.entityVersion } : {}),
                     onAttachAttachments: (attachments) => Promise.resolve(
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
-                    ),
+                    ).then(() => undefined),
                   }
                 : undefined}
+              querySettledRecoveryOpIds={
+                token && (channel?.id ?? message.channelId) && message.messageId
+                  ? (opIds) => fetchChannelMessageSettledOps(
+                      token,
+                      (channel?.id ?? message.channelId)!,
+                      message.messageId!,
+                      opIds,
+                    )
+                  : undefined
+              }
               readGitHubFile={readGitHubFile}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
@@ -1989,9 +2001,12 @@ export const MessageRow = memo(function MessageRow({
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
                 const hasEditSelections = Boolean(meta.selections?.length);
+                const hasRecoveryOpIds = Boolean(meta.recoveryOpIds?.length);
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
-                let pending: void | Promise<void> = undefined;
+                let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
+                const shouldCloseEditor =
+                  meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
                   if (trimmed && targetChannelId && message.messageId) {
                     blockStreamStore?.recordLocalCommit({
@@ -2006,6 +2021,7 @@ export const MessageRow = memo(function MessageRow({
                     || meta.notifyAgents === true
                     || hasEditAttachments
                     || hasEditSelections
+                    || hasRecoveryOpIds
                   )
                 ) {
                   const commitToken = effectiveBody.trim() && targetChannelId && message.messageId
@@ -2025,11 +2041,36 @@ export const MessageRow = memo(function MessageRow({
                     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
+                    ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
-                  if (editResult && typeof (editResult as Promise<void>).then === "function") {
-                    pending = (editResult as Promise<void>).catch((err) => {
+                  if (editResult && typeof (editResult as Promise<LiveBlockOpeningReceipt | void>).then === "function") {
+                    pending = (editResult as Promise<LiveBlockOpeningReceipt | void>).catch((err) => {
                       if (commitToken && message.messageId) {
                         blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
+                      }
+                      // If blur/close already unmounted the editor before a 409 conflict or save
+                      // failure returned, durably preserve the rejected draft and reopen the editor
+                      // so unsaved text (including new typing mixed with settled recoveryOpIds) is never lost.
+                      if (shouldCloseEditor && message.messageId) {
+                        const {
+                          settledRecoveryOpIds: settledIds,
+                          rejectedIncomingBody,
+                          currentBody,
+                        } = extractRejectedEditDetails(err);
+                        preserveRejectedEditDraft(
+                          {
+                            userId: viewerUserId || "me",
+                            spaceId: channel?.spaceId ?? "default",
+                            blockKey: `${targetChannelId ?? "draft"}:${message.messageId}`,
+                          },
+                          {
+                            text: rejectedIncomingBody ?? effectiveBody,
+                            baseBody: meta.baseBody ?? message.body,
+                            ...(currentBody !== undefined ? { currentBody } : {}),
+                            ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
+                          },
+                        );
+                        requestEdit();
                       }
                       throw err;
                     });
@@ -2037,7 +2078,7 @@ export const MessageRow = memo(function MessageRow({
                     pending = editResult;
                   }
                 }
-                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
+                if (shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;

@@ -133,17 +133,24 @@ test("block revision history and undo proxy routes forward safely with query all
   await call(route, "GET", "/api/xmatrix/channels/ch-1/messages/m-1/revisions?limit=10&extra=drop", {
     headers: { authorization: "Bearer test-token" },
   });
+  await call(route, "GET", "/api/xmatrix/channels/ch-1/messages/m-1/settled-ops?opIds=op-1,op-2&extra=drop", {
+    headers: { authorization: "Bearer test-token" },
+  });
   await call(route, "POST", "/api/xmatrix/channels/ch-1/messages/m-1/undo", {
     headers: { authorization: "Bearer test-token", "content-type": "application/json" },
     body: JSON.stringify({ targetRevision: 1, expectedEntityVersion: 2 }),
   });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const revUrl = new URL(calls[0].route, "https://hub.test");
   assert.equal(revUrl.pathname, protocol.HUB_ROUTES.channel_message_revisions("ch-1", "m-1"));
   assert.equal(revUrl.searchParams.get("limit"), "10");
   assert.equal(revUrl.searchParams.get("extra"), null);
-  assert.equal(calls[1].method, "POST");
-  assert.equal(calls[1].route, protocol.HUB_ROUTES.channel_message_undo("ch-1", "m-1"));
+  const settledUrl = new URL(calls[1].route, "https://hub.test");
+  assert.equal(settledUrl.pathname, protocol.HUB_ROUTES.channel_message_settled_ops("ch-1", "m-1"));
+  assert.equal(settledUrl.searchParams.get("opIds"), "op-1,op-2");
+  assert.equal(settledUrl.searchParams.get("extra"), null);
+  assert.equal(calls[2].method, "POST");
+  assert.equal(calls[2].route, protocol.HUB_ROUTES.channel_message_undo("ch-1", "m-1"));
 });
 
 test("product-media stream ticket and stream proxy routes forward Range/query allowlist and skip cookie auth on signed streams", async () => {
