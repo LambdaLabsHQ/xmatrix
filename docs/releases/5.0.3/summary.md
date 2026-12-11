@@ -1,0 +1,1 @@
+xMatrix 5.0.3 brings a Recent-first Memory workspace with inline diff review, Flow-first creation, substantially faster page loads and cooler mobile sessions, unified live cursor timing, and a major CLI/daemon update for in-turn live-document receipts and concurrent tool tracking.
