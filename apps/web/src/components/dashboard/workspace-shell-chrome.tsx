@@ -905,7 +905,7 @@ export function TopWorkspaceBar({
           <DreamFlowRunButton
             channel={channel}
             triggering={dreamTriggering}
-            compact
+            variant="mobile-topbar"
             onRun={onRunSpaceDream}
           />
         )}
