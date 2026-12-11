@@ -108,7 +108,7 @@ enum AppConfiguration {
 /// and call the bridge: https pages on exactly that Web's host. The stable Web
 /// keeps its `www` name; a beta build trusts the beta Web alone, never the
 /// stable Web, a sibling host or a lookalike.
-struct AppWeb {
+struct AppWeb: Sendable {
     /// The stable Web, which a build without a configured Web loads.
     static let stableURL = URL(string: "https://xmatrix.sh/app")!
 

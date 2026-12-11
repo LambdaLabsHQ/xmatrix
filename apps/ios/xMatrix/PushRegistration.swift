@@ -75,6 +75,7 @@ final class NotificationTaps {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     // iOS hands a tap that starts the app only to a delegate that is set by the
     // end of launch; one set later, when the page is built, never hears of it.
@@ -86,7 +87,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    func userNotificationCenter(
+    nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
@@ -97,25 +98,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return [.banner, .list, .sound, .badge]
     }
 
-    func userNotificationCenter(
+    nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
+        let raw = response.notification.request.content.userInfo
+        var sendableInfo: [String: String] = [:]
+        for (key, value) in raw {
+            if let k = key as? String, let v = value as? String {
+                sendableInfo[k] = v
+            }
+        }
+        let userInfo = sendableInfo
         await MainActor.run {
             NotificationTaps.shared.tapped(userInfo)
         }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        Task { @MainActor in
-            PushRegistration.shared.registered(deviceToken)
-        }
+        PushRegistration.shared.registered(deviceToken)
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        Task { @MainActor in
-            PushRegistration.shared.failed()
-        }
+        PushRegistration.shared.failed()
     }
 }
