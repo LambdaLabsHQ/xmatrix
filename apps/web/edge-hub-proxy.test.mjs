@@ -5,7 +5,16 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  CHANNEL_CREATE_KEY_HEADER,
+  CLIENT_COMPATIBILITY_HEADERS,
+} from "@xmatrix/protocol";
+import {
+  RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
+  RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+} from "@xmatrix/protocol/relay-v2/message-attachment";
+import {
   EDGE_HUB_PROXY_HEADER,
+  FORWARDED_REQUEST_HEADERS,
   NATIVE_ACCESS_COOKIE,
   NATIVE_PROFILE_COOKIE,
   NATIVE_PROVIDER_COOKIE,
@@ -42,6 +51,81 @@ test("edge-hub-proxy allowlist stays in parity with Hub direct-read-cors DIRECT_
   assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/overview/dream"), true);
   assert.equal(isEdgeHubRouteAllowed("GET", "/api/me/diagnostics"), false);
   assert.equal(isEdgeHubRouteAllowed("DELETE", "/api/channels/c1"), false);
+});
+
+test("edge-hub-proxy forwarded request headers stay in parity with @xmatrix/protocol and Hub direct-read-cors", () => {
+  const corsSrc = fs.readFileSync(directCorsFile, "utf8");
+  const forwarded = new Set(FORWARDED_REQUEST_HEADERS.map((name) => name.toLowerCase()));
+
+  // Every protocol-defined header accepted by Hub direct-read-cors MUST be forwarded
+  // verbatim; dropping `x-xmatrix-idempotency-key` causes POST /_hub/api/channels to
+  // ignore client-planned channelCreateId and orphan the first-message POST with 404.
+  const requiredProtocolHeaders = [
+    "authorization",
+    "content-type",
+    "if-none-match",
+    "range",
+    "x-request-id",
+    CHANNEL_CREATE_KEY_HEADER,
+    RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
+    RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+    ...Object.values(CLIENT_COMPATIBILITY_HEADERS),
+  ];
+  for (const header of requiredProtocolHeaders) {
+    assert.ok(
+      forwarded.has(header.toLowerCase()),
+      `edge-hub-proxy.mjs FORWARDED_REQUEST_HEADERS is missing protocol header: ${header}`,
+    );
+  }
+  assert.equal(forwarded.has("cookie"), false, "Cookie must NEVER be forwarded");
+
+  // Guard against future literal headers added to direct-read-cors ALLOWED_HEADERS.
+  const allowedBlock = corsSrc.match(/const ALLOWED_HEADERS = \[([\s\S]*?)\]\.join/u);
+  assert.ok(allowedBlock, "Could not locate ALLOWED_HEADERS in packages/hub/src/direct-read-cors.ts");
+  for (const match of allowedBlock[1].matchAll(/"([^"]+)"/gu)) {
+    const literalHeader = match[1].toLowerCase();
+    assert.ok(
+      forwarded.has(literalHeader),
+      `edge-hub-proxy.mjs FORWARDED_REQUEST_HEADERS is missing direct-read-cors ALLOWED_HEADERS literal: ${literalHeader}`,
+    );
+  }
+});
+
+test("tryProxyEdgeHubRequest forwards CHANNEL_CREATE_KEY_HEADER on POST /_hub/api/channels", async () => {
+  const env = { XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh" };
+  const forwarded = [];
+  const fakeFetch = async (url, init) => {
+    forwarded.push({ url, method: init.method, headers: new Headers(init.headers) });
+    return new Response(JSON.stringify({ channel: { id: "ch-deterministic" } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const createUrl = new URL("https://beta.xmatrix.sh/_hub/api/channels");
+  const res = await tryProxyEdgeHubRequest(
+    new Request(createUrl, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer tok-1",
+        "content-type": "application/json",
+        [CHANNEL_CREATE_KEY_HEADER]: "req-key-123",
+        [RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER]: "sha256-abc",
+        [RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER]: "state-def",
+        cookie: "session=secret",
+      },
+      body: JSON.stringify({ spaceId: "space-1", name: "New Flow", mode: "open" }),
+    }),
+    createUrl,
+    env,
+    fakeFetch,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].headers.get(CHANNEL_CREATE_KEY_HEADER), "req-key-123");
+  assert.equal(forwarded[0].headers.get(RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER), "sha256-abc");
+  assert.equal(forwarded[0].headers.get(RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER), "state-def");
+  assert.equal(forwarded[0].headers.get("cookie"), null);
 });
 
 test("tryProxyEdgeHubRequest strips Cookie, enforces Bearer auth, streams upstream, and strips Set-Cookie", async () => {
