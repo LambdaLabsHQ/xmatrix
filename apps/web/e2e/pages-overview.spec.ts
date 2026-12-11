@@ -415,6 +415,22 @@ test.describe("a briefing behind, or not yet written", () => {
     expect(h3!.y + h3!.height, "Last year docks flush at the bottom of the viewport").toBeCloseTo(scrollerBox!.y + scrollerBox!.height, 0);
     expect(h2!.y + h2!.height, "Last 30 days stacks directly above Last year").toBeCloseTo(h3!.y, 0);
     expect(h1!.y + h1!.height, "Last 7 days stacks directly above Last 30 days").toBeCloseTo(h2!.y, 0);
+    // Stacked stretch headings stay flat paper strips separated by visible 1px hairlines, without drop shadows.
+    const headingStyles = await headers.evaluateAll((els) =>
+      els.map((el) => {
+        const computed = getComputedStyle(el);
+        return {
+          boxShadow: computed.boxShadow,
+          borderTopWidth: computed.borderTopWidth,
+          borderTopColor: computed.borderTopColor,
+        };
+      }),
+    );
+    expect(headingStyles.map((s) => s.boxShadow), "stretch headings carry no drop shadow").toEqual(["none", "none", "none", "none"]);
+    expect(headingStyles.slice(1).map((s) => s.borderTopWidth), "lower stretch headings separate with a 1px paper hairline").toEqual(["1px", "1px", "1px"]);
+    for (const style of headingStyles.slice(1)) {
+      expect(style.borderTopColor, "paper hairline is visible rather than stripped to transparent").not.toBe("rgba(0, 0, 0, 0)");
+    }
     await browser.screenshot({ path: test.info().outputPath("overview-sticky-docked.png") });
 
     // Clicking a bottom-docked open heading jumps straight to its stretch instead of collapsing it off-screen.
