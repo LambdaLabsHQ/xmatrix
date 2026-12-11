@@ -1886,7 +1886,7 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 });
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
-  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr, formatChanges, attrChanges) => {
+  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr, formatChanges, attrChanges, deletedTextSlices) => {
     let deletedIds;
     let createdRange;
     if (tr) {
@@ -1910,6 +1910,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       ...(createdRange !== undefined ? { createdRange } : {}),
       ...(formatChanges !== undefined ? { formatChanges } : {}),
       ...(attrChanges !== undefined ? { attrChanges } : {}),
+      ...(deletedTextSlices !== undefined ? { deletedTextSlices } : {}),
     });
   };
   const replaceLeadingParagraphWith = (frag, deleteCount, text) => {
@@ -3095,6 +3096,16 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       expectedMd: "#### abc",
       commits: 1,
     },
+    {
+      label: "heading-level-prior-user-level-4-then-revoked-3",
+      opId: "orph-h-4-then-3",
+      explicit: true,
+      beforeUserEdit: (el) => el.setAttribute("level", 4),
+      expectedLevel: 4,
+      expectedText: "abc",
+      expectedMd: "#### abc",
+      commits: 1,
+    },
   ];
   for (const hc of headingAttrCases) {
     await runFormatOrParagraphRevocationCheck(
@@ -3105,6 +3116,12 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
         const heading = frag.get(0);
         const text = heading.get(0);
         const hId = heading._item.id;
+        if (hc.beforeUserEdit) {
+          doc.transact(() => hc.beforeUserEdit(heading), "local");
+        }
+        const beforeHead = heading._map.get("level");
+        const beforeMark = beforeHead ? [beforeHead.id.client, beforeHead.id.clock] : null;
+        const beforeVal = beforeHead && !beforeHead.deleted ? beforeHead.content.arr[0] : null;
         doc.transact((tr) => {
           heading.setAttribute("level", 3);
           setRecoveryAnchor(
@@ -3116,7 +3133,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
             "abc",
             tr,
             undefined,
-            hc.explicit ? [[hId.client, hId.clock, "level", true, 3]] : undefined,
+            hc.explicit ? [[hId.client, hId.clock, "level", true, 3, beforeVal !== null, beforeVal, beforeMark]] : undefined,
           );
         }, "local");
         if (hc.afterUserEdit) {
@@ -3125,11 +3142,102 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       },
       (peer) => {
         const h = peer.fragment.get(0);
-        assert.equal(h.getAttribute("level"), hc.expectedLevel, `heading level mismatch for ${hc.label} (#175)`);
-        assert.equal(h.get(0).toString(), hc.expectedText, `heading text mismatch for ${hc.label} (#175)`);
+        assert.equal(h.getAttribute("level"), hc.expectedLevel, `heading level mismatch for ${hc.label} (#175/#177)`);
+        assert.equal(h.get(0).toString(), hc.expectedText, `heading text mismatch for ${hc.label} (#175/#177)`);
       },
       hc.expectedMd,
       hc.commits,
     );
+  }
+  // #177 generalization:
+  //  (a) Same-frame prior user bold on `b` overwritten by revoked recovery unbold -> restores `a**b**cde`!
+  //  (b) Same-frame prior user text `!` deleted by revoked replacement `abc! -> xyz` -> restores `abc!`!
+  //  (c) Concurrent sibling Window A edit (`## abc -> ##### abc`) MUST NOT be clobbered to `## abc` by Window B's stale `beforeVal=2`!
+  await runFormatOrParagraphRevocationCheck(
+    "prior-user-bold-then-revoked-unbold",
+    "abcde",
+    "orph-prior-bold-unbold",
+    (doc, frag, opId) => {
+      const text = frag.get(0).get(0);
+      let boldMarkClock = 0;
+      doc.transact((tr) => {
+        boldMarkClock = tr.beforeState?.get(doc.clientID) ?? 0;
+        text.format(1, 1, { strong: {} });
+      }, "local");
+      const bId = findCharIdAt(text, 1);
+      doc.transact((tr) => {
+        text.format(1, 1, { strong: null });
+        setRecoveryAnchor(doc, text, opId, 0, 5, "abcde", tr, [[...bId, "strong", null, {}, [doc.clientID, boldMarkClock]]]);
+      }, "local");
+    },
+    (peer) => {
+      assert.equal(peer.fragment.get(0).get(0).toString(), "a<strong>b</strong>cde", "prior same-frame user bold must survive revoked unbold (#177)");
+    },
+    "a**b**cde",
+    1,
+  );
+  await runFormatOrParagraphRevocationCheck(
+    "prior-user-bang-deleted-by-revoked-replace",
+    "abc",
+    "orph-prior-bang-rep",
+    (doc, frag, opId) => {
+      const text = frag.get(0).get(0);
+      let bangClock = 0;
+      doc.transact((tr) => {
+        bangClock = tr.beforeState?.get(doc.clientID) ?? 0;
+        text.insert(3, "!");
+      }, "local");
+      doc.transact((tr) => {
+        text.delete(0, 4);
+        text.insert(0, "xyz");
+        setRecoveryAnchor(doc, text, opId, 0, 3, "xyz", tr, undefined, undefined, [[doc.clientID, bangClock, 1, "!", null]]);
+      }, "local");
+    },
+    (peer) => {
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc!", "prior same-frame user '!' deleted by revoked replace must be restored (#177)");
+    },
+    "abc!",
+    1,
+  );
+  {
+    const commitsConc = [];
+    const hConc = createHarness({
+      initialBody: "## abc",
+      initialVersion: 1,
+      onCommit: echoCommitReceipt(commitsConc, 2, "2026-12-11T06:50:00.000Z"),
+    });
+    const peerConcA = makeYjsPeer("c-conc-h-a", { id: "u-daniel", label: "Daniel" });
+    const peerConcB = makeYjsPeer("c-conc-h-b", { id: "u-daniel", label: "Daniel" });
+    try {
+      await hConc.join(peerConcA);
+      await hConc.join(peerConcB);
+      // Window B generates stale recovery `## abc -> ### abc` (beforeVal=2, pre-sync markId):
+      const staleFrameB = encodeLocalTransactionFrame(peerConcB, (doc, frag) => {
+        const heading = frag.get(0);
+        const hId = heading._item.id;
+        const oldHead = heading._map.get("level");
+        doc.transact((tr) => {
+          heading.setAttribute("level", 3);
+          setRecoveryAnchor(doc, heading.get(0), "orph-conc-h", 0, 3, "abc", tr, undefined, [
+            [hId.client, hId.clock, "level", true, 3, true, 2, [oldHead.id.client, oldHead.id.clock]],
+          ]);
+        }, "local");
+      });
+      // Window A concurrently sets heading to level 5 (`##### abc`) AND revokes the recovery op:
+      await hConc.session.receive(peerConcA.id, peerConcA.mutate((doc, frag) => {
+        frag.get(0).setAttribute("level", 5);
+        doc.getMap("xmatrix_recovery_ops").set("orph-conc-h", { revoked: true });
+      }));
+      // Stale Window B arrives: MUST preserve Window A's level 5, NEVER clobber to level 2!
+      await hConc.session.receive(peerConcB.id, staleFrameB);
+      assert.equal(hConc.session.currentMarkdown(), "##### abc", "concurrent sibling level=5 must not be clobbered to stale beforeVal=2 (#177)");
+      await hConc.session.disconnect(peerConcA.id);
+      await hConc.session.disconnect(peerConcB.id);
+      assert.equal(commitsConc.length, 1);
+      assert.equal(commitsConc[0].body, "##### abc");
+    } finally {
+      peerConcA.destroy();
+      peerConcB.destroy();
+    }
   }
 });

@@ -995,21 +995,28 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
         const hFrag = hDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
         prosemirrorToYXmlFragment(markdownToPageDoc("## abc"), hFrag);
         const hNode = hFrag.get(0);
+        hDoc.transact(() => {
+          hNode.setAttribute("level", 4);
+        });
         hDoc.transact((tr) => {
           hNode.setAttribute("level", 3);
-          assert.equal(recordYjsRecoveryOp(hDoc, hFrag, "op-heading-lvl", 0, 3, "abc", tr), true);
+          assert.equal(recordYjsRecoveryOp(hDoc, hFrag, "op-heading-4-to-3", 0, 3, "abc", tr), true);
         });
-        const hRec = hDoc.getMap("xmatrix_recovery_ops").get("op-heading-lvl");
-        assert.ok(Array.isArray(hRec.attrChanges) && hRec.attrChanges.length === 1, "must record heading level attrChange (#175)");
+        const hRec = hDoc.getMap("xmatrix_recovery_ops").get("op-heading-4-to-3");
+        assert.ok(Array.isArray(hRec.attrChanges) && hRec.attrChanges.length === 1, "must record heading level attrChange (#175, #177)");
         assert.equal(hRec.attrChanges[0][2], "level");
         assert.equal(hRec.attrChanges[0][3], true);
         assert.equal(hRec.attrChanges[0][4], 3);
+        assert.equal(hRec.attrChanges[0][5], true);
+        assert.equal(hRec.attrChanges[0][6], 4, "must record pre-tx level=4 so same-frame user edit survives revocation (#177)");
+        assert.ok(Array.isArray(hRec.attrChanges[0][7]) && hRec.attrChanges[0][7][0] === hDoc.clientID);
         hDoc.transact((tr) => {
           hNode.removeAttribute("level");
           assert.equal(recordYjsRecoveryOp(hDoc, hFrag, "op-heading-rm", 0, 0, "", tr), true);
         });
         const rmRec = hDoc.getMap("xmatrix_recovery_ops").get("op-heading-rm");
         assert.ok(Array.isArray(rmRec.attrChanges) && rmRec.attrChanges.length === 1 && rmRec.attrChanges[0][3] === false, "must record attr removal even with 0 created items (#175)");
+        assert.equal(rmRec.attrChanges[0][6], 3);
       } finally {
         hDoc.destroy();
       }

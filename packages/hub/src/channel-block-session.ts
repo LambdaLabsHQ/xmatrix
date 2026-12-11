@@ -114,12 +114,16 @@ export interface ChannelBlockPendingFlushRecoveryOps {
 
 export type YjsDeletedIdTuple = readonly [client: number, clock: number, len: number];
 
+export type YjsMarkIdTuple = readonly [client: number, clock: number];
+
 export type YjsFormatChangeTuple = readonly [
   client: number,
   clock: number,
   len: number,
   key: string,
   afterVal: unknown,
+  beforeVal?: unknown,
+  beforeMarkId?: YjsMarkIdTuple | null,
 ];
 
 export type YjsElementAttrChangeTuple = readonly [
@@ -128,6 +132,17 @@ export type YjsElementAttrChangeTuple = readonly [
   key: string,
   present: boolean,
   afterVal: unknown,
+  beforePresent?: boolean,
+  beforeVal?: unknown,
+  beforeMarkId?: YjsMarkIdTuple | null,
+];
+
+export type YjsDeletedTextSliceTuple = readonly [
+  client: number,
+  clock: number,
+  len: number,
+  str: string,
+  attrs: Readonly<Record<string, unknown>> | null,
 ];
 
 export interface ChannelBlockRecoveryAnchorMeta<TBytes> {
@@ -138,6 +153,7 @@ export interface ChannelBlockRecoveryAnchorMeta<TBytes> {
   readonly createdRange?: YjsDeletedIdTuple;
   readonly formatChanges?: readonly YjsFormatChangeTuple[];
   readonly attrChanges?: readonly YjsElementAttrChangeTuple[];
+  readonly deletedTextSlices?: readonly YjsDeletedTextSliceTuple[];
 }
 
 export interface ChannelBlockPersistedRevokedAnchorCandidate extends ChannelBlockRecoveryAnchorMeta<readonly number[]> {
@@ -498,24 +514,68 @@ function parseDeletedIdTuples(raw: unknown): readonly YjsDeletedIdTuple[] | unde
   return parseTypedTupleArray(raw, parseSingleIdTuple);
 }
 
+function parseMarkIdTuple(raw: unknown): YjsMarkIdTuple | null {
+  return Array.isArray(raw) && raw.length === 2 && typeof raw[0] === "number" && typeof raw[1] === "number"
+    ? [raw[0], raw[1]]
+    : null;
+}
+
 function parseFormatChangeTuples(raw: unknown): readonly YjsFormatChangeTuple[] | undefined {
   return parseTypedTupleArray(raw, (e) => {
-    if (!Array.isArray(e) || e.length !== 5) return undefined;
+    if (!Array.isArray(e) || (e.length !== 5 && e.length !== 7)) return undefined;
     const [client, clock, len, key, val] = e;
-    return typeof client === "number" && typeof clock === "number" && typeof len === "number" && len > 0 && typeof key === "string" && key.length > 0
-      ? [client, clock, len, key, val] as YjsFormatChangeTuple
-      : undefined;
+    if (typeof client !== "number" || typeof clock !== "number" || typeof len !== "number" || len <= 0 || typeof key !== "string" || key.length === 0) {
+      return undefined;
+    }
+    return e.length === 7
+      ? [client, clock, len, key, val, e[5], parseMarkIdTuple(e[6])] as YjsFormatChangeTuple
+      : [client, clock, len, key, val] as YjsFormatChangeTuple;
   });
 }
 
 function parseElementAttrChangeTuples(raw: unknown): readonly YjsElementAttrChangeTuple[] | undefined {
   return parseTypedTupleArray(raw, (e) => {
-    if (!Array.isArray(e) || e.length !== 5) return undefined;
+    if (!Array.isArray(e) || (e.length !== 5 && e.length !== 8)) return undefined;
     const [client, clock, key, present, val] = e;
-    return typeof client === "number" && typeof clock === "number" && typeof key === "string" && key.length > 0 && typeof present === "boolean"
-      ? [client, clock, key, present, val] as YjsElementAttrChangeTuple
-      : undefined;
+    if (typeof client !== "number" || typeof clock !== "number" || typeof key !== "string" || key.length === 0 || typeof present !== "boolean") {
+      return undefined;
+    }
+    if (e.length === 8) {
+      if (typeof e[5] !== "boolean") return undefined;
+      return [client, clock, key, present, val, e[5], e[6], parseMarkIdTuple(e[7])] as YjsElementAttrChangeTuple;
+    }
+    return [client, clock, key, present, val] as YjsElementAttrChangeTuple;
   });
+}
+
+function parseDeletedTextSliceTuples(raw: unknown): readonly YjsDeletedTextSliceTuple[] | undefined {
+  return parseTypedTupleArray(raw, (e) => {
+    if (!Array.isArray(e) || e.length !== 5) return undefined;
+    const [client, clock, len, str, attrs] = e;
+    if (typeof client !== "number" || typeof clock !== "number" || typeof len !== "number" || len <= 0 || typeof str !== "string" || str.length === 0) {
+      return undefined;
+    }
+    const cleanAttrs = attrs && typeof attrs === "object" && !Array.isArray(attrs)
+      ? attrs as Readonly<Record<string, unknown>>
+      : null;
+    return [client, clock, len, str, cleanAttrs] as YjsDeletedTextSliceTuple;
+  });
+}
+
+function decodeUpdateDeletedIds(rawUpdate: Uint8Array): readonly YjsDeletedIdTuple[] {
+  if (rawUpdate.byteLength <= 2) return [];
+  try {
+    const { ds } = Y.decodeUpdate(rawUpdate);
+    const out: YjsDeletedIdTuple[] = [];
+    ds.clients.forEach((items, client) => {
+      for (const it of items) {
+        if (it.len > 0) out.push([client, it.clock, it.len]);
+      }
+    });
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function peekSyncFrameRawUpdate(decoder: decoding.Decoder): Uint8Array | null {
@@ -561,6 +621,7 @@ function decodeRecoveryAnchorCandidates(
           createdRange?: unknown;
           formatChanges?: unknown;
           attrChanges?: unknown;
+          deletedTextSlices?: unknown;
         };
         if (rec.revoked === true) continue;
         const startBytes = toUint8Array(rec.startRel);
@@ -569,6 +630,7 @@ function decodeRecoveryAnchorCandidates(
         const createdRange = parseSingleIdTuple(rec.createdRange);
         const formatChanges = parseFormatChangeTuples(rec.formatChanges);
         const attrChanges = parseElementAttrChangeTuples(rec.attrChanges);
+        const deletedTextSlices = parseDeletedTextSliceTuples(rec.deletedTextSlices);
         const text = typeof rec.text === "string" ? rec.text : "";
         const hasTextAnchor = text.length > 0 && startBytes !== null && endBytes !== null;
         const hasDeltaIdentity =
@@ -588,6 +650,7 @@ function decodeRecoveryAnchorCandidates(
           ...(createdRange !== undefined ? { createdRange } : {}),
           ...(formatChanges !== undefined ? { formatChanges } : {}),
           ...(attrChanges !== undefined ? { attrChanges } : {}),
+          ...(deletedTextSlices !== undefined ? { deletedTextSlices } : {}),
         });
       }
     }
@@ -619,6 +682,7 @@ function resolveIncomingRevokedAnchors(
           ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
           ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
           ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
+          ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
         });
       }
     } else {
@@ -650,6 +714,7 @@ function resolveIncomingRevokedAnchors(
                 ...(found.createdRange !== undefined ? { createdRange: found.createdRange } : {}),
                 ...(found.formatChanges !== undefined ? { formatChanges: found.formatChanges } : {}),
                 ...(found.attrChanges !== undefined ? { attrChanges: found.attrChanges } : {}),
+                ...(found.deletedTextSlices !== undefined ? { deletedTextSlices: found.deletedTextSlices } : {}),
               });
               unresolvedById.delete(`${cur.id.client}:${cur.id.clock}`);
             }
@@ -1002,24 +1067,63 @@ function itemMatchesIdentityRanges(
   return false;
 }
 
+function lookupAnchorDeletedTextSlice(
+  slices: readonly YjsDeletedTextSliceTuple[],
+  client: number,
+  clock: number,
+  length: number,
+): { readonly str: string; readonly attrs?: Readonly<Record<string, unknown>> } | null {
+  for (const [sClient, sClock, sLen, sStr, sAttrs] of slices) {
+    if (sClient !== client) continue;
+    if (clock >= sClock && clock + length - 1 <= sClock + sLen - 1) {
+      return {
+        str: sStr.slice(clock - sClock, clock - sClock + length),
+        ...(sAttrs ? { attrs: sAttrs } : {}),
+      };
+    }
+  }
+  return null;
+}
+
+function isMarkCreatedInCurrentFrame(
+  markId: YjsMarkIdTuple | null | undefined,
+  beforeStateVector: ReadonlyMap<number, number> | null,
+): boolean {
+  if (!markId || !beforeStateVector) return false;
+  return markId[1] >= (beforeStateVector.get(markId[0]) ?? 0);
+}
+
+function wasMarkDeletedByNonRevokedFrameTx(
+  markId: { readonly client: number; readonly clock: number } | undefined,
+  frameDeletedIds: readonly YjsDeletedIdTuple[],
+  explicitDeletedRanges: readonly YjsDeletedIdTuple[],
+): boolean {
+  if (!markId || frameDeletedIds.length === 0) return false;
+  return (
+    intersectDeletedSliceWithExplicitIds(markId.client, markId.clock, 1, frameDeletedIds).length > 0
+    && intersectDeletedSliceWithExplicitIds(markId.client, markId.clock, 1, explicitDeletedRanges).length === 0
+  );
+}
+
 /**
- * Restores ONLY pre-existing content deleted by a revoked recovery replacement (both
- * in-place `Y.XmlText` delete+insert AND `y-prosemirror` paragraph-level `replaceWith`),
- * leaving any independent user deletions in the same merged sync frame intact (#149, #152):
- *  - When the revoked anchor carries explicit `deletedIds` (captured from `tr.deleteSet`),
- *    ONLY those exact CRDT `(client, clock, len)` slices are restored (even if the user
- *    deleted an adjacent character right next to the replacement!).
- *  - For legacy/raw Yjs updates omitting `deletedIds`, ONLY deleted pre-existing items
- *    contiguous with the excised recovery items (no live item separating them) are restored,
- *    preserving independent deletions elsewhere in the block (e.g. `bc->xy` + delete `e` -> `abcd`).
+ * Restores ONLY pre-existing content (and earlier same-frame non-revoked user edits)
+ * overwritten or deleted by a revoked recovery op, preserving independent user edits
+ * in the same merged sync frame AND concurrent edits from other windows (#149..#177).
  */
 function restorePreExistingContentDeletedByRevokedOp(
   fragment: Y.XmlFragment,
   snapshot: PreSyncFragmentSnapshot,
   excisedAnchors: readonly IncomingRevokedRecoveryAnchor[],
   excisedTextNodes: ReadonlySet<Y.XmlText>,
+  frameContext?: {
+    readonly beforeStateVector: ReadonlyMap<number, number> | null;
+    readonly frameDeletedIds: readonly YjsDeletedIdTuple[];
+  },
 ): boolean {
+  const beforeStateVector = frameContext?.beforeStateVector ?? null;
+  const frameDeletedIds = frameContext?.frameDeletedIds ?? [];
   const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
+  const explicitDeletedTextSlices: YjsDeletedTextSliceTuple[] = [];
   const explicitFormatChanges: YjsFormatChangeTuple[] = [];
   const explicitAttrChanges: YjsElementAttrChangeTuple[] = [];
   const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
@@ -1037,6 +1141,9 @@ function restorePreExistingContentDeletedByRevokedOp(
     }
     if (hasExplicitAttr) {
       for (const ac of anchor.attrChanges!) explicitAttrChanges.push(ac);
+    }
+    if (anchor.deletedTextSlices) {
+      for (const sl of anchor.deletedTextSlices) explicitDeletedTextSlices.push(sl);
     }
     if (anchor.createdRange) {
       const range = {
@@ -1134,9 +1241,12 @@ function restorePreExistingContentDeletedByRevokedOp(
     }
   }
 
-  // #175: Revert `Y.XmlElement` attribute changes (e.g. `heading.level` 2 -> 3, `code_block.params`,
-  // `ordered_list.order`, `task_item.checked`) owned by revoked recovery ops while preserving
-  // independent edits to other nodes, other keys, or subsequent user overwrites of the same key!
+  // #175 + #177: Revert `Y.XmlElement` attribute changes owned by revoked recovery ops while:
+  //  - Preserving prior same-frame user edits (when `beforeMarkId` was created in this frame or
+  //    an earlier non-revoked tx in this frame removed `saved.markId`, e.g. `## abc` -> user `#### abc`
+  //    -> revoked `### abc` reverts cleanly to `#### abc`, not pre-frame `## abc`!),
+  //  - Preserving concurrent edits from sibling windows (falling back to `preSyncSnapshot`),
+  //  - Preserving subsequent user overwrites of the same attribute (`cur !== afterVal`).
   if (
     explicitAttrChanges.length > 0
     || legacyAttrCreatedRanges.length > 0
@@ -1145,17 +1255,15 @@ function restorePreExistingContentDeletedByRevokedOp(
     for (const container of liveContainers) {
       if (!(container instanceof Y.XmlElement)) continue;
       const savedAttrs = snapshot.elementAttrsByNode.get(container);
-      if (!savedAttrs) continue;
       const elItem = (container as unknown as {
         _item?: { readonly id: { readonly client: number; readonly clock: number } } | null;
       })._item;
       const revertedKeys = new Set<string>();
-      const revertElementAttrKey = (key: string): void => {
-        const saved = savedAttrs.get(key);
+      const applyAttrTarget = (key: string, targetPresent: boolean, targetVal: unknown): void => {
         const cur = readXmlElementAttrValue(container, key);
-        if (saved) {
-          if (!cur.present || JSON.stringify(cur.value) !== JSON.stringify(saved.value)) {
-            setXmlElementAttrRaw(container, key, saved.value);
+        if (targetPresent) {
+          if (!cur.present || JSON.stringify(cur.value) !== JSON.stringify(targetVal)) {
+            setXmlElementAttrRaw(container, key, targetVal);
             restoredAny = true;
           }
         } else if (cur.present) {
@@ -1165,40 +1273,53 @@ function restorePreExistingContentDeletedByRevokedOp(
         revertedKeys.add(key);
       };
       if (explicitAttrChanges.length > 0 && elItem) {
-        for (const [acClient, acClock, key, afterPresent, afterVal] of explicitAttrChanges) {
+        for (const ac of explicitAttrChanges) {
+          const [acClient, acClock, key, afterPresent, afterVal, beforePresent, beforeVal, beforeMarkId] = ac;
           if (acClient !== elItem.id.client || acClock !== elItem.id.clock) continue;
           const cur = readXmlElementAttrValue(container, key);
-          if (cur.present === afterPresent && JSON.stringify(cur.value) === JSON.stringify(afterVal)) {
-            revertElementAttrKey(key);
+          if (cur.present !== afterPresent || JSON.stringify(cur.value) !== JSON.stringify(afterVal)) continue;
+          const saved = savedAttrs?.get(key);
+          const useRecordedBefore =
+            beforePresent !== undefined
+            && (
+              !savedAttrs
+              || isMarkCreatedInCurrentFrame(beforeMarkId, beforeStateVector)
+              || (!beforePresent && saved !== undefined && wasMarkDeletedByNonRevokedFrameTx(saved.markId, frameDeletedIds, explicitDeletedRanges))
+            );
+          if (useRecordedBefore) {
+            applyAttrTarget(key, beforePresent, beforeVal);
+          } else if (saved) {
+            applyAttrTarget(key, true, saved.value);
+          } else {
+            applyAttrTarget(key, false, null);
           }
         }
       }
-      if (legacyAttrCreatedRanges.length > 0 || legacyAttrDeletedRanges.length > 0) {
+      if (savedAttrs && (legacyAttrCreatedRanges.length > 0 || legacyAttrDeletedRanges.length > 0)) {
         const rawMap = readXmlElementMap(container);
         const candidateKeys = new Set<string>([...savedAttrs.keys(), ...(rawMap ? rawMap.keys() : [])]);
         for (const key of candidateKeys) {
           if (revertedKeys.has(key)) continue;
           const cur = readXmlElementAttrValue(container, key);
+          const saved = savedAttrs.get(key);
           if (
             cur.head
             && !cur.head.deleted
             && itemMatchesIdentityRanges(cur.head as unknown as YjsTextItemNode, legacyAttrCreatedRanges)
           ) {
-            revertElementAttrKey(key);
+            applyAttrTarget(key, Boolean(saved), saved?.value ?? null);
             continue;
           }
-          if (!cur.present && legacyAttrDeletedRanges.length > 0) {
-            const saved = savedAttrs.get(key);
+          if (!cur.present && saved && legacyAttrDeletedRanges.length > 0) {
             if (
-              saved
-              && intersectDeletedSliceWithExplicitIds(
+              intersectDeletedSliceWithExplicitIds(
                 saved.markId.client,
                 saved.markId.clock,
                 1,
                 legacyAttrDeletedRanges,
               ).length > 0
             ) {
-              revertElementAttrKey(key);
+              applyAttrTarget(key, true, saved.value);
             }
           }
         }
@@ -1208,12 +1329,11 @@ function restorePreExistingContentDeletedByRevokedOp(
 
   const liveNodesAfter: Y.XmlText[] = [];
   collectYjsXmlTextNodes(fragment, liveNodesAfter);
-  const liveNodeSet = new Set<Y.XmlText>(liveNodesAfter);
 
-  for (const node of snapshot.nodes) {
-    if (!liveNodeSet.has(node)) continue;
-    const savedRanges = snapshot.rangesByNode.get(node);
-    if (!savedRanges || savedRanges.length === 0) continue;
+  for (const node of liveNodesAfter) {
+    const savedRanges = snapshot.rangesByNode.get(node) ?? [];
+    const hasNodePreSync = savedRanges.length > 0;
+    if (!hasNodePreSync && explicitFormatChanges.length === 0 && explicitDeletedTextSlices.length === 0) continue;
     const items: YjsTextItemNode[] = [];
     const offsets: number[] = [];
     const liveAttrsAtItem: Array<Readonly<Record<string, unknown>>> = [];
@@ -1232,7 +1352,7 @@ function restorePreExistingContentDeletedByRevokedOp(
     // For legacy anchors lacking explicit `deletedIds`, mark deleted-item runs contiguous
     // with excised recovery items (no live item in between).
     const legacyAdjacent = new Uint8Array(items.length);
-    if (legacyIdentityRanges.length > 0) {
+    if (hasNodePreSync && legacyIdentityRanges.length > 0) {
       let runStart = 0;
       while (runStart < items.length) {
         if (!items[runStart]!.deleted) {
@@ -1266,7 +1386,11 @@ function restorePreExistingContentDeletedByRevokedOp(
           explicitDeletedRanges,
         );
         for (const ov of overlaps) {
-          const slice = lookupSavedDeletedSlice(savedRanges, item.id.client, ov.clock, ov.length);
+          const slice =
+            (hasNodePreSync ? lookupSavedDeletedSlice(savedRanges, item.id.client, ov.clock, ov.length) : null)
+            ?? (explicitDeletedTextSlices.length > 0
+              ? lookupAnchorDeletedTextSlice(explicitDeletedTextSlices, item.id.client, ov.clock, ov.length)
+              : null);
           if (slice && slice.str.length > 0) {
             insertions.push({
               offset: offsets[i]!,
@@ -1292,18 +1416,10 @@ function restorePreExistingContentDeletedByRevokedOp(
       restoredAny = true;
     }
 
-    // #167 + #170 + #173: Exact per-character format rollback!
-    //  1. Primary (`explicitFormatChanges`): revert ONLY the exact character slices
-    //     `(client, clock, len)` and keys recorded by the recovery transaction (handles
-    //     added, modified, AND removed formats such as unbolding `a**b**cde`, as well as
-    //     adjacent user formatting merged by Yjs like bolding `b` + bolding `c` -> `ab**c**de`).
-    //  2. Legacy fallback (anchors lacking `formatChanges`): track per-position mark
-    //     ownership with deleted-boundary reset (so adjacent Yjs format merges stop at the
-    //     revoked boundary) PLUS restore pre-sync `attrMarkIds` deleted by `deletedIds`.
+    // #167 + #170 + #173 + #177: Exact per-character format rollback!
     if (
       explicitFormatChanges.length > 0
-      || legacyFormatCreatedRanges.length > 0
-      || legacyFormatDeletedRanges.length > 0
+      || (hasNodePreSync && (legacyFormatCreatedRanges.length > 0 || legacyFormatDeletedRanges.length > 0))
     ) {
       const formatReverts: Array<{ readonly offset: number; readonly length: number; readonly attrs: Record<string, unknown> }> = [];
       const postActiveAttrs: Record<string, unknown> = {};
@@ -1321,10 +1437,6 @@ function restorePreExistingContentDeletedByRevokedOp(
           }
           activeFormatFromRevoked.set(key, isRevokedMark);
         } else if (postCur.deleted && !postCur.countable) {
-          // A deleted format boundary belonging to the revoked op (either its own closing
-          // `ContentFormat(key, null)` deleted by a later adjacent user format, OR a prior
-          // user opening `ContentFormat(key, val)` deleted by the revoked op) terminates
-          // legacy revoked-mark attribution so adjacent user formats stay intact (#173-1).
           const isRevokedBoundary =
             itemMatchesIdentityRanges(postCur, legacyFormatCreatedRanges)
             || (legacyFormatDeletedRanges.length > 0
@@ -1338,34 +1450,49 @@ function restorePreExistingContentDeletedByRevokedOp(
             activeFormatFromRevoked.clear();
           }
         } else if (!postCur.deleted && postCur.countable) {
-          // 1. Primary exact `explicitFormatChanges` rollback (handles item splits cleanly).
           if (explicitFormatChanges.length > 0) {
             const itemStart = postCur.id.clock;
             const itemEnd = itemStart + postCur.length - 1;
-            for (const [fcClient, fcClock, fcLen, key, afterVal] of explicitFormatChanges) {
+            for (const fc of explicitFormatChanges) {
+              const [fcClient, fcClock, fcLen, key, afterVal, recordedBeforeVal, beforeMarkId] = fc;
               if (fcClient !== postCur.id.client) continue;
               const ovStart = Math.max(itemStart, fcClock);
               const ovEnd = Math.min(itemEnd, fcClock + fcLen - 1);
               if (ovStart > ovEnd) continue;
               const subLen = ovEnd - ovStart + 1;
-              const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, ovStart, subLen);
-              if (!preSlice) continue;
-              const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
+              const preSlice = hasNodePreSync
+                ? lookupSavedDeletedSlice(savedRanges, postCur.id.client, ovStart, subLen)
+                : null;
+              const hasRecordedBefore = fc.length >= 6;
+              let targetBeforeVal: unknown;
+              if (
+                hasRecordedBefore
+                && (
+                  !preSlice
+                  || isMarkCreatedInCurrentFrame(beforeMarkId, beforeStateVector)
+                  || (recordedBeforeVal === null && wasMarkDeletedByNonRevokedFrameTx(preSlice.attrMarkIds?.[key], frameDeletedIds, explicitDeletedRanges))
+                )
+              ) {
+                targetBeforeVal = recordedBeforeVal ?? null;
+              } else if (preSlice) {
+                targetBeforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
+              } else {
+                continue;
+              }
               const currentVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
               if (
                 JSON.stringify(currentVal) === JSON.stringify(afterVal)
-                && JSON.stringify(beforeVal) !== JSON.stringify(currentVal)
+                && JSON.stringify(targetBeforeVal) !== JSON.stringify(currentVal)
               ) {
                 formatReverts.push({
                   offset: postOffset + (ovStart - itemStart),
                   length: subLen,
-                  attrs: { [key]: beforeVal },
+                  attrs: { [key]: targetBeforeVal },
                 });
               }
             }
           }
-          // 2. Legacy fallback for anchors without `formatChanges`.
-          if (legacyFormatCreatedRanges.length > 0 || legacyFormatDeletedRanges.length > 0) {
+          if (hasNodePreSync && (legacyFormatCreatedRanges.length > 0 || legacyFormatDeletedRanges.length > 0)) {
             const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, postCur.id.clock, postCur.length);
             if (preSlice) {
               const patchAttrs: Record<string, unknown> = {};
@@ -1764,6 +1891,7 @@ export class ChannelBlockSession {
                 const createdRange = parseSingleIdTuple(raw.createdRange);
                 const formatChanges = parseFormatChangeTuples(raw.formatChanges);
                 const attrChanges = parseElementAttrChangeTuples(raw.attrChanges);
+                const deletedTextSlices = parseDeletedTextSliceTuples(raw.deletedTextSlices);
                 const hasDeltaIdentity =
                   (formatChanges !== undefined && formatChanges.length > 0)
                   || (attrChanges !== undefined && attrChanges.length > 0)
@@ -1781,6 +1909,7 @@ export class ChannelBlockSession {
                     ...(createdRange !== undefined ? { createdRange } : {}),
                     ...(formatChanges !== undefined ? { formatChanges } : {}),
                     ...(attrChanges !== undefined ? { attrChanges } : {}),
+                    ...(deletedTextSlices !== undefined ? { deletedTextSlices } : {}),
                   });
                 }
               }
@@ -2406,12 +2535,10 @@ export class ChannelBlockSession {
     const pendingCandidatesSizeBefore = this.pendingRevokedAnchorCandidates.size;
     // Decode any recovery-op anchors BEFORE `readSyncMessage` integrates/GCs LWW losers,
     // and buffer un-integrated out-of-order candidates until their prerequisite frames arrive (#137).
-    const frameCandidates = isWriteUpdate
-      ? (() => {
-          const rawUpdate = peekSyncFrameRawUpdate(decoder);
-          return rawUpdate ? decodeRecoveryAnchorCandidates(rawUpdate) : [];
-        })()
-      : [];
+    const rawFrameUpdate = isWriteUpdate ? peekSyncFrameRawUpdate(decoder) : null;
+    const frameCandidates = rawFrameUpdate ? decodeRecoveryAnchorCandidates(rawFrameUpdate) : [];
+    const frameDeletedIds = rawFrameUpdate ? decodeUpdateDeletedIds(rawFrameUpdate) : [];
+    const beforeStateVector = beforeState ? Y.decodeStateVector(beforeState) : null;
     for (const candidate of frameCandidates) {
       this.pendingRevokedAnchorCandidates.set(candidate.idKey, candidate);
     }
@@ -2497,7 +2624,10 @@ export class ChannelBlockSession {
               map.set(anchor.opId, { revoked: true });
             }
             if (preSyncSnapshot) {
-              restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot, incomingRevokedAnchors, excisedTextNodes);
+              restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot, incomingRevokedAnchors, excisedTextNodes, {
+                beforeStateVector,
+                frameDeletedIds,
+              });
             }
           }, ORIGIN_EXTERNAL);
         }
@@ -3240,6 +3370,7 @@ export class ChannelBlockSession {
                   ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
                   ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
                   ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
+                  ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
                 })),
               }
             : {}),
