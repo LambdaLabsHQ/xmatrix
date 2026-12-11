@@ -2486,7 +2486,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-bottom: calc(env(safe-area-inset-bottom) + 2.5rem);
   }
 
-  .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger):not(.app-mobile-collaborators-button) {
+  .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger):not(.app-mobile-collaborators-button):not([data-tab-root-search]) {
     width: 2.375rem !important;
     height: 2.375rem !important;
     border-radius: 0.875rem !important;
@@ -2885,7 +2885,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     margin-inline-start: calc((var(--plank-glyph) - 2.375rem) / 2 - var(--plank-glyph) / 4);
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar:not(.app-mobile-channel-detail-bar) .app-mobile-search-icon {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar:not(.app-mobile-channel-detail-bar) .app-mobile-search-icon:not([data-tab-root-search]) {
     margin-inline-end: calc((var(--plank-glyph) - 2.375rem) / 2);
   }
 
