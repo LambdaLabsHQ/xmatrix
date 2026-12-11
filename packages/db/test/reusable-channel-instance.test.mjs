@@ -21,6 +21,9 @@ function candidate(overrides = {}) {
     bindingSpaceId: "space-1",
     grantState: "active",
     policyState: "enabled",
+    ownerIsMember: true,
+    callerMayLaunch: true,
+    executionFenceValid: true,
     hasActiveExec: false,
     lastCompletedMs: 900,
     isLiveEligible: true,
@@ -83,9 +86,15 @@ test("selectReusableChannelInstance enforces harness, repo, pwd, model, effort, 
     "ch-1:1",
   );
 
-  // Revoked or disabled registration never reuses.
+  // Revoked, disabled, unbound, cross-space, non-member, unauthorized caller, or fenced runs never reuse.
   assert.equal(selectReusableChannelInstance([candidate({ grantState: "revoked" })], { policy: "idle" }), undefined);
   assert.equal(selectReusableChannelInstance([candidate({ policyState: "disabled" })], { policy: "idle" }), undefined);
+  assert.equal(selectReusableChannelInstance([candidate({ bindingSpaceId: null })], { policy: "idle" }), undefined);
+  assert.equal(selectReusableChannelInstance([row], { policy: "idle", spaceId: "space-other" }), undefined);
+  assert.equal(selectReusableChannelInstance([row], { policy: "idle", spaceId: "space-1" })?.instanceId, "ch-1:1");
+  assert.equal(selectReusableChannelInstance([candidate({ ownerIsMember: false })], { policy: "idle" }), undefined);
+  assert.equal(selectReusableChannelInstance([candidate({ callerMayLaunch: false })], { policy: "idle" }), undefined);
+  assert.equal(selectReusableChannelInstance([candidate({ executionFenceValid: false })], { policy: "idle" }), undefined);
 
   // Excluded instance is skipped so multiple @auto? in one message pick distinct instances.
   assert.equal(

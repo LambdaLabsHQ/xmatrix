@@ -686,6 +686,7 @@ export async function readFirstMessageBody(env: Env, input: { channelId: string;
 export async function findReusableChannelInstance(env: Env, input: {
   commandId: string;
   channelId: string;
+  actorUserId: string;
   policy: LaunchReusePolicy;
   target?: ReusableInstanceTarget;
   tags?: AutoLaunchTags;

@@ -58,6 +58,9 @@ const migratedAuthorities = [
   // for member reads, Space owner/admin checks for publication/guests, and
   // explicit published_at/channel_guests gates for public/guest reader views.
   "channel-sharing-control.ts",
+  // Reusable Channel instance discovery enforces channelCapabilityPredicate("runtime_new_work"),
+  // Space-scoped registration bindings, membership, caller launch authority, and execution fences.
+  "reusable-channel-instance.ts",
 ];
 
 const exactOrLifecycleOwnerAuthorities = [

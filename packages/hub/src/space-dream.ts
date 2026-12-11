@@ -414,6 +414,7 @@ export async function triggerSpaceDream(
   const reusable = await findReusableChannelInstance(env, {
     commandId: `space-dream-reuse:${dreamId}`.slice(0, 200),
     channelId,
+    actorUserId: input.userId,
     policy: "idle",
   }).catch(() => undefined);
 
