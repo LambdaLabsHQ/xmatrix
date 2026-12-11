@@ -167,6 +167,10 @@ test("resolvePageBlockIdForHash maps #section fragments to exact pageBlocks IDs 
     "#### Schedule",
     "## Schedule",
     "## [Docs](https://example.com) Guide",
+    "## [Guide](https://example.org/start)",
+    "## Guide",
+    "## [指南](https://example.org/zh)",
+    "## 指南",
   ].join("\n\n");
   assert.equal(resolvePageBlockIdForHash(doc, "section:overview"), "overview");
   assert.equal(resolvePageBlockIdForHash(doc, "section:overview~2"), "overview-1");
@@ -178,4 +182,9 @@ test("resolvePageBlockIdForHash maps #section fragments to exact pageBlocks IDs 
   // Direct block ID `#schedule` still targets `#### Schedule`.
   assert.equal(resolvePageBlockIdForHash(doc, "schedule"), "schedule");
   assert.equal(resolvePageBlockIdForHash(doc, "section:docs-guide"), "docshttpsexamplecom-guide");
+  // Raw heading match beats stripped display-text match when a linked heading precedes a plain heading of the same word.
+  assert.equal(resolvePageBlockIdForHash(doc, "section:guide"), "guide");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:guide-https-example-org-start"), "guidehttpsexampleorgstart");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:指南"), "指南");
+  assert.equal(resolvePageBlockIdForHash(doc, "section:指南-https-example-org-zh"), "指南httpsexampleorgzh");
 });

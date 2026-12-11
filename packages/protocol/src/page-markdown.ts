@@ -1,6 +1,11 @@
 import { trimJsWhitespaceEndIndex, trimOuterChar } from "@xmatrix/core-mbt";
 import { diff3Merge, diffComm, diffIndices } from "node-diff3";
-import { parseChannelDocumentHash, resolveChannelSectionAddress } from "./channel-document-address.js";
+import {
+  assignChannelOutlineSectionSlugs,
+  parseChannelDocumentHash,
+  resolveChannelSectionAddress,
+  slugifyChannelDocumentHeading,
+} from "./channel-document-address.js";
 import { plainOutlineHeadingText } from "./channel-document.js";
 import { stripMarkdownImages } from "./conversation-name.js";
 import { trimEnd } from "./field-validation.js";
@@ -104,13 +109,29 @@ export function sanitizePageTitle(raw: string | null | undefined): string | null
   return cleaned.length > 0 ? cleaned : null;
 }
 
+function findExactSectionMatch<T extends { readonly text: string }>(
+  entries: readonly T[],
+  slug: string,
+  occurrence: number,
+): T | null {
+  const normalizedSlug = slugifyChannelDocumentHeading(slug);
+  const assigned = assignChannelOutlineSectionSlugs(entries);
+  for (let i = 0; i < entries.length; i += 1) {
+    if (assigned[i]!.slug === normalizedSlug && assigned[i]!.occurrence === occurrence) {
+      return entries[i]!;
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves a URL fragment (`#section:<slug>[~N]` or plain `#<blockId>`) against a Page's
  * actual Markdown headings, returning the authoritative `pageBlocks()` block ID.
  *
- * Matches the workspace editor's outline sequence (`h1..h3`, supporting both rendered plain
- * text for headings containing Markdown links and raw heading text) before falling back to
- * direct `pageBlocks()` ID lookup.
+ * Checks exact `(slug, occurrence)` against raw heading titles first (matching the workspace
+ * editor's live `pageDocBlocks` outline), then exact `(slug, occurrence)` against stripped
+ * display text (`plainOutlineHeadingText`), and only falls back to the first matching slug
+ * if both exact lookups miss.
  */
 export function resolvePageBlockIdForHash(markdown: string, rawFragment: string): string {
   const cleaned = (rawFragment.startsWith("#") ? rawFragment.slice(1) : rawFragment).trim();
@@ -119,17 +140,14 @@ export function resolvePageBlockIdForHash(markdown: string, rawFragment: string)
   const parsed = parseChannelDocumentHash(`#${cleaned}`);
   if (parsed?.kind === "section") {
     const outlineBlocks = blocks.filter((block) => block.depth <= 3);
-    const byPlain = resolveChannelSectionAddress(
-      outlineBlocks.map((block) => ({ id: block.id, text: plainOutlineHeadingText(block.title) })),
-      parsed,
-    );
-    if (byPlain) return byPlain.id;
-    const byRaw = resolveChannelSectionAddress(
-      outlineBlocks.map((block) => ({ id: block.id, text: block.title })),
-      parsed,
-    );
-    if (byRaw) return byRaw.id;
-    return parsed.slug;
+    const rawEntries = outlineBlocks.map((block) => ({ id: block.id, text: block.title }));
+    const plainEntries = outlineBlocks.map((block) => ({ id: block.id, text: plainOutlineHeadingText(block.title) }));
+    const matched =
+      findExactSectionMatch(rawEntries, parsed.slug, parsed.occurrence)
+      ?? findExactSectionMatch(plainEntries, parsed.slug, parsed.occurrence)
+      ?? resolveChannelSectionAddress(rawEntries, parsed)
+      ?? resolveChannelSectionAddress(plainEntries, parsed);
+    return matched ? matched.id : parsed.slug;
   }
   const lowered = cleaned.toLowerCase();
   const exact = blocks.find((block) => block.id.toLowerCase() === lowered);
