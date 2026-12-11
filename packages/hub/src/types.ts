@@ -141,6 +141,8 @@ export interface Env {
   APP_URL?: string;
   /** The Web every beta deploys (e.g. https://beta.xmatrix.sh); links still go to APP_URL. */
   APP_BETA_URL?: string;
+  /** Canonical public/share site origin (e.g. https://xmatrix.page); defaults to APP_URL. */
+  SHARE_SITE_URL?: string;
   /** Verified console protocol/delivery/identifiers and approved template; absent keeps company installation closed. */
   CONNECTOR_DINGTALK_COMPANY_CONFIG?: string;
   /** Set to "1" once Google OAuth verification approves devstorage.read_only for Google Play bulk reports. */

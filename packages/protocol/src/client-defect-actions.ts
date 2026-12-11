@@ -87,6 +87,7 @@ const CLIENT_DEFECT_ACTIONS = [
   "Couldn't open the thread",
   "Couldn't open this channel link",
   "Couldn't open this invite",
+  "Couldn't open this page link",
   "Couldn't prepare a setup command",
   "Couldn't prepare the message",
   "Couldn't propose the move",

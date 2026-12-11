@@ -481,7 +481,7 @@ test("postgresReadCollaborativeChannelBlock enforces channel_get_v5 canWrite and
           placement_plan_class: placement.plan_class,
         }];
       }
-      if (spec.name === "channel_get_v5") {
+      if (spec.name === "channel_get_v6") {
         return channelVisible
           ? [{
               channel_id: "ch-1",

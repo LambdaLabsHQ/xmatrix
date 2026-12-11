@@ -85,13 +85,18 @@ function normalizedOrigin(value) {
   }
 }
 
+const SESSION_COOKIE_RE = /(?:^|;\s*)(?:xmatrix_native_access_token|__Secure-better-auth\.session_token|better-auth\.session_token|xmatrix-auth[^=]*)=/u;
+
 /**
  * Identifies canonical single-segment public share HTML navigations eligible for
  * strict-consistency edge HTML caching. Returns `null` for non-public paths, RSC
+ * requests, query-parameterized requests (such as `?preview=1`), signed-in same-origin
  * requests, legacy 2-segment URLs, or app-origin requests that redirect to site origin.
  */
 export function matchPublicShareCacheTarget(request, url, env) {
   if (!isPlainHtmlNavigation(request)) return null;
+  // Query-parameterized requests (e.g. `?preview=1`) must never share the anonymous canonical cache key.
+  if (url.search) return null;
   const match = CANONICAL_PUBLIC_SHARE_PATH_RE.exec(url.pathname);
   if (!match) return null;
   const prefix = match[1];
@@ -107,6 +112,11 @@ export function matchPublicShareCacheTarget(request, url, env) {
   const siteOrigin = normalizedOrigin(env?.XMATRIX_SITE_ORIGIN);
   const appOrigin = normalizedOrigin(env?.XMATRIX_APP_ORIGIN);
   if (siteOrigin && appOrigin && siteOrigin !== appOrigin && url.origin !== siteOrigin) {
+    return null;
+  }
+  // On single-origin deployments (including after app cutover to `xmatrix.page`), bypass the
+  // anonymous edge HTML cache when a session cookie is present so signed-in members can route cleanly.
+  if ((!siteOrigin || !appOrigin || siteOrigin === appOrigin) && SESSION_COOKIE_RE.test(request.headers.get("cookie") || "")) {
     return null;
   }
 

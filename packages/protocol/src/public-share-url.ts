@@ -60,7 +60,10 @@ export function derivePublicSlugFromTitle(title: string | null | undefined): str
 export function formatPublicShareSegment(publicId: string, slug?: string | null): string {
   const normalizedId = publicId.trim().toLowerCase();
   const normalizedSlug = normalizePublicSlug(slug);
-  return normalizedSlug ? `${normalizedSlug}-${normalizedId}` : normalizedId;
+  if (!normalizedSlug) return normalizedId;
+  const candidate = `${normalizedSlug}-${normalizedId}`;
+  // Never emit a segment that collides with the 8-4-4-4-12 UUID shape rejected by `parsePublicShareSegment`.
+  return UUID_PATTERN.test(candidate) ? normalizedId : candidate;
 }
 
 /** Computes the canonical single-segment path parameter for a published Page or Flow. */
@@ -69,6 +72,12 @@ export function canonicalPublicShareSegment(input: {
   publicSlug?: string | null;
   title?: string | null;
 }): string {
+  // Empty string `""` explicitly locks the canonical URL to bare `<publicId>` (e.g., first
+  // published with a non-Latin title or owner cleared the custom slug), whereas `null`/`undefined`
+  // keeps legacy Latin-title auto-derivation for already-published rows.
+  if (input.publicSlug === "") {
+    return formatPublicShareSegment(input.publicId, null);
+  }
   const effectiveSlug = normalizePublicSlug(input.publicSlug) ?? derivePublicSlugFromTitle(input.title);
   return formatPublicShareSegment(input.publicId, effectiveSlug);
 }
@@ -80,6 +89,196 @@ export function publicSharePath(
 ): `/${"p" | "f"}/${string}` {
   const prefix = kind === "channel" ? "f" : "p";
   return `/${prefix}/${canonicalPublicShareSegment(input)}`;
+}
+
+/** Default trusted xMatrix origins when callers do not supply deployment-specific origins. */
+export const DEFAULT_SHARE_LINK_ORIGINS: readonly string[] = [
+  "https://xmatrix.page",
+  "https://www.xmatrix.page",
+  "https://beta.xmatrix.page",
+  "https://xmatrix.sh",
+  "https://www.xmatrix.sh",
+  "https://beta.xmatrix.sh",
+];
+
+/** Parsed single-segment unified share link (`/p/<seg>` or `/f/<seg>`). */
+export interface ParsedShareShortLink {
+  readonly kind: PublicShareKind;
+  readonly publicId: string;
+  readonly slug: string | null;
+  readonly hash: string;
+  readonly origin: string;
+}
+
+/** One matched single-segment share link inside free-form Markdown or prose text. */
+export interface ShareShortLinkMatch {
+  readonly kind: PublicShareKind;
+  readonly publicId: string;
+  readonly slug: string | null;
+  readonly hash: string;
+  readonly origin: string | null;
+  readonly raw: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Authorized resolution result for `GET /api/share/resolve/:kind/:publicId`.
+ * Returned only when the caller may read the target (Space member, invited guest,
+ * or public reader); missing and unauthorized targets both answer 404.
+ */
+export interface ShareResolveResult {
+  readonly kind: PublicShareKind;
+  readonly spaceId: string;
+  readonly targetId: string;
+  readonly publicId: string;
+  readonly publicSlug: string | null;
+  readonly published: boolean;
+  readonly audience: "member" | "guest" | "public";
+}
+
+function normalizedAllowedOrigins(origins?: readonly string[]): Set<string> {
+  const source = origins && origins.length > 0 ? origins : DEFAULT_SHARE_LINK_ORIGINS;
+  const set = new Set<string>();
+  for (const origin of source) {
+    try {
+      set.add(new URL(origin).origin);
+    } catch {
+      if (origin) set.add(origin);
+    }
+  }
+  return set;
+}
+
+/**
+ * Parses a single-segment Page or Flow share URL (`/p/<seg>` or `/f/<seg>`),
+ * preserving any `#fragment` (section, block, doc, or message anchor) and tolerating
+ * optional trailing slashes or query parameters.
+ *
+ * Rejects legacy 2-segment `/p/<space>/<page>` paths, bare UUIDs, and origins
+ * outside `allowedOrigins` when that list is supplied.
+ */
+export function parseShareShortLink(
+  href: string,
+  options?: { base?: string; allowedOrigins?: readonly string[] },
+): ParsedShareShortLink | null {
+  if (typeof href !== "string" || !href.trim()) return null;
+  let url: URL;
+  try {
+    url = options?.base ? new URL(href, options.base) : new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (options?.allowedOrigins && options.allowedOrigins.length > 0) {
+    if (!normalizedAllowedOrigins(options.allowedOrigins).has(url.origin)) return null;
+  }
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length !== 2) return null;
+  const [prefix, rawSegment] = segments;
+  const kind: PublicShareKind | null = prefix === "p" ? "page" : prefix === "f" ? "channel" : null;
+  if (!kind || !rawSegment) return null;
+  let decoded = rawSegment;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    return null;
+  }
+  const parsed = parsePublicShareSegment(decoded);
+  if (!parsed) return null;
+  return {
+    kind,
+    publicId: parsed.publicId,
+    slug: parsed.slug,
+    hash: url.hash,
+    origin: url.origin,
+  };
+}
+
+// Trailing ASCII sentence punctuation or CJK punctuation that often immediately follows a pasted URL.
+const TRAILING_PROSE_PUNCTUATION_RE = /[,.;:!?。，；：！？、》」）】]+$/u;
+const URL_IN_TEXT_RE = /https?:\/\/[^\s<>()[\]"'`。，；：！？、》」）】]+/gu;
+const RELATIVE_SHORT_LINK_RE = /(^|[\s([<"'`])(\/(p|f)\/[^\s<>()[\]"'`#?。，；：！？、》」）】]+(?:\?[^\s<>()[\]"'`#。，；：！？、》」）】]*)?(?:#[^\s<>()[\]"'`。，；：！？、》」）】]*)?)/gu;
+
+/**
+ * Finds single-segment `/p/<seg>` or `/f/<seg>` share links inside free-form Markdown or
+ * prose text, validating absolute URLs against `allowedOrigins` (defaulting to xMatrix
+ * production/beta origins), tolerating trailing slashes and query strings, and stripping
+ * trailing prose/CJK punctuation without swallowing following text.
+ */
+export function extractShareShortLinkMatches(
+  text: string,
+  kind: PublicShareKind,
+  options?: { allowedOrigins?: readonly string[] },
+): ShareShortLinkMatch[] {
+  if (typeof text !== "string" || !text) return [];
+  const allowed = normalizedAllowedOrigins(options?.allowedOrigins);
+  const matches: ShareShortLinkMatch[] = [];
+  const prefix = kind === "channel" ? "f" : "p";
+
+  for (const match of text.matchAll(URL_IN_TEXT_RE)) {
+    const start = match.index ?? 0;
+    const rawCandidate = match[0] ?? "";
+    const trimmed = rawCandidate.replace(TRAILING_PROSE_PUNCTUATION_RE, "");
+    if (!trimmed) continue;
+    const parsed = parseShareShortLink(trimmed);
+    if (!parsed || parsed.kind !== kind || !allowed.has(parsed.origin)) continue;
+    matches.push({
+      kind,
+      publicId: parsed.publicId,
+      slug: parsed.slug,
+      hash: parsed.hash,
+      origin: parsed.origin,
+      raw: trimmed,
+      start,
+      end: start + trimmed.length,
+    });
+  }
+
+  for (const match of text.matchAll(RELATIVE_SHORT_LINK_RE)) {
+    const lead = match[1] ?? "";
+    const rawCandidate = match[2] ?? "";
+    const matchedPrefix = match[3] ?? "";
+    if (matchedPrefix !== prefix) continue;
+    const start = (match.index ?? 0) + lead.length;
+    const trimmed = rawCandidate.replace(TRAILING_PROSE_PUNCTUATION_RE, "");
+    if (!trimmed) continue;
+    const parsed = parseShareShortLink(trimmed, { base: "https://xmatrix.local" });
+    if (!parsed || parsed.kind !== kind) continue;
+    matches.push({
+      kind,
+      publicId: parsed.publicId,
+      slug: parsed.slug,
+      hash: parsed.hash,
+      origin: null,
+      raw: trimmed,
+      start,
+      end: start + trimmed.length,
+    });
+  }
+
+  matches.sort((a, b) => a.start - b.start);
+  return matches;
+}
+
+/**
+ * Extracts unique 12-char `publicId`s referenced by single-segment `/p/<seg>` or `/f/<seg>`
+ * URLs in free-form Markdown or message text. Excludes untrusted external origins, legacy
+ * 2-segment `/p/<space>/<page>` paths, and standard UUID segments.
+ */
+export function extractShareShortIds(
+  text: string,
+  kind: PublicShareKind,
+  options?: { allowedOrigins?: readonly string[] },
+): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const match of extractShareShortLinkMatches(text, kind, options)) {
+    if (seen.has(match.publicId)) continue;
+    seen.add(match.publicId);
+    ids.push(match.publicId);
+  }
+  return ids;
 }
 
 /**

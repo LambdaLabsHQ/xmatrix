@@ -56,6 +56,8 @@ export function resolvePublicSlugUpdate(
 ): { readonly hasUpdate: boolean; readonly slug: string | null } {
   if (raw === undefined) return { hasUpdate: false, slug: null };
   if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
+    // Phase 1 keeps clearing to `NULL` until Stable Web understands `""` (deployed in this PR);
+    // Phase 2 flips this to `""` once Stable Web has rolled out so Old Stable Web never hits a 308 loop.
     return { hasUpdate: true, slug: null };
   }
   if (typeof raw !== "string") {
@@ -110,7 +112,7 @@ export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<s
   const digest = await sha256Hex(JSON.stringify([
     1,
     input.publicId ?? "",
-    input.publicSlug ?? "",
+    input.publicSlug,
     input.title,
     input.headRevision,
     input.version,
@@ -120,7 +122,7 @@ export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<s
     input.children.map((child) => [
       child.pageId,
       child.publicId ?? "",
-      child.publicSlug ?? "",
+      child.publicSlug,
       child.version,
       child.headRevision,
     ]),
@@ -133,7 +135,7 @@ export async function buildPublicChannelEtag(input: PublicChannelEtagInput): Pro
   const digest = await sha256Hex(JSON.stringify([
     1,
     input.publicId ?? "",
-    input.publicSlug ?? "",
+    input.publicSlug,
     input.title,
     input.version,
     input.updatedAt,
@@ -159,11 +161,16 @@ export class PostgresPublicShareRouteDirectory {
     context: { requestId: string; operation: string },
     kind: PublicShareKind,
     rawPublicId: string,
+    options?: { bypassCache?: boolean },
   ): Promise<PublicShareRoute | null> {
     const publicId = typeof rawPublicId === "string" ? rawPublicId.trim().toLowerCase() : "";
     if (!isValidPublicShareId(publicId)) return null;
-    const cached = this.directoryDatabase.placementHints?.getPublicShareRoute(kind, publicId);
-    if (cached) return cached;
+    if (options?.bypassCache) {
+      this.directoryDatabase.placementHints?.forgetPublicShareRoute(kind, publicId);
+    } else {
+      const cached = this.directoryDatabase.placementHints?.getPublicShareRoute(kind, publicId);
+      if (cached) return cached;
+    }
     const resolved = await this.directoryDatabase.transaction({
       requestId: boundedDatabaseIdentifier(context.requestId, "requestId"),
       operation: context.operation,
@@ -191,6 +198,91 @@ export class PostgresPublicShareRouteDirectory {
       this.directoryDatabase.placementHints?.rememberPublicShareRoute(resolved);
     }
     return resolved;
+  }
+
+  private rememberRouteRow(row: PublicShareRouteRow): PublicShareRoute {
+    const route = Object.freeze({
+      publicId: row.public_id,
+      kind: row.kind,
+      spaceId: boundedDatabaseIdentifier(row.space_id, "spaceId"),
+      targetId: boundedDatabaseIdentifier(row.target_id, "targetId"),
+    });
+    this.directoryDatabase.placementHints?.rememberPublicShareRoute(route);
+    return route;
+  }
+
+  async resolveMany(
+    context: { requestId: string; operation: string },
+    kind: PublicShareKind,
+    rawPublicIds: readonly string[],
+  ): Promise<Map<string, PublicShareRoute>> {
+    const result = new Map<string, PublicShareRoute>();
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawPublicIds) {
+      const publicId = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+      if (!isValidPublicShareId(publicId) || seen.has(publicId)) continue;
+      seen.add(publicId);
+      const cached = this.directoryDatabase.placementHints?.getPublicShareRoute(kind, publicId);
+      if (cached) {
+        result.set(publicId, cached);
+      } else {
+        missing.push(publicId);
+      }
+    }
+    if (missing.length === 0) return result;
+    const rows = await this.directoryDatabase.transaction({
+      requestId: boundedDatabaseIdentifier(context.requestId, "requestId"),
+      operation: context.operation,
+      statement: "single_read",
+    }, (tx) => tx.query<PublicShareRouteRow>({
+      name: "public_share_route_resolve_many_v1",
+      text: `SELECT public_id, kind, space_id, target_id
+        FROM control.public_share_routes
+        WHERE kind = $1 AND public_id = ANY($2::text[])
+        LIMIT 100`,
+      values: [kind, missing.slice(0, 100)],
+      maxRows: 100,
+    }));
+    for (const row of rows) {
+      const route = this.rememberRouteRow(row);
+      result.set(route.publicId, route);
+    }
+    return result;
+  }
+
+  /**
+   * Synchronizes `control.public_share_routes.space_id` after moving a Channel across Spaces,
+   * preserving the immutable `publicId` and refreshing local placement hints so stale hints
+   * or subsequent deletion of the source Space never break the moved Channel's short link.
+   */
+  async syncTargetSpace(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      targetIds: readonly string[];
+      targetSpaceId: string;
+      updatedAt?: string;
+    },
+  ): Promise<readonly PublicShareRoute[]> {
+    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
+    if (targetIds.length === 0) return [];
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const targetSpaceId = boundedDatabaseIdentifier(input.targetSpaceId, "spaceId");
+    const updatedAt = input.updatedAt ?? new Date().toISOString();
+    const rows = await this.directoryDatabase.transaction({
+      requestId,
+      operation: context.operation,
+    }, (tx) => tx.query<PublicShareRouteRow>({
+      name: "public_share_route_sync_space_v1",
+      text: `UPDATE control.public_share_routes
+        SET space_id = $2, updated_at = $3
+        WHERE kind = $1 AND target_id = ANY($4::text[]) AND space_id <> $2
+        RETURNING public_id, kind, space_id, target_id`,
+      values: [input.kind, targetSpaceId, updatedAt, targetIds],
+      maxRows: Math.max(targetIds.length, 1),
+    }));
+    return rows.map((row) => this.rememberRouteRow(row));
   }
 
   /**

@@ -284,6 +284,21 @@ pub async fn resolve_channel_reference(
     token: &str,
     selector: &str,
 ) -> error::Result<String> {
+    if let Some(public_id) = route_key::share_short_id(selector, "f") {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ShareResolveTarget {
+            target_id: String,
+        }
+        #[derive(Deserialize)]
+        struct ShareResolveResponse {
+            target: ShareResolveTarget,
+        }
+        let route = format!("/api/share/resolve/channel/{public_id}");
+        let response: ShareResolveResponse =
+            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
+        return Ok(response.target.target_id);
+    }
     if let Some(channel_id) = channel_exact_route_id(selector) {
         return Ok(channel_id);
     }

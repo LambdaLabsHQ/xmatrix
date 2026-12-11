@@ -96,6 +96,26 @@ test("matchPublicShareCacheTarget accepts canonical site HTML navigations and re
     ),
     null,
   );
+
+  // Query-parameter requests (such as `?preview=1`) and signed-in cookie sessions bypass edge HTML cache.
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1"),
+      new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1"),
+      BASE_ENV,
+    ),
+    null,
+  );
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv", {
+        headers: { cookie: "better-auth.session_token=abc123" },
+      }),
+      new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv"),
+      { ...BASE_ENV, XMATRIX_APP_ORIGIN: "https://xmatrix.page" },
+    ),
+    null,
+  );
 });
 
 test("strict-consistency edge cache revalidates via Hub HEAD (304 hit, browser 304, 404 immediate purge, 200 edit bust, 308 slug redirect, 500 fail-closed)", async () => {

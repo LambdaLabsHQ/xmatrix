@@ -748,6 +748,55 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   });
 
+  // Authorized short-ID resolution for `/p/<seg>` links (humans and Agent Runs).
+  // Missing and unauthorized targets both answer 404 so existence is never leaked.
+  app.get("/api/share/resolve/page/:publicId", async (c) => run(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const target = await repository(c.env).resolveByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      principal: runPrincipalOf(authUser),
+      email: authUser.email,
+    });
+    return { target };
+  }));
+
+  // Signed-in reader view by opaque 12-char `publicId` (`/p/<seg>`).
+  app.get("/api/pages/:publicId/reader", async (c) => run(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const read = await repository(c.env).sharedReadByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    const present = (await sessionPresent(c.env, read.page.spaceId, read.page.pageId))
+      .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
+    return { ...read, present };
+  }));
+
+  app.get("/api/pages/:publicId/reader/media/:file", async (c) => {
+    try {
+      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+      const { page } = await repository(c.env).sharedReadByPublicId({
+        requestId: crypto.randomUUID(),
+        publicId: c.req.param("publicId")!,
+        userId: authUser.id,
+        email: authUser.email,
+        record: false,
+      });
+      return await pageMediaResponse(c, {
+        spaceId: page.spaceId,
+        pageId: page.pageId,
+        body: page.body,
+        unsaved: false,
+        cacheControl: "private, max-age=300",
+      });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
   // What a reader of each section should know besides its text
   // (pages-live-document.md §3): when and where it last changed, and who is
   // on it now. People see it on the page; Agents read it with the page.

@@ -472,6 +472,8 @@ export interface PageEditorProps {
   renameTitleRef?: MutableRefObject<((title: string) => void) | null>;
   /** Called when the reader clicks an Agent's solid-color collaborative cursor pill in the document. */
   onAgentCursorClick?: (info: { readonly clientId: number; readonly point: { readonly x: number; readonly y: number } }) => void;
+  /** Intercepts clicks on internal xMatrix links (`/p/…`, `/f/…`, `/app/…`) before opening a new tab. */
+  onOpenInternalLink?: (href: string) => boolean;
 }
 
 export function PageEditor({ session, canEdit, visible = true, pendingCaret = null, onPendingCaretApplied,
@@ -482,7 +484,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   suggestions = null, onSuggestions, suggestionControl,
   recentDiffBaseline = null, recentDiffInitialIndex = 0, recentDiffSkipInitialScroll = false, onRecentDiff, recentDiffControl,
   readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick }: PageEditorProps) {
+  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick, onOpenInternalLink }: PageEditorProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
@@ -505,6 +507,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   };
   const onAgentCursorClickRef = useRef(onAgentCursorClick);
   onAgentCursorClickRef.current = onAgentCursorClick;
+  const onOpenInternalLinkRef = useRef(onOpenInternalLink);
+  onOpenInternalLinkRef.current = onOpenInternalLink;
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const spaceId = useContext(FaceSpaceContext);
   const authToken = useAuthToken();
@@ -1157,6 +1161,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           // A drag across a link selects its words; only a click or tap opens it.
           if (event.button !== 0 || !current.dom.ownerDocument.getSelection()?.isCollapsed) return true;
           if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return true;
+          if (onOpenInternalLinkRef.current?.(anchor.href)) return true;
           window.open(anchor.href, "_blank", "noopener,noreferrer");
           return true;
         },
