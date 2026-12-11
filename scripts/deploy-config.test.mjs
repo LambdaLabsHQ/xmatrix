@@ -262,3 +262,52 @@ test("hub.authOrigin attaches a dedicated browser-auth domain while keeping HUB_
   assert.equal(webEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://auth.acme.page");
   assert.equal(webEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.sh");
 });
+
+test("web.legacyOrigins and web.beta.legacyOrigins keep previous domains mounted alongside the cutover origin", () => {
+  const resolved = resolveProfile(profile({
+    hub: {
+      origin: "https://hub.acme.sh",
+      authOrigin: "https://auth.acme.page",
+      vars: { AUTH_COOKIE_DOMAIN: ".acme.page", XMATRIX_EMAIL_FROM: "noreply@acme.sh" },
+    },
+    web: {
+      origin: "https://acme.page",
+      legacyOrigins: ["https://acme.sh"],
+      beta: {
+        workerName: "acme-web-beta",
+        origin: "https://beta.acme.page",
+        legacyOrigins: ["https://beta.acme.sh"],
+      },
+    },
+  }), env);
+  const webBase = { name: "xmatrix-web", main: "worker.mjs" };
+  const stableWeb = renderWebConfig(webBase, resolved, "web");
+  assert.deepEqual(stableWeb.routes, [
+    { pattern: "acme.page", custom_domain: true },
+    { pattern: "acme.sh", custom_domain: true },
+  ]);
+  assert.deepEqual(stableWeb.vars, {
+    XMATRIX_APP_ORIGIN: "https://acme.page",
+    XMATRIX_LEGACY_ORIGINS: "https://acme.sh",
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.sh",
+  });
+  const betaWeb = renderWebConfig(webBase, resolved, "web-beta");
+  assert.deepEqual(betaWeb.routes, [
+    { pattern: "beta.acme.page", custom_domain: true },
+    { pattern: "beta.acme.sh", custom_domain: true },
+  ]);
+  assert.deepEqual(betaWeb.vars, {
+    XMATRIX_APP_ORIGIN: "https://beta.acme.page",
+    XMATRIX_LEGACY_ORIGINS: "https://beta.acme.sh",
+    XMATRIX_HUB_ORIGIN: "https://hub.acme.sh",
+  });
+  assert.equal(profileEnvironment(resolved, "web").NEXT_PUBLIC_SITE_URL, "https://acme.page");
+  assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_SHARE_SITE_URL, "https://acme.page");
+
+  assert.throws(() => resolveProfile(profile({
+    web: { origin: "https://acme.page", legacyOrigins: "https://acme.sh" },
+  }), env), /web\.legacyOrigins must be a list of origins/u);
+  assert.throws(() => resolveProfile(profile({
+    web: { origin: "https://acme.page", legacyOrigins: ["https://acme.page"] },
+  }), env), /web\.legacyOrigins\[0\] must be its own origin/u);
+});
