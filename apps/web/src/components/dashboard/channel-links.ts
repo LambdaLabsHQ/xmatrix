@@ -38,7 +38,12 @@ export function absoluteChannelDocumentUrl(
   if (channel.publicId) {
     const hash = address ? formatChannelDocumentHash(address) : "";
     return new URL(
-      `${unifiedSharePath("channel", { publicId: channel.publicId, published: false })}${hash}`,
+      `${unifiedSharePath("channel", {
+        publicId: channel.publicId,
+        publicSlug: channel.publicSlug ?? null,
+        title: channel.name,
+        published: Boolean(channel.published) && channel.mode === "open",
+      })}${hash}`,
       origin ?? siteAddressOrigin(),
     ).toString();
   }
@@ -52,7 +57,12 @@ export function absoluteChannelUrl(
 ): string {
   if (channel.publicId) {
     return new URL(
-      unifiedSharePath("channel", { publicId: channel.publicId, published: false }),
+      unifiedSharePath("channel", {
+        publicId: channel.publicId,
+        publicSlug: channel.publicSlug ?? null,
+        title: channel.name,
+        published: Boolean(channel.published) && channel.mode === "open",
+      }),
       origin ?? siteAddressOrigin(),
     ).toString();
   }

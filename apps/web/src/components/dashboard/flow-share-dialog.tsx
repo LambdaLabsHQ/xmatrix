@@ -54,17 +54,32 @@ export function FlowShareDialog({
   const space = spaces.find((item) => item.id === channel.spaceId);
   const memberCount = space?.members.length ?? 0;
   const restricted = (state?.mode ?? channel.mode) === "closed";
-  const published = Boolean(state?.published);
+  const published = Boolean(state?.published ?? channel.published) && !restricted;
   const resolvedPublicId = state?.publicId ?? channel.publicId ?? null;
   const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (channel.publicSlug ?? null);
-  const shareLink = resolvedPublicId
-    ? `${siteAddressOrigin()}${unifiedSharePath("channel", {
-        publicId: resolvedPublicId,
-        publicSlug: resolvedPublicSlug,
-        title: channel.name,
-        published,
-      })}`
-    : absoluteChannelUrl(channel, spaces);
+  const buildFlowShareLink = (id: string | null, slug: string | null, pub: boolean) =>
+    id
+      ? `${siteAddressOrigin()}${unifiedSharePath("channel", {
+          publicId: id,
+          publicSlug: slug,
+          title: channel.name,
+          published: pub && !restricted,
+        })}`
+      : absoluteChannelUrl(channel, spaces);
+  const shareLink = buildFlowShareLink(resolvedPublicId, resolvedPublicSlug, published);
+  const waitingForPublicId = !resolvedPublicId && sharing.isPending;
+  const resolveCopyLink = !resolvedPublicId
+    ? async () => {
+        const result = await sharing.refetch();
+        if (result.isError) return null;
+        const fresh = result.data;
+        const freshRestricted = (fresh?.mode ?? channel.mode) === "closed";
+        const freshId = fresh?.publicId ?? channel.publicId ?? null;
+        const freshSlug = fresh?.publicSlug !== undefined ? fresh.publicSlug : (channel.publicSlug ?? null);
+        const freshPublished = Boolean(fresh?.published ?? channel.published) && !freshRestricted;
+        return buildFlowShareLink(freshId, freshSlug, freshPublished);
+      }
+    : undefined;
 
   const readers = (
     <>
@@ -75,7 +90,14 @@ export function FlowShareDialog({
           ? "Only members added to this channel."
           : `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`}
       >
-        <CopyButton text={shareLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />
+        <CopyButton
+          text={shareLink}
+          label="Copy link"
+          busy={waitingForPublicId}
+          disabled={waitingForPublicId}
+          onResolveText={resolveCopyLink}
+          className="h-8 min-w-0 px-3 text-[13px]"
+        />
       </ShareRow>
       {admin && (
         <>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   pageBlocks,
   pageHeadingSlug,
@@ -18,6 +18,34 @@ export function appendHashToHref(baseHref: string, hash: string): string {
   const normalized = hash.startsWith("#") ? hash : `#${hash}`;
   const hashIndex = baseHref.indexOf("#");
   return hashIndex >= 0 ? `${baseHref.slice(0, hashIndex)}${normalized}` : `${baseHref}${normalized}`;
+}
+
+/**
+ * Child page link rendered on public/guest pages: exposes the canonical share-site URL in `href`
+ * (so right-click Copy link always yields `https://xmatrix.page/p/<seg>`), while intercepting
+ * normal left-clicks to navigate on the current origin (keeping Beta/localhost in the same env).
+ */
+export function ShareChildLink({
+  canonicalHref,
+  localPath,
+  children,
+}: {
+  readonly canonicalHref: string;
+  readonly localPath: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <a
+      href={canonicalHref}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        window.location.assign(localPath);
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 /**

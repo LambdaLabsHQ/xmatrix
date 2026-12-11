@@ -59,6 +59,25 @@ test("absoluteChannelUrl uses the current origin and canonical channel path when
     ),
     "https://xmatrix.page/f/a1b2c3d4e5f6#section:rollout~2"
   );
+  const publishedOpen = { ...withShortId, mode: "open", published: true };
+  assert.equal(
+    absoluteChannelUrl(publishedOpen, spaces, "https://xmatrix.page"),
+    "https://xmatrix.page/f/secret-launch-a1b2c3d4e5f6"
+  );
+  assert.equal(
+    absoluteChannelDocumentUrl(
+      publishedOpen,
+      spaces,
+      { kind: "block", blockId: "p4" },
+      "https://xmatrix.page",
+    ),
+    "https://xmatrix.page/f/secret-launch-a1b2c3d4e5f6#doc:p4"
+  );
+  // Closed channel never emits slug even if published flag is stale.
+  assert.equal(
+    absoluteChannelUrl({ ...publishedOpen, mode: "closed" }, spaces, "https://xmatrix.page"),
+    "https://xmatrix.page/f/a1b2c3d4e5f6"
+  );
 });
 
 test("same-origin channel and thread links are classified as internal navigation", () => {

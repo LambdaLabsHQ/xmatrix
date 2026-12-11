@@ -528,8 +528,8 @@ export async function readInActiveSpace<T>(database: AuthorityDatabase,
   }
 }
 
-/** A page as one actor sees it: their access, and whether it is the Space's governance page. */
-type TreeRow = PageRow & AccessView & { governance: boolean };
+/** A page as one actor sees it: their access, whether it is the Space's governance page, and whether its ancestor chain is open to every member. */
+type TreeRow = PageRow & AccessView & { governance: boolean; openToAll: boolean };
 
 /**
  * Which pages a tree read carries in full: every page (a tree, search or Git
@@ -600,10 +600,24 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
     memo.set(pageId, view);
     return view;
   };
+  const openMemo = new Map<string, boolean>();
+  const resolveOpenToAll = (pageId: string, depth = 0): boolean => {
+    const cached = openMemo.get(pageId);
+    if (cached !== undefined) return cached;
+    const row = byId.get(pageId);
+    let open = false;
+    if (!row || depth > MAX_DEPTH) open = false;
+    else if (row.access_mode === "restricted") open = false;
+    else if (row.parent_page_id) open = resolveOpenToAll(row.parent_page_id, depth + 1);
+    else open = true;
+    openMemo.set(pageId, open);
+    return open;
+  };
   // The Space's governance page is its maintainers' to edit (open-project-governance.md §4).
   const readable = rows.map(({ actor_access: _access, is_governance: governance, ...row }) => {
     const view = resolve(row.page_id);
-    return { ...row, ...view, governance, canEdit: view.canEdit && (admin || !governance) };
+    const openToAll = resolveOpenToAll(row.page_id);
+    return { ...row, ...view, governance, openToAll, canEdit: view.canEdit && (admin || !governance) };
   }).filter((row) => row.canRead);
   // Pages stored in `storage_mode = 'blocks'` with revision mirroring disabled
   // have an empty `page_revisions.body`; derive their titles from active blocks
@@ -725,6 +739,34 @@ export class PostgresPageRepository {
     if (readsOnly(actor.role)) throw new PageControlError("page_edit_forbidden", 403);
   }
 
+  private async ensurePagePublicIds(requestId: string, spaceId: string, pageIds: readonly string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(pageIds.filter(Boolean))];
+    if (unique.length === 0 || typeof this.database?.transaction !== "function") return new Map();
+    const ensured = await this.publicShareRoutes.ensureRoutes(
+      { requestId, operation: "page.public_id.ensure_many" },
+      { kind: "page", spaceId, targetIds: unique },
+    );
+    const entries = [...ensured.entries()];
+    if (entries.length === 0) return new Map();
+    const persisted = await this.inSpace(requestId, "page.public_id.persist_batch", spaceId, async (tx) => {
+      return tx.query<QueryResultRow & { page_id: string; public_id: string | null }>({
+        name: "page_public_id_persist_batch_v1",
+        text: `UPDATE data.pages AS p
+          SET public_id = COALESCE(p.public_id, v.public_id)
+          FROM unnest($2::text[], $3::text[]) AS v(page_id, public_id)
+          WHERE p.space_id = $1 AND p.page_id = v.page_id
+          RETURNING p.page_id, p.public_id`,
+        values: [spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
+        maxRows: entries.length,
+      });
+    });
+    const out = new Map<string, string>(ensured);
+    for (const row of persisted) {
+      if (row.public_id) out.set(row.page_id, row.public_id);
+    }
+    return out;
+  }
+
   private summary(row: TreeRow): PageSummary {
     return {
       pageId: row.page_id, parentPageId: row.parent_page_id, title: resolvedPageTitle(row.title), position: row.position,
@@ -732,7 +774,7 @@ export class PostgresPageRepository {
       agentSuggestOnly: row.agent_suggest_only,
       canEdit: row.canEdit,
       updatedAt: iso(row.updated_at),
-      publishedAt: row.published_at === null ? null : iso(row.published_at),
+      publishedAt: row.published_at !== null && row.openToAll ? iso(row.published_at) : null,
       publicId: row.public_id ?? null,
       publicSlug: row.public_slug ?? null,
       governance: row.governance,
@@ -993,8 +1035,9 @@ export class PostgresPageRepository {
 
   async tree(input: { requestId: string; spaceId: string; principal: PagePrincipal }):
     Promise<{ pages: PageSummary[] }> {
+    const requestId = bounded(input.requestId, "requestId");
     const spaceId = bounded(input.spaceId, "spaceId");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.tree", spaceId, async (tx) => {
+    const result = await this.readInSpace(requestId, "page.tree", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const tree = await this.accessibleTree(tx, spaceId, actor);
       if (tree.length === 0) return { pages: [] };
@@ -1053,6 +1096,21 @@ export class PostgresPageRepository {
         }),
       };
     });
+    const missingIds = result.pages.filter((page) => !page.publicId).map((page) => page.pageId);
+    if (missingIds.length > 0) {
+      try {
+        const minted = await this.ensurePagePublicIds(requestId, spaceId, missingIds);
+        for (const page of result.pages) {
+          if (!page.publicId) {
+            const assigned = minted.get(page.pageId);
+            if (assigned) page.publicId = assigned;
+          }
+        }
+      } catch {
+        // Non-fatal fallback when write is unavailable.
+      }
+    }
+    return result;
   }
 
   /**
@@ -1061,10 +1119,11 @@ export class PostgresPageRepository {
    */
   async search(input: { requestId: string; spaceId: string; principal: PagePrincipal; query: string }):
     Promise<{ results: PageSearchHit[] }> {
+    const requestId = bounded(input.requestId, "requestId");
     const spaceId = bounded(input.spaceId, "spaceId");
     const query = typeof input.query === "string" ? input.query.trim() : "";
     if (!query || query.length > 200) throw new PageControlError("invalid_request", 400, "Search query is invalid");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.search", spaceId, async (tx) => {
+    const result = await this.readInSpace(requestId, "page.search", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const tree = await this.accessibleTree(tx, spaceId, actor);
       if (tree.length === 0) return { results: [] };
@@ -1092,7 +1151,7 @@ export class PostgresPageRepository {
           ...hit,
           ...(meta.public_id ? { publicId: meta.public_id } : {}),
           ...(meta.public_slug !== undefined ? { publicSlug: meta.public_slug } : {}),
-          ...(meta.published_at ? { published: true } : {}),
+          ...(meta.published_at && meta.openToAll ? { published: true } : {}),
         };
       };
       const matchedIds = new Set(rows.map((row) => row.page_id));
@@ -1130,6 +1189,21 @@ export class PostgresPageRepository {
         .slice(0, PAGE_SEARCH_RESULT_LIMIT);
       return { results: combined.map((row) => attachShareMeta(pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query))) };
     });
+    const missingIds = result.results.filter((hit) => !hit.publicId).map((hit) => hit.pageId);
+    if (missingIds.length > 0) {
+      try {
+        const minted = await this.ensurePagePublicIds(requestId, spaceId, missingIds);
+        for (const hit of result.results) {
+          if (!hit.publicId) {
+            const assigned = minted.get(hit.pageId);
+            if (assigned) hit.publicId = assigned;
+          }
+        }
+      } catch {
+        // Non-fatal fallback when write is unavailable.
+      }
+    }
+    return result;
   }
 
   private async nornTaggedPages(
@@ -2891,13 +2965,14 @@ export class PostgresPageRepository {
       const pageTitle = page
         ? resolvedPageTitle((body ? pageTitleLine(body)?.title : null) ?? page.title)
         : null;
+      const restricted = !openToEveryMember(pages, pageId);
       return {
         spaceOwnerUserId: space[0].owner_user_id,
         pageTitle,
-        restricted: !openToEveryMember(pages, pageId),
+        restricted,
         publicId: page?.public_id ?? null,
         publicSlug: page?.public_slug ?? null,
-        published: page?.published_at !== null && page?.published_at !== undefined,
+        published: page?.published_at !== null && page?.published_at !== undefined && !restricted,
         ...(resolvedBlockId !== undefined ? { blockId: resolvedBlockId } : {}),
       };
     });
@@ -3395,7 +3470,7 @@ export class PostgresPageRepository {
         name: person.display_name || person.email || person.user_id, email: person.email })),
       guests: guests.map((guest): PageGuest => ({ email: guest.email, invitedAt: iso(guest.created_at),
         openedAt: guest.opened_at === null ? null : iso(guest.opened_at) })),
-      published: row.published_at !== null,
+      published: row.published_at !== null && row.openToAll,
       publicId: row.public_id ?? null,
       publicSlug: row.public_slug ?? null,
     };

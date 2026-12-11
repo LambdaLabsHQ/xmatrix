@@ -339,4 +339,52 @@ export class PostgresPublicShareRouteDirectory {
     }
     throw new DatabaseContractError("Unable to mint a unique public share id");
   }
+
+  /**
+   * Idempotently ensures immutable `publicId`s for a batch of targets in one Space in a single
+   * directory statement (with bounded collision retry). Used for lazy backfill of legacy private rows.
+   */
+  async ensureRoutes(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      spaceId: string;
+      targetIds: readonly string[];
+    },
+  ): Promise<Map<string, string>> {
+    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
+    const result = new Map<string, string>();
+    if (targetIds.length === 0) return result;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+
+    for (let attempt = 0; attempt < MAX_MINT_ATTEMPTS; attempt += 1) {
+      const candidates = targetIds.map(() => generatePublicShareId());
+      try {
+        const rows = await this.directoryDatabase.transaction({
+          requestId,
+          operation: context.operation,
+        }, (tx) => tx.query<PublicShareRouteRow>({
+          name: "public_share_route_ensure_many_v1",
+          text: `INSERT INTO control.public_share_routes (public_id, kind, space_id, target_id)
+            SELECT v.public_id, $1, $2, v.target_id
+            FROM unnest($3::text[], $4::text[]) AS v(public_id, target_id)
+            ON CONFLICT (kind, space_id, target_id)
+            DO UPDATE SET updated_at = control.public_share_routes.updated_at
+            RETURNING public_id, kind, space_id, target_id`,
+          values: [input.kind, spaceId, candidates, targetIds],
+          maxRows: targetIds.length,
+        }));
+        for (const row of rows) {
+          const route = this.rememberRouteRow(row);
+          result.set(route.targetId, route.publicId);
+        }
+        return result;
+      } catch (error) {
+        if (isUniqueViolation(error) && attempt + 1 < MAX_MINT_ATTEMPTS) continue;
+        throw error;
+      }
+    }
+    throw new DatabaseContractError("Unable to mint unique public share ids");
+  }
 }

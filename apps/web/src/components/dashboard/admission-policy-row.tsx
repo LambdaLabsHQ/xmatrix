@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { unifiedSharePath, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
+import { siteAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useReaderLocale } from "@/lib/onboarding-locale";
@@ -52,12 +53,29 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
               <p className="text-sm font-semibold [overflow-wrap:anywhere]">
-                <a className="underline-offset-2 hover:underline"
-                  href={view.policy.pagePublicId
+                {(() => {
+                  const shortPath = view.policy.pagePublicId
                     ? unifiedSharePath("page", { publicId: view.policy.pagePublicId, published: false })
-                    : `/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`}>
-                  {copy.preApprovalsLabel(view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`)}
-                </a>
+                    : null;
+                  const href = shortPath
+                    ? `${siteAddressOrigin()}${shortPath}`
+                    : `/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`;
+                  return (
+                    <a
+                      className="underline-offset-2 hover:underline"
+                      href={href}
+                      onClick={(event) => {
+                        if (!shortPath || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+                          return;
+                        }
+                        event.preventDefault();
+                        window.location.assign(shortPath);
+                      }}
+                    >
+                      {copy.preApprovalsLabel(view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`)}
+                    </a>
+                  );
+                })()}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{standing.word} · {relativeTime(view.policy.adoptedAt)}</p>
             </div>

@@ -992,11 +992,15 @@ function PagesView({
       followBlock(entry.blockId, "start");
     }
   }, [drawn, notifyPageOutlineJump]);
-  const resolvedPagePublicId = document.data?.publicId ?? page?.publicId ?? null;
-  const resolvedPagePublicSlug = document.data?.publicSlug !== undefined
-    ? document.data.publicSlug
-    : (page?.publicSlug ?? null);
-  const resolvedPagePublished = Boolean(document.data?.publishedAt ?? page?.publishedAt);
+  const resolvedPageRestricted = page ? effectivelyRestricted(page.pageId, pages) : false;
+  // Prefer the live page tree for mutable publication/slug state (the document query may serve
+  // an IndexedDB copy cached under an unchanged headRevision); fall back to document only for
+  // an immutable `publicId` lazily minted on read.
+  const resolvedPagePublicId = page?.publicId ?? document.data?.publicId ?? null;
+  const resolvedPagePublicSlug = page
+    ? (page.publicSlug ?? null)
+    : (document.data?.publicSlug ?? null);
+  const resolvedPagePublished = Boolean(page ? page.publishedAt : document.data?.publishedAt) && !resolvedPageRestricted;
   const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
     if (!entry.sectionSlug) return null;
     const base = resolvedPagePublicId

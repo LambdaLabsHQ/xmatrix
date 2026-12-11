@@ -49,23 +49,44 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
     await onChanged();
   };
   const state = sharing.data;
-  const resolvedPublished = state?.published ?? published;
+  const resolvedPublished = (state?.published ?? published) && !restricted;
   const resolvedPublicId = state?.publicId ?? publicId ?? null;
   const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
-  const shareLink = resolvedPublicId
-    ? `${siteAddressOrigin()}${unifiedSharePath("page", {
-        publicId: resolvedPublicId,
-        publicSlug: resolvedPublicSlug,
-        title: pageTitle,
-        published: resolvedPublished,
-      })}`
-    : pageLink;
+  const buildPageShareLink = (id: string | null, slug: string | null, pub: boolean) =>
+    id
+      ? `${siteAddressOrigin()}${unifiedSharePath("page", {
+          publicId: id,
+          publicSlug: slug,
+          title: pageTitle,
+          published: pub && !restricted,
+        })}`
+      : pageLink;
+  const shareLink = buildPageShareLink(resolvedPublicId, resolvedPublicSlug, resolvedPublished);
+  const waitingForPublicId = admin && !resolvedPublicId && sharing.isPending;
+  const resolveCopyLink = admin && !resolvedPublicId
+    ? async () => {
+        const result = await sharing.refetch();
+        if (result.isError) return null;
+        const fresh = result.data;
+        const freshId = fresh?.publicId ?? publicId ?? null;
+        const freshSlug = fresh?.publicSlug !== undefined ? fresh.publicSlug : (publicSlug ?? null);
+        const freshPublished = (fresh?.published ?? published) && !restricted;
+        return buildPageShareLink(freshId, freshSlug, freshPublished);
+      }
+    : undefined;
   const people = members.length;
   const space = (
     <ShareRow icon={restricted ? Lock : Users} title={restricted ? "Only people given access" : "Everyone in this Space"}
       detail={restricted ? "Owners, admins and the members named below."
         : `${people === 1 ? "1 person" : `${people} people`} and their Agents`}>
-      <CopyButton text={shareLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />
+      <CopyButton
+        text={shareLink}
+        label="Copy link"
+        busy={waitingForPublicId}
+        disabled={waitingForPublicId}
+        onResolveText={resolveCopyLink}
+        className="h-8 min-w-0 px-3 text-[13px]"
+      />
     </ShareRow>
   );
   if (!admin) return space;

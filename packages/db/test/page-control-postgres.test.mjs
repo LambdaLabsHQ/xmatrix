@@ -1935,6 +1935,73 @@ integration("pages: bare-ID public_slug locking preserves CJK, cleared, and lega
     assert.equal(prMeta?.publicId, pubLegacyEn.page.publicId);
     assert.equal(prMeta?.publicSlug, "alpha-spec");
     assert.equal(prMeta?.published, true);
+
+    // 6) Restricting a parent hides effective publication on published children across read/tree/search/sharing/pullRequestPage
+    //    without erasing stored published_at or public_slug; lifting the restriction restores both.
+    const { page: parent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Parent Folder", body: "# Parent Folder\n\nRoot.\n",
+    });
+    const { page: child } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: parent.pageId,
+      title: "Orchid Budget", body: "# Orchid Budget\n\nUnique orchid token.\n",
+    });
+    const pubChild = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubChild.page.publicSlug, "orchid-budget");
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: parent.pageId, principal: owner, accessMode: "restricted",
+    });
+    const childReadRestricted = await pages.read({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner });
+    const childTreeRestricted = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === child.pageId);
+    const childSearchRestricted = (await pages.search({ requestId: r(), spaceId: ids.space, principal: owner, query: "orchid token" }))
+      .results.find((hit) => hit.pageId === child.pageId);
+    const childSharingRestricted = (await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner })).sharing;
+    const childPrRestricted = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: child.pageId });
+    assert.equal(childReadRestricted.page.publishedAt, null);
+    assert.equal(childTreeRestricted?.publishedAt, null);
+    assert.equal(Boolean(childSearchRestricted?.published), false);
+    assert.equal(childSharingRestricted.published, false);
+    assert.equal(childPrRestricted?.published, false);
+    assert.equal(childSharingRestricted.publicSlug, "orchid-budget");
+    // Unrestrict parent -> original published state and slug immediately return.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: parent.pageId, principal: owner, accessMode: "open",
+    });
+    const childReadOpen = await pages.read({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner });
+    const childTreeOpen = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === child.pageId);
+    const childSearchOpen = (await pages.search({ requestId: r(), spaceId: ids.space, principal: owner, query: "orchid token" }))
+      .results.find((hit) => hit.pageId === child.pageId);
+    const childSharingOpen = (await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner })).sharing;
+    const childPrOpen = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: child.pageId });
+    assert.notEqual(childReadOpen.page.publishedAt, null);
+    assert.notEqual(childTreeOpen?.publishedAt, null);
+    assert.equal(childSearchOpen?.published, true);
+    assert.equal(childSharingOpen.published, true);
+    assert.equal(childPrOpen?.published, true);
+    assert.equal(childSharingOpen.publicSlug, "orchid-budget");
+
+    // 7) Legacy pages without `public_id` receive short IDs on first `tree()` or `search()` before any `read()`.
+    const { page: legacyUnopened } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Unopened Legacy", body: "# Unopened Legacy\n\nUnique zenith keyword.\n",
+    });
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    const searchBeforeRead = (await pages.search({
+      requestId: r(), spaceId: ids.space, principal: owner, query: "zenith keyword",
+    })).results.find((hit) => hit.pageId === legacyUnopened.pageId);
+    assert.ok(searchBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(searchBeforeRead.publicId));
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    const treeBeforeRead = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === legacyUnopened.pageId);
+    assert.ok(treeBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(treeBeforeRead.publicId));
   } finally {
     await cleanup(client, ids);
     await client.end();

@@ -54,7 +54,10 @@ integration("Flow sharing uses current Channel access and reserves suggest-only 
   });
 
   await t.test("bare-ID public_slug locking preserves CJK, cleared, and legacy NULL Flow URLs across renames and guest invites", async () => {
-    const spaces = new PostgresSpaceControlRepository(pg.session);
+    const spaces = new PostgresSpaceControlRepository(pg.session, "shard-0");
+    await sql(`INSERT INTO data.space_control_heads (space_id, commit_sequence, updated_at)
+      VALUES ('sharing-test', 1, now())
+      ON CONFLICT (space_id) DO NOTHING`);
     await sql(`INSERT INTO data.channels
       (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
       VALUES ('zh-flow','sharing-test','发布计划','zh-flow','open','zh-flow',1,'{}',now(),now()),

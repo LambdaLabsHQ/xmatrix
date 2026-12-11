@@ -318,6 +318,8 @@ export interface SerializedChannel {
   publicId?: string | null;
   /** Optional custom ASCII slug chosen by a Space owner/admin for public links. */
   publicSlug?: string | null;
+  /** Whether this open Channel is currently published to anyone with the link. */
+  published?: boolean;
   topic?: string;
   summary?: string;
   /** Who wrote `summary`, when, and how far into the conversation it reaches. */
