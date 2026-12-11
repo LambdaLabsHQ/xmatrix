@@ -506,6 +506,20 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "declarative-controls-check",
   },
+  {
+    label: "Check formal verification hygiene",
+    command: pnpm,
+    args: ["run", "check:formal-hygiene"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "formal-hygiene-check",
+  },
+  {
+    label: "Check formal verification coverage ratchet",
+    command: pnpm,
+    args: ["run", "check:formal-coverage"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "formal-coverage-check",
+  },
 ];
 
 const partitions = {

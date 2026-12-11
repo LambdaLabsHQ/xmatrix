@@ -34,10 +34,10 @@ const HUB_KEYS = new Set([
   "omitBindings", "hyperdrive", "vars",
 ]);
 const WEB_KEYS = new Set([
-  "config", "workerName", "origin", "siteOrigin", "workersDev", "previewUrls", "omitBindings", "beta",
+  "config", "workerName", "origin", "siteOrigin", "legacyOrigins", "workersDev", "previewUrls", "omitBindings", "beta",
 ]);
 // The Web that every beta deploys, beside the stable one at `web.origin`.
-const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
+const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "legacyOrigins", "workersDev", "previewUrls"]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
 const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
@@ -183,6 +183,21 @@ export function resolveProfile(profile, env = process.env) {
   const site = siteOrigin(profile.web.siteOrigin, "web.siteOrigin");
   if (beta) beta.site = siteOrigin(betaProfile.siteOrigin, "web.beta.siteOrigin");
 
+  // Previous Web origins kept mounted on the Worker during/after a domain cutover so
+  // install scripts, release APIs, and legacy App links redirect or keep serving cleanly.
+  const legacyOrigins = (value, where) => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) fail(`${where} must be a list of origins`);
+    return value.map((entry, index) => {
+      const legacy = resolveOrigin(entry, `${where}[${index}]`, env);
+      if (taken.includes(legacy.origin)) fail(`${where}[${index}] must be its own origin`);
+      taken.push(legacy.origin);
+      return legacy;
+    });
+  };
+  const webLegacyOrigins = legacyOrigins(profile.web.legacyOrigins, "web.legacyOrigins");
+  if (beta) beta.legacyOrigins = legacyOrigins(betaProfile.legacyOrigins, "web.beta.legacyOrigins");
+
   for (const [where, value] of [["hub", profile.hub], ["web", profile.web], ["web.beta", betaProfile ?? {}]]) {
     for (const key of ["workersDev", "previewUrls"]) {
       if (value[key] !== undefined && typeof value[key] !== "boolean") fail(`${where}.${key} must be a boolean`);
@@ -219,6 +234,7 @@ export function resolveProfile(profile, env = process.env) {
       previewUrls: profile.web.previewUrls,
       omitBindings: profile.web.omitBindings ?? [],
       site,
+      legacyOrigins: webLegacyOrigins,
       beta,
     },
   };
@@ -315,6 +331,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   const web = webTarget(resolved, component);
   // Each Web serves the site at its own site origin, never at the other's.
   const { site } = web;
+  const legacy = web.legacyOrigins ?? [];
   const config = structuredClone(base);
   delete config.$schema;
   assertNoDeploymentIdentity(config, resolved.web.config);
@@ -326,7 +343,9 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   if (sentryRelease && !/^[A-Za-z0-9._+-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
   if (releaseVersion && !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/u.test(releaseVersion)) fail("web releaseVersion must be a valid xMatrix semver");
   const runtimeVars = {
-    ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    ...(site || legacy.length > 0 ? { XMATRIX_APP_ORIGIN: web.origin } : {}),
+    ...(site ? { XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    ...(legacy.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacy.map((entry) => entry.origin).join(",") } : {}),
     XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
@@ -339,7 +358,11 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
     ...Object.fromEntries(Object.entries(config).filter(([key]) => key !== "name")),
     ...(web.workersDev === undefined ? {} : { workers_dev: web.workersDev }),
     ...(web.previewUrls === undefined ? {} : { preview_urls: web.previewUrls }),
-    routes: [{ pattern: web.host, custom_domain: true }, ...(site ? [{ pattern: site.host, custom_domain: true }] : [])],
+    routes: [
+      { pattern: web.host, custom_domain: true },
+      ...(site ? [{ pattern: site.host, custom_domain: true }] : []),
+      ...legacy.map((entry) => ({ pattern: entry.host, custom_domain: true })),
+    ],
     // worker.mjs sends anything but the site's own pages at the site origin to the app origin,
     // and injects runtime build/release identity without invalidating Next.js Webpack caches.
     ...(vars ? { vars } : {}),

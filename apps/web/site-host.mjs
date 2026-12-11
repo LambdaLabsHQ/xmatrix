@@ -40,17 +40,31 @@ export function isSitePath(pathname) {
   return false;
 }
 
+function parseOriginHosts(value) {
+  if (typeof value !== "string" || !value.trim()) return [];
+  const hosts = [];
+  for (const entry of value.split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    hosts.push(new URL(trimmed).host);
+  }
+  return hosts;
+}
+
 /**
- * The redirect a request at the site origin gets when it asks for something
- * other than the site; null when it is served where it arrived.
+ * The redirect a request at a secondary site/legacy origin gets when it asks
+ * for something other than site/compat paths; null when served where it arrived.
  */
 export function siteOriginRedirect(url, env) {
-  const site = env?.XMATRIX_SITE_ORIGIN;
   const app = env?.XMATRIX_APP_ORIGIN;
-  if (!site || !app) return null;
-  const siteHost = new URL(site).host;
+  if (!app) return null;
   const appOrigin = new URL(app);
-  if (url.host !== siteHost || appOrigin.host === siteHost || isSitePath(url.pathname)) return null;
-  // Temporary: which paths the site serves may change, and browsers must not remember the answer.
+  const secondaryHosts = new Set([
+    ...parseOriginHosts(env?.XMATRIX_SITE_ORIGIN),
+    ...parseOriginHosts(env?.XMATRIX_LEGACY_ORIGINS),
+  ]);
+  secondaryHosts.delete(appOrigin.host);
+  if (!secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
+  // Temporary: which paths the site/legacy origin serves may change, and browsers must not remember the answer.
   return Response.redirect(new URL(`${url.pathname}${url.search}`, appOrigin).href, 302);
 }

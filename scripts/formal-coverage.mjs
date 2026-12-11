@@ -1,0 +1,973 @@
+#!/usr/bin/env node
+/**
+ * Five-Dimensional Formal Verification Coverage (FVC) Engine for xMatrix.
+ *
+ * Measures depth and breadth of formal verification on `packages/core-mbt`:
+ *   1. Contract Completeness & COI: functional postconditions (zero tautologies),
+ *      return-struct field constraint coverage, parameter COI, loop invariants.
+ *   2. Precondition Non-Vacuity (Z3 SMT-LIB2): proves `∃ inputs. proof_require(inputs)`
+ *      is SAT for every constrained function so no proof passes vacuously.
+ *   3. Witness Reachability Coverage: `moon test --enable-coverage` branch coverage
+ *      + public function witness presence in `core_test.mbt`.
+ *   4. Production Wiring Coverage: classifies every `#export_name` into wired-to-prod,
+ *      internal-helper, theorem-lemma, or orphan-export.
+ *   5. Codebase Formal Share & Pure-Logic Backlog: measures formally verified SLOC vs
+ *      unformalized pure-logic candidates and I/O/UI shells across `packages/` & `apps/`.
+ *
+ * Usage:
+ *   node scripts/formal-coverage.mjs [--json] [--with-witness] [--check-ratchet]
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+import { stripComments, walkFiles } from "./check-declarative-control-invariants.mjs";
+import {
+  extractWhereClauses,
+  findMatchingDelimiter,
+  isProductionSourceCandidate,
+  isTautologyEnsureExpr,
+  scanMoonBitFormalHygiene,
+} from "./check-formal-verification-hygiene.mjs";
+import { isCliMain } from "./cli-entrypoint.mjs";
+
+export const COVERAGE_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "generated",
+  "_build",
+  ".next",
+  "target",
+  "out",
+  ".turbo",
+  "vendor",
+  "coverage",
+  "artifacts",
+]);
+const SKIP_DIRS = COVERAGE_SKIP_DIRS;
+
+const THEOREM_NAME_RE = /(?:_holds|_delta|_is_exclusive|_beats_[a-z0-9_]+)$/u;
+const IO_OR_UI_IMPORT_RE =
+  /from\s+["'](?:react|react-dom|next\/|node:|pg|ws|ioredis|electron|@playwright|@opentelemetry|@sentry|lucide-react|prosemirror-|@tiptap\/|radix-ui|@radix-ui\/)/u;
+const IO_OR_UI_RUNTIME_RE =
+  /\b(?:fetch\s*\(|document\.|window\.|localStorage|sessionStorage|indexedDB|process\.env|fs\.|child_process|WebSocket|EventSource|SQL|CREATE\s+TABLE|SELECT\s+[\s\S]{0,60}\s+FROM)\b/u;
+
+export function buildProverEnv() {
+  const home = process.env.HOME || "";
+  const extraPaths = [
+    path.join(home, ".moon/bin"),
+    path.join(home, ".cache/xmatrix/z3"),
+    path.join(home, ".local/bin"),
+  ].filter(Boolean);
+  const currentPath = process.env.PATH || "";
+  return {
+    ...process.env,
+    PATH: [...extraPaths, currentPath].join(path.delimiter),
+  };
+}
+
+/**
+ * Count non-empty, non-comment source lines (SLOC) for TS/JS/MJS/CJS/MBT/RS.
+ */
+export function countExecutableSloc(source) {
+  const clean = stripComments(source);
+  let sloc = 0;
+  for (const line of clean.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed === "{" || trimmed === "}" || trimmed === "};" || trimmed === ");") continue;
+    sloc += 1;
+  }
+  return sloc;
+}
+
+// Internal helpers stay non-exported to satisfy `knip --production` reachability.
+
+function parseParams(paramsRaw) {
+  const params = [];
+  const clean = stripComments(paramsRaw);
+  for (const part of clean.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const m = trimmed.match(/^([a-zA-Z0-9_]+)\s*:\s*([\s\S]+)$/u);
+    if (m) {
+      params.push({ name: m[1].trim(), type: m[2].trim() });
+    }
+  }
+  return params;
+}
+
+/**
+ * Parse all MoonBit structs and functions under `packages/core-mbt/mbt`.
+ */
+export function parseMoonBitPackage(mbtDir) {
+  const files = walkFiles(mbtDir, (name) => name.endsWith(".mbt") && name !== "core_test.mbt", SKIP_DIRS).sort();
+  const structs = new Map();
+  const functions = [];
+  const fileSources = new Map();
+
+  for (const full of files) {
+    const fileName = path.basename(full);
+    const source = fs.readFileSync(full, "utf8");
+    fileSources.set(fileName, source);
+    for (const m of source.matchAll(/\bpub(?:\(all\))?\s+struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gu)) {
+      const fields = [];
+      for (const fm of m[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:\s*([^\n/]+)/gmu)) {
+        fields.push({ name: fm[1].trim(), type: fm[2].trim() });
+      }
+      structs.set(m[1], fields);
+    }
+  }
+
+  for (const [fileName, source] of fileSources.entries()) {
+    const fnRe =
+      /(?:(\/\/\/[^\n]*\n)*)(?:#export_name\("([^"]+)"\)\s*)?\b(pub\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(([\s\S]*?)\)\s*->\s*([A-Za-z0-9_[\]]+)\s*(where\s*\{)?/gu;
+    let m;
+    while ((m = fnRe.exec(source)) !== null) {
+      const docBlock = m[1] || "";
+      const exportName = m[2] || null;
+      const isPublic = Boolean(m[3]);
+      const fnName = m[4];
+      const params = parseParams(m[5]);
+      const returnType = m[6].trim();
+      const hasWhere = Boolean(m[7]);
+
+      let whereText = "";
+      let bodyOpen = -1;
+      if (hasWhere) {
+        const whereOpen = m.index + m[0].length - 1;
+        const whereClose = findMatchingDelimiter(source, whereOpen, "{", "}", "\"");
+        if (whereClose === -1) continue;
+        whereText = stripComments(source.slice(whereOpen + 1, whereClose));
+        bodyOpen = source.indexOf("{", whereClose + 1);
+      } else {
+        bodyOpen = source.indexOf("{", m.index + m[0].length);
+      }
+      if (bodyOpen === -1) continue;
+      const bodyClose = findMatchingDelimiter(source, bodyOpen, "{", "}", "\"");
+      if (bodyClose === -1) continue;
+
+      const bodyText = stripComments(source.slice(bodyOpen + 1, bodyClose));
+      const clauses = hasWhere ? extractWhereClauses(whereText) : [];
+      const requires = clauses.filter((c) => c.kind === "proof_require").map((c) => c.expr);
+      const ensures = clauses.filter((c) => c.kind === "proof_ensure").map((c) => c.expr);
+      const bodyInvariants = (bodyText.match(/\bproof_invariant\b/gu) || []).length;
+      const bodyYields = (bodyText.match(/\bproof_yield\b/gu) || []).length;
+
+      const line = source.slice(0, m.index).split("\n").length;
+      const isTheoremLemma =
+        THEOREM_NAME_RE.test(fnName) || /@formal-theorem\b/u.test(docBlock);
+
+      functions.push({
+        file: fileName,
+        line,
+        name: fnName,
+        exportName,
+        isPublic,
+        isTheoremLemma,
+        params,
+        returnType,
+        hasWhere,
+        requires,
+        ensures,
+        bodyInvariants,
+        bodyYields,
+        bodyText,
+      });
+    }
+  }
+
+  return { files: [...fileSources.keys()], fileSources, structs, functions };
+}
+
+/**
+ * Translate a quantifier-free MoonBit boolean/integer precondition expression into SMT-LIB2.
+ * Returns null if the expression contains syntax outside the supported QF_LIA subset.
+ */
+function moonBitExprToSmt(expr, varDecls, structs) {
+  const tokens = tokenizeMbtExpr(expr);
+  if (!tokens) return null;
+  let pos = 0;
+
+  function peek() {
+    return tokens[pos] || null;
+  }
+  function next() {
+    return tokens[pos++] || null;
+  }
+
+  function parseExpr() {
+    return parseOr();
+  }
+
+  function parseOr() {
+    let left = parseAnd();
+    if (!left) return null;
+    while (peek()?.value === "||") {
+      next();
+      const right = parseAnd();
+      if (!right) return null;
+      left = `(or ${left} ${right})`;
+    }
+    return left;
+  }
+
+  function parseAnd() {
+    let left = parseEq();
+    if (!left) return null;
+    while (peek()?.value === "&&") {
+      next();
+      const right = parseEq();
+      if (!right) return null;
+      left = `(and ${left} ${right})`;
+    }
+    return left;
+  }
+
+  function parseEq() {
+    let left = parseCmp();
+    if (!left) return null;
+    while (peek()?.value === "==" || peek()?.value === "!=") {
+      const op = next().value;
+      const right = parseCmp();
+      if (!right) return null;
+      left = op === "==" ? `(= ${left} ${right})` : `(not (= ${left} ${right}))`;
+    }
+    return left;
+  }
+
+  function parseCmp() {
+    let left = parseAdd();
+    if (!left) return null;
+    while (["<", "<=", ">", ">="].includes(peek()?.value)) {
+      const op = next().value;
+      const right = parseAdd();
+      if (!right) return null;
+      left = `(${op} ${left} ${right})`;
+    }
+    return left;
+  }
+
+  function parseAdd() {
+    let left = parseMul();
+    if (!left) return null;
+    while (peek()?.value === "+" || peek()?.value === "-") {
+      const op = next().value;
+      const right = parseMul();
+      if (!right) return null;
+      left = `(${op} ${left} ${right})`;
+    }
+    return left;
+  }
+
+  function parseMul() {
+    let left = parseUnary();
+    if (!left) return null;
+    while (peek()?.value === "*") {
+      next();
+      const right = parseUnary();
+      if (!right) return null;
+      left = `(* ${left} ${right})`;
+    }
+    return left;
+  }
+
+  function parseUnary() {
+    if (peek()?.value === "!") {
+      next();
+      const inner = parseUnary();
+      return inner ? `(not ${inner})` : null;
+    }
+    if (peek()?.value === "-") {
+      next();
+      const inner = parseUnary();
+      return inner ? `(- ${inner})` : null;
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary() {
+    const tok = peek();
+    if (!tok) return null;
+    if (tok.value === "if") {
+      next();
+      const cond = parseExpr();
+      if (!cond || next()?.value !== "{") return null;
+      const thenBranch = parseExpr();
+      if (!thenBranch || next()?.value !== "}") return null;
+      if (next()?.value !== "else" || next()?.value !== "{") return null;
+      const elseBranch = parseExpr();
+      if (!elseBranch || next()?.value !== "}") return null;
+      return `(ite ${cond} ${thenBranch} ${elseBranch})`;
+    }
+    if (tok.value === "(") {
+      next();
+      const inner = parseExpr();
+      if (!inner || next()?.value !== ")") return null;
+      return inner;
+    }
+    if (tok.type === "num") {
+      next();
+      return tok.value;
+    }
+    if (tok.value === "true" || tok.value === "false") {
+      next();
+      return tok.value;
+    }
+    if (tok.type === "ident") {
+      let name = next().value;
+      if (peek()?.value === ".") {
+        next();
+        const prop = next();
+        if (!prop || prop.type !== "ident") return null;
+        if (prop.value === "length" && peek()?.value === "(") {
+          next();
+          if (next()?.value !== ")") return null;
+          const lenVar = `${name}__len`;
+          varDecls.set(lenVar, { sort: "Int", nonNegative: true });
+          return lenVar;
+        }
+        const fieldVar = `${name}__${prop.value}`;
+        const baseDecl = varDecls.get(name);
+        let fieldSort = "Int";
+        if (baseDecl && structs.has(baseDecl.mbtType)) {
+          const f = structs.get(baseDecl.mbtType).find((entry) => entry.name === prop.value);
+          if (f && f.type === "Bool") fieldSort = "Bool";
+        }
+        varDecls.set(fieldVar, { sort: fieldSort, nonNegative: false });
+        return fieldVar;
+      }
+      if (!varDecls.has(name)) {
+        // Constant identifiers (e.g., MAX_EVAL_COUNT) or unknown symbols
+        return null;
+      }
+      return name;
+    }
+    return null;
+  }
+
+  const smt = parseExpr();
+  if (!smt || pos !== tokens.length) return null;
+  return smt;
+}
+
+function tokenizeMbtExpr(expr) {
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/u.test(ch)) {
+      i += 1;
+      continue;
+    }
+    const two = expr.slice(i, i + 2);
+    if (["&&", "||", "==", "!=", "<=", ">="].includes(two)) {
+      tokens.push({ type: "op", value: two });
+      i += 2;
+      continue;
+    }
+    if ("()+-*<>!.,{}".includes(ch)) {
+      tokens.push({ type: "op", value: ch });
+      i += 1;
+      continue;
+    }
+    if (/[0-9]/u.test(ch)) {
+      let j = i;
+      if (expr.slice(i, i + 2) === "0x" || expr.slice(i, i + 2) === "0X") {
+        j += 2;
+        while (j < expr.length && /[0-9a-fA-F_]/u.test(expr[j])) j += 1;
+        const hex = expr.slice(i + 2, j).replace(/_/gu, "");
+        if (expr[j] === "L") j += 1;
+        tokens.push({ type: "num", value: String(BigInt(`0x${hex}`)) });
+        i = j;
+        continue;
+      }
+      while (j < expr.length && /[0-9_]/u.test(expr[j])) j += 1;
+      const digits = expr.slice(i, j).replace(/_/gu, "");
+      if (expr[j] === "L") j += 1;
+      tokens.push({ type: "num", value: digits });
+      i = j;
+      continue;
+    }
+    if (/[a-zA-Z_]/u.test(ch)) {
+      let j = i;
+      while (j < expr.length && /[a-zA-Z0-9_]/u.test(expr[j])) j += 1;
+      const ident = expr.slice(i, j);
+      tokens.push({ type: "ident", value: ident });
+      i = j;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
+/**
+ * Run a single batched Z3 satisfiability check for every `proof_require` conjunction
+ * across `packages/core-mbt/mbt` to detect vacuous preconditions (`unsat`).
+ */
+export function checkPreconditionVacuity(parsedPkg, { env = buildProverEnv() } = {}) {
+  const constrained = parsedPkg.functions.filter((fn) => fn.requires.length > 0);
+  const queries = [];
+  const skipped = [];
+
+  for (const fn of constrained) {
+    const varDecls = new Map();
+    for (const p of fn.params) {
+      if (p.type === "Bool") varDecls.set(p.name, { sort: "Bool", mbtType: p.type, nonNegative: false });
+      else if (p.type === "Int" || p.type === "Int64") {
+        varDecls.set(p.name, { sort: "Int", mbtType: p.type, nonNegative: false });
+      } else if (parsedPkg.structs.has(p.type)) {
+        varDecls.set(p.name, { sort: "Struct", mbtType: p.type, nonNegative: false });
+      } else if (p.type.startsWith("FixedArray[")) {
+        varDecls.set(p.name, { sort: "Array", mbtType: p.type, nonNegative: false });
+      }
+    }
+
+    const assertions = [];
+    let ok = true;
+    for (const req of fn.requires) {
+      const smt = moonBitExprToSmt(req, varDecls, parsedPkg.structs);
+      if (!smt) {
+        ok = false;
+        break;
+      }
+      assertions.push(smt);
+    }
+
+    if (!ok) {
+      skipped.push(`${fn.file}:${fn.name}`);
+      continue;
+    }
+
+    const lines = ["(push)"];
+    for (const [vName, meta] of varDecls.entries()) {
+      if (meta.sort === "Int" || meta.sort === "Bool") {
+        lines.push(`(declare-const ${vName} ${meta.sort})`);
+        if (meta.nonNegative) lines.push(`(assert (>= ${vName} 0))`);
+      }
+    }
+    for (const a of assertions) lines.push(`(assert ${a})`);
+    lines.push("(check-sat)");
+    lines.push("(pop)");
+    queries.push({ id: `${fn.file}:${fn.name}`, smt: lines.join("\n") });
+  }
+
+  if (queries.length === 0) {
+    return {
+      z3Available: true,
+      constrainedFunctions: constrained.length,
+      checkedFunctions: 0,
+      satFunctions: 0,
+      vacuousFunctions: [],
+      unknownFunctions: [],
+      skippedFunctions: skipped,
+    };
+  }
+
+  const script = queries.map((q) => q.smt).join("\n") + "\n";
+  let stdout = "";
+  try {
+    stdout = execFileSync("z3", ["-in"], {
+      input: script,
+      encoding: "utf8",
+      env,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      return {
+        z3Available: false,
+        constrainedFunctions: constrained.length,
+        checkedFunctions: 0,
+        satFunctions: 0,
+        vacuousFunctions: [],
+        unknownFunctions: [],
+        skippedFunctions: skipped,
+      };
+    }
+    throw err;
+  }
+
+  const results = stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line === "sat" || line === "unsat" || line === "unknown");
+
+  const vacuousFunctions = [];
+  const unknownFunctions = [];
+  let satFunctions = 0;
+  for (let i = 0; i < queries.length; i += 1) {
+    const verdict = results[i] || "unknown";
+    if (verdict === "sat") satFunctions += 1;
+    else if (verdict === "unsat") vacuousFunctions.push(queries[i].id);
+    else unknownFunctions.push(queries[i].id);
+  }
+
+  return {
+    z3Available: true,
+    constrainedFunctions: constrained.length,
+    checkedFunctions: queries.length,
+    satFunctions,
+    vacuousFunctions,
+    unknownFunctions,
+    skippedFunctions: skipped,
+  };
+}
+
+/**
+ * Analyze contract completeness (COI): tautology postconditions, struct field constraints,
+ * parameter participation, and witness test presence.
+ */
+export function analyzeContractCompleteness(parsedPkg, testSource) {
+  let totalStructFields = 0;
+  let constrainedStructFields = 0;
+  let totalParams = 0;
+  let paramsInContracts = 0;
+  let totalPublicFunctions = 0;
+  let publicWithWitness = 0;
+  let functionalProvedFunctions = 0;
+
+  const tautologyEnsures = [];
+  const unconstrainedStructFields = [];
+  const publicMissingWitness = [];
+
+  for (const fn of parsedPkg.functions) {
+    if (fn.isPublic) {
+      totalPublicFunctions += 1;
+      if (new RegExp(`\\b${fn.name}\\b`, "u").test(testSource)) {
+        publicWithWitness += 1;
+      } else {
+        publicMissingWitness.push(`${fn.file}:${fn.name}`);
+      }
+    }
+
+    let fnHasTautology = false;
+    for (const ensureExpr of fn.ensures) {
+      if (isTautologyEnsureExpr(ensureExpr)) {
+        fnHasTautology = true;
+        tautologyEnsures.push(`${fn.file}:${fn.name} (${ensureExpr.trim()})`);
+      }
+    }
+
+    const contractText = [...fn.requires, ...fn.ensures].join("\n");
+    const ensureText = fn.ensures.join("\n");
+
+    for (const p of fn.params) {
+      totalParams += 1;
+      if (new RegExp(`\\b${p.name}\\b`, "u").test(contractText)) {
+        paramsInContracts += 1;
+      }
+    }
+
+    let fnHasUnconstrainedField = false;
+    if (parsedPkg.structs.has(fn.returnType)) {
+      const fields = parsedPkg.structs.get(fn.returnType);
+      const missing = [];
+      for (const f of fields) {
+        totalStructFields += 1;
+        if (new RegExp(`\\.${f.name}\\b`, "u").test(ensureText)) {
+          constrainedStructFields += 1;
+        } else {
+          missing.push(f.name);
+        }
+      }
+      if (missing.length > 0) {
+        fnHasUnconstrainedField = true;
+        unconstrainedStructFields.push(`${fn.file}:${fn.name} -> ${fn.returnType} [${missing.join(", ")}]`);
+      }
+    }
+
+    if (fn.ensures.length > 0 && !fnHasTautology && !fnHasUnconstrainedField) {
+      functionalProvedFunctions += 1;
+    }
+  }
+
+  const totalFunctions = parsedPkg.functions.length;
+  const provedFunctions = parsedPkg.functions.filter((f) => f.hasWhere).length;
+
+  return {
+    modules: parsedPkg.files.length,
+    totalFunctions,
+    provedFunctions,
+    functionalProvedFunctions,
+    functionalContractPct: totalFunctions ? roundPct(functionalProvedFunctions / totalFunctions) : 100,
+    proofRequireCount: parsedPkg.functions.reduce((acc, f) => acc + f.requires.length, 0),
+    proofEnsureCount: parsedPkg.functions.reduce((acc, f) => acc + f.ensures.length, 0),
+    proofInvariantCount: parsedPkg.functions.reduce((acc, f) => acc + f.bodyInvariants, 0),
+    proofYieldCount: parsedPkg.functions.reduce((acc, f) => acc + f.bodyYields, 0),
+    tautologyEnsures,
+    totalStructFields,
+    constrainedStructFields,
+    structFieldConstraintPct: totalStructFields ? roundPct(constrainedStructFields / totalStructFields) : 100,
+    unconstrainedStructFields,
+    totalParams,
+    paramsInContracts,
+    paramCoiPct: totalParams ? roundPct(paramsInContracts / totalParams) : 100,
+    totalPublicFunctions,
+    publicWithWitness,
+    publicWitnessPct: totalPublicFunctions ? roundPct(publicWithWitness / totalPublicFunctions) : 100,
+    publicMissingWitness,
+  };
+}
+
+/**
+ * Analyze production wiring of all `#export_name` symbols in `packages/core-mbt/mbt`.
+ */
+function analyzeProductionWiring(repoRoot, parsedPkg) {
+  const indexPath = path.join(repoRoot, "packages/core-mbt/src/index.ts");
+  const indexSrc = fs.readFileSync(indexPath, "utf8");
+  const allMbtClean = [...parsedPkg.fileSources.values()]
+    .map((src) => stripComments(src).replace(/#export_name\("[^"]+"\)/gu, ""))
+    .join("\n");
+
+  const wiredInIndex = [];
+  const internalHelpers = [];
+  const theoremLemmas = [];
+  const orphanExports = [];
+
+  for (const fn of parsedPkg.functions) {
+    if (!fn.exportName) continue;
+    const inIndex = new RegExp(`\\b${fn.exportName}\\b`, "u").test(indexSrc);
+    if (inIndex) {
+      wiredInIndex.push(`${fn.file}:${fn.exportName}`);
+      continue;
+    }
+    if (fn.isTheoremLemma) {
+      theoremLemmas.push(`${fn.file}:${fn.exportName}`);
+      continue;
+    }
+    const occurrences = (allMbtClean.match(new RegExp(`\\b${fn.name}\\b`, "gu")) || []).length;
+    if (occurrences > 1) {
+      internalHelpers.push(`${fn.file}:${fn.exportName}`);
+    } else {
+      orphanExports.push(`${fn.file}:${fn.exportName}`);
+    }
+  }
+
+  // Also check TS exports in packages/core-mbt/src/index.ts referenced by prod TS/TSX
+  const tsExports = [...indexSrc.matchAll(/export\s+function\s+([a-zA-Z0-9_]+)/gu)].map((m) => m[1]);
+  const prodTsFiles = ["packages", "apps"].flatMap((root) =>
+    walkFiles(
+      path.join(repoRoot, root),
+      (name, full) =>
+        isProductionSourceCandidate(name, full, /\.(?:ts|tsx|mjs|cjs|js)$/u) &&
+        !full.includes("/packages/core-mbt/"),
+      SKIP_DIRS,
+    ),
+  );
+
+  const usedTsExports = new Set();
+  let prodFilesImportingCoreMbt = 0;
+  for (const full of prodTsFiles) {
+    const src = fs.readFileSync(full, "utf8");
+    if (!src.includes("@xmatrix/core-mbt")) continue;
+    prodFilesImportingCoreMbt += 1;
+    for (const exp of tsExports) {
+      if (new RegExp(`\\b${exp}\\b`, "u").test(src)) usedTsExports.add(exp);
+    }
+  }
+
+  const unusedTsExports = tsExports.filter((exp) => !usedTsExports.has(exp));
+  const nonTheoremExports = wiredInIndex.length + internalHelpers.length + orphanExports.length;
+  const activeExportPct = nonTheoremExports
+    ? roundPct((wiredInIndex.length + internalHelpers.length) / nonTheoremExports)
+    : 100;
+
+  return {
+    totalMbtExports: wiredInIndex.length + internalHelpers.length + theoremLemmas.length + orphanExports.length,
+    wiredInIndexCount: wiredInIndex.length,
+    internalHelperCount: internalHelpers.length,
+    theoremLemmaCount: theoremLemmas.length,
+    orphanExports,
+    activeExportPct,
+    tsExportCount: tsExports.length,
+    tsUsedInProdCount: usedTsExports.size,
+    unusedTsExports,
+    prodFilesImportingCoreMbt,
+    totalProdTsFiles: prodTsFiles.length,
+  };
+}
+
+/**
+ * Run `moon test --enable-coverage` + `moon coverage report -f summary` to collect
+ * concrete witness branch coverage across `packages/core-mbt/mbt`.
+ */
+function collectMoonWitnessCoverage(repoRoot, { env = buildProverEnv() } = {}) {
+  const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+  execFileSync("moon", ["test", "--enable-coverage"], {
+    cwd: mbtDir,
+    env,
+    stdio: "pipe",
+  });
+  const summary = execFileSync("moon", ["coverage", "report", "-f", "summary"], {
+    cwd: mbtDir,
+    env,
+    encoding: "utf8",
+  });
+  return parseMoonCoverageSummary(summary);
+}
+
+export function parseMoonCoverageSummary(rawText) {
+  const byFile = {};
+  let covered = 0;
+  let total = 0;
+  for (const line of rawText.split("\n")) {
+    const totalMatch = line.match(/^Total:\s*(\d+)\s*\/\s*(\d+)/u);
+    if (totalMatch) {
+      covered = Number(totalMatch[1]);
+      total = Number(totalMatch[2]);
+      continue;
+    }
+    const fileMatch = line.match(/^([a-zA-Z0-9_./-]+\.mbt):\s*(\d+)\s*\/\s*(\d+)/u);
+    if (fileMatch) {
+      const c = Number(fileMatch[2]);
+      const t = Number(fileMatch[3]);
+      byFile[fileMatch[1]] = { covered: c, total: t, pct: t ? roundPct(c / t) : 100 };
+    }
+  }
+  const zeroModules = Object.entries(byFile)
+    .filter(([, v]) => v.total > 0 && v.covered === 0)
+    .map(([k]) => k)
+    .sort();
+  return {
+    coveredBranches: covered,
+    totalBranches: total,
+    branchCoveragePct: total ? roundPct(covered / total) : 100,
+    zeroCoverageModules: zeroModules,
+    byFile,
+  };
+}
+
+/**
+ * Classify production source files across `packages/` and `apps/` to compute
+ * Formal Verification Codebase Share and rank the top unformalized pure-logic candidates.
+ */
+function analyzeCodebaseFormalShare(repoRoot) {
+  const packages = [
+    { name: "@xmatrix/core-mbt", dir: "packages/core-mbt/mbt", extRe: /\.mbt$/u, formal: true },
+    { name: "@xmatrix/core-mbt (bridge)", dir: "packages/core-mbt/src", extRe: /\.(?:ts|tsx)$/u, formal: true },
+    { name: "@xmatrix/protocol", dir: "packages/protocol/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/hub", dir: "packages/hub/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/db", dir: "packages/db/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/billing", dir: "packages/billing/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/billing-official", dir: "packages/billing-official/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/decision-model", dir: "packages/decision-model/src", extRe: /\.(?:ts|tsx|mjs)$/u, formal: false },
+    { name: "@xmatrix/web", dir: "apps/web/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/desktop", dir: "apps/desktop/src", extRe: /\.(?:ts|tsx|cjs|mjs)$/u, formal: false },
+    { name: "@xmatrix/chrome-extension", dir: "apps/chrome-extension", extRe: /\.(?:ts|tsx|js|mjs)$/u, formal: false },
+  ];
+
+  let formalSloc = 0;
+  let pureCandidateSloc = 0;
+  let shellSloc = 0;
+  const byPackage = {};
+  const pureCandidates = [];
+
+  for (const pkg of packages) {
+    const absDir = path.join(repoRoot, pkg.dir);
+    if (!fs.existsSync(absDir)) continue;
+    const files = walkFiles(
+      absDir,
+      (name, full) => name !== "core_test.mbt" && isProductionSourceCandidate(name, full, pkg.extRe),
+      SKIP_DIRS,
+    );
+
+    let pkgFormal = 0;
+    let pkgPure = 0;
+    let pkgShell = 0;
+    for (const full of files) {
+      const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+      const src = fs.readFileSync(full, "utf8");
+      const sloc = countExecutableSloc(src);
+      if (sloc === 0) continue;
+      if (pkg.formal) {
+        pkgFormal += sloc;
+      } else {
+        const isStaticData =
+          /\/(?:i18n|locales|translations)\//u.test(rel) ||
+          rel.endsWith(".catalog.ts") ||
+          /\/docs\/guide\//u.test(rel);
+        const isUiOrIo =
+          isStaticData ||
+          full.endsWith(".tsx") ||
+          IO_OR_UI_IMPORT_RE.test(src) ||
+          IO_OR_UI_RUNTIME_RE.test(src);
+        if (isUiOrIo) {
+          pkgShell += sloc;
+        } else {
+          pkgPure += sloc;
+          pureCandidates.push({ file: rel, pkg: pkg.name, sloc });
+        }
+      }
+    }
+
+    formalSloc += pkgFormal;
+    pureCandidateSloc += pkgPure;
+    shellSloc += pkgShell;
+    byPackage[pkg.name] = {
+      files: files.length,
+      formalSloc: pkgFormal,
+      pureCandidateSloc: pkgPure,
+      shellSloc: pkgShell,
+      totalSloc: pkgFormal + pkgPure + pkgShell,
+    };
+  }
+
+  const totalSloc = formalSloc + pureCandidateSloc + shellSloc;
+  const formalizableSloc = formalSloc + pureCandidateSloc;
+  pureCandidates.sort((a, b) => b.sloc - a.sloc);
+
+  return {
+    formalSloc,
+    pureCandidateSloc,
+    shellSloc,
+    totalSloc,
+    formalWholeRepoPct: totalSloc ? roundPct(formalSloc / totalSloc) : 0,
+    formalOfPureLogicPct: formalizableSloc ? roundPct(formalSloc / formalizableSloc) : 0,
+    byPackage,
+    topPureCandidates: pureCandidates.slice(0, 15),
+  };
+}
+
+export function roundPct(ratio) {
+  return Math.round(ratio * 1000) / 10;
+}
+
+export function collectFormalCoverageReport(repoRoot, { withWitness = false } = {}) {
+  const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+  const testSrc = fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8");
+  const parsedPkg = parseMoonBitPackage(mbtDir);
+  const contracts = analyzeContractCompleteness(parsedPkg, testSrc);
+  const vacuity = checkPreconditionVacuity(parsedPkg);
+  const wiring = analyzeProductionWiring(repoRoot, parsedPkg);
+  const codebase = analyzeCodebaseFormalShare(repoRoot);
+  const hygieneViolations = [];
+  const structFieldsMap = new Map(
+    [...parsedPkg.structs.entries()].map(([k, fields]) => [k, fields.map((f) => f.name)]),
+  );
+  for (const [fileName, src] of parsedPkg.fileSources.entries()) {
+    hygieneViolations.push(...scanMoonBitFormalHygiene(src, `packages/core-mbt/mbt/${fileName}`, structFieldsMap));
+  }
+  const witness = withWitness ? collectMoonWitnessCoverage(repoRoot) : null;
+
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    contracts,
+    vacuity,
+    wiring,
+    witness,
+    codebase,
+    hygieneViolations,
+  };
+}
+
+export function evaluateFormalRatchet(report, ratchet) {
+  const failures = [];
+  const f = ratchet?.formal;
+  if (!f) return failures;
+
+  if (report.hygieneViolations.length > 0) {
+    failures.push(`formal hygiene violations: ${report.hygieneViolations.length} (expected 0)`);
+  }
+  if (report.contracts.tautologyEnsures.length > f.maxTautologyEnsures) {
+    failures.push(
+      `tautology postconditions: ${report.contracts.tautologyEnsures.length} > max ${f.maxTautologyEnsures}`,
+    );
+  }
+  if (report.contracts.structFieldConstraintPct < f.minStructFieldConstraintPct) {
+    failures.push(
+      `struct field COI coverage: ${report.contracts.structFieldConstraintPct}% < min ${f.minStructFieldConstraintPct}%`,
+    );
+  }
+  if (report.contracts.functionalContractPct < f.minFunctionalContractPct) {
+    failures.push(
+      `functional contract rate: ${report.contracts.functionalContractPct}% < min ${f.minFunctionalContractPct}%`,
+    );
+  }
+  if (report.contracts.publicWitnessPct < f.minPublicWitnessPct) {
+    failures.push(
+      `public function witness coverage: ${report.contracts.publicWitnessPct}% < min ${f.minPublicWitnessPct}%`,
+    );
+  }
+  if (report.vacuity.z3Available && report.vacuity.vacuousFunctions.length > 0) {
+    failures.push(
+      `vacuous preconditions (Z3 UNSAT): ${report.vacuity.vacuousFunctions.join(", ")}`,
+    );
+  }
+  if (report.wiring.orphanExports.length > f.maxOrphanExports) {
+    failures.push(
+      `orphan #export_name proofs: ${report.wiring.orphanExports.length} > max ${f.maxOrphanExports}`,
+    );
+  }
+  if (report.witness && report.witness.branchCoveragePct < f.minWitnessBranchCoveragePct) {
+    failures.push(
+      `MoonBit witness branch coverage: ${report.witness.branchCoveragePct}% < min ${f.minWitnessBranchCoveragePct}%`,
+    );
+  }
+  return failures;
+}
+
+function formatHumanReport(report) {
+  const c = report.contracts;
+  const v = report.vacuity;
+  const w = report.wiring;
+  const cb = report.codebase;
+  const lines = [
+    "=== xMatrix Formal Verification Coverage (FVC) ===",
+    `Modules: ${c.modules} | Functions: ${c.provedFunctions}/${c.totalFunctions} proved | Functional contracts: ${c.functionalProvedFunctions}/${c.totalFunctions} (${c.functionalContractPct}%)`,
+    `Contracts: ${c.proofRequireCount} requires, ${c.proofEnsureCount} ensures, ${c.proofInvariantCount} invariants, ${c.proofYieldCount} yields`,
+    `COI Struct Fields: ${c.constrainedStructFields}/${c.totalStructFields} (${c.structFieldConstraintPct}%) | Param COI: ${c.paramsInContracts}/${c.totalParams} (${c.paramCoiPct}%)`,
+    `Tautology Ensures: ${c.tautologyEnsures.length} | Hygiene Violations: ${report.hygieneViolations.length}`,
+    `Precondition Vacuity (Z3): ${v.z3Available ? `${v.satFunctions}/${v.checkedFunctions} SAT, ${v.vacuousFunctions.length} UNSAT (${v.skippedFunctions.length} complex skipped)` : "z3 not installed"}`,
+    `Production Wiring: ${w.wiredInIndexCount} wired + ${w.internalHelperCount} helpers + ${w.theoremLemmaCount} theorems | ${w.orphanExports.length} orphan exports (${w.activeExportPct}% active) | ${w.prodFilesImportingCoreMbt}/${w.totalProdTsFiles} prod files consume @xmatrix/core-mbt`,
+    `Public Function Witnesses (core_test.mbt): ${c.publicWithWitness}/${c.totalPublicFunctions} (${c.publicWitnessPct}%)`,
+  ];
+  if (report.witness) {
+    lines.push(
+      `MoonBit Witness Branch Coverage: ${report.witness.coveredBranches}/${report.witness.totalBranches} (${report.witness.branchCoveragePct}%) | 0%-modules: ${report.witness.zeroCoverageModules.length}`,
+    );
+  }
+  lines.push(
+    `Codebase Formal Share: ${cb.formalSloc} formal SLOC / ${cb.totalSloc} total SLOC (${cb.formalWholeRepoPct}% whole-repo, ${cb.formalOfPureLogicPct}% of pure-logic domain [${cb.formalSloc}/${cb.formalSloc + cb.pureCandidateSloc}])`,
+  );
+  return lines.join("\n");
+}
+
+function main() {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const args = new Set(process.argv.slice(2));
+  const jsonOut = args.has("--json");
+  const withWitness = args.has("--with-witness");
+  const checkRatchet = args.has("--check-ratchet");
+
+  const report = collectFormalCoverageReport(repoRoot, { withWitness });
+  if (jsonOut) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    console.log(formatHumanReport(report));
+  }
+
+  if (checkRatchet) {
+    const ratchetPath = path.join(repoRoot, "scripts", "coverage-ratchet.json");
+    if (!fs.existsSync(ratchetPath)) {
+      console.error(`Missing coverage ratchet baseline: ${ratchetPath}`);
+      process.exit(1);
+    }
+    const ratchet = JSON.parse(fs.readFileSync(ratchetPath, "utf8"));
+    const failures = evaluateFormalRatchet(report, ratchet);
+    if (failures.length > 0) {
+      console.error("\nFormal verification coverage ratchet failed:");
+      for (const failure of failures) console.error(`  - ${failure}`);
+      process.exit(1);
+    }
+    if (!jsonOut) console.log("OK: Formal verification coverage meets all ratchet thresholds.");
+  }
+}
+
+if (isCliMain(import.meta.url)) {
+  main();
+}

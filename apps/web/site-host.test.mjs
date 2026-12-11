@@ -44,6 +44,22 @@ test("the app origin, and a deployment without a site origin, serve everything w
     { XMATRIX_SITE_ORIGIN: "https://site.example", XMATRIX_APP_ORIGIN: "https://site.example" }), null);
 });
 
+test("legacy origins keep install/API/site paths local and redirect app routes to the new app origin", () => {
+  const cutoverEnv = {
+    XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+    XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
+  };
+  for (const path of ["/install.sh", "/install.ps1", "/api/desktop/releases/stable", "/api/cli/install", "/p/roadmap-1s84ff2bfjfv", "/"]) {
+    assert.equal(siteOriginRedirect(new URL(`https://xmatrix.sh${path}`), cutoverEnv), null, path);
+  }
+  for (const path of ["/app", "/app/space-1", "/login", "/connect/oauth", "/spaces/invite/tok-1"]) {
+    const response = siteOriginRedirect(new URL(`https://xmatrix.sh${path}?x=1`), cutoverEnv);
+    assert.equal(response?.status, 302, path);
+    assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1`);
+  }
+  assert.equal(siteOriginRedirect(new URL("https://xmatrix.page/app"), cutoverEnv), null);
+});
+
 test("every page the sitemap lists is served at the site origin, not redirected away from it", () => {
   const source = readFileSync(new URL("./src/app/sitemap.ts", import.meta.url), "utf8");
   const list = source.match(/const publicPaths = \[([^\]]*)\]/u)?.[1];

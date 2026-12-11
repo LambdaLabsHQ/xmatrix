@@ -737,7 +737,10 @@ async function main() {
   const email = String(process.env.BETA_QA_EMAIL).trim();
   const password = String(process.env.BETA_QA_PASSWORD).trim();
   const channelId = String(process.env.BETA_QA_CHANNEL_ID).trim();
-  const origin = String(process.env.BETA_WEB_ORIGIN || "https://beta.xmatrix.sh").replace(/\/+$/u, "");
+  const defaultBetaOrigin = JSON.parse(
+    fs.readFileSync(new URL("../deploy/profiles/production.json", import.meta.url), "utf8"),
+  ).web.beta.origin;
+  const origin = String(process.env.BETA_WEB_ORIGIN || defaultBetaOrigin).replace(/\/+$/u, "");
   const runTag = String(process.env.GITHUB_RUN_ID || Date.now()).slice(-8);
 
   try {

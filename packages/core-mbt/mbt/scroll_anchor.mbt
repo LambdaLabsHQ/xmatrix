@@ -222,6 +222,13 @@ pub fn scroll_plan_reading_compensate_x10(
   } else {
     true
   },
+  // Post-correction anchor capture only occurs on action 3 with non-trivial scroll movement.
+  proof_ensure: res => if res.capture_after {
+    res.action == 3 && (scroll_delta_x10 <= -5 || scroll_delta_x10 >= 5)
+  } else {
+    true
+  },
+  proof_ensure: res => if res.action != 3 { !res.capture_after } else { true },
 } {
   let scroll_moved = scroll_delta_x10 <= -5 || scroll_delta_x10 >= 5
   let layout_shifted = layout_delta_x10 <= -5 || layout_delta_x10 >= 5

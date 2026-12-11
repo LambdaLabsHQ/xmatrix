@@ -1,0 +1,61 @@
+name: Formal & Dual Coverage Report
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Dual coverage suite scope (fast or full)"
+        type: choice
+        default: fast
+        options:
+          - fast
+          - full
+      mutation_samples:
+        description: "Number of stratified MoonBit formal mutants to evaluate"
+        type: string
+        default: "30"
+  schedule:
+    # Nightly at 03:15 UTC; off the PR critical path.
+    - cron: "15 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-dual-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dual-coverage:
+    name: Dual Coverage (Formal ∪ Unit) & Formal Mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
+      - uses: ./.github/actions/setup-moonbit-prover
+
+      - name: Run formal verification coverage ratchet
+        run: node scripts/formal-coverage.mjs --with-witness --check-ratchet
+
+      - name: Run dual coverage (Formal ∪ Unit V8)
+        run: |
+          MODE="${{ github.event.inputs.mode || 'fast' }}"
+          node scripts/dual-coverage.mjs "--${MODE}" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run formal mutation coverage (Z3 spec kill rate)
+        run: |
+          SAMPLES="${{ github.event.inputs.mutation_samples || '30' }}"
+          {
+            echo ""
+            echo "## Formal Mutation Coverage (Z3 Spec Kill Rate)"
+            echo '```'
+            node scripts/formal-mutation-coverage.mjs --sample "$SAMPLES"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

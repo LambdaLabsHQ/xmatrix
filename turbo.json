@@ -60,7 +60,13 @@
       "outputs": []
     },
     "@xmatrix/core-mbt#moon:check": {
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/verify-moonbit.mjs"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/verify-moonbit.mjs",
+        "$TURBO_ROOT$/scripts/formal-coverage.mjs",
+        "$TURBO_ROOT$/scripts/check-formal-verification-hygiene.mjs",
+        "$TURBO_ROOT$/scripts/coverage-ratchet.json"
+      ],
       "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN"],
       "outputs": []
     },
