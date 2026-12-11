@@ -192,7 +192,7 @@ async fn submit_codex_turn_interruptible(
                                 inbound_execution_sources(std::slice::from_ref(&message))
                                     .into_iter()
                                     .next()
-                                    .and_then(|source| state.join_message_turn_source(source))
+                                    .and_then(|source| state.join_message_turn_source(source).0)
                             });
                             let edited_spec = message
                                 .entity_version
@@ -459,17 +459,25 @@ fn steered_turn_input(
 }
 
 /// Bind a steered message onto the running execution, materialize its inbound
-/// attachments when present, and format the steered prompt text.
+/// attachments when present, and format the steered prompt text. Returns the
+/// formatted prompt, any materialized images, and `Some(message_id)` only when
+/// this steer newly appended `message_id` to the execution's source list (so
+/// rollback never unjoins an already-bound source).
 async fn prepare_steered_turn_input(
     message: &InboundChannelMessage,
     agent: &protocol::SerializedAgent,
     relay: Option<&agent_instance_connection::AgentInstanceConnectionClient>,
     runtime_state: &AgentRuntimeStateTracker,
-) -> (String, Option<LocalImageFiles>) {
-    let instruction = inbound_execution_sources(std::slice::from_ref(message))
+) -> (String, Option<LocalImageFiles>, Option<String>) {
+    let (instruction, newly_joined_source_id) = inbound_execution_sources(std::slice::from_ref(message))
         .into_iter()
         .next()
-        .and_then(|source| runtime_state.join_message_turn_source(source));
+        .map(|source| {
+            let msg_id = source.message_id.clone();
+            let (instruction, added) = runtime_state.join_message_turn_source(source);
+            (instruction, added.then_some(msg_id))
+        })
+        .unwrap_or((None, None));
     let inbound_images = if message
         .attachments
         .as_deref()
@@ -489,7 +497,7 @@ async fn prepare_steered_turn_input(
         instruction.as_deref(),
         edited_spec,
     );
-    (input, inbound_images)
+    (input, inbound_images, newly_joined_source_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -116,7 +116,8 @@ pub(crate) async fn run_claude_stream_turn(
     );
     let mut active_prompt = prompt;
     let mut active_content_blocks = content_blocks;
-    let mut non_final_continuations: u8 = 0;
+    let mut non_final_continuations =
+        crate::runtime_marked_reply::NonFinalContinuationBudget::default();
     let mut steered_image_files: Vec<LocalImageFiles> = Vec::new();
     let mut turn_completed;
     let mut execution_state;
@@ -145,7 +146,7 @@ pub(crate) async fn run_claude_stream_turn(
             None,
             serde_json::json!({
                 "input": active_prompt,
-                "attachments": if non_final_continuations == 0 {
+                "attachments": if non_final_continuations.total_continuations == 0 {
                     trace_attachment_summaries(attachments.as_deref())
                 } else {
                     Vec::new()

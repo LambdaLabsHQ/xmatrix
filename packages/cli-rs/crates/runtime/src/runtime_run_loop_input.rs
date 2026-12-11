@@ -1116,7 +1116,7 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
             crate::active_turn_steer_message(event, channel_id, agent, interrupt_history_replay)
     {
         interrupter.cancel_questions().await;
-        let (input, inbound_images) =
+        let (input, inbound_images, newly_joined_source_id) =
             crate::prepare_steered_turn_input(&message, agent, relay, runtime_state).await;
         let steer_blocks = build_steer_blocks(
             &input,
@@ -1129,7 +1129,7 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
             materialized_inbound_images.push(files);
         }
         match interrupter
-            .steer_active_turn_event(event, Some(message.message_id.as_str()), steer_blocks)
+            .steer_active_turn_event(event, newly_joined_source_id.as_deref(), steer_blocks)
             .await
         {
             Ok(true) => {
@@ -1141,11 +1141,20 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
                 }
                 return true;
             }
-            Ok(false) => {}
-            Err(err) => eprintln!(
-                "{} {harness_label} steer failed: {err}; interrupting instead",
-                "⚠".yellow().bold()
-            ),
+            Ok(false) => {
+                if let Some(msg_id) = newly_joined_source_id.as_deref() {
+                    runtime_state.unjoin_message_turn_source(msg_id);
+                }
+            }
+            Err(err) => {
+                if let Some(msg_id) = newly_joined_source_id.as_deref() {
+                    runtime_state.unjoin_message_turn_source(msg_id);
+                }
+                eprintln!(
+                    "{} {harness_label} steer failed: {err}; interrupting instead",
+                    "⚠".yellow().bold()
+                );
+            }
         }
     }
     if crate::event_requests_active_turn_interrupt_with_replay(

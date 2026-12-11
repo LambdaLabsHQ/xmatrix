@@ -55,6 +55,8 @@ const UNMARKED_RECOVERY_MIN_BARE_CHARS: usize = 120;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct UnmarkedTurnSummary {
     pub(crate) channel_say_count: usize,
+    pub(crate) had_prior_doc_in_execution: bool,
+    pub(crate) last_channel_say_at: Option<Instant>,
     pub(crate) prose_doc_count: usize,
     pub(crate) final_reply_sent: bool,
     pub(crate) yielded_in_turn: bool,
@@ -70,7 +72,7 @@ impl UnmarkedTurnSummary {
     /// blocks, while excluding fast 0-2 tool silent skips (e.g., already-handled
     /// notifications or peer-wake stand-downs).
     pub(crate) fn needs_recovery(&self) -> bool {
-        if self.channel_say_count > 0 {
+        if self.channel_say_count > 0 || self.had_prior_doc_in_execution {
             return false;
         }
         ((self.had_bare_narration_before_tool || self.status_updates > 0)
@@ -98,6 +100,7 @@ pub(crate) struct LiveSyncWatchdog {
     turn_started_at: Option<Instant>,
     last_channel_say_at: Option<Instant>,
     channel_say_count: usize,
+    had_prior_doc_in_execution: bool,
     prose_doc_count: usize,
     final_reply_sent: bool,
     yielded_in_turn: bool,
@@ -119,6 +122,28 @@ impl LiveSyncWatchdog {
             turn_started_at: Some(now),
             ..Self::default()
         };
+    }
+
+    /// Start an in-turn non-final continuation sub-turn while preserving the
+    /// fact that this logical execution already wrote a Channel document block,
+    /// so extended silence thresholds apply instead of false "nothing written
+    /// yet" nudges.
+    pub(crate) fn on_continuation_turn_started(
+        &mut self,
+        now: Instant,
+        last_channel_say_at: Option<Instant>,
+    ) {
+        *self = Self {
+            active: true,
+            turn_started_at: Some(now),
+            last_channel_say_at: last_channel_say_at.or(Some(now)),
+            had_prior_doc_in_execution: true,
+            ..Self::default()
+        };
+    }
+
+    fn has_channel_doc(&self) -> bool {
+        self.channel_say_count > 0 || self.had_prior_doc_in_execution
     }
 
     pub(crate) fn on_local_text(&mut self, text: &str) {
@@ -190,6 +215,8 @@ impl LiveSyncWatchdog {
     pub(crate) fn on_turn_ended(&mut self) -> UnmarkedTurnSummary {
         let summary = UnmarkedTurnSummary {
             channel_say_count: self.channel_say_count,
+            had_prior_doc_in_execution: self.had_prior_doc_in_execution,
+            last_channel_say_at: self.last_channel_say_at,
             prose_doc_count: self.prose_doc_count,
             final_reply_sent: self.final_reply_sent,
             yielded_in_turn: self.yielded_in_turn,
@@ -218,12 +245,13 @@ impl LiveSyncWatchdog {
         {
             return None;
         }
+        let has_doc = self.has_channel_doc();
         let bare_narration_due = self.bare_narration_before_tool
-            && (self.channel_say_count == 0
+            && (!has_doc
                 || self.last_channel_say_at.is_some_and(|last| {
                     now.saturating_duration_since(last) >= BARE_NARRATION_AFTER_SAY_DELAY
                 }));
-        let cooldown = if bare_narration_due && self.channel_say_count == 0 {
+        let cooldown = if bare_narration_due && !has_doc {
             FIRST_BARE_NUDGE_COOLDOWN
         } else {
             NUDGE_COOLDOWN
@@ -237,11 +265,11 @@ impl LiveSyncWatchdog {
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
-                "[xMatrix live-sync] Your previous text was outside `⟦doc …⟧`, so people in the Channel could not see it. If it belongs in the Channel document, write or update it in place with `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] Your previous text was outside `⟦doc …⟧`, so people in the Channel could not see it. If it belongs in the Channel document, write or update it in place with `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧`) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
                     .to_string(),
             );
         }
-        if self.channel_say_count == 0
+        if !has_doc
             && self.tools_since_say >= INITIAL_SILENCE_MIN_TOOLS
             && let Some(started) = self.turn_started_at
             && now.saturating_duration_since(started) >= INITIAL_SILENCE_DELAY
@@ -250,10 +278,10 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with nothing written to the Channel document yet. If you have substance worth sharing with the reader, write it via `⟦doc edit:self⟧ … ⟦/doc⟧` or `⟦doc under:#seq⟧ … ⟦/doc⟧` (`⟦status⟧` is cursor-only), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with nothing written to the Channel document yet. If you have substance worth sharing with the reader, write it via `⟦doc edit:self⟧ … ⟦/doc⟧` or `⟦doc under:#seq⟧ … ⟦/doc⟧` (`⟦status⟧` is cursor-only) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
-        if self.channel_say_count > 0
+        if has_doc
             && self.tools_since_say >= EXTENDED_SILENCE_MIN_TOOLS
             && let Some(last_say) = self.last_channel_say_at
             && now.saturating_duration_since(last_say) >= EXTENDED_SILENCE_DELAY
@@ -262,7 +290,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. If the current state has moved on in a way that matters to the reader, update the document in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (or `#seq`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. If the current state has moved on in a way that matters to the reader, update the document in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (or `#seq`) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None
@@ -537,5 +565,55 @@ mod tests {
                 .on_turn_ended()
                 .needs_non_final_continuation()
         );
+    }
+
+    #[test]
+    fn continuation_turn_preserves_prior_doc_and_uses_extended_silence_threshold() {
+        let t0 = Instant::now();
+        let mut watchdog = LiveSyncWatchdog::default();
+        watchdog.on_turn_started(t0);
+        watchdog.on_channel_say(t0 + Duration::from_secs(10), false, true, false);
+        let first_summary = watchdog.on_turn_ended();
+        assert!(first_summary.needs_non_final_continuation());
+        assert_eq!(
+            first_summary.last_channel_say_at,
+            Some(t0 + Duration::from_secs(10))
+        );
+
+        // Resuming via non-final continuation must NOT drop back to the 180s / 8-tool
+        // "nothing written yet" initial silence threshold.
+        watchdog.on_continuation_turn_started(
+            t0 + Duration::from_secs(12),
+            first_summary.last_channel_say_at,
+        );
+        for _ in 0..13 {
+            watchdog.on_tool();
+        }
+        assert!(
+            watchdog
+                .take_nudge(t0 + Duration::from_secs(250), false, true)
+                .is_none(),
+            "continued turn with prior doc must not fire 180s initial silence nudge"
+        );
+
+        // Even after 480s, < 18 tools still waits for the extended threshold.
+        assert!(
+            watchdog
+                .take_nudge(t0 + Duration::from_secs(500), false, true)
+                .is_none()
+        );
+        for _ in 0..5 {
+            watchdog.on_tool();
+        }
+        let nudge = watchdog
+            .take_nudge(t0 + Duration::from_secs(500), false, true)
+            .expect("extended silence nudge once 18 tools and 420s elapse");
+        assert!(nudge.contains("since your last Channel document update"));
+        assert!(nudge.contains("paired with your next tool call"));
+        assert!(!nudge.contains("nothing written to the Channel document yet"));
+
+        // Ending without another doc write must not falsely trigger unmarked-turn recovery.
+        let continued_summary = watchdog.on_turn_ended();
+        assert!(!continued_summary.needs_recovery());
     }
 }

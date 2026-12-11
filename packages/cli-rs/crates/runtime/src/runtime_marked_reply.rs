@@ -750,22 +750,58 @@ pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
     take_receipts_and_refusal(channel_id).0
 }
 
-/// Hard upper bound on automatic in-turn continuations when a model emits
-/// a non-final `⟦doc …⟧` progress block without tool calls and ends the step.
-pub(crate) const MAX_NON_FINAL_CONTINUATIONS: u8 = 2;
+/// Hard upper bound on consecutive automatic in-turn continuations when a model
+/// emits non-final `⟦doc …⟧` blocks with zero tool progress in between
+/// (prevents runaway ping-pong loops).
+pub(crate) const MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS: u8 = 2;
+
+/// Hard upper bound on total automatic in-turn continuations within one logical
+/// execution so long multi-hour autonomous runs can write many live document
+/// progress updates and receive their `[Reply]` receipts as first-class input.
+pub(crate) const MAX_TOTAL_NON_FINAL_CONTINUATIONS: u8 = 24;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NonFinalContinuationBudget {
+    pub(crate) total_continuations: u8,
+    pub(crate) consecutive_no_progress: u8,
+}
+
+impl NonFinalContinuationBudget {
+    pub(crate) fn record_continuation(
+        &mut self,
+        pending: crate::runtime_live_output::PendingNonFinalContinuation,
+    ) {
+        self.total_continuations = self.total_continuations.saturating_add(1);
+        self.consecutive_no_progress = if pending.made_tool_progress {
+            0
+        } else {
+            self.consecutive_no_progress.saturating_add(1)
+        };
+    }
+}
 
 /// Pure, bounded decision for continuing a turn in place when the model
 /// ended a step right after writing a non-final prose `⟦doc …⟧` block without
 /// yielding, opening a question/human card, or leaving active background work.
+/// Tool progress resets the consecutive no-progress counter while preserving a
+/// bounded total safety ceiling for the execution.
 pub(crate) fn should_continue_non_final_turn(
-    pending_non_final: bool,
-    continuations_used: u8,
+    pending: Option<crate::runtime_live_output::PendingNonFinalContinuation>,
+    budget: NonFinalContinuationBudget,
     has_background_work: bool,
     has_queued_channel_delivery: bool,
     writes_page: bool,
 ) -> bool {
-    pending_non_final
-        && continuations_used < MAX_NON_FINAL_CONTINUATIONS
+    let Some(pending) = pending else {
+        return false;
+    };
+    let next_no_progress = if pending.made_tool_progress {
+        0
+    } else {
+        budget.consecutive_no_progress
+    };
+    budget.total_continuations < MAX_TOTAL_NON_FINAL_CONTINUATIONS
+        && next_no_progress < MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS
         && !has_background_work
         && !has_queued_channel_delivery
         && !writes_page
@@ -790,39 +826,48 @@ If your work is already complete, mark your block `final` (for example `⟦doc p
 }
 
 /// Combined gate + receipt settle for all runtimes (ACP, Claude, Codex):
-/// drains the pending non-final flag for `channel_id`, checks bounded
-/// continuation rules, waits for in-flight inline `⟦doc …⟧` calls to commit,
-/// drains their addressable receipts, and builds the in-turn continuation
-/// prompt. Returns `None` if continuation is ineligible or the turn only
-/// produced refusals (which already notified the Agent).
+/// drains the pending non-final state for `channel_id`, checks progress-aware
+/// bounded continuation rules, waits for in-flight inline `⟦doc …⟧` calls to
+/// commit, drains their addressable receipts, preserves `LiveSyncWatchdog`
+/// prior-doc awareness across the continuation boundary, and builds the
+/// in-turn receipt continuation prompt. Returns `None` if continuation is
+/// ineligible or the turn only produced refusals (which already notified the
+/// Agent).
 pub(crate) async fn maybe_prepare_non_final_continuation(
     channel_id: Option<&str>,
     display_name: &str,
-    continuations_used: &mut u8,
+    budget: &mut NonFinalContinuationBudget,
     has_background_work: bool,
     has_queued_channel_delivery: bool,
 ) -> Option<String> {
     let channel_id = channel_id?;
-    let pending_non_final =
-        crate::runtime_live_output::take_pending_non_final_continuation(channel_id);
+    let pending = crate::runtime_live_output::take_pending_non_final_continuation(channel_id);
     if !should_continue_non_final_turn(
-        pending_non_final,
-        *continuations_used,
+        pending,
+        *budget,
         has_background_work,
         has_queued_channel_delivery,
         crate::runtime_live_output::writes_a_page(channel_id),
     ) {
         return None;
     }
+    let pending = pending.expect("checked Some in should_continue_non_final_turn");
     settle().await;
     let (receipts, had_refusal) = take_receipts_and_refusal(channel_id);
     if receipts.is_none() && had_refusal {
         return None;
     }
-    *continuations_used = continuations_used.saturating_add(1);
+    budget.record_continuation(pending);
+    crate::runtime_live_output::carry_live_sync_across_continuation(
+        channel_id,
+        pending.last_channel_say_at,
+    );
     eprintln!(
-        "↻ {display_name} continuing unfinished non-final turn (attempt {}/{})",
-        *continuations_used, MAX_NON_FINAL_CONTINUATIONS
+        "↻ {display_name} continuing unfinished non-final turn (step {}/{}, no-progress {}/{})",
+        budget.total_continuations,
+        MAX_TOTAL_NON_FINAL_CONTINUATIONS,
+        budget.consecutive_no_progress,
+        MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS,
     );
     Some(format_non_final_continuation_prompt(
         display_name,

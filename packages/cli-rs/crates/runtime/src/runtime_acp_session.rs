@@ -2224,10 +2224,16 @@ const ACP_SESSION_LOAD_TIMEOUT_MARKER: &str = "session/load timed out";
 
 /// Hard upper bound on automatic recovery continuations per logical ACP turn.
 pub(crate) const ACP_MAX_AUTO_RECOVERY_ATTEMPTS: u8 = 1;
-/// Hard upper bound on automatic in-turn continuations when an ACP model emits
-/// a non-final `⟦doc …⟧` progress block without tool calls and triggers `end_turn`.
+/// Hard upper bound on total automatic in-turn continuations within one logical
+/// ACP execution when the model writes non-final `⟦doc …⟧` progress blocks and
+/// receives `[Reply]` receipts back as next-turn input.
 pub(crate) const ACP_MAX_NON_FINAL_CONTINUATIONS: u8 =
-    crate::runtime_marked_reply::MAX_NON_FINAL_CONTINUATIONS;
+    crate::runtime_marked_reply::MAX_TOTAL_NON_FINAL_CONTINUATIONS;
+/// Hard upper bound on consecutive no-progress non-final continuations (zero
+/// tool calls in between).
+#[cfg(test)]
+pub(crate) const ACP_MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS: u8 =
+    crate::runtime_marked_reply::MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AcpTimeoutCancelOutcome {
@@ -2320,15 +2326,15 @@ pub(crate) fn decide_acp_turn_recovery(
 
 #[cfg(test)]
 pub(crate) fn should_continue_non_final_acp_turn(
-    pending_non_final: bool,
-    continuations_used: u8,
+    pending_non_final: Option<crate::runtime_live_output::PendingNonFinalContinuation>,
+    budget: crate::runtime_marked_reply::NonFinalContinuationBudget,
     has_background_work: bool,
     has_queued_channel_delivery: bool,
     writes_page: bool,
 ) -> bool {
     crate::runtime_marked_reply::should_continue_non_final_turn(
         pending_non_final,
-        continuations_used,
+        budget,
         has_background_work,
         has_queued_channel_delivery,
         writes_page,

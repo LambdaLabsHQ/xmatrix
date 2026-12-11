@@ -721,13 +721,27 @@ impl Reporter {
     }
 
     /// A turn begins: whatever the last one left open is over.
+    #[cfg(test)]
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
+        self.turn_started_with_prior_doc(None)
+    }
+
+    pub(crate) fn turn_started_with_prior_doc(
+        &mut self,
+        prior_channel_doc_at: Option<std::time::Instant>,
+    ) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.active_message_id = None;
         self.active_tools.clear();
         self.finish_work_span();
         self.pending_own_block_id = None;
-        self.live_sync.on_turn_started(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if prior_channel_doc_at.is_some() {
+            self.live_sync
+                .on_continuation_turn_started(now, prior_channel_doc_at);
+        } else {
+            self.live_sync.on_turn_started(now);
+        }
         if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
             self.trigger_message_id = Some(trigger);
         }
@@ -2044,6 +2058,12 @@ fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PendingNonFinalContinuation {
+    pub(crate) made_tool_progress: bool,
+    pub(crate) last_channel_say_at: Option<std::time::Instant>,
+}
+
 struct Live {
     reporter: Reporter,
     /// A [`drive`] task is running for this Channel.
@@ -2052,7 +2072,11 @@ struct Live {
     /// Set on `turn_completed` when the runtime requested deferred handling
     /// (`deferNonFinalContinuation: true`) and the turn ended right after a
     /// non-final prose `⟦doc …⟧` block without yielding or finalizing.
-    pending_non_final_continuation: bool,
+    pending_non_final_continuation: Option<PendingNonFinalContinuation>,
+    /// Preserves the last Channel doc timestamp across an in-turn non-final
+    /// continuation so `LiveSyncWatchdog` does not falsely reset to "nothing
+    /// written yet" on the resumed sub-turn.
+    continuation_prior_doc_at: Option<std::time::Instant>,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
@@ -2133,7 +2157,8 @@ fn report<T>(
             reporter: Reporter::new(channel_id),
             driving: false,
             last_frame: None,
-            pending_non_final_continuation: false,
+            pending_non_final_continuation: None,
+            continuation_prior_doc_at: None,
         });
         live.reporter.set_use_block_stream(block_stream_enabled);
         let changed = change(&mut live.reporter);
@@ -2367,17 +2392,40 @@ pub(crate) fn note_external_steer(channel_id: &str) {
 
 /// Consumes whether `channel_id`'s most recent completed turn ended right after
 /// a non-final prose `⟦doc …⟧` block and asked the caller to continue in-turn.
-pub(crate) fn take_pending_non_final_continuation(channel_id: &str) -> bool {
+pub(crate) fn take_pending_non_final_continuation(
+    channel_id: &str,
+) -> Option<PendingNonFinalContinuation> {
     locked(&LIVE)
         .get_mut(channel_id)
-        .map(|live| std::mem::take(&mut live.pending_non_final_continuation))
-        .unwrap_or(false)
+        .and_then(|live| live.pending_non_final_continuation.take())
 }
 
-fn set_pending_non_final_continuation(channel_id: &str, pending: bool) {
+fn set_pending_non_final_continuation(
+    channel_id: &str,
+    pending: Option<PendingNonFinalContinuation>,
+) {
     if let Some(live) = locked(&LIVE).get_mut(channel_id) {
         live.pending_non_final_continuation = pending;
     }
+}
+
+/// Preserves prior Channel document awareness into the next `turn_started`
+/// event for an in-turn non-final continuation so `LiveSyncWatchdog` keeps
+/// using extended silence thresholds instead of firing "nothing written yet".
+pub(crate) fn carry_live_sync_across_continuation(
+    channel_id: &str,
+    last_channel_say_at: Option<std::time::Instant>,
+) {
+    if let Some(live) = locked(&LIVE).get_mut(channel_id) {
+        live.continuation_prior_doc_at =
+            Some(last_channel_say_at.unwrap_or_else(std::time::Instant::now));
+    }
+}
+
+fn take_continuation_prior_doc_at(channel_id: &str) -> Option<std::time::Instant> {
+    locked(&LIVE)
+        .get_mut(channel_id)
+        .and_then(|live| live.continuation_prior_doc_at.take())
 }
 
 /// The reply `reply` was refused: watchers showing it drop it.
@@ -2519,8 +2567,11 @@ pub(crate) fn observe_trace(
             _ => {}
         },
         "turn_started" if payload.get("continued").and_then(Value::as_bool) != Some(true) => {
-            set_pending_non_final_continuation(channel_id, false);
-            let ends = report(relay, channel_id, Reporter::turn_started);
+            set_pending_non_final_continuation(channel_id, None);
+            let prior_doc_at = take_continuation_prior_doc_at(channel_id);
+            let ends = report(relay, channel_id, |r| {
+                r.turn_started_with_prior_doc(prior_doc_at)
+            });
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
@@ -2544,7 +2595,13 @@ pub(crate) fn observe_trace(
                 && summary.needs_recovery();
             let pending_non_final =
                 can_recover_base && !recover_unmarked && summary.needs_non_final_continuation();
-            set_pending_non_final_continuation(channel_id, pending_non_final && defer_non_final);
+            set_pending_non_final_continuation(
+                channel_id,
+                (pending_non_final && defer_non_final).then_some(PendingNonFinalContinuation {
+                    made_tool_progress: summary.total_tools > 0,
+                    last_channel_say_at: summary.last_channel_say_at,
+                }),
+            );
             if recover_unmarked {
                 crate::runtime_marked_reply::maybe_notify_unmarked_turn(relay, channel_id);
             } else if pending_non_final && !defer_non_final {
