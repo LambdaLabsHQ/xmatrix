@@ -5,14 +5,17 @@ import {
   type MemoryDreamProposalGuardKind,
   type MemoryDreamScheduleDecision,
 } from "@xmatrix/core-mbt";
-import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { SPACE_DREAM_OPEN_SCOPE, type SpaceDreamSnapshotPage } from "@xmatrix/db";
+import { deterministicConversationId } from "./deterministic-id";
 import { extractJsonObject } from "./memory-organizer-policy";
+import type { SpaceLanguage } from "./space-language";
 import {
   sha256Hex,
   sliceCodeUnitsSafe,
   SPACE_DREAM_FINDING_KINDS,
   SPACE_DREAM_PROPOSAL_KINDS,
   SPACE_DREAM_SEVERITIES,
+  type ChannelMemberPresence,
   type SpaceDreamFinding,
   type SpaceDreamFindingKind,
   type SpaceDreamMetrics,
@@ -48,13 +51,6 @@ const DREAM_LIMITS = {
 export interface ParsedSpaceDreamRequest {
   readonly spaceId: string;
   readonly dreamId: string;
-}
-
-export function buildSpaceDreamRequestId(input: {
-  readonly spaceId: string;
-  readonly dreamId: string;
-}): string {
-  return `space-dream:${input.spaceId}:${input.dreamId}:${crypto.randomUUID()}`;
 }
 
 export function spaceDreamRequest(requestId: string): ParsedSpaceDreamRequest | null {
@@ -378,4 +374,112 @@ export function mergeDeterministicDreamProposals(
     ...report,
     proposals: [...report.proposals, ...extra].slice(0, DREAM_LIMITS.proposals),
   };
+}
+
+/** Deterministic reusable Memory Dream Flow channel ID for a Space and epoch. */
+export function spaceDreamChannelId(spaceId: string, epoch = 0): Promise<string> {
+  return epoch === 0
+    ? deterministicConversationId("space-dream", spaceId, SPACE_DREAM_OPEN_SCOPE)
+    : deterministicConversationId("space-dream", spaceId, SPACE_DREAM_OPEN_SCOPE, `v${epoch}`);
+}
+
+/** Counts Agent instances currently working, waking, or retrying in a Channel's presence map. */
+export function countActiveDreamAgents(
+  presence: Record<string, ChannelMemberPresence> | undefined,
+): number {
+  if (!presence) return 0;
+  let count = 0;
+  for (const member of Object.values(presence)) {
+    for (const instance of member.instances ?? []) {
+      const busy = instance.status === "busy";
+      const waking = instance.status === "offline" && instance.rest === "waking";
+      const running = instance.status !== "offline" && (
+        instance.runtimeState?.status === "running"
+        || Boolean(instance.runtimeState?.waiting)
+        || instance.runtimeState?.issue?.kind === "retrying"
+      );
+      if (busy || waking || running) count++;
+    }
+  }
+  return count;
+}
+
+function formatUtcMinute(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+/** Concise visible header block appended to the reusable Memory Dream Flow for each pass. */
+export function formatDreamRunMessage(input: {
+  readonly nowIso: string;
+  readonly triggerKind: "scheduled" | "manual";
+  readonly metrics: SpaceDreamMetrics;
+  readonly language: SpaceLanguage;
+}): string {
+  const { nowIso, triggerKind, metrics, language } = input;
+  const stamp = formatUtcMinute(nowIso);
+  if (language === "zh") {
+    const parts = [
+      `${metrics.pageCount} 页`,
+      ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} 膨胀`] : []),
+      ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} 空叶页`] : []),
+      ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 无标题`] : []),
+      ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
+      ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 停滞待办`] : []),
+    ];
+    return [
+      `## Memory Dream · ${stamp}（${triggerKind === "manual" ? "手动触发" : "定时巡检"}）`,
+      "",
+      `- **树概况**：${parts.join(" · ")}`,
+      "- **范围**：仅整理 `open` Memory 树（不触碰 `restricted` 页）",
+    ].join("\n");
+  }
+  const parts = [
+    `${metrics.pageCount} pages`,
+    ...(metrics.bloatedPages > 0 ? [`${metrics.bloatedPages} bloated`] : []),
+    ...(metrics.emptyOrphanPages > 0 ? [`${metrics.emptyOrphanPages} empty leaf`] : []),
+    ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} untitled`] : []),
+    ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
+    ...(metrics.stalePages > 0 ? [`${metrics.stalePages} stale`] : []),
+  ];
+  return [
+    `## Memory Dream · ${stamp} (${triggerKind === "manual" ? "Manual" : "Scheduled"})`,
+    "",
+    `- **Tree snapshot**: ${parts.join(" · ")}`,
+    "- **Scope**: `open` Memory tree only (`restricted` pages excluded)",
+  ].join("\n");
+}
+
+/** Full private task prompt delivered to the Agent launched inside the reusable Memory Dream Flow. */
+export function buildSpaceDreamFlowPrompt(input: {
+  readonly dreamMessageId: string;
+  readonly triggerKind: "scheduled" | "manual";
+  readonly language: SpaceLanguage;
+  readonly snapshotInput: string;
+}): string {
+  const langRule = input.language === "zh"
+    ? "- Write all visible report text, findings, and Norn cards in Simplified Chinese."
+    : "- Write all visible report text, findings, and Norn cards in English.";
+  return [
+    "You are running this Space's **Memory Dream** pass inside its reusable `Memory Dream` Flow.",
+    `This run is anchored to block \`${input.dreamMessageId}\` (${input.triggerKind} trigger).`,
+    "",
+    "Mission: holistic Memory -> Memory consolidation across the open Memory tree, tracked transparently in this Flow.",
+    "",
+    "Workflow:",
+    "1. **Respect Flow history**: Check earlier Dream runs and human comments/decisions in this Flow first so you never re-propose rejected items or undo explicit user preferences.",
+    "2. **Verify against real pages**: `<memory-tree>` only holds short summaries/previews. Before reporting any cross-page contradiction, stale status, duplicate, or bloat, inspect the actual pages with `xmatrix page read <pageId>` to verify exact numbers, dates, and statuses. NEVER invent facts or page IDs.",
+    "3. **Write & evolve ONE live report block** anchored directly under this run's header (`⟦doc under:" + input.dreamMessageId + "⟧` then `patch:self`/`edit:self`, finishing with `final`). Always reference pages with clickable `page:<pageId>` links.",
+    "   Structure the report cleanly:",
+    "   - **结论 / Summary**: 1–2 concise sentences on Memory tree health and highest-leverage cleanups.",
+    "   - **已安全处理 / Auto-cleaned** (only if you executed safe cleanups): exact pages deleted/renamed with why.",
+    "   - **核实后的发现与整理建议 / Verified Findings & Consolidation Plan**: concrete cross-page contradictions (exact conflicting figures/dates), stale items, duplicates, bloated pages, or structural fixes — each citing clickable `page:<pageId>` links.",
+    "4. **Strict safety, privacy & governance boundaries**:",
+    "   - ONLY operate on `open` Memory pages listed in `<memory-tree>`. NEVER read, quote, move, or modify `restricted` pages.",
+    "   - NEVER silently overwrite `[governance]` or `[suggest-only]` pages.",
+    "   - **Safe auto-cleanups**: You may directly delete a page ONLY if it is flagged in `<entropy-signals>` as an empty leaf page AND live `xmatrix page read` confirms it is truly empty, has no child pages, and contains no Norn programs. You may rename an untitled/image-only page only if non-governance/non-suggest-only and the title is unambiguous from its content.",
+    "   - **Human-gated consolidations**: For cross-page contradiction reconciliation, merging duplicate pages, pruning/distilling bloated pages, closing stale items, or moving pages across the tree, DO NOT silently overwrite substantive content. Open ONE concise native Norn card (`⟦doc choose-many ...⟧` or `⟦doc confirm ...⟧`) in this Flow with the recommended cleanups so a human can pick which ones to run, then execute their chosen items right here in this same Flow.",
+    langRule,
+    "",
+    input.snapshotInput,
+  ].join("\n");
 }
