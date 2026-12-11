@@ -1338,54 +1338,52 @@ test('scoped-only quota pace uses target model windows and fit exposes observed/
   const { environmentQuotaPace, HARNESS_FIT_LEVELS } = await import('../src/registration-launch-choice.ts');
   const now = Date.parse('2026-12-11T00:44:00Z');
   const at = hours => new Date(now + hours * 3_600_000).toISOString();
-  const antigravity = {
-    ...candidates[0],
-    key: { ...candidates[0].key, harness: 'antigravity', machineId: 'srv2006562' },
-    machineName: 'srv2006562',
+  const makeScoped = (base, harness, extra, quota) => ({
+    ...base,
+    key: { ...base.key, harness, machineId: 'linux-box' },
+    machineName: 'linux-box',
     description: '',
     models: [],
-    catalogModels: ['gemini-4-neon'],
     supportsNativeModel: true,
-    modelCatalog: [
-      { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
-    ],
+    ...extra,
     observations: {
       evaluatedAt: new Date(now).toISOString(),
       outstandingMachineAllocations: 0,
       outstandingRegistrationAllocations: 0,
       machineResources: { observedAt: new Date(now).toISOString(), cpuLogicalCount: 8, cpuUsagePercent: 30, memoryTotalBytes: 100, memoryAvailableBytes: 70 },
-      quota: {
-        remainingPercent: 30.7,
-        assumed: false,
-        windows: [
-          { label: '5h', usedPercent: 8.8, resetAt: at(3), scope: 'Gemini' },
-          { label: '1w', usedPercent: 69.3, resetAt: at(45), scope: 'Gemini' },
-        ],
-      },
+      quota: { assumed: false, ...quota },
     },
-  };
-  const cursor = {
-    ...candidates[1],
-    key: { ...candidates[1].key, harness: 'cursor', machineId: 'srv2006562' },
-    machineName: 'srv2006562',
-    description: '',
-    models: [],
-    supportsNativeModel: true,
-    modelCatalog: [
-      { model: 'default', description: 'Auto', efforts: [], names: ['Auto'], isDefault: true, quotaScopes: ['Auto'] },
-    ],
-    observations: {
-      evaluatedAt: new Date(now).toISOString(),
-      outstandingMachineAllocations: 0,
-      outstandingRegistrationAllocations: 0,
-      machineResources: { observedAt: new Date(now).toISOString(), cpuLogicalCount: 8, cpuUsagePercent: 30, memoryTotalBytes: 100, memoryAvailableBytes: 70 },
-      quota: {
-        remainingPercent: 96.7,
-        assumed: false,
-        windows: [{ label: '1mo', usedPercent: 3.3, resetAt: at(130), scope: 'Auto' }],
-      },
+  });
+  const antigravity = makeScoped(
+    candidates[0],
+    'antigravity',
+    {
+      catalogModels: ['gemini-4-neon'],
+      modelCatalog: [
+        { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
+      ],
     },
-  };
+    {
+      remainingPercent: 30.7,
+      windows: [
+        { label: '5h', usedPercent: 8.8, resetAt: at(3), scope: 'Gemini' },
+        { label: '1w', usedPercent: 69.3, resetAt: at(45), scope: 'Gemini' },
+      ],
+    },
+  );
+  const cursor = makeScoped(
+    candidates[1],
+    'cursor',
+    {
+      modelCatalog: [
+        { model: 'default', description: 'Auto', efforts: [], names: ['Auto'], isDefault: true, quotaScopes: ['Auto'] },
+      ],
+    },
+    {
+      remainingPercent: 96.7,
+      windows: [{ label: '1mo', usedPercent: 3.3, resetAt: at(130), scope: 'Auto' }],
+    },
+  );
 
   // 30.7% of a 1w Gemini window with 45h left is ahead of schedule (pace ~1.146 >= 1),
   // so headroom must reflect CPU/memory (0.7) rather than raw remainingPercent (0.307).
