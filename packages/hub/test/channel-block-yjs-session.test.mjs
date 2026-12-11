@@ -3466,4 +3466,65 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     expectedFinal: "aYXc",
     expectedXml: "aYXc",
   });
+  // #187: Three-client causal dependency (`A` inserts `X` at `ab|c`, `C` sees `X` and appends `W`
+  // right after `X` -> `abXWc`; offline `B` inserts `Y` at `ab|c` + replaces paragraph).
+  // Exact Yjs YATA MUST keep `XW` together (never split into `abXYWc` or `abYWXc`!):
+  //  - `clientA=20 < clientB=30 < clientC=40` => `abXWYc`
+  //  - `clientC=10 < clientB=30 < clientA=50` => `abYXWc`
+  for (const [label, cA, cB, cC, expected] of [
+    ["187-causal-xw-before-y", 20, 30, 40, "abXWYc"],
+    ["187-causal-y-before-xw", 50, 30, 10, "abYXWc"],
+  ]) {
+    const commits187 = [];
+    const h187 = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: async (input) => {
+        commits187.push(input);
+        return { entityVersion: 1 + commits187.length, editedAt: "2026-12-11T07:24:00.000Z", body: input.body };
+      },
+    });
+    const peerA = makeYjsPeer(`c-${label}-a`, { id: "u-a", label: "A" });
+    const peerB = makeYjsPeer(`c-${label}-b`, { id: "u-b", label: "B" });
+    const peerC = makeYjsPeer(`c-${label}-c`, { id: "u-c", label: "C" });
+    peerA.doc.clientID = cA;
+    peerB.doc.clientID = cB;
+    peerC.doc.clientID = cC;
+    try {
+      await h187.join(peerA);
+      await h187.join(peerB);
+      await h187.join(peerC);
+      const opId = `orph-${label}`;
+      // B offline inserts `Y` at `ab|c` then replaces paragraph with heading:
+      const mergedFrameB = encodeLocalTransactionFrame(peerB, (doc, frag) =>
+        runTx1AndReplace(doc, frag, opId, (t1) => t1.insert(2, "Y"), (base, ck) => [
+          ["ab", null, base.client, base.clock, null, null, null, null],
+          ["Y", null, doc.clientID, ck, null, null, [base.client, base.clock + 1], [base.client, base.clock + 2]],
+          ["c", null, base.client, base.clock + 2, null, null, [base.client, base.clock + 1], null],
+        ]),
+      );
+      // A inserts `X` at `ab|c` -> synced to C -> C appends `W` right after `X` -> Hub saves `abXWc`!
+      await h187.session.receive(peerA.id, peerA.mutate((_doc, frag) => frag.get(0).get(0).insert(2, "X")));
+      await h187.session.receive(peerC.id, peerC.mutate((_doc, frag) => frag.get(0).get(0).insert(3, "W")));
+      await h187.session.flush({ notifyAgents: true, reason: "blur" });
+      await h187.session.receive(peerA.id, peerA.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
+      }));
+      await h187.session.receive(peerB.id, mergedFrameB);
+      assert.equal(h187.session.currentMarkdown(), expected, `${label}: server must match native Yjs YATA`);
+      assert.equal(peerA.fragment.get(0).get(0).toString(), expected, `${label}: peerA mismatch`);
+      assert.equal(peerB.fragment.get(0).get(0).toString(), expected, `${label}: peerB mismatch`);
+      assert.equal(peerC.fragment.get(0).get(0).toString(), expected, `${label}: peerC mismatch`);
+      await h187.session.disconnect(peerA.id);
+      await h187.session.disconnect(peerB.id);
+      await h187.session.disconnect(peerC.id);
+      assert.equal(commits187.length, 2);
+      assert.equal(commits187[0].body, "abXWc");
+      assert.equal(commits187[1].body, expected);
+    } finally {
+      peerA.destroy();
+      peerB.destroy();
+      peerC.destroy();
+    }
+  }
 });

@@ -158,14 +158,29 @@ type YjsSerializedTextRun = readonly [
   number,
   number,
   Record<string, YjsMarkIdTuple> | null,
-  number?,
+  number | null,
+  YjsMarkIdTuple | null,
+  YjsMarkIdTuple | null,
 ];
 type YjsSerializedXmlNode =
-  | { readonly t: "del"; readonly id: YjsMarkIdTuple }
-  | { readonly t: "text"; readonly id: YjsMarkIdTuple; readonly runs: readonly YjsSerializedTextRun[] }
+  | {
+      readonly t: "del";
+      readonly id: YjsMarkIdTuple;
+      readonly origin: YjsMarkIdTuple | null;
+      readonly rightOrigin: YjsMarkIdTuple | null;
+    }
+  | {
+      readonly t: "text";
+      readonly id: YjsMarkIdTuple;
+      readonly origin: YjsMarkIdTuple | null;
+      readonly rightOrigin: YjsMarkIdTuple | null;
+      readonly runs: readonly YjsSerializedTextRun[];
+    }
   | {
       readonly t: "el";
       readonly id: YjsMarkIdTuple;
+      readonly origin: YjsMarkIdTuple | null;
+      readonly rightOrigin: YjsMarkIdTuple | null;
       readonly name: string;
       readonly attrs: Record<string, unknown> | null;
       readonly attrMarkIds: Record<string, YjsMarkIdTuple> | null;
@@ -179,13 +194,15 @@ type YjsDeletedChildTuple = readonly [
   YjsSerializedXmlNode,
 ];
 
-interface YjsRawListItem {
+type YjsRawListItem = {
+  readonly right: YjsRawListItem | null;
+  readonly left?: YjsRawListItem | null;
+  readonly origin?: { readonly client: number; readonly clock: number } | null;
+  readonly rightOrigin?: { readonly client: number; readonly clock: number } | null;
   readonly id: { readonly client: number; readonly clock: number };
   readonly length: number;
   readonly deleted: boolean;
   readonly countable: boolean;
-  readonly right: YjsRawListItem | null;
-  readonly left?: YjsRawListItem | null;
   readonly content?: {
     readonly str?: string;
     readonly key?: string;
@@ -193,7 +210,7 @@ interface YjsRawListItem {
     readonly type?: unknown;
     readonly arr?: readonly unknown[];
   };
-}
+};
 
 /**
  * Computes exact per-character formatting deltas (`formatChanges`), per-`Y.XmlElement`
@@ -234,9 +251,11 @@ function collectTransactionRecoveryDeltas(
 
   const serializeDeletedSubtree = (
     node: Y.XmlElement | Y.XmlText,
-    rootItemId: { readonly client: number; readonly clock: number },
+    rootItem: YjsRawListItem,
   ): { readonly spec: YjsSerializedXmlNode; readonly maxLocalClock: number } => {
-    let maxLocalClock = rootItemId.client === docClientId ? rootItemId.clock : -1;
+    const toMarkTuple = (id?: { readonly client: number; readonly clock: number } | null): YjsMarkIdTuple | null =>
+      id ? [id.client, id.clock] : null;
+    let maxLocalClock = rootItem.id.client === docClientId ? rootItem.id.clock : -1;
     const trackLocal = (id: { readonly client: number; readonly clock: number }, len = 1): void => {
       if (id.client === docClientId) {
         const end = id.clock + Math.max(1, len) - 1;
@@ -246,6 +265,8 @@ function collectTransactionRecoveryDeltas(
     const build = (
       n: Y.XmlElement | Y.XmlText,
       nodeId: YjsMarkIdTuple,
+      nodeOrigin: YjsMarkIdTuple | null,
+      nodeRightOrigin: YjsMarkIdTuple | null,
     ): YjsSerializedXmlNode => {
       if (n instanceof Y.XmlText) {
         const runs: YjsSerializedTextRun[] = [];
@@ -253,35 +274,44 @@ function collectTransactionRecoveryDeltas(
         const attrMarkIds: Record<string, YjsMarkIdTuple> = {};
         let cur = (n as unknown as { _start: YjsRawListItem | null })._start;
         while (cur) {
-          if (wasLiveBeforeTx(cur)) {
-            if (!cur.countable && typeof cur.content?.key === "string") {
-              trackLocal(cur.id, cur.length);
-              if (cur.content.value === null) {
-                delete attrs[cur.content.key];
-                delete attrMarkIds[cur.content.key];
-              } else {
-                attrs[cur.content.key] = cur.content.value;
-                attrMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
+          if (!isItemCreated(cur.id)) {
+            const orig = toMarkTuple(cur.origin);
+            const rOrig = toMarkTuple(cur.rightOrigin);
+            if (wasLiveBeforeTx(cur)) {
+              if (!cur.countable && typeof cur.content?.key === "string") {
+                trackLocal(cur.id, cur.length);
+                if (cur.content.value === null) {
+                  delete attrs[cur.content.key];
+                  delete attrMarkIds[cur.content.key];
+                } else {
+                  attrs[cur.content.key] = cur.content.value;
+                  attrMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
+                }
+                runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
+              } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
+                trackLocal(cur.id, cur.length);
+                const keys = Object.keys(attrs);
+                runs.push([
+                  cur.content.str,
+                  keys.length > 0 ? { ...attrs } : null,
+                  cur.id.client,
+                  cur.id.clock,
+                  keys.length > 0 ? { ...attrMarkIds } : null,
+                  null,
+                  orig,
+                  rOrig,
+                ]);
+              } else if (cur.length > 0) {
+                runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
               }
-            } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
-              trackLocal(cur.id, cur.length);
-              const keys = Object.keys(attrs);
-              runs.push([
-                cur.content.str,
-                keys.length > 0 ? { ...attrs } : null,
-                cur.id.client,
-                cur.id.clock,
-                keys.length > 0 ? { ...attrMarkIds } : null,
-              ]);
+            } else if (cur.length > 0) {
+              // Preserve pre-tx-2 deleted/GC'd anchor items with exact Yjs origin/rightOrigin (#185, #187)!
+              runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
             }
-          } else if (cur.deleted && cur.countable && !isItemCreated(cur.id) && cur.length > 0) {
-            // Preserve pre-tx-2 deleted character tombstones so YATA ordering across deleted
-            // baseline characters matches native Yjs 1:1 (#185)!
-            runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length]);
           }
           cur = cur.right;
         }
-        return { t: "text", id: nodeId, runs };
+        return { t: "text", id: nodeId, origin: nodeOrigin, rightOrigin: nodeRightOrigin, runs };
       }
       const attrsObj: Record<string, unknown> = {};
       const attrMarksObj: Record<string, YjsMarkIdTuple> = {};
@@ -305,14 +335,18 @@ function collectTransactionRecoveryDeltas(
       const children: YjsSerializedXmlNode[] = [];
       let childCur = (n as unknown as { _start: YjsRawListItem | null })._start;
       while (childCur) {
-        if (childCur.countable && wasLiveBeforeTx(childCur)) {
-          const child = childCur.content?.type;
-          if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
-            trackLocal(childCur.id, 1);
-            children.push(build(child, [childCur.id.client, childCur.id.clock]));
+        if (!isItemCreated(childCur.id)) {
+          const orig = toMarkTuple(childCur.origin);
+          const rOrig = toMarkTuple(childCur.rightOrigin);
+          if (childCur.countable && wasLiveBeforeTx(childCur)) {
+            const child = childCur.content?.type;
+            if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+              trackLocal(childCur.id, 1);
+              children.push(build(child, [childCur.id.client, childCur.id.clock], orig, rOrig));
+            }
+          } else {
+            children.push({ t: "del", id: [childCur.id.client, childCur.id.clock], origin: orig, rightOrigin: rOrig });
           }
-        } else if (childCur.deleted && childCur.countable && !isItemCreated(childCur.id)) {
-          children.push({ t: "del", id: [childCur.id.client, childCur.id.clock] });
         }
         childCur = childCur.right;
       }
@@ -320,13 +354,18 @@ function collectTransactionRecoveryDeltas(
       return {
         t: "el",
         id: nodeId,
+        origin: nodeOrigin,
+        rightOrigin: nodeRightOrigin,
         name: n.nodeName,
         attrs: hasAttrs ? attrsObj : null,
         attrMarkIds: hasAttrs ? attrMarksObj : null,
         children,
       };
     };
-    return { spec: build(node, [rootItemId.client, rootItemId.clock]), maxLocalClock };
+    return {
+      spec: build(node, [rootItem.id.client, rootItem.id.clock], toMarkTuple(rootItem.origin), toMarkTuple(rootItem.rightOrigin)),
+      maxLocalClock,
+    };
   };
 
   while (stack.length > 0) {
@@ -440,7 +479,7 @@ function collectTransactionRecoveryDeltas(
             if (!childCur.deleted) {
               liveChildrenToVisit.push(child);
             } else if (!isItemCreated(childCur.id) && isItemDeletedInTx(childCur.deleted, childCur.id)) {
-              const { spec, maxLocalClock } = serializeDeletedSubtree(child, childCur.id);
+              const { spec, maxLocalClock } = serializeDeletedSubtree(child, childCur);
               if (maxLocalClock >= 0) {
                 deletedChildren.push([childCur.id.client, childCur.id.clock, docClientId, maxLocalClock, spec]);
               }

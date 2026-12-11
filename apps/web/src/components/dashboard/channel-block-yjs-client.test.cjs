@@ -1047,7 +1047,7 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
           (entry) => entry[4]?.t === "el" && entry[4].name === "paragraph" && entry[4].children?.[0]?.runs?.some((r) => r[0] === "保留"),
         );
         assert.ok(p2Entry, "serialized deletedChildren must preserve '保留' and formatted '这一段'");
-        const runs = p2Entry[4].children[0].runs;
+        const runs = p2Entry[4].children[0].runs.filter((r) => r[0].length > 0);
         assert.equal(runs.length, 2);
         assert.equal(runs[0][0], "保留");
         assert.equal(runs[0][1], null);
@@ -1078,6 +1078,8 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
           const tombRec = tDoc.getMap("xmatrix_recovery_ops").get("op-185-tomb");
           const tombRuns = tombRec.deletedChildren?.[0]?.[4]?.children?.[0]?.runs ?? [];
           assert.ok(tombRuns.some((r) => r[0] === "" && r[5] === 1), "must emit tombstone run for deleted 'b' (#185)");
+          const yRun = tombRuns.find((r) => r[0] === "Y");
+          assert.ok(yRun && yRun.length === 8 && Array.isArray(yRun[6]) && Array.isArray(yRun[7]), "must emit exact Yjs origin & rightOrigin on deletedChildren runs (#187)");
         } finally {
           tDoc.destroy();
         }
