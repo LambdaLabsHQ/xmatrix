@@ -150,6 +150,12 @@ export function buildSpaceDreamInput(
   if (entropy.stalePageIds.length > 0) {
     signals.push(`- Stale (>14d) pages with pending markers: ${entropy.stalePageIds.map(labelOf).join("; ")}`);
   }
+  if (entropy.spentOneShotByPage.size > 0) {
+    const spent = [...entropy.spentOneShotByPage.entries()]
+      .map(([id, names]) => `${labelOf(id)} [${names.join(", ")}]`)
+      .join("; ");
+    signals.push(`- Spent one-shot Norn fences (completed/failed, still on page; safe to strip after live verify): ${spent}`);
+  }
 
   const header = [
     `<dream-context now="${nowIso}" pageCount="${entropy.metrics.pageCount}" totalChars="${entropy.metrics.totalChars}" />`,

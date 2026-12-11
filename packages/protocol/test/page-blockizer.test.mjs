@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  listPageNornRunNames,
   pageBlocks,
   pageOutline,
   pageReferencesIn,
   pageTitleLine,
   reassemblePageMarkdownFromBlocks,
+  removePageNornRunBlocks,
   splitPageMarkdownToBlocks,
 } from "../dist/index.js";
 import { canonicalPageMarkdown } from "../dist/page-document.js";
@@ -113,4 +115,28 @@ test("splitPageMarkdownToBlocks handles empty, whitespace-only, and CRLF markdow
   const blocks = splitPageMarkdownToBlocks(crlf);
   assert.equal(blocks.length, 2);
   assert.equal(reassemblePageMarkdownFromBlocks(blocks), "# Title\n\nLine 1\nLine 2\n");
+});
+
+test("listPageNornRunNames and removePageNornRunBlocks strip spent one-shot fences only", () => {
+  const page = `# Accounts
+
+Outcome recorded.
+
+\`\`\`norn run check-once
+after(2026-11-30T02:00:00Z)->wait
+say(@Daniel, "done")
+\`\`\`
+
+\`\`\`norn run keep-alive
+open Std
+routine(~every=1d, ~from=2026-11-15T03:00Z, ~who=@auto, "rewrite section")
+\`\`\`
+`;
+  assert.deepEqual(listPageNornRunNames(page), ["check-once", "keep-alive"]);
+  const stripped = removePageNornRunBlocks(page, new Set(["check-once"]));
+  assert.deepEqual(listPageNornRunNames(stripped), ["keep-alive"]);
+  assert.match(stripped, /Outcome recorded/);
+  assert.match(stripped, /keep-alive/);
+  assert.doesNotMatch(stripped, /check-once/);
+  assert.equal(removePageNornRunBlocks(page, new Set()), page);
 });
