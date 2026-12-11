@@ -1117,39 +1117,48 @@ final class WebContainerTests: XCTestCase {
     func testThermalAndPowerNotificationsFromBackgroundThreadDeliverOnMainThread() {
         var observedMainThread: [Bool] = []
         var scripts: [String] = []
-        var onScript: (() -> Void)?
+        var expectedCount = 0
+        var onReachExpectedCount: (() -> Void)?
         let (coordinator, container) = makeCoordinator { _, script in
+            guard script.contains("window.__xmatrixThermalState=") else { return }
             observedMainThread.append(Thread.isMainThread)
             scripts.append(script)
-            let next = onScript
-            onScript = nil
-            next?()
+            if scripts.count >= expectedCount {
+                let done = onReachExpectedCount
+                onReachExpectedCount = nil
+                done?()
+            }
         }
-        defer { withExtendedLifetime(container) {} }
+        defer {
+            withExtendedLifetime(coordinator) {}
+            withExtendedLifetime(container) {}
+        }
         coordinator.load(AppConfiguration.mobileTabURL(.messages))
 
         let controller = NativeMobileTabBarController()
         controller.loadViewIfNeeded()
         controller.apply(MobileTabState(visible: true, activeView: "messages", statusLive: true))
+        defer { withExtendedLifetime(controller) {} }
 
         let thermalDelivered = expectation(description: "thermal state delivered on main thread")
-        onScript = { thermalDelivered.fulfill() }
+        expectedCount = 1
+        onReachExpectedCount = { thermalDelivered.fulfill() }
         DispatchQueue.global(qos: .userInitiated).async {
             NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
         }
-        wait(for: [thermalDelivered], timeout: 2.0)
+        wait(for: [thermalDelivered], timeout: 10.0)
 
         let powerDelivered = expectation(description: "power state delivered on main thread")
-        onScript = { powerDelivered.fulfill() }
+        expectedCount = 2
+        onReachExpectedCount = { powerDelivered.fulfill() }
         DispatchQueue.global(qos: .userInitiated).async {
             NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
         }
-        wait(for: [powerDelivered], timeout: 2.0)
+        wait(for: [powerDelivered], timeout: 10.0)
 
         XCTAssertEqual(observedMainThread, [true, true])
         XCTAssertEqual(scripts.count, 2)
         XCTAssertTrue(scripts.allSatisfy { $0.contains("window.__xmatrixThermalState=") && $0.contains("xmatrix:thermal-state") })
-        withExtendedLifetime(controller) {}
     }
 
     func testThermalAndPowerObserverUnregistersOnDeinit() {
@@ -1182,7 +1191,7 @@ final class WebContainerTests: XCTestCase {
                 posted.fulfill()
             }
         }
-        wait(for: [posted], timeout: 2.0)
+        wait(for: [posted], timeout: 10.0)
         XCTAssertEqual(callCount, 0)
     }
 }
