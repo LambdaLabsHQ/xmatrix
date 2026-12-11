@@ -28,7 +28,7 @@ import {
   MOBILE_SPACE_SHEET_HEADER_CLASS,
 } from "./workspace-shell-constants";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
-import { DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
+import { DreamFlowRulesButton, DreamFlowRunButton, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
 
 
@@ -602,6 +602,8 @@ export function TopWorkspaceBar({
   showVoice = false,
   onRunSpaceDream,
   dreamTriggering = false,
+  dreamRulesOpen = false,
+  onToggleDreamRules,
   searching = false,
   ghost,
   companion,
@@ -626,6 +628,10 @@ export function TopWorkspaceBar({
   onRunSpaceDream?: () => void;
   /** True while a Memory Dream trigger request is in flight. */
   dreamTriggering?: boolean;
+  /** True while the Memory Dream rules popover is open. */
+  dreamRulesOpen?: boolean;
+  /** Toggles the Memory Dream rules popover anchored to its button. */
+  onToggleDreamRules?: (anchor: HTMLElement) => void;
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
@@ -901,6 +907,13 @@ export function TopWorkspaceBar({
         )}
       >
         {companion && <CompanionActions companion={companion} />}
+        {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onToggleDreamRules && (
+          <DreamFlowRulesButton
+            open={dreamRulesOpen}
+            variant="mobile-topbar"
+            onToggle={onToggleDreamRules}
+          />
+        )}
         {!ghost && !companion && conversationOpen && channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
           <DreamFlowRunButton
             channel={channel}
@@ -1480,6 +1493,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   showVoice = true,
   onRunSpaceDream,
   dreamTriggering = false,
+  dreamRulesOpen = false,
+  onToggleDreamRules,
   actions,
 }: {
   channel: ChannelSnapshot | null;
@@ -1503,6 +1518,10 @@ export const ChannelHeader = memo(function ChannelHeader({
   onRunSpaceDream?: () => void;
   /** True while a Memory Dream trigger request is in flight. */
   dreamTriggering?: boolean;
+  /** True while the Memory Dream rules popover is open. */
+  dreamRulesOpen?: boolean;
+  /** Toggles the Memory Dream rules popover anchored to its button. */
+  onToggleDreamRules?: (anchor: HTMLElement) => void;
   /** Controls of where the conversation is shown, such as closing it beside a page. */
   actions?: React.ReactNode;
 }) {
@@ -1593,6 +1612,12 @@ export const ChannelHeader = memo(function ChannelHeader({
       }
       actions={
         <>
+          {channel && isSpaceDreamChannel(channel) && onToggleDreamRules && (
+            <DreamFlowRulesButton
+              open={dreamRulesOpen}
+              onToggle={onToggleDreamRules}
+            />
+          )}
           {channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
             <DreamFlowRunButton
               channel={channel}

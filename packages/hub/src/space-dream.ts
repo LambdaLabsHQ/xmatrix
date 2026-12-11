@@ -6,6 +6,7 @@ import {
   RegistrationAccessError,
   renamedPageBody,
   SPACE_DREAM_OPEN_SCOPE,
+  SpaceControlError,
   type PagePrincipal,
   type SpaceDreamSnapshotPage,
 } from "@xmatrix/db";
@@ -34,6 +35,7 @@ import { runPrincipalOf } from "./run-principal";
 import {
   analyzeSpaceDreamEntropy,
   buildSpaceDreamFlowPrompt,
+  canManageSpaceDreamRules,
   countActiveDreamAgents,
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
@@ -42,16 +44,19 @@ import {
   mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
   parseSpaceDreamAnswer,
+  resolveSpaceDreamRulesPage,
+  SPACE_DREAM_BASELINE_PROMPT,
   SPACE_DREAM_MIN_INTERVAL_MS,
   SPACE_DREAM_RETRY_BACKOFF_MS,
   SPACE_DREAM_STALE_RUNNING_MS,
   spaceDreamChannelId,
   spaceDreamRequest,
   spaceDreamTreeHash,
+  withSpaceDreamRulesPageId,
   type SpaceDreamEntropyAnalysis,
 } from "./space-dream-policy";
 import { spaceLanguage } from "./space-language";
-import { getChannel, getSpace } from "./spaces";
+import { getChannel, getSpace, updateSpace } from "./spaces";
 import { launchConversationAgent, openConversation } from "./system-conversation";
 import { textTaskMachines } from "./text-task-machines";
 import type { Env } from "./types";
@@ -224,6 +229,12 @@ async function loadDreamContext(repo: PostgresPageRepository, spaceId: string, u
   return { pages, stored, readableIds, currentHash, entropy };
 }
 
+interface DreamSpaceSnapshot {
+  readonly ownerId?: unknown;
+  readonly metadata?: unknown;
+  readonly members?: ReadonlyArray<{ readonly userId?: unknown; readonly role?: unknown }>;
+}
+
 async function loadDreamFlowContext(
   env: Env,
   repo: PostgresPageRepository,
@@ -232,11 +243,17 @@ async function loadDreamFlowContext(
   nowMs: number,
 ) {
   const channelId = await resolveActiveSpaceDreamChannelId(env, spaceId);
-  const [context, channelState] = await Promise.all([
+  const [context, channelState, space] = await Promise.all([
     loadDreamContext(repo, spaceId, userId, nowMs),
     readDreamChannelState(env, spaceId, channelId, userId),
+    getSpace(env, {
+      spaceId,
+      principal: { kind: "user", id: userId },
+    }).catch(() => undefined) as Promise<DreamSpaceSnapshot | undefined>,
   ]);
-  return { ...context, channelId, channelState };
+  const rulesPage = resolveSpaceDreamRulesPage(space?.metadata, context.pages);
+  const canManageRules = canManageSpaceDreamRules(space, userId);
+  return { ...context, channelId, channelState, space, rulesPage, canManageRules };
 }
 
 /** Reads the Space's current Memory Dream status and Flow linkage, scoped to open readable pages. */
@@ -246,12 +263,16 @@ export async function readSpaceDream(
 ): Promise<SpaceDreamRead> {
   const repo = dreamPages(env);
   const nowMs = Date.now();
-  const { stored, readableIds, currentHash, entropy, channelId, channelState } =
+  const { stored, readableIds, currentHash, entropy, channelId, channelState, rulesPage, canManageRules } =
     await loadDreamFlowContext(env, repo, input.spaceId, input.userId, nowMs);
   const flowLink: SpaceDreamFlowLink = {
     channelId,
     channelExists: channelState.exists,
     activeAgentCount: channelState.activeAgentCount,
+    baselinePrompt: SPACE_DREAM_BASELINE_PROMPT,
+    rulesPageId: rulesPage?.pageId ?? null,
+    rulesPageTitle: rulesPage?.title ?? null,
+    canManageRules,
   };
 
   if (!stored.latest) {
@@ -300,7 +321,7 @@ export async function triggerSpaceDream(
 ): Promise<{ readonly started: boolean; readonly read: SpaceDreamRead }> {
   const repo = dreamPages(env);
   const nowMs = input.nowMs ?? Date.now();
-  const { pages, stored, readableIds, currentHash, entropy, channelId, channelState } =
+  const { pages, stored, readableIds, currentHash, entropy, channelId, channelState, space, rulesPage, canManageRules } =
     await loadDreamFlowContext(env, repo, input.spaceId, input.userId, nowMs);
 
   const lastCompleted = stored.latest?.state === "done" ? stored.latest : stored.earlierDone;
@@ -363,10 +384,6 @@ export async function triggerSpaceDream(
     userId: input.userId,
   });
 
-  const space = await getSpace(env, {
-    spaceId: input.spaceId,
-    principal: { kind: "user", id: input.userId },
-  }).catch(() => undefined) as { metadata?: unknown } | undefined;
   const language = spaceLanguage(space?.metadata);
   const nowIso = new Date(nowMs).toISOString();
   const dreamId = crypto.randomUUID();
@@ -378,6 +395,7 @@ export async function triggerSpaceDream(
     triggerKind: input.triggerKind,
     language,
     snapshotInput,
+    rulesPage,
   });
 
   // Verify an authorized online Agent can accept this Dream before appending a trigger block.
@@ -426,6 +444,10 @@ export async function triggerSpaceDream(
           channelId,
           channelExists: true,
           activeAgentCount: channelState.activeAgentCount,
+          baselinePrompt: SPACE_DREAM_BASELINE_PROMPT,
+          rulesPageId: rulesPage?.pageId ?? null,
+          rulesPageTitle: rulesPage?.title ?? null,
+          canManageRules,
         },
       };
     }
@@ -447,6 +469,7 @@ export async function triggerSpaceDream(
         triggerKind: input.triggerKind,
         metrics: entropy.metrics,
         language,
+        rulesPage,
       }),
     });
     if (!appendResp.ok) {
@@ -495,8 +518,85 @@ export async function triggerSpaceDream(
       channelId,
       channelExists: true,
       activeAgentCount: Math.max(1, channelState.activeAgentCount),
+      baselinePrompt: SPACE_DREAM_BASELINE_PROMPT,
+      rulesPageId: rulesPage?.pageId ?? null,
+      rulesPageTitle: rulesPage?.title ?? null,
+      canManageRules,
     },
   };
+}
+
+/**
+ * Sets or clears the Space's open Memory Page holding additive custom Memory Dream rules.
+ * Enforces Space owner/admin authorization via `updateSpace` and rejects `restricted` pages
+ * so open Memory Dream never crosses the privacy boundary.
+ */
+export async function setSpaceDreamRulesPage(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly userId: string;
+    readonly pageId: string | null;
+  },
+): Promise<SpaceDreamRead> {
+  const repo = dreamPages(env);
+  const principal: PagePrincipal = { kind: "user", id: input.userId };
+  const normalizedPageId = typeof input.pageId === "string" && input.pageId.trim()
+    ? input.pageId.trim()
+    : null;
+
+  if (normalizedPageId) {
+    const { page } = await repo.read({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      pageId: normalizedPageId,
+      principal,
+    });
+    if (page.accessMode !== "open") {
+      throw new PageControlError(
+        "dream_rules_must_be_open",
+        403,
+        "Memory Dream custom rules must be an open Memory page.",
+      );
+    }
+  }
+
+  try {
+    const space = await getSpace(env, {
+      spaceId: input.spaceId,
+      principal: { kind: "user", id: input.userId },
+    }) as DreamSpaceSnapshot;
+    const nextMetadata = withSpaceDreamRulesPageId(space.metadata, normalizedPageId);
+    await updateSpace(env, {
+      commandId: `space-dream-rules:${crypto.randomUUID()}`,
+      actorUserId: input.userId,
+      at: new Date().toISOString(),
+      spaceId: input.spaceId,
+      metadata: nextMetadata,
+    });
+  } catch (error) {
+    if (error instanceof SpaceControlError) {
+      throw new PageControlError(error.code, error.status, error.message);
+    }
+    throw error;
+  }
+
+  if (normalizedPageId) {
+    const channelId = await resolveActiveSpaceDreamChannelId(env, input.spaceId);
+    const channelState = await readDreamChannelState(env, input.spaceId, channelId, input.userId);
+    if (channelState.exists) {
+      await repo.link({
+        requestId: crypto.randomUUID(),
+        spaceId: input.spaceId,
+        principal,
+        conversationId: channelId,
+        pageId: normalizedPageId,
+        source: "manual",
+      }).catch(() => undefined);
+    }
+  }
+
+  return readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId });
 }
 
 /** Handles the completed text-task answer from a Space Machine running Memory Dream. */
