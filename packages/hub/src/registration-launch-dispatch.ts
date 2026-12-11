@@ -1,4 +1,5 @@
 import { recordCommandResult } from "./command-result";
+import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -6,12 +7,13 @@ import { registrationLaunchContextReader, registrationLaunchPreviewContextReader
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
 import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
-import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
+import type { AutoLaunchTags, HarnessTooOld, LaunchReusePolicy, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
 import {
   PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository,
   PostgresSpacePlacementDirectory, PostgresRuntimeRepository, RegistrationAccessError, type AuthorityDatabase,
   PostgresFirstMessageLaunchChoiceRepository, PostgresMessageAskRepository, PostgresMessageRepository, MACHINE_OFFLINE_REST_REASON,
+  type ReusableChannelInstanceMatch, type ReusableInstanceTarget, type ReusableMessageSelection,
 } from "@xmatrix/db";
 import { postgresProductMessage } from "./postgres-message-authority";
 import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
@@ -680,6 +682,23 @@ export async function readFirstMessageBody(env: Env, input: { channelId: string;
   return { body: message.body, authorKind: from?.kind === "agent" ? "agent" as const : "user" as const };
 }
 
+/** Hub-side lookup for an existing eligible live or resting Agent Instance in a Channel. */
+export async function findReusableChannelInstance(env: Env, input: {
+  commandId: string;
+  channelId: string;
+  policy: LaunchReusePolicy;
+  target?: ReusableInstanceTarget;
+  tags?: AutoLaunchTags;
+  excludeInstanceIds?: ReadonlySet<string>;
+}): Promise<ReusableChannelInstanceMatch | undefined> {
+  const { repository } = await channelLaunchRepository({
+    ...runtimePlacement(env),
+    commandId: input.commandId,
+    channelId: input.channelId,
+  });
+  return repository.findReusableInstance(input);
+}
+
 /** Hub-side caller for any-input launches; wakes the daemon after the durable prepare. */
 export async function dispatchRegistrationInput(input: RegistrationInputRequest & {
   env: Env;
@@ -831,6 +850,7 @@ export interface PreparedMessageLaunch {
 interface MessageLaunchResult {
   selectionCount?: number; shardId?: string;
   prepared?: PreparedMessageLaunch[];
+  reused?: ReusableMessageSelection[];
   rejected?: MessageLaunchRejection[];
 }
 
@@ -852,11 +872,42 @@ function launchFromMessage(input: MessageLaunch): Promise<MessageLaunchResult> {
       channelId: input.channelId, sourceMessageId: messageId, invocationId: input.commandId }) });
 }
 
+/** Reads the committed product message envelope once for targeted live reuse delivery. */
+async function readCommittedMessageForReuse(env: Env, input: {
+  channelId: string;
+  messageId: string;
+  actorUserId: string;
+  commandId: string;
+}): Promise<{ sequence: number; from: Record<string, unknown>; sentAt: string } | undefined> {
+  const { database, directory } = runtimePlacement(env);
+  const { placement } = await channelLaunchRepository({
+    database,
+    directory,
+    commandId: `${input.commandId}:reuse-read`.slice(0, 200),
+    channelId: input.channelId,
+  });
+  const page = await new PostgresMessageRepository(database).history({
+    requestId: `${input.commandId}:reuse-read`.slice(0, 200),
+    spaceId: placement.spaceId,
+    principal: { kind: "user", id: input.actorUserId },
+    channelId: input.channelId,
+    limit: 25,
+  });
+  const found = page.messages.map(postgresProductMessage).find(item => item.messageId === input.messageId);
+  if (!found || typeof found.sequence !== "number" || !found.from || typeof found.from !== "object") return undefined;
+  return {
+    sequence: found.sequence,
+    from: found.from as Record<string, unknown>,
+    sentAt: typeof found.sentAt === "string" ? found.sentAt : new Date().toISOString(),
+  };
+}
+
 /** One registration dispatch from a stored message, then the daemon wake for
- * whatever it prepared. */
+ * whatever it prepared, plus targeted delivery/wake for any reused instances. */
 async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLaunchDependencies) {
   const result = await (dependencies.launch ?? launchFromMessage)(input);
   const prepared = Array.isArray(result.prepared) ? result.prepared.filter(item => typeof item.launchId === "string") : [];
+  const reused = Array.isArray(result.reused) ? result.reused : [];
   if (prepared.length) {
     await dispatchPreparedAgentLaunches({
       env: input.env,
@@ -864,7 +915,60 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
       ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
     });
   }
-  return { prepared, selectionCount: Number(result.selectionCount) || 0,
+  if (reused.length) {
+    await recordCommandResult(input.env, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      key: "reuse",
+      entry: {
+        reusedInstances: reused.map(entry => ({
+          sourceMention: entry.sourceMention,
+          instanceId: entry.instanceId,
+          agentName: entry.agentName,
+          ...(entry.harness ? { harness: entry.harness } : {}),
+          channelInstanceId: String(entry.channelInstanceId),
+          mode: entry.mode,
+        })),
+      },
+    }).catch((error: unknown) => console.warn("Reused instance result was not recorded", {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    const hasLive = reused.some(entry => entry.mode === "live");
+    const envelope = hasLive
+      ? await readCommittedMessageForReuse(input.env, {
+          channelId: input.channelId,
+          messageId: input.messageId,
+          actorUserId: input.actorUserId,
+          commandId: input.commandId,
+        }).catch(() => undefined)
+      : undefined;
+    for (const entry of reused) {
+      if (entry.mode === "live" && envelope) {
+        const { delivered } = await deliverTargetedAgentWorkMessage(input.env, {
+          channelId: input.channelId,
+          messageId: input.messageId,
+          sequence: envelope.sequence,
+          body: input.body,
+          from: envelope.from,
+          sentAt: envelope.sentAt,
+          instanceId: entry.instanceId,
+          ownerUserId: entry.ownerUserId,
+        });
+        if (delivered) continue;
+      }
+      await wakeRestingInstances(input.env, {
+        commandId: `reuse-wake:${input.messageId}:${entry.selectionIndex}`.slice(0, 200),
+        channelId: input.channelId,
+        sourceMessageId: input.messageId,
+        targetInstanceId: entry.instanceId,
+        prompt: input.body,
+        actorUserId: input.actorUserId,
+      });
+    }
+  }
+  return { prepared, reused, selectionCount: Number(result.selectionCount) || 0,
     rejected: Array.isArray(result.rejected) ? result.rejected : [] };
 }
 

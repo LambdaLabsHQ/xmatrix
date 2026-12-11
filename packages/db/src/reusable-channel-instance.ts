@@ -1,0 +1,328 @@
+import {
+  TERMINAL_RUN_STATUS_SQL,
+  canonicalRegistrationHarness,
+  repoSummonReference,
+  type AutoLaunchTags,
+  type LaunchReusePolicy,
+} from "@xmatrix/protocol";
+
+export interface ReusableInstanceCandidateRow {
+  readonly instanceId: string;
+  readonly runId: string;
+  readonly channelInstanceId: number;
+  readonly instanceStatus: string;
+  readonly restState: string | null;
+  readonly updatedAtMs: number;
+  readonly ownerUserId: string;
+  readonly machineId: string | null;
+  readonly harness: string | null;
+  readonly agentName: string;
+  readonly workspaceCanonicalCwd: string | null;
+  readonly repo: string | null;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly bindingSpaceId: string | null;
+  readonly grantState: string | null;
+  readonly policyState: string | null;
+  readonly hasActiveExec: boolean;
+  readonly lastCompletedMs: number | null;
+  readonly isLiveEligible: boolean;
+  readonly isRestingEligible: boolean;
+}
+
+export interface ReusableInstanceTarget {
+  readonly harness?: string;
+  readonly machineId?: string;
+  readonly ownerUserId?: string;
+}
+
+export interface ReusableChannelInstanceMatch {
+  readonly mode: "live" | "resting";
+  readonly instanceId: string;
+  readonly runId: string;
+  readonly ownerUserId: string;
+  readonly harness: string | null;
+  readonly agentName: string;
+  readonly channelInstanceId: number;
+}
+
+export const REUSABLE_CHANNEL_INSTANCES_SQL = `SELECT
+  i.instance_id,
+  i.run_id,
+  i.channel_instance_id,
+  i.status AS instance_status,
+  i.rest_state,
+  floor(extract(epoch from i.updated_at) * 1000)::bigint AS updated_at_ms,
+  i.presentation_json,
+  r.owner_user_id,
+  r.workspace_machine_id,
+  r.workspace_canonical_cwd,
+  r.metadata_json,
+  b.space_id AS binding_space_id,
+  b.machine_id,
+  b.harness,
+  b.requested_json,
+  reg.display_name,
+  acc.grant_state,
+  acc.policy_state,
+  COALESCE(exec_stats.has_active_exec, FALSE) AS has_active_exec,
+  exec_stats.last_completed_ms,
+  (
+    i.status IN ('online','idle','busy')
+    AND NULLIF(i.presentation_json->>'offlineReason', '') IS NULL
+    AND r.status IN ('starting','running')
+    AND r.metadata_json->'stopRequest' IS NULL
+    AND r.metadata_json->'executionCancellation' IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM data.registration_stop_intents s
+      WHERE s.run_id = r.run_id AND s.state = 'pending'
+    )
+  ) AS is_live_eligible,
+  (
+    i.status = 'offline'
+    AND i.rest_state IN ('sleeping','interrupted')
+    AND r.status IN (${TERMINAL_RUN_STATUS_SQL})
+    AND NOT EXISTS (
+      SELECT 1 FROM data.agent_reborn_intents intent
+      WHERE intent.source_instance_id = i.instance_id AND intent.state IN ('waiting','prepared')
+    )
+  ) AS is_resting_eligible
+FROM data.instances i
+JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
+LEFT JOIN data.run_agent_registrations b ON b.run_id = r.run_id
+LEFT JOIN data.space_agent_registrations reg
+  ON reg.space_id = b.space_id AND reg.owner_user_id = b.owner_user_id
+  AND reg.machine_id = b.machine_id AND reg.harness = b.harness
+LEFT JOIN data.space_agent_registration_access acc
+  ON acc.space_id = b.space_id AND acc.owner_user_id = b.owner_user_id
+  AND acc.machine_id = b.machine_id AND acc.harness = b.harness
+LEFT JOIN LATERAL (
+  SELECT
+    BOOL_OR(e.state IN ('accepted','running')) AS has_active_exec,
+    MAX(e.finished_at_millis) FILTER (WHERE e.state = 'completed') AS last_completed_ms
+  FROM data.agent_message_executions e
+  WHERE e.run_id = i.run_id
+) exec_stats ON TRUE
+WHERE i.channel_id = $1
+  AND (
+    (
+      i.status IN ('online','idle','busy')
+      AND NULLIF(i.presentation_json->>'offlineReason', '') IS NULL
+      AND r.status IN ('starting','running')
+      AND r.metadata_json->'stopRequest' IS NULL
+      AND r.metadata_json->'executionCancellation' IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM data.registration_stop_intents s
+        WHERE s.run_id = r.run_id AND s.state = 'pending'
+      )
+    )
+    OR (
+      i.status = 'offline'
+      AND i.rest_state IN ('sleeping','interrupted')
+      AND r.status IN (${TERMINAL_RUN_STATUS_SQL})
+      AND NOT EXISTS (
+        SELECT 1 FROM data.agent_reborn_intents intent
+        WHERE intent.source_instance_id = i.instance_id AND intent.state IN ('waiting','prepared')
+      )
+    )
+  )
+ORDER BY i.updated_at DESC, i.channel_instance_id DESC
+LIMIT 64`;
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return null;
+}
+
+function normalizedRepo(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const raw = value.startsWith("repo:") ? value.slice("repo:".length) : value;
+  const ref = repoSummonReference(raw) ?? raw.trim();
+  return ref ? ref.toLowerCase() : null;
+}
+
+/** Parses one SQL row from {@link REUSABLE_CHANNEL_INSTANCES_SQL} into a typed candidate. */
+export function parseReusableInstanceRow(raw: Record<string, unknown>): ReusableInstanceCandidateRow | null {
+  const instanceId = firstNonEmptyString(raw.instance_id);
+  const runId = firstNonEmptyString(raw.run_id);
+  const ownerUserId = firstNonEmptyString(raw.owner_user_id);
+  if (!instanceId || !runId || !ownerUserId) return null;
+  const presentation = recordOf(raw.presentation_json);
+  const metadata = recordOf(raw.metadata_json);
+  const launchConditions = recordOf(metadata?.launchConditions);
+  const requested = recordOf(raw.requested_json);
+  const harness = firstNonEmptyString(raw.harness, metadata?.harness);
+  const agentName = firstNonEmptyString(raw.display_name, metadata?.agentName, harness) ?? instanceId;
+  const machineId = firstNonEmptyString(raw.machine_id, raw.workspace_machine_id);
+  const repo = firstNonEmptyString(
+    presentation?.repo,
+    metadata?.repo,
+    launchConditions?.repo,
+    requested?.repo,
+    typeof requested?.workspaceReference === "string" && requested.workspaceReference.startsWith("repo:")
+      ? requested.workspaceReference
+      : undefined,
+  );
+  const model = firstNonEmptyString(
+    presentation?.model,
+    metadata?.model,
+    launchConditions?.model,
+    requested?.model,
+  );
+  const effort = firstNonEmptyString(
+    presentation?.effort,
+    metadata?.effort,
+    launchConditions?.effort,
+    requested?.effort,
+  );
+  const channelInstanceId = Number(raw.channel_instance_id);
+  const updatedAtMs = Number(raw.updated_at_ms);
+  const lastCompletedMs = raw.last_completed_ms === null || raw.last_completed_ms === undefined
+    ? null
+    : Number(raw.last_completed_ms);
+  return {
+    instanceId,
+    runId,
+    channelInstanceId: Number.isSafeInteger(channelInstanceId) && channelInstanceId > 0 ? channelInstanceId : 1,
+    instanceStatus: String(raw.instance_status ?? "offline"),
+    restState: firstNonEmptyString(raw.rest_state),
+    updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
+    ownerUserId,
+    machineId,
+    harness,
+    agentName,
+    workspaceCanonicalCwd: firstNonEmptyString(raw.workspace_canonical_cwd),
+    repo,
+    model,
+    effort,
+    bindingSpaceId: firstNonEmptyString(raw.binding_space_id),
+    grantState: firstNonEmptyString(raw.grant_state),
+    policyState: firstNonEmptyString(raw.policy_state),
+    hasActiveExec: raw.has_active_exec === true,
+    lastCompletedMs: lastCompletedMs !== null && Number.isFinite(lastCompletedMs) ? lastCompletedMs : null,
+    isLiveEligible: raw.is_live_eligible === true,
+    isRestingEligible: raw.is_resting_eligible === true,
+  };
+}
+
+/**
+ * Pure reuse selection for `reuse:idle` / `reuse:any` (and `@auto?` / `@<harness>?` sugar).
+ *
+ * Ranks matching authorized Channel instances:
+ *  0. live & idle (no active execution)
+ *  1. resting (`sleeping` / `interrupted`)
+ *  2. live & busy (only under `policy === "any"`)
+ *
+ * Fails closed whenever an explicit target or launch condition (`harness`,
+ * `machine`, `repo`, `pwd`, `model`, `effort`) is not satisfied.
+ */
+export function selectReusableChannelInstance(
+  rows: readonly ReusableInstanceCandidateRow[],
+  criteria: {
+    readonly policy: LaunchReusePolicy;
+    readonly target?: ReusableInstanceTarget;
+    readonly tags?: AutoLaunchTags;
+    readonly excludeInstanceIds?: ReadonlySet<string>;
+    readonly machineMatches?: (ownerUserId: string, machineId: string) => boolean;
+  },
+): ReusableChannelInstanceMatch | undefined {
+  const targetHarness = (() => {
+    const raw = criteria.target?.harness ?? criteria.tags?.harness;
+    if (!raw) return undefined;
+    try {
+      return canonicalRegistrationHarness(raw);
+    } catch {
+      return raw.trim().toLowerCase();
+    }
+  })();
+  const requestedRepo = normalizedRepo(criteria.tags?.repo);
+  const requestedPwd = criteria.tags?.pwd?.trim();
+  const requestedModel = criteria.tags?.model?.trim().toLowerCase();
+  const requestedEffort = criteria.tags?.effort?.trim().toLowerCase();
+
+  const ranked: Array<{
+    rank: number;
+    mode: "live" | "resting";
+    row: ReusableInstanceCandidateRow;
+  }> = [];
+
+  for (const row of rows) {
+    if (criteria.excludeInstanceIds?.has(row.instanceId)) continue;
+    // Registration-backed instances must still hold active grant & enabled policy.
+    if (row.bindingSpaceId !== null && (row.grantState !== "active" || row.policyState !== "enabled")) {
+      continue;
+    }
+    if (criteria.target?.ownerUserId && row.ownerUserId !== criteria.target.ownerUserId) continue;
+    if (criteria.target?.machineId && row.machineId !== criteria.target.machineId) continue;
+    if (targetHarness) {
+      const rowHarness = row.harness?.trim().toLowerCase();
+      if (!rowHarness || rowHarness !== targetHarness) continue;
+    }
+    if (criteria.tags?.machine) {
+      if (!row.machineId) continue;
+      if (criteria.machineMatches) {
+        if (!criteria.machineMatches(row.ownerUserId, row.machineId)) continue;
+      } else if (row.machineId !== criteria.tags.machine) {
+        continue;
+      }
+    }
+    if (requestedRepo) {
+      if (normalizedRepo(row.repo) !== requestedRepo) continue;
+    }
+    if (requestedPwd) {
+      if (!row.workspaceCanonicalCwd || row.workspaceCanonicalCwd !== requestedPwd) continue;
+    }
+    if (requestedModel) {
+      if (!row.model || row.model.trim().toLowerCase() !== requestedModel) continue;
+    }
+    if (requestedEffort) {
+      if (!row.effort || row.effort.trim().toLowerCase() !== requestedEffort) continue;
+    }
+
+    const isLiveIdle = row.isLiveEligible &&
+      (row.instanceStatus === "online" || row.instanceStatus === "idle") &&
+      !row.hasActiveExec;
+    const isResting = row.isRestingEligible;
+    const isLiveBusy = row.isLiveEligible && !isLiveIdle;
+
+    if (isLiveIdle) {
+      ranked.push({ rank: 0, mode: "live", row });
+    } else if (isResting) {
+      ranked.push({ rank: 1, mode: "resting", row });
+    } else if (criteria.policy === "any" && isLiveBusy) {
+      ranked.push({ rank: 2, mode: "live", row });
+    }
+  }
+
+  if (ranked.length === 0) return undefined;
+  ranked.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    const aDone = a.row.lastCompletedMs ?? -1;
+    const bDone = b.row.lastCompletedMs ?? -1;
+    if (aDone !== bDone) return bDone - aDone;
+    if (a.row.updatedAtMs !== b.row.updatedAtMs) return b.row.updatedAtMs - a.row.updatedAtMs;
+    return b.row.channelInstanceId - a.row.channelInstanceId;
+  });
+
+  const best = ranked[0]!;
+  return {
+    mode: best.mode,
+    instanceId: best.row.instanceId,
+    runId: best.row.runId,
+    ownerUserId: best.row.ownerUserId,
+    harness: best.row.harness,
+    agentName: best.row.agentName,
+    channelInstanceId: best.row.channelInstanceId,
+  };
+}

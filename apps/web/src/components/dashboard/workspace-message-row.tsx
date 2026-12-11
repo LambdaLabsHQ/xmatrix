@@ -598,6 +598,7 @@ export const MessageRow = memo(function MessageRow({
     mentionReadStatuses: message.mentionReadStatuses,
     commandNotices: message.commandNotices,
     interruptedInstances: message.interruptedInstances,
+    reusedInstances: message.reusedInstances,
     nornDelivery,
     launches: agentLaunches,
     stops: agentStops,
@@ -611,7 +612,7 @@ export const MessageRow = memo(function MessageRow({
     onRunCommand,
   }), [
     message.mentionReadStatuses, message.sequence, agentLaunches, agentStops, stopReceiptsLoaded, invocationRejections,
-    message.commandNotices, message.interruptedInstances, continuationInvocations, messageTargetEvidence,
+    message.commandNotices, message.interruptedInstances, message.reusedInstances, continuationInvocations, messageTargetEvidence,
     launchStatusUnavailable, onRetryAgentLaunch, onLaunchAnyway, onRunCommand, contextOnly, displayBody, nonOperationalRanges, nornDelivery,
     message.editedAt, message.own, message.messageId, message.body, message.sentAt,
   ]);

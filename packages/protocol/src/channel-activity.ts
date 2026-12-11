@@ -450,6 +450,17 @@ export interface CommandResultInterrupt {
   at: string;
 }
 
+/** One existing Agent Instance reused by a `reuse:` / `@target?` summon instead of launching a new one. */
+export interface CommandResultReusedInstance {
+  sourceMention: string;
+  instanceId: string;
+  agentName: string;
+  harness?: string;
+  channelInstanceId?: string;
+  mode: "live" | "resting";
+  at: string;
+}
+
 /**
  * What a command came to, recorded on the message that wrote it rather than
  * posted as another message: the answer belongs to the command, and a reader
@@ -463,6 +474,8 @@ export interface CommandResult {
   interrupts?: CommandResultInterrupt[];
   /** App connector command receipts owned by this invocation message. */
   connectorReceipts?: CommandResultConnectorReceipt[];
+  /** Existing Instances reused by a `reuse:idle` / `reuse:any` / `@target?` summon. */
+  reusedInstances?: CommandResultReusedInstance[];
 }
 
 /** The merged result the Hub recorded for this message's command, if any. */
@@ -476,7 +489,7 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
     result = mergeCommandResult(result,
       typeof annotation.id === "string" ? annotation.id : "", annotation.payload);
   }
-  return result.controls || result.notes?.length || result.interrupts?.length || result.connectorReceipts?.length
+  return result.controls || result.notes?.length || result.interrupts?.length || result.connectorReceipts?.length || result.reusedInstances?.length
     ? result : undefined;
 }
 
@@ -513,6 +526,16 @@ export function mergeCommandResults(held: CommandResult | undefined, incoming: C
     }
     result.connectorReceipts = [...receipts.values()]
       .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+  }
+  if (held?.reusedInstances || incoming.reusedInstances) {
+    const reused = new Map<string, CommandResultReusedInstance>();
+    for (const item of [...(held?.reusedInstances ?? []), ...(incoming.reusedInstances ?? [])]) {
+      const key = `${item.sourceMention}\0${item.instanceId}`;
+      const prior = reused.get(key);
+      if (!prior || item.at >= prior.at) reused.set(key, item);
+    }
+    result.reusedInstances = [...reused.values()]
+      .sort((a, b) => a.at.localeCompare(b.at) || a.instanceId.localeCompare(b.instanceId));
   }
   return result;
 }
@@ -598,6 +621,35 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     : [];
   const combinedReceipts = singleReceipt ? [singleReceipt, ...receiptList] : receiptList;
   if (combinedReceipts.length) next.connectorReceipts = combinedReceipts;
+  if (Array.isArray(value.reusedInstances)) {
+    const reusedInstances: CommandResultReusedInstance[] = [];
+    for (const raw of value.reusedInstances) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const entry = raw as Record<string, unknown>;
+      const sourceMention = typeof entry.sourceMention === "string" ? entry.sourceMention.trim() : "";
+      const instanceId = typeof entry.instanceId === "string" ? entry.instanceId.trim() : "";
+      const agentName = typeof entry.agentName === "string" ? entry.agentName.trim() : "";
+      const at = typeof entry.at === "string" ? entry.at.trim() : "";
+      const mode = entry.mode === "live" || entry.mode === "resting" ? entry.mode : undefined;
+      const harness = typeof entry.harness === "string" && entry.harness.trim().length > 0 && entry.harness.trim().length <= 80
+        ? entry.harness.trim() : undefined;
+      const ordinal = typeof entry.channelInstanceId === "string" ? entry.channelInstanceId.trim()
+        : typeof entry.channelInstanceId === "number" && Number.isSafeInteger(entry.channelInstanceId) && entry.channelInstanceId >= 1
+          ? String(entry.channelInstanceId) : "";
+      if (!sourceMention || sourceMention.length > 400 || !instanceId || instanceId.length > 200 ||
+          !agentName || agentName.length > 160 || !at || !mode) continue;
+      reusedInstances.push({
+        sourceMention,
+        instanceId,
+        agentName,
+        ...(harness ? { harness } : {}),
+        ...(ordinal && /^[1-9]\d*$/u.test(ordinal) ? { channelInstanceId: ordinal } : {}),
+        mode,
+        at,
+      });
+    }
+    if (reusedInstances.length) next.reusedInstances = reusedInstances;
+  }
   return mergeCommandResults(result, next);
 }
 
