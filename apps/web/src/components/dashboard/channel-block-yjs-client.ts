@@ -126,10 +126,11 @@ function locateXmlTextOffset(
 }
 
 /**
- * Records a recovery operation's exact `Y.RelativePosition` anchor bounds and
- * inserted text inside the SAME `Y.Doc` (`Y.Map("xmatrix_recovery_ops")`).
- * Call inside the same `doc.transact(...)` as the text insertion so the text
- * and its `recoveryOpId` travel atomically in ONE single Yjs `SYNC` frame!
+ * Records a recovery operation's exact `Y.RelativePosition` anchor bounds,
+ * inserted text, and exact deleted CRDT item ranges (`tr.deleteSet`) inside the
+ * SAME `Y.Doc` (`Y.Map("xmatrix_recovery_ops")`). Call inside the same
+ * `doc.transact((tr) => ...)` as the edit so inserts, deletes, and `recoveryOpId`
+ * travel atomically in ONE single Yjs `SYNC` frame (#118-1, #152)!
  */
 export function recordYjsRecoveryOp(
   doc: Y.Doc,
@@ -138,6 +139,7 @@ export function recordYjsRecoveryOp(
   fromOffset: number,
   toOffset: number,
   text: string,
+  transaction?: Y.Transaction | null,
 ): boolean {
   if (!opId || !text || toOffset <= fromOffset) return false;
   const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
@@ -149,10 +151,20 @@ export function recordYjsRecoveryOp(
   const endRel = Y.encodeRelativePosition(
     Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
   );
+  const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
+  const deletedIds: Array<[number, number, number]> = [];
+  if (activeTx?.deleteSet?.clients) {
+    activeTx.deleteSet.clients.forEach((items, client) => {
+      for (const item of items) {
+        if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
+      }
+    });
+  }
   doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
     startRel: Array.from(startRel),
     endRel: Array.from(endRel),
     text,
+    deletedIds,
   });
   return true;
 }

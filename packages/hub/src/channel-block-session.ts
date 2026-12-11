@@ -112,6 +112,8 @@ export interface ChannelBlockPendingFlushRecoveryOps {
   readonly opIds: readonly string[];
 }
 
+export type YjsDeletedIdTuple = readonly [client: number, clock: number, len: number];
+
 export interface ChannelBlockPersistedRevokedAnchorCandidate {
   readonly idKey: string;
   readonly client: number;
@@ -120,6 +122,7 @@ export interface ChannelBlockPersistedRevokedAnchorCandidate {
   readonly startBytes: readonly number[];
   readonly endBytes: readonly number[];
   readonly text: string;
+  readonly deletedIds?: readonly YjsDeletedIdTuple[];
 }
 
 export interface ChannelBlockPersistedState {
@@ -382,6 +385,7 @@ interface IncomingRevokedRecoveryAnchor {
   readonly startBytes: Uint8Array;
   readonly endBytes: Uint8Array;
   readonly text: string;
+  readonly deletedIds?: readonly YjsDeletedIdTuple[];
 }
 
 interface DecodedRecoveryAnchorCandidate {
@@ -392,6 +396,25 @@ interface DecodedRecoveryAnchorCandidate {
   readonly startBytes: Uint8Array;
   readonly endBytes: Uint8Array;
   readonly text: string;
+  readonly deletedIds?: readonly YjsDeletedIdTuple[];
+}
+
+function parseDeletedIdTuples(raw: unknown): readonly YjsDeletedIdTuple[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: YjsDeletedIdTuple[] = [];
+  for (const entry of raw) {
+    if (
+      Array.isArray(entry)
+      && entry.length === 3
+      && typeof entry[0] === "number"
+      && typeof entry[1] === "number"
+      && typeof entry[2] === "number"
+      && entry[2] > 0
+    ) {
+      out.push([entry[0], entry[1], entry[2]]);
+    }
+  }
+  return out;
 }
 
 function peekSyncFrameRawUpdate(decoder: decoding.Decoder): Uint8Array | null {
@@ -428,11 +451,18 @@ function decodeRecoveryAnchorCandidates(
         : null;
       for (const rawValue of item.content.arr) {
         if (typeof rawValue !== "object" || rawValue === null) continue;
-        const rec = rawValue as { startRel?: unknown; endRel?: unknown; text?: unknown; revoked?: unknown };
+        const rec = rawValue as {
+          startRel?: unknown;
+          endRel?: unknown;
+          text?: unknown;
+          revoked?: unknown;
+          deletedIds?: unknown;
+        };
         if (rec.revoked === true || typeof rec.text !== "string" || rec.text.length === 0) continue;
         const startBytes = toUint8Array(rec.startRel);
         const endBytes = toUint8Array(rec.endRel);
         if (!startBytes || !endBytes) continue;
+        const deletedIds = parseDeletedIdTuples(rec.deletedIds);
         out.push({
           idKey: `${item.id.client}:${item.id.clock}`,
           client: item.id.client,
@@ -441,6 +471,7 @@ function decodeRecoveryAnchorCandidates(
           startBytes,
           endBytes,
           text: rec.text,
+          ...(deletedIds !== undefined ? { deletedIds } : {}),
         });
       }
     }
@@ -461,7 +492,13 @@ function resolveIncomingRevokedAnchors(
   for (const c of candidates) {
     if (c.directOpId !== null) {
       if (revokedOpIds.has(c.directOpId)) {
-        matches.push({ opId: c.directOpId, startBytes: c.startBytes, endBytes: c.endBytes, text: c.text });
+        matches.push({
+          opId: c.directOpId,
+          startBytes: c.startBytes,
+          endBytes: c.endBytes,
+          text: c.text,
+          ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
+        });
       }
     } else {
       unresolvedById.set(c.idKey, c);
@@ -486,6 +523,7 @@ function resolveIncomingRevokedAnchors(
                 startBytes: found.startBytes,
                 endBytes: found.endBytes,
                 text: found.text,
+                ...(found.deletedIds !== undefined ? { deletedIds: found.deletedIds } : {}),
               });
               unresolvedById.delete(`${cur.id.client}:${cur.id.clock}`);
             }
@@ -553,15 +591,82 @@ function lookupSavedDeletedSlice(
   return null;
 }
 
+function intersectDeletedSliceWithExplicitIds(
+  client: number,
+  clock: number,
+  length: number,
+  explicitDeletedRanges: readonly YjsDeletedIdTuple[],
+): Array<{ readonly clock: number; readonly length: number }> {
+  const itemEnd = clock + length - 1;
+  const overlaps: Array<{ readonly clock: number; readonly length: number }> = [];
+  for (const [delClient, delClock, delLen] of explicitDeletedRanges) {
+    if (delClient !== client) continue;
+    const ovStart = Math.max(clock, delClock);
+    const ovEnd = Math.min(itemEnd, delClock + delLen - 1);
+    if (ovStart <= ovEnd) {
+      overlaps.push({ clock: ovStart, length: ovEnd - ovStart + 1 });
+    }
+  }
+  overlaps.sort((a, b) => a.clock - b.clock);
+  return overlaps;
+}
+
+function itemMatchesIdentityRanges(
+  item: YjsTextItemNode,
+  ranges: ReadonlyArray<{ readonly client: number; readonly minClock: number; readonly maxClock: number }>,
+): boolean {
+  const itemEnd = item.id.clock + item.length - 1;
+  for (const r of ranges) {
+    if (item.id.client === r.client && item.id.clock <= r.maxClock && itemEnd >= r.minClock) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Restores any pre-existing content deleted by a revoked recovery replacement (both
- * in-place `Y.XmlText` delete+insert AND `y-prosemirror` paragraph-level `replaceWith`!)
- * while preserving any legitimate concurrent edits that arrived in the same batch (#149).
+ * Restores ONLY pre-existing content deleted by a revoked recovery replacement (both
+ * in-place `Y.XmlText` delete+insert AND `y-prosemirror` paragraph-level `replaceWith`),
+ * leaving any independent user deletions in the same merged sync frame intact (#149, #152):
+ *  - When the revoked anchor carries explicit `deletedIds` (captured from `tr.deleteSet`),
+ *    ONLY those exact CRDT `(client, clock, len)` slices are restored (even if the user
+ *    deleted an adjacent character right next to the replacement!).
+ *  - For legacy/raw Yjs updates omitting `deletedIds`, ONLY deleted pre-existing items
+ *    contiguous with the excised recovery items (no live item separating them) are restored,
+ *    preserving independent deletions elsewhere in the block (e.g. `bc->xy` + delete `e` -> `abcd`).
  */
 function restorePreExistingContentDeletedByRevokedOp(
   fragment: Y.XmlFragment,
   snapshot: PreSyncFragmentSnapshot,
+  excisedAnchors: readonly IncomingRevokedRecoveryAnchor[],
 ): boolean {
+  const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
+  const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
+  let hasLegacyAnchor = false;
+  for (const anchor of excisedAnchors) {
+    if (anchor.deletedIds !== undefined) {
+      for (const tuple of anchor.deletedIds) explicitDeletedRanges.push(tuple);
+    } else {
+      hasLegacyAnchor = true;
+      try {
+        const sRel = Y.decodeRelativePosition(anchor.startBytes);
+        const eRel = Y.decodeRelativePosition(anchor.endBytes);
+        if (sRel.item && eRel.item && sRel.item.client === eRel.item.client && eRel.item.clock >= sRel.item.clock) {
+          legacyIdentityRanges.push({
+            client: sRel.item.client,
+            minClock: sRel.item.clock,
+            maxClock: eRel.item.clock,
+          });
+        }
+      } catch {
+        // Malformed relative anchor — skip identity range.
+      }
+    }
+  }
+  if (explicitDeletedRanges.length === 0 && !hasLegacyAnchor) {
+    return false;
+  }
+
   const liveNodesAfter: Y.XmlText[] = [];
   collectYjsXmlTextNodes(fragment, liveNodesAfter);
   const liveNodeSet = new Set<Y.XmlText>(liveNodesAfter);
@@ -582,19 +687,64 @@ function restorePreExistingContentDeletedByRevokedOp(
   for (const node of snapshot.nodes) {
     const savedRanges = snapshot.rangesByNode.get(node);
     if (!savedRanges || savedRanges.length === 0) continue;
-    const insertions: Array<{ readonly offset: number; readonly str: string }> = [];
+    const items: YjsTextItemNode[] = [];
+    const offsets: number[] = [];
     let cur = firstYjsTextItem(node);
     let offset = 0;
     while (cur) {
-      if (cur.deleted) {
-        const deletedStr = lookupSavedDeletedSlice(savedRanges, cur.id.client, cur.id.clock, cur.length);
-        if (deletedStr && deletedStr.length > 0) {
-          insertions.push({ offset, str: deletedStr });
-        }
-      } else if (cur.countable) {
-        offset += cur.length;
-      }
+      items.push(cur);
+      offsets.push(offset);
+      if (!cur.deleted && cur.countable) offset += cur.length;
       cur = cur.right;
+    }
+
+    // For legacy anchors lacking explicit `deletedIds`, mark deleted-item runs contiguous
+    // with excised recovery items (no live item in between).
+    const legacyAdjacent = new Uint8Array(items.length);
+    if (legacyIdentityRanges.length > 0) {
+      let runStart = 0;
+      while (runStart < items.length) {
+        if (!items[runStart]!.deleted) {
+          runStart += 1;
+          continue;
+        }
+        let runEnd = runStart;
+        let touchesExcised = false;
+        while (runEnd < items.length && items[runEnd]!.deleted) {
+          if (itemMatchesIdentityRanges(items[runEnd]!, legacyIdentityRanges)) {
+            touchesExcised = true;
+          }
+          runEnd += 1;
+        }
+        if (touchesExcised) {
+          for (let k = runStart; k < runEnd; k += 1) legacyAdjacent[k] = 1;
+        }
+        runStart = runEnd;
+      }
+    }
+
+    const insertions: Array<{ readonly offset: number; readonly str: string }> = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
+      if (!item.deleted) continue;
+      if (explicitDeletedRanges.length > 0) {
+        const overlaps = intersectDeletedSliceWithExplicitIds(
+          item.id.client,
+          item.id.clock,
+          item.length,
+          explicitDeletedRanges,
+        );
+        for (const ov of overlaps) {
+          const slice = lookupSavedDeletedSlice(savedRanges, item.id.client, ov.clock, ov.length);
+          if (slice && slice.length > 0) insertions.push({ offset: offsets[i]!, str: slice });
+        }
+      }
+      if (legacyAdjacent[i] === 1) {
+        const deletedStr = lookupSavedDeletedSlice(savedRanges, item.id.client, item.id.clock, item.length);
+        if (deletedStr && deletedStr.length > 0) {
+          insertions.push({ offset: offsets[i]!, str: deletedStr });
+        }
+      }
     }
     for (let i = insertions.length - 1; i >= 0; i -= 1) {
       const ins = insertions[i]!;
@@ -840,6 +990,7 @@ export class ChannelBlockSession {
                 const startBytes = toUint8Array(raw.startBytes);
                 const endBytes = toUint8Array(raw.endBytes);
                 if (startBytes && endBytes) {
+                  const deletedIds = parseDeletedIdTuples(raw.deletedIds);
                   this.pendingRevokedAnchorCandidates.set(raw.idKey, {
                     idKey: raw.idKey,
                     client: raw.client,
@@ -848,6 +999,7 @@ export class ChannelBlockSession {
                     startBytes,
                     endBytes,
                     text: raw.text,
+                    ...(deletedIds !== undefined ? { deletedIds } : {}),
                   });
                 }
               }
@@ -1546,7 +1698,7 @@ export class ChannelBlockSession {
               map.set(anchor.opId, { revoked: true });
             }
             if (preSyncSnapshot) {
-              restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot);
+              restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot, incomingRevokedAnchors);
             }
           }, ORIGIN_EXTERNAL);
         }
@@ -2285,6 +2437,7 @@ export class ChannelBlockSession {
                   startBytes: Array.from(c.startBytes),
                   endBytes: Array.from(c.endBytes),
                   text: c.text,
+                  ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
                 })),
               }
             : {}),

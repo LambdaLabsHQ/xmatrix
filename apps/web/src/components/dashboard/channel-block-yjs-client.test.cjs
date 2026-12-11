@@ -938,6 +938,22 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
       { revoked: true },
       "removeYjsRecoveryOp must write a durable revoked tombstone instead of deleting the key (#127-1)",
     );
+    // #152: recordYjsRecoveryOp inside doc.transact captures exact deletedIds from tr.deleteSet
+    const replaceDoc = new Y.Doc();
+    try {
+      const rFrag = replaceDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+      prosemirrorToYXmlFragment(markdownToPageDoc("abcde"), rFrag);
+      replaceDoc.transact((tr) => {
+        const textNode = rFrag.get(0).get(0);
+        textNode.delete(1, 2); // delete "bc"
+        textNode.insert(1, "xy");
+        assert.equal(recordYjsRecoveryOp(replaceDoc, rFrag, "op-rep-bc", 1, 3, "xy", tr), true);
+      });
+      const repRec = replaceDoc.getMap("xmatrix_recovery_ops").get("op-rep-bc");
+      assert.ok(Array.isArray(repRec.deletedIds) && repRec.deletedIds.length === 1 && repRec.deletedIds[0][2] === 2, "must record exact deletedIds length=2 for 'bc'");
+    } finally {
+      replaceDoc.destroy();
+    }
   } finally {
     multiDoc.destroy();
   }

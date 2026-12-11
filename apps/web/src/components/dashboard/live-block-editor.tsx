@@ -3726,11 +3726,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     ) {
       const activeCrdt = crdtAttached ? crdtSession : null;
       if (recoveryOpId && activeCrdt) {
-        // Embed recoveryOpId + Y.RelativePosition anchor atomically in the EXACT SAME
-        // Yjs transaction / SYNC frame as the inserted text (#118-1).
-        activeCrdt.doc.transact(() => {
+        // Embed recoveryOpId + Y.RelativePosition anchor + exact `tr.deleteSet` atomically
+        // in the EXACT SAME Yjs transaction / SYNC frame as the recovery edit (#118-1, #152).
+        activeCrdt.doc.transact((tr) => {
           dispatchFn();
-          recordYjsRecoveryOp(activeCrdt.doc, activeCrdt.fragment, recoveryOpId, from, to, text);
+          recordYjsRecoveryOp(activeCrdt.doc, activeCrdt.fragment, recoveryOpId, from, to, text, tr);
         }, ySyncPluginKey);
       } else {
         dispatchFn();

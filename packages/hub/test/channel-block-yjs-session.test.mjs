@@ -2520,4 +2520,105 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     0,
   );
   await runWholeReplaceRevocationCheck("replace-plus-legit", (doc, frag, opId) => replaceInlineTextWithRecovery(doc, frag, opId, "!"), "abc!", 1);
+
+  // 14) #152: Merged sync frame carrying BOTH a revoked replacement ("bc" -> "xy") AND an
+  //     independent user deletion MUST restore ONLY "bc" while keeping the user's deletion!
+  //     (a) Explicit deletedIds (production recordYjsRecoveryOp): even an ADJACENT deletion
+  //         ("d" right next to "bc") plus trailing "e" stay deleted -> "abc"!
+  //     (b) Legacy raw Yjs update without deletedIds: trailing "e" stays deleted -> "abcd"!
+  const runSelectiveDeleteMergeCheck = async (label, initialBody, withExplicitDeletedIds, mutateFn, expectedBody) => {
+    const commits14 = [];
+    const h14 = createHarness({
+      initialBody,
+      initialVersion: 1,
+      onCommit: echoCommitReceipt(commits14, 2, "2026-12-11T05:51:00.000Z"),
+    });
+    const win14A = makeYjsPeer(`c-sel-a-${label}`, { id: "u-daniel", label: "Daniel" });
+    const win14B = makeYjsPeer(`c-sel-b-${label}`, { id: "u-daniel", label: "Daniel" });
+    try {
+      await h14.join(win14A);
+      await h14.join(win14B);
+      const opId = `orph-sel-${label}`;
+      // Capture two separate local transactions on win14B and merge into ONE single sync update!
+      const rawUpdates = [];
+      const onBUpdate = (u, origin) => {
+        if (origin === "local") rawUpdates.push(u);
+      };
+      win14B.doc.on("update", onBUpdate);
+      try {
+        mutateFn(win14B.doc, win14B.fragment, opId, withExplicitDeletedIds);
+      } finally {
+        win14B.doc.off("update", onBUpdate);
+      }
+      const mergedUpdate = Y.mergeUpdates(rawUpdates);
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
+      syncProtocol.writeUpdate(enc, mergedUpdate);
+      const mergedFrame = encoding.toUint8Array(enc);
+
+      // Window A revokes opId first:
+      await h14.session.receive(win14A.id, win14A.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
+      }));
+      const win14AFrames = observePeerSyncFrames(win14A);
+      await h14.session.receive(win14B.id, mergedFrame);
+      assert.equal(h14.session.currentMarkdown(), expectedBody, `${label}: server must keep user deletion and restore only revoked replacement (#152)`);
+      assert.ok(win14AFrames.every((t) => !t.includes("xy")), `${label}: Window A must never observe 'xy'`);
+      assert.equal(win14AFrames[win14AFrames.length - 1], expectedBody, `${label}: Window A must converge to '${expectedBody}'`);
+      assert.equal(win14B.fragment.get(0).get(0).toString(), expectedBody, `${label}: Window B must converge to '${expectedBody}'`);
+      await h14.session.disconnect(win14A.id);
+      await h14.session.disconnect(win14B.id);
+      assert.equal(commits14.length, 1);
+      assert.equal(commits14[0].body, expectedBody);
+      assert.equal(commits14[0].recoveryOpIds, undefined);
+    } finally {
+      win14A.destroy();
+      win14B.destroy();
+    }
+  };
+  await runSelectiveDeleteMergeCheck(
+    "explicit-adjacent-and-trailing",
+    "abcde",
+    true,
+    (doc, frag, opId) => {
+      doc.transact((tr) => {
+        const text = frag.get(0).get(0);
+        text.delete(1, 2); // delete "bc"
+        text.insert(1, "xy");
+        const deletedIds = [];
+        tr.deleteSet.clients.forEach((items, client) => {
+          for (const it of items) deletedIds.push([client, it.clock, it.len]);
+        });
+        doc.getMap("xmatrix_recovery_ops").set(opId, {
+          startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
+          endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 3, -1))),
+          text: "xy",
+          deletedIds,
+        });
+      }, "local");
+      // Separate user edit deletes BOTH adjacent "d" AND trailing "e"!
+      doc.transact(() => {
+        frag.get(0).get(0).delete(3, 2);
+      }, "local");
+    },
+    "abc",
+  );
+  await runSelectiveDeleteMergeCheck(
+    "legacy-no-deletedIds-trailing",
+    "abcde",
+    false,
+    (doc, frag, opId) => {
+      doc.transact(() => {
+        const text = frag.get(0).get(0);
+        text.delete(1, 2); // delete "bc"
+        text.insert(1, "xy");
+        setRecoveryAnchor(doc, text, opId, 1, 3, "xy");
+      }, "local");
+      // Separate user edit deletes trailing "e":
+      doc.transact(() => {
+        frag.get(0).get(0).delete(4, 1);
+      }, "local");
+    },
+    "abcd",
+  );
 });
