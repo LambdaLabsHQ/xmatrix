@@ -669,7 +669,7 @@ integration("startup resolve omits participants, full reads hydrate them, and AC
   const spaces = new PostgresSpaceControlRepository(db, "shard-0");
   observations.length = 0;
   const detail = await spaces.getChannel({ ...input, channelId: "root-40" });
-  assert.equal(observations.some(event => event.queryName === "channel_get_v6"), true);
+  assert.equal(observations.some(event => event.queryName === "channel_get_v7"), true);
   assert.equal(observations.some(event => event.queryName === "space_control_head_read_v1"), false);
   assert.equal(observations.some(event => event.queryName === "channel_list_member_v1"), false);
   assert.deepEqual(detail.channel.memberPresence,
@@ -1166,10 +1166,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v23");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v23");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v23");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v23");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v24");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v24");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v24");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v24");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1368,8 +1368,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v23");
-    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v22");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v24");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v23");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");
       for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {

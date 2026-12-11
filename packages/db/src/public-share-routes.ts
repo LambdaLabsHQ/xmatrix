@@ -10,6 +10,7 @@ import {
 import type { AuthorityDatabase } from "./contracts.js";
 import { DatabaseContractError } from "./errors.js";
 import { boundedDatabaseIdentifier } from "./identifiers.js";
+import type { SpacePlacement } from "./placement.js";
 
 export interface PublicShareRoute {
   readonly publicId: string;
@@ -56,9 +57,9 @@ export function resolvePublicSlugUpdate(
 ): { readonly hasUpdate: boolean; readonly slug: string | null } {
   if (raw === undefined) return { hasUpdate: false, slug: null };
   if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
-    // Phase 1 keeps clearing to `NULL` until Stable Web understands `""` (deployed in this PR);
-    // Phase 2 flips this to `""` once Stable Web has rolled out so Old Stable Web never hits a 308 loop.
-    return { hasUpdate: true, slug: null };
+    // Clearing a custom slug persists `""` (allowed by migration 0318) to explicitly lock the
+    // canonical URL to bare `<publicId>` without re-deriving a slug from the title.
+    return { hasUpdate: true, slug: "" };
   }
   if (typeof raw !== "string") {
     throw invalid("Custom URL slug must be a string or null");
@@ -338,5 +339,108 @@ export class PostgresPublicShareRouteDirectory {
       }
     }
     throw new DatabaseContractError("Unable to mint a unique public share id");
+  }
+
+  /**
+   * Idempotently ensures immutable `publicId`s for a batch of targets in one Space in a single
+   * directory statement (with bounded collision retry). Used for lazy backfill of legacy private rows.
+   */
+  async ensureRoutes(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      spaceId: string;
+      targetIds: readonly string[];
+    },
+  ): Promise<Map<string, string>> {
+    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
+    const result = new Map<string, string>();
+    if (targetIds.length === 0) return result;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+
+    for (let attempt = 0; attempt < MAX_MINT_ATTEMPTS; attempt += 1) {
+      const candidates = targetIds.map(() => generatePublicShareId());
+      try {
+        const rows = await this.directoryDatabase.transaction({
+          requestId,
+          operation: context.operation,
+        }, (tx) => tx.query<PublicShareRouteRow>({
+          name: "public_share_route_ensure_many_v1",
+          text: `INSERT INTO control.public_share_routes (public_id, kind, space_id, target_id)
+            SELECT v.public_id, $1, $2, v.target_id
+            FROM unnest($3::text[], $4::text[]) AS v(public_id, target_id)
+            ON CONFLICT (kind, space_id, target_id)
+            DO UPDATE SET updated_at = control.public_share_routes.updated_at
+            RETURNING public_id, kind, space_id, target_id`,
+          values: [input.kind, spaceId, candidates, targetIds],
+          maxRows: targetIds.length,
+        }));
+        for (const row of rows) {
+          const route = this.rememberRouteRow(row);
+          result.set(route.targetId, route.publicId);
+        }
+        return result;
+      } catch (error) {
+        if (isUniqueViolation(error) && attempt + 1 < MAX_MINT_ATTEMPTS) continue;
+        throw error;
+      }
+    }
+    throw new DatabaseContractError("Unable to mint unique public share ids");
+  }
+}
+
+/**
+ * Lazily batch-mints and persists `public_id` for legacy Channels whose `public_id` is still `NULL`,
+ * mutating each matching serialized channel record in place. No-op when every channel already has an id.
+ */
+export async function hydrateMissingChannelPublicIds(
+  database: AuthorityDatabase,
+  routes: PostgresPublicShareRouteDirectory,
+  input: {
+    requestId: string;
+    spaceId: string;
+    channels: readonly Record<string, unknown>[];
+    placement: Pick<SpacePlacement, "spaceId" | "shardId" | "placementEpoch">;
+  },
+): Promise<void> {
+  const missingIds = input.channels
+    .filter((ch) => !ch.publicId && typeof ch.id === "string")
+    .map((ch) => ch.id as string);
+  if (missingIds.length === 0 || typeof database?.transaction !== "function") return;
+  try {
+    const ensured = await routes.ensureRoutes(
+      { requestId: input.requestId, operation: "channel.public_id.ensure_many" },
+      { kind: "channel", spaceId: input.spaceId, targetIds: missingIds },
+    );
+    const entries = [...ensured.entries()];
+    if (entries.length === 0) return;
+    const persisted = await database.transaction({
+      isolation: "serializable",
+      requestId: boundedDatabaseIdentifier(input.requestId, "requestId"),
+      operation: "channel.public_id.persist_batch",
+      placement: input.placement,
+    }, (tx) => tx.query<QueryResultRow & { channel_id: string; public_id: string | null }>({
+      name: "channel_public_id_persist_batch_v1",
+      text: `UPDATE data.channels AS c
+        SET public_id = COALESCE(c.public_id, v.public_id)
+        FROM unnest($2::text[], $3::text[]) AS v(channel_id, public_id)
+        WHERE c.space_id = $1 AND c.channel_id = v.channel_id
+        RETURNING c.channel_id, c.public_id`,
+      values: [input.spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
+      maxRows: entries.length,
+    }));
+    const byId = new Map<string, string>(ensured);
+    for (const row of persisted) {
+      if (row.public_id) byId.set(row.channel_id, row.public_id);
+    }
+    for (const ch of input.channels) {
+      if (!ch.publicId && typeof ch.id === "string") {
+        const assigned = byId.get(ch.id);
+        if (assigned) ch.publicId = assigned;
+      }
+    }
+  } catch {
+    // Non-fatal fallback when write is unavailable (e.g. read-only replica or mock DB).
   }
 }

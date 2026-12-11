@@ -33,8 +33,8 @@ import {
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
 import { CompanionHeader } from "./companion-header";
 import { useExtensionCompanion } from "./use-extension-companion";
-import { absoluteChannelUrl } from "./channel-links";
-import { appAddressHref } from "@/lib/app-address";
+import { channelAppPath } from "./channel-links";
+import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { currentWebBuildId } from "@/lib/web-release-meta";
 import { announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
@@ -1516,7 +1516,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       askAboutPage();
     },
     onOpenInApp: () => openEmbedInTab(selectedChannel && !composingConversation
-      ? absoluteChannelUrl(selectedChannel, spaces) : appAddressHref()),
+      ? new URL(channelAppPath(selectedChannel, spaces), appAddressOrigin()).toString() : appAddressHref()),
   } : undefined, [companion, companionPage, askAboutPage, selectedChannel, composingConversation, spaces]);
   const createActionForView = useCallback((targetView: AppView): CreateAction | null => (
     (targetView === "messages" || targetView === "pages") && canCreateChannel
