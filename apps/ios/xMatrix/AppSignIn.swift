@@ -386,9 +386,10 @@ extension AppSignIn: ASWebAuthenticationPresentationContextProviding {
 
 extension AppSignIn: ASAuthorizationControllerPresentationContextProviding, ASAuthorizationControllerDelegate {
     nonisolated func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
+        let controllerID = ObjectIdentifier(controller)
+        return MainActor.assumeIsolated {
             let window = existingWindow() ?? heldWindow
-            if controller === appleRequest?.controller {
+            if appleRequest.map({ ObjectIdentifier($0.controller) }) == controllerID {
                 attemptFacts.presented = true
                 attemptFacts.anchor = anchorToken(returning: window)
             }
