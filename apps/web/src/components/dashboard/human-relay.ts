@@ -954,10 +954,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           channelLive.blockStream.committed(entry);
           const entryActivity = channelActivityOf(entry.metadata);
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
-            channelLive.store.committedWork(
-              entry.messageId,
-              entry.from.kind === "agent" ? entry.from.instanceId : undefined,
-            );
+            channelLive.store.committedWork(entry.messageId);
           }
           if (message.notification?.attention) {
             viewerReadsOf(userId).answered(entry.channelId);
@@ -1092,10 +1089,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
-            channelLive.store.committedWork(
-              message.message.messageId,
-              message.message.from.kind === "agent" ? message.message.from.instanceId : undefined,
-            );
+            channelLive.store.committedWork(message.message.messageId);
           }
           {
             const channelMeta = realtimeChannels.get(message.channelId) ??

@@ -1,3 +1,5 @@
+import { filterStream, pipeStream } from "@xmatrix/protocol";
+import type { HumanInstanceLiveMessage } from "@xmatrix/protocol/connections/human";
 import {
   applyInstanceLive,
   clearLiveWork,
@@ -46,8 +48,8 @@ export function scheduleAnimationFlush(flush: () => void): Cancel {
 }
 
 /**
- * Holds transient work-step and cursor progress for the focused Channel's
- * Instances (`instance-live-state.ts`). Frames are batched per animation frame
+ * Pure functional frame pipeline for transient work-step and cursor progress
+ * (`instance_live`). Frames are batched per animation frame through `pipeStream`
  * and memoized per Instance so only the affected cursor/popover redraws.
  */
 export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) {
@@ -83,17 +85,14 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
     const enforceLiveIds = live.channelId === focusedChannelId && (live.rosterKnown || live.ids.size > 0);
     const ids = liveIds();
     let next = state;
-    for (const frame of frames) {
-      // Checked when applied, not when received: the focus or the Instance may have gone in between.
-      if (
-        !isInstanceLiveFrame(frame)
-        || frame.channelId !== focusedChannelId
-        || (enforceLiveIds && !ids.has(frame.instanceId))
-      ) {
-        continue;
-      }
+    const applyBatch = pipeStream(
+      filterStream(isInstanceLiveFrame),
+      filterStream((frame: HumanInstanceLiveMessage) =>
+        frame.channelId === focusedChannelId && (!enforceLiveIds || ids.has(frame.instanceId))),
+    )((frame) => {
       next = applyInstanceLive(next, frame, at);
-    }
+    });
+    for (const frame of frames) applyBatch(frame);
     commit(next);
   }
 
@@ -126,10 +125,10 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
         commit(keepLiveInstances(state, liveIds()));
       }
     },
-    /** A Channel message finalized: flush pending frames, then reset a matching work stretch or writing phase. */
-    committedWork(messageId: string, senderInstanceId?: string): void {
+    /** A Channel message finalized: flush pending frames, then reset a matching legacy work stretch. */
+    committedWork(messageId: string): void {
       if (pending.length > 0) flush();
-      commit(clearLiveWork(state, messageId, now(), senderInstanceId));
+      commit(clearLiveWork(state, messageId, now()));
     },
     /** The socket closed or its reader left: nothing held outlives it. */
     clear(): void {
@@ -141,16 +140,19 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
       return () => { listeners.delete(listener); };
     },
     label: (instanceId: string): string | undefined => instanceLiveLabel(state.instances.get(instanceId)),
-    /** What an Instance's work popover says now; the same object while it says the same. */
+    /** What an Instance's cursor/popover says now; the same object while it says the same. */
     progress(instanceId: string): InstanceLiveProgress | undefined {
       const next = instanceLiveProgress(state.instances.get(instanceId));
       const held = progressHeld.get(instanceId);
       if (!next) { progressHeld.delete(instanceId); return undefined; }
       if (
         held
+        && held.state === next.state
         && held.label === next.label
         && held.detail === next.detail
         && held.actions === next.actions
+        && held.phaseSince === next.phaseSince
+        && held.authoritativePhaseSince === next.authoritativePhaseSince
         && held.since === next.since
         && held.steps === next.steps
         && held.workMessageId === next.workMessageId

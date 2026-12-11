@@ -86,7 +86,7 @@ test("Single-cursor invariant: every Agent Instance maps to at most one block ac
   assert.equal(streaming.agentCursorsByBlock.get("reply-1")?.length, 1);
   assert.equal(streaming.agentCursorsByBlock.get("msg-1"), undefined);
   assert.equal(streaming.agentCursorsByBlock.get("work-1"), undefined);
-  assert.equal(streaming.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-03T20:01:00.000Z");
+  assert.equal(streaming.persistedWorkByInstance.get("inst-1")?.activity.startedAt, "2026-12-03T20:01:00.000Z");
 
   // 2. Agent moves back to msg-1 while reply-1 is still settling -> cursor moves cleanly, ZERO cursor left on reply-1.
   const moved = projectChannelAttention({
@@ -314,7 +314,7 @@ test("Attached in-progress work trace on a host block feeds live cursor metadata
     viewerUserId: "user-me",
   });
 
-  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-05T18:00:00.000Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.activity.startedAt, "2026-12-05T18:00:00.000Z");
   assert.equal(projected.persistedWorkByInstance.get("inst-1")?.messageId, "work-live-1");
   assert.equal(projected.agentCursorsByBlock.get("host-1")?.some((p) => p.instanceId === "inst-1"), true);
   assert.deepEqual(projected.visibleRows[0].attachedWorkTraces.map((t) => t.messageId), ["work-done-1"]);
@@ -413,7 +413,7 @@ test("Ledger evaluation traces enforce cursor-only exclusivity while running, bi
   });
 
   // Running ledger trace feeds live cursor popover metadata and stays cursor_only (not duplicated onto block badge).
-  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-06T10:00:00Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.activity.startedAt, "2026-12-06T10:00:00Z");
   assert.equal(projected.persistedWorkByInstance.get("inst-1")?.activity.steps.length, 1);
 
   // Only settled trace anchored to block-13 attaches to block-13; running & no-op traces never pollute blocks.
@@ -657,13 +657,12 @@ test("projectChannelAttention keeps the newest running trace in DESC order and i
   const newerRunning = makeTrace("eval-new", "running", "2026-12-10T13:11:43Z", "2026-12-10T13:12:00Z", true);
   const olderZombieRunning = makeTrace("eval-zombie", "running", "2026-12-09T21:18:00Z", "2026-12-09T21:18:30Z", true);
   const projectedDesc = projectInst3([host], [newerRunning, olderZombieRunning]);
-  assert.equal(projectedDesc.persistedWorkStartedAtByInstance.get("inst-3"), "2026-12-10T13:11:43Z");
+  assert.equal(projectedDesc.persistedWorkByInstance.get("inst-3")?.activity.startedAt, "2026-12-10T13:11:43Z");
   assert.equal(projectedDesc.persistedWorkByInstance.get("inst-3")?.messageId, "eval-new");
 
   // Case 2: A strictly newer settled trace supersedes an older zombie running trace completely.
   const newerSettled = makeTrace("eval-settled", "settled", "2026-12-10T12:38:02Z", "2026-12-10T12:44:54Z", false);
   const projectedSuperseded = projectInst3([host], [newerSettled, olderZombieRunning]);
-  assert.equal(projectedSuperseded.persistedWorkStartedAtByInstance.get("inst-3"), undefined);
   assert.equal(projectedSuperseded.persistedWorkByInstance.get("inst-3"), undefined);
 
   // Case 3: A legacy inProgress work row followed by a finalized legacy work row is cleared.
@@ -695,5 +694,5 @@ test("projectChannelAttention keeps the newest running trace in DESC order and i
     },
   });
   const projectedLegacy = projectInst3([host, legacyInProgress, legacyFinalized]);
-  assert.equal(projectedLegacy.persistedWorkStartedAtByInstance.get("inst-3"), undefined);
+  assert.equal(projectedLegacy.persistedWorkByInstance.get("inst-3"), undefined);
 });

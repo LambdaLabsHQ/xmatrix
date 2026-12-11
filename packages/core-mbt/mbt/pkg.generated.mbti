@@ -6,9 +6,11 @@ pub fn activity_is_agent_context(Int32) -> Bool
 
 pub fn activity_work_diff_admits(Int32, Int32, Int32, Int32) -> Bool
 
+pub fn attention_clamp_since(Int64, Int64) -> Int64
+
 pub fn attention_classify_locus_diff(Bool, Bool, Bool) -> Int32
 
-pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
+pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
 
 pub fn attention_decide_rest(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
@@ -20,7 +22,7 @@ pub fn attention_is_presence_alive(Bool, Int64, Int64, Int64) -> Bool
 
 pub fn attention_leave_keeps_prev(Bool, Bool, Bool) -> Bool
 
-pub fn attention_resolve_continuous_since(Bool, Int64, Bool, Bool, Int32, Int32, Int64, Int64) -> Int64
+pub fn attention_resolve_phase_since(Bool, Int64, Bool, Bool, Int32, Int32, Bool, Int64, Int64) -> Int64
 
 pub fn attention_should_keep_channel_presence(Int32, Bool, Bool) -> Bool
 

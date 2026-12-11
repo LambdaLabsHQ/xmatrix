@@ -1595,6 +1595,7 @@ fn live_frame(channel_id: &str) -> crate::protocol::LiveOutputFrame {
         tool_diff: None,
         work_message_id: None,
         anchor_message_id: None,
+        phase_since: None,
         working_presence: None,
         reply_message_id: None,
         reply_to_message_id: None,
