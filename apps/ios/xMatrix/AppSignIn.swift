@@ -8,7 +8,7 @@ import UIKit
 /// returns Apple's identity token for the page to sign in with.
 /// Bounded facts for one Sign in with Apple attempt. Each token is from a
 /// fixed vocabulary. The nonce, window identity and account data are absent.
-struct AppleAuthorizationFacts: Equatable {
+struct AppleAuthorizationFacts: Equatable, Sendable {
     var anchor = "none"
     var presented = false
     var phase = "active"
@@ -28,7 +28,7 @@ final class AppSignIn: NSObject {
     weak var anchorView: UIView?
     private var webSession: ASWebAuthenticationSession?
     private var appleRequest: (controller: ASAuthorizationController,
-                               continuation: CheckedContinuation<[String: Any], Error>)?
+                               continuation: CheckedContinuation<[String: String], Error>)?
     /// Window captured when the attempt starts, so presentation still has a
     /// real window if the page's view has detached.
     private var heldWindow: UIWindow?
@@ -126,7 +126,7 @@ final class AppSignIn: NSObject {
     }
 
     /// Sign in with Apple for `nonce` (already hashed by the page): Apple's identity token and, the first time, the name.
-    func signInWithApple(nonce: String) async throws -> [String: Any] {
+    func signInWithApple(nonce: String) async throws -> [String: String] {
         heldWindow = existingWindow()
         attemptFacts = currentFacts(nonce: nonce, presented: false)
         if let refusal = refusalMessage(nonce: nonce) {
@@ -304,7 +304,7 @@ final class AppSignIn: NSObject {
         return String(lead.prefix(diagnosticCharacterLimit))
     }
 
-    private func finishApple(_ result: Result<[String: Any], Error>) {
+    private func finishApple(_ result: Result<[String: String], Error>) {
         guard let request = appleRequest else { return }
         appleRequest = nil
         heldWindow = nil
@@ -398,28 +398,44 @@ extension AppSignIn: ASAuthorizationControllerPresentationContextProviding, ASAu
 
     nonisolated func authorizationController(controller: ASAuthorizationController,
                                              didCompleteWithAuthorization authorization: ASAuthorization) {
+        let controllerID = ObjectIdentifier(controller)
         let credential = authorization.credential as? ASAuthorizationAppleIDCredential
         let token = credential?.identityToken.flatMap { String(data: $0, encoding: .utf8) }
         let givenName = credential?.fullName?.givenName
         let familyName = credential?.fullName?.familyName
-        MainActor.assumeIsolated {
-            guard controller === appleRequest?.controller else { return }
+        let complete: @MainActor () -> Void = {
+            guard self.appleRequest.map({ ObjectIdentifier($0.controller) }) == controllerID else { return }
             guard let token else {
-                finishApple(.failure(NSError(domain: "sh.xmatrix.app", code: 500,
+                self.finishApple(.failure(NSError(domain: "sh.xmatrix.app", code: 500,
                     userInfo: [NSLocalizedDescriptionKey: "Apple returned no identity token"])))
                 return
             }
-            var result: [String: Any] = ["identityToken": token]
+            var result: [String: String] = ["identityToken": token]
             if let givenName { result["givenName"] = givenName }
             if let familyName { result["familyName"] = familyName }
-            finishApple(.success(result))
+            self.finishApple(.success(result))
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { complete() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { complete() }
+            }
         }
     }
 
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        MainActor.assumeIsolated {
-            guard controller === appleRequest?.controller else { return }
-            finishApple(.failure(error))
+        let controllerID = ObjectIdentifier(controller)
+        let complete: @MainActor () -> Void = {
+            guard self.appleRequest.map({ ObjectIdentifier($0.controller) }) == controllerID else { return }
+            self.finishApple(.failure(error))
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { complete() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { complete() }
+            }
         }
     }
 }
