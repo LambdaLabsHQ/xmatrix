@@ -148,15 +148,6 @@ export function partitionRecentChanges(
   return { unread, earlier };
 }
 
-/** Picks the primary jump target for clicking an entry header or empty-glimpse fallback. */
-export function primaryJumpTargetForEntry(
-  groups: readonly RecentChangeSectionGroup[],
-): { readonly blockId: string; readonly focusTexts: readonly string[] } {
-  const preferred = groups.find((group) => group.glimpses.some((g) => g.kind !== "removed")) ?? groups[0];
-  if (!preferred) return { blockId: "", focusTexts: [] };
-  return { blockId: preferred.blockId, focusTexts: preferred.focusTexts };
-}
-
 /**
  * Flattens recent revisions into an ordered list of in-document jump stops (newest revision first;
  * within each revision, sections in page order) so `↑` / `↓` steps smoothly across every recent change

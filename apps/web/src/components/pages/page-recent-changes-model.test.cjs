@@ -5,7 +5,6 @@ const {
   flattenRecentChangeStops,
   groupRecentChangeSections,
   partitionRecentChanges,
-  primaryJumpTargetForEntry,
   shouldOpenPageInRecentChanges,
   sliceRecentChangeSections,
   stepRecentChangeIndex,
@@ -55,11 +54,6 @@ test("groupRecentChangeSections groups glimpses by section and extracts non-remo
   ]);
   assert.equal(groups[1].blockId, "mobile");
   assert.deepEqual(groups[1].focusTexts, ["Old rule"]);
-
-  assert.deepEqual(primaryJumpTargetForEntry(groups), {
-    blockId: "lists",
-    focusTexts: ["Memory defaults to Recent", "Clicking opens recent changes"],
-  });
 });
 
 test("sliceRecentChangeSections caps visible lines across sections and reports hidden count", () => {
