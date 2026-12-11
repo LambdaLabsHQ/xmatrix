@@ -2,7 +2,7 @@ import { INTERACTION_CONDITION_FIELDS_SOURCE, INTERACTION_LAUNCH_FIELDS, MESSAGE
 import { isHarnessParameterId, parseHarnessParameterValues } from "./harness-parameters.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
 import { createInstanceMentionScanner, isAbsoluteLocalPath, repoSummonReference } from "./agent-mention.js";
-import { filterOperationalMentions } from "./operational-mention-context.js";
+import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
 
@@ -313,7 +313,10 @@ export function parseConditionSummon(body: string, at: number): Omit<AutoLaunchM
 
 /** Shared Auto/direct-runtime grammar. The exported name remains compatible
  * with existing consumers; malformed conditions never relax a launch. */
-export function parseAutoLaunchMentions(body: string): AutoLaunchMention[] {
+export function parseAutoLaunchMentions(
+  body: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): AutoLaunchMention[] {
   const mentions: AutoLaunchMention[] = [];
   /* `@auto[…]` was the shipped spelling and is no longer a mention at all: the
      lookahead refuses the bracket, so such a body reads as the prose it looks
@@ -343,7 +346,7 @@ export function parseAutoLaunchMentions(body: string): AutoLaunchMention[] {
     mentions.push({ start, text: body.slice(start, parsed.end), ...parsed });
     consumedUntil = parsed.end;
   }
-  return filterOperationalMentions(body, mentions);
+  return filterOperationalMentions(body, mentions, excludedRanges);
 }
 
 /** Parsed configuration choices, transported separately from task prompt text. */
