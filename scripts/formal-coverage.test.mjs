@@ -4,13 +4,23 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  analyzeContractCompleteness,
   checkPreconditionVacuity,
   collectFormalCoverageReport,
   evaluateFormalRatchet,
+  parseMoonBitPackage,
   parseMoonCoverageSummary,
 } from "./formal-coverage.mjs";
+import { scanMoonBitFormalHygiene } from "./check-formal-verification-hygiene.mjs";
 import { generateMutantsForSource, selectStratifiedMutants } from "./formal-mutation-coverage.mjs";
-import { computeFileLineCoverage, computeSourceMappedLineCoverage, computeSuperimposedCoverage, decodeSourceMapSegments } from "./dual-coverage.mjs";
+import {
+  aggregateV8CoverageDir,
+  computeFileLineCoverage,
+  computeRuntimeExecutableLineMask,
+  computeSourceMappedLineCoverage,
+  computeSuperimposedCoverage,
+  decodeSourceMapSegments,
+} from "./dual-coverage.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -167,13 +177,20 @@ test("computeSourceMappedLineCoverage is invariant to prepending 100 blank lines
         if (r.url === url) dumps.push(r.functions || []);
       }
     }
-    fs.rmSync(dir, { recursive: true, force: true });
     assert.ok(sm && sm.data?.mappings && Array.isArray(sm.lineLengths), "expected V8 inline source map");
     assert.ok(decodeSourceMapSegments(sm.data.mappings, sm.lineLengths).length > 0);
-    return computeSourceMappedLineCoverage(tsSource, dumps, {
+    // Exercise the real production entry point (`aggregateV8CoverageDir`) in addition to the helper.
+    const { byCanonicalRel } = aggregateV8CoverageDir(dir, covDir);
+    const viaProdEntry = byCanonicalRel.get("sample.ts");
+    const viaHelper = computeSourceMappedLineCoverage(tsSource, dumps, {
       mappings: sm.data.mappings,
       lineLengths: sm.lineLengths,
     });
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.ok(viaProdEntry, "aggregateV8CoverageDir must map transpiled TS via inline source map");
+    assert.equal(viaProdEntry.coveredLines, viaHelper.coveredLines);
+    assert.equal(viaProdEntry.executableLines, viaHelper.executableLines);
+    return viaProdEntry;
   }
 
   const plain = measureTs(baseTs);
@@ -181,6 +198,46 @@ test("computeSourceMappedLineCoverage is invariant to prepending 100 blank lines
   assert.equal(plain.coveredLines, padded.coveredLines, "blank lines must never change covered line count");
   assert.equal(plain.executableLines, padded.executableLines, "blank lines must never change executable line count");
   assert.ok(plain.coveredLines > 0 && plain.coveredLines < plain.executableLines, "only used() must be covered");
+});
+
+test("struct field COI checks treat pub(all) and priv structs identically", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-priv-coi-"));
+  try {
+    const body = `struct Pair {\n  left : Int\n  right : Int\n}\nfn pair(x : Int) -> Pair where {\n  proof_ensure: res => res.left == x,\n} {\n  { left: x, right: 0 }\n}\n`;
+    for (const visibility of ["pub(all) ", "priv "]) {
+      const sub = fs.mkdtempSync(path.join(tmp, "v-"));
+      const src = visibility + body;
+      fs.writeFileSync(path.join(sub, "pair.mbt"), src, "utf8");
+      const stats = analyzeContractCompleteness(parseMoonBitPackage(sub), "");
+      const hygiene = scanMoonBitFormalHygiene(src);
+      assert.equal(stats.totalStructFields, 2);
+      assert.equal(stats.constrainedStructFields, 1);
+      assert.ok(hygiene.some((v) => v.includes("right")));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("computeRuntimeExecutableLineMask excludes TS interfaces/types and is invariant to blank lines", () => {
+  const tsWithTypes = [
+    "import { foo } from './foo';",
+    "export interface Policy {",
+    "  id: string;",
+    "  url: 'https://xmatrix.sh';",
+    "}",
+    "export type Mode = 'a' | 'b';",
+    "export const policy = {",
+    "  id: 'unmetered',",
+    "  check(x: number) { return x > 0; },",
+    "};",
+  ].join("\n");
+  const a = computeRuntimeExecutableLineMask(tsWithTypes, true);
+  const b = computeRuntimeExecutableLineMask("\n".repeat(50) + tsWithTypes, true);
+  assert.equal(a.total, 3);
+  assert.equal(b.total, 3);
 });
 
 test("computeSuperimposedCoverage forms exact non-double-counted F U U union and fails closed on any proof gap", () => {

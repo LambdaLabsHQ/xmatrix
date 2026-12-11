@@ -31,7 +31,6 @@ import { isCliMain } from "./cli-entrypoint.mjs";
 import {
   COVERAGE_SKIP_DIRS,
   collectFormalCoverageReport,
-  countExecutableSloc,
   evaluateFormalRatchet,
   isVendoredThirdPartyPath,
   roundPct,
@@ -258,25 +257,206 @@ function lowerBoundSegment(segments, targetOffset) {
   return lo;
 }
 
-function summarizeLineCounts(sourceText, mergedLineCounts, fnCoveredByKey) {
+function countBraceDelta(line) {
+  let delta = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
+      i += 1;
+      continue;
+    }
+    if (!inDouble && !inTemplate && ch === "'") inSingle = !inSingle;
+    else if (!inSingle && !inTemplate && ch === '"') inDouble = !inDouble;
+    else if (!inSingle && !inDouble && ch === "`") inTemplate = !inTemplate;
+    else if (!inSingle && !inDouble && !inTemplate) {
+      if (ch === "/" && line[i + 1] === "/") break;
+      if (ch === "{") delta += 1;
+      else if (ch === "}") delta -= 1;
+    }
+  }
+  return delta;
+}
+
+/**
+ * Compute the exact static mask of runtime-executable lines for a JS/TS/TSX source file.
+ * Pure function of `sourceText` + `isTypeScript`: completely invariant to whether the file
+ * is imported/executed by tests, which suites ran (`--fast` vs `--full`), or blank lines.
+ * Excludes comments, blank lines, lone closing punctuation, `import` declarations, and
+ * compile-time-only TypeScript `interface` / `type` / `declare` blocks.
+ */
+/** @testonly */
+export function computeRuntimeExecutableLineMask(sourceText, isTypeScript = true) {
   const lines = sourceText.split("\n");
-  let coveredLines = 0;
-  let executableLines = 0;
+  const mask = new Uint8Array(lines.length);
+  let total = 0;
+  let inBlockComment = false;
+  let inImport = false;
+  let inTypeBlock = false;
+  let typeBraceDepth = 0;
+  let inTypeAlias = false;
+
   for (let ln = 0; ln < lines.length; ln += 1) {
-    const trimmed = lines[ln].trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
-    if (trimmed === "{" || trimmed === "}" || trimmed === "};" || trimmed === ");") continue;
-    if (trimmed.startsWith("import ") || trimmed.startsWith("export type ")) continue;
-    if (mergedLineCounts[ln] >= 0) {
-      executableLines += 1;
-      if (mergedLineCounts[ln] > 0) coveredLines += 1;
+    const raw = lines[ln];
+    let stripped = "";
+    let inSingle = false;
+    let inDouble = false;
+    let inTemplate = false;
+    let i = 0;
+    while (i < raw.length) {
+      if (inBlockComment) {
+        const end = raw.indexOf("*/", i);
+        if (end < 0) {
+          i = raw.length;
+        } else {
+          inBlockComment = false;
+          i = end + 2;
+        }
+        continue;
+      }
+      const ch = raw[i];
+      if ((inSingle || inDouble || inTemplate) && ch === "\\") {
+        stripped += raw.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (!inDouble && !inTemplate && ch === "'") {
+        inSingle = !inSingle;
+        stripped += ch;
+        i += 1;
+        continue;
+      }
+      if (!inSingle && !inTemplate && ch === '"') {
+        inDouble = !inDouble;
+        stripped += ch;
+        i += 1;
+        continue;
+      }
+      if (!inSingle && !inDouble && ch === "`") {
+        inTemplate = !inTemplate;
+        stripped += ch;
+        i += 1;
+        continue;
+      }
+      if (!inSingle && !inDouble && !inTemplate && ch === "/" && raw[i + 1] === "*") {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      if (!inSingle && !inDouble && !inTemplate && ch === "/" && raw[i + 1] === "/") {
+        break;
+      }
+      stripped += ch;
+      i += 1;
+    }
+    const trimmed = stripped.trim();
+    if (!trimmed) continue;
+
+    if (inImport) {
+      if (trimmed.endsWith(";") || /\bfrom\s+["'`][^"'`]+["'`]\s*;?$/u.test(trimmed)) {
+        inImport = false;
+      }
+      continue;
+    }
+
+    if (inTypeBlock) {
+      typeBraceDepth += countBraceDelta(trimmed);
+      if (typeBraceDepth <= 0) {
+        inTypeBlock = false;
+        typeBraceDepth = 0;
+      }
+      continue;
+    }
+
+    if (inTypeAlias) {
+      // Safety valve: semicolon-less TS style where next top-level runtime declaration begins.
+      if (
+        typeBraceDepth <= 0 &&
+        /^(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class|enum|return|if|for|while)\b/u.test(trimmed)
+      ) {
+        inTypeAlias = false;
+        typeBraceDepth = 0;
+      } else {
+        typeBraceDepth += countBraceDelta(trimmed);
+        if (typeBraceDepth <= 0 && trimmed.endsWith(";")) {
+          inTypeAlias = false;
+          typeBraceDepth = 0;
+        }
+        continue;
+      }
+    }
+
+    if (/^import(?:\s+type)?\s+(?!\()/u.test(trimmed) || /^export\s+type\s*\{/u.test(trimmed)) {
+      if (!trimmed.endsWith(";") && !/\bfrom\s+["'`][^"'`]+["'`]\s*;?$/u.test(trimmed)) {
+        inImport = true;
+      }
+      continue;
+    }
+
+    if (isTypeScript) {
+      if (/^(?:export\s+)?(?:declare\s+)?interface\s+/u.test(trimmed)) {
+        const d = countBraceDelta(trimmed);
+        if (d > 0 || !trimmed.includes("{")) {
+          inTypeBlock = true;
+          typeBraceDepth = Math.max(0, d);
+        }
+        continue;
+      }
+      if (/^(?:export\s+)?(?:declare\s+)?type\s+[A-Za-z0-9_$]+/u.test(trimmed)) {
+        const d = countBraceDelta(trimmed);
+        if (d > 0 || !trimmed.endsWith(";")) {
+          inTypeAlias = true;
+          typeBraceDepth = Math.max(0, d);
+        }
+        continue;
+      }
+      if (/^(?:export\s+)?declare\s+/u.test(trimmed)) {
+        const d = countBraceDelta(trimmed);
+        if (d > 0) {
+          inTypeBlock = true;
+          typeBraceDepth = d;
+        }
+        continue;
+      }
+    }
+
+    if (
+      trimmed === "{" ||
+      trimmed === "}" ||
+      trimmed === "};" ||
+      trimmed === "}," ||
+      trimmed === ");" ||
+      trimmed === ")," ||
+      trimmed === ")" ||
+      trimmed === "]" ||
+      trimmed === "];" ||
+      trimmed === "],"
+    ) {
+      continue;
+    }
+
+    mask[ln] = 1;
+    total += 1;
+  }
+
+  return { mask, total };
+}
+
+function summarizeLineCounts(sourceText, mergedLineCounts, fnCoveredByKey, isTypeScript = true) {
+  const { mask, total } = computeRuntimeExecutableLineMask(sourceText, isTypeScript);
+  let coveredLines = 0;
+  for (let ln = 0; ln < mask.length; ln += 1) {
+    if (mask[ln] === 1 && mergedLineCounts[ln] > 0) {
+      coveredLines += 1;
     }
   }
   let coveredFns = 0;
   for (const hit of fnCoveredByKey.values()) {
     if (hit) coveredFns += 1;
   }
-  return { coveredLines, executableLines, coveredFns, totalFns: fnCoveredByKey.size };
+  return { coveredLines, executableLines: total, coveredFns, totalFns: fnCoveredByKey.size };
 }
 
 function collectSortedDumpRanges(functionsList, fnCoveredByKey) {
@@ -326,19 +506,12 @@ function mergeLineCoverageDumps(origSourceText, functionDumps, fillDumpLineCount
   return summarizeLineCounts(origSourceText, mergedLineCounts, fnCoveredByKey);
 }
 
-/**
- * Compute exact original-source line coverage by projecting V8 generated-JS byte
- * offsets through a Source Map v3 (`mappings` + generated `lineLengths`).
- */
-/** @testonly */
-export function computeSourceMappedLineCoverage(
-  origSourceText,
-  functionDumps,
-  { mappings, lineLengths, sourceIdx = 0 },
-) {
-  const segments = decodeSourceMapSegments(mappings, lineLengths, sourceIdx);
-  return mergeLineCoverageDumps(origSourceText, functionDumps, (dumpRanges, dumpLineCounts) => {
-    const segCounts = new Int32Array(segments.length).fill(-1);
+function projectV8DumpsOntoSegments(segments, dumps, onSegmentHit, onFnMap = null) {
+  const segCounts = new Int32Array(segments.length);
+  for (const functionsList of normalizeFunctionDumps(dumps)) {
+    const fnMap = new Map();
+    const dumpRanges = collectSortedDumpRanges(functionsList, fnMap);
+    segCounts.fill(-1);
     for (const r of dumpRanges) {
       if (r.endOffset <= r.startOffset) continue;
       const startIdx = lowerBoundSegment(segments, r.startOffset);
@@ -348,13 +521,43 @@ export function computeSourceMappedLineCoverage(
       }
     }
     for (let s = 0; s < segments.length; s += 1) {
-      if (segCounts[s] < 0) continue;
-      const origLine = segments[s].origLine;
-      if (origLine >= 0 && origLine < dumpLineCounts.length) {
-        dumpLineCounts[origLine] = Math.max(dumpLineCounts[origLine], segCounts[s]);
-      }
+      const cnt = segCounts[s];
+      if (cnt >= 0) onSegmentHit(segments[s], cnt);
     }
-  });
+    if (onFnMap) onFnMap(fnMap);
+  }
+}
+
+/**
+ * Compute exact original-source line coverage by projecting V8 generated-JS byte
+ * offsets through a Source Map v3 (`mappings` + generated `lineLengths`).
+ * Shares the exact same `projectV8DumpsOntoSegments` engine as production aggregation.
+ */
+/** @testonly */
+export function computeSourceMappedLineCoverage(
+  origSourceText,
+  functionDumps,
+  { mappings, lineLengths, sourceIdx = 0 },
+) {
+  const segments = decodeSourceMapSegments(mappings, lineLengths, sourceIdx);
+  const lineCount = origSourceText.split("\n").length;
+  const mergedLineCounts = new Int32Array(lineCount).fill(-1);
+  const fnCoveredByKey = new Map();
+  projectV8DumpsOntoSegments(
+    segments,
+    functionDumps,
+    (seg, cnt) => {
+      if (seg.origLine >= 0 && seg.origLine < lineCount && cnt > mergedLineCounts[seg.origLine]) {
+        mergedLineCounts[seg.origLine] = cnt;
+      }
+    },
+    (fnMap) => {
+      for (const [k, hit] of fnMap.entries()) {
+        fnCoveredByKey.set(k, Boolean(fnCoveredByKey.get(k)) || hit);
+      }
+    },
+  );
+  return summarizeLineCounts(origSourceText, mergedLineCounts, fnCoveredByKey);
 }
 
 /**
@@ -430,7 +633,8 @@ function resolveSourceMapTargetPath(executedAbsPath, rawSource) {
  * inside `repoRoot`. Marks transpiled `.ts`/`.tsx` files without source maps as `unmapped`
  * (fail closed, 0 lines credited).
  */
-function aggregateV8CoverageDir(repoRoot, covDir) {
+/** @testonly */
+export function aggregateV8CoverageDir(repoRoot, covDir) {
   const byExecutedUrl = new Map();
   const sourceMapCacheByUrl = new Map();
   if (!fs.existsSync(covDir)) return { byCanonicalRel: new Map(), unmappedFiles: [] };
@@ -504,39 +708,25 @@ function aggregateV8CoverageDir(repoRoot, covDir) {
     const segments = decodeSourceMapSegments(mappings, lineLengths, null);
     if (segments.length === 0) return false;
 
-    // Project all V8 dumps in a single pass across all bundle sources (O(dumps * (ranges + segments))).
-    const segCounts = new Int32Array(segments.length);
-    for (const functionsList of normalizeFunctionDumps(dumps)) {
-      const fnMap = new Map();
-      const dumpRanges = collectSortedDumpRanges(functionsList, fnMap);
-      segCounts.fill(-1);
-      for (const r of dumpRanges) {
-        if (r.endOffset <= r.startOffset) continue;
-        const startIdx = lowerBoundSegment(segments, r.startOffset);
-        const endIdx = lowerBoundSegment(segments, r.endOffset);
-        for (let s = startIdx; s < endIdx; s += 1) {
-          segCounts[s] = r.count;
-        }
-      }
-      for (let s = 0; s < segments.length; s += 1) {
-        const cnt = segCounts[s];
-        if (cnt < 0) continue;
-        const seg = segments[s];
+    // Project all V8 dumps in a single pass across all bundle sources using the shared projection engine.
+    projectV8DumpsOntoSegments(
+      segments,
+      dumps,
+      (seg, cnt) => {
         const st = srcStates[seg.srcIdx];
-        if (!st) continue;
-        if (seg.origLine >= 0 && seg.origLine < st.mergedLineCounts.length) {
-          if (cnt > st.mergedLineCounts[seg.origLine]) {
-            st.mergedLineCounts[seg.origLine] = cnt;
+        if (!st) return;
+        if (seg.origLine >= 0 && seg.origLine < st.mergedLineCounts.length && cnt > st.mergedLineCounts[seg.origLine]) {
+          st.mergedLineCounts[seg.origLine] = cnt;
+        }
+      },
+      sources.length === 1 && srcStates[0]
+        ? (fnMap) => {
+            for (const [k, hit] of fnMap.entries()) {
+              srcStates[0].fnCoveredByKey.set(k, Boolean(srcStates[0].fnCoveredByKey.get(k)) || hit);
+            }
           }
-        }
-      }
-      // Attribute function counts when a source map covers a single canonical source.
-      if (sources.length === 1 && srcStates[0]) {
-        for (const [k, hit] of fnMap.entries()) {
-          srcStates[0].fnCoveredByKey.set(k, Boolean(srcStates[0].fnCoveredByKey.get(k)) || hit);
-        }
-      }
-    }
+        : null,
+    );
     return true;
   }
 
@@ -622,7 +812,8 @@ function aggregateV8CoverageDir(repoRoot, covDir) {
 
   const byCanonicalRel = new Map();
   for (const [canonical, st] of byCanonicalState.entries()) {
-    const stats = summarizeLineCounts(st.text, st.mergedLineCounts, st.fnCoveredByKey);
+    const isTs = /\.(?:ts|tsx)$/u.test(canonical);
+    const stats = summarizeLineCounts(st.text, st.mergedLineCounts, st.fnCoveredByKey, isTs);
     if (stats.executableLines > 0) {
       byCanonicalRel.set(canonical, stats);
     }
@@ -678,7 +869,15 @@ function runUnitCoverageSuites(repoRoot, suiteNames) {
     let dumpIndex = 0;
     for (const key of suiteNames) {
       const suite = SUITE_DEFINITIONS[key];
-      if (!suite || !suite.testCmd) continue;
+      if (!suite || !suite.testCmd) {
+        suiteResults[key] = {
+          pkgName: suite?.pkgName ?? key,
+          exitCode: 1,
+          unrunnable: true,
+          durationMs: 0,
+        };
+        continue;
+      }
       const suiteCovDir = path.join(rootCovDir, key);
       fs.mkdirSync(suiteCovDir, { recursive: true });
       const startedAt = Date.now();
@@ -686,12 +885,28 @@ function runUnitCoverageSuites(repoRoot, suiteNames) {
         process.stderr.write(`[dual-coverage] running ${suite.pkgName}...\n`);
       }
       if (suite.buildCmd) {
-        spawnSync(suite.buildCmd[0], suite.buildCmd[1], {
+        const buildRes = spawnSync(suite.buildCmd[0], suite.buildCmd[1], {
           cwd: repoRoot,
           env: process.env,
           stdio: "pipe",
           timeout: 120_000,
         });
+        const buildExit = buildRes.status ?? 1;
+        if (buildExit !== 0) {
+          const durationMs = Date.now() - startedAt;
+          if (process.stderr.isTTY || process.env.XMATRIX_COVERAGE_PROGRESS === "1") {
+            process.stderr.write(
+              `[dual-coverage] build failed for ${suite.pkgName} (exit=${buildExit}) in ${(durationMs / 1000).toFixed(1)}s\n`,
+            );
+          }
+          suiteResults[key] = {
+            pkgName: suite.pkgName,
+            exitCode: buildExit,
+            buildFailed: true,
+            durationMs,
+          };
+          continue;
+        }
       }
       const env = {
         ...process.env,
@@ -745,18 +960,18 @@ function runUnitCoverageSuites(repoRoot, suiteNames) {
 
       for (const rel of prodFiles) {
         const abs = path.join(repoRoot, rel);
-        const sloc = countExecutableSloc(fs.readFileSync(abs, "utf8"));
+        const isTs = /\.(?:ts|tsx)$/u.test(rel);
+        const { total: sloc } = computeRuntimeExecutableLineMask(fs.readFileSync(abs, "utf8"), isTs);
         if (sloc === 0) continue;
+        // Static runtime-executable denominator is 100% invariant to whether the file was
+        // imported/executed (`--fast` vs `--full`), and `coveredLines` is strictly a subset.
+        pkgTotal += sloc;
         const cov = v8Map.get(rel);
-        if (cov && cov.executableLines > 0) {
-          // Exact source-mapped original runtime line counts (excludes TS type-only declarations).
-          pkgCovered += Math.min(cov.coveredLines, cov.executableLines);
-          pkgTotal += cov.executableLines;
+        if (cov) {
+          pkgCovered += Math.min(cov.coveredLines, sloc);
           if (cov.coveredLines > 0) pkgFilesCovered += 1;
           pkgFnsCovered += cov.coveredFns;
           pkgFnsTotal += cov.totalFns;
-        } else {
-          pkgTotal += sloc;
         }
       }
 
@@ -923,7 +1138,7 @@ function parseCliArgs(argv) {
   const selectedSuites =
     suites ||
     Object.entries(SUITE_DEFINITIONS)
-      .filter(([, def]) => mode === "full" || def.fast)
+      .filter(([, def]) => Boolean(def.testCmd) && (mode === "full" || def.fast))
       .map(([name]) => name);
   return { mode, selectedSuites, isPartialSubset: Boolean(suites), json, markdown, checkRatchet };
 }

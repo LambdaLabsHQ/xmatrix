@@ -57,6 +57,23 @@ export function extractWhereClauses(whereBody) {
 }
 
 /**
+ * Extract every MoonBit struct declaration (regardless of visibility: `pub(all)`, `pub`,
+ * `priv`, or package-default) with its `{ name, type }` fields. Single authoritative
+ * parser shared by formal hygiene and formal coverage COI checks.
+ */
+export function extractMoonBitStructs(source) {
+  const structs = new Map();
+  for (const sm of source.matchAll(/^(?:(?:pub(?:\([^)]*\))?|priv)\s+)?struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gmu)) {
+    const fields = [];
+    for (const fm of sm[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:\s*([^\n/]+)/gmu)) {
+      fields.push({ name: fm[1].trim(), type: fm[2].trim() });
+    }
+    structs.set(sm[1], fields);
+  }
+  return structs;
+}
+
+/**
  * Scan one MoonBit `.mbt` source file for:
  *   1. Unreachable-constant tautology proofs (`result != K` where `K` never appears in body).
  *   2. Trivial tautology postconditions (`res => res || !res`, `res => true`, `res => res == res`).
@@ -67,9 +84,8 @@ export function scanMoonBitFormalHygiene(source, relPath = "module.mbt", structF
   const violations = [];
   const localStructs = structFieldsMap ?? new Map();
   if (!structFieldsMap) {
-    for (const sm of source.matchAll(/\bpub(?:\(all\))?\s+struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gu)) {
-      const fields = [...sm[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:/gmu)].map((fm) => fm[1]);
-      localStructs.set(sm[1], fields);
+    for (const [name, fields] of extractMoonBitStructs(source)) {
+      localStructs.set(name, fields.map((f) => f.name));
     }
   }
 
@@ -276,9 +292,8 @@ export function scanRepoFormalVerificationHygiene(repoRoot) {
   }));
   const structFieldsMap = new Map();
   for (const { src } of sources) {
-    for (const sm of src.matchAll(/\bpub(?:\(all\))?\s+struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gu)) {
-      const fields = [...sm[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:/gmu)].map((fm) => fm[1]);
-      structFieldsMap.set(sm[1], fields);
+    for (const [name, fields] of extractMoonBitStructs(src)) {
+      structFieldsMap.set(name, fields.map((f) => f.name));
     }
   }
   for (const { rel, src } of sources) {

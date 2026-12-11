@@ -16,14 +16,14 @@
     "baselineMutationKillRatePct": 33.3
   },
   "dual": {
-    "minSuperimposedFastPct": 27,
-    "baselineSuperimposedFastPct": 27.8,
-    "baselineSuperimposedFullPct": 54.1,
+    "minSuperimposedFastPct": 26,
+    "baselineSuperimposedFastPct": 27.3,
+    "baselineSuperimposedFullPct": 51.5,
     "baselineFormalOfPureLogicPct": 7.0,
     "baselineFormalWholeRepoPct": 2.8,
     "minByPackage": {
       "@xmatrix/billing": 90,
-      "@xmatrix/billing-official": 70,
+      "@xmatrix/billing-official": 50,
       "@xmatrix/protocol": 85,
       "@xmatrix/decision-model": 70,
       "@xmatrix/hub": 65

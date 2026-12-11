@@ -92,20 +92,20 @@ Enforced automatically by `pnpm run check:formal-hygiene` (`scripts/check-formal
 
 ## Measured Baseline (2026-12-11) & Roadmap to 80–90% Superimposed Coverage
 
-### Verified Baseline (Source-Mapped & Fail-Closed)
+### Verified Baseline (Static Runtime Denominator, Source-Mapped & Fail-Closed)
 - **Formal Verification Depth (`packages/core-mbt/mbt/*.mbt`, 58 modules / 344 Z3 goals)**:
   - Functional Contract Rate: **100%** (`344/344`, `0` tautology postconditions)
-  - Return-Struct Field COI: **100%** (`245/245`, strictly return-parameter bound)
+  - Return-Struct Field COI: **100%** (`247/247`, covering both `pub(all)` and `priv` structs, strictly return-parameter bound)
   - Z3 Finite-Domain Precondition Non-Vacuity: **187/187 SAT (`0 UNSAT`, `0 unknown`, `0 skipped`)**
   - Public Function Witnesses (`core_test.mbt` call-site verified): **100%**
   - Witness Branch Coverage (`moon coverage`): **79.9%** (`1,804/2,258`, `0` modules at 0%)
   - Production Wiring: `32` legacy unhooked exports (ratcheted `≤32`)
-- **Dual / Superimposed Coverage (`pnpm run coverage:dual --full`, including Hub PG17 with inline source maps)**:
-  - **Superimposed (`F ∪ U`, `--full`)**: **54.1%** (`174,691 / 322,706` SLOC; `--fast` excluding Hub: **27.8%**, `93,170 / 335,439` SLOC)
-  - **Formal Verification Share**: **2.8%** whole-repo (`9,192` `.mbt` SLOC), **7.0%** of pure algorithmic domain
-  - **Per-Package Verified Breakdown (`--full`, unrounded `≥60%` target)**:
-    - ≥60% met: `@xmatrix/core-mbt` **100.0%** (Z3), `@xmatrix/billing` **100.0%**, `@xmatrix/billing-official` **99.2%**, `@xmatrix/protocol` **94.2%**, `@xmatrix/db` **90.1%** (`42.9%` standalone `--fast`), `@xmatrix/core-mbt (bridge)` **82.1%**, `@xmatrix/decision-model` **76.6%**, `@xmatrix/hub` **69.3%**
-    - Below 60% (active formal-first refactor targets): `@xmatrix/chrome-extension` **47.4%** (`-393` SLOC), `@xmatrix/desktop` **26.1%** (`-1,224` SLOC), `@xmatrix/web` **30.0%** (`-47,604` SLOC)
+- **Dual / Superimposed Coverage (`pnpm run coverage:dual --full`, 0-SLOC denominator drift vs `--fast`: `324,436` total SLOC)**:
+  - **Superimposed (`F ∪ U`, `--full`)**: **51.5%** (`167,198 / 324,436` SLOC; `--fast` excluding Hub: **27.3%**, `88,552 / 324,436` SLOC)
+  - **Formal Verification Share**: **2.8%** whole-repo (`9,201` `.mbt` SLOC), **7.0%** of pure algorithmic domain
+  - **Per-Package Verified Breakdown (`--full`, unrounded `≥60%` target, 0-SLOC drift across modes)**:
+    - ≥60% met: `@xmatrix/core-mbt` **100.0%** (Z3), `@xmatrix/billing` **100.0%** (`14/14`), `@xmatrix/protocol` **93.5%** (`17,091/18,275`), `@xmatrix/billing-official` **76.3%** (`232/304`; `55.9%` standalone `--fast`), `@xmatrix/decision-model` **76.0%** (`57/75`), `@xmatrix/db` **75.2%** (`32,966/43,820`; `34.9%` standalone `--fast`), `@xmatrix/hub` **66.3%** (`59,501/89,751`)
+    - Below 60% (active formal-first refactor targets): `@xmatrix/core-mbt (bridge)` **59.5%** (`1,914/3,216`, `-16` SLOC), `@xmatrix/chrome-extension` **48.1%** (`1,468/3,051`, `-363` SLOC), `@xmatrix/desktop` **25.5%** (`841/3,292`, `-1,135` SLOC), `@xmatrix/web` **28.6%** (`43,913/153,437`, `-48,150` SLOC)
     - Unmeasured native platforms: `@xmatrix/cli-rs` (Rust), `@xmatrix/ios` (Swift), `@xmatrix/android` (Kotlin)
 
 ### Phased Roadmap to North Star (`80–90%` Superimposed, `70–80%` Formal of Pure Logic)

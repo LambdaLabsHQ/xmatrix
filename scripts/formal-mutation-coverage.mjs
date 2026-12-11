@@ -343,9 +343,33 @@ async function runWitnessTestInSandbox(mbtDir, mutant, env) {
         fs.copyFileSync(src, path.join(sandbox, ent));
       }
     }
-    fs.writeFileSync(path.join(sandbox, mutant.file), mutant.mutatedSource, "utf8");
-    const res = await runCommandAsync("moon", ["test"], { cwd: sandbox, env, timeoutMs: 30_000 });
-    return res.code !== 0 && !res.timedOut && !isProverToolError(res);
+    if (mutant) {
+      fs.writeFileSync(path.join(sandbox, mutant.file), mutant.mutatedSource, "utf8");
+    }
+    const res = await runCommandAsync("moon", ["test", "--test-failure-json"], {
+      cwd: sandbox,
+      env,
+      timeoutMs: 30_000,
+    });
+    if (res.timedOut || isProverToolError(res)) {
+      return { passed: false, assertionFailed: false };
+    }
+    if (res.code === 0) {
+      return { passed: true, assertionFailed: false };
+    }
+    const combined = `${res.stdout}\n${res.stderr}`;
+    const hasAssertionFailure =
+      res.code === 2 &&
+      combined.split(/\r?\n/u).some((line) => {
+        if (!line.startsWith("{")) return false;
+        try {
+          const ev = JSON.parse(line);
+          return typeof ev?.message === "string" && ev.message.includes(" FAILED: ");
+        } catch {
+          return false;
+        }
+      });
+    return { passed: false, assertionFailed: hasAssertionFailure };
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
@@ -445,6 +469,11 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
     };
   }
 
+  // Also verify unmutated witness test suite baseline so pre-existing test failures
+  // or compile errors in `core_test.mbt` can never be falsely attributed to a mutant.
+  const witnessBaseline = await runWitnessTestInSandbox(mbtDir, null, env);
+  const witnessBaselinePassed = witnessBaseline.passed;
+
   const outcomes = Array.from({ length: chosen.length });
   let cursor = 0;
 
@@ -471,12 +500,14 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
   const byModule = {};
 
   async function checkWitnessForMutant(mutant) {
-    const caught = await runWitnessTestInSandbox(mbtDir, mutant, env);
-    if (caught) {
+    if (!witnessBaselinePassed) return false;
+    const outcome = await runWitnessTestInSandbox(mbtDir, mutant, env);
+    if (outcome.assertionFailed) {
       killedByWitness += 1;
       byModule[mutant.file].killedByWitness += 1;
+      return true;
     }
-    return caught;
+    return false;
   }
 
   for (let i = 0; i < chosen.length; i += 1) {
@@ -526,15 +557,18 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
 
   // Timeouts / inconclusive proofs remain in the denominator so they NEVER inflate solver kill rate.
   const effectiveTotal = killed + survived + proofInconclusive;
-  const valid = effectiveTotal > 0 && toolErrors === 0;
+  const valid = effectiveTotal > 0 && toolErrors === 0 && witnessBaselinePassed;
   return {
     schemaVersion: 1,
     valid,
+    witnessBaselinePassed,
     invalidReason: valid
       ? null
-      : toolErrors > 0
-        ? `prover tool error on ${toolErrors} mutant(s)`
-        : "0 effective mutants evaluated",
+      : !witnessBaselinePassed
+        ? "unmutated witness test suite failed or did not compile"
+        : toolErrors > 0
+          ? `prover tool error on ${toolErrors} mutant(s)`
+          : "0 effective mutants evaluated",
     generatedAt: new Date().toISOString(),
     durationMs: Date.now() - startedAt,
     workers: workerCount,

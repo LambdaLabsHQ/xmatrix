@@ -61,8 +61,17 @@ pub struct MarkdownBracketSpan {
 
 ///|
 fn is_horizontal_ws_code(c : Int) -> Bool where {
-  proof_ensure: res => !res || c >= 0x0009,
-  proof_ensure: res => !(c == 0x0009 || c == 0x0020) || res,
+  proof_ensure: res => res ==
+    (
+      c == 0x0009 ||
+      c == 0x0020 ||
+      c == 0x00A0 ||
+      c == 0x1680 ||
+      (c >= 0x2000 && c <= 0x200A) ||
+      c == 0x202F ||
+      c == 0x205F ||
+      c == 0x3000
+    ),
 } {
   c == 0x0009 ||
   c == 0x0020 ||

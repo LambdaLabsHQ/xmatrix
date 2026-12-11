@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { stripComments, walkFiles } from "./check-declarative-control-invariants.mjs";
 import {
+  extractMoonBitStructs,
   extractWhereClauses,
   findMatchingDelimiter,
   isProductionSourceCandidate,
@@ -121,12 +122,8 @@ export function parseMoonBitPackage(mbtDir) {
     const fileName = path.basename(full);
     const source = fs.readFileSync(full, "utf8");
     fileSources.set(fileName, source);
-    for (const m of source.matchAll(/\bpub(?:\(all\))?\s+struct\s+([A-Z][a-zA-Z0-9_]*)\s*\{([^}]*)\}/gu)) {
-      const fields = [];
-      for (const fm of m[2].matchAll(/^\s*(?:mut\s+)?([a-zA-Z0-9_]+)\s*:\s*([^\n/]+)/gmu)) {
-        fields.push({ name: fm[1].trim(), type: fm[2].trim() });
-      }
-      structs.set(m[1], fields);
+    for (const [name, fields] of extractMoonBitStructs(source)) {
+      structs.set(name, fields);
     }
     // Extract module-level scalar integer/boolean constants for Z3 vacuity translation.
     for (const cm of source.matchAll(/^(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*(Int|Int64|Bool)\s*=\s*([^\n/]+)/gmu)) {
