@@ -32,6 +32,7 @@ import {
   type MemoryListMode,
   type PageRowMetaDescriptor,
 } from "./page-list-model";
+import { pageRecentChangesPrefetchOptions } from "./page-recent-changes";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { NEW_PAGE_ID, type PageCreation } from "./page-creation";
@@ -692,7 +693,7 @@ export function PageTreePanel({
   spaceId: string | null;
   token: string;
   selectedPageId: string | null;
-  onSelectPage: (pageId: string) => void;
+  onSelectPage: (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => void;
   channels: readonly ChannelSnapshot[];
   creation: PageCreation;
   create?: ReactNode;
@@ -734,7 +735,12 @@ export function PageTreePanel({
     void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
     void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision));
     void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
-  }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId]);
+    if (viewMode === "recent" && summary && summary.headRevision > 1) {
+      void queryClient.prefetchInfiniteQuery(
+        pageRecentChangesPrefetchOptions(userId, spaceId, pageId, token, summary.headRevision),
+      );
+    }
+  }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
 
   const prewarmImmediate = useCallback((pageId: string) => {
     if (!spaceId || pageId === NEW_PAGE_ID || pageId === OVERVIEW_PAGE_ID) return;
@@ -842,7 +848,7 @@ export function PageTreePanel({
             breadcrumb={pageBreadcrumbPath(tree.data ?? [], page.pageId)}
             showParentTag={duplicateTitles.has(page.title.trim().toLowerCase())}
             selectedPageId={highlightedPageId}
-            onSelect={onSelectPage}
+            onSelect={(id) => onSelectPage(id, { fromRecent: true, headRevision: page.headRevision })}
             onPrefetch={prefetch}
             onPointerDownPage={prewarmImmediate}
             onPointerLeavePage={cancelHoverPrewarm}
