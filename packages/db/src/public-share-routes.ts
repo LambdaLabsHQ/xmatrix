@@ -10,6 +10,7 @@ import {
 import type { AuthorityDatabase } from "./contracts.js";
 import { DatabaseContractError } from "./errors.js";
 import { boundedDatabaseIdentifier } from "./identifiers.js";
+import type { SpacePlacement } from "./placement.js";
 
 export interface PublicShareRoute {
   readonly publicId: string;
@@ -56,9 +57,9 @@ export function resolvePublicSlugUpdate(
 ): { readonly hasUpdate: boolean; readonly slug: string | null } {
   if (raw === undefined) return { hasUpdate: false, slug: null };
   if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
-    // Phase 1 keeps clearing to `NULL` until Stable Web understands `""` (deployed in this PR);
-    // Phase 2 flips this to `""` once Stable Web has rolled out so Old Stable Web never hits a 308 loop.
-    return { hasUpdate: true, slug: null };
+    // Clearing a custom slug persists `""` (allowed by migration 0318) to explicitly lock the
+    // canonical URL to bare `<publicId>` without re-deriving a slug from the title.
+    return { hasUpdate: true, slug: "" };
   }
   if (typeof raw !== "string") {
     throw invalid("Custom URL slug must be a string or null");
@@ -146,6 +147,28 @@ export async function buildPublicChannelEtag(input: PublicChannelEtagInput): Pro
     input.maxMessageUpdatedAt,
   ]));
   return `"f1-${digest.slice(0, 24)}"`;
+}
+
+function channelSpaceOwnershipFenceSql(kindParam: string, spaceParam: string, targetExpr: string): string {
+  return `(
+    ${kindParam} <> 'channel'
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM control.channel_space_routes AS cr
+        WHERE cr.channel_id = ${targetExpr}
+          AND (cr.state <> 'active' OR cr.space_id <> ${spaceParam})
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM control.channel_space_directory AS cd
+        WHERE cd.channel_id = ${targetExpr}
+          AND cd.space_id <> ${spaceParam}
+          AND NOT EXISTS (
+            SELECT 1 FROM control.channel_space_routes AS cr2
+            WHERE cr2.channel_id = cd.channel_id
+          )
+      )
+    )
+  )`;
 }
 
 /**
@@ -252,37 +275,198 @@ export class PostgresPublicShareRouteDirectory {
   }
 
   /**
-   * Synchronizes `control.public_share_routes.space_id` after moving a Channel across Spaces,
-   * preserving the immutable `publicId` and refreshing local placement hints so stale hints
-   * or subsequent deletion of the source Space never break the moved Channel's short link.
+   * Synchronizes `control.public_share_routes` after moving or mutating Channels across Spaces,
+   * preserving each Channel's authoritative `publicId` from `data.channels`, cleaning up any
+   * orphaned wrong-ID routes in old Spaces, and refreshing local placement hints.
    */
   async syncTargetSpace(
     context: { requestId: string; operation: string },
     input: {
       kind: PublicShareKind;
-      targetIds: readonly string[];
       targetSpaceId: string;
+      targets: readonly { targetId: string; publicId?: string | null }[];
       updatedAt?: string;
     },
   ): Promise<readonly PublicShareRoute[]> {
-    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
-    if (targetIds.length === 0) return [];
+    const deduped = new Map<string, string | null>();
+    for (const target of input.targets) {
+      const targetId = boundedDatabaseIdentifier(target.targetId, "targetId");
+      const publicId = isValidPublicShareId(target.publicId) ? target.publicId : null;
+      const existing = deduped.get(targetId);
+      if (existing === undefined || (existing === null && publicId !== null)) {
+        deduped.set(targetId, publicId);
+      }
+    }
+    if (deduped.size === 0) return [];
     const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
     const targetSpaceId = boundedDatabaseIdentifier(input.targetSpaceId, "spaceId");
     const updatedAt = input.updatedAt ?? new Date().toISOString();
-    const rows = await this.directoryDatabase.transaction({
+
+    const authTargetIds: string[] = [];
+    const authPublicIds: string[] = [];
+    const legacyTargetIds: string[] = [];
+    for (const [targetId, publicId] of deduped) {
+      if (publicId) {
+        authTargetIds.push(targetId);
+        authPublicIds.push(publicId);
+      } else {
+        legacyTargetIds.push(targetId);
+      }
+    }
+
+    const { removed, updated } = await this.directoryDatabase.transaction({
       requestId,
       operation: context.operation,
-    }, (tx) => tx.query<PublicShareRouteRow>({
-      name: "public_share_route_sync_space_v1",
-      text: `UPDATE control.public_share_routes
-        SET space_id = $2, updated_at = $3
-        WHERE kind = $1 AND target_id = ANY($4::text[]) AND space_id <> $2
-        RETURNING public_id, kind, space_id, target_id`,
-      values: [input.kind, targetSpaceId, updatedAt, targetIds],
-      maxRows: Math.max(targetIds.length, 1),
+    }, async (tx) => {
+      const removedRows: { public_id: string; kind: PublicShareKind }[] = [];
+      const updatedRows: PublicShareRouteRow[] = [];
+
+      if (authTargetIds.length > 0) {
+        const stale = await tx.query<QueryResultRow & { public_id: string; kind: PublicShareKind }>({
+          name: "public_share_route_sync_auth_prune_v2",
+          text: `DELETE FROM control.public_share_routes AS r
+            USING unnest($3::text[], $4::text[]) AS v(target_id, public_id)
+            WHERE r.kind = $1
+              AND r.target_id = v.target_id
+              AND r.public_id <> v.public_id
+              AND ${channelSpaceOwnershipFenceSql("$1", "$2", "v.target_id")}
+            RETURNING r.public_id, r.kind`,
+          values: [input.kind, targetSpaceId, authTargetIds, authPublicIds],
+          maxRows: Math.max(authTargetIds.length * 4, 16),
+        });
+        removedRows.push(...stale);
+
+        const upserted = await tx.query<PublicShareRouteRow>({
+          name: "public_share_route_sync_auth_upsert_v2",
+          text: `INSERT INTO control.public_share_routes (public_id, kind, space_id, target_id, updated_at)
+            SELECT v.public_id, $1, $2, v.target_id, $3
+            FROM unnest($4::text[], $5::text[]) AS v(target_id, public_id)
+            WHERE ${channelSpaceOwnershipFenceSql("$1", "$2", "v.target_id")}
+            ON CONFLICT (public_id) DO UPDATE
+              SET space_id = EXCLUDED.space_id,
+                  target_id = EXCLUDED.target_id,
+                  updated_at = EXCLUDED.updated_at
+            RETURNING public_id, kind, space_id, target_id`,
+          values: [input.kind, targetSpaceId, updatedAt, authTargetIds, authPublicIds],
+          maxRows: authTargetIds.length,
+        });
+        updatedRows.push(...upserted);
+      }
+
+      if (legacyTargetIds.length > 0) {
+        const staleLegacy = await tx.query<QueryResultRow & { public_id: string; kind: PublicShareKind }>({
+          name: "public_share_route_sync_legacy_prune_v2",
+          text: `DELETE FROM control.public_share_routes AS src
+            WHERE src.kind = $1
+              AND src.space_id <> $2
+              AND src.target_id = ANY($3::text[])
+              AND EXISTS (
+                SELECT 1 FROM control.public_share_routes AS dst
+                WHERE dst.kind = src.kind
+                  AND dst.space_id = $2
+                  AND dst.target_id = src.target_id
+              )
+              AND ${channelSpaceOwnershipFenceSql("$1", "$2", "src.target_id")}
+            RETURNING src.public_id, src.kind`,
+          values: [input.kind, targetSpaceId, legacyTargetIds],
+          maxRows: Math.max(legacyTargetIds.length * 4, 16),
+        });
+        removedRows.push(...staleLegacy);
+
+        const movedLegacy = await tx.query<PublicShareRouteRow>({
+          name: "public_share_route_sync_space_v2",
+          text: `UPDATE control.public_share_routes
+            SET space_id = $2, updated_at = $3
+            WHERE kind = $1 AND target_id = ANY($4::text[]) AND space_id <> $2
+              AND ${channelSpaceOwnershipFenceSql("$1", "$2", "target_id")}
+            RETURNING public_id, kind, space_id, target_id`,
+          values: [input.kind, targetSpaceId, updatedAt, legacyTargetIds],
+          maxRows: legacyTargetIds.length,
+        });
+        updatedRows.push(...movedLegacy);
+      }
+
+      return { removed: removedRows, updated: updatedRows };
+    });
+
+    for (const stale of removed) {
+      this.directoryDatabase.placementHints?.forgetPublicShareRoute(stale.kind, stale.public_id);
+    }
+    return updated.map((row) => this.rememberRouteRow(row));
+  }
+
+  /**
+   * Removes orphaned unpersisted routes created for a Space after a concurrent cross-Space move
+   * or delete prevented the target row from persisting `public_id` in that Space.
+   */
+  async removeRoutesForSpace(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      spaceId: string;
+      routes: readonly { targetId: string; publicId: string }[];
+    },
+  ): Promise<void> {
+    if (input.routes.length === 0) return;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+    const targetIds = input.routes.map((entry) => boundedDatabaseIdentifier(entry.targetId, "targetId"));
+    const publicIds = input.routes.map((entry) => entry.publicId);
+    await this.directoryDatabase.transaction({
+      requestId,
+      operation: context.operation,
+    }, (tx) => tx.query({
+      name: "public_share_route_remove_orphans_v1",
+      text: `DELETE FROM control.public_share_routes AS r
+        USING unnest($3::text[], $4::text[]) AS v(target_id, public_id)
+        WHERE r.kind = $1
+          AND r.space_id = $2
+          AND r.target_id = v.target_id
+          AND r.public_id = v.public_id`,
+      values: [input.kind, spaceId, targetIds, publicIds],
+      maxRows: 0,
     }));
-    return rows.map((row) => this.rememberRouteRow(row));
+    for (const entry of input.routes) {
+      this.directoryDatabase.placementHints?.forgetPublicShareRoute(input.kind, entry.publicId);
+    }
+  }
+
+  /**
+   * Reconciles route-directory rows against the actual `public_id`s persisted in the shard table:
+   * deletes orphaned routes whose target moved/deleted (0 rows persisted) and repairs any target
+   * where a concurrent writer persisted a different authoritative `public_id`.
+   */
+  async reconcilePersistedRoutes(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      spaceId: string;
+      minted: ReadonlyMap<string, string>;
+      persisted: ReadonlyMap<string, string>;
+    },
+  ): Promise<void> {
+    const orphaned: { targetId: string; publicId: string }[] = [];
+    const mismatched: { targetId: string; publicId: string }[] = [];
+    for (const [targetId, mintedId] of input.minted) {
+      const saved = input.persisted.get(targetId);
+      if (!saved) {
+        orphaned.push({ targetId, publicId: mintedId });
+      } else if (saved !== mintedId) {
+        mismatched.push({ targetId, publicId: saved });
+      }
+    }
+    if (orphaned.length > 0) {
+      await this.removeRoutesForSpace(
+        { requestId: context.requestId, operation: `${context.operation}.remove_orphans` },
+        { kind: input.kind, spaceId: input.spaceId, routes: orphaned },
+      );
+    }
+    if (mismatched.length > 0) {
+      await this.syncTargetSpace(
+        { requestId: context.requestId, operation: `${context.operation}.reconcile` },
+        { kind: input.kind, targetSpaceId: input.spaceId, targets: mismatched },
+      );
+    }
   }
 
   /**
@@ -338,5 +522,112 @@ export class PostgresPublicShareRouteDirectory {
       }
     }
     throw new DatabaseContractError("Unable to mint a unique public share id");
+  }
+
+  /**
+   * Idempotently ensures immutable `publicId`s for a batch of targets in one Space in a single
+   * directory statement (with bounded collision retry). Used for lazy backfill of legacy private rows.
+   */
+  async ensureRoutes(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      spaceId: string;
+      targetIds: readonly string[];
+    },
+  ): Promise<Map<string, string>> {
+    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
+    const result = new Map<string, string>();
+    if (targetIds.length === 0) return result;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+
+    for (let attempt = 0; attempt < MAX_MINT_ATTEMPTS; attempt += 1) {
+      const candidates = targetIds.map(() => generatePublicShareId());
+      try {
+        const rows = await this.directoryDatabase.transaction({
+          requestId,
+          operation: context.operation,
+        }, (tx) => tx.query<PublicShareRouteRow>({
+          name: "public_share_route_ensure_many_v1",
+          text: `INSERT INTO control.public_share_routes (public_id, kind, space_id, target_id)
+            SELECT v.public_id, $1, $2, v.target_id
+            FROM unnest($3::text[], $4::text[]) AS v(public_id, target_id)
+            ON CONFLICT (kind, space_id, target_id)
+            DO UPDATE SET updated_at = control.public_share_routes.updated_at
+            RETURNING public_id, kind, space_id, target_id`,
+          values: [input.kind, spaceId, candidates, targetIds],
+          maxRows: targetIds.length,
+        }));
+        for (const row of rows) {
+          const route = this.rememberRouteRow(row);
+          result.set(route.targetId, route.publicId);
+        }
+        return result;
+      } catch (error) {
+        if (isUniqueViolation(error) && attempt + 1 < MAX_MINT_ATTEMPTS) continue;
+        throw error;
+      }
+    }
+    throw new DatabaseContractError("Unable to mint unique public share ids");
+  }
+}
+
+/**
+ * Lazily batch-mints and persists `public_id` for legacy Channels whose `public_id` is still `NULL`,
+ * mutating each matching serialized channel record in place. No-op when every channel already has an id.
+ */
+export async function hydrateMissingChannelPublicIds(
+  database: AuthorityDatabase,
+  routes: PostgresPublicShareRouteDirectory,
+  input: {
+    requestId: string;
+    spaceId: string;
+    channels: readonly Record<string, unknown>[];
+    placement: Pick<SpacePlacement, "spaceId" | "shardId" | "placementEpoch">;
+  },
+): Promise<void> {
+  const missingIds = input.channels
+    .filter((ch) => !ch.publicId && typeof ch.id === "string")
+    .map((ch) => ch.id as string);
+  if (missingIds.length === 0 || typeof database?.transaction !== "function") return;
+  try {
+    const ensured = await routes.ensureRoutes(
+      { requestId: input.requestId, operation: "channel.public_id.ensure_many" },
+      { kind: "channel", spaceId: input.spaceId, targetIds: missingIds },
+    );
+    const entries = [...ensured.entries()];
+    if (entries.length === 0) return;
+    const persisted = await database.transaction({
+      isolation: "serializable",
+      requestId: boundedDatabaseIdentifier(input.requestId, "requestId"),
+      operation: "channel.public_id.persist_batch",
+      placement: input.placement,
+    }, (tx) => tx.query<QueryResultRow & { channel_id: string; public_id: string | null }>({
+      name: "channel_public_id_persist_batch_v1",
+      text: `UPDATE data.channels AS c
+        SET public_id = COALESCE(c.public_id, v.public_id)
+        FROM unnest($2::text[], $3::text[]) AS v(channel_id, public_id)
+        WHERE c.space_id = $1 AND c.channel_id = v.channel_id
+        RETURNING c.channel_id, c.public_id`,
+      values: [input.spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
+      maxRows: entries.length,
+    }));
+    const persistedById = new Map<string, string>();
+    for (const row of persisted) {
+      if (row.public_id) persistedById.set(row.channel_id, row.public_id);
+    }
+    await routes.reconcilePersistedRoutes(
+      { requestId: input.requestId, operation: "channel.public_route" },
+      { kind: "channel", spaceId: input.spaceId, minted: ensured, persisted: persistedById },
+    );
+    for (const ch of input.channels) {
+      if (!ch.publicId && typeof ch.id === "string") {
+        const assigned = persistedById.get(ch.id);
+        if (assigned) ch.publicId = assigned;
+      }
+    }
+  } catch {
+    // Non-fatal fallback when write is unavailable (e.g. read-only replica or mock DB).
   }
 }

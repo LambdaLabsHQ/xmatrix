@@ -92,6 +92,28 @@ export function publicSharePath(
   return `/${prefix}/${canonicalPublicShareSegment(input)}`;
 }
 
+/**
+ * Returns the unified single-segment share path (`/p/<seg>` or `/f/<seg>`) for a Page or Flow.
+ * Published targets emit their canonical `<slug>-<publicId>` (or bare `<publicId>` when `publicSlug === ""`
+ * or the title is non-Latin); unpublished targets ALWAYS emit bare `/<prefix>/<publicId>` so private
+ * titles and previously published slugs never leak into URLs or link previews.
+ */
+export function unifiedSharePath(
+  kind: PublicShareKind,
+  input: {
+    publicId: string;
+    publicSlug?: string | null;
+    title?: string | null;
+    published?: boolean;
+  },
+): `/${"p" | "f"}/${string}` {
+  const prefix = kind === "channel" ? "f" : "p";
+  if (input.published) {
+    return `/${prefix}/${canonicalPublicShareSegment(input)}`;
+  }
+  return `/${prefix}/${formatPublicShareSegment(input.publicId, null)}`;
+}
+
 /** Default trusted xMatrix origins when callers do not supply deployment-specific origins. */
 export const DEFAULT_SHARE_LINK_ORIGINS: readonly string[] = [
   "https://xmatrix.page",

@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { unifiedSharePath, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
+import { siteAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -35,6 +37,14 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
     onSettled: () => { setConfirming(false); return queryClient.invalidateQueries({ queryKey: key }); },
   });
   const view = read.data;
+  const policyPageId = view?.policy?.pageId ?? null;
+  const missingPublicId = Boolean(policyPageId && !view?.policy?.pagePublicId);
+  const policyPageRead = useQuery({
+    queryKey: xmatrixQueryKeys.domain({ userId }, "space-admission-policy-page-id", [spaceId, policyPageId]),
+    enabled: missingPublicId && Boolean(token),
+    queryFn: ({ signal }) => pageApi.read(spaceId, policyPageId!, token, undefined, signal).then((r) => r.page.publicId ?? null),
+  });
+  const resolvedPagePublicId = view?.policy?.pagePublicId ?? policyPageRead.data ?? null;
   // Both words are from the shared list of what a client reports as failed; the list has none for a policy alone.
   const error = change.error ? userErrorMessage(change.error, "Couldn't change these secrets")
     : userErrorMessage(read.error, "Couldn't load secrets");
@@ -52,10 +62,40 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
               <p className="text-sm font-semibold [overflow-wrap:anywhere]">
-                <a className="underline-offset-2 hover:underline"
-                  href={`/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`}>
-                  {copy.preApprovalsLabel(view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`)}
-                </a>
+                {(() => {
+                  const label = copy.preApprovalsLabel(view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`);
+                  const shortPath = resolvedPagePublicId
+                    ? unifiedSharePath("page", { publicId: resolvedPagePublicId, published: false })
+                    : null;
+                  if (!shortPath) {
+                    const fallbackPath = `/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`;
+                    return (
+                      <button
+                        type="button"
+                        className="text-left underline-offset-2 hover:underline"
+                        onClick={() => window.location.assign(fallbackPath)}
+                      >
+                        {label}
+                      </button>
+                    );
+                  }
+                  const href = `${siteAddressOrigin()}${shortPath}`;
+                  return (
+                    <a
+                      className="underline-offset-2 hover:underline"
+                      href={href}
+                      onClick={(event) => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+                          return;
+                        }
+                        event.preventDefault();
+                        window.location.assign(shortPath);
+                      }}
+                    >
+                      {label}
+                    </a>
+                  );
+                })()}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{standing.word} · {relativeTime(view.policy.adoptedAt)}</p>
             </div>
