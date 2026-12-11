@@ -985,8 +985,11 @@ export function pageReferencesIn(body: string): string[] {
 }
 
 /** Short opaque 12-char page `publicId`s referenced via single-segment `/p/<seg>` URLs in a message. */
-export function pageShortIdReferencesIn(body: string): string[] {
-  return extractShareShortIds(body, "page").slice(0, 10);
+export function pageShortIdReferencesIn(
+  body: string,
+  options?: { allowedOrigins?: readonly string[] },
+): string[] {
+  return extractShareShortIds(body, "page", options).slice(0, 10);
 }
 
 /** The text a message carries to refer to a page, or to one of its sections. */

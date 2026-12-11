@@ -841,17 +841,19 @@ export class PostgresSpaceControlRepository {
         updatedAt: row.updated_at,
       };
     }));
-    const targetsBySpace = new Map<string, string[]>();
-    for (const row of rows) {
-      const list = targetsBySpace.get(row.space_id) ?? [];
-      list.push(row.channel_id);
-      targetsBySpace.set(row.space_id, list);
-    }
-    for (const [targetSpaceId, targetIds] of targetsBySpace) {
-      await this.publicShareRoutes.syncTargetSpace(
-        { requestId, operation: "channel.public_route.sync_space" },
-        { kind: "channel", targetIds, targetSpaceId },
-      );
+    if (typeof this.database?.transaction === "function") {
+      const targetsBySpace = new Map<string, string[]>();
+      for (const row of rows) {
+        const list = targetsBySpace.get(row.space_id) ?? [];
+        list.push(row.channel_id);
+        targetsBySpace.set(row.space_id, list);
+      }
+      for (const [targetSpaceId, targetIds] of targetsBySpace) {
+        await this.publicShareRoutes.syncTargetSpace(
+          { requestId, operation: "channel.public_route.sync_space" },
+          { kind: "channel", targetIds, targetSpaceId },
+        );
+      }
     }
   }
 
@@ -1817,22 +1819,24 @@ export class PostgresSpaceControlRepository {
       state: "active",
       updatedAt: typeof result.updatedAt === "string" ? result.updatedAt : new Date().toISOString(),
     });
-    const createdChannel = result.channel as Record<string, unknown> | undefined;
-    const preferredPublicId = typeof createdChannel?.publicId === "string" ? createdChannel.publicId : null;
-    const ensuredPublicId = await this.publicShareRoutes.ensureRoute(
-      { requestId, operation: "channel.public_route.ensure" },
-      { kind: "channel", spaceId, targetId: channelId, preferredPublicId },
-    );
-    if (ensuredPublicId !== preferredPublicId) {
-      await this.inSpace(requestId, "channel.public_id.sync", placement, async (transaction) => {
-        await transaction.query({
-          name: "channel_create_public_id_sync_v1",
-          text: "UPDATE data.channels SET public_id = $3 WHERE space_id = $1 AND channel_id = $2",
-          values: [spaceId, channelId, ensuredPublicId],
-          maxRows: 0,
+    if (typeof this.database?.transaction === "function") {
+      const createdChannel = result.channel as Record<string, unknown> | undefined;
+      const preferredPublicId = typeof createdChannel?.publicId === "string" ? createdChannel.publicId : null;
+      const ensuredPublicId = await this.publicShareRoutes.ensureRoute(
+        { requestId, operation: "channel.public_route.ensure" },
+        { kind: "channel", spaceId, targetId: channelId, preferredPublicId },
+      );
+      if (ensuredPublicId !== preferredPublicId) {
+        await this.inSpace(requestId, "channel.public_id.sync", placement, async (transaction) => {
+          await transaction.query({
+            name: "channel_create_public_id_sync_v1",
+            text: "UPDATE data.channels SET public_id = $3 WHERE space_id = $1 AND channel_id = $2",
+            values: [spaceId, channelId, ensuredPublicId],
+            maxRows: 0,
+          });
         });
-      });
-      if (createdChannel) createdChannel.publicId = ensuredPublicId;
+        if (createdChannel) createdChannel.publicId = ensuredPublicId;
+      }
     }
     return result;
   }

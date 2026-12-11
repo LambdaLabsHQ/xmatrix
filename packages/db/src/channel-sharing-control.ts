@@ -45,6 +45,8 @@ export interface ChannelReaderMeta {
   readonly publishedAt: string | null;
   readonly role: "public" | "member" | "guest";
   readonly blocks: readonly ChannelReaderBlockRow[];
+  /** True when the Flow exceeded the single-page payload safety budget and was truncated. */
+  readonly truncated?: boolean;
 }
 
 interface ChannelShareRow extends QueryResultRow {
@@ -197,42 +199,86 @@ async function readChannelMessagesStamp(
 
 const CHANNEL_READER_BATCH_SIZE = 500;
 const CHANNEL_READER_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const MAX_SNAPSHOT_RETRIES = 3;
+
+function stampsEqual(a: ChannelMessagesStamp, b: ChannelMessagesStamp): boolean {
+  return (
+    a.messageCount === b.messageCount
+    && a.versionSum === b.versionSum
+    && a.maxSequence === b.maxSequence
+    && a.maxMessageUpdatedAt === b.maxMessageUpdatedAt
+  );
+}
+
+interface ChannelBlocksReadResult {
+  readonly blocks: ChannelReaderBlockRow[];
+  readonly truncated: boolean;
+}
+
+interface ChannelReaderQueryRow extends QueryResultRow {
+  message_id: string;
+  position: string | null;
+  timeline_sequence: string | number;
+  payload_bundle_base64: string | null;
+  author_kind: string;
+  author_id: string;
+  sent_at: Date | string;
+}
 
 async function readChannelBlocks(
   tx: DatabaseTransaction,
   spaceId: string,
   channelId: string,
-): Promise<ChannelReaderBlockRow[]> {
+): Promise<ChannelBlocksReadResult> {
   const out: ChannelReaderBlockRow[] = [];
   let totalPayloadBytes = 0;
-  for (let offset = 0; ; offset += CHANNEL_READER_BATCH_SIZE) {
-    const rows = await tx.query<QueryResultRow & {
-      message_id: string;
-      position: string | null;
-      timeline_sequence: string | number;
-      payload_bundle_base64: string | null;
-      author_kind: string;
-      author_id: string;
-      sent_at: Date | string;
-    }>({
-      name: "channel_sharing_reader_blocks_v3",
-      text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at
-        FROM data.messages
-        WHERE space_id = $1 AND channel_id = $2
-          AND container_kind = 'channel'
-          AND deleted_at IS NULL AND recalled_at IS NULL
-          AND message_kind = 'xmatrix.message.text'
-          AND payload_bundle_base64 IS NOT NULL
-        ORDER BY position ASC NULLS LAST, timeline_sequence ASC
-        LIMIT $3 OFFSET $4`,
-      values: [spaceId, channelId, CHANNEL_READER_BATCH_SIZE, offset],
-      maxRows: CHANNEL_READER_BATCH_SIZE,
-    });
+  let hasCursor = false;
+  let cursorPosition: string | null = null;
+  let cursorSequence = 0;
+
+  for (;;) {
+    const rows: readonly ChannelReaderQueryRow[] = await tx.query<ChannelReaderQueryRow>(hasCursor
+      ? {
+          name: "channel_sharing_reader_blocks_cursor_v1",
+          text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at
+            FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2
+              AND container_kind = 'channel'
+              AND deleted_at IS NULL AND recalled_at IS NULL
+              AND message_kind = 'xmatrix.message.text'
+              AND payload_bundle_base64 IS NOT NULL
+              AND (
+                ($3::text IS NULL AND position IS NULL AND timeline_sequence > $4)
+                OR ($3::text IS NOT NULL AND (
+                  position IS NULL
+                  OR position > $3
+                  OR (position = $3 AND timeline_sequence > $4)
+                ))
+              )
+            ORDER BY position ASC NULLS LAST, timeline_sequence ASC
+            LIMIT $5`,
+          values: [spaceId, channelId, cursorPosition, cursorSequence, CHANNEL_READER_BATCH_SIZE],
+          maxRows: CHANNEL_READER_BATCH_SIZE,
+        }
+      : {
+          name: "channel_sharing_reader_blocks_first_v1",
+          text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at
+            FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2
+              AND container_kind = 'channel'
+              AND deleted_at IS NULL AND recalled_at IS NULL
+              AND message_kind = 'xmatrix.message.text'
+              AND payload_bundle_base64 IS NOT NULL
+            ORDER BY position ASC NULLS LAST, timeline_sequence ASC
+            LIMIT $3`,
+          values: [spaceId, channelId, CHANNEL_READER_BATCH_SIZE],
+          maxRows: CHANNEL_READER_BATCH_SIZE,
+        });
     for (const row of rows) {
       if (typeof row.payload_bundle_base64 !== "string" || row.payload_bundle_base64.length === 0) continue;
       totalPayloadBytes += row.payload_bundle_base64.length;
       if (totalPayloadBytes > CHANNEL_READER_MAX_PAYLOAD_BYTES && out.length > 0) {
-        return out;
+        return { blocks: out, truncated: true };
       }
       out.push({
         messageId: String(row.message_id),
@@ -245,8 +291,12 @@ async function readChannelBlocks(
       });
     }
     if (rows.length < CHANNEL_READER_BATCH_SIZE) break;
+    const last = rows[rows.length - 1]!;
+    hasCursor = true;
+    cursorPosition = last.position === null ? null : String(last.position);
+    cursorSequence = Number(last.timeline_sequence);
   }
-  return out;
+  return { blocks: out, truncated: false };
 }
 
 function serializeSharing(row: ChannelShareRow, guests: readonly ChannelGuestRecord[]): ChannelSharingState {
@@ -339,8 +389,18 @@ export class PostgresChannelSharingRepository {
   ): Promise<T | null> {
     const first = await this.publicShareRoutes.resolve({ requestId, operation }, "channel", publicId);
     if (!first) return null;
-    const loaded = await load(first);
-    if (loaded !== null) return loaded;
+    let firstError: unknown = null;
+    try {
+      const loaded = await load(first);
+      if (loaded !== null) return loaded;
+    } catch (error) {
+      // If the cached Space was deleted or moved (404), refresh from the directory before failing.
+      if (error instanceof SpaceControlError && error.status === 404) {
+        firstError = error;
+      } else {
+        throw error;
+      }
+    }
     // A cross-Space Flow move updates `control.public_share_routes.space_id`; retry once
     // bypassing the local placement-hint cache if the channel is no longer in the hinted Space.
     const refreshed = await this.publicShareRoutes.resolve(
@@ -349,8 +409,16 @@ export class PostgresChannelSharingRepository {
       publicId,
       { bypassCache: true },
     );
-    if (!refreshed || refreshed.spaceId === first.spaceId) return null;
-    return load(refreshed);
+    if (!refreshed || refreshed.spaceId === first.spaceId) {
+      if (firstError) return null;
+      return null;
+    }
+    try {
+      return await load(refreshed);
+    } catch (error) {
+      if (error instanceof SpaceControlError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   async sharing(input: {
@@ -548,22 +616,54 @@ export class PostgresChannelSharingRepository {
     });
   }
 
+  private async readConsistentChannelBlocks(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    channelId: string,
+  ): Promise<{ blocks: ChannelReaderBlockRow[]; truncated: boolean; stamp: ChannelMessagesStamp; consistent: boolean }> {
+    let lastBlocks: ChannelReaderBlockRow[] = [];
+    let lastTruncated = false;
+    let lastStamp: ChannelMessagesStamp = { messageCount: 0, versionSum: "0", maxSequence: 0, maxMessageUpdatedAt: "" };
+    for (let attempt = 0; attempt < MAX_SNAPSHOT_RETRIES; attempt += 1) {
+      const before = await readChannelMessagesStamp(tx, spaceId, channelId);
+      const { blocks, truncated } = await readChannelBlocks(tx, spaceId, channelId);
+      const after = await readChannelMessagesStamp(tx, spaceId, channelId);
+      lastBlocks = blocks;
+      lastTruncated = truncated;
+      lastStamp = after;
+      if (stampsEqual(before, after)) {
+        return { blocks, truncated, stamp: after, consistent: true };
+      }
+    }
+    return { blocks: lastBlocks, truncated: lastTruncated, stamp: lastStamp, consistent: false };
+  }
+
   private async assembleReaderMeta(
     tx: DatabaseTransaction,
     row: ChannelShareRow & { space_name: string },
     role: ChannelReaderMeta["role"],
-  ): Promise<ChannelReaderMeta> {
+  ): Promise<{ meta: ChannelReaderMeta; stamp: ChannelMessagesStamp; consistent: boolean }> {
+    const { blocks, truncated, stamp, consistent } = await this.readConsistentChannelBlocks(
+      tx,
+      row.space_id,
+      row.channel_id,
+    );
     return {
-      spaceId: row.space_id,
-      channelId: row.channel_id,
-      publicId: row.public_id ?? null,
-      publicSlug: row.public_slug ?? null,
-      spaceName: row.space_name,
-      title: row.name,
-      updatedAt: toIsoString(row.updated_at),
-      publishedAt: row.published_at ? toIsoString(row.published_at) : null,
-      role,
-      blocks: await readChannelBlocks(tx, row.space_id, row.channel_id),
+      meta: {
+        spaceId: row.space_id,
+        channelId: row.channel_id,
+        publicId: row.public_id ?? null,
+        publicSlug: row.public_slug ?? null,
+        spaceName: row.space_name,
+        title: row.name,
+        updatedAt: toIsoString(row.updated_at),
+        publishedAt: row.published_at ? toIsoString(row.published_at) : null,
+        role,
+        blocks,
+        ...(truncated ? { truncated: true } : {}),
+      },
+      stamp,
+      consistent,
     };
   }
 
@@ -575,28 +675,35 @@ export class PostgresChannelSharingRepository {
     const loaded = await this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
       const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, true);
       if (!row) return null;
-      const meta = await this.assembleReaderMeta(tx, row, "public");
-      const stamp = await readChannelMessagesStamp(tx, row.space_id, row.channel_id);
-      return { meta, version: Number(row.version ?? 0), stamp };
+      const assembled = await this.assembleReaderMeta(tx, row, "public");
+      return {
+        meta: assembled.meta,
+        version: Number(row.version ?? 0),
+        stamp: assembled.stamp,
+        consistent: assembled.consistent,
+      };
     });
     if (!loaded) return null;
     const publicId = loaded.meta.publicId
       ?? await this.ensureChannelPublicId(input.requestId, input.spaceId, input.channelId);
-    const etag = await buildPublicChannelEtag({
-      publicId,
-      publicSlug: loaded.meta.publicSlug ?? null,
-      title: loaded.meta.title,
-      version: loaded.version,
-      updatedAt: loaded.meta.updatedAt,
-      spaceName: loaded.meta.spaceName,
-      ...loaded.stamp,
-    });
+    // Never emit a cacheable canonical ETag for a truncated or concurrently mutated snapshot.
+    const etag = !loaded.meta.truncated && loaded.consistent
+      ? await buildPublicChannelEtag({
+          publicId,
+          publicSlug: loaded.meta.publicSlug ?? null,
+          title: loaded.meta.title,
+          version: loaded.version,
+          updatedAt: loaded.meta.updatedAt,
+          spaceName: loaded.meta.spaceName,
+          ...loaded.stamp,
+        })
+      : undefined;
     const canonicalSegment = canonicalPublicShareSegment({
       publicId,
       publicSlug: loaded.meta.publicSlug ?? null,
       title: loaded.meta.title,
     });
-    return { ...loaded.meta, publicId, etag, canonicalSegment };
+    return { ...loaded.meta, publicId, ...(etag ? { etag } : {}), canonicalSegment };
   }
 
   async readPublicMetaByPublicId(input: {
@@ -773,7 +880,7 @@ export class PostgresChannelSharingRepository {
       const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, false);
       if (!row) return null;
 
-      const buildMeta = (role: ChannelReaderMeta["role"]) => this.assembleReaderMeta(tx, row, role);
+      const buildMeta = async (role: ChannelReaderMeta["role"]) => (await this.assembleReaderMeta(tx, row, role)).meta;
 
       // 1. Space member check via shared Channel capability policy (`message_content_read`)
       const [memberRead] = await tx.query<QueryResultRow & { can_read: boolean }>({

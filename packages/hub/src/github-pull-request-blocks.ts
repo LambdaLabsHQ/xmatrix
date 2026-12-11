@@ -1,10 +1,14 @@
-import { parseChannelDocumentHash, parsePublicShareSegment, plainRecord } from "@xmatrix/protocol";
+import {
+  extractShareShortLinkMatches,
+  parseChannelDocumentHash,
+  plainRecord,
+} from "@xmatrix/protocol";
 import { PostgresGovernanceRepository, PostgresPageRepository } from "@xmatrix/db";
 import { githubConnectionInstallationIds, githubRepositoryDelegated,
   type AppConnectorConnectionView } from "./app-connectors";
 import { authUserByGitHubId } from "./auth-authority";
 import { startPreReview } from "./github-pre-review";
-import { appOrigin } from "./deployment-origins";
+import { appOrigin, shareLinkOrigins } from "./deployment-origins";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import type { Env } from "./types";
 import { findAppConnection } from "./apps";
@@ -35,12 +39,13 @@ function normalizePullRequestBlockFragment(rawFragment: string | undefined): str
   } catch {
     decoded = rawFragment;
   }
-  // Support section anchors emitted by document outline copy (`#section:<slug>` or `#section:<slug>~2`).
+  // Support section anchors emitted by document outline copy (`#section:<slug>` or `#section:<slug>~2`),
+  // mapping 1-based `~N` disambiguators to `pageBlocks()` 0-based `-1`, `-2` block IDs.
   const parsedDocHash = parseChannelDocumentHash(`#${decoded}`);
   if (parsedDocHash?.kind === "section") {
-    return parsedDocHash.occurrence > 0 ? `${parsedDocHash.slug}~${parsedDocHash.occurrence + 1}` : parsedDocHash.slug;
+    return parsedDocHash.occurrence > 0 ? `${parsedDocHash.slug}-${parsedDocHash.occurrence}` : parsedDocHash.slug;
   }
-  return decoded.replace(/[,.;:!?。，；：！？]+$/u, "").trim();
+  return decoded.replace(/[,.;:!?。，；：！？、》」）】]+$/u, "").trim();
 }
 
 /** Page block links in a pull request's text: `/app/<space>/pages?page=<page>#<block>` or `/p/<space>/<page>#<block>`. */
@@ -66,14 +71,15 @@ export function pageReferences(text: string): PageReference[] {
 }
 
 /** Single-segment short Page block links in a pull request's text: `/p/<shortId>#<block>` or `/p/<slug>-<shortId>#<block>`. */
-export function shortPageReferences(text: string): ShortPageReference[] {
+export function shortPageReferences(
+  text: string,
+  allowedOrigins?: readonly string[],
+): ShortPageReference[] {
   const found = new Map<string, ShortPageReference>();
-  const pattern = /(?:https?:\/\/[^\s<>()[\]"']+|^|[\s([<"'`])\/p\/([A-Za-z0-9-]+)(?:#([^\s)\]>'"`]+))?(?=$|[\s)\]>'"`,.;:!。，；：！？])/gu;
-  for (const match of text.matchAll(pattern)) {
-    const parsed = parsePublicShareSegment(match[1] ?? "");
-    if (!parsed) continue;
-    const blockId = normalizePullRequestBlockFragment(match[2]);
-    found.set(`${parsed.publicId}\n${blockId}`, { publicId: parsed.publicId, blockId });
+  for (const match of extractShareShortLinkMatches(text, "page", allowedOrigins ? { allowedOrigins } : undefined)) {
+    const rawFragment = match.hash.startsWith("#") ? match.hash.slice(1) : match.hash;
+    const blockId = normalizePullRequestBlockFragment(rawFragment || undefined);
+    found.set(`${match.publicId}\n${blockId}`, { publicId: match.publicId, blockId });
   }
   return [...found.values()].slice(0, MAX_REFERENCES);
 }
@@ -120,7 +126,7 @@ export async function onPullRequestNamingBlocks(env: Env, payload: Record<string
   const url = typeof pull.html_url === "string" ? pull.html_url : "";
   const body = typeof pull.body === "string" ? pull.body : "";
   const directReferences = pageReferences(body);
-  const shortRefs = shortPageReferences(body);
+  const shortRefs = shortPageReferences(body, shareLinkOrigins(env));
   const merged = new Map<string, PageReference>();
   for (const ref of directReferences) {
     merged.set(`${ref.spaceId}\n${ref.pageId}\n${ref.blockId}`, ref);

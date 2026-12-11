@@ -21,14 +21,19 @@ test("shortPageReferences extracts /p/<shortId> and /p/<slug>-<shortId> with Uni
   const a = "a1b2c3d4e5f6";
   const b = "z9y8x7w6v5u4";
   const c = "m3n4p5q6r7s8";
+  const d = "p9o8i7u6y5t4";
+  const ext = "q1w2e3r4t5y6";
   assert.deepEqual(shortPageReferences([
-    `Implements https://xmatrix.page/p/${a}#%E5%8F%91%E5%B8%83`,
+    `Implements https://xmatrix.page/p/${a}/?preview=1#%E5%8F%91%E5%B8%83！后续正文`,
     `and [Plan](https://xmatrix.page/p/roadmap-2026-${b}#section:overview~2)`,
+    `and https://beta.xmatrix.page/p/${d}#section:%E8%A7%84%E8%8C%83~2`,
     `and https://xmatrix.sh/p/${c}#现状。`,
+    `ignores https://example.org/p/${ext}#external`,
     `ignores https://xmatrix.page/p/s-1/p-2#legacy and https://xmatrix.page/p/11111111-2222-3333-4444-555555555555#uuid`,
   ].join("\n")), [
     { publicId: a, blockId: "发布" },
-    { publicId: b, blockId: "overview~2" },
+    { publicId: b, blockId: "overview-1" },
+    { publicId: d, blockId: "规范-1" },
     { publicId: c, blockId: "现状" },
   ]);
 });

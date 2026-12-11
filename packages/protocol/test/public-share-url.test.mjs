@@ -4,6 +4,7 @@ import {
   canonicalPublicShareSegment,
   derivePublicSlugFromTitle,
   extractShareShortIds,
+  extractShareShortLinkMatches,
   formatPublicShareSegment,
   isValidPublicShareId,
   normalizePublicSlug,
@@ -11,7 +12,6 @@ import {
   parsePublicShareSegment,
   parseShareShortLink,
   publicSharePath,
-  unifiedSharePath,
 } from "../dist/index.js";
 
 test("normalizePublicSlug cleans ASCII punctuation, diacritics, and length", () => {
@@ -88,30 +88,10 @@ test("parsePublicShareSegment resolves bare IDs, slugged IDs, and rejects malfor
   assert.equal(parsePublicShareSegment("11111111-2222-3333-4444-555555555555"), null);
 });
 
-test("unifiedSharePath omits title slug when unpublished and includes slug when published", () => {
-  const id = "k8x4m2n9q7p2";
-  assert.equal(
-    unifiedSharePath("page", { publicId: id, publicSlug: "secret-roadmap", title: "Secret Roadmap", published: false }),
-    `/p/${id}`,
-  );
-  assert.equal(
-    unifiedSharePath("channel", { publicId: id, publicSlug: "launch-log", title: "Launch Log", published: false }),
-    `/f/${id}`,
-  );
-  assert.equal(
-    unifiedSharePath("page", { publicId: id, publicSlug: null, title: "Roadmap 2026", published: true }),
-    `/p/roadmap-2026-${id}`,
-  );
-  assert.equal(
-    unifiedSharePath("channel", { publicId: id, publicSlug: "launch-log", title: "发布记录", published: true }),
-    `/f/launch-log-${id}`,
-  );
-});
-
 test("parseShareShortLink parses single-segment /p/ and /f/ links with hashes and enforces allowedOrigins", () => {
   const id = "k8x4m2n9q7p2";
   assert.deepEqual(
-    parseShareShortLink(`https://xmatrix.page/p/roadmap-${id}#section:2-%E6%A6%82%E8%A7%88`, {
+    parseShareShortLink(`https://xmatrix.page/p/roadmap-${id}/?preview=1#section:2-%E6%A6%82%E8%A7%88`, {
       allowedOrigins: ["https://xmatrix.sh", "https://xmatrix.page"],
     }),
     {
@@ -152,12 +132,15 @@ test("parseShareShortLink parses single-segment /p/ and /f/ links with hashes an
   );
 });
 
-test("extractShareShortIds and pageShortIdReferencesIn extract short IDs without matching legacy paths or UUIDs", () => {
+test("extractShareShortIds enforces allowedOrigins, supports trailing slashes, queries, and CJK punctuation", () => {
   const a = "a1b2c3d4e5f6";
   const b = "z9y8x7w6v5u4";
   const c = "m3n4p5q6r7s8";
+  const ext = "q1w2e3r4t5y6";
   const text = [
-    `Check https://xmatrix.page/p/${a} and [Roadmap](https://xmatrix.page/p/roadmap-2026-${b}#%E6%A6%82%E8%A7%88)`,
+    `请看 https://xmatrix.page/p/${a}/?preview=1#status！后续正文`,
+    `and [Roadmap](https://beta.xmatrix.page/p/roadmap-2026-${b}#%E6%A6%82%E8%A7%88)`,
+    `external https://example.org/p/${ext} must not match`,
     `duplicate https://xmatrix.sh/p/${a}#status`,
     `legacy https://xmatrix.sh/p/space-1/page-1 should not match`,
     `uuid https://xmatrix.page/p/11111111-2222-3333-4444-555555555555 should not match`,
@@ -165,4 +148,8 @@ test("extractShareShortIds and pageShortIdReferencesIn extract short IDs without
   ].join("\n");
   assert.deepEqual(pageShortIdReferencesIn(text), [a, b]);
   assert.deepEqual(extractShareShortIds(text, "channel"), [c]);
+  const matches = extractShareShortLinkMatches(`请看 https://xmatrix.page/p/${a}#%E8%A7%84%E8%8C%83！后续`, "page");
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].raw, `https://xmatrix.page/p/${a}#%E8%A7%84%E8%8C%83`);
+  assert.equal(matches[0].hash, "#%E8%A7%84%E8%8C%83");
 });

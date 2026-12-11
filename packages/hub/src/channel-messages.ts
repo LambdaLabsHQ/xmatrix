@@ -65,6 +65,7 @@ import {
   channelMemberReadEvent,
 } from "./product-channel-read-fanout";
 import { sealMessageAttachments } from "./postgres-content-authority";
+import { shareLinkOrigins } from "./deployment-origins";
 import { messagePushNotifications, pageTitles, pushConfig, pushDevices, pushToPeople } from "./push/notify";
 import {
   postgresApplyDocumentPatchBatch,
@@ -2088,7 +2089,7 @@ export async function publishChannelLiveDelivery(
   if (addressed.length > 0 && env.PUSH_CONFIG) waitUntil(Promise.resolve().then(async () => {
     const config = pushConfig(env.PUSH_CONFIG), devices = pushDevices(env);
     const notifications = await messagePushNotifications({ channelId, payload, userIds: addressed,
-      pages: () => pageTitles(env) });
+      pages: () => pageTitles(env), allowedOrigins: shareLinkOrigins(env) });
     await Promise.all(notifications.map(({ userIds, notification }) =>
       pushToPeople({ config, devices, userIds, notification })));
   }).catch(() => {

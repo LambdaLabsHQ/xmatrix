@@ -18,7 +18,7 @@ import {
 } from "@/lib/pages/public-page";
 import { appHref, publicSiteUrl } from "@/lib/site-url";
 import { PublicPageFaces } from "./public-page-live";
-import { PublicPageOutline } from "./public-page-outline";
+import { OpenInAppLink, PublicPageOutline } from "./public-page-outline";
 
 export { publicPageSummary };
 
@@ -171,12 +171,10 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
         </nav>
         <div className="flex shrink-0 items-center gap-3">
           {!signedIn && openInAppHref && (
-            <a
+            <OpenInAppLink
               href={openInAppHref}
               className="rounded-full px-2.5 py-1 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
-            >
-              Open in App
-            </a>
+            />
           )}
           <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
             iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />

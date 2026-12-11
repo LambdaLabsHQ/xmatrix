@@ -1033,16 +1033,16 @@ integration("shared pages: an owner shares a page with an address, whose reader 
     assert.equal(guestByShortId.audience, "guest");
     assert.equal(guestByShortId.page.pageId, client_.pageId);
     const memberResolved = await pages.resolveByPublicId({
-      requestId: r(), publicId: other.publicId, principalKind: "user", principalId: ids.member, email: "member@example.com",
+      requestId: r(), publicId: other.publicId, principal: member, email: "member@example.com",
     });
-    assert.equal(memberResolved?.audience, "member");
-    assert.equal(memberResolved?.targetId, other.pageId);
-    assert.equal(
-      await pages.resolveByPublicId({
-        requestId: r(), publicId: other.publicId, principalKind: "user", principalId: "outsider", email: "outsider@example.com",
+    assert.equal(memberResolved.audience, "member");
+    assert.equal(memberResolved.targetId, other.pageId);
+    await assert.rejects(
+      pages.resolveByPublicId({
+        requestId: r(), publicId: other.publicId, principal: { kind: "user", id: "outsider" }, email: "outsider@example.com",
       }),
-      null,
-      "unauthorized caller receives null (404) for unpublished short link",
+      code("page_not_found"),
+      "unauthorized caller receives 404 for unpublished short link",
     );
     await assert.rejects(read(internal.pageId), code("page_not_found"), "a restricted page below stays restricted");
     await assert.rejects(read(other.pageId), code("page_not_found"), "nothing else of the Space");

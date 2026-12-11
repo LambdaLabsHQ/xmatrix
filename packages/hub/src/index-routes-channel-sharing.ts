@@ -63,6 +63,10 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
     }
   }
 
+  if (meta.truncated) {
+    parts.push("> *This Flow exceeds the single-page public view limit. Open it in xMatrix to read the remaining content.*");
+  }
+
   return {
     spaceId: meta.spaceId,
     spaceName: meta.spaceName,

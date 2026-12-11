@@ -35,6 +35,7 @@ import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
 import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, pageShortIdReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
+import { shareLinkOrigins } from "./deployment-origins";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
 import { attachConversationToPage } from "./product-page-attachment";
@@ -475,8 +476,9 @@ export async function dispatchProductMessagePostCommit(
       logPostCommitFailure("post_commit.first_reply", input, error);
     }));
   }
+  const allowedShareOrigins = shareLinkOrigins(input.env);
   const pageReferences = pageReferencesIn(input.body);
-  const shortPageReferences = pageShortIdReferencesIn(input.body);
+  const shortPageReferences = pageShortIdReferencesIn(input.body, { allowedOrigins: allowedShareOrigins });
   if (pageReferences.length > 0 || shortPageReferences.length > 0) {
     // A message that refers to a page links it to this conversation, as its author.
     sideTasks.push(new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
@@ -701,10 +703,12 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
+  const allowedShareOrigins = shareLinkOrigins(input.env);
   const prevPageReferences = new Set(pageReferencesIn(input.previousBody));
   const addedPageReferences = pageReferencesIn(input.body).filter((pageId) => !prevPageReferences.has(pageId));
-  const prevShortPageReferences = new Set(pageShortIdReferencesIn(input.previousBody));
-  const addedShortPageReferences = pageShortIdReferencesIn(input.body).filter((publicId) => !prevShortPageReferences.has(publicId));
+  const prevShortPageReferences = new Set(pageShortIdReferencesIn(input.previousBody, { allowedOrigins: allowedShareOrigins }));
+  const addedShortPageReferences = pageShortIdReferencesIn(input.body, { allowedOrigins: allowedShareOrigins })
+    .filter((publicId) => !prevShortPageReferences.has(publicId));
   if (addedPageReferences.length > 0 || addedShortPageReferences.length > 0) {
     tasks.push(
       new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {

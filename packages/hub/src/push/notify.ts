@@ -1,5 +1,11 @@
 import { PostgresPageRepository, PostgresPushDeviceRepository, type PushDevice } from "@xmatrix/db";
-import { messageReferenceLabels, pageReferencesIn, pageShortIdReferencesIn, parsePublicShareSegment, sha256Hex } from "@xmatrix/protocol";
+import {
+  extractShareShortLinkMatches,
+  messageReferenceLabels,
+  pageReferencesIn,
+  pageShortIdReferencesIn,
+  sha256Hex,
+} from "@xmatrix/protocol";
 
 import { compactMessageBodyPreview, plainPreviewText } from "../message-body-preview";
 import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
@@ -158,19 +164,25 @@ export async function pushToPeople(input: {
   return result;
 }
 
-const SHORT_PAGE_LINK_RE = /https?:\/\/[^\s<>()[\]"']+\/p\/([A-Za-z0-9-]+)(?:#[^\s)>"'`]+)?/gu;
-
 function replaceShortPageLinkLabels(
   text: string,
   shortPageTitle?: (publicId: string) => string | undefined,
+  allowedOrigins?: readonly string[],
 ): string {
   if (!shortPageTitle) return text;
-  return text.replace(SHORT_PAGE_LINK_RE, (full, rawSegment: string) => {
-    const parsed = parsePublicShareSegment(rawSegment);
-    if (!parsed) return full;
-    const title = shortPageTitle(parsed.publicId)?.trim();
-    return title || full;
-  });
+  const matches = extractShareShortLinkMatches(text, "page", allowedOrigins ? { allowedOrigins } : undefined);
+  if (matches.length === 0) return text;
+  let out = "";
+  let cursor = 0;
+  for (const match of matches) {
+    if (match.start < cursor) continue;
+    out += text.slice(cursor, match.start);
+    const title = shortPageTitle(match.publicId)?.trim();
+    out += title || match.raw;
+    cursor = match.end;
+  }
+  out += text.slice(cursor);
+  return out;
 }
 
 /**
@@ -180,12 +192,13 @@ function replaceShortPageLinkLabels(
  */
 export function messagePushNotification(channelId: string, payload: Record<string, unknown>,
   pageTitle?: (pageId: string) => string | undefined,
-  shortPageTitle?: (publicId: string) => string | undefined): PushNotification | null {
+  shortPageTitle?: (publicId: string) => string | undefined,
+  allowedOrigins?: readonly string[]): PushNotification | null {
   const messageId = typeof payload.messageId === "string" ? payload.messageId : "";
   const from = payload.from && typeof payload.from === "object" ? payload.from as Record<string, unknown> : {};
   const title = typeof from.label === "string" && from.label.trim() ? from.label.trim().slice(0, 120) : "xMatrix";
   const body = plainPreviewText(compactMessageBodyPreview(typeof payload.body === "string" ? payload.body : "",
-    (text) => replaceShortPageLinkLabels(messageReferenceLabels(text, { page: pageTitle }), shortPageTitle))).slice(0, 300);
+    (text) => replaceShortPageLinkLabels(messageReferenceLabels(text, { page: pageTitle }), shortPageTitle, allowedOrigins))).slice(0, 300);
   return messageId && body ? { channelId, messageId, title, body } : null;
 }
 
@@ -201,10 +214,13 @@ export async function messagePushNotifications(input: {
   payload: Record<string, unknown>;
   userIds: readonly string[];
   pages: () => PageTitles;
+  allowedOrigins?: readonly string[];
 }): Promise<{ userIds: string[]; notification: PushNotification }[]> {
   const body = typeof input.payload.body === "string" ? input.payload.body : "";
   const referenced = new Set(pageReferencesIn(body));
-  const shortReferenced = new Set(pageShortIdReferencesIn(body));
+  const shortReferenced = new Set(
+    pageShortIdReferencesIn(body, input.allowedOrigins ? { allowedOrigins: input.allowedOrigins } : undefined),
+  );
   const hasReferences = referenced.size > 0 || shortReferenced.size > 0;
   const pages = hasReferences ? input.pages() : undefined;
   const titlesFor = async (userId: string): Promise<{ byId: Map<string, string>; byShortId: Map<string, string> }> => {
@@ -234,6 +250,7 @@ export async function messagePushNotifications(input: {
       input.payload,
       (pageId) => titles.byId.get(pageId),
       (publicId) => titles.byShortId.get(publicId),
+      input.allowedOrigins,
     );
     if (!notification) return [];
     const group = groups.get(notification.body) ?? { userIds: [], notification };

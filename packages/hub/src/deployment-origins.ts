@@ -38,6 +38,36 @@ export function shareSiteOrigin(env: Pick<Env, "APP_URL" | "SHARE_SITE_URL">): s
 }
 
 /**
+ * Every Web and share-site origin trusted to identify this deployment's `/p/<seg>` and `/f/<seg>`
+ * short links in messages, push notifications, and GitHub pull request descriptions.
+ */
+export function shareLinkOrigins(env: Pick<Env, "APP_URL" | "APP_BETA_URL" | "SHARE_SITE_URL">): string[] {
+  const origins = new Set<string>();
+  const tryAdd = (raw: string | undefined, label: string) => {
+    if (!raw?.trim()) return;
+    try {
+      origins.add(deploymentOrigin(raw, label).origin);
+    } catch {
+      // Ignore unconfigured origins in partial test envs.
+    }
+  };
+  tryAdd(env.APP_URL, "APP_URL");
+  tryAdd(env.APP_BETA_URL, "APP_BETA_URL");
+  tryAdd(env.SHARE_SITE_URL, "SHARE_SITE_URL");
+  if (origins.has("https://xmatrix.sh") || origins.has("https://xmatrix.page")) {
+    origins.add("https://xmatrix.sh");
+    origins.add("https://www.xmatrix.sh");
+    origins.add("https://xmatrix.page");
+    origins.add("https://www.xmatrix.page");
+  }
+  if (origins.has("https://beta.xmatrix.sh") || origins.has("https://beta.xmatrix.page")) {
+    origins.add("https://beta.xmatrix.sh");
+    origins.add("https://beta.xmatrix.page");
+  }
+  return [...origins];
+}
+
+/**
  * Every Web origin this Hub serves: the stable app and, when the deployment
  * has one, the beta app every beta release deploys. Trust checks accept
  * exactly these; links and redirects still go to `appOrigin`.

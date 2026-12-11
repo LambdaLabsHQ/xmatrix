@@ -109,3 +109,38 @@ test("requestHost prefers first x-forwarded-host value", () => {
   );
   assert.equal(requestHost(new Headers({ host: "XMatrix.SH" })), "xmatrix.sh");
 });
+
+test("public page Open in App preserves hashes and read-only outline resolves duplicate and Unicode anchors", () => {
+  const {
+    appendHashToHref,
+    resolvePublicDocumentHashTarget,
+  } = require("../../app/(en)/p/[spaceId]/[pageId]/public-page-outline.tsx");
+
+  assert.equal(
+    appendHashToHref("https://xmatrix.sh/app/s-1/pages?page=p-1", "#section:overview~2"),
+    "https://xmatrix.sh/app/s-1/pages?page=p-1#section:overview~2",
+  );
+  assert.equal(
+    appendHashToHref("https://xmatrix.sh/app/s-1/channels/c-1", "#doc:m42:h0"),
+    "https://xmatrix.sh/app/s-1/channels/c-1#doc:m42:h0",
+  );
+  assert.equal(
+    appendHashToHref("https://xmatrix.sh/app/s-1/pages?page=p-1", ""),
+    "https://xmatrix.sh/app/s-1/pages?page=p-1",
+  );
+
+  const titleHeading = { id: "title", text: "Unified Spec", level: 1 };
+  const headings = [
+    { id: "h1", text: "Overview", level: 2 },
+    { id: "h2", text: "已确认的交互规范", level: 2 },
+    { id: "h3", text: "Overview", level: 3 },
+  ];
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:overview~2", titleHeading)?.id, "h3");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#overview-1", titleHeading)?.id, "h3");
+  assert.equal(
+    resolvePublicDocumentHashTarget(headings, "#%E5%B7%B2%E7%A1%AE%E8%AE%A4%E7%9A%84%E4%BA%A4%E4%BA%92%E8%A7%84%E8%8C%83", titleHeading)?.id,
+    "h2",
+  );
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#section:unified-spec", titleHeading)?.id, "title");
+  assert.equal(resolvePublicDocumentHashTarget(headings, "#doc:m42", titleHeading), null);
+});

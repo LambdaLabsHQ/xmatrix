@@ -3,18 +3,46 @@
 //! Space, `c` for a Channel link). The token survives a rename, so a pasted
 //! link resolves by it.
 
+const TRUSTED_SHARE_HOSTS: &[&str] = &[
+    "xmatrix.page",
+    "www.xmatrix.page",
+    "beta.xmatrix.page",
+    "xmatrix.sh",
+    "www.xmatrix.sh",
+    "beta.xmatrix.sh",
+    "localhost",
+    "127.0.0.1",
+];
+
+fn is_trusted_share_authority(authority: &str) -> bool {
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| host_port.split(':').next().unwrap_or(host_port))
+        .to_ascii_lowercase();
+    TRUSTED_SHARE_HOSTS.contains(&host.as_str())
+}
+
 /// Extracts the trailing 12-character lowercase base36 `publicId` from a single-segment
-/// unified share link (`/p/<seg>` or `/f/<seg>`), whether given as a full URL or relative path.
-/// Rejects legacy two-segment paths (`/p/<space>/<page>`) and standard UUIDs.
+/// unified share link (`/p/<seg>` or `/f/<seg>`), whether given as a trusted xMatrix URL
+/// or relative path. Rejects untrusted external hosts, legacy two-segment paths, and UUIDs.
 pub fn share_short_id(raw: &str, prefix: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let without_query_or_hash = trimmed.split(['?', '#']).next().unwrap_or_default();
-    let path = if let Some(after_scheme) = without_query_or_hash.split_once("://") {
-        let rest = after_scheme.1;
+    let path = if let Some((scheme, rest)) = without_query_or_hash.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "https" && scheme != "http" {
+            return None;
+        }
         let slash = rest.find('/')?;
+        let authority = &rest[..slash];
+        if !is_trusted_share_authority(authority) {
+            return None;
+        }
         &rest[slash..]
     } else if without_query_or_hash.starts_with('/') {
         without_query_or_hash
@@ -162,7 +190,13 @@ mod tests {
             share_short_id("/p/agent-setup-k8x4m2n9q7p2#section:intro", "p").as_deref(),
             Some("k8x4m2n9q7p2")
         );
-        // Reject legacy 2-segment paths, mismatched prefixes, and UUIDs.
+        // Reject untrusted external hosts, legacy 2-segment paths, mismatched prefixes, and UUIDs.
+        assert_eq!(share_short_id("https://example.org/p/a1b2c3d4e5f6", "p"), None);
+        assert_eq!(share_short_id("https://example.org/f/a1b2c3d4e5f6", "f"), None);
+        assert_eq!(
+            share_short_id("https://xmatrix.page/p/a1b2c3d4e5f6/?preview=1", "p").as_deref(),
+            Some("a1b2c3d4e5f6")
+        );
         assert_eq!(share_short_id("https://xmatrix.page/p/space/page", "p"), None);
         assert_eq!(share_short_id("https://xmatrix.page/p/a1b2c3d4e5f6", "f"), None);
         assert_eq!(
