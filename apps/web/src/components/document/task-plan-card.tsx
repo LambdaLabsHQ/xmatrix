@@ -9,7 +9,6 @@ import {
   TASK_HEADER_ACTIVE_DOT_CLASS,
   TASK_HEADER_CLASS,
   TASK_HEADER_ICON_CLASS,
-  TASK_HEADER_IDLE_DOT_CLASS,
   TASK_HEADER_LABEL_CLASS,
   TASK_HEADER_MAIN_CLASS,
   TASK_HEADER_META_CLASS,
@@ -123,15 +122,15 @@ export function TaskPlanCard({
           onClick={(event) => event.stopPropagation()}
         >
           <div className={TASK_HEADER_MAIN_CLASS}>
-            <span className={TASK_HEADER_ICON_CLASS} data-state={tone} aria-hidden="true">
-              {tone === "done" ? (
-                <Check className="size-3 stroke-[2.25]" />
-              ) : tone === "active" ? (
-                <span className={TASK_HEADER_ACTIVE_DOT_CLASS} />
-              ) : (
-                <span className={TASK_HEADER_IDLE_DOT_CLASS} />
-              )}
-            </span>
+            {tone !== "idle" ? (
+              <span className={TASK_HEADER_ICON_CLASS} data-state={tone} aria-hidden="true">
+                {tone === "done" ? (
+                  <Check className="size-3 stroke-[2.5]" />
+                ) : (
+                  <span className={TASK_HEADER_ACTIVE_DOT_CLASS} />
+                )}
+              </span>
+            ) : null}
             <span className={TASK_HEADER_LABEL_CLASS} data-state={tone}>
               {formatTaskHeaderLabel(summary)}
             </span>

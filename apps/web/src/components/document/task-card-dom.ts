@@ -9,7 +9,6 @@ import {
   TASK_HEADER_ACTIVE_DOT_CLASS,
   TASK_HEADER_CLASS,
   TASK_HEADER_ICON_CLASS,
-  TASK_HEADER_IDLE_DOT_CLASS,
   TASK_HEADER_LABEL_CLASS,
   TASK_HEADER_MAIN_CLASS,
   TASK_HEADER_META_CLASS,
@@ -25,7 +24,8 @@ import {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function buildHeaderMark(doc: Document, tone: "done" | "active" | "idle"): Node {
+function buildHeaderMark(doc: Document, tone: "done" | "active" | "idle"): Node | null {
+  if (tone === "idle") return null;
   if (tone === "done") {
     const svg = doc.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -33,14 +33,14 @@ function buildHeaderMark(doc: Document, tone: "done" | "active" | "idle"): Node 
     svg.setAttribute("stroke", "currentColor");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("class", "size-3 stroke-[2.25]");
+    svg.setAttribute("class", "size-3 stroke-[2.5]");
     const path = doc.createElementNS(SVG_NS, "path");
     path.setAttribute("d", "M20 6 9 17l-5-5");
     svg.append(path);
     return svg;
   }
   const dot = doc.createElement("span");
-  dot.className = tone === "active" ? TASK_HEADER_ACTIVE_DOT_CLASS : TASK_HEADER_IDLE_DOT_CLASS;
+  dot.className = TASK_HEADER_ACTIVE_DOT_CLASS;
   return dot;
 }
 
@@ -91,7 +91,10 @@ export function syncTaskCardHeaderDom(refs: TaskCardHeaderRefs, summary: TaskLis
   refs.header.dataset.taskTone = tone;
   refs.icon.dataset.state = tone;
   if (refs.lastTone !== tone) {
-    refs.icon.replaceChildren(buildHeaderMark(refs.icon.ownerDocument, tone));
+    const mark = buildHeaderMark(refs.icon.ownerDocument, tone);
+    refs.icon.hidden = mark === null;
+    if (mark) refs.icon.replaceChildren(mark);
+    else refs.icon.replaceChildren();
     refs.lastTone = tone;
   }
   refs.label.dataset.state = tone;
