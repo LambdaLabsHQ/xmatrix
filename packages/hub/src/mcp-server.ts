@@ -2,7 +2,7 @@ import { ControlError, PostgresPageRepository } from "@xmatrix/db";
 import type { McpCaller } from "./auth";
 import { readChannelCatalogForPrincipal } from "./channel-catalog-read";
 import { channelMessageHistory, channelMessageResult } from "./channel-messages";
-import { appOrigin, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, hubAuthBaseUrl, shareSiteOrigin } from "./deployment-origins";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { McpToolError, serveMcp, type McpTool, type McpToolResult } from "./mcp-jsonrpc";
@@ -270,7 +270,7 @@ export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Reque
     tools: async () => [...(readable ? READ_TOOLS : []), ...(writable ? WRITE_TOOLS : [])],
     resources: async () => readable ? [{ uri: PAGE_CARD_URI, name: "xMatrix page card", mimeType: PAGE_CARD_MIME }] : [],
     readResource: async (uri: string) => readable && uri === PAGE_CARD_URI
-      ? { contents: [pageCardResource(appOrigin(env))] } : null,
+      ? { contents: [pageCardResource(appOrigin(env), shareSiteOrigin(env))] } : null,
     call: async (name, args) => {
       const call = (readable ? calls[name] : undefined) ?? (writable ? writes[name] : undefined);
       if (!call) return null;

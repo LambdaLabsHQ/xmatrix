@@ -1,21 +1,133 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  pageBlocks,
+  pageHeadingSlug,
+  pageTitleLine,
+  parseChannelDocumentHash,
+  resolveChannelSectionAddress,
+  resolvePageBlockIdForHash,
+} from "@xmatrix/protocol";
 
 type Heading = { element: HTMLElement; text: string; level: number };
+
+/** Appends a browser `#hash` fragment to a base URL without duplicating an existing fragment. */
+export function appendHashToHref(baseHref: string, hash: string): string {
+  if (!hash || hash === "#") return baseHref;
+  const normalized = hash.startsWith("#") ? hash : `#${hash}`;
+  const hashIndex = baseHref.indexOf("#");
+  return hashIndex >= 0 ? `${baseHref.slice(0, hashIndex)}${normalized}` : `${baseHref}${normalized}`;
+}
+
+/**
+ * Resolves a share URL `#hash` (`#section:<slug>[~N]` or plain `#<blockId>`) against
+ * rendered headings on a read-only public or guest page, matching the workspace editor's
+ * exact `pageBlocks()` outline sequence (including the leading `# H1`, duplicate headings
+ * across levels, punctuation, and headings containing Markdown links).
+ */
+export function resolvePublicDocumentHashTarget<T extends { readonly text: string; readonly level: number }>(
+  headings: readonly T[],
+  rawHash: string,
+  body?: string | null,
+): T | null {
+  if (!rawHash || rawHash === "#" || headings.length === 0) return null;
+  const parsed = parseChannelDocumentHash(rawHash);
+  if (parsed && parsed.kind !== "section") return null;
+
+  let decodedFragment = rawHash.slice(1);
+  try {
+    decodedFragment = decodeURIComponent(decodedFragment);
+  } catch {
+    // Keep raw fragment if percent-encoding is malformed.
+  }
+
+  if (typeof body === "string" && body.length > 0) {
+    const blocks = pageBlocks(body).filter((block) => block.depth >= 1);
+    if (blocks.length === headings.length) {
+      const targetBlockId = resolvePageBlockIdForHash(body, decodedFragment);
+      if (targetBlockId) {
+        const index = blocks.findIndex((block) => block.id === targetBlockId);
+        if (index >= 0) return headings[index] ?? null;
+      }
+    }
+  }
+
+  if (parsed?.kind === "section") {
+    const outlineHeadings = headings.filter((heading) => heading.level <= 3);
+    return (
+      resolveChannelSectionAddress(outlineHeadings, parsed)
+      ?? resolveChannelSectionAddress(headings, parsed)
+    );
+  }
+
+  const targetId = decodedFragment.trim().toLowerCase();
+  if (!targetId) return null;
+
+  // Match `pageBlocks()` 0-based duplicate heading-slug assignment (`slug`, `slug-1`, `slug-2`, …).
+  const seen = new Map<string, number>();
+  for (const heading of headings) {
+    const base = pageHeadingSlug(heading.text) || "section";
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    const blockId = count ? `${base}-${count}` : base;
+    if (blockId === targetId) return heading;
+  }
+
+  return resolveChannelSectionAddress(headings, { slug: targetId, occurrence: 0 });
+}
+
+/** Client-hydrated `Open in App` link that preserves the current browser `#hash` fragment. */
+export function OpenInAppLink({ href, className }: { readonly href: string; readonly className: string }) {
+  const [resolvedHref, setResolvedHref] = useState(href);
+  useEffect(() => {
+    const sync = () => setResolvedHref(appendHashToHref(href, window.location.hash));
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, [href]);
+  return (
+    <a href={resolvedHref} className={className}>
+      Open in App
+    </a>
+  );
+}
 
 /**
  * The page's sections at the right edge, as Notion's published pages draw
  * them: one short rule per heading, the one in view darker. Hovering opens
- * their names; choosing one goes to it.
+ * their names; choosing one goes to it. Also lands initial `#section:` and
+ * `#<blockId>` anchors on read-only public and guest pages.
  */
-export function PublicPageOutline() {
+export function PublicPageOutline({ body }: { readonly body?: string } = {}) {
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [current, setCurrent] = useState(0);
   useEffect(() => {
-    const found = [...document.querySelectorAll<HTMLElement>(".public-page-document :is(h2, h3)")]
-      .map((element) => ({ element, text: element.textContent ?? "", level: element.tagName === "H3" ? 3 : 2 }));
+    const hasTitleInBody = typeof body === "string" ? pageTitleLine(body) !== null : true;
+    const allSheetHeadings: Heading[] = [
+      ...document.querySelectorAll<HTMLElement>(".public-page-sheet :is(h1, h2, h3, h4, h5, h6)"),
+    ]
+      .filter((element) => hasTitleInBody || !element.classList.contains("public-page-title"))
+      .map((element) => ({
+        element,
+        text: element.textContent ?? "",
+        level: Number(element.tagName.slice(1)) || 2,
+      }));
+    const found = [...document.querySelectorAll<HTMLElement>(".public-page-document :is(h2, h3)")].map((element) => ({
+      element,
+      text: element.textContent ?? "",
+      level: element.tagName === "H3" ? 3 : 2,
+    }));
     setHeadings(found);
+
+    const scrollToHash = () => {
+      const target = resolvePublicDocumentHashTarget(allSheetHeadings, window.location.hash, body);
+      if (target) {
+        target.element.scrollIntoView({ behavior: "auto", block: "start" });
+      }
+    };
+    scrollToHash();
+
     const onScroll = () => {
       let index = 0;
       found.forEach((heading, at) => { if (heading.element.getBoundingClientRect().top < window.innerHeight * 0.35) index = at; });
@@ -23,8 +135,12 @@ export function PublicPageOutline() {
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
+    window.addEventListener("hashchange", scrollToHash);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("hashchange", scrollToHash);
+    };
+  }, [body]);
   if (headings.length < 2) return null;
   return (
     <nav className="public-page-outline group fixed top-1/2 right-[14px] z-10 hidden max-h-[70vh] -translate-y-1/2 flex-col gap-0.5 overflow-y-auto rounded-xl p-2 hover:bg-[var(--app-panel-paper)] hover:shadow-[0_10px_30px_-12px_oklch(0.3_0.04_60/0.35)] min-[1101px]:flex" aria-label="Sections">

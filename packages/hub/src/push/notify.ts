@@ -1,5 +1,11 @@
 import { PostgresPageRepository, PostgresPushDeviceRepository, type PushDevice } from "@xmatrix/db";
-import { messageReferenceLabels, pageReferencesIn, sha256Hex } from "@xmatrix/protocol";
+import {
+  extractShareShortLinkMatches,
+  messageReferenceLabels,
+  pageReferencesIn,
+  pageShortIdReferencesIn,
+  sha256Hex,
+} from "@xmatrix/protocol";
 
 import { compactMessageBodyPreview, plainPreviewText } from "../message-body-preview";
 import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
@@ -158,18 +164,41 @@ export async function pushToPeople(input: {
   return result;
 }
 
+function replaceShortPageLinkLabels(
+  text: string,
+  shortPageTitle?: (publicId: string) => string | undefined,
+  allowedOrigins?: readonly string[],
+): string {
+  if (!shortPageTitle) return text;
+  const matches = extractShareShortLinkMatches(text, "page", allowedOrigins ? { allowedOrigins } : undefined);
+  if (matches.length === 0) return text;
+  let out = "";
+  let cursor = 0;
+  for (const match of matches) {
+    if (match.start < cursor) continue;
+    out += text.slice(cursor, match.start);
+    const title = shortPageTitle(match.publicId)?.trim();
+    out += title || match.raw;
+    cursor = match.end;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
 /**
  * The notification a delivered message becomes: its sender, and its text as a
  * list row would preview it, with each page reference drawn as `pageTitle`
  * names it for this reader ("Page" when it does not).
  */
 export function messagePushNotification(channelId: string, payload: Record<string, unknown>,
-  pageTitle?: (pageId: string) => string | undefined): PushNotification | null {
+  pageTitle?: (pageId: string) => string | undefined,
+  shortPageTitle?: (publicId: string) => string | undefined,
+  allowedOrigins?: readonly string[]): PushNotification | null {
   const messageId = typeof payload.messageId === "string" ? payload.messageId : "";
   const from = payload.from && typeof payload.from === "object" ? payload.from as Record<string, unknown> : {};
   const title = typeof from.label === "string" && from.label.trim() ? from.label.trim().slice(0, 120) : "xMatrix";
   const body = plainPreviewText(compactMessageBodyPreview(typeof payload.body === "string" ? payload.body : "",
-    (text) => messageReferenceLabels(text, { page: pageTitle }))).slice(0, 300);
+    (text) => replaceShortPageLinkLabels(messageReferenceLabels(text, { page: pageTitle }), shortPageTitle, allowedOrigins))).slice(0, 300);
   return messageId && body ? { channelId, messageId, title, body } : null;
 }
 
@@ -185,27 +214,44 @@ export async function messagePushNotifications(input: {
   payload: Record<string, unknown>;
   userIds: readonly string[];
   pages: () => PageTitles;
+  allowedOrigins?: readonly string[];
 }): Promise<{ userIds: string[]; notification: PushNotification }[]> {
   const body = typeof input.payload.body === "string" ? input.payload.body : "";
   const referenced = new Set(pageReferencesIn(body));
-  const pages = referenced.size > 0 ? input.pages() : undefined;
-  const titlesFor = async (userId: string): Promise<Map<string, string>> => {
-    if (!pages) return new Map();
+  const shortReferenced = new Set(
+    pageShortIdReferencesIn(body, input.allowedOrigins ? { allowedOrigins: input.allowedOrigins } : undefined),
+  );
+  const hasReferences = referenced.size > 0 || shortReferenced.size > 0;
+  const pages = hasReferences ? input.pages() : undefined;
+  const titlesFor = async (userId: string): Promise<{ byId: Map<string, string>; byShortId: Map<string, string> }> => {
+    if (!pages) return { byId: new Map(), byShortId: new Map() };
     try {
       const principal = { kind: "user" as const, id: userId };
       const { spaceId } = await pages.spaceOfConversation({ requestId: crypto.randomUUID(),
         conversationId: input.channelId, principal });
       const { pages: tree } = await pages.tree({ requestId: crypto.randomUUID(), spaceId, principal });
-      return new Map(tree.filter((page) => referenced.has(page.pageId)).map((page) => [page.pageId, page.title]));
+      const byId = new Map<string, string>();
+      const byShortId = new Map<string, string>();
+      for (const page of tree) {
+        if (referenced.has(page.pageId)) byId.set(page.pageId, page.title);
+        if (page.publicId && shortReferenced.has(page.publicId)) byShortId.set(page.publicId, page.title);
+      }
+      return { byId, byShortId };
     } catch {
       // A reader whose pages cannot be read now still gets the message, its pages unnamed.
-      return new Map();
+      return { byId: new Map(), byShortId: new Map() };
     }
   };
   const groups = new Map<string, { userIds: string[]; notification: PushNotification }>();
-  const readers = referenced.size === 0 ? [[...input.userIds]] : input.userIds.map((userId) => [userId]);
+  const readers = !hasReferences ? [[...input.userIds]] : input.userIds.map((userId) => [userId]);
   for (const [index, titles] of (await Promise.all(readers.map((group) => titlesFor(group[0]!)))).entries()) {
-    const notification = messagePushNotification(input.channelId, input.payload, (pageId) => titles.get(pageId));
+    const notification = messagePushNotification(
+      input.channelId,
+      input.payload,
+      (pageId) => titles.byId.get(pageId),
+      (publicId) => titles.byShortId.get(publicId),
+      input.allowedOrigins,
+    );
     if (!notification) return [];
     const group = groups.get(notification.body) ?? { userIds: [], notification };
     group.userIds.push(...readers[index]!);

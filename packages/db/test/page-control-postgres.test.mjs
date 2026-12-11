@@ -879,20 +879,21 @@ integration("public pages: an owner publishes a page every member reads, and any
     const published = await publish(owner, roadmap.pageId);
     assert.equal(typeof published.page.publishedAt, "string");
     assert.match(published.page.publicId ?? "", /^[a-z0-9]{12}$/u);
-    assert.equal(published.page.publicSlug, null);
+    assert.equal(published.page.publicSlug, "roadmap");
     const q4Published = await publish(owner, q4.pageId);
     assert.match(q4Published.page.publicId ?? "", /^[a-z0-9]{12}$/u);
+    assert.equal(q4Published.page.publicSlug, "q4");
 
     const { page } = await read(roadmap.pageId);
     assert.equal(page.title, "Roadmap");
     assert.equal(page.spaceName, "Pages test");
     assert.equal(page.body, "# Roadmap\n\nHow it stands.\n");
     assert.equal(page.publicId, published.page.publicId);
-    assert.equal(page.publicSlug, null);
+    assert.equal(page.publicSlug, "roadmap");
     assert.deepEqual(page.authors, [{ kind: "user", label: "Owner" }]);
     assert.deepEqual(
       page.children,
-      [{ pageId: q4.pageId, title: "Q4", publicId: q4Published.page.publicId, publicSlug: null }],
+      [{ pageId: q4.pageId, title: "Q4", publicId: q4Published.page.publicId, publicSlug: "q4" }],
       "only published children are listed",
     );
     await assert.rejects(read(draft.pageId), code("page_not_found"));
@@ -938,6 +939,27 @@ integration("public pages: an owner publishes a page every member reads, and any
     assert.equal(headSlugged.canonicalSegment, `roadmap-2026-${published.page.publicId}`);
     assert.equal(headSlugged.etag, byIdSlugged.etag);
     assert.notEqual(headSlugged.etag, headEdited.etag, "slug change must change ETag");
+
+    // Phase 1 schema accepts `public_slug = ''` (bare-ID lock) for zero-downtime rollout;
+    // Hub starts writing `''` in Phase 2 after Stable Web understands it.
+    await client.query("UPDATE data.pages SET public_slug = '' WHERE space_id = $1 AND page_id = $2", [ids.space, roadmap.pageId]);
+    const headBareLocked = await pages.publicHeadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    assert.equal(headBareLocked.canonicalSegment, published.page.publicId);
+    await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner, publicSlug: "Roadmap 2026!",
+    });
+
+    // Legacy published Latin rows (`public_slug IS NULL`) preserve their pre-rename URL on first title edit.
+    const legacyEn = (await create("Agent Setup", { body: "# Agent Setup\n\nSteps.\n" })).page;
+    await publish(owner, legacyEn.pageId);
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id = $1 AND page_id = $2", [ids.space, legacyEn.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner,
+      baseRevision: legacyEn.headRevision, body: "# Agent Setup Guide\n\nSteps.\n",
+    });
+    const legacyEnHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: legacyEn.publicId });
+    assert.equal(legacyEnHead.canonicalSegment, `agent-setup-${legacyEn.publicId}`);
+    await publish(owner, legacyEn.pageId, false);
 
     // Restricting the page later takes it off the public web without unpublishing it.
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
@@ -1000,9 +1022,28 @@ integration("shared pages: an owner shares a page with an address, whose reader 
     const seen = await read(client_.pageId);
     assert.equal(seen.audience, "guest");
     assert.equal(seen.page.title, "Acme");
-    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status", publicId: null, publicSlug: null }],
+    assert.match(status.publicId ?? "", /^[a-z0-9]{12}$/u);
+    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status", publicId: status.publicId, publicSlug: null }],
       "the pages below it are listed, a restricted one is not");
     assert.equal((await read(status.pageId)).audience, "guest", "a page below the shared one is read through it");
+    // Unpublished short-ID reader & resolver enforce the exact same authorization boundaries.
+    const guestByShortId = await pages.sharedReadByPublicId({
+      requestId: r(), publicId: client_.publicId, userId: "guest-user", email: "maya@acme.example",
+    });
+    assert.equal(guestByShortId.audience, "guest");
+    assert.equal(guestByShortId.page.pageId, client_.pageId);
+    const memberResolved = await pages.resolveByPublicId({
+      requestId: r(), publicId: other.publicId, principal: member, email: "member@example.com",
+    });
+    assert.equal(memberResolved.audience, "member");
+    assert.equal(memberResolved.targetId, other.pageId);
+    await assert.rejects(
+      pages.resolveByPublicId({
+        requestId: r(), publicId: other.publicId, principal: { kind: "user", id: "outsider" }, email: "outsider@example.com",
+      }),
+      code("page_not_found"),
+      "unauthorized caller receives 404 for unpublished short link",
+    );
     await assert.rejects(read(internal.pageId), code("page_not_found"), "a restricted page below stays restricted");
     await assert.rejects(read(other.pageId), code("page_not_found"), "nothing else of the Space");
     await assert.rejects(read(client_.pageId, "someone@else.example"), code("page_not_found"));
