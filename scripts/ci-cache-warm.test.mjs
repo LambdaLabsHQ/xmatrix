@@ -18,36 +18,83 @@ function stepByUses(steps, uses) {
 }
 
 test("cacheWarmTargets selects only the fast-tier cache scopes affected by a main push", () => {
-  assert.deepEqual(cacheWarmTargets(["packages/hub/src/index.ts"]), { node: false, web: false, rust: false });
+  assert.deepEqual(cacheWarmTargets(["packages/hub/src/index.ts"]), {
+    node: false,
+    web: false,
+    rust: false,
+    hubPackages: false,
+    hubFiles: true,
+  });
   assert.deepEqual(cacheWarmTargets(["apps/ios/xMatrix/App.swift", "apps/android/app/build.gradle.kts"]), {
     node: false,
     web: false,
     rust: false,
+    hubPackages: false,
+    hubFiles: false,
   });
   assert.deepEqual(cacheWarmTargets(["packages/cli-rs/crates/cli/src/main.rs"]), {
     node: false,
     web: false,
     rust: true,
+    hubPackages: false,
+    hubFiles: false,
   });
   assert.deepEqual(cacheWarmTargets(["apps/web/src/components/dashboard/page.tsx"]), {
     node: true,
     web: true,
     rust: false,
+    hubPackages: false,
+    hubFiles: false,
   });
   assert.deepEqual(cacheWarmTargets(["packages/protocol/src/channel-document.ts"]), {
     node: true,
     web: true,
     rust: false,
+    hubPackages: true,
+    hubFiles: true,
   });
-  assert.deepEqual(cacheWarmTargets(["pnpm-lock.yaml"]), { node: true, web: true, rust: false });
-  assert.deepEqual(cacheWarmTargets(["scripts/ci-budget.mjs"]), { node: true, web: false, rust: false });
-  assert.deepEqual(cacheWarmTargets(["packages/db/src/message-control.ts"]), { node: true, web: false, rust: false });
+  assert.deepEqual(cacheWarmTargets(["pnpm-lock.yaml"]), {
+    node: true,
+    web: true,
+    rust: false,
+    hubPackages: true,
+    hubFiles: true,
+  });
+  assert.deepEqual(cacheWarmTargets(["scripts/ci-budget.mjs"]), {
+    node: true,
+    web: false,
+    rust: false,
+    hubPackages: false,
+    hubFiles: false,
+  });
+  assert.deepEqual(cacheWarmTargets(["packages/db/src/message-control.ts"]), {
+    node: true,
+    web: false,
+    rust: false,
+    hubPackages: true,
+    hubFiles: true,
+  });
+  assert.deepEqual(cacheWarmTargets(["scripts/run-auto-routing-repro.mjs"]), {
+    node: true,
+    web: false,
+    rust: false,
+    hubPackages: true,
+    hubFiles: true,
+  });
   assert.deepEqual(cacheWarmTargets(["docs/operations/ci-lint-and-public-runners.md"]), {
     node: true,
     web: false,
     rust: false,
+    hubPackages: false,
+    hubFiles: false,
   });
-  assert.deepEqual(cacheWarmTargets(["docs/guide/getting-started.md"]), { node: true, web: true, rust: false });
+  assert.deepEqual(cacheWarmTargets(["docs/guide/getting-started.md"]), {
+    node: true,
+    web: true,
+    rust: false,
+    hubPackages: false,
+    hubFiles: false,
+  });
 });
 
 test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays read-only, and registers cache pruning", () => {
@@ -64,7 +111,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.deepEqual(Object.keys(warm.permissions), ["contents"]);
   assert.ok(prune.on.workflow_run.workflows.includes("CI Cache Warm"));
 
-  for (const jobName of ["detect", "warm-node", "warm-web", "warm-rust"]) {
+  for (const jobName of ["detect", "warm-node", "warm-web", "warm-rust", "warm-hub-packages", "warm-hub-files"]) {
     assert.match(warm.jobs[jobName].if, /vars\.XMATRIX_RUNNER_FLEET != 'self-hosted'/u);
   }
   assert.equal(warm.jobs["warm-node"].concurrency["cancel-in-progress"], true);
@@ -74,6 +121,8 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     "ci-cache-warm-web-${{ matrix.scope }}",
   );
   assert.equal(warm.jobs["warm-rust"].concurrency["cancel-in-progress"], true);
+  assert.equal(warm.jobs["warm-hub-packages"].concurrency["cancel-in-progress"], true);
+  assert.equal(warm.jobs["warm-hub-files"].concurrency["cancel-in-progress"], true);
 
   // Node and Rust cache steps share composite actions between ci.yml and ci-cache-warm.yml.
   const ciNodeRestore = stepByUses(ci.jobs["node-checks"].steps, "./.github/actions/node-checks-caches-restore");
@@ -189,6 +238,59 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     assert.match(saveTurbo.if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
     assert.equal(saveTurbo.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
   }
-  const ciHubTestCache = stepById(ci.jobs.hub.steps, "test-pass-cache");
+  const ciHubSteps = ci.jobs.hub.steps;
+  const ciHubTestCache = stepById(ciHubSteps, "test-pass-cache");
   assert.equal(ciHubTestCache.with["lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
+
+  // Hub cache key parity: `ci.yml` and `ci-cache-warm.yml` share
+  // `scoped-turbo-cache-restore`/`save` (`scope: hub`), PostgreSQL 17 tool and
+  // seeded-cluster keys, and partition-scoped `test-pass-cache` keys. Only
+  // `warm-hub-packages` saves `turbo-Linux-hub-*` and only `warm-hub-files`
+  // saves `pg17-seeded-*` so the two jobs never collide on exact keys.
+  const ciHubTurbo = stepById(ciHubSteps, "turbo-cache");
+  assert.equal(ciHubTurbo.uses, "./.github/actions/scoped-turbo-cache-restore");
+  assert.equal(ciHubTurbo.with.scope, "hub");
+  const ciHubPnpm = stepByUses(ciHubSteps, "./.github/actions/setup-pnpm-node");
+  const ciHubPgTools = stepByName(ciHubSteps, "Restore PostgreSQL 17 test tools on a GitHub-hosted runner");
+  const ciHubPgSeed = stepById(ciHubSteps, "pg-seed-cache");
+  const ciHubPgSeedSave = stepByName(ciHubSteps, "Save pre-migrated PostgreSQL 17 template cluster");
+
+  for (const [jobName, partition] of [
+    ["warm-hub-packages", "hub-packages"],
+    ["warm-hub-files", "hub-files"],
+  ]) {
+    const steps = warm.jobs[jobName].steps;
+    assert.equal(stepByUses(steps, "./.github/actions/setup-pnpm-node").with["pnpm-filter"], ciHubPnpm.with["pnpm-filter"]);
+    const turboRestore = stepById(steps, "turbo-cache");
+    assert.equal(turboRestore.uses, "./.github/actions/scoped-turbo-cache-restore");
+    assert.equal(turboRestore.with.scope, "hub");
+    assert.equal(
+      stepByName(steps, "Restore PostgreSQL 17 test tools on a GitHub-hosted runner").with.key,
+      ciHubPgTools.with.key,
+    );
+    assert.equal(stepById(steps, "pg-seed-cache").with.key, ciHubPgSeed.with.key);
+    const passRestore = stepById(steps, "test-pass-cache");
+    assert.equal(passRestore.with.path, ciHubTestCache.with.path);
+    assert.equal(passRestore.with.key, ciHubTestCache.with.key.replace("${{ matrix.partition }}", partition));
+    assert.equal(
+      passRestore.with["restore-keys"],
+      ciHubTestCache.with["restore-keys"].replace("${{ matrix.partition }}", partition),
+    );
+    const passSave = stepByName(steps, "Save content-addressed test pass cache");
+    assert.equal(passSave.with.path, ciHubTestCache.with.path);
+    assert.equal(passSave.with.key, passRestore.with.key);
+    assert.match(passSave.if, /steps\.test-pass-cache\.outputs\.cache-hit != 'true'/u);
+  }
+
+  const warmHubPkgTurboSave = stepByName(warm.jobs["warm-hub-packages"].steps, "Save the Turbo cache");
+  assert.equal(warmHubPkgTurboSave.uses, "./.github/actions/scoped-turbo-cache-save");
+  assert.equal(warmHubPkgTurboSave.with.scope, "hub");
+  assert.equal(warmHubPkgTurboSave.with["max-mb"], "32");
+  assert.equal(warmHubPkgTurboSave.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
+  assert.equal(stepByName(warm.jobs["warm-hub-files"].steps, "Save the Turbo cache"), undefined);
+  assert.equal(stepByName(warm.jobs["warm-hub-packages"].steps, "Save pre-migrated PostgreSQL 17 template cluster"), undefined);
+  assert.equal(
+    stepByName(warm.jobs["warm-hub-files"].steps, "Save pre-migrated PostgreSQL 17 template cluster").with.key,
+    ciHubPgSeedSave.with.key,
+  );
 });

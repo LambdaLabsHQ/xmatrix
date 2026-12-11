@@ -446,13 +446,9 @@ jobs:
       - name: Restore the Turbo cache
         id: turbo-cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v6
+        uses: ./.github/actions/scoped-turbo-cache-restore
         with:
-          path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
-            turbo-${{ runner.os }}-hub-
+          scope: hub
       - name: Prepare the restored Turbo cache for LRU pruning
         id: turbo-prepare
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck'
