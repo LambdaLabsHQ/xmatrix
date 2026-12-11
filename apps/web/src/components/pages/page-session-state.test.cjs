@@ -3,9 +3,12 @@ const test = require("node:test");
 
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 const {
+  commentAnchorKey,
   initialPageSession,
   isPageSessionDrawn,
   projectPageViewport,
+  reconcileCommentDraftAfterSend,
+  stashUnsentComment,
   stepPageSession,
 } = require("./page-session-state.ts");
 
@@ -97,4 +100,80 @@ test("Law 5: projectPageViewport classifies active suggestion mark relative to v
 
   const inactive = projectPageViewport({ ...base, active: false, anchorTops: new Map([["suggestion", 240]]) });
   assert.equal(inactive.suggestionMark, null);
+});
+
+test("Law 6: parked offline session with hasSyncedOnce stays in live editor mode, and session-reset surfaces an explicit notice", () => {
+  const parkedOffline = initialPageSession(false, {
+    synced: false,
+    hasSyncedOnce: true,
+    connected: false,
+    canEdit: true,
+    headRevision: 12,
+  });
+  assert.equal(parkedOffline.synced, true, "reopening a previously synced offline session must not hide the live editor behind stale static HTML");
+  assert.equal(parkedOffline.connected, false);
+  assert.equal(parkedOffline.headRevision, 12);
+
+  const edited = stepPageSession(parkedOffline, { type: "local-edit" }, false);
+  assert.equal(edited.offline, true);
+  const reset = stepPageSession(edited, { type: "session-reset", reason: "crdt_lineage_mismatch" });
+  assert.equal(reset.connected, false);
+  assert.equal(reset.offline, true);
+  assert.match(reset.notice, /Document sync reset/u);
+
+  const recovered = stepPageSession(reset, { type: "synced" });
+  assert.equal(recovered.synced, true);
+  assert.equal(recovered.notice, null);
+});
+
+test("Law 7: delayed comment send receipt only closes the exact confirmed draftId and never confuses identical quotes or reopened drafts", () => {
+  const anchorA = { quote: "Shared quote", from: { clock: 1 }, to: { clock: 13 } };
+  const anchorB = { quote: "Shared quote", from: { clock: 40 }, to: { clock: 52 } };
+  const keyA = commentAnchorKey("blk-a", anchorA);
+  const keyB = commentAnchorKey("blk-b", anchorB);
+  assert.notEqual(keyA, keyB, "identical quotes in different blocks/positions must have distinct anchor keys");
+
+  const sentDraft = { draftId: 1, blockId: "blk-a", anchor: anchorA, text: "Same comment" };
+
+  // 1. Unchanged confirmed draft still open -> closes cleanly.
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(sentDraft, sentDraft, null),
+    { closeCurrentDraft: true, clearUnsent: false, sentAnchorKey: keyA },
+  );
+
+  // 2. User continued typing in the same comment box (allocated draftId 2) -> keep open!
+  const editedDraft = { ...sentDraft, draftId: 2, text: "Same comment + extra follow-up" };
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(editedDraft, sentDraft, null),
+    { closeCurrentDraft: false, clearUnsent: false, sentAnchorKey: keyA },
+  );
+
+  // 3. Multi-passage stash map: stashing Passage B NEVER overwrites Passage A; A's receipt ONLY clears A!
+  const stashes = new Map();
+  stashUnsentComment(stashes, { draftId: 1, anchorKey: keyA, quote: "Shared quote", text: "Same comment" });
+  stashUnsentComment(stashes, { draftId: 3, anchorKey: keyB, quote: "Shared quote", text: "Same comment" });
+  assert.equal(stashes.size, 2, "stashing Passage B must preserve Passage A's stash independently");
+  assert.equal(stashes.get(keyA)?.draftId, 1);
+  assert.equal(stashes.get(keyB)?.draftId, 3);
+
+  const receiptA = reconcileCommentDraftAfterSend(null, sentDraft, stashes);
+  assert.deepEqual(receiptA, { closeCurrentDraft: false, clearUnsent: true, sentAnchorKey: keyA });
+  if (receiptA.clearUnsent) stashes.delete(receiptA.sentAnchorKey);
+  assert.equal(stashes.has(keyA), false, "confirmed Passage A stash is cleared");
+  assert.equal(stashes.get(keyB)?.draftId, 3, "Passage B's identical-quote stash remains untouched");
+
+  // 4. Stashing B alone (without A in map): A's receipt MUST NOT clear B!
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(null, sentDraft, stashes),
+    { closeCurrentDraft: false, clearUnsent: false, sentAnchorKey: keyA },
+  );
+
+  // 5. User closed & reopened Passage A without editing (new object instance, SAME restored draftId 1) ->
+  // receipt still recognizes it as the confirmed draft and closes + clears stash cleanly.
+  const stashA = { draftId: 1, anchorKey: keyA, quote: "Shared quote", text: "Same comment" };
+  const reopenedSameDraft = { draftId: 1, blockId: "blk-a", anchor: anchorA, text: "Same comment" };
+  assert.deepEqual(
+    reconcileCommentDraftAfterSend(reopenedSameDraft, sentDraft, stashA),
+    { closeCurrentDraft: true, clearUnsent: true, sentAnchorKey: keyA },
+  );
 });
