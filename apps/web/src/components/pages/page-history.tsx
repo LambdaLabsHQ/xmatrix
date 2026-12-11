@@ -120,10 +120,10 @@ export function useDocumentHistory({ open, headRevision, since, source, onRestor
   const wanted = range ? [...new Set([range.from, range.to])].filter((revision) => revision > 0) : [];
   const read = useQueries({
     queries: wanted.map((revision) => ({
-      // Shared with the conversation's page cards and edit cards: a version never changes.
+      // Shared with `PageRecentChanges` and `MemoryLiveBlockWindow`: caches immutable markdown bodies (`string`).
       queryKey: xmatrixQueryKeys.domain(
         { userId },
-        source?.domain === "channel" ? "channel-document-revision" : "page-document-revision",
+        source?.domain === "channel" ? "channel-document-revision" : "page-document-revision-body",
         [...(source?.cacheScope ?? ["none"]), revision],
       ),
       enabled: reading, staleTime: Infinity, retry: false,
