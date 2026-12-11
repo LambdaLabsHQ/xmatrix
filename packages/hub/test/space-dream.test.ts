@@ -336,9 +336,23 @@ describe("space-dream policy & Z3 guardrails", () => {
       snapshotInput: "<memory-tree>\n- p-1\n</memory-tree>",
     });
     assert.match(prompt, /⟦doc under:space-dream:d-1⟧/);
+    assert.match(prompt, /Open the report block early/);
+    assert.match(prompt, /本轮实际改动 \/ Changes Applied/);
+    assert.match(prompt, /before → after/);
+    assert.match(prompt, /Not Yet Applied/);
     assert.match(prompt, /xmatrix page read/);
     assert.match(prompt, /Simplified Chinese/);
     assert.match(prompt, /<memory-tree>/);
+  });
+
+  it("launches the Dream Agent before appending the Flow header block so failed launches leave no orphan headers", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const src = fs.readFileSync(path.resolve(import.meta.dirname, "../src/space-dream.ts"), "utf8");
+    const launchIdx = src.indexOf("await launchConversationAgent(");
+    const appendIdx = src.indexOf("const appendResp = await dispatchProductMessageAppend(");
+    assert.ok(launchIdx > 0 && appendIdx > 0, "expected both launchConversationAgent and dispatchProductMessageAppend");
+    assert.ok(launchIdx < appendIdx, "launchConversationAgent must run before dispatchProductMessageAppend");
   });
 
   it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {
