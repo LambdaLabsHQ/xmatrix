@@ -26,6 +26,8 @@ export interface ChannelPresentationRow extends QueryResultRow {
   space_id: string;
   name: string;
   mode: string;
+  public_id?: string | null;
+  public_slug?: string | null;
   metadata_json: Record<string, unknown> | null;
   version: string | number;
   created_at: string | Date;
@@ -33,8 +35,16 @@ export interface ChannelPresentationRow extends QueryResultRow {
 }
 
 export function channelIdentity(row: ChannelPresentationRow): Record<string, unknown> {
-  return { id: row.channel_id, version: Number(row.version), spaceId: row.space_id, name: row.name,
-    ...channelDescription(row.metadata_json ?? undefined), mode: row.mode };
+  return {
+    id: row.channel_id,
+    version: Number(row.version),
+    spaceId: row.space_id,
+    name: row.name,
+    ...(row.public_id ? { publicId: row.public_id } : {}),
+    ...(row.public_slug !== undefined && row.public_slug !== null ? { publicSlug: row.public_slug } : {}),
+    ...channelDescription(row.metadata_json ?? undefined),
+    mode: row.mode,
+  };
 }
 
 /** Optional metadata and its creator, read consistently by control and catalog serializers. */

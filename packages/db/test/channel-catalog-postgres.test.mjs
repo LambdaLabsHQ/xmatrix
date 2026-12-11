@@ -669,7 +669,7 @@ integration("startup resolve omits participants, full reads hydrate them, and AC
   const spaces = new PostgresSpaceControlRepository(db, "shard-0");
   observations.length = 0;
   const detail = await spaces.getChannel({ ...input, channelId: "root-40" });
-  assert.equal(observations.some(event => event.queryName === "channel_get_v5"), true);
+  assert.equal(observations.some(event => event.queryName === "channel_get_v6"), true);
   assert.equal(observations.some(event => event.queryName === "space_control_head_read_v1"), false);
   assert.equal(observations.some(event => event.queryName === "channel_list_member_v1"), false);
   assert.deepEqual(detail.channel.memberPresence,

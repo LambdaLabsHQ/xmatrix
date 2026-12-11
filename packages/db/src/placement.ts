@@ -110,6 +110,10 @@ export class SpacePlacementHints {
   rememberPublicShareRoute(route: PublicShareRouteHint): void {
     this.publicShareRoutes.set(`${route.kind}:${route.publicId}`, route, Date.now() + this.ttlMs);
   }
+
+  forgetPublicShareRoute(kind: PublicShareRouteHint["kind"], publicId: string): void {
+    this.publicShareRoutes.delete(`${kind}:${publicId}`);
+  }
 }
 
 function placement(row: SpacePlacementRow): SpacePlacement {

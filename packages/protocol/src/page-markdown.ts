@@ -1,9 +1,17 @@
 import { trimJsWhitespaceEndIndex, trimOuterChar } from "@xmatrix/core-mbt";
 import { diff3Merge, diffComm, diffIndices } from "node-diff3";
+import {
+  assignChannelOutlineSectionSlugs,
+  parseChannelDocumentHash,
+  resolveChannelSectionAddress,
+  slugifyChannelDocumentHeading,
+} from "./channel-document-address.js";
+import { plainOutlineHeadingText } from "./channel-document.js";
 import { stripMarkdownImages } from "./conversation-name.js";
 import { trimEnd } from "./field-validation.js";
 import { stripHtmlTags } from "./html-text.js";
 import { extensionForMediaType, PAGE_MEDIA_TYPES } from "./media-types.js";
+import { extractShareShortIds } from "./public-share-url.js";
 
 /**
  * Markdown helpers shared by the page live session, the Web editor and the
@@ -99,6 +107,51 @@ export function sanitizePageTitle(raw: string | null | undefined): string | null
   const stripped = stripMarkdownImages(raw);
   const cleaned = stripped !== raw ? stripped.replace(/\s+/gu, " ").trim() : raw.trim();
   return cleaned.length > 0 ? cleaned : null;
+}
+
+function findExactSectionMatch<T extends { readonly text: string }>(
+  entries: readonly T[],
+  slug: string,
+  occurrence: number,
+): T | null {
+  const normalizedSlug = slugifyChannelDocumentHeading(slug);
+  const assigned = assignChannelOutlineSectionSlugs(entries);
+  for (let i = 0; i < entries.length; i += 1) {
+    if (assigned[i]!.slug === normalizedSlug && assigned[i]!.occurrence === occurrence) {
+      return entries[i]!;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a URL fragment (`#section:<slug>[~N]` or plain `#<blockId>`) against a Page's
+ * actual Markdown headings, returning the authoritative `pageBlocks()` block ID.
+ *
+ * Checks exact `(slug, occurrence)` against raw heading titles first (matching the workspace
+ * editor's live `pageDocBlocks` outline), then exact `(slug, occurrence)` against stripped
+ * display text (`plainOutlineHeadingText`), and only falls back to the first matching slug
+ * if both exact lookups miss.
+ */
+export function resolvePageBlockIdForHash(markdown: string, rawFragment: string): string {
+  const cleaned = (rawFragment.startsWith("#") ? rawFragment.slice(1) : rawFragment).trim();
+  if (!cleaned) return "";
+  const blocks = pageBlocks(markdown).filter((block) => block.depth >= 1);
+  const parsed = parseChannelDocumentHash(`#${cleaned}`);
+  if (parsed?.kind === "section") {
+    const outlineBlocks = blocks.filter((block) => block.depth <= 3);
+    const rawEntries = outlineBlocks.map((block) => ({ id: block.id, text: block.title }));
+    const plainEntries = outlineBlocks.map((block) => ({ id: block.id, text: plainOutlineHeadingText(block.title) }));
+    const matched =
+      findExactSectionMatch(rawEntries, parsed.slug, parsed.occurrence)
+      ?? findExactSectionMatch(plainEntries, parsed.slug, parsed.occurrence)
+      ?? resolveChannelSectionAddress(rawEntries, parsed)
+      ?? resolveChannelSectionAddress(plainEntries, parsed);
+    return matched ? matched.id : parsed.slug;
+  }
+  const lowered = cleaned.toLowerCase();
+  const exact = blocks.find((block) => block.id.toLowerCase() === lowered);
+  return exact ? exact.id : cleaned;
 }
 
 /** The page's sections, in order; duplicate slugs get -1, -2 suffixes as on GitHub. */
@@ -981,6 +1034,14 @@ const PAGE_REFERENCE_SPAN = new RegExp(
 /** Page ids a message refers to: page links (`…/pages?page=<id>`) or `page:<id>` references. */
 export function pageReferencesIn(body: string): string[] {
   return [...new Set([...body.matchAll(PAGE_REFERENCE)].map((match) => match[1]!.toLowerCase()))].slice(0, 10);
+}
+
+/** Short opaque 12-char page `publicId`s referenced via single-segment `/p/<seg>` URLs in a message. */
+export function pageShortIdReferencesIn(
+  body: string,
+  options?: { allowedOrigins?: readonly string[] },
+): string[] {
+  return extractShareShortIds(body, "page", options).slice(0, 10);
 }
 
 /** The text a message carries to refer to a page, or to one of its sections. */
