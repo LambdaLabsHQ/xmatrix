@@ -119,8 +119,8 @@ export interface ChannelBlockPersistedRevokedAnchorCandidate {
   readonly client: number;
   readonly clock: number;
   readonly directOpId: string | null;
-  readonly startBytes: readonly number[];
-  readonly endBytes: readonly number[];
+  readonly startBytes: readonly number[] | null;
+  readonly endBytes: readonly number[] | null;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
   readonly createdRange?: YjsDeletedIdTuple;
@@ -407,8 +407,8 @@ interface IncomingRevokedRecoveryAnchor {
   readonly opId: string;
   readonly anchorClient: number;
   readonly anchorClock: number;
-  readonly startBytes: Uint8Array;
-  readonly endBytes: Uint8Array;
+  readonly startBytes: Uint8Array | null;
+  readonly endBytes: Uint8Array | null;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
   readonly createdRange?: YjsDeletedIdTuple;
@@ -419,8 +419,8 @@ interface DecodedRecoveryAnchorCandidate {
   readonly client: number;
   readonly clock: number;
   readonly directOpId: string | null;
-  readonly startBytes: Uint8Array;
-  readonly endBytes: Uint8Array;
+  readonly startBytes: Uint8Array | null;
+  readonly endBytes: Uint8Array | null;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
   readonly createdRange?: YjsDeletedIdTuple;
@@ -492,20 +492,22 @@ function decodeRecoveryAnchorCandidates(
           deletedIds?: unknown;
           createdRange?: unknown;
         };
-        if (rec.revoked === true || typeof rec.text !== "string" || rec.text.length === 0) continue;
+        if (rec.revoked === true) continue;
         const startBytes = toUint8Array(rec.startRel);
         const endBytes = toUint8Array(rec.endRel);
-        if (!startBytes || !endBytes) continue;
         const deletedIds = parseDeletedIdTuples(rec.deletedIds);
         const createdRange = parseSingleIdTuple(rec.createdRange);
+        const text = typeof rec.text === "string" ? rec.text : "";
+        const hasTextAnchor = text.length > 0 && startBytes !== null && endBytes !== null;
+        if (!hasTextAnchor && !createdRange) continue;
         out.push({
           idKey: `${item.id.client}:${item.id.clock}`,
           client: item.id.client,
           clock: item.id.clock,
           directOpId,
-          startBytes,
-          endBytes,
-          text: rec.text,
+          startBytes: hasTextAnchor ? startBytes : null,
+          endBytes: hasTextAnchor ? endBytes : null,
+          text,
           ...(deletedIds !== undefined ? { deletedIds } : {}),
           ...(createdRange !== undefined ? { createdRange } : {}),
         });
@@ -888,33 +890,35 @@ function restorePreExistingContentDeletedByRevokedOp(
     } else {
       hasLegacyAnchor = true;
     }
-    try {
-      const sRel = Y.decodeRelativePosition(anchor.startBytes);
-      const eRel = Y.decodeRelativePosition(anchor.endBytes);
-      if (sRel.item && eRel.item && sRel.item.client === eRel.item.client && eRel.item.clock >= sRel.item.clock) {
-        if (anchor.deletedIds === undefined) {
-          legacyIdentityRanges.push({
-            client: sRel.item.client,
-            minClock: sRel.item.clock,
-            maxClock: eRel.item.clock,
-          });
+    if (anchor.startBytes && anchor.endBytes) {
+      try {
+        const sRel = Y.decodeRelativePosition(anchor.startBytes);
+        const eRel = Y.decodeRelativePosition(anchor.endBytes);
+        if (sRel.item && eRel.item && sRel.item.client === eRel.item.client && eRel.item.clock >= sRel.item.clock) {
+          if (anchor.deletedIds === undefined) {
+            legacyIdentityRanges.push({
+              client: sRel.item.client,
+              minClock: sRel.item.clock,
+              maxClock: eRel.item.clock,
+            });
+          }
+          if (!anchor.createdRange) {
+            // Legacy fallback without explicit `createdRange`: any node created by this client
+            // between `startRel.item.clock` and the `map.set` anchor's own clock (`anchorClock - 1`)
+            // belongs to this recovery transaction, while later user edits (`clock > anchorClock`) do not (#161).
+            const upperClock = anchor.anchorClient === sRel.item.client && anchor.anchorClock > eRel.item.clock
+              ? anchor.anchorClock - 1
+              : eRel.item.clock;
+            createdIdentityRanges.push({
+              client: sRel.item.client,
+              minClock: sRel.item.clock,
+              maxClock: upperClock,
+            });
+          }
         }
-        if (!anchor.createdRange) {
-          // Legacy fallback without explicit `createdRange`: any node created by this client
-          // between `startRel.item.clock` and the `map.set` anchor's own clock (`anchorClock - 1`)
-          // belongs to this recovery transaction, while later user edits (`clock > anchorClock`) do not (#161).
-          const upperClock = anchor.anchorClient === sRel.item.client && anchor.anchorClock > eRel.item.clock
-            ? anchor.anchorClock - 1
-            : eRel.item.clock;
-          createdIdentityRanges.push({
-            client: sRel.item.client,
-            minClock: sRel.item.clock,
-            maxClock: upperClock,
-          });
-        }
+      } catch {
+        // Malformed relative anchor — skip identity range.
       }
-    } catch {
-      // Malformed relative anchor — skip identity range.
     }
   }
   if (explicitDeletedRanges.length === 0 && !hasLegacyAnchor && createdIdentityRanges.length === 0) {
@@ -1040,11 +1044,35 @@ function toUint8Array(raw: unknown): Uint8Array | null {
   return null;
 }
 
+function hasLiveItemInCreatedRange(
+  container: Y.XmlFragment | Y.XmlElement,
+  range: YjsDeletedIdTuple,
+): boolean {
+  const minClock = range[1];
+  const maxClock = range[1] + range[2] - 1;
+  let cur = firstYjsItem(container);
+  while (cur) {
+    if (!cur.deleted && cur.countable) {
+      const itemEnd = cur.id.clock + cur.length - 1;
+      if (cur.id.client === range[0] && cur.id.clock <= maxClock && itemEnd >= minClock) {
+        return true;
+      }
+      const child = cur.content?.type;
+      if (child instanceof Y.XmlElement && hasLiveItemInCreatedRange(child, range)) {
+        return true;
+      }
+    }
+    cur = cur.right;
+  }
+  return false;
+}
+
 /**
  * Classifies every `recoveryOpId` recorded in `doc`'s `Y.Map("xmatrix_recovery_ops")`
- * into `live` (anchor intact AND exact text equality) vs `invalidated` (deleted,
- * undone, or partially deleted so `liveText !== rec.text`). A late out-of-band `FLUSH`
- * carrying an `invalidated` opId MUST NEVER resurrect it (#123-2)!
+ * into `live` (anchor intact AND exact text equality, or live structural node in
+ * `createdRange` for text-less drafts like `---`, #163) vs `invalidated` (deleted,
+ * undone, revoked, or partially deleted). A late out-of-band `FLUSH` carrying an
+ * `invalidated` opId MUST NEVER resurrect it (#123-2)!
  */
 function classifyYjsRecoveryOps(
   doc: Y.Doc,
@@ -1056,13 +1084,30 @@ function classifyYjsRecoveryOps(
   if (map.size === 0) return { live, invalidated };
   map.forEach((rawValue, opId) => {
     if (!opId || typeof rawValue !== "object" || rawValue === null) return;
-    const rec = rawValue as { startRel?: unknown; endRel?: unknown; text?: unknown; revoked?: unknown };
-    if (rec.revoked === true || typeof rec.text !== "string" || rec.text.length === 0) {
+    const rec = rawValue as {
+      startRel?: unknown;
+      endRel?: unknown;
+      text?: unknown;
+      revoked?: unknown;
+      createdRange?: unknown;
+    };
+    if (rec.revoked === true) {
       invalidated.add(opId);
       return;
     }
+    const createdRange = parseSingleIdTuple(rec.createdRange);
     const startBytes = toUint8Array(rec.startRel);
     const endBytes = toUint8Array(rec.endRel);
+    if (typeof rec.text !== "string" || rec.text.length === 0) {
+      // Text-less structural recovery op (e.g. `---` horizontal_rule, #163): live iff
+      // at least one structural element created by this op is still live in `fragment`!
+      if (createdRange && hasLiveItemInCreatedRange(fragment, createdRange)) {
+        live.push(opId);
+      } else {
+        invalidated.add(opId);
+      }
+      return;
+    }
     if (!startBytes || !endBytes) {
       invalidated.add(opId);
       return;
@@ -1262,13 +1307,12 @@ export class ChannelBlockSession {
                 && typeof raw.client === "number"
                 && typeof raw.clock === "number"
                 && typeof raw.text === "string"
-                && raw.text.length > 0
               ) {
-                const startBytes = toUint8Array(raw.startBytes);
-                const endBytes = toUint8Array(raw.endBytes);
-                if (startBytes && endBytes) {
-                  const deletedIds = parseDeletedIdTuples(raw.deletedIds);
-                  const createdRange = parseSingleIdTuple(raw.createdRange);
+                const startBytes = raw.startBytes ? toUint8Array(raw.startBytes) : null;
+                const endBytes = raw.endBytes ? toUint8Array(raw.endBytes) : null;
+                const deletedIds = parseDeletedIdTuples(raw.deletedIds);
+                const createdRange = parseSingleIdTuple(raw.createdRange);
+                if ((startBytes && endBytes && raw.text.length > 0) || createdRange) {
                   this.pendingRevokedAnchorCandidates.set(raw.idKey, {
                     idKey: raw.idKey,
                     client: raw.client,
@@ -1955,27 +1999,29 @@ export class ChannelBlockSession {
             const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
             const excisedTextNodes = new Set<Y.XmlText>();
             for (const anchor of incomingRevokedAnchors) {
-              try {
-                const startRel = Y.decodeRelativePosition(anchor.startBytes);
-                const endRel = Y.decodeRelativePosition(anchor.endBytes);
-                // Prefer exact CRDT character identity excision (#146) so normal user edits
-                // typed *inside* the revoked recovery span (e.g. `复!原` -> `!`) are preserved!
-                const excisedByIdentity = exciseYjsItemsByRelativeIdentity(frag, startRel, endRel, excisedTextNodes);
-                if (!excisedByIdentity) {
-                  const absStart = Y.createAbsolutePositionFromRelativePosition(startRel, doc);
-                  const absEnd = Y.createAbsolutePositionFromRelativePosition(endRel, doc);
-                  if (
-                    absStart
-                    && absEnd
-                    && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
-                  ) {
-                    if (absStart.type instanceof Y.XmlText) excisedTextNodes.add(absStart.type);
-                    if (absEnd.type instanceof Y.XmlText) excisedTextNodes.add(absEnd.type);
-                    deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+              if (anchor.startBytes && anchor.endBytes) {
+                try {
+                  const startRel = Y.decodeRelativePosition(anchor.startBytes);
+                  const endRel = Y.decodeRelativePosition(anchor.endBytes);
+                  // Prefer exact CRDT character identity excision (#146) so normal user edits
+                  // typed *inside* the revoked recovery span (e.g. `复!原` -> `!`) are preserved!
+                  const excisedByIdentity = exciseYjsItemsByRelativeIdentity(frag, startRel, endRel, excisedTextNodes);
+                  if (!excisedByIdentity) {
+                    const absStart = Y.createAbsolutePositionFromRelativePosition(startRel, doc);
+                    const absEnd = Y.createAbsolutePositionFromRelativePosition(endRel, doc);
+                    if (
+                      absStart
+                      && absEnd
+                      && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
+                    ) {
+                      if (absStart.type instanceof Y.XmlText) excisedTextNodes.add(absStart.type);
+                      if (absEnd.type instanceof Y.XmlText) excisedTextNodes.add(absEnd.type);
+                      deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+                    }
                   }
+                } catch {
+                  // Invalid relative anchor — still reinforce tombstone below.
                 }
-              } catch {
-                // Invalid relative anchor — still reinforce tombstone below.
               }
               map.set(anchor.opId, { revoked: true });
             }
@@ -2716,8 +2762,8 @@ export class ChannelBlockSession {
                   client: c.client,
                   clock: c.clock,
                   directOpId: c.directOpId,
-                  startBytes: Array.from(c.startBytes),
-                  endBytes: Array.from(c.endBytes),
+                  startBytes: c.startBytes ? Array.from(c.startBytes) : null,
+                  endBytes: c.endBytes ? Array.from(c.endBytes) : null,
                   text: c.text,
                   ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
                   ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),

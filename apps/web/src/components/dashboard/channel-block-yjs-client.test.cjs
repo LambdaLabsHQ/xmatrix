@@ -952,6 +952,14 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
       const repRec = replaceDoc.getMap("xmatrix_recovery_ops").get("op-rep-bc");
       assert.ok(Array.isArray(repRec.deletedIds) && repRec.deletedIds.length === 1 && repRec.deletedIds[0][2] === 2, "must record exact deletedIds length=2 for 'bc'");
       assert.ok(Array.isArray(repRec.createdRange) && repRec.createdRange[0] === replaceDoc.clientID && repRec.createdRange[2] >= 2, "must record exact createdRange covering items created by recovery transaction (#161)");
+      // #163: Text-less structural recovery (e.g. `---` horizontal_rule, plain text "") MUST still record recoveryOpId via createdRange!
+      replaceDoc.transact((tr) => {
+        rFrag.delete(0, rFrag.length);
+        rFrag.insert(0, [new Y.XmlElement("horizontal_rule")]);
+        assert.equal(recordYjsRecoveryOp(replaceDoc, rFrag, "op-hr-only", 0, 0, "", tr), true);
+      });
+      const hrRec = replaceDoc.getMap("xmatrix_recovery_ops").get("op-hr-only");
+      assert.ok(hrRec && Array.isArray(hrRec.createdRange) && hrRec.createdRange[2] >= 1, "structural-only recovery must carry createdRange identity (#163)");
     } finally {
       replaceDoc.destroy();
     }

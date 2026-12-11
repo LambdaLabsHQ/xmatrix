@@ -1203,7 +1203,10 @@ export function attachTcbDomInputEnvelope(
   // alive in `EditorState`. If the user undoes or deletes that reinserted text before saving,
   // `markTransactionApplied(tr)` removes it from this map and reverts the entry to `pending`
   // so a subsequent save of unrelated edits (`abc.`) NEVER clears the undone recovery entry!
-  const liveReinsertSpans = new Map<string, { readonly from: number; readonly to: number; readonly text: string }>();
+  const liveReinsertSpans = new Map<
+    string,
+    { readonly from: number; readonly to: number; readonly text: string; readonly structuralMarkdown?: string }
+  >();
   const pendingReinsertTargetByOpId = new Map<
     string,
     { readonly from: number; readonly to: number; readonly text: string; readonly isWholeDocReplace?: boolean }
@@ -1866,6 +1869,15 @@ export function attachTcbDomInputEnvelope(
         const undoneOpIds: string[] = [];
         for (const [opId, span] of liveReinsertSpans.entries()) {
           if (opId === appliedRecoveryOpId) continue;
+          if (span.structuralMarkdown !== undefined && span.from === 0 && span.to === 0) {
+            // Structural-only recovery draft (e.g. `---` with 0 plain text, #163):
+            // track liveness by checking whether the serialized Markdown still contains it.
+            const liveMd = callbacks.readAuthoritativeMarkdown?.().trim() ?? "";
+            if (!liveMd || !liveMd.includes(span.structuralMarkdown)) {
+              undoneOpIds.push(opId);
+            }
+            continue;
+          }
           const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, span.from, span.from < span.to);
           const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, span.to, false);
           const startRes = tr.mapping.mapResult(oldPmFrom, 1);
@@ -1912,6 +1924,7 @@ export function attachTcbDomInputEnvelope(
               from: 0,
               to: totalPlainLen,
               text: totalPlainLen > 0 ? tr.doc.textBetween(livePmFrom, livePmTo, "\n", "\n") : "",
+              ...(totalPlainLen === 0 ? { structuralMarkdown: pendingTarget.text.trim() } : {}),
             });
           } else {
             const prevDoc = tr.docs[0];

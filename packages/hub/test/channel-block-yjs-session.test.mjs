@@ -2794,4 +2794,58 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "abc\n\ndef\n\n---",
     1,
   );
+  // #163: Text-less structural-only recovery (`---` horizontal_rule, 0 plain text):
+  //  (a) When NOT revoked, disconnect before FLUSH still carries recoveryOpId via createdRange!
+  //  (b) When revoked by Window A, stale structural-only replacement `abc -> ---` is excised & restored to `abc`!
+  const replaceWholeWithTextlessHr = (doc, frag, opId) => {
+    doc.transact((tr) => {
+      const startClock = tr.beforeState?.get(doc.clientID) ?? 0;
+      frag.delete(0, frag.length);
+      frag.insert(0, [new Y.XmlElement("horizontal_rule")]);
+      const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
+      const deletedIds = [];
+      tr.deleteSet.clients.forEach((items, client) => {
+        for (const it of items) deletedIds.push([client, it.clock, it.len]);
+      });
+      doc.getMap("xmatrix_recovery_ops").set(opId, {
+        text: "",
+        deletedIds,
+        createdRange: [doc.clientID, startClock, endClock - startClock],
+      });
+    }, "local");
+  };
+  {
+    const commits16a = [];
+    const h16a = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: echoCommitReceipt(commits16a, 2, "2026-12-11T06:14:00.000Z"),
+    });
+    const peer16a = makeYjsPeer("c-hr-only-live", { id: "u-daniel", label: "Daniel" });
+    try {
+      await h16a.join(peer16a);
+      const hrFrame = encodeLocalTransactionFrame(peer16a, (doc, frag) =>
+        replaceWholeWithTextlessHr(doc, frag, "orph-hr-only"),
+      );
+      await h16a.session.receive(peer16a.id, hrFrame);
+      await h16a.session.disconnect(peer16a.id);
+      assert.equal(commits16a.length, 1);
+      assert.equal(commits16a[0].body, "---");
+      assert.deepEqual(commits16a[0].recoveryOpIds, ["orph-hr-only"], "text-less structural recovery must still carry recoveryOpId on pre-FLUSH disconnect (#163)");
+    } finally {
+      peer16a.destroy();
+    }
+  }
+  await runFormatOrParagraphRevocationCheck(
+    "textless-hr-only-revoked",
+    "abc",
+    "orph-hr-only-rev",
+    replaceWholeWithTextlessHr,
+    (peer) => {
+      assert.equal(peer.fragment.length, 1, "revoked text-less HR must be removed and 'abc' restored (#163)");
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc");
+    },
+    "abc",
+    0,
+  );
 });

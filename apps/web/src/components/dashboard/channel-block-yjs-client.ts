@@ -141,16 +141,7 @@ export function recordYjsRecoveryOp(
   text: string,
   transaction?: Y.Transaction | null,
 ): boolean {
-  if (!opId || !text || toOffset <= fromOffset) return false;
-  const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
-  const endLoc = locateXmlTextOffset(fragment, toOffset, false);
-  if (!startLoc || !endLoc) return false;
-  const startRel = Y.encodeRelativePosition(
-    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
-  );
-  const endRel = Y.encodeRelativePosition(
-    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
-  );
+  if (!opId) return false;
   const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
   const deletedIds: Array<[number, number, number]> = [];
   let createdRange: [number, number, number] | undefined;
@@ -168,6 +159,27 @@ export function recordYjsRecoveryOp(
       createdRange = [doc.clientID, startClock, endClock - startClock];
     }
   }
+  const hasTextSpan = text.length > 0 && toOffset > fromOffset;
+  if (!hasTextSpan) {
+    // Structural-only recovery (e.g. `---` horizontal_rule or image with 0 plain text, #163):
+    // bind identity directly via `createdRange` + `deletedIds` so it still carries recoveryOpId!
+    if (!createdRange) return false;
+    doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+      text: "",
+      deletedIds,
+      createdRange,
+    });
+    return true;
+  }
+  const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
+  const endLoc = locateXmlTextOffset(fragment, toOffset, false);
+  if (!startLoc || !endLoc) return false;
+  const startRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
+  );
+  const endRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
+  );
   doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
     startRel: Array.from(startRel),
     endRel: Array.from(endRel),
