@@ -1,6 +1,6 @@
 import { trimOuterChar } from "@xmatrix/core-mbt";
 import { parseMarkdown } from "./markdown.js";
-import { pageBlocks } from "./page-markdown.js";
+import { pageBlocks, pageSection } from "./page-markdown.js";
 import { nornFactsBlock, nornLibBlock, nornRunBlock } from "./pages.js";
 
 /**
@@ -167,4 +167,136 @@ export function reassemblePageMarkdownFromBlocks(
     .filter((body) => body.trim().length > 0);
   if (bodies.length === 0) return "";
   return `${bodies.join("\n\n")}\n`;
+}
+
+/** Unique names of top-level `norn run` fences still present in Page Markdown. */
+export function listPageNornRunNames(markdown: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const block of splitPageMarkdownToBlocks(markdown)) {
+    if (block.nornKind !== "run" || !block.nornName || seen.has(block.nornName)) continue;
+    seen.add(block.nornName);
+    names.push(block.nornName);
+  }
+  return names;
+}
+
+/**
+ * Removes top-level `norn run` fences whose names are in `names`.
+ * Used to strip spent one-shot programs from Memory after they complete or fail.
+ * Running routines must not be passed in; callers re-verify program state first.
+ */
+export function removePageNornRunBlocks(
+  markdown: string,
+  names: ReadonlySet<string>,
+): string {
+  if (names.size === 0) return markdown;
+  const blocks = splitPageMarkdownToBlocks(markdown);
+  const kept = blocks.filter(
+    (block) => !(block.nornKind === "run" && block.nornName && names.has(block.nornName)),
+  );
+  if (kept.length === blocks.length) return markdown;
+  return reassemblePageMarkdownFromBlocks(kept);
+}
+
+/** Hard / soft Memory write budgets (prose chars with Norn fences excluded). */
+export const PAGE_WRITE_BUDGET = {
+  sectionHard: 15_000,
+  sectionSoft: 8_000,
+  pageHard: 32_000,
+  pageSoft: 20_000,
+  pageSignificantGrowth: 1_000,
+} as const;
+
+/** Prose character length in `[start, end)` excluding top-level Norn fences. */
+export function pageProseLengthInRange(markdown: string, start = 0, end = markdown.length): number {
+  const normalized = markdown.replace(/\r\n?/gu, "\n");
+  const lo = Math.max(0, start);
+  const hi = Math.min(normalized.length, end);
+  if (hi <= lo) return 0;
+  let total = 0;
+  for (const block of splitPageMarkdownToBlocks(normalized)) {
+    if (block.nornKind !== null) continue;
+    const from = Math.max(block.start, lo);
+    const to = Math.min(block.end, hi);
+    if (to > from) total += to - from;
+  }
+  return total;
+}
+
+export interface PageSectionProseSize {
+  readonly id: string;
+  readonly title: string;
+  readonly chars: number;
+}
+
+/** Depth-1/2 section prose sizes (Norn fences excluded). */
+export function pageSectionProseSizes(markdown: string): PageSectionProseSize[] {
+  const normalized = markdown.replace(/\r\n?/gu, "\n");
+  const out: PageSectionProseSize[] = [];
+  for (const block of pageBlocks(normalized)) {
+    if (block.depth !== 1 && block.depth !== 2) continue;
+    const section = pageSection(normalized, block.id);
+    if (!section) continue;
+    out.push({
+      id: block.id,
+      title: block.title,
+      chars: pageProseLengthInRange(normalized, section.start, section.end),
+    });
+  }
+  return out;
+}
+
+export interface PageWriteBudgetMeasurement {
+  readonly beforePageChars: number;
+  readonly afterPageChars: number;
+  readonly pageNetGrew: boolean;
+  readonly pageAfterOverHard: boolean;
+  readonly pageGrowthSignificant: boolean;
+  readonly sectionHardGrowth: boolean;
+  readonly softWarn: boolean;
+  readonly hardSection?: { readonly id: string; readonly title: string; readonly before: number; readonly after: number };
+  readonly softSections: readonly { readonly id: string; readonly title: string; readonly chars: number }[];
+}
+
+/** Compare before/after prose sizes for the agent write-budget gate. */
+export function measurePageWriteBudget(before: string, after: string): PageWriteBudgetMeasurement {
+  const beforePageChars = pageProseLengthInRange(before);
+  const afterPageChars = pageProseLengthInRange(after);
+  const pageNetGrew = afterPageChars > beforePageChars;
+  const pageDelta = afterPageChars - beforePageChars;
+  const beforeSections = new Map(pageSectionProseSizes(before).map((s) => [s.id, s]));
+  const afterSections = pageSectionProseSizes(after);
+  let sectionHardGrowth = false;
+  let hardSection: PageWriteBudgetMeasurement["hardSection"];
+  const softSections: { id: string; title: string; chars: number }[] = [];
+  for (const section of afterSections) {
+    const prior = beforeSections.get(section.id)?.chars ?? 0;
+    const grew = section.chars > prior;
+    if (grew && section.chars > PAGE_WRITE_BUDGET.sectionHard) {
+      sectionHardGrowth = true;
+      if (!hardSection || section.chars > hardSection.after) {
+        hardSection = { id: section.id, title: section.title, before: prior, after: section.chars };
+      }
+    }
+    if (grew && section.chars > PAGE_WRITE_BUDGET.sectionSoft) {
+      softSections.push({ id: section.id, title: section.title, chars: section.chars });
+    }
+  }
+  const pageAfterOverHard = afterPageChars > PAGE_WRITE_BUDGET.pageHard;
+  const pageGrowthSignificant = pageDelta >= PAGE_WRITE_BUDGET.pageSignificantGrowth
+    || softSections.some((s) => s.chars > PAGE_WRITE_BUDGET.sectionSoft);
+  const softWarn = (pageNetGrew && afterPageChars > PAGE_WRITE_BUDGET.pageSoft)
+    || softSections.length > 0;
+  return {
+    beforePageChars,
+    afterPageChars,
+    pageNetGrew,
+    pageAfterOverHard,
+    pageGrowthSignificant,
+    sectionHardGrowth,
+    softWarn,
+    ...(hardSection ? { hardSection } : {}),
+    softSections,
+  };
 }

@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  listPageNornRunNames,
+  measurePageWriteBudget,
+  PAGE_WRITE_BUDGET,
   pageBlocks,
   pageOutline,
   pageReferencesIn,
   pageTitleLine,
   reassemblePageMarkdownFromBlocks,
+  removePageNornRunBlocks,
   splitPageMarkdownToBlocks,
 } from "../dist/index.js";
 import { canonicalPageMarkdown } from "../dist/page-document.js";
@@ -113,4 +117,41 @@ test("splitPageMarkdownToBlocks handles empty, whitespace-only, and CRLF markdow
   const blocks = splitPageMarkdownToBlocks(crlf);
   assert.equal(blocks.length, 2);
   assert.equal(reassemblePageMarkdownFromBlocks(blocks), "# Title\n\nLine 1\nLine 2\n");
+});
+
+test("listPageNornRunNames and removePageNornRunBlocks strip spent one-shot fences only", () => {
+  const page = `# Accounts
+
+Outcome recorded.
+
+\`\`\`norn run check-once
+after(2026-11-30T02:00:00Z)->wait
+say(@Daniel, "done")
+\`\`\`
+
+\`\`\`norn run keep-alive
+open Std
+routine(~every=1d, ~from=2026-11-15T03:00Z, ~who=@auto, "rewrite section")
+\`\`\`
+`;
+  assert.deepEqual(listPageNornRunNames(page), ["check-once", "keep-alive"]);
+  const stripped = removePageNornRunBlocks(page, new Set(["check-once"]));
+  assert.deepEqual(listPageNornRunNames(stripped), ["keep-alive"]);
+  assert.match(stripped, /Outcome recorded/);
+  assert.match(stripped, /keep-alive/);
+  assert.doesNotMatch(stripped, /check-once/);
+  assert.equal(removePageNornRunBlocks(page, new Set()), page);
+});
+
+test("measurePageWriteBudget ignores Norn fences and flags hard section growth", () => {
+  const pad = (n) => "x".repeat(n);
+  const before = `## Status\n\n${pad(100)}\n\n\`\`\`norn run once\nsay(@a, "hi")\n\`\`\`\n`;
+  const after = `## Status\n\n${pad(PAGE_WRITE_BUDGET.sectionHard + 50)}\n\n\`\`\`norn run once\nsay(@a, "hi")\n\`\`\`\n`;
+  const measured = measurePageWriteBudget(before, after);
+  assert.equal(measured.sectionHardGrowth, true);
+  assert.ok(measured.hardSection);
+  assert.equal(measured.hardSection.title, "Status");
+  assert.ok(measured.afterPageChars > measured.beforePageChars);
+  // Norn fence text must not inflate the prose budget.
+  assert.ok(measured.afterPageChars < after.length);
 });

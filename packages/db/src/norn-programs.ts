@@ -1317,6 +1317,74 @@ export async function readHoldingNornPrograms(database: AuthorityDatabase, input
       }));
 }
 
+/** Completed one-shot page Norn candidates for deterministic fence retirement. */
+export interface RetirableCompletedPageNorn {
+  readonly spaceId: string;
+  readonly pageId: string;
+  readonly pageName: string;
+  readonly programId: string;
+  readonly channelId: string;
+  readonly source: string;
+  readonly authorityUserId: string;
+  readonly updatedAt: string;
+  readonly governance: boolean;
+  readonly agentSuggestOnly: boolean;
+}
+
+/**
+ * Completed page programs on this shard whose fences may be auto-retired after
+ * `graceMs` (default 24h). Caller still re-checks live source match and Z3 gate.
+ */
+export async function listRetirableCompletedPageNorns(database: AuthorityDatabase, input: {
+  readonly requestId: string;
+  readonly shardId: string;
+  readonly limit?: number;
+  readonly graceMs?: number;
+}): Promise<RetirableCompletedPageNorn[]> {
+  const limit = Math.max(1, Math.min(50, Math.trunc(input.limit ?? 20)));
+  const graceSecs = Math.max(60, Math.trunc((input.graceMs ?? 24 * 60 * 60 * 1000) / 1000));
+  return database.transaction(
+    { requestId: input.requestId, operation: "norn.retirable-completed-page", statement: "single_read" },
+    async (tx) => {
+      const rows = await tx.query<QueryResultRow & {
+        space_id: string; page_id: string; page_name: string; program_id: string; channel_id: string;
+        source: string; authority_user_id: string; updated_at: Date | string;
+        governance: boolean | null; agent_suggest_only: boolean | null;
+      }>({
+        name: "norn_retirable_completed_page_v1",
+        text: `SELECT DISTINCT ON (p.space_id, p.page_id, p.page_name)
+            p.space_id, p.page_id, p.page_name, p.program_id, p.channel_id, p.source,
+            p.authority_user_id, p.updated_at, pg.governance, pg.agent_suggest_only
+          FROM data.norn_programs p
+          JOIN control.space_placement sp ON sp.space_id=p.space_id
+            AND sp.state='active' AND sp.target_shard_id IS NULL AND sp.shard_id=$1
+          JOIN data.pages pg ON pg.space_id=p.space_id AND pg.page_id=p.page_id
+          WHERE p.page_id IS NOT NULL
+            AND p.page_name IS NOT NULL
+            AND p.state='completed'
+            AND p.stop_reason IS NULL
+            AND p.updated_at <= now() - make_interval(secs => $2::double precision)
+          ORDER BY p.space_id, p.page_id, p.page_name, p.created_at DESC
+          LIMIT $3`,
+        values: [input.shardId, graceSecs, limit],
+        maxRows: limit,
+      });
+      return rows.map((row) => ({
+        spaceId: String(row.space_id),
+        pageId: String(row.page_id),
+        pageName: String(row.page_name),
+        programId: String(row.program_id),
+        channelId: String(row.channel_id),
+        source: String(row.source),
+        authorityUserId: String(row.authority_user_id),
+        updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+        governance: Boolean(row.governance),
+        agentSuggestOnly: Boolean(row.agent_suggest_only),
+      }));
+    },
+  );
+}
+
 /**
  * Record durable per-program outside-event delivery obligations at ingress.
  * Duplicate `(space_id, program_id, event_id)` rows are ignored so webhook

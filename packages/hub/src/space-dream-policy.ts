@@ -98,6 +98,8 @@ export interface SpaceDreamEntropyAnalysis {
   readonly missingSummaryPageIds: string[];
   readonly duplicateClusters: string[][];
   readonly stalePageIds: string[];
+  /** Pages that still carry terminal one-shot `norn run` fences, with their spent program names. */
+  readonly spentOneShotByPage: ReadonlyMap<string, readonly string[]>;
 }
 
 /** Pure deterministic Memory tree entropy scan run before every Space Dream. */
@@ -106,11 +108,13 @@ export function analyzeSpaceDreamEntropy(
   nowMs: number,
 ): SpaceDreamEntropyAnalysis {
   let totalChars = 0;
+  let spentOneShotPrograms = 0;
   const bloatedPageIds: string[] = [];
   const emptyOrphanPageIds: string[] = [];
   const untitledPageIds: string[] = [];
   const missingSummaryPageIds: string[] = [];
   const stalePageIds: string[] = [];
+  const spentOneShotByPage = new Map<string, readonly string[]>();
   const titleClusters = new Map<string, string[]>();
 
   for (const page of pages) {
@@ -137,6 +141,10 @@ export function analyzeSpaceDreamEntropy(
     ) {
       stalePageIds.push(page.pageId);
     }
+    if (page.spentOneShotPrograms.length > 0) {
+      spentOneShotByPage.set(page.pageId, page.spentOneShotPrograms);
+      spentOneShotPrograms += page.spentOneShotPrograms.length;
+    }
     if (!isUntitledPageTitle(page.title)) {
       const key = normalizeTitleClusterKey(page.title);
       if (key.length >= 4) {
@@ -159,6 +167,7 @@ export function analyzeSpaceDreamEntropy(
       missingSummaryPages: missingSummaryPageIds.length,
       duplicateTitleClusters: duplicateClusters.length,
       stalePages: stalePageIds.length,
+      spentOneShotPrograms,
     },
     bloatedPageIds,
     emptyOrphanPageIds,
@@ -166,6 +175,7 @@ export function analyzeSpaceDreamEntropy(
     missingSummaryPageIds,
     duplicateClusters,
     stalePageIds,
+    spentOneShotByPage,
   };
 }
 
@@ -425,6 +435,7 @@ export function formatDreamRunMessage(input: {
       ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 无标题`] : []),
       ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
       ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 停滞待办`] : []),
+      ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} 已完结一次性程序`] : []),
     ];
     return [
       `## Memory Dream · ${stamp}（${triggerKind === "manual" ? "手动触发" : "定时巡检"}）`,
@@ -440,6 +451,7 @@ export function formatDreamRunMessage(input: {
     ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} untitled`] : []),
     ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
     ...(metrics.stalePages > 0 ? [`${metrics.stalePages} stale`] : []),
+    ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} spent one-shots`] : []),
   ];
   return [
     `## Memory Dream · ${stamp} (${triggerKind === "manual" ? "Manual" : "Scheduled"})`,
@@ -467,17 +479,18 @@ export function buildSpaceDreamFlowPrompt(input: {
     "",
     "Workflow:",
     "1. **Respect Flow history**: Check earlier Dream runs and human comments/decisions in this Flow first so you never re-propose rejected items or undo explicit user preferences.",
-    "2. **Verify against real pages**: `<memory-tree>` only holds short summaries/previews. Before reporting any cross-page contradiction, stale status, duplicate, or bloat, inspect the actual pages with `xmatrix page read <pageId>` to verify exact numbers, dates, and statuses. NEVER invent facts or page IDs.",
+    "2. **Verify against real pages**: `<memory-tree>` only holds short summaries/previews. Before reporting any cross-page contradiction, stale status, duplicate, bloat, or spent one-shot Norn fence, inspect the actual pages with `xmatrix page read <pageId>` (use `--outline` / `--section` on bloated pages) to verify exact numbers, dates, statuses, and `programs:` header lines. NEVER invent facts or page IDs.",
     "3. **Write & evolve ONE live report block** anchored directly under this run's header (`⟦doc under:" + input.dreamMessageId + "⟧` then `patch:self`/`edit:self`, finishing with `final`). Always reference pages with clickable `page:<pageId>` links.",
     "   Structure the report cleanly:",
     "   - **结论 / Summary**: 1–2 concise sentences on Memory tree health and highest-leverage cleanups.",
-    "   - **已安全处理 / Auto-cleaned** (only if you executed safe cleanups): exact pages deleted/renamed with why.",
-    "   - **核实后的发现与整理建议 / Verified Findings & Consolidation Plan**: concrete cross-page contradictions (exact conflicting figures/dates), stale items, duplicates, bloated pages, or structural fixes — each citing clickable `page:<pageId>` links.",
+    "   - **已安全处理 / Auto-cleaned** (only if you executed safe cleanups): exact pages deleted/renamed and spent one-shot fences removed, with why.",
+    "   - **核实后的发现与整理建议 / Verified Findings & Consolidation Plan**: concrete cross-page contradictions (exact conflicting figures/dates), stale items, duplicates, bloated pages, spent one-shots, or structural fixes — each citing clickable `page:<pageId>` links.",
     "4. **Strict safety, privacy & governance boundaries**:",
     "   - ONLY operate on `open` Memory pages listed in `<memory-tree>`. NEVER read, quote, move, or modify `restricted` pages.",
     "   - NEVER silently overwrite `[governance]` or `[suggest-only]` pages.",
-    "   - **Safe auto-cleanups**: You may directly delete a page ONLY if it is flagged in `<entropy-signals>` as an empty leaf page AND live `xmatrix page read` confirms it is truly empty, has no child pages, and contains no Norn programs. You may rename an untitled/image-only page only if non-governance/non-suggest-only and the title is unambiguous from its content.",
-    "   - **Human-gated consolidations**: For cross-page contradiction reconciliation, merging duplicate pages, pruning/distilling bloated pages, closing stale items, or moving pages across the tree, DO NOT silently overwrite substantive content. Open ONE concise native Norn card (`⟦doc choose-many ...⟧` or `⟦doc confirm ...⟧`) in this Flow with the recommended cleanups so a human can pick which ones to run, then execute their chosen items right here in this same Flow.",
+    "   - **Safe auto-cleanups**: You may directly delete a page ONLY if it is flagged in `<entropy-signals>` as an empty leaf page AND live `xmatrix page read` confirms it is truly empty, has no child pages, and contains no **running** Norn programs (completed one-shot fences alone do not block delete). You may rename an untitled/image-only page only if non-governance/non-suggest-only and the title is unambiguous from its content. Completed one-shot fences are auto-retired ~24h after success by Hub; you may also strip a spent fence flagged in `<entropy-signals>` early ONLY after live `page read` shows that program as `completed` or `failed` (never remove `running`/`waiting` routines or open waits); keep the section's durable outcome text, delete only the fence, and do not pass `--remove-program` for already-terminal programs. Governance/suggest-only spent fences stay for human/Dream handling.",
+    "   - **Bloated pages (anti-append)**: Pages flagged as bloated must be distilled to **current truth only**. Rewrite the overweight section in place with `page edit --section`; drop closed alerts, successive release/PR intermediate states, dated inspection chronologies, SHAs, run ids, receipts, and test-count churn (those stay in Flows/Connectors). If a recurring Norn routine's task text tells agents to append inspection history, tighten that task to \"rewrite the current-status section in place; do not append\". Large distillations that change substantive narrative still go through the human-gated card below.",
+    "   - **Human-gated consolidations**: For cross-page contradiction reconciliation, merging duplicate pages, pruning/distilling bloated pages (beyond spent-fence strip), closing stale items, or moving pages across the tree, DO NOT silently overwrite substantive content. Open ONE concise native Norn card (`⟦doc choose-many ...⟧` or `⟦doc confirm ...⟧`) in this Flow with the recommended cleanups so a human can pick which ones to run, then execute their chosen items right here in this same Flow.",
     langRule,
     "",
     input.snapshotInput,

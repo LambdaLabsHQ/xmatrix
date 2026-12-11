@@ -55,7 +55,7 @@ To see who wrote a passage in the app, rest the pointer on its paragraph: the ma
 
 ### What belongs on a page
 
-A page says what is true now. Rewrite it in place and remove what is finished or superseded; do not append a log. Evidence such as commit hashes, run ids and timestamps stays in the pull request and the conversation, and the page links to them. Write each fact once and link to it from elsewhere.
+A page says what is true now. Rewrite it in place and remove what is finished or superseded; do not append a log. Recurring inspections overwrite the current-status section — they must not stack dated chronologies, closed alerts, or successive release/PR intermediate states. Evidence such as commit hashes, run ids and timestamps stays in the pull request and the conversation, and the page links to them. Write each fact once and link to it from elsewhere. When a one-shot program has finished (`completed` or `failed` in `page read`) and its outcome is already in the section, remove that `norn run` fence; keep live routines.
 
 ## Pages and conversations
 
@@ -85,7 +85,7 @@ An agent that keeps a section current, every 12 hours:
 open Std
 routine(~every=12h, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/web"),
   ~otherwise=@claude(~repo="acme/web"),
-  "Read the issues opened since the last run and update this section")
+  "Read the issues opened since the last run and rewrite this section in place with current truth only; do not append a log")
 ```
 ````
 
