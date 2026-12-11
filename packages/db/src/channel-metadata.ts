@@ -28,6 +28,7 @@ export interface ChannelPresentationRow extends QueryResultRow {
   mode: string;
   public_id?: string | null;
   public_slug?: string | null;
+  published_at?: string | Date | null;
   metadata_json: Record<string, unknown> | null;
   version: string | number;
   created_at: string | Date;
@@ -42,6 +43,7 @@ export function channelIdentity(row: ChannelPresentationRow): Record<string, unk
     name: row.name,
     ...(row.public_id ? { publicId: row.public_id } : {}),
     ...(row.public_slug !== undefined && row.public_slug !== null ? { publicSlug: row.public_slug } : {}),
+    ...(row.mode === "open" && row.published_at ? { published: true } : {}),
     ...channelDescription(row.metadata_json ?? undefined),
     mode: row.mode,
   };

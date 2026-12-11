@@ -85,6 +85,9 @@ const exactOrLifecycleOwnerAuthorities = [
   // Human owner/admin retirement is admitted by Space control. Its cleanup
   // reads only the exact durably retired identity, never an access capability.
   "channel-deletion.ts",
+  // Lazily backfills immutable `public_id` on exact `(space_id, channel_id)` keys
+  // already returned by an authorized Channel catalog or Space control reader.
+  "public-share-routes.ts",
 ];
 
 test("every PostgreSQL Channel reader is shared-policy backed or an explicit exact boundary", () => {

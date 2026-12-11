@@ -1,4 +1,5 @@
 import { ControlError, PostgresPageRepository } from "@xmatrix/db";
+import { unifiedSharePath } from "@xmatrix/protocol";
 import type { McpCaller } from "./auth";
 import { readChannelCatalogForPrincipal } from "./channel-catalog-read";
 import { channelMessageHistory, channelMessageResult } from "./channel-messages";
@@ -155,8 +156,23 @@ function pick(value: unknown, keys: readonly string[]): Record<string, unknown> 
 export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Request) => Promise<Response>) {
   const principal = runPrincipalOf(caller.user);
   const pages = () => new PostgresPageRepository(createPostgresAuthorityDatabase(env, pageDatabaseOptions), pageRepositoryOptions(env));
-  const pageLink = (spaceId: string, pageId: string) =>
-    `${appOrigin(env)}/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(pageId)}`;
+  const pageLink = (
+    spaceId: string,
+    page: {
+      pageId: string;
+      title?: string | null;
+      publicId?: string | null;
+      publicSlug?: string | null;
+      published?: boolean;
+    },
+  ) => page.publicId
+    ? `${shareSiteOrigin(env)}${unifiedSharePath("page", {
+        publicId: page.publicId,
+        publicSlug: page.publicSlug ?? null,
+        title: page.title ?? null,
+        published: Boolean(page.published),
+      })}`
+    : `${appOrigin(env)}/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(page.pageId)}`;
   const requestId = () => crypto.randomUUID();
   const readable = caller.scopes.includes("xmatrix:read");
   const writable = readable && caller.scopes.includes("xmatrix:write");
@@ -187,19 +203,40 @@ export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Reque
       const spaceId = argument(args, "spaceId");
       const { pages: tree } = await pages().tree({ requestId: requestId(), spaceId, principal });
       return text({ pages: tree.map((page) => ({ pageId: page.pageId, parentPageId: page.parentPageId, title: page.title,
-        updatedAt: page.updatedAt, url: pageLink(spaceId, page.pageId) })) });
+        updatedAt: page.updatedAt, url: pageLink(spaceId, {
+          pageId: page.pageId,
+          title: page.title,
+          publicId: page.publicId,
+          publicSlug: page.publicSlug,
+          published: Boolean(page.publishedAt),
+        }) })) });
     },
     search_pages: async (args) => {
       const spaceId = argument(args, "spaceId");
       const { results } = await pages().search({ requestId: requestId(), spaceId, principal,
         query: argument(args, "query") });
-      return text({ results: results.map((hit) => ({ ...hit, url: pageLink(spaceId, hit.pageId) })) });
+      return text({ results: results.map(({ publicId, publicSlug, published, ...hit }) => ({
+        ...hit,
+        url: pageLink(spaceId, { pageId: hit.pageId, title: hit.title, publicId, publicSlug, published }),
+      })) });
     },
     read_page: async (args) => {
       const spaceId = argument(args, "spaceId");
       const pageId = argument(args, "pageId");
       const { page } = await pages().read({ requestId: requestId(), spaceId, pageId, principal });
-      return text({ pageId, title: page.title, revision: page.headRevision, url: pageLink(spaceId, pageId), body: page.body });
+      return text({
+        pageId,
+        title: page.title,
+        revision: page.headRevision,
+        url: pageLink(spaceId, {
+          pageId,
+          title: page.title,
+          publicId: page.publicId,
+          publicSlug: page.publicSlug,
+          published: Boolean(page.publishedAt),
+        }),
+        body: page.body,
+      });
     },
     list_channels: async (args) => {
       const catalog = await readChannelCatalogForPrincipal(env, { kind: "user", id: caller.user.id }, argument(args, "spaceId"));
@@ -228,8 +265,17 @@ export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Reque
         ...(typeof args.body === "string" ? { body: args.body } : {}),
         ...(typeof args.parentPageId === "string" ? { parentPageId: args.parentPageId } : {}) });
       const created = record(page);
-      return text({ pageId: created.pageId, revision: created.headRevision,
-        url: pageLink(spaceId, String(created.pageId)) });
+      return text({
+        pageId: created.pageId,
+        revision: created.headRevision,
+        url: pageLink(spaceId, {
+          pageId: String(created.pageId),
+          title: typeof created.title === "string" ? created.title : null,
+          publicId: typeof created.publicId === "string" ? created.publicId : null,
+          publicSlug: typeof created.publicSlug === "string" ? created.publicSlug : null,
+          published: Boolean(created.publishedAt),
+        }),
+      });
     },
     edit_page: async (args) => {
       const spaceId = argument(args, "spaceId");
@@ -243,10 +289,19 @@ export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Reque
       const edited = await route("PUT", `${pagesPath(spaceId)}/${encodeURIComponent(pageId)}`,
         { baseRevision: args.baseRevision, body: args.body, ...(removePrograms.length ? { removePrograms } : {}) });
       const mergedConflicts = typeof edited.mergedConflicts === "number" ? edited.mergedConflicts : 0;
+      const current = await pages().read({
+        requestId: requestId(), spaceId, pageId, principal, skipImplicitLink: true,
+      }).catch(() => null);
       return text({
         pageId,
         revision: edited.headRevision,
-        url: pageLink(spaceId, pageId),
+        url: pageLink(spaceId, {
+          pageId,
+          title: current?.page.title ?? null,
+          publicId: current?.page.publicId ?? null,
+          publicSlug: current?.page.publicSlug ?? null,
+          published: Boolean(current?.page.publishedAt),
+        }),
         ...(mergedConflicts > 0 ? { mergedConflicts } : {}),
       });
     },
