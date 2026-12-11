@@ -266,11 +266,13 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     runtimeSelf?: { cellName: () => string; fetch(request: Request): Promise<Response> };
     /** The Run and Instance facts the socket reads and changes; PostgreSQL by default. */
     runtime?: AgentInstanceRuntime;
+    /** Message authority commands; PostgreSQL by default. */
+    messages?: RuntimeMessages;
     instanceRecords?: InstanceRecordCache;
   }): PostgresAgentInstancePort {
     return new PostgresAgentInstancePort({
       authenticate: (token) => verifyAuthToken(token, input.env),
-      messages: runtimeMessages(
+      messages: input.messages ?? runtimeMessages(
         input.env,
         input.scheduleBackground,
         input.runtimeSelf,
@@ -422,8 +424,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   private readonly persistedPresentationDigests = new Map<string, string>();
   /** Active unrecovered stall notice per Instance so consecutive stalled turns edit one notice in place. */
   private readonly activeStallNotices = new Map<string, ActiveStalledTurnNotice>();
-  /** Sessions that have written an `inProgress: true` evaluation trace not yet finalized. */
-  private readonly sessionsWithOpenEvaluationTrace = new WeakSet<AgentInstanceRuntimeSession>();
 
   constructor(private readonly dependencies: PostgresAgentInstancePortDependencies) {
     requireMethods(dependencies.history, ["join", "leave", "replay", "history"], "AgentChannelHistoryPort");
@@ -551,9 +551,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         );
         const previousRuntimeState = session.presentation?.runtimeState;
         const nextRuntimeState = presentation?.runtimeState;
+        const wasResting = presenceRests(session.run.instanceStatus, previousRuntimeState);
         const resting = presenceRests(status, nextRuntimeState);
         await this.recordResting(session, resting, nextRuntimeState?.updatedAtMillis);
-        if (resting) {
+        if (resting && !wasResting) {
           await this.settleRunningEvaluationTraces(session);
         }
         if (
@@ -896,13 +897,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
    * about: shown as xMatrix under the owner, of its own kind so it is nobody's
    * speech, and keyed so a resent report posts nothing new.
    */
-  /** Best-effort settlement of `status = 'running'` evaluation traces opened by this session on idle/disconnect. */
+  /** Best-effort settlement of `status = 'running'` evaluation traces owned by this Instance on idle/disconnect (survives DO hibernation with zero in-memory WeakSet state). */
   private async settleRunningEvaluationTraces(
     session: Readonly<AgentInstanceRuntimeSession>,
   ): Promise<void> {
     const settle = this.dependencies.messages?.settleEvaluationTracesForInstance;
-    if (!settle || !this.sessionsWithOpenEvaluationTrace.has(session)) return;
-    this.sessionsWithOpenEvaluationTrace.delete(session);
+    if (!settle) return;
     try {
       await settle({
         commandId: runtimeCommandId("agent-eval-settle", `${session.run.instanceId}:${Date.now()}`),
@@ -911,7 +911,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         principal: { kind: "agent", id: session.principal.agentId },
       });
     } catch (error) {
-      this.sessionsWithOpenEvaluationTrace.add(session);
       console.warn("Running evaluation traces could not be settled", {
         instanceId: session.run.instanceId,
         channelId: session.run.channelId,
@@ -1378,11 +1377,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           ...(activity.inProgress ? { inProgress: true as const } : {}),
         },
       });
-      if (activity.inProgress) {
-        this.sessionsWithOpenEvaluationTrace.add(session);
-      } else {
-        this.sessionsWithOpenEvaluationTrace.delete(session);
-      }
       if (activity.steps.length > 0) {
         this.activeStallNotices.delete(session.run.instanceId);
       }

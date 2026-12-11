@@ -34,32 +34,81 @@ pub fn attention_is_busy_verb(verb : Int) -> Bool where {
 }
 
 ///|
-#export_name("attention_resolve_continuous_since")
-pub fn attention_resolve_continuous_since(
+/// Clamps an explicit timestamp into `[0, now_ms]` so host clock skew can never
+/// fabricate future or negative phase start times.
+#export_name("attention_clamp_since")
+pub fn attention_clamp_since(raw_since : Int64, now_ms : Int64) -> Int64 where {
+  proof_require: now_ms >= 0L,
+  proof_ensure: res => res >= 0L && res <= now_ms,
+} {
+  if raw_since < 0L {
+    0L
+  } else if raw_since > now_ms {
+    now_ms
+  } else {
+    raw_since
+  }
+}
+
+///|
+/// Pure per-phase clock law:
+/// - Staying in the same active phase (`same_container && prev_verb == next_verb`
+///   and for `tool`, `same_object`) preserves `prev_since`.
+/// - Any phase change (including `reading -> thinking`, `tool -> thinking`,
+///   `writing -> thinking`, or switching to a different tool) resets the phase
+///   clock to `now_ms`, unless a bounded `explicit_since` is supplied (hydration,
+///   `waiting.sinceMillis`, or a late-watch runtime `phaseSince`).
+/// - Transitioning out of `reading` into active non-waiting work with an explicit
+///   timestamp clamps below at `min(max(prev_since, 0), now_ms)` so pre-delivery
+///   or startup latency can never leak backwards into the active phase.
+#export_name("attention_resolve_phase_since")
+pub fn attention_resolve_phase_since(
   has_explicit_since : Bool,
   explicit_since : Int64,
   has_prev : Bool,
   same_container : Bool,
   prev_verb : Int,
   next_verb : Int,
+  same_object : Bool,
   prev_since : Int64,
   now_ms : Int64,
 ) -> Int64 where {
+  proof_require: now_ms >= 0L,
   proof_ensure: res => if has_explicit_since {
-    res == explicit_since
-  } else if !has_prev || !same_container || prev_verb == 0 || next_verb == 0 {
-    res == now_ms
-  } else if (prev_verb == 6 && next_verb != 6) || (prev_verb != 6 && next_verb == 6) {
+    res >= 0L && res <= now_ms
+  } else if !has_prev ||
+    !same_container ||
+    prev_verb == 0 ||
+    next_verb == 0 ||
+    prev_verb != next_verb ||
+    (next_verb == 3 && !same_object) {
     res == now_ms
   } else {
     res == prev_since
   },
 } {
   if has_explicit_since {
-    explicit_since
-  } else if !has_prev || !same_container || prev_verb == 0 || next_verb == 0 {
-    now_ms
-  } else if (prev_verb == 6 && next_verb != 6) || (prev_verb != 6 && next_verb == 6) {
+    let clamped = attention_clamp_since(explicit_since, now_ms)
+    if has_prev &&
+      same_container &&
+      prev_verb == 1 &&
+      next_verb != 1 &&
+      next_verb != 6 {
+      let floor = attention_clamp_since(prev_since, now_ms)
+      if clamped < floor {
+        floor
+      } else {
+        clamped
+      }
+    } else {
+      clamped
+    }
+  } else if !has_prev ||
+    !same_container ||
+    prev_verb == 0 ||
+    next_verb == 0 ||
+    prev_verb != next_verb ||
+    (next_verb == 3 && !same_object) {
     now_ms
   } else {
     prev_since
@@ -87,12 +136,14 @@ pub fn attention_decide_focus(
   prev_verb : Int,
   prev_since : Int64,
   next_verb : Int,
+  same_object : Bool,
   soft_read : Bool,
   has_resolved_block : Bool,
   has_explicit_since : Bool,
   explicit_since : Int64,
   now_ms : Int64,
 ) -> AttentionFocusDecision where {
+  proof_require: now_ms >= 0L,
   proof_ensure: res => res.action >= 0 && res.action <= 3,
   proof_ensure: res => if soft_read &&
     next_verb == 1 &&
@@ -127,13 +178,17 @@ pub fn attention_decide_focus(
     if !has_resolved_block {
       { action: 0, since: now_ms, keep_waiting_on: false }
     } else {
-      let s = if has_explicit_since { explicit_since } else { now_ms }
+      let s = if has_explicit_since {
+        attention_clamp_since(explicit_since, now_ms)
+      } else {
+        now_ms
+      }
       { action: 2, since: s, keep_waiting_on: false }
     }
   } else {
-    let s = attention_resolve_continuous_since(
-      has_explicit_since, explicit_since, has_prev, same_container, prev_verb, next_verb,
-      prev_since, now_ms,
+    let s = attention_resolve_phase_since(
+      has_explicit_since, explicit_since, has_prev, same_container, prev_verb,
+      next_verb, same_object, prev_since, now_ms,
     )
     { action: 3, since: s, keep_waiting_on: next_verb == 6 }
   }

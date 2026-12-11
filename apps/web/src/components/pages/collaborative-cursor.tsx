@@ -8,8 +8,9 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useNow } from "../dashboard/agent-work-intent";
 import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
-import { formatInstanceLiveProgress } from "../dashboard/instance-live-state";
+import { formatInstanceLiveProgress, resolveLivePhaseSince } from "../dashboard/instance-live-state";
 import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
+import { useWorkingCursorForAgent } from "../dashboard/use-working-cursor";
 import { useCursorGlide } from "./cursor-motion";
 import {
   buildUnifiedPageCursorElement,
@@ -35,8 +36,6 @@ export interface CollaborativeCursorNodeOptions {
   readonly face?: FaceOf;
   /** Active Agent instance id so the solid cursor flag can display live stage/tool + elapsed time directly. */
   readonly liveInstanceId?: string;
-  /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
-  readonly persistedWorkStartedAt?: string;
   /** True while actively working/writing/editing (caret breathes + status shown); false when parked/idle. */
   readonly live?: boolean;
   /** True when the cursor represents a resting/parked collaborator at their last block. */
@@ -78,7 +77,6 @@ const CURSOR_FLAG_BASE_CLASS = [
 export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   instanceId,
   fallback,
-  persistedStartedAt,
   preferFallback = false,
   announceStatus = true,
   streaming = false,
@@ -86,7 +84,6 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
 }: {
   instanceId: string;
   fallback?: string;
-  persistedStartedAt?: string;
   /** Keep structured fallback (e.g. "在等你 · 批准发布") ahead of live tool/phase progress. */
   preferFallback?: boolean;
   /** Emit `role="status"` for standalone in-document cursors; omit inside interactive buttons. */
@@ -96,8 +93,8 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   className?: string;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
-  const persistedMs = persistedStartedAt ? Date.parse(persistedStartedAt) : Number.NaN;
-  const since = Number.isFinite(persistedMs) ? persistedMs : progress?.since;
+  const workingCursor = useWorkingCursorForAgent(instanceId);
+  const since = resolveLivePhaseSince(progress, workingCursor);
   const now = useNow(1000, since !== undefined);
   const elapsed = since !== undefined ? workElapsed(now - since) : "";
 
@@ -165,7 +162,6 @@ export function PageCollaborativeCursor({
   statusText,
   face,
   liveInstanceId,
-  persistedWorkStartedAt,
   live = true,
   parked = false,
   typing = false,
@@ -197,7 +193,6 @@ export function PageCollaborativeCursor({
         <LiveAgentCursorStatus
           instanceId={liveInstanceId}
           fallback={statusText}
-          persistedStartedAt={persistedWorkStartedAt}
           streaming={streaming}
         />
       ) : (live || parked) && statusText ? (

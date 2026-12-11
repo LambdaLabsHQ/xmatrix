@@ -67,8 +67,6 @@ export interface RichMessageCollaborativeCursor {
   readonly face?: FaceOf;
   /** Active Agent instance id so the solid cursor pill renders live stage/tool + elapsed time directly. */
   readonly liveInstanceId?: string;
-  /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
-  readonly persistedWorkStartedAt?: string;
   /** True while actively working/writing/editing (caret breathes + status shown); false when parked/idle. */
   readonly live: boolean;
   /** True when the cursor is parked/idle on the collaborator's latest block. */
@@ -391,7 +389,6 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
         statusText={cursor.statusText}
         face={cursor.face}
         liveInstanceId={cursor.liveInstanceId}
-        persistedWorkStartedAt={cursor.persistedWorkStartedAt}
         live={cursor.live}
         parked={cursor.parked}
         typing={cursor.typing}
@@ -411,7 +408,6 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
           statusText={extra.statusText}
           face={extra.face}
           liveInstanceId={extra.liveInstanceId}
-          persistedWorkStartedAt={extra.persistedWorkStartedAt}
           live={extra.live}
           parked={extra.parked}
           statusAriaLabel={extra.statusAriaLabel}

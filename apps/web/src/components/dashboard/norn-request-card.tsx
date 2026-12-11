@@ -54,7 +54,6 @@ export interface NornCardLiveCursor {
   readonly verbText?: string;
   readonly face?: FaceOf;
   readonly liveInstanceId?: string;
-  readonly persistedWorkStartedAt?: string;
   readonly live: boolean;
   readonly onClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 }

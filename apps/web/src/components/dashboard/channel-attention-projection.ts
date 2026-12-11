@@ -45,7 +45,6 @@ export interface InlineRowCursorDescriptor {
   readonly showCaret: boolean;
   readonly face?: FaceOf;
   readonly liveInstanceId?: string;
-  readonly persistedWorkStartedAt?: string;
   readonly charOffset?: number;
   readonly charEnd?: number;
   readonly selectionStart?: number;
@@ -105,8 +104,6 @@ export interface ChannelAttentionProjection {
   readonly liveMemoryCursors: readonly PlacedMemoryCursor[];
   /** Authoritative working_presence records remapped to rendered host blocks (for viewport edge counters). */
   readonly effectiveWorkingCursors: readonly WorkingPresenceRecord[];
-  /** Latest persisted in-progress work start timestamp per Agent (purely for popover/pill elapsed time). */
-  readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
   /** Latest persisted in-progress work activity per Agent (for CursorInstancePopover details on click). */
   readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
 }
@@ -190,7 +187,6 @@ interface TimelineHostIndex {
   readonly aliasToHostBlock: ReadonlyMap<string, string>;
   readonly knownNonHostIds: ReadonlySet<string>;
   readonly lastHostBlockId?: string;
-  readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
   readonly persistedWorkUpdatedAtMsByInstance: ReadonlyMap<string, number>;
   readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
 }
@@ -204,7 +200,6 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const hostBlockIds = new Set<string>();
   const aliasToHostBlock = new Map<string, string>();
   const knownNonHostIds = new Set<string>();
-  const persistedWorkStartedAtByInstance = new Map<string, string>();
   const persistedWorkUpdatedAtMsByInstance = new Map<string, number>();
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>();
   let lastHostBlockId: string | undefined;
@@ -214,7 +209,6 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
       const traceActivity = trace.recalledAt ? undefined : timelineItemActivity(trace);
       if (traceActivity?.kind !== "work" || !trace.senderInstanceId) return;
       if (traceActivity.inProgress) {
-        if (traceActivity.startedAt) persistedWorkStartedAtByInstance.set(trace.senderInstanceId, traceActivity.startedAt);
         persistedWorkUpdatedAtMsByInstance.set(
           trace.senderInstanceId,
           Math.max(traceTimestampMs(traceActivity.endedAt), traceTimestampMs(traceActivity.startedAt)),
@@ -225,7 +219,6 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
         });
       } else {
         // A later finalized work row supersedes any earlier orphaned `inProgress` row.
-        persistedWorkStartedAtByInstance.delete(trace.senderInstanceId);
         persistedWorkUpdatedAtMsByInstance.delete(trace.senderInstanceId);
         persistedWorkByInstance.delete(trace.senderInstanceId);
       }
@@ -267,7 +260,6 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
     aliasToHostBlock,
     knownNonHostIds,
     lastHostBlockId,
-    persistedWorkStartedAtByInstance,
     persistedWorkUpdatedAtMsByInstance,
     persistedWorkByInstance,
   };
@@ -441,7 +433,6 @@ export function projectChannelAttention(params: {
   const isOnlineAgent = (instanceId: string): boolean =>
     rosterAuthoritative ? onlineById.has(instanceId) : true;
 
-  const persistedWorkStartedAtByInstance = new Map<string, string>(index.persistedWorkStartedAtByInstance);
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>(index.persistedWorkByInstance);
   const ledgerTracesByHostKey = new Map<string, BlockEvaluationTraceRecord[]>();
   const newestRunningTraceByInstance = new Map<
@@ -492,7 +483,6 @@ export function projectChannelAttention(params: {
   for (const [instanceId, settledMs] of newestSettledTraceMsByInstance) {
     const legacyMs = index.persistedWorkUpdatedAtMsByInstance.get(instanceId);
     if (legacyMs !== undefined && settledMs > legacyMs) {
-      persistedWorkStartedAtByInstance.delete(instanceId);
       persistedWorkByInstance.delete(instanceId);
     }
   }
@@ -500,7 +490,6 @@ export function projectChannelAttention(params: {
     const newestSettledMs = newestSettledTraceMsByInstance.get(instanceId) ?? Number.NEGATIVE_INFINITY;
     // Ignore abandoned zombie `running` traces once the same Instance has a strictly newer settled trace.
     if (newestSettledMs > candidate.ts) continue;
-    if (candidate.turn.startedAt) persistedWorkStartedAtByInstance.set(instanceId, candidate.turn.startedAt);
     persistedWorkByInstance.set(instanceId, {
       activity: {
         kind: "work",
@@ -585,7 +574,6 @@ export function projectChannelAttention(params: {
         const active = isActiveWorkingPresenceVerb(record.verb);
         if (active && record.targetPageId) {
           const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
-          const persistedStartedAt = persistedWorkStartedAtByInstance.get(instanceId);
           const isReading = record.verb === "reading";
           const showCaret = !isReading;
           const verbText = record.verb === "writing"
@@ -607,7 +595,6 @@ export function projectChannelAttention(params: {
             showCaret,
             face: display.face,
             ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
-            ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
             ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
             ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
           };
@@ -656,7 +643,6 @@ export function projectChannelAttention(params: {
         }
 
         const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
-        const persistedStartedAt = persistedWorkStartedAtByInstance.get(instanceId);
         const isReading = record.verb === "reading";
         const showCaret = active && !isReading;
         const formatSource = commentTarget && commentHostVisible && record.object?.trim() === "评论"
@@ -679,7 +665,6 @@ export function projectChannelAttention(params: {
           showCaret,
           face: display.face,
           ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
-          ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
           ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
           ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
         };
@@ -781,7 +766,6 @@ export function projectChannelAttention(params: {
     tailAgentCursors,
     liveMemoryCursors,
     effectiveWorkingCursors,
-    persistedWorkStartedAtByInstance,
     persistedWorkByInstance,
   };
 }

@@ -430,7 +430,6 @@ function renderPlacedCommentCursor(
       statusText={descriptor.verbText || undefined}
       face={descriptor.face}
       liveInstanceId={live ? descriptor.liveInstanceId : undefined}
-      persistedWorkStartedAt={live ? descriptor.persistedWorkStartedAt : undefined}
       live={live}
       parked={!live}
       streaming={options?.streaming}
