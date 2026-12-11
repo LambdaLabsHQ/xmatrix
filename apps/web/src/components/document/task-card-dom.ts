@@ -6,8 +6,10 @@
  */
 import {
   TASK_COUNTER_CLASS,
+  TASK_HEADER_ACTIVE_DOT_CLASS,
   TASK_HEADER_CLASS,
   TASK_HEADER_ICON_CLASS,
+  TASK_HEADER_IDLE_DOT_CLASS,
   TASK_HEADER_LABEL_CLASS,
   TASK_HEADER_MAIN_CLASS,
   TASK_HEADER_META_CLASS,
@@ -23,27 +25,23 @@ import {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function buildHeaderSvg(doc: Document, done: boolean): SVGSVGElement {
-  const svg = doc.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  if (done) {
-    svg.setAttribute("class", "size-3 stroke-[2.5]");
+function buildHeaderMark(doc: Document, tone: "done" | "active" | "idle"): Node {
+  if (tone === "done") {
+    const svg = doc.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("class", "size-3 stroke-[2.25]");
     const path = doc.createElementNS(SVG_NS, "path");
     path.setAttribute("d", "M20 6 9 17l-5-5");
     svg.append(path);
-  } else {
-    svg.setAttribute("class", "size-3.5 stroke-[2]");
-    for (const d of ["m3 17 2 2 4-4", "m3 7 2 2 4-4", "M13 6h8", "M13 12h8", "M13 18h8"]) {
-      const path = doc.createElementNS(SVG_NS, "path");
-      path.setAttribute("d", d);
-      svg.append(path);
-    }
+    return svg;
   }
-  return svg;
+  const dot = doc.createElement("span");
+  dot.className = tone === "active" ? TASK_HEADER_ACTIVE_DOT_CLASS : TASK_HEADER_IDLE_DOT_CLASS;
+  return dot;
 }
 
 export interface TaskCardHeaderRefs {
@@ -93,9 +91,10 @@ export function syncTaskCardHeaderDom(refs: TaskCardHeaderRefs, summary: TaskLis
   refs.header.dataset.taskTone = tone;
   refs.icon.dataset.state = tone;
   if (refs.lastTone !== tone) {
-    refs.icon.replaceChildren(buildHeaderSvg(refs.icon.ownerDocument, tone === "done"));
+    refs.icon.replaceChildren(buildHeaderMark(refs.icon.ownerDocument, tone));
     refs.lastTone = tone;
   }
+  refs.label.dataset.state = tone;
   refs.label.textContent = formatTaskHeaderLabel(summary);
   refs.fill.dataset.state = tone;
   refs.fill.style.width = `${summary.progressPercent}%`;
