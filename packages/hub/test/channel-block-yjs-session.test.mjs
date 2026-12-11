@@ -1886,7 +1886,7 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 });
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
-  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr) => {
+  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr, formatChanges) => {
     let deletedIds;
     let createdRange;
     if (tr) {
@@ -1899,11 +1899,16 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       if (endClock > startClock) createdRange = [doc.clientID, startClock, endClock - startClock];
     }
     doc.getMap("xmatrix_recovery_ops").set(opId, {
-      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, start, 0))),
-      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, end, -1))),
+      ...(snippet.length > 0
+        ? {
+            startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, start, 0))),
+            endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, end, -1))),
+          }
+        : {}),
       text: snippet,
       ...(deletedIds !== undefined ? { deletedIds } : {}),
       ...(createdRange !== undefined ? { createdRange } : {}),
+      ...(formatChanges !== undefined ? { formatChanges } : {}),
     });
   };
   const replaceLeadingParagraphWith = (frag, deleteCount, text) => {
@@ -2915,4 +2920,134 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "abcd**e**",
     1,
   );
+  // #173-1 & #173-2: Adjacent user bold (`b` revoked + adjacent `c` user bold -> `ab**c**de`,
+  // both tx orders & explicit/legacy anchors) AND revoking unbold (`a**b**cde` -> `a**b**cde`,
+  // explicit/legacy + `a**bc**de` keeping user unbold on `c` -> `a**b**cde`)!
+  const findCharIdAt = (textNode, charIndex) => {
+    let cur = textNode._start;
+    let offset = 0;
+    while (cur) {
+      if (!cur.deleted && cur.countable) {
+        if (charIndex >= offset && charIndex < offset + cur.length) {
+          return [cur.id.client, cur.id.clock + (charIndex - offset), 1];
+        }
+        offset += cur.length;
+      }
+      cur = cur.right;
+    }
+    throw new Error(`char index ${charIndex} not found`);
+  };
+  const formatDeltaCases = [
+    {
+      label: "adjacent-bold-b-then-user-c-explicit",
+      initial: "abcde",
+      opId: "orph-adj-bc-exp",
+      revokedVal: {},
+      userFormat: { pos: 2, val: {}, before: false },
+      explicit: true,
+      wholeSpan: true,
+      expectedXml: "ab<strong>c</strong>de",
+      expectedMd: "ab**c**de",
+      commits: 1,
+    },
+    {
+      label: "adjacent-bold-b-then-user-c-legacy",
+      initial: "abcde",
+      opId: "orph-adj-bc-leg",
+      revokedVal: {},
+      userFormat: { pos: 2, val: {}, before: false },
+      explicit: false,
+      wholeSpan: false,
+      expectedXml: "ab<strong>c</strong>de",
+      expectedMd: "ab**c**de",
+      commits: 1,
+    },
+    {
+      label: "adjacent-bold-user-c-then-revoked-b",
+      initial: "abcde",
+      opId: "orph-adj-cb",
+      revokedVal: {},
+      userFormat: { pos: 2, val: {}, before: true },
+      explicit: true,
+      wholeSpan: true,
+      expectedXml: "ab<strong>c</strong>de",
+      expectedMd: "ab**c**de",
+      commits: 1,
+    },
+    {
+      label: "unbold-b-revoked-explicit",
+      initial: "a**b**cde",
+      opId: "orph-unbold-b-exp",
+      revokedVal: null,
+      userFormat: null,
+      explicit: true,
+      wholeSpan: false,
+      emptySnippet: true,
+      expectedXml: "a<strong>b</strong>cde",
+      expectedMd: "a**b**cde",
+      commits: 0,
+    },
+    {
+      label: "unbold-b-revoked-legacy-deleted-ids",
+      initial: "a**b**cde",
+      opId: "orph-unbold-b-leg",
+      revokedVal: null,
+      userFormat: null,
+      explicit: false,
+      wholeSpan: false,
+      expectedXml: "a<strong>b</strong>cde",
+      expectedMd: "a**b**cde",
+      commits: 0,
+    },
+    {
+      label: "unbold-b-revoked-keep-user-unbold-c",
+      initial: "a**bc**de",
+      opId: "orph-unbold-b-keep-c",
+      revokedVal: null,
+      userFormat: { pos: 2, val: null, before: false },
+      explicit: true,
+      wholeSpan: true,
+      expectedXml: "a<strong>b</strong>cde",
+      expectedMd: "a**b**cde",
+      commits: 1,
+    },
+  ];
+  for (const tc of formatDeltaCases) {
+    await runFormatOrParagraphRevocationCheck(
+      tc.label,
+      tc.initial,
+      tc.opId,
+      (doc, frag, opId) => {
+        const text = frag.get(0).get(0);
+        if (tc.userFormat?.before) {
+          doc.transact(() => text.format(tc.userFormat.pos, 1, { strong: tc.userFormat.val }), "local");
+        }
+        const bId = findCharIdAt(text, 1);
+        doc.transact((tr) => {
+          text.format(1, 1, { strong: tc.revokedVal });
+          const spanStart = tc.emptySnippet ? 0 : tc.wholeSpan ? 0 : 1;
+          const spanEnd = tc.emptySnippet ? 0 : tc.wholeSpan ? 5 : 2;
+          const snippet = tc.emptySnippet ? "" : tc.wholeSpan ? "abcde" : "b";
+          setRecoveryAnchor(
+            doc,
+            text,
+            opId,
+            spanStart,
+            spanEnd,
+            snippet,
+            tr,
+            tc.explicit ? [[...bId, "strong", tc.revokedVal]] : undefined,
+          );
+        }, "local");
+        if (tc.userFormat && !tc.userFormat.before) {
+          doc.transact(() => text.format(tc.userFormat.pos, 1, { strong: tc.userFormat.val }), "local");
+        }
+      },
+      (peer) => {
+        assert.equal(peer.fragment.get(0).get(0).toString(), tc.expectedXml, `mismatch for ${tc.label} (#173)`);
+      },
+      tc.expectedMd,
+      tc.commits,
+    );
+  }
 });

@@ -963,6 +963,35 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     } finally {
       replaceDoc.destroy();
     }
+    // #173: recordYjsRecoveryOp captures exact per-character formatChanges (both adding bold on `b`
+    // inside whole-doc replace AND removing bold on `b` in `a**b**cde` with 0 created items)!
+    const fmtDoc = new Y.Doc();
+    try {
+      const fFrag = fmtDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+      prosemirrorToYXmlFragment(markdownToPageDoc("abcde"), fFrag);
+      const tNode = fFrag.get(0).get(0);
+      fmtDoc.transact((tr) => {
+        tNode.format(1, 1, { strong: {} });
+        assert.equal(recordYjsRecoveryOp(fmtDoc, fFrag, "op-fmt-add-b", 0, 5, "abcde", tr), true);
+      });
+      const addRec = fmtDoc.getMap("xmatrix_recovery_ops").get("op-fmt-add-b");
+      assert.ok(Array.isArray(addRec.formatChanges) && addRec.formatChanges.length === 1, "must record exact 1-char formatChange for 'b' even with whole-doc span");
+      assert.equal(addRec.formatChanges[0][2], 1);
+      assert.equal(addRec.formatChanges[0][3], "strong");
+      assert.deepEqual(addRec.formatChanges[0][4], {});
+      // Now remove bold from `b` (0 created items; deletedIds contains the removed ContentFormat items):
+      fmtDoc.transact((tr) => {
+        tNode.format(1, 1, { strong: null });
+        assert.equal(recordYjsRecoveryOp(fmtDoc, fFrag, "op-fmt-del-b", 0, 0, "", tr), true);
+      });
+      const delRec = fmtDoc.getMap("xmatrix_recovery_ops").get("op-fmt-del-b");
+      assert.ok(Array.isArray(delRec.formatChanges) && delRec.formatChanges.length === 1, "must record format removal with afterVal=null even when createdRange is empty (#173-2)");
+      assert.equal(delRec.formatChanges[0][2], 1);
+      assert.equal(delRec.formatChanges[0][3], "strong");
+      assert.equal(delRec.formatChanges[0][4], null);
+    } finally {
+      fmtDoc.destroy();
+    }
   } finally {
     multiDoc.destroy();
   }

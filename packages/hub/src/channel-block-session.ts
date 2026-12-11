@@ -114,6 +114,14 @@ export interface ChannelBlockPendingFlushRecoveryOps {
 
 export type YjsDeletedIdTuple = readonly [client: number, clock: number, len: number];
 
+export type YjsFormatChangeTuple = readonly [
+  client: number,
+  clock: number,
+  len: number,
+  key: string,
+  afterVal: unknown,
+];
+
 export interface ChannelBlockPersistedRevokedAnchorCandidate {
   readonly idKey: string;
   readonly client: number;
@@ -124,6 +132,7 @@ export interface ChannelBlockPersistedRevokedAnchorCandidate {
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
   readonly createdRange?: YjsDeletedIdTuple;
+  readonly formatChanges?: readonly YjsFormatChangeTuple[];
 }
 
 export interface ChannelBlockPersistedState {
@@ -433,27 +442,26 @@ function exciseYjsItemsByRelativeIdentity(
   return excisedCount > 0;
 }
 
-interface IncomingRevokedRecoveryAnchor {
-  readonly opId: string;
-  readonly anchorClient: number;
-  readonly anchorClock: number;
+interface RecoveryAnchorPayloadFields {
   readonly startBytes: Uint8Array | null;
   readonly endBytes: Uint8Array | null;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
   readonly createdRange?: YjsDeletedIdTuple;
+  readonly formatChanges?: readonly YjsFormatChangeTuple[];
 }
 
-interface DecodedRecoveryAnchorCandidate {
+interface IncomingRevokedRecoveryAnchor extends RecoveryAnchorPayloadFields {
+  readonly opId: string;
+  readonly anchorClient: number;
+  readonly anchorClock: number;
+}
+
+interface DecodedRecoveryAnchorCandidate extends RecoveryAnchorPayloadFields {
   readonly idKey: string;
   readonly client: number;
   readonly clock: number;
   readonly directOpId: string | null;
-  readonly startBytes: Uint8Array | null;
-  readonly endBytes: Uint8Array | null;
-  readonly text: string;
-  readonly deletedIds?: readonly YjsDeletedIdTuple[];
-  readonly createdRange?: YjsDeletedIdTuple;
 }
 
 function parseSingleIdTuple(raw: unknown): YjsDeletedIdTuple | undefined {
@@ -476,6 +484,26 @@ function parseDeletedIdTuples(raw: unknown): readonly YjsDeletedIdTuple[] | unde
   for (const entry of raw) {
     const parsed = parseSingleIdTuple(entry);
     if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function parseFormatChangeTuples(raw: unknown): readonly YjsFormatChangeTuple[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: YjsFormatChangeTuple[] = [];
+  for (const entry of raw) {
+    if (
+      Array.isArray(entry)
+      && entry.length === 5
+      && typeof entry[0] === "number"
+      && typeof entry[1] === "number"
+      && typeof entry[2] === "number"
+      && entry[2] > 0
+      && typeof entry[3] === "string"
+      && entry[3].length > 0
+    ) {
+      out.push([entry[0], entry[1], entry[2], entry[3], entry[4]]);
+    }
   }
   return out;
 }
@@ -521,15 +549,20 @@ function decodeRecoveryAnchorCandidates(
           revoked?: unknown;
           deletedIds?: unknown;
           createdRange?: unknown;
+          formatChanges?: unknown;
         };
         if (rec.revoked === true) continue;
         const startBytes = toUint8Array(rec.startRel);
         const endBytes = toUint8Array(rec.endRel);
         const deletedIds = parseDeletedIdTuples(rec.deletedIds);
         const createdRange = parseSingleIdTuple(rec.createdRange);
+        const formatChanges = parseFormatChangeTuples(rec.formatChanges);
         const text = typeof rec.text === "string" ? rec.text : "";
         const hasTextAnchor = text.length > 0 && startBytes !== null && endBytes !== null;
-        if (!hasTextAnchor && !createdRange) continue;
+        const hasFormatOrDeleteIdentity =
+          (formatChanges !== undefined && formatChanges.length > 0)
+          || (deletedIds !== undefined && deletedIds.length > 0);
+        if (!hasTextAnchor && !createdRange && !hasFormatOrDeleteIdentity) continue;
         out.push({
           idKey: `${item.id.client}:${item.id.clock}`,
           client: item.id.client,
@@ -540,6 +573,7 @@ function decodeRecoveryAnchorCandidates(
           text,
           ...(deletedIds !== undefined ? { deletedIds } : {}),
           ...(createdRange !== undefined ? { createdRange } : {}),
+          ...(formatChanges !== undefined ? { formatChanges } : {}),
         });
       }
     }
@@ -569,6 +603,7 @@ function resolveIncomingRevokedAnchors(
           text: c.text,
           ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
           ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
+          ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
         });
       }
     } else {
@@ -598,6 +633,7 @@ function resolveIncomingRevokedAnchors(
                 text: found.text,
                 ...(found.deletedIds !== undefined ? { deletedIds: found.deletedIds } : {}),
                 ...(found.createdRange !== undefined ? { createdRange: found.createdRange } : {}),
+                ...(found.formatChanges !== undefined ? { formatChanges: found.formatChanges } : {}),
               });
               unresolvedById.delete(`${cur.id.client}:${cur.id.clock}`);
             }
@@ -616,6 +652,7 @@ interface SavedPreSyncTextRange {
   readonly endClock: number;
   readonly str: string;
   readonly attrs?: Readonly<Record<string, unknown>>;
+  readonly attrMarkIds?: Readonly<Record<string, { readonly client: number; readonly clock: number }>>;
 }
 
 interface PreSyncFragmentSnapshot {
@@ -656,9 +693,19 @@ function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmen
   for (const node of nodes) {
     const ranges: SavedPreSyncTextRange[] = [];
     const activeAttrs: Record<string, unknown> = {};
+    const activeAttrMarkIds: Record<string, { readonly client: number; readonly clock: number }> = {};
     let cur = firstYjsItem(node);
     while (cur) {
-      applyFormatItemToAttrs(cur, activeAttrs);
+      if (!cur.deleted && !cur.countable && typeof cur.content?.key === "string") {
+        const key = cur.content.key;
+        if (cur.content.value === null) {
+          delete activeAttrs[key];
+          delete activeAttrMarkIds[key];
+        } else {
+          activeAttrs[key] = cur.content.value;
+          activeAttrMarkIds[key] = { client: cur.id.client, clock: cur.id.clock };
+        }
+      }
       if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
         const attrKeys = Object.keys(activeAttrs);
         ranges.push({
@@ -666,7 +713,7 @@ function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmen
           startClock: cur.id.clock,
           endClock: cur.id.clock + cur.length - 1,
           str: cur.content.str,
-          ...(attrKeys.length > 0 ? { attrs: { ...activeAttrs } } : {}),
+          ...(attrKeys.length > 0 ? { attrs: { ...activeAttrs }, attrMarkIds: { ...activeAttrMarkIds } } : {}),
         });
       }
       cur = cur.right;
@@ -688,13 +735,18 @@ function lookupSavedDeletedSlice(
   client: number,
   clock: number,
   length: number,
-): { readonly str: string; readonly attrs?: Readonly<Record<string, unknown>> } | null {
+): {
+  readonly str: string;
+  readonly attrs?: Readonly<Record<string, unknown>>;
+  readonly attrMarkIds?: Readonly<Record<string, { readonly client: number; readonly clock: number }>>;
+} | null {
   for (const r of ranges) {
     if (r.client !== client) continue;
     if (clock >= r.startClock && clock + length - 1 <= r.endClock) {
       return {
         str: r.str.slice(clock - r.startClock, clock - r.startClock + length),
         ...(r.attrs ? { attrs: r.attrs } : {}),
+        ...(r.attrMarkIds ? { attrMarkIds: r.attrMarkIds } : {}),
       };
     }
   }
@@ -904,19 +956,31 @@ function restorePreExistingContentDeletedByRevokedOp(
   excisedTextNodes: ReadonlySet<Y.XmlText>,
 ): boolean {
   const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
+  const explicitFormatChanges: YjsFormatChangeTuple[] = [];
   const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
   const createdIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
+  const legacyFormatCreatedRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
+  const legacyFormatDeletedRanges: YjsDeletedIdTuple[] = [];
   let hasLegacyAnchor = false;
   for (const anchor of excisedAnchors) {
+    const hasExplicitFormat = anchor.formatChanges !== undefined && anchor.formatChanges.length > 0;
+    if (hasExplicitFormat) {
+      for (const fc of anchor.formatChanges!) explicitFormatChanges.push(fc);
+    }
     if (anchor.createdRange) {
-      createdIdentityRanges.push({
+      const range = {
         client: anchor.createdRange[0],
         minClock: anchor.createdRange[1],
         maxClock: anchor.createdRange[1] + anchor.createdRange[2] - 1,
-      });
+      };
+      createdIdentityRanges.push(range);
+      if (!hasExplicitFormat) legacyFormatCreatedRanges.push(range);
     }
     if (anchor.deletedIds !== undefined) {
-      for (const tuple of anchor.deletedIds) explicitDeletedRanges.push(tuple);
+      for (const tuple of anchor.deletedIds) {
+        explicitDeletedRanges.push(tuple);
+        if (!hasExplicitFormat) legacyFormatDeletedRanges.push(tuple);
+      }
     } else {
       hasLegacyAnchor = true;
     }
@@ -940,17 +1004,21 @@ function restorePreExistingContentDeletedByRevokedOp(
             //    `abc`, #167), any format item created by `anchorClient` before `anchorClock` belongs to it!
             if (anchor.anchorClient === sRel.item.client) {
               const upperClock = anchor.anchorClock > eRel.item.clock ? anchor.anchorClock - 1 : eRel.item.clock;
-              createdIdentityRanges.push({
+              const range = {
                 client: sRel.item.client,
                 minClock: sRel.item.clock,
                 maxClock: upperClock,
-              });
+              };
+              createdIdentityRanges.push(range);
+              if (!hasExplicitFormat) legacyFormatCreatedRanges.push(range);
             } else if (anchor.anchorClock > 0) {
-              createdIdentityRanges.push({
+              const range = {
                 client: anchor.anchorClient,
                 minClock: 0,
                 maxClock: anchor.anchorClock - 1,
-              });
+              };
+              createdIdentityRanges.push(range);
+              if (!hasExplicitFormat) legacyFormatCreatedRanges.push(range);
             }
           }
         }
@@ -959,7 +1027,12 @@ function restorePreExistingContentDeletedByRevokedOp(
       }
     }
   }
-  if (explicitDeletedRanges.length === 0 && !hasLegacyAnchor && createdIdentityRanges.length === 0) {
+  if (
+    explicitDeletedRanges.length === 0
+    && explicitFormatChanges.length === 0
+    && !hasLegacyAnchor
+    && createdIdentityRanges.length === 0
+  ) {
     return false;
   }
 
@@ -1071,11 +1144,19 @@ function restorePreExistingContentDeletedByRevokedOp(
       restoredAny = true;
     }
 
-    // #167 + #170: Revert ONLY formatting marks (`ContentFormat` items) whose currently
-    // effective mark at each character position belongs to `createdIdentityRanges`!
-    // Same-type formatting added independently by the user elsewhere (e.g. revoked bold on `b`,
-    // user bold on `e` -> `abcd**e**`) has `ownedByRevoked === false` and stays intact!
-    if (createdIdentityRanges.length > 0) {
+    // #167 + #170 + #173: Exact per-character format rollback!
+    //  1. Primary (`explicitFormatChanges`): revert ONLY the exact character slices
+    //     `(client, clock, len)` and keys recorded by the recovery transaction (handles
+    //     added, modified, AND removed formats such as unbolding `a**b**cde`, as well as
+    //     adjacent user formatting merged by Yjs like bolding `b` + bolding `c` -> `ab**c**de`).
+    //  2. Legacy fallback (anchors lacking `formatChanges`): track per-position mark
+    //     ownership with deleted-boundary reset (so adjacent Yjs format merges stop at the
+    //     revoked boundary) PLUS restore pre-sync `attrMarkIds` deleted by `deletedIds`.
+    if (
+      explicitFormatChanges.length > 0
+      || legacyFormatCreatedRanges.length > 0
+      || legacyFormatDeletedRanges.length > 0
+    ) {
       const formatReverts: Array<{ readonly offset: number; readonly length: number; readonly attrs: Record<string, unknown> }> = [];
       const postActiveAttrs: Record<string, unknown> = {};
       const activeFormatFromRevoked = new Map<string, boolean>();
@@ -1084,29 +1165,96 @@ function restorePreExistingContentDeletedByRevokedOp(
       while (postCur) {
         if (!postCur.deleted && !postCur.countable && typeof postCur.content?.key === "string") {
           const key = postCur.content.key;
-          const isRevokedMark = itemMatchesIdentityRanges(postCur, createdIdentityRanges);
+          const isRevokedMark = itemMatchesIdentityRanges(postCur, legacyFormatCreatedRanges);
           if (postCur.content.value === null) {
             delete postActiveAttrs[key];
           } else {
             postActiveAttrs[key] = postCur.content.value;
           }
           activeFormatFromRevoked.set(key, isRevokedMark);
+        } else if (postCur.deleted && !postCur.countable) {
+          // A deleted format boundary belonging to the revoked op (either its own closing
+          // `ContentFormat(key, null)` deleted by a later adjacent user format, OR a prior
+          // user opening `ContentFormat(key, val)` deleted by the revoked op) terminates
+          // legacy revoked-mark attribution so adjacent user formats stay intact (#173-1).
+          const isRevokedBoundary =
+            itemMatchesIdentityRanges(postCur, legacyFormatCreatedRanges)
+            || (legacyFormatDeletedRanges.length > 0
+              && intersectDeletedSliceWithExplicitIds(
+                postCur.id.client,
+                postCur.id.clock,
+                1,
+                legacyFormatDeletedRanges,
+              ).length > 0);
+          if (isRevokedBoundary) {
+            activeFormatFromRevoked.clear();
+          }
         } else if (!postCur.deleted && postCur.countable) {
-          const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, postCur.id.clock, postCur.length);
-          if (preSlice) {
-            const patchAttrs: Record<string, unknown> = {};
-            let needsRevert = false;
-            for (const [key, ownedByRevoked] of activeFormatFromRevoked.entries()) {
-              if (!ownedByRevoked) continue;
+          // 1. Primary exact `explicitFormatChanges` rollback (handles item splits cleanly).
+          if (explicitFormatChanges.length > 0) {
+            const itemStart = postCur.id.clock;
+            const itemEnd = itemStart + postCur.length - 1;
+            for (const [fcClient, fcClock, fcLen, key, afterVal] of explicitFormatChanges) {
+              if (fcClient !== postCur.id.client) continue;
+              const ovStart = Math.max(itemStart, fcClock);
+              const ovEnd = Math.min(itemEnd, fcClock + fcLen - 1);
+              if (ovStart > ovEnd) continue;
+              const subLen = ovEnd - ovStart + 1;
+              const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, ovStart, subLen);
+              if (!preSlice) continue;
               const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
-              const afterVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
-              if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
-                patchAttrs[key] = beforeVal;
-                needsRevert = true;
+              const currentVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
+              if (
+                JSON.stringify(currentVal) === JSON.stringify(afterVal)
+                && JSON.stringify(beforeVal) !== JSON.stringify(currentVal)
+              ) {
+                formatReverts.push({
+                  offset: postOffset + (ovStart - itemStart),
+                  length: subLen,
+                  attrs: { [key]: beforeVal },
+                });
               }
             }
-            if (needsRevert) {
-              formatReverts.push({ offset: postOffset, length: postCur.length, attrs: patchAttrs });
+          }
+          // 2. Legacy fallback for anchors without `formatChanges`.
+          if (legacyFormatCreatedRanges.length > 0 || legacyFormatDeletedRanges.length > 0) {
+            const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, postCur.id.clock, postCur.length);
+            if (preSlice) {
+              const patchAttrs: Record<string, unknown> = {};
+              let needsRevert = false;
+              for (const [key, ownedByRevoked] of activeFormatFromRevoked.entries()) {
+                if (!ownedByRevoked) continue;
+                const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
+                const afterVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
+                if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+                  patchAttrs[key] = beforeVal;
+                  needsRevert = true;
+                }
+              }
+              if (legacyFormatDeletedRanges.length > 0 && preSlice.attrMarkIds) {
+                for (const [key, markId] of Object.entries(preSlice.attrMarkIds)) {
+                  if (key in patchAttrs) continue;
+                  if (
+                    intersectDeletedSliceWithExplicitIds(
+                      markId.client,
+                      markId.clock,
+                      1,
+                      legacyFormatDeletedRanges,
+                    ).length === 0
+                  ) {
+                    continue;
+                  }
+                  const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
+                  const afterVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
+                  if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+                    patchAttrs[key] = beforeVal;
+                    needsRevert = true;
+                  }
+                }
+              }
+              if (needsRevert) {
+                formatReverts.push({ offset: postOffset, length: postCur.length, attrs: patchAttrs });
+              }
             }
           }
           postOffset += postCur.length;
@@ -1153,12 +1301,45 @@ function hasLiveItemInCreatedRange(
   return false;
 }
 
+function hasLiveFormatChanges(
+  fragment: Y.XmlFragment,
+  formatChanges: readonly YjsFormatChangeTuple[],
+): boolean {
+  if (formatChanges.length === 0) return false;
+  const nodes: Y.XmlText[] = [];
+  collectYjsXmlTextNodes(fragment, nodes);
+  for (const [fcClient, fcClock, fcLen, key, afterVal] of formatChanges) {
+    const targetValJson = JSON.stringify(afterVal);
+    const fcEnd = fcClock + fcLen - 1;
+    let matchedChars = 0;
+    for (const node of nodes) {
+      const activeAttrs: Record<string, unknown> = {};
+      let cur = firstYjsItem(node);
+      while (cur) {
+        applyFormatItemToAttrs(cur, activeAttrs);
+        if (!cur.deleted && cur.countable && cur.id.client === fcClient) {
+          const ovStart = Math.max(cur.id.clock, fcClock);
+          const ovEnd = Math.min(cur.id.clock + cur.length - 1, fcEnd);
+          if (ovStart <= ovEnd) {
+            const currentVal = key in activeAttrs ? activeAttrs[key] : null;
+            if (JSON.stringify(currentVal) !== targetValJson) return false;
+            matchedChars += ovEnd - ovStart + 1;
+          }
+        }
+        cur = cur.right;
+      }
+    }
+    if (matchedChars < fcLen) return false;
+  }
+  return true;
+}
+
 /**
  * Classifies every `recoveryOpId` recorded in `doc`'s `Y.Map("xmatrix_recovery_ops")`
  * into `live` (anchor intact AND exact text equality, or live structural node in
- * `createdRange` for text-less drafts like `---`, #163) vs `invalidated` (deleted,
- * undone, revoked, or partially deleted). A late out-of-band `FLUSH` carrying an
- * `invalidated` opId MUST NEVER resurrect it (#123-2)!
+ * `createdRange` for text-less drafts like `---`, #163, or live `formatChanges`, #173)
+ * vs `invalidated` (deleted, undone, revoked, or partially deleted). A late out-of-band
+ * `FLUSH` carrying an `invalidated` opId MUST NEVER resurrect it (#123-2)!
  */
 function classifyYjsRecoveryOps(
   doc: Y.Doc,
@@ -1176,18 +1357,22 @@ function classifyYjsRecoveryOps(
       text?: unknown;
       revoked?: unknown;
       createdRange?: unknown;
+      formatChanges?: unknown;
     };
     if (rec.revoked === true) {
       invalidated.add(opId);
       return;
     }
     const createdRange = parseSingleIdTuple(rec.createdRange);
+    const formatChanges = parseFormatChangeTuples(rec.formatChanges);
     const startBytes = toUint8Array(rec.startRel);
     const endBytes = toUint8Array(rec.endRel);
     if (typeof rec.text !== "string" || rec.text.length === 0) {
-      // Text-less structural recovery op (e.g. `---` horizontal_rule, #163): live iff
-      // at least one structural element created by this op is still live in `fragment`!
-      if (createdRange && hasLiveItemInCreatedRange(fragment, createdRange)) {
+      // Text-less structural or pure format-removal recovery op (#163, #173):
+      if (
+        (createdRange && hasLiveItemInCreatedRange(fragment, createdRange))
+        || (formatChanges && formatChanges.length > 0 && hasLiveFormatChanges(fragment, formatChanges))
+      ) {
         live.push(opId);
       } else {
         invalidated.add(opId);
@@ -1212,7 +1397,9 @@ function classifyYjsRecoveryOps(
         return;
       }
       const liveText = readYjsRangeText(fragment, absStart.type, absStart.index, absEnd.type, absEnd.index);
-      if (liveText === rec.text) {
+      const formatStillLive =
+        !formatChanges || formatChanges.length === 0 || hasLiveFormatChanges(fragment, formatChanges);
+      if (liveText === rec.text && formatStillLive) {
         live.push(opId);
       } else {
         invalidated.add(opId);
@@ -1398,7 +1585,11 @@ export class ChannelBlockSession {
                 const endBytes = raw.endBytes ? toUint8Array(raw.endBytes) : null;
                 const deletedIds = parseDeletedIdTuples(raw.deletedIds);
                 const createdRange = parseSingleIdTuple(raw.createdRange);
-                if ((startBytes && endBytes && raw.text.length > 0) || createdRange) {
+                const formatChanges = parseFormatChangeTuples(raw.formatChanges);
+                const hasFormatOrDeleteIdentity =
+                  (formatChanges !== undefined && formatChanges.length > 0)
+                  || (deletedIds !== undefined && deletedIds.length > 0);
+                if ((startBytes && endBytes && raw.text.length > 0) || createdRange || hasFormatOrDeleteIdentity) {
                   this.pendingRevokedAnchorCandidates.set(raw.idKey, {
                     idKey: raw.idKey,
                     client: raw.client,
@@ -1409,6 +1600,7 @@ export class ChannelBlockSession {
                     text: raw.text,
                     ...(deletedIds !== undefined ? { deletedIds } : {}),
                     ...(createdRange !== undefined ? { createdRange } : {}),
+                    ...(formatChanges !== undefined ? { formatChanges } : {}),
                   });
                 }
               }
@@ -2866,6 +3058,7 @@ export class ChannelBlockSession {
                   text: c.text,
                   ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
                   ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
+                  ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
                 })),
               }
             : {}),
