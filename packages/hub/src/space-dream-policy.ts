@@ -99,6 +99,8 @@ export interface SpaceDreamEntropyAnalysis {
   readonly missingSummaryPageIds: string[];
   readonly duplicateClusters: string[][];
   readonly stalePageIds: string[];
+  /** Pages that still carry terminal one-shot `norn run` fences, with their spent program names. */
+  readonly spentOneShotByPage: ReadonlyMap<string, readonly string[]>;
 }
 
 /** Pure deterministic Memory tree entropy scan run before every Space Dream. */
@@ -107,11 +109,13 @@ export function analyzeSpaceDreamEntropy(
   nowMs: number,
 ): SpaceDreamEntropyAnalysis {
   let totalChars = 0;
+  let spentOneShotPrograms = 0;
   const bloatedPageIds: string[] = [];
   const emptyOrphanPageIds: string[] = [];
   const untitledPageIds: string[] = [];
   const missingSummaryPageIds: string[] = [];
   const stalePageIds: string[] = [];
+  const spentOneShotByPage = new Map<string, readonly string[]>();
   const titleClusters = new Map<string, string[]>();
 
   for (const page of pages) {
@@ -138,6 +142,10 @@ export function analyzeSpaceDreamEntropy(
     ) {
       stalePageIds.push(page.pageId);
     }
+    if (page.spentOneShotPrograms.length > 0) {
+      spentOneShotByPage.set(page.pageId, page.spentOneShotPrograms);
+      spentOneShotPrograms += page.spentOneShotPrograms.length;
+    }
     if (!isUntitledPageTitle(page.title)) {
       const key = normalizeTitleClusterKey(page.title);
       if (key.length >= 4) {
@@ -160,6 +168,7 @@ export function analyzeSpaceDreamEntropy(
       missingSummaryPages: missingSummaryPageIds.length,
       duplicateTitleClusters: duplicateClusters.length,
       stalePages: stalePageIds.length,
+      spentOneShotPrograms,
     },
     bloatedPageIds,
     emptyOrphanPageIds,
@@ -167,6 +176,7 @@ export function analyzeSpaceDreamEntropy(
     missingSummaryPageIds,
     duplicateClusters,
     stalePageIds,
+    spentOneShotByPage,
   };
 }
 
@@ -497,6 +507,7 @@ export function formatDreamRunMessage(input: {
       ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} 篇未命名`] : []),
       ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} 组重名`] : []),
       ...(metrics.stalePages > 0 ? [`${metrics.stalePages} 篇待办久未更新`] : []),
+      ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} 个已完成一次性任务`] : []),
     ];
     const summary = notes.length > 0
       ? `@auto? 正在检查 ${metrics.pageCount} 篇公开记忆（${notes.join("、")}）。`
@@ -514,6 +525,7 @@ export function formatDreamRunMessage(input: {
     ...(metrics.untitledPages > 0 ? [`${metrics.untitledPages} untitled`] : []),
     ...(metrics.duplicateTitleClusters > 0 ? [`${metrics.duplicateTitleClusters} duplicate sets`] : []),
     ...(metrics.stalePages > 0 ? [`${metrics.stalePages} with stale tasks`] : []),
+    ...(metrics.spentOneShotPrograms > 0 ? [`${metrics.spentOneShotPrograms} completed one-offs`] : []),
   ];
   const summary = notes.length > 0
     ? `@auto? Reviewing ${metrics.pageCount} public memories (${notes.join(", ")}).`

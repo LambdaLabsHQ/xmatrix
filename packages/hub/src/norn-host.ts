@@ -763,6 +763,9 @@ export function nornDelivery(request: LedgerRequest, requestRef: string, to: {
     // Agents that work for one another alone keep the conversation to their answers; where a person takes part, they follow the work here.
     to.withPerson ? "A person takes part in this program and reads this conversation: say here what you are doing, as you would on a task they gave you."
       : "Say nothing else in the conversation.",
+    ...(to.kept ? [
+      "When writing Memory pages: rewrite the current-status section in place. Do not append dated inspection chronologies, successive PR/Build lists, or intermediate release states (in review, TestFlight, pending).",
+    ] : []),
     "What is left for a person to do or decide goes to them as a card before you answer: `xmatrix ask @name …`, `xmatrix confirm @name …` or `xmatrix choose @name …`. Words in your answer alone ask nobody; the card's answer comes back to you here.",
     to.atWork ? "Answer it with exactly one of these. It does not end your Run: you were at work here before it came, and you go on:"
       : to.kept ? "End this turn with exactly one of these. You stay in this conversation afterwards: the program may ask you again here, and a person who writes here reaches you:"

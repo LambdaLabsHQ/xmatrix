@@ -30,7 +30,7 @@ import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./index-routes-pages";
-import { nornBlocks } from "./norn-host";
+import { runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { XMATRIX_MESSAGE_SENDER_SNAPSHOT } from "./postgres-message-authority";
@@ -159,6 +159,12 @@ export function buildSpaceDreamInput(
   }
   if (entropy.stalePageIds.length > 0) {
     signals.push(`- Stale (>14d) pages with pending markers: ${entropy.stalePageIds.map(labelOf).join("; ")}`);
+  }
+  if (entropy.spentOneShotByPage.size > 0) {
+    const spent = [...entropy.spentOneShotByPage.entries()]
+      .map(([id, names]) => `${labelOf(id)} [${names.join(", ")}]`)
+      .join("; ");
+    signals.push(`- Spent one-shot Norn fences (completed/failed, still on page; safe to strip after live verify): ${spent}`);
   }
 
   const header = [
@@ -820,7 +826,11 @@ export async function applySpaceDreamProposal(
   ]);
 
   const targetHasChildren = treePages.some((p) => p.parentPageId === target.pageId);
-  const targetHasRunningPrograms = nornBlocks(target.body).length > 0;
+  // Completed one-shot fences still on the page are not "running"; only live programs block delete_empty.
+  const targetHasRunningPrograms = (await runningPageNornPrograms(env, {
+    spaceId: input.spaceId,
+    pageId: target.pageId,
+  })).length > 0;
   const targetIsTrulyEmpty = isTrulyEmptyPageBody(target.body, target.body.length);
   const targetIsRestricted = target.accessMode === "restricted";
 
