@@ -923,6 +923,7 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
       dom,
       composing: false,
       isDestroyed: false,
+      hasFocus: () => true,
       get state() {
         return state;
       },
@@ -1087,13 +1088,115 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
     assert.equal(h5.view.state.doc.textContent, "同事：还发现一个问题");
     assert.equal(h5.tampers.length, 0);
 
-    // 4. Candidate shrinks back to a single character ("还发现一个问题" -> "还") with empty targetRanges
-    emitInsertBeforeInput(h5, "还");
+    // 4. Candidate shrinks/rewrites to a completely different single char ("还发现一个问题" -> "嗨")
+    //    with empty targetRanges while preserving colleague prefix!
+    emitInsertBeforeInput(h5, "嗨");
     h5.view.dispatch(
-      h5.view.state.tr.insertText("还", 1 + prefixLen, 1 + h5.view.state.doc.textContent.length),
+      h5.view.state.tr.insertText("嗨", 1 + prefixLen, 1 + h5.view.state.doc.textContent.length),
     );
-    assert.equal(h5.view.state.doc.textContent, "同事：还");
+    assert.equal(h5.view.state.doc.textContent, "同事：嗨");
     assert.equal(h5.tampers.length, 0);
+
+    // 4b. Real Yjs two-doc sync (`ySyncPlugin` whole-doc ReplaceStep!) when colleague prepends
+    //     "同事：" on Doc B while Doc A is mid-dictation ("正文：还发现" -> "同事：正文：还发现" -> "同事：正文：还发现一个问题")!
+    const Y = webRequire("yjs");
+    const { ySyncPlugin } = webRequire("y-prosemirror");
+    const ydocA = new Y.Doc();
+    const ydocB = new Y.Doc();
+    const fragA = ydocA.getXmlFragment("prosemirror");
+    const fragB = ydocB.getXmlFragment("prosemirror");
+    const pA = new Y.XmlElement("paragraph");
+    pA.insert(0, [new Y.XmlText("正文：")]);
+    fragA.insert(0, [pA]);
+    Y.applyUpdate(ydocB, Y.encodeStateAsUpdate(ydocA));
+
+    const yListeners = new Map();
+    const yDom = {
+      textContent: "正文：",
+      contains: () => false,
+      addEventListener: (type, fn) => {
+        if (!yListeners.has(type)) yListeners.set(type, []);
+        yListeners.get(type).push(fn);
+      },
+      removeEventListener: () => {},
+      emit: (type, ev) => {
+        for (const fn of yListeners.get(type) ?? []) fn(ev);
+      },
+    };
+    const yTampers = [];
+    const yGuard = createTcbInputGuardPlugin({ onTamperRejected: (d) => yTampers.push(d) });
+    const ySync = ySyncPlugin(fragA);
+    let yState = EditorState.create({
+      schema,
+      plugins: [ySync, yGuard],
+    });
+    let ySyncView = null;
+    let yGuardView = null;
+    const yView = {
+      dom: yDom,
+      composing: false,
+      isDestroyed: false,
+      hasFocus: () => true,
+      get state() {
+        return yState;
+      },
+      posAtDOM: () => 1,
+      dispatch(tr) {
+        const prevState = yState;
+        yState = yState.apply(tr);
+        yDom.textContent = yState.doc.textContent;
+        ySyncView?.update?.(yView, prevState);
+        yGuardView?.update?.(yView, prevState);
+      },
+      updateState(next) {
+        yState = next;
+        yDom.textContent = yState.doc.textContent;
+      },
+    };
+    ySyncView = ySync.spec.view(yView);
+    yGuardView = yGuard.spec.view(yView);
+    try {
+      yView.dispatch(yView.state.tr.setSelection(TextSelection.atEnd(yView.state.doc)));
+      // User dictates "还发现" at end of "正文："
+      emitInsertBeforeInput({ dom: yDom }, "还发现");
+      const beforeDictEnd = 1 + "正文：".length;
+      yView.dispatch(yView.state.tr.insertText("还发现", beforeDictEnd, beforeDictEnd));
+      assert.equal(yView.state.doc.textContent, "正文：还发现");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Colleague prepends "同事：" at the beginning of Doc B and syncs to Doc A via real Yjs!
+      ydocB.transact(() => {
+        const paraB = fragB.get(0);
+        paraB.get(0).insert(0, "同事：");
+      });
+      Y.applyUpdate(ydocA, Y.encodeStateAsUpdate(ydocB));
+      assert.equal(yView.state.doc.textContent, "同事：正文：还发现");
+      yView.dispatch(yView.state.tr.setSelection(TextSelection.atEnd(yView.state.doc)));
+
+      // Next dictation hypothesis replaces ONLY "还发现" with "还发现一个问题" (empty targetRanges)
+      emitInsertBeforeInput({ dom: yDom }, "还发现一个问题");
+      const shiftedStart = 1 + "同事：正文：".length;
+      yView.dispatch(
+        yView.state.tr.insertText("还发现一个问题", shiftedStart, 1 + yView.state.doc.textContent.length),
+      );
+      assert.equal(
+        yView.state.doc.textContent,
+        "同事：正文：还发现一个问题",
+        "real Yjs two-doc sync must preserve shifted dictation span without duplicating",
+      );
+      assert.equal(yTampers.length, 0);
+
+      // Completely rewritten 1-char candidate ("还发现一个问题" -> "嗨") after real Yjs sync
+      emitInsertBeforeInput({ dom: yDom }, "嗨");
+      yView.dispatch(
+        yView.state.tr.insertText("嗨", shiftedStart, 1 + yView.state.doc.textContent.length),
+      );
+      assert.equal(yView.state.doc.textContent, "同事：正文：嗨");
+      assert.equal(yTampers.length, 0);
+    } finally {
+      yGuardView.destroy();
+      ySyncView.destroy();
+    }
 
     // 5. After `compositionend` closes the dictation session, previously committed text
     //    ("还") can NO LONGER be retroactively overwritten without an explicit targetRange!

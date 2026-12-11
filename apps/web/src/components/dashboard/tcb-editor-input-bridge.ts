@@ -20,7 +20,12 @@
 import { Plugin, PluginKey, TextSelection, type Command, type Transaction } from "prosemirror-state";
 import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
-import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import {
+  absolutePositionToRelativePosition,
+  relativePositionToAbsolutePosition,
+  ySyncPluginKey,
+  yUndoPluginKey,
+} from "y-prosemirror";
 import { ifcResolveAnchorDecision } from "@xmatrix/core-mbt";
 import {
   listScopedStorageKeys,
@@ -342,6 +347,10 @@ function resolveBeforeInputProseMirrorRange(
  *
  * Pre-existing text before `minReplaceStart` (or outside an explicit
  * non-collapsed browser `targetRange`) is NEVER eligible for replacement.
+ * Inside the active dictation session span itself, complete re-recognitions
+ * (including shortening to a completely different single character such as
+ * `"还发现"` -> `"嗨"`) are allowed as long as all text outside
+ * `[replaceStart, flatTo]` is preserved verbatim.
  */
 function matchBoundedDictationReplacementStart(
   preEditText: string,
@@ -360,21 +369,46 @@ function matchBoundedDictationReplacementStart(
   const replaceStart = headObserved.length - data.length;
   if (replaceStart < minReplaceStart || replaceStart >= flatFrom) return null;
   if (headObserved.slice(0, replaceStart) !== preEditText.slice(0, replaceStart)) return null;
-  const replacedLower = preEditText.slice(replaceStart, flatFrom).toLowerCase();
-  const dataLower = data.toLowerCase();
-  // Single-character dictation shrink (e.g. "还发现" -> "还") requires replacing a
-  // multi-character span from the active dictation session that already contains `data`,
-  // keeping normal single-character typing tamper checks strict.
-  if (data.length === 1) {
-    return replacedLower.length > 1 && replacedLower.includes(dataLower) ? replaceStart : null;
+  return replaceStart;
+}
+
+/**
+ * Fallback span mapper when `y-prosemirror` represents a remote Yjs edit as a
+ * whole-document ProseMirror replacement step: computes the single changed
+ * `[lcp, prevText.length - lcs]` region and shifts `span` iff the remote edit
+ * did not touch inside `[span.start, span.end]`.
+ */
+function mapSpanAcrossWholeDocDiff(
+  prevText: string,
+  nextText: string,
+  span: { readonly start: number; readonly end: number; readonly text: string },
+): { readonly start: number; readonly end: number } | null {
+  const minLen = Math.min(prevText.length, nextText.length);
+  let lcp = 0;
+  while (lcp < minLen && prevText.charCodeAt(lcp) === nextText.charCodeAt(lcp)) {
+    lcp += 1;
   }
-  if (
-    replacedLower.length > 0
-    && (replacedLower[0] === dataLower[0]
-      || dataLower.includes(replacedLower)
-      || replacedLower.includes(dataLower))
+  let lcs = 0;
+  const maxLcs = minLen - lcp;
+  while (
+    lcs < maxLcs
+    && prevText.charCodeAt(prevText.length - 1 - lcs) === nextText.charCodeAt(nextText.length - 1 - lcs)
   ) {
-    return replaceStart;
+    lcs += 1;
+  }
+  const prevChangeEnd = prevText.length - lcs;
+  const delta = nextText.length - prevText.length;
+  if (span.end <= lcp) {
+    return nextText.slice(span.start, span.end) === span.text
+      ? { start: span.start, end: span.end }
+      : null;
+  }
+  if (span.start >= prevChangeEnd) {
+    const nextStart = span.start + delta;
+    const nextEnd = span.end + delta;
+    return nextStart >= 0 && nextText.slice(nextStart, nextEnd) === span.text
+      ? { start: nextStart, end: nextEnd }
+      : null;
   }
   return null;
 }
@@ -400,9 +434,45 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
   // dictation turn sequence (`start..end`), so WebKit collapsed/empty `getTargetRanges()`
   // updates can replace ONLY text produced by this dictation session and NEVER
   // pre-existing text before it. Cleared on keydown typing, compositionend, blur, or tamper.
-  let activeDictationSpan: { start: number; end: number } | null = null;
+  let activeDictationSpan: {
+    start: number;
+    end: number;
+    text: string;
+    relStart?: unknown;
+    relEnd?: unknown;
+  } | null = null;
   let endDictationOnTurnComplete = false;
   let sawPlainKeydownInTurn = false;
+
+  const captureDictationRelativePositions = (view: EditorView | null) => {
+    if (!view || view.isDestroyed || !activeDictationSpan) return;
+    const ySyncState = ySyncPluginKey.getState(view.state) as
+      | { binding?: { type: unknown; mapping: Map<unknown, unknown> } }
+      | undefined;
+    const binding = ySyncState?.binding;
+    if (!binding) return;
+    try {
+      const pmStart = proseMirrorPosOfFlatTextOffset(
+        view.state.doc,
+        activeDictationSpan.start,
+        activeDictationSpan.start < activeDictationSpan.end,
+      );
+      const pmEnd = proseMirrorPosOfFlatTextOffset(view.state.doc, activeDictationSpan.end, false);
+      const relStart = absolutePositionToRelativePosition(
+        pmStart,
+        binding.type as Parameters<typeof absolutePositionToRelativePosition>[1],
+        binding.mapping as Parameters<typeof absolutePositionToRelativePosition>[2],
+      );
+      const relEnd = absolutePositionToRelativePosition(
+        pmEnd,
+        binding.type as Parameters<typeof absolutePositionToRelativePosition>[1],
+        binding.mapping as Parameters<typeof absolutePositionToRelativePosition>[2],
+      );
+      activeDictationSpan = { ...activeDictationSpan, relStart, relEnd };
+    } catch {
+      // Relative position capture is best-effort; whole-doc diff fallback handles non-Yjs / unmapped ticks.
+    }
+  };
 
   // Use macrotask `setTimeout(..., 0)` (NEVER `Promise.resolve().then(...)`) so the
   // trusted browser envelope stays alive through DOM mutation and ProseMirror's
@@ -537,6 +607,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         dom.addEventListener(evt, onTrustedEvent, true);
       }
       return {
+        update(view) {
+          if (activeDictationSpan && !activeDictationSpan.relStart) {
+            captureDictationRelativePositions(view);
+          }
+        },
         destroy() {
           if (pendingClearTimer !== null) {
             clearTimeout(pendingClearTimer);
@@ -579,27 +654,80 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) {
         if (activeDictationSpan && tr.docs.length > 0) {
           const prevDoc = tr.docs[0];
-          const prevPmStart = proseMirrorPosOfFlatTextOffset(
-            prevDoc,
-            activeDictationSpan.start,
-            activeDictationSpan.start < activeDictationSpan.end,
-          );
-          const prevPmEnd = proseMirrorPosOfFlatTextOffset(prevDoc, activeDictationSpan.end, false);
-          const mappedStart = tr.mapping.mapResult(prevPmStart, 1);
-          const mappedEnd = tr.mapping.mapResult(prevPmEnd, -1);
-          const prevSpanText = prevDoc.textBetween(prevPmStart, prevPmEnd, "\n", "\n");
+          const prevSpan = activeDictationSpan;
+          let mapped: { readonly start: number; readonly end: number } | null = null;
+          // Path A: Exact Yjs RelativePosition resolution when `y-prosemirror` binding is live.
+          const ySyncState = ySyncPluginKey.getState(state) as
+            | { doc?: unknown; type?: unknown; binding?: { mapping: Map<unknown, unknown> } }
+            | undefined;
           if (
-            mappedStart.deleted
-            || mappedEnd.deleted
-            || mappedStart.pos > mappedEnd.pos
-            || tr.doc.textBetween(mappedStart.pos, mappedEnd.pos, "\n", "\n") !== prevSpanText
+            prevSpan.relStart
+            && prevSpan.relEnd
+            && ySyncState?.doc
+            && ySyncState.type
+            && ySyncState.binding
           ) {
-            activeDictationSpan = null;
-          } else {
-            const nextStart = flatTextOffsetOfProseMirrorPos(tr.doc, mappedStart.pos);
-            const nextEnd = Math.max(nextStart, flatTextOffsetOfProseMirrorPos(tr.doc, mappedEnd.pos));
-            activeDictationSpan = { start: nextStart, end: nextEnd };
+            try {
+              const absStart = relativePositionToAbsolutePosition(
+                ySyncState.doc as Parameters<typeof relativePositionToAbsolutePosition>[0],
+                ySyncState.type as Parameters<typeof relativePositionToAbsolutePosition>[1],
+                prevSpan.relStart as Parameters<typeof relativePositionToAbsolutePosition>[2],
+                ySyncState.binding.mapping as Parameters<typeof relativePositionToAbsolutePosition>[3],
+              );
+              const absEnd = relativePositionToAbsolutePosition(
+                ySyncState.doc as Parameters<typeof relativePositionToAbsolutePosition>[0],
+                ySyncState.type as Parameters<typeof relativePositionToAbsolutePosition>[1],
+                prevSpan.relEnd as Parameters<typeof relativePositionToAbsolutePosition>[2],
+                ySyncState.binding.mapping as Parameters<typeof relativePositionToAbsolutePosition>[3],
+              );
+              if (
+                absStart !== null
+                && absEnd !== null
+                && absStart <= absEnd
+                && tr.doc.textBetween(absStart, absEnd, "\n", "\n") === prevSpan.text
+              ) {
+                const nextStart = flatTextOffsetOfProseMirrorPos(tr.doc, absStart);
+                const nextEnd = Math.max(nextStart, flatTextOffsetOfProseMirrorPos(tr.doc, absEnd));
+                mapped = { start: nextStart, end: nextEnd };
+              }
+            } catch {
+              mapped = null;
+            }
           }
+          // Path B: Fine-grained ProseMirror step mapping.
+          if (!mapped) {
+            const prevPmStart = proseMirrorPosOfFlatTextOffset(
+              prevDoc,
+              prevSpan.start,
+              prevSpan.start < prevSpan.end,
+            );
+            const prevPmEnd = proseMirrorPosOfFlatTextOffset(prevDoc, prevSpan.end, false);
+            const mappedStart = tr.mapping.mapResult(prevPmStart, 1);
+            const mappedEnd = tr.mapping.mapResult(prevPmEnd, -1);
+            if (
+              !mappedStart.deleted
+              && !mappedEnd.deleted
+              && mappedStart.pos <= mappedEnd.pos
+              && tr.doc.textBetween(mappedStart.pos, mappedEnd.pos, "\n", "\n") === prevSpan.text
+            ) {
+              const nextStart = flatTextOffsetOfProseMirrorPos(tr.doc, mappedStart.pos);
+              const nextEnd = Math.max(nextStart, flatTextOffsetOfProseMirrorPos(tr.doc, mappedEnd.pos));
+              mapped = { start: nextStart, end: nextEnd };
+            }
+          }
+          // Path C: Whole-document diff mapping when `y-prosemirror` dispatches a full-doc ReplaceStep.
+          if (!mapped) {
+            mapped = mapSpanAcrossWholeDocDiff(prevDoc.textContent, tr.doc.textContent, prevSpan);
+          }
+          activeDictationSpan = mapped
+            ? {
+                start: mapped.start,
+                end: mapped.end,
+                text: prevSpan.text,
+                ...(prevSpan.relStart ? { relStart: prevSpan.relStart } : {}),
+                ...(prevSpan.relEnd ? { relEnd: prevSpan.relEnd } : {}),
+              }
+            : null;
         }
         if (pendingTrusted && tr.docs.length > 0) {
           const nextSelFrom = tr.mapping.map(pendingTrusted.selFrom, 1);
@@ -706,9 +834,22 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             && flatTo <= activeDictationSpan.end
             && boundedReplaceStart >= activeDictationSpan.start
           ) {
-            activeDictationSpan = { start: activeDictationSpan.start, end: nextEnd };
+            const nextStart = activeDictationSpan.start;
+            activeDictationSpan = {
+              start: nextStart,
+              end: nextEnd,
+              text: tr.doc.textContent.slice(nextStart, nextEnd),
+            };
+            const viewRef = activeView;
+            queueMicrotask(() => captureDictationRelativePositions(viewRef));
           } else {
-            activeDictationSpan = { start: boundedReplaceStart, end: nextEnd };
+            activeDictationSpan = {
+              start: boundedReplaceStart,
+              end: nextEnd,
+              text: tr.doc.textContent.slice(boundedReplaceStart, nextEnd),
+            };
+            const viewRef = activeView;
+            queueMicrotask(() => captureDictationRelativePositions(viewRef));
           }
         } else if (
           endDictationOnTurnComplete
