@@ -13,6 +13,7 @@ import {
   parseShareShortLink,
   publicSharePath,
   resolvePageBlockIdForHash,
+  unifiedSharePath,
 } from "../dist/index.js";
 
 test("normalizePublicSlug cleans ASCII punctuation, diacritics, and length", () => {
@@ -69,6 +70,32 @@ test("canonicalPublicShareSegment prefers explicit custom slug over title deriva
   assert.equal(
     publicSharePath("channel", { publicId: id, publicSlug: "launch-log", title: "发布记录" }),
     `/f/launch-log-${id}`,
+  );
+});
+
+test("unifiedSharePath omits title/slug for unpublished items and uses canonical segment when published", () => {
+  const id = "k8x4m2n9q7p2";
+  // Unpublished NEVER leaks title or previously saved custom slug.
+  assert.equal(
+    unifiedSharePath("page", { publicId: id, publicSlug: "secret-roadmap", title: "Confidential Plan", published: false }),
+    `/p/${id}`,
+  );
+  assert.equal(
+    unifiedSharePath("channel", { publicId: id, publicSlug: "launch", title: "Launch War Room" }),
+    `/f/${id}`,
+  );
+  // Published respects custom slug, empty-string bare-ID lock, and Latin title derivation.
+  assert.equal(
+    unifiedSharePath("page", { publicId: id, publicSlug: null, title: "Roadmap 2026", published: true }),
+    `/p/roadmap-2026-${id}`,
+  );
+  assert.equal(
+    unifiedSharePath("page", { publicId: id, publicSlug: "", title: "Renamed Guide", published: true }),
+    `/p/${id}`,
+  );
+  assert.equal(
+    unifiedSharePath("channel", { publicId: id, publicSlug: "release-notes", title: "发布记录", published: true }),
+    `/f/release-notes-${id}`,
   );
 });
 

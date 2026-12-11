@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  publicSharePath, sanitizePageTitle, WEB_PROXY_ROUTES, type PublicPage,
+  sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES, type PublicPage,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
@@ -16,9 +16,9 @@ import {
   publicPageSummary,
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
-import { appHref, publicSiteUrl } from "@/lib/site-url";
+import { appHref, publicSiteUrl, shareSiteUrl } from "@/lib/site-url";
 import { PublicPageFaces } from "./public-page-live";
-import { OpenInAppLink, PublicPageOutline } from "./public-page-outline";
+import { OpenInAppLink, PublicPageOutline, ShareChildLink } from "./public-page-outline";
 
 export { publicPageSummary };
 
@@ -197,11 +197,25 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
         {page.children.length > 0 && (
           <nav className="public-page-children mt-10 flex flex-col gap-[6px] text-[15px] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-[2px]" aria-label="Pages below">
             {page.children.map((child) => {
-              const childHref = !signedIn && child.publicId
-                ? publicSharePath("page", { publicId: child.publicId, publicSlug: child.publicSlug, title: child.title })
-                : `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`;
+              if (child.publicId) {
+                const localPath = unifiedSharePath("page", {
+                  publicId: child.publicId,
+                  publicSlug: child.publicSlug,
+                  title: child.title,
+                  published: !signedIn,
+                });
+                return (
+                  <ShareChildLink
+                    key={child.pageId}
+                    canonicalHref={`${shareSiteUrl.origin}${localPath}`}
+                    localPath={localPath}
+                  >
+                    {child.title}
+                  </ShareChildLink>
+                );
+              }
               return (
-                <Link key={child.pageId} href={childHref}>
+                <Link key={child.pageId} href={`/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`}>
                   {child.title}
                 </Link>
               );
