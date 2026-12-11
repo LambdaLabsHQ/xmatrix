@@ -171,7 +171,7 @@ import { QuestionnaireMessage,questionnaireMetadata } from "./questionnaire-card
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import {
-  resolveBlockStreamView,
+  resolveBlockStreamProjection,
   resolveLocalBlockCommitBody,
 } from "./channel-block-stream-store";
 import { ChannelBlockStreamContext, useBlockLocalCommit, useBlockStreamEntry } from "./use-channel-live";
@@ -543,26 +543,29 @@ export const MessageRow = memo(function MessageRow({
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
   // Unified `block_stream_v1` monotonic lattice + channel-scoped local commit overlay.
-  const blockStreamEntry = useBlockStreamEntry(!liveEditActive ? message.messageId : undefined);
+  // Always subscribed unconditionally: local click/edit UI state MUST NEVER sever or
+  // blank the unidirectional stream projection (`DO -> ChannelBlockStreamStore -> Row`).
+  const blockStreamEntry = useBlockStreamEntry(message.messageId);
   const blockLocalCommit = useBlockLocalCommit(message.messageId);
-  const blockStreamView = resolveBlockStreamView(blockStreamEntry, message.entityVersion);
-  const blockStreamHandoffBody = !blockStreamView
-    && blockStreamEntry?.status === "persisted"
-    && blockStreamEntry.body.length > 0
-    && message.body.length === 0
-    ? blockStreamEntry.body
-    : undefined;
+  const blockStreamProjection = resolveBlockStreamProjection(blockStreamEntry, message);
+  const blockStreamView = blockStreamProjection.view;
+  const persistedStreamOverlayBody = blockStreamProjection.persistedOverlayBody;
   const optimisticCrdtBody = resolveLocalBlockCommitBody(blockLocalCommit, message);
   const rawMessageBody = blockStreamView?.text
-    ?? blockStreamHandoffBody
+    ?? persistedStreamOverlayBody
     ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
     ?? optimisticCrdtBody
     ?? message.body;
   const unifiedStream = useSmoothStreamState(
-    !liveEditActive ? rawMessageBody : undefined,
+    rawMessageBody,
     Boolean(blockStreamView?.streaming),
   );
+  const isActivelyStreaming = writing || blockStreamProjection.streaming || unifiedStream.advancing;
   const messageBody = unifiedStream.text ?? rawMessageBody;
+  const committedDisplayBody = normalizeMessageBodyForDisplay(
+    persistedStreamOverlayBody ?? optimisticCrdtBody ?? message.body,
+    message.senderKind,
+  );
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -839,26 +842,28 @@ export const MessageRow = memo(function MessageRow({
   }
 
   const openLiveEditAt = (caret: LiveBlockCaretTarget) => {
-    if (!message.messageId) return;
-    // Unclosed AI stream previews (`blockStreamView?.streaming === true`) are strictly
-    // display-only projections and MUST NEVER seed the Human editor as initialBody/dirty text.
-    const persistedStreamView = blockStreamView && !blockStreamView.streaming ? blockStreamView : undefined;
+    // Clicking an actively streaming block MUST NEVER interrupt the stream or open an
+    // editor with empty/stale `message.body`.
+    if (!message.messageId || isActivelyStreaming) return;
+    // Only persisted DO overlays or remote human drafts seed the editor; unclosed AI
+    // stream previews are display-only projections and never reach this path.
+    const authoritativePersistedBody = persistedStreamOverlayBody;
     const authoritativeSeedRaw =
-      persistedStreamView?.text
-      ?? blockStreamHandoffBody
-      ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+      authoritativePersistedBody
+      ?? (remoteEditDraft ? remoteEditDraft.draft.body : undefined)
       ?? optimisticCrdtBody
       ?? message.body;
     const editSeedBody = normalizeMessageBodyForDisplay(authoritativeSeedRaw, message.senderKind);
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || persistedStreamView !== undefined),
+      Boolean(remoteEditDraft || authoritativePersistedBody !== undefined),
       editSeedBody !== message.body,
     );
+    const seedBaselineBody = authoritativePersistedBody !== undefined ? editSeedBody : message.body;
     onRequestLiveEdit?.(
       message.messageId,
       caret,
       seedFromDisplay ? editSeedBody : undefined,
-      seedFromDisplay ? message.body : undefined,
+      seedFromDisplay ? seedBaselineBody : undefined,
     );
   };
 
@@ -1219,6 +1224,7 @@ export const MessageRow = memo(function MessageRow({
     && !inPageMargin
     && !recalled
     && !isOutboundPending
+    && !isActivelyStreaming
     && !hasCardBody
     && !workActivity
     && !message.isEvent
@@ -1230,8 +1236,11 @@ export const MessageRow = memo(function MessageRow({
     && message.messageId,
   );
   const editorChunkReady = useLiveBlockEditorReady();
+  const wasEditingRef = useRef(false);
   // Once a block is already open in edit mode, never forcibly unmount the editor
   // because an Agent attached liveWork/activity or an outbound pending flag flickered.
+  // Conversely, an actively streaming block that was NOT already open in edit mode
+  // MUST stay on the Read streaming projection rather than mounting an empty/stale editor.
   // Never unmount Read mode into a collapsed loading stub while the editor chunk loads
   // (proved in `channel_edit_surface_mode`).
   const editRequested = Boolean(
@@ -1241,7 +1250,8 @@ export const MessageRow = memo(function MessageRow({
     && !recalled
     && !hasCardBody
     && !message.isEvent
-    && message.messageId,
+    && message.messageId
+    && (!isActivelyStreaming || wasEditingRef.current),
   );
   useEffect(() => {
     if (editRequested && !editorChunkReady) {
@@ -1249,10 +1259,17 @@ export const MessageRow = memo(function MessageRow({
     }
   }, [editRequested, editorChunkReady]);
   const editing = channelEditSurfaceMode(editRequested, editorChunkReady) === "edit";
+  wasEditingRef.current = editing;
+  useEffect(() => {
+    if (liveEditActive && !editing && isActivelyStreaming && message.messageId) {
+      onCancelLiveEdit?.(message.messageId);
+    }
+  }, [editing, isActivelyStreaming, liveEditActive, message.messageId, onCancelLiveEdit]);
   const canEditMessage = canCoEditBlock;
   const canRecallMessage = Boolean(
     !recalled
     && !isOutboundPending
+    && !isActivelyStreaming
     && message.messageId
     && (message.own || canCoEditBlock),
   );
@@ -1641,7 +1658,6 @@ export const MessageRow = memo(function MessageRow({
     return undefined;
   }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
-  const isActivelyStreaming = writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing;
   const richMessageBody = hasCardBody
     ? ""
     : parsedReductionRequest
@@ -2007,7 +2023,7 @@ export const MessageRow = memo(function MessageRow({
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
               blockId={message.messageId}
-              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? displayBody}
+              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? committedDisplayBody}
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
@@ -2027,7 +2043,9 @@ export const MessageRow = memo(function MessageRow({
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
-                    ...(typeof message.entityVersion === "number" ? { expectedEntityVersion: message.entityVersion } : {}),
+                    ...(typeof blockStreamProjection.authoritativeEntityVersion === "number"
+                      ? { expectedEntityVersion: blockStreamProjection.authoritativeEntityVersion }
+                      : {}),
                     onAttachAttachments: (attachments) => Promise.resolve(
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
                     ).then(() => undefined),
@@ -2066,7 +2084,7 @@ export const MessageRow = memo(function MessageRow({
                   }
                 } else if (
                   (trimmed || hasEditAttachments) && (
-                    trimmed !== (optimisticCrdtBody ?? displayBody)
+                    trimmed !== (optimisticCrdtBody ?? committedDisplayBody)
                     || meta.notifyAgents === true
                     || hasEditAttachments
                     || hasEditSelections
