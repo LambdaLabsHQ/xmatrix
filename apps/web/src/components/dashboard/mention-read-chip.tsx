@@ -388,7 +388,7 @@ function pendingSummonFace(mention: AutoLaunchMention, index: MentionReadIndex |
   if (mention.tags.harness) {
     return { kind: "agent", name: mention.tags.harness, harness: mention.tags.harness };
   }
-  const head = (mention.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0] ?? "").replace(/[?？]$/u, "");
+  const head = (mention.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0] ?? "").replace(/\?$/u, "");
   const lower = head.toLowerCase();
   if (lower) {
     const matched = index?.byToken.get(lower);

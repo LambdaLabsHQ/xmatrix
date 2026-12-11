@@ -9,7 +9,7 @@ import { hasReuseSugarSuffix, isAutoLaunchSummonText, isConditionSummonText, par
 
 function autoMentionHeadEnd(mention: { start: number; end: number; text: string; conditions: readonly { end: number }[] }): number {
   if (isConditionSummonText(mention.text)) return mention.conditions[0]?.end ?? mention.end;
-  return mention.start + (/^[@＠]auto[?？]/iu.test(mention.text) ? 6 : 5);
+  return mention.start + (/^[@＠]auto\?/iu.test(mention.text) ? 6 : 5);
 }
 
 /** A capability invocation and an explicitly selected location are different

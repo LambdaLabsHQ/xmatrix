@@ -17,7 +17,7 @@ import {
   SYSTEM_ANNOTATION_AUTHOR,
 } from "../dist/index.js";
 
-test("@auto? and @<harness>? (ASCII and fullwidth ？) desugar to canonical reuse:idle parameter", () => {
+test("@auto? and @<harness>? (ASCII ? only) desugar to canonical reuse:idle parameter", () => {
   const autoQ = parseAutoLaunchMentions("@auto? repo:LambdaLabsHQ/xmatrix 帮忙查一下");
   assert.equal(autoQ.length, 1);
   assert.equal(autoQ[0].text, "@auto? repo:LambdaLabsHQ/xmatrix");
@@ -26,12 +26,17 @@ test("@auto? and @<harness>? (ASCII and fullwidth ？) desugar to canonical reus
   assert.equal(autoQ[0].error, undefined);
   assert.equal(launchReusePolicy(autoQ[0].tags), "idle");
 
-  const claudeFullwidth = parseAutoLaunchMentions("请 @claude？ 看看这个 PR");
-  assert.equal(claudeFullwidth.length, 1);
-  assert.equal(claudeFullwidth[0].text, "@claude？");
-  assert.equal(claudeFullwidth[0].tags.harness, "claude");
-  assert.equal(claudeFullwidth[0].tags.reuse, "idle");
-  assert.equal(claudeFullwidth[0].error, undefined);
+  const claudeAscii = parseAutoLaunchMentions("请 @claude? 看看这个 PR");
+  assert.equal(claudeAscii.length, 1);
+  assert.equal(claudeAscii[0].text, "@claude?");
+  assert.equal(claudeAscii[0].tags.harness, "claude");
+  assert.equal(claudeAscii[0].tags.reuse, "idle");
+  assert.equal(claudeAscii[0].error, undefined);
+
+  // Fullwidth Chinese question mark `？` is ordinary punctuation, not reuse sugar.
+  assert.equal(parseAutoLaunchMentions("要不要叫 @claude？").length, 0);
+  assert.equal(hasReuseSugarSuffix("@claude？"), false);
+  assert.equal(isAutoLaunchSummonText("@auto？"), false);
 
   const explicitAny = parseAutoLaunchMentions("@codex reuse:any model:gpt-5.4");
   assert.equal(explicitAny.length, 1);
@@ -52,15 +57,14 @@ test("@auto? and @<harness>? (ASCII and fullwidth ？) desugar to canonical reus
   assert.match(invalid[0].error ?? "", /idle or any/i);
 
   assert.equal(hasReuseSugarSuffix("@auto?"), true);
-  assert.equal(hasReuseSugarSuffix("@claude？"), true);
+  assert.equal(hasReuseSugarSuffix("@claude?"), true);
   assert.equal(hasReuseSugarSuffix("@claude"), false);
   assert.equal(isAutoLaunchSummonText("@auto?"), true);
-  assert.equal(isAutoLaunchSummonText("@auto？"), true);
   assert.equal(formatAutoLaunchMention({ harness: "claude", reuse: "idle" }, true), "@claude reuse:idle");
 });
 
 test("deriveHarnessInvocationSelections and selectionLaunchConditions preserve ? sugar and reuse:idle", async () => {
-  const body = "@auto? repo:LambdaLabsHQ/xmatrix and @claude？ model:opus";
+  const body = "@auto? repo:LambdaLabsHQ/xmatrix and @claude? model:opus";
   const source = {
     spaceId: "space-1",
     body,
@@ -71,7 +75,7 @@ test("deriveHarnessInvocationSelections and selectionLaunchConditions preserve ?
   assert.equal(derived.selections.length, 2);
   assert.equal(derived.selections[0].text, "@auto?");
   assert.equal(derived.selections[0].target.kind, "auto");
-  assert.equal(derived.selections[1].text, "@claude？");
+  assert.equal(derived.selections[1].text, "@claude?");
   assert.deepEqual(derived.selections[1].target, { kind: "capability", harness: "claude" });
 
   const cond0 = selectionLaunchConditions(body, derived.selections[0]);
@@ -87,7 +91,7 @@ test("deriveHarnessInvocationSelections and selectionLaunchConditions preserve ?
   const summons = summonMentions(body);
   assert.deepEqual(
     summons.map((s) => s.text),
-    ["@auto? repo:LambdaLabsHQ/xmatrix", "@claude？ model:opus"],
+    ["@auto? repo:LambdaLabsHQ/xmatrix", "@claude? model:opus"],
   );
 
   const shouts = parseHarnessCapabilityMentions("ask @antigravity? and @codex:1");

@@ -346,16 +346,21 @@
   },
   {
     "rule": "launch.address.v1",
-    "body": "请 @claude？ 看看这个问题",
+    "body": "请 @claude? 看看这个问题",
     "matches": [
       {
         "start": 2,
         "end": 10,
         "arguments": {
           "name": "claude",
-          "reuse": "？"
+          "reuse": "?"
         }
       }
     ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "要不要叫 @claude？",
+    "matches": []
   }
 ]

@@ -642,7 +642,7 @@
     "action": "[a-z_]{1,100}",
     "connector-target": "[^\\s]*",
     "launch-name": "[a-zA-Z][a-zA-Z0-9_-]{0,79}",
-    "reuse-suffix": "[?\uff1f]"
+    "reuse-suffix": "\\?"
   },
   "launchFields": [
     "repo",

@@ -93,14 +93,14 @@ export function existingInstanceMentionScanner(): RegExp {
   return new RegExp(`${MENTION_OPEN}[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d*)(?![\\w-])`, "giu");
 }
 
-/** Bare `@codex` is an abstract capability shout; trailing `?`/`？` is syntactic
+/** Bare `@codex` is an abstract capability shout; trailing ASCII `?` is syntactic
  * sugar for `reuse:idle`. Instance ordinals and `:new`/`:once`/`:reborn`/`:handoff`
  * keep their existing grammar. */
 export function parseHarnessCapabilityMentions(body: string): Array<{
   harness: string; start: number; end: number; text: string; reuse?: "idle";
 }> {
   const mentions: Array<{ harness: string; start: number; end: number; text: string; reuse?: "idle" }> = [];
-  const scanner = new RegExp(`${MENTION_OPEN}([@＠])([a-zA-Z][a-zA-Z0-9_-]{0,79})([?？])?(?=[\\s\\]})(]|$)`, "gu");
+  const scanner = new RegExp(`${MENTION_OPEN}([@＠])([a-zA-Z][a-zA-Z0-9_-]{0,79})(\\?)?(?=[\\s\\]})(]|$)`, "gu");
   for (const match of body.matchAll(scanner)) {
     const at = match[1]!;
     const name = match[2]!;

@@ -13,9 +13,9 @@ export const AUTO_LAUNCH_FIELDS = INTERACTION_LAUNCH_FIELDS as readonly AutoLaun
 export type AutoLaunchTags = Partial<Record<AutoLaunchField, string>>;
 export const RETIRED_AGENT_LAUNCH_NOTICE = "The :new and :once launch suffixes are retired. Address the Agent with @auto repo:owner/repo.";
 
-/** True when a mention token ends with the `?` / `？` reuse syntactic sugar (`@auto?`, `@claude？`). */
+/** True when a mention token ends with the ASCII `?` reuse syntactic sugar (`@auto?`, `@claude?`). */
 export function hasReuseSugarSuffix(text: string): boolean {
-  return /[?？]$/u.test(text);
+  return /\?$/u.test(text);
 }
 
 /** Canonical reuse policy (`idle` or `any`) from parsed launch tags, if requested. */
@@ -266,7 +266,7 @@ export function isConditionSummonText(text: string): boolean {
 
 /** Whether a summon lets Jev choose the harness: `@auto …`, `@auto? …` or `@machine:…`. */
 export function isAutoLaunchSummonText(text: string): boolean {
-  return /^[@＠]auto[?？]?(?![a-zA-Z0-9_-])/iu.test(text) || isConditionSummonText(text);
+  return /^[@＠]auto\??(?=\s|\(|$)/iu.test(text) || isConditionSummonText(text);
 }
 
 /**
