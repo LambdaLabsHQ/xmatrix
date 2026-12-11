@@ -20,7 +20,12 @@
 import { Plugin, PluginKey, TextSelection, type Command, type Transaction } from "prosemirror-state";
 import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
-import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import {
+  absolutePositionToRelativePosition,
+  relativePositionToAbsolutePosition,
+  ySyncPluginKey,
+  yUndoPluginKey,
+} from "y-prosemirror";
 import { ifcResolveAnchorDecision } from "@xmatrix/core-mbt";
 import {
   listScopedStorageKeys,
@@ -293,9 +298,119 @@ export interface TcbGuardCallbacks {
 interface PendingTrustedNativeInput {
   readonly inputType: string;
   readonly data: string | null;
+  readonly isComposing: boolean;
+  readonly hasExplicitRange: boolean;
+  readonly fromKeydown: boolean;
   readonly preEditText: string;
   readonly selFrom: number;
   readonly selTo: number;
+}
+
+/**
+ * Resolve the ProseMirror `[from, to]` range targeted by a trusted `beforeinput`
+ * event. iOS/macOS Dictation, autocorrect, and predictive replacement commonly
+ * fire `inputType: "insertText"` with a collapsed `view.state.selection` while
+ * naming the real replaced span in `event.getTargetRanges()`.
+ */
+function resolveBeforeInputProseMirrorRange(
+  view: EditorView,
+  event: InputEvent,
+): { readonly from: number; readonly to: number; readonly hasExplicitRange: boolean } {
+  const fallbackFrom = view.state.selection.from;
+  const fallbackTo = view.state.selection.to;
+  if (typeof event.getTargetRanges === "function") {
+    try {
+      const ranges = event.getTargetRanges();
+      const first = ranges && ranges.length > 0 ? ranges[0] : null;
+      if (first && view.dom.contains(first.startContainer) && view.dom.contains(first.endContainer)) {
+        const startPos = view.posAtDOM(first.startContainer, first.startOffset);
+        const endPos = view.posAtDOM(first.endContainer, first.endOffset);
+        return {
+          from: Math.min(startPos, endPos),
+          to: Math.max(startPos, endPos),
+          hasExplicitRange: true,
+        };
+      }
+    } catch {
+      // Fall back to EditorState selection if the StaticRange cannot be mapped cleanly.
+    }
+  }
+  return { from: fallbackFrom, to: fallbackTo, hasExplicitRange: false };
+}
+
+/**
+ * Bounded fallback for iOS WebKit Dictation hypothesis updates that fire
+ * `beforeinput(inputType: "insertText")` with `isComposing: false` and an
+ * empty or collapsed `getTargetRanges()`, while legitimately replacing only
+ * the active dictation session span `[minReplaceStart, flatTo]` immediately
+ * before the caret with `data`.
+ *
+ * Pre-existing text before `minReplaceStart` (or outside an explicit
+ * non-collapsed browser `targetRange`) is NEVER eligible for replacement.
+ * Inside the active dictation session span itself, complete re-recognitions
+ * (including shortening to a completely different single character such as
+ * `"还发现"` -> `"嗨"`) are allowed as long as all text outside
+ * `[replaceStart, flatTo]` is preserved verbatim.
+ */
+function matchBoundedDictationReplacementStart(
+  preEditText: string,
+  flatFrom: number,
+  flatTo: number,
+  minReplaceStart: number,
+  data: string,
+  observed: string,
+): number | null {
+  if (data.length === 0 || flatFrom !== flatTo) return null;
+  if (minReplaceStart < 0 || minReplaceStart >= flatFrom) return null;
+  const tail = preEditText.slice(flatTo);
+  if (!observed.endsWith(tail)) return null;
+  const headObserved = observed.slice(0, observed.length - tail.length);
+  if (!headObserved.endsWith(data)) return null;
+  const replaceStart = headObserved.length - data.length;
+  if (replaceStart < minReplaceStart || replaceStart >= flatFrom) return null;
+  if (headObserved.slice(0, replaceStart) !== preEditText.slice(0, replaceStart)) return null;
+  return replaceStart;
+}
+
+/**
+ * Fallback span mapper when `y-prosemirror` represents a remote Yjs edit as a
+ * whole-document ProseMirror replacement step: computes the single changed
+ * `[lcp, prevText.length - lcs]` region and shifts `span` iff the remote edit
+ * did not touch inside `[span.start, span.end]`.
+ */
+function mapSpanAcrossWholeDocDiff(
+  prevText: string,
+  nextText: string,
+  span: { readonly start: number; readonly end: number; readonly text: string },
+): { readonly start: number; readonly end: number } | null {
+  const minLen = Math.min(prevText.length, nextText.length);
+  let lcp = 0;
+  while (lcp < minLen && prevText.charCodeAt(lcp) === nextText.charCodeAt(lcp)) {
+    lcp += 1;
+  }
+  let lcs = 0;
+  const maxLcs = minLen - lcp;
+  while (
+    lcs < maxLcs
+    && prevText.charCodeAt(prevText.length - 1 - lcs) === nextText.charCodeAt(nextText.length - 1 - lcs)
+  ) {
+    lcs += 1;
+  }
+  const prevChangeEnd = prevText.length - lcs;
+  const delta = nextText.length - prevText.length;
+  if (span.end <= lcp) {
+    return nextText.slice(span.start, span.end) === span.text
+      ? { start: span.start, end: span.end }
+      : null;
+  }
+  if (span.start >= prevChangeEnd) {
+    const nextStart = span.start + delta;
+    const nextEnd = span.end + delta;
+    return nextStart >= 0 && nextText.slice(nextStart, nextEnd) === span.text
+      ? { start: nextStart, end: nextEnd }
+      : null;
+  }
+  return null;
 }
 
 /**
@@ -315,6 +430,49 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
   let trustedSyncEventDepth = 0;
   let beforeInputConsumedInTurn = false;
   let activeView: EditorView | null = null;
+  // Tracks the contiguous flat text span written during an ongoing non-keydown
+  // dictation turn sequence (`start..end`), so WebKit collapsed/empty `getTargetRanges()`
+  // updates can replace ONLY text produced by this dictation session and NEVER
+  // pre-existing text before it. Cleared on keydown typing, compositionend, blur, or tamper.
+  let activeDictationSpan: {
+    start: number;
+    end: number;
+    text: string;
+    relStart?: unknown;
+    relEnd?: unknown;
+  } | null = null;
+  let endDictationOnTurnComplete = false;
+  let sawPlainKeydownInTurn = false;
+
+  const captureDictationRelativePositions = (view: EditorView | null) => {
+    if (!view || view.isDestroyed || !activeDictationSpan) return;
+    const ySyncState = ySyncPluginKey.getState(view.state) as
+      | { binding?: { type: unknown; mapping: Map<unknown, unknown> } }
+      | undefined;
+    const binding = ySyncState?.binding;
+    if (!binding) return;
+    try {
+      const pmStart = proseMirrorPosOfFlatTextOffset(
+        view.state.doc,
+        activeDictationSpan.start,
+        activeDictationSpan.start < activeDictationSpan.end,
+      );
+      const pmEnd = proseMirrorPosOfFlatTextOffset(view.state.doc, activeDictationSpan.end, false);
+      const relStart = absolutePositionToRelativePosition(
+        pmStart,
+        binding.type as Parameters<typeof absolutePositionToRelativePosition>[1],
+        binding.mapping as Parameters<typeof absolutePositionToRelativePosition>[2],
+      );
+      const relEnd = absolutePositionToRelativePosition(
+        pmEnd,
+        binding.type as Parameters<typeof absolutePositionToRelativePosition>[1],
+        binding.mapping as Parameters<typeof absolutePositionToRelativePosition>[2],
+      );
+      activeDictationSpan = { ...activeDictationSpan, relStart, relEnd };
+    } catch {
+      // Relative position capture is best-effort; whole-doc diff fallback handles non-Yjs / unmapped ticks.
+    }
+  };
 
   // Use macrotask `setTimeout(..., 0)` (NEVER `Promise.resolve().then(...)`) so the
   // trusted browser envelope stays alive through DOM mutation and ProseMirror's
@@ -327,8 +485,13 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     pendingClearTimer = setTimeout(() => {
       pendingClearTimer = null;
       beforeInputConsumedInTurn = false;
+      if (endDictationOnTurnComplete) {
+        endDictationOnTurnComplete = false;
+        activeDictationSpan = null;
+      }
       if (pendingTrusted === captured && trustedSyncEventDepth === 0) {
         pendingTrusted = null;
+        sawPlainKeydownInTurn = false;
       }
     }, 0);
   };
@@ -338,19 +501,62 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     beforeInputConsumedInTurn = false;
     const ie = event as InputEvent;
     const view = activeView;
+    const liveView = view && !view.isDestroyed ? view : null;
+    const range = liveView
+      ? resolveBeforeInputProseMirrorRange(liveView, ie)
+      : { from: 1, to: 1, hasExplicitRange: false };
+    const inputType = ie.inputType ?? "insertText";
+    const fromKeydown = sawPlainKeydownInTurn || trustedSyncEventDepth > 0;
+    sawPlainKeydownInTurn = false;
+    if (
+      fromKeydown
+      || (inputType !== "insertText" && inputType !== "insertReplacementText" && inputType !== "insertCompositionText")
+    ) {
+      activeDictationSpan = null;
+    }
     const captured: PendingTrustedNativeInput = {
-      inputType: ie.inputType ?? "insertText",
+      inputType,
       data: ie.data ?? null,
-      preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
-      selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
-      selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
+      isComposing: Boolean(ie.isComposing),
+      hasExplicitRange: range.hasExplicitRange,
+      fromKeydown,
+      preEditText: liveView ? liveView.state.doc.textContent : "",
+      selFrom: range.from,
+      selTo: range.to,
     };
     pendingTrusted = captured;
     schedulePendingClear(captured);
   };
 
+  const onBlurResetDictation = () => {
+    activeDictationSpan = null;
+    endDictationOnTurnComplete = false;
+  };
+
   const onTrustedEvent = (event: Event) => {
     if (!event.isTrusted) return;
+    if (event.type === "keydown") {
+      const ke = event as KeyboardEvent;
+      if (!ke.isComposing && ke.key !== "Process") {
+        sawPlainKeydownInTurn = true;
+        setTimeout(() => {
+          sawPlainKeydownInTurn = false;
+        }, 0);
+      }
+    }
+    if (event.type === "compositionend") {
+      endDictationOnTurnComplete = true;
+      if (!pendingTrusted) {
+        // Composition already committed before `compositionend`: close dictation session on macrotask
+        // (and immediately if no pending transaction is expected).
+        setTimeout(() => {
+          if (endDictationOnTurnComplete) {
+            endDictationOnTurnComplete = false;
+            activeDictationSpan = null;
+          }
+        }, 0);
+      }
+    }
     // If the `beforeinput` for this exact browser input turn ALREADY produced and applied
     // its ProseMirror transaction, do NOT re-open `pendingTrusted` on the trailing `input`
     // event — otherwise a rogue `input` listener mutating DOM would bypass the tamper gate!
@@ -365,6 +571,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         data: "data" in event && typeof (event as InputEvent).data === "string"
           ? (event as InputEvent).data
           : null,
+        isComposing: "isComposing" in event
+          ? Boolean((event as InputEvent).isComposing)
+          : event.type === "compositionupdate",
+        hasExplicitRange: false,
+        fromKeydown: event.type === "keydown" || trustedSyncEventDepth > 0,
         preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
         selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
         selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
@@ -382,6 +593,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       activeView = editorView;
       const dom = editorView.dom;
       dom.addEventListener("beforeinput", onBeforeInput, true);
+      dom.addEventListener("blur", onBlurResetDictation, true);
       const otherNativeEvents = [
         "input",
         "paste",
@@ -395,6 +607,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         dom.addEventListener(evt, onTrustedEvent, true);
       }
       return {
+        update(view) {
+          if (activeDictationSpan && !activeDictationSpan.relStart) {
+            captureDictationRelativePositions(view);
+          }
+        },
         destroy() {
           if (pendingClearTimer !== null) {
             clearTimeout(pendingClearTimer);
@@ -402,9 +619,13 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           }
           activeView = null;
           pendingTrusted = null;
+          activeDictationSpan = null;
+          endDictationOnTurnComplete = false;
+          sawPlainKeydownInTurn = false;
           trustedSyncEventDepth = 0;
           beforeInputConsumedInTurn = false;
           dom.removeEventListener("beforeinput", onBeforeInput, true);
+          dom.removeEventListener("blur", onBlurResetDictation, true);
           for (const evt of otherNativeEvents) {
             dom.removeEventListener(evt, onTrustedEvent, true);
           }
@@ -431,6 +652,83 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       // 2. Authorized Yjs CRDT synchronization or Yjs undo/redo via imported PluginKey objects
       const ySyncMeta = tr.getMeta(ySyncPluginKey);
       if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) {
+        if (activeDictationSpan && tr.docs.length > 0) {
+          const prevDoc = tr.docs[0];
+          const prevSpan = activeDictationSpan;
+          let mapped: { readonly start: number; readonly end: number } | null = null;
+          // Path A: Exact Yjs RelativePosition resolution when `y-prosemirror` binding is live.
+          const ySyncState = ySyncPluginKey.getState(state) as
+            | { doc?: unknown; type?: unknown; binding?: { mapping: Map<unknown, unknown> } }
+            | undefined;
+          if (
+            prevSpan.relStart
+            && prevSpan.relEnd
+            && ySyncState?.doc
+            && ySyncState.type
+            && ySyncState.binding
+          ) {
+            try {
+              const absStart = relativePositionToAbsolutePosition(
+                ySyncState.doc as Parameters<typeof relativePositionToAbsolutePosition>[0],
+                ySyncState.type as Parameters<typeof relativePositionToAbsolutePosition>[1],
+                prevSpan.relStart as Parameters<typeof relativePositionToAbsolutePosition>[2],
+                ySyncState.binding.mapping as Parameters<typeof relativePositionToAbsolutePosition>[3],
+              );
+              const absEnd = relativePositionToAbsolutePosition(
+                ySyncState.doc as Parameters<typeof relativePositionToAbsolutePosition>[0],
+                ySyncState.type as Parameters<typeof relativePositionToAbsolutePosition>[1],
+                prevSpan.relEnd as Parameters<typeof relativePositionToAbsolutePosition>[2],
+                ySyncState.binding.mapping as Parameters<typeof relativePositionToAbsolutePosition>[3],
+              );
+              if (
+                absStart !== null
+                && absEnd !== null
+                && absStart <= absEnd
+                && tr.doc.textBetween(absStart, absEnd, "\n", "\n") === prevSpan.text
+              ) {
+                const nextStart = flatTextOffsetOfProseMirrorPos(tr.doc, absStart);
+                const nextEnd = Math.max(nextStart, flatTextOffsetOfProseMirrorPos(tr.doc, absEnd));
+                mapped = { start: nextStart, end: nextEnd };
+              }
+            } catch {
+              mapped = null;
+            }
+          }
+          // Path B: Fine-grained ProseMirror step mapping.
+          if (!mapped) {
+            const prevPmStart = proseMirrorPosOfFlatTextOffset(
+              prevDoc,
+              prevSpan.start,
+              prevSpan.start < prevSpan.end,
+            );
+            const prevPmEnd = proseMirrorPosOfFlatTextOffset(prevDoc, prevSpan.end, false);
+            const mappedStart = tr.mapping.mapResult(prevPmStart, 1);
+            const mappedEnd = tr.mapping.mapResult(prevPmEnd, -1);
+            if (
+              !mappedStart.deleted
+              && !mappedEnd.deleted
+              && mappedStart.pos <= mappedEnd.pos
+              && tr.doc.textBetween(mappedStart.pos, mappedEnd.pos, "\n", "\n") === prevSpan.text
+            ) {
+              const nextStart = flatTextOffsetOfProseMirrorPos(tr.doc, mappedStart.pos);
+              const nextEnd = Math.max(nextStart, flatTextOffsetOfProseMirrorPos(tr.doc, mappedEnd.pos));
+              mapped = { start: nextStart, end: nextEnd };
+            }
+          }
+          // Path C: Whole-document diff mapping when `y-prosemirror` dispatches a full-doc ReplaceStep.
+          if (!mapped) {
+            mapped = mapSpanAcrossWholeDocDiff(prevDoc.textContent, tr.doc.textContent, prevSpan);
+          }
+          activeDictationSpan = mapped
+            ? {
+                start: mapped.start,
+                end: mapped.end,
+                text: prevSpan.text,
+                ...(prevSpan.relStart ? { relStart: prevSpan.relStart } : {}),
+                ...(prevSpan.relEnd ? { relEnd: prevSpan.relEnd } : {}),
+              }
+            : null;
+        }
         if (pendingTrusted && tr.docs.length > 0) {
           const nextSelFrom = tr.mapping.map(pendingTrusted.selFrom, 1);
           const nextSelTo = Math.max(nextSelFrom, tr.mapping.map(pendingTrusted.selTo, -1));
@@ -457,7 +755,9 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         );
         // Guard against mid-input DOM tamper on single-line `insertText` DOMObserver flushes
         // (e.g., if rogue script replaced paragraph text during an insertText turn), while
-        // permitting legitimate ProseMirror `inputRules` transforms triggered by real typing.
+        // permitting ProseMirror `inputRules`, browser-specified `getTargetRanges()`, and
+        // replacements strictly bounded to the active dictation session span (NEVER trusting
+        // ProseMirror's lingering `activeView.composing` flag to skip out-of-range checks).
         if (
           !isInputRuleTr
           && trusted
@@ -473,11 +773,41 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             trusted.preEditText.slice(0, flatFrom)
             + trusted.data
             + trusted.preEditText.slice(flatTo);
-          if (tr.doc.textContent !== expected) {
+          // Only allow bounded dictation-span fallback when the browser did NOT supply an
+          // explicit non-collapsed targetRange AND the caret sits at the end of the active
+          // dictation session span. Pre-existing text outside the session is never replaceable.
+          const canUseSessionFallback =
+            !(trusted.hasExplicitRange && flatFrom < flatTo)
+            && flatFrom === flatTo
+            && activeDictationSpan !== null
+            && activeDictationSpan.end === flatTo;
+          let boundedReplaceStart: number | null = null;
+          if (tr.doc.textContent === expected) {
+            boundedReplaceStart = flatFrom;
+          } else if (canUseSessionFallback && activeDictationSpan) {
+            const sessionExpected =
+              trusted.preEditText.slice(0, activeDictationSpan.start)
+              + trusted.data
+              + trusted.preEditText.slice(flatTo);
+            if (trusted.isComposing && tr.doc.textContent === sessionExpected) {
+              boundedReplaceStart = activeDictationSpan.start;
+            } else {
+              boundedReplaceStart = matchBoundedDictationReplacementStart(
+                trusted.preEditText,
+                flatFrom,
+                flatTo,
+                activeDictationSpan.start,
+                trusted.data,
+                tr.doc.textContent,
+              );
+            }
+          }
+          if (boundedReplaceStart === null) {
             callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
             const pendingToken = tracker?.getPendingInsertToken() ?? undefined;
             pendingTrusted = null;
             trustedSyncEventDepth = 0;
+            activeDictationSpan = null;
             const viewRef = activeView;
             const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
             const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, viewRef.state.doc.content.size));
@@ -494,6 +824,39 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             });
             return false;
           }
+          const nextEnd = boundedReplaceStart + trusted.data.length;
+          if (trusted.fromKeydown || endDictationOnTurnComplete) {
+            activeDictationSpan = null;
+            endDictationOnTurnComplete = false;
+          } else if (
+            activeDictationSpan !== null
+            && flatFrom >= activeDictationSpan.start
+            && flatTo <= activeDictationSpan.end
+            && boundedReplaceStart >= activeDictationSpan.start
+          ) {
+            const nextStart = activeDictationSpan.start;
+            activeDictationSpan = {
+              start: nextStart,
+              end: nextEnd,
+              text: tr.doc.textContent.slice(nextStart, nextEnd),
+            };
+            const viewRef = activeView;
+            queueMicrotask(() => captureDictationRelativePositions(viewRef));
+          } else {
+            activeDictationSpan = {
+              start: boundedReplaceStart,
+              end: nextEnd,
+              text: tr.doc.textContent.slice(boundedReplaceStart, nextEnd),
+            };
+            const viewRef = activeView;
+            queueMicrotask(() => captureDictationRelativePositions(viewRef));
+          }
+        } else if (
+          endDictationOnTurnComplete
+          || (trusted && (trusted.fromKeydown || (trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText")))
+        ) {
+          activeDictationSpan = null;
+          endDictationOnTurnComplete = false;
         }
         // Tag this verified native browser transaction with the exact active input / IME
         // session identity so `markTransactionApplied(tr)` NEVER mistakes unrelated
@@ -1446,21 +1809,45 @@ export function attachTcbDomInputEnvelope(
     },
   });
 
+  function domRangeToFlatOffsets(
+    range: Pick<StaticRange, "startContainer" | "startOffset" | "endContainer" | "endOffset">,
+    textLength: number,
+  ): { from: number; to: number } | null {
+    if (!dom.ownerDocument || !dom.contains(range.startContainer) || !dom.contains(range.endContainer)) {
+      return null;
+    }
+    const pre = dom.ownerDocument.createRange();
+    pre.selectNodeContents(dom);
+    pre.setEnd(range.startContainer, range.startOffset);
+    const from = Math.min(pre.toString().length, textLength);
+    const preEnd = dom.ownerDocument.createRange();
+    preEnd.selectNodeContents(dom);
+    preEnd.setEnd(range.endContainer, range.endOffset);
+    const to = Math.min(preEnd.toString().length, textLength);
+    return { from: Math.min(from, to), to: Math.max(from, to) };
+  }
+
   function currentSelectionOffsets(): { from: number; to: number } {
     const text = callbacks.readAuthoritativeText();
     const sel = dom.ownerDocument?.defaultView?.getSelection?.();
     if (!sel || sel.rangeCount === 0) return { from: text.length, to: text.length };
-    const range = sel.getRangeAt(0);
-    if (!dom.contains(range.startContainer)) return { from: text.length, to: text.length };
-    const pre = dom.ownerDocument.createRange();
-    pre.selectNodeContents(dom);
-    pre.setEnd(range.startContainer, range.startOffset);
-    const from = Math.min(pre.toString().length, text.length);
-    const preEnd = dom.ownerDocument.createRange();
-    preEnd.selectNodeContents(dom);
-    preEnd.setEnd(range.endContainer, range.endOffset);
-    const to = Math.min(preEnd.toString().length, text.length);
-    return { from: Math.min(from, to), to: Math.max(from, to) };
+    return domRangeToFlatOffsets(sel.getRangeAt(0), text.length) ?? { from: text.length, to: text.length };
+  }
+
+  function beforeInputTargetOffsets(e: InputEvent): { from: number; to: number } {
+    const text = callbacks.readAuthoritativeText();
+    if (typeof e.getTargetRanges === "function") {
+      try {
+        const ranges = e.getTargetRanges();
+        if (ranges && ranges.length > 0) {
+          const resolved = domRangeToFlatOffsets(ranges[0], text.length);
+          if (resolved) return resolved;
+        }
+      } catch {
+        // Fall back to DOM Selection below.
+      }
+    }
+    return currentSelectionOffsets();
   }
 
   const onCompositionStart = (e: CompositionEvent) => {
@@ -1522,7 +1909,7 @@ export function attachTcbDomInputEnvelope(
     const authText = callbacks.readAuthoritativeText();
     // If DOM already drifted from authoritative text outside a trusted edit while idle,
     // purge the untrusted DOM tamper BEFORE recording the new user input.
-    if (imeState.core.phase === "idle" && (dom.textContent ?? "") !== authText) {
+    if (imeState.core.phase === "idle" && !e.isComposing && (dom.textContent ?? "") !== authText) {
       callbacks.onTamperRejected?.({ expected: authText, observed: dom.textContent ?? "" });
       callbacks.reconcileDomFromAuthoritative(authText);
     }
@@ -1546,7 +1933,7 @@ export function attachTcbDomInputEnvelope(
       return;
     }
 
-    const sel = currentSelectionOffsets();
+    const sel = beforeInputTargetOffsets(e);
     if (e.inputType === "insertCompositionText" || e.inputType === "deleteCompositionText") {
       lastTrustedEnvelope = null;
       const data = e.data ?? "";
@@ -1581,7 +1968,10 @@ export function attachTcbDomInputEnvelope(
       transitionImeState(confirmRes.next);
     }
 
-    if (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste") {
+    if (
+      !e.isComposing
+      && (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste")
+    ) {
       const captured: TrustedDomEnvelope = {
         txToken: nextDomTxToken++,
         inputType: e.inputType,
