@@ -1773,12 +1773,7 @@ export async function deliverChannelMessage(
           }))
     : undefined;
   const hasOpenQuestions = Boolean(openQuestionsByInstance && Object.keys(openQuestionsByInstance).length > 0);
-  const sink = {
-    interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
-    woken: new Set<string>(),
-    workDelivered: new Set<string>(),
-    connected: new Map<string, LiveConnectedCandidate>(),
-  };
+  const sink = createLiveDeliverySink();
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
     request: (share) => {
@@ -1793,53 +1788,120 @@ export async function deliverChannelMessage(
         instances: share.instances,
       });
     },
-    onResponse: isUpdate && !collectWoken && !allowFallbackWake ? undefined : async (share, response) => {
-      if (!share.instances) return;
-      const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
-      collectDeliveryAgentResponse(
-        share.owner,
-        body,
-        { collectWoken, collectInterrupted: !isUpdate, collectConnected: allowFallbackWake },
-        sink,
-      );
-    },
+    onResponse: isUpdate && !collectWoken && !allowFallbackWake
+      ? undefined
+      : makeDeliveryResponseCollector(sink, { collectWoken, collectInterrupted: !isUpdate, collectConnected: allowFallbackWake }),
   });
   const zeroWorkDelivered = isUpdate ? sink.woken.size === 0 : sink.workDelivered.size === 0;
   if (allowFallbackWake && zeroWorkDelivered && sink.connected.size > 0) {
     const fallback = selectIdlestLiveInstance([...sink.connected.values()]);
     if (fallback) {
       const { deliveryKind: _ignoredDeliveryKind, ...basePayload } = deliveredPayload;
-      const fallbackMetadata = {
-        ...sanitizedMetadata,
-        [WORK_TARGET_INSTANCE_KEY]: fallback.id,
-      };
-      await deliverToAudience({
-        env,
-        audience: { humans: [], instanceOwners: [fallback.ownerUserId] },
-        label: "Channel",
-        ...(self ? { self } : {}),
-        request: () => runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
+      await sendTargetedInstanceWork(env, {
+        ownerUserId: fallback.ownerUserId,
+        instanceId: fallback.id,
+        payload: {
           ...basePayload,
-          metadata: fallbackMetadata,
-          wakeSubscriberInstanceIds: [fallback.id],
-          wakeOnlyTargetedSubscribers: true,
-          recipientUserIds: [],
-          instances: true,
-        }),
-        onResponse: async (share, response) => {
-          if (!share.instances) return;
-          const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
-          collectDeliveryAgentResponse(
-            share.owner,
-            body,
-            { collectWoken: true, collectInterrupted: !isUpdate, collectConnected: false },
-            sink,
-          );
+          metadata: { ...sanitizedMetadata, [WORK_TARGET_INSTANCE_KEY]: fallback.id },
         },
+        sink,
+        collectInterrupted: !isUpdate,
+        ...(self ? { self } : {}),
       });
     }
   }
   return { interruptedInstances: [...sink.interrupted.values()], wokenInstanceIds: [...sink.woken] };
+}
+
+function createLiveDeliverySink() {
+  return {
+    interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
+    woken: new Set<string>(),
+    workDelivered: new Set<string>(),
+    connected: new Map<string, LiveConnectedCandidate>(),
+  };
+}
+
+function makeDeliveryResponseCollector(
+  sink: ReturnType<typeof createLiveDeliverySink>,
+  options: { collectWoken: boolean; collectInterrupted: boolean; collectConnected: boolean },
+) {
+  return async (share: { owner: string; instances: boolean }, response: Response) => {
+    if (!share.instances) return;
+    const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
+    collectDeliveryAgentResponse(share.owner, body, options, sink);
+  };
+}
+
+async function sendTargetedInstanceWork(
+  env: Env,
+  input: {
+    readonly ownerUserId: string;
+    readonly instanceId: string;
+    readonly payload: Record<string, unknown>;
+    readonly sink: ReturnType<typeof createLiveDeliverySink>;
+    readonly collectInterrupted: boolean;
+    readonly self?: RuntimeLiveDeliverySelf;
+  },
+): Promise<void> {
+  await deliverToAudience({
+    env,
+    audience: { humans: [], instanceOwners: [input.ownerUserId] },
+    label: "Channel",
+    ...(input.self ? { self: input.self } : {}),
+    request: () => runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
+      ...input.payload,
+      wakeSubscriberInstanceIds: [input.instanceId],
+      wakeOnlyTargetedSubscribers: true,
+      recipientUserIds: [],
+      instances: true,
+    }),
+    onResponse: makeDeliveryResponseCollector(input.sink, {
+      collectWoken: true,
+      collectInterrupted: input.collectInterrupted,
+      collectConnected: false,
+    }),
+  });
+}
+
+/**
+ * Delivers one committed message (or scoped prompt anchored to it) as `work`
+ * strictly to a single live Agent Instance without waking any peer sockets or
+ * notifying human viewers. Returns whether the targeted socket accepted work.
+ */
+export async function deliverTargetedAgentWorkMessage(
+  env: Env,
+  input: {
+    readonly channelId: string;
+    readonly messageId: string;
+    readonly sequence: number;
+    readonly body: string;
+    readonly from: Record<string, unknown>;
+    readonly sentAt: string;
+    readonly instanceId: string;
+    readonly ownerUserId: string;
+    readonly metadata?: Record<string, unknown>;
+  },
+): Promise<{ readonly delivered: boolean }> {
+  const sink = createLiveDeliverySink();
+  const baseMetadata = stripCallerWorkTargetMetadata(input.metadata);
+  await sendTargetedInstanceWork(env, {
+    ownerUserId: input.ownerUserId,
+    instanceId: input.instanceId,
+    payload: {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      sequence: input.sequence,
+      body: input.body,
+      from: input.from,
+      sentAt: input.sentAt,
+      clientMessageId: input.messageId,
+      metadata: { ...baseMetadata, [WORK_TARGET_INSTANCE_KEY]: input.instanceId },
+    },
+    sink,
+    collectInterrupted: false,
+  });
+  return { delivered: sink.workDelivered.has(input.instanceId) };
 }
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */

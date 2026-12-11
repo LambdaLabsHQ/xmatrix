@@ -1,6 +1,7 @@
 import { registrationMachineName } from "./machine-name-presentation";
 import {
   AUTO_LAUNCH_FIELDS,
+  LAUNCH_REUSE_POLICIES,
   formatAutoLaunchMention,
   launchHarnessParameters,
   machineLaunchTagValue,
@@ -164,6 +165,7 @@ export const AUTO_LAUNCH_FIELD_LABEL: Record<AutoLaunchField, string> = {
   launch: "Launch",
   parameters: "Harness parameter",
   goal: "Goal",
+  reuse: "Reuse existing",
 };
 
 /** Suggestions use visible catalog facts. Selecting a label never grants access. */
@@ -249,6 +251,7 @@ export function autoLaunchCandidates(targets: SpaceLaunchTargetsResponse | undef
       for (const effort of model.efforts) add("effort", effort.value);
     }
   }
+  for (const policy of LAUNCH_REUSE_POLICIES) add("reuse", policy);
   const listed = interleaveLaunchFields(result);
   // `@auto` chooses among Agents that can take work. With none registered,
   // the row only writes a summon that cannot start.

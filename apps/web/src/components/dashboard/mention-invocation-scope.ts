@@ -5,6 +5,7 @@ import {
   parseAgentStopInvocation,
   type ChannelMentionReadStatus,
   type CommandResultInterrupt,
+  type CommandResultReusedInstance,
   type NonOperationalMentionRange,
   type SerializedAgentContinuation,
   type SerializedAgentInvocationRejection,
@@ -30,6 +31,8 @@ export type MentionReadMessageScope = {
   notices?: readonly CommandNotice[];
   /** Live Instances whose running turn this message's `@` interrupted. */
   interrupts?: readonly CommandResultInterrupt[];
+  /** Existing Instances reused by a `reuse:` / `@target?` summon in this message. */
+  reusedInstances?: readonly CommandResultReusedInstance[];
   continuations?: readonly SerializedAgentContinuation[];
   executions?: readonly SerializedAgentMessageExecution[];
   nornDelivery?: NornInstanceDelivery;
@@ -71,6 +74,7 @@ export interface BuildMentionReadMessageScopeInput {
   readonly mentionReadStatuses?: readonly ChannelMentionReadStatus[];
   readonly commandNotices?: readonly CommandNotice[];
   readonly interruptedInstances?: readonly CommandResultInterrupt[];
+  readonly reusedInstances?: readonly CommandResultReusedInstance[];
   readonly nornDelivery?: NornInstanceDelivery;
   readonly launches?: readonly SerializedAgentLaunch[];
   readonly stops?: readonly SerializedAgentStop[];
@@ -110,6 +114,7 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
     ...(controlInvocations.length ? { controls: controlInvocations } : {}),
     ...(!contextOnly && input.commandNotices ? { notices: input.commandNotices } : {}),
     ...(!contextOnly && !edited && input.interruptedInstances?.length ? { interrupts: input.interruptedInstances } : {}),
+    ...(!contextOnly && input.reusedInstances?.length ? { reusedInstances: input.reusedInstances } : {}),
     continuations: contextOnly || edited ? [] : (input.continuations ?? []),
     ...(contextOnly || !input.executions ? {} : { executions: input.executions }),
     sourceBody: displayBody,
@@ -168,6 +173,7 @@ export function buildMessageInteractionRecords<Target>(
     ...(scope?.controls ? { controls: scope.controls } : {}),
     ...(scope?.notices ? { notices: scope.notices } : {}),
     ...(scope?.interrupts?.length ? { interrupts: scope.interrupts } : {}),
+    ...(scope?.reusedInstances?.length ? { reusedInstances: scope.reusedInstances } : {}),
     launchStatusUnavailable: scope?.launchStatusUnavailable,
     nornInstanceAddress: scope?.nornDelivery?.address,
     ...(options.mentions ? { mentions: options.mentions } : {}),

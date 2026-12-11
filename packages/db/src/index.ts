@@ -301,8 +301,18 @@ export { PostgresRegistrationExecutionRepository } from "./agent-registration-ex
 export { firstMessageSummonId, readMessageInvocationSelections, XMATRIX_SYSTEM_AUTHOR_ID } from "./message-invocation-selections.js";
 export { PostgresRegistrationRevocationRepository, type RegistrationStopIntent } from "./agent-registration-revocation.js";
 
-export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts } from "./agent-registration-launch.js";
+export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts, ReusableMessageSelection } from "./agent-registration-launch.js";
 export { PostgresRegistrationLaunchRepository, reconcileRegistrationPreparationCancellations } from "./agent-registration-launch.js";
+export type {
+  ReusableChannelInstanceMatch,
+  ReusableInstanceCandidateRow,
+  ReusableInstanceTarget,
+} from "./reusable-channel-instance.js";
+export {
+  REUSABLE_CHANNEL_INSTANCES_SQL,
+  parseReusableInstanceRow,
+  selectReusableChannelInstance,
+} from "./reusable-channel-instance.js";
 export { PostgresFirstMessageLaunchChoiceRepository, readFirstMessageLaunchChoices, readDueFirstMessageSummons,
   FIRST_MESSAGE_SUMMON_PENDING_SQL, FIRST_MESSAGE_SUMMON_DUE_AT_SQL, type PendingFirstMessageSummon,
   type FirstMessageLaunchChooser } from "./first-message-launch-choice.js";

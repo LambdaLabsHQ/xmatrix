@@ -49,13 +49,13 @@ export * from "./human-profile.js";
 export * from "./human-avatar.js";
 export * from "./agent-mention.js";
 export {
-  AUTO_LAUNCH_FIELDS, formatAutoLaunchMention, formatHandoffMention, hasRetiredAgentLaunchMention,
-  launchHarnessParameters, machineLaunchTagValue, machineMentionValue, machineTagSelects,
+  AUTO_LAUNCH_FIELDS, LAUNCH_REUSE_POLICIES, formatAutoLaunchMention, formatHandoffMention, hasRetiredAgentLaunchMention,
+  hasReuseSugarSuffix, launchHarnessParameters, launchReusePolicy, machineLaunchTagValue, machineMentionValue, machineTagSelects,
   parseAutoLaunchMentions, parseAutoLaunchTags, parseLaunchConditions, isConditionSummonText, isAutoLaunchSummonText,
   RETIRED_AGENT_LAUNCH_NOTICE,
 } from "./agent-auto-mention.js";
 export type {
-  AutoLaunchCondition, AutoLaunchField, AutoLaunchMention, AutoLaunchTags,
+  AutoLaunchCondition, AutoLaunchField, AutoLaunchMention, AutoLaunchTags, LaunchReusePolicy,
 } from "./agent-auto-mention.js";
 export * from "./operational-mention-context.js";
 export * from "./agent-stop-command.js";

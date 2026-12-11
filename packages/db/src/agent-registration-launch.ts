@@ -45,6 +45,8 @@ import {
   type HarnessParameter,
   harnessParameterObservation,
   launchHarnessParameters,
+  launchReusePolicy,
+  type LaunchReusePolicy,
   daemonOfflineRefusal,
   launchRefusal,
   validateHarnessParameterValues,
@@ -77,6 +79,18 @@ import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { instanceOrdinalFor, reserveNaturalKey } from "./natural-keys.js";
 import { commitRuntime } from "./runtime-control.js";
 import { machineUnansweredAtSql, textTaskFailedAtSql } from "./machine-control.js";
+import {
+  REUSABLE_CHANNEL_INSTANCES_SQL,
+  parseReusableInstanceRow,
+  selectReusableChannelInstance,
+  type ReusableChannelInstanceMatch,
+  type ReusableInstanceTarget,
+} from "./reusable-channel-instance.js";
+
+export interface ReusableMessageSelection extends ReusableChannelInstanceMatch {
+  readonly selectionIndex: number;
+  readonly sourceMention: string;
+}
 
 interface LaunchRequest {
   quotaRetry?: AgentQuotaRetryAdmission;
@@ -981,7 +995,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       return { source, writesPage };
     });
     if (!source?.selections.length) {
-      return { selectionCount: 0, prepared: [], rejected: [] };
+      return { selectionCount: 0, prepared: [], reused: [], rejected: [] };
     }
     const prepared: Array<{
       runId: string;
@@ -998,6 +1012,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         readonly pwd?: string;
       };
     }> = [];
+    const reused: ReusableMessageSelection[] = [];
+    const reusedInstanceIds = new Set<string>();
     const rejected: Array<{ selectionIndex: number; code: string; sourceMention: string; tooOld?: HarnessTooOld;
       offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted;
       quotaTargets?: QuotaRetryRegistration[]; quotaRefusedThrough?: string }> = [];
@@ -1080,6 +1096,28 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           // `@auto` reaches every registration its conditions allow.
           : { ...(options.tags.harness ? { harness: canonicalRegistrationHarness(options.tags.harness) } : {}),
             ...(options.tags.machine?.startsWith("machine:") ? { machineId: options.tags.machine } : {}) };
+        // `reuse:idle` / `reuse:any` (and `@auto?` / `@<harness>?` sugar): reuse an
+        // eligible matching instance already present in this Channel before spawning a new one.
+        const reusePolicy = launchReusePolicy(options.tags);
+        if (reusePolicy) {
+          const reuseMatch = await this.findReusableInstance({
+            commandId: `${commandId}:reuse:${selectionIndex}`.slice(0, 200),
+            channelId,
+            policy: reusePolicy,
+            target,
+            tags: options.tags,
+            excludeInstanceIds: reusedInstanceIds,
+          });
+          if (reuseMatch) {
+            reusedInstanceIds.add(reuseMatch.instanceId);
+            reused.push({
+              selectionIndex,
+              sourceMention: summonText(selection),
+              ...reuseMatch,
+            });
+            continue;
+          }
+        }
         const listed = await this.candidatesFor({ ...target, managedWorkspace, checkoutAtRun: managedWorkspace }, repositoryCatalog);
         const candidates = listed.offered;
         if (!candidates.length) {
@@ -1175,7 +1213,69 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         throw error;
       }
     }
-    return { selectionCount: source.selections.length, prepared, rejected };
+    return { selectionCount: source.selections.length, prepared, reused, rejected };
+  }
+
+  /**
+   * Finds an existing eligible live or resting Agent Instance in `channelId`
+   * matching `policy`, `target`, and explicit launch conditions (`tags`).
+   * Used by `reuse:idle` / `reuse:any` (and `@auto?` / `@<harness>?` sugar) as
+   * well as reusable system Flows such as Memory Dream.
+   */
+  async findReusableInstance(input: {
+    commandId: string;
+    channelId: string;
+    policy: LaunchReusePolicy;
+    target?: ReusableInstanceTarget;
+    tags?: AutoLaunchTags;
+    excludeInstanceIds?: ReadonlySet<string>;
+  }): Promise<ReusableChannelInstanceMatch | undefined> {
+    const channelId = text(input.channelId);
+    const commandId = text(input.commandId, 200);
+    const rawRows = await this.database.transaction({
+      requestId: commandId,
+      operation: "registration.launch.reuse-candidates",
+      placement: this.placement,
+      statement: "single_read",
+    }, tx => tx.query({
+      name: "registration_launch_reusable_instances_v1",
+      text: REUSABLE_CHANNEL_INSTANCES_SQL,
+      values: [channelId],
+      maxRows: 64,
+    }));
+    const rows = rawRows
+      .map(row => parseReusableInstanceRow(row as Record<string, unknown>))
+      .filter((row): row is NonNullable<typeof row> => row !== null);
+    if (!rows.length) return undefined;
+
+    // Resolve machine display names outside the Space transaction so we never
+    // hold a Space connection while waiting on the directory database.
+    let machineMatchSet: Set<string> | undefined;
+    const machineTag = input.tags?.machine;
+    if (machineTag) {
+      machineMatchSet = new Set<string>();
+      const uniqueMachines = new Map<string, { ownerUserId: string; machineId: string }>();
+      for (const row of rows) {
+        if (!row.machineId) continue;
+        uniqueMachines.set(`${row.ownerUserId}\n${row.machineId}`, {
+          ownerUserId: row.ownerUserId,
+          machineId: row.machineId,
+        });
+      }
+      for (const [key, entry] of uniqueMachines) {
+        if (await this.machineKnownAs(entry.ownerUserId, entry.machineId, machineTag)) {
+          machineMatchSet.add(key);
+        }
+      }
+    }
+
+    return selectReusableChannelInstance(rows, {
+      policy: input.policy,
+      ...(input.target ? { target: input.target } : {}),
+      ...(input.tags ? { tags: input.tags } : {}),
+      ...(input.excludeInstanceIds ? { excludeInstanceIds: input.excludeInstanceIds } : {}),
+      ...(machineMatchSet ? { machineMatches: (owner, machine) => machineMatchSet!.has(`${owner}\n${machine}`) } : {}),
+    });
   }
 
   /** Any launch input: Jev chooses among every authorized registration in the
