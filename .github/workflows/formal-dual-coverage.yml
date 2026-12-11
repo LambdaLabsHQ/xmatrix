@@ -42,20 +42,25 @@ jobs:
       - uses: ./.github/actions/setup-moonbit-prover
 
       - name: Run formal verification coverage ratchet
-        run: node scripts/formal-coverage.mjs --with-witness --check-ratchet
+        run: node scripts/formal-coverage.mjs --with-witness --with-prove --check-ratchet
 
       - name: Run dual coverage (Formal ∪ Unit V8)
+        shell: bash
         run: |
+          set -euo pipefail
           MODE="${{ github.event.inputs.mode || 'fast' }}"
-          node scripts/dual-coverage.mjs "--${MODE}" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/dual-coverage.mjs "--${MODE}" --markdown --check-ratchet | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run formal mutation coverage (Z3 spec kill rate)
+        shell: bash
         run: |
+          set -euo pipefail
           SAMPLES="${{ github.event.inputs.mutation_samples || '30' }}"
+          OUTPUT="$(node scripts/formal-mutation-coverage.mjs --sample "$SAMPLES")"
           {
             echo ""
             echo "## Formal Mutation Coverage (Z3 Spec Kill Rate)"
             echo '```'
-            node scripts/formal-mutation-coverage.mjs --sample "$SAMPLES"
+            printf '%s\n' "$OUTPUT"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

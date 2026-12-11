@@ -48,6 +48,14 @@ export const COVERAGE_SKIP_DIRS = new Set([
 ]);
 const SKIP_DIRS = COVERAGE_SKIP_DIRS;
 
+const VENDORED_SUBPATHS = [
+  "/apps/chrome-extension/snapshot/playwright/",
+];
+
+export function isVendoredThirdPartyPath(fullPath) {
+  const norm = fullPath.replace(/\\/gu, "/");
+  return VENDORED_SUBPATHS.some((seg) => norm.includes(seg));
+}
 const THEOREM_NAME_RE = /(?:_holds|_delta|_is_exclusive|_beats_[a-z0-9_]+)$/u;
 const IO_OR_UI_IMPORT_RE =
   /from\s+["'](?:react|react-dom|next\/|node:|pg|ws|ioredis|electron|@playwright|@opentelemetry|@sentry|lucide-react|prosemirror-|@tiptap\/|radix-ui|@radix-ui\/)/u;
@@ -105,6 +113,7 @@ function parseParams(paramsRaw) {
 export function parseMoonBitPackage(mbtDir) {
   const files = walkFiles(mbtDir, (name) => name.endsWith(".mbt") && name !== "core_test.mbt", SKIP_DIRS).sort();
   const structs = new Map();
+  const constants = new Map();
   const functions = [];
   const fileSources = new Map();
 
@@ -118,6 +127,23 @@ export function parseMoonBitPackage(mbtDir) {
         fields.push({ name: fm[1].trim(), type: fm[2].trim() });
       }
       structs.set(m[1], fields);
+    }
+    // Extract module-level scalar integer/boolean constants for Z3 vacuity translation.
+    for (const cm of source.matchAll(/^(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*(Int|Int64|Bool)\s*=\s*([^\n/]+)/gmu)) {
+      const name = cm[1].trim();
+      const type = cm[2].trim();
+      const rawVal = cm[3].trim();
+      if (type === "Bool" && (rawVal === "true" || rawVal === "false")) {
+        constants.set(name, { sort: "Bool", smt: rawVal });
+      } else if (type === "Int" || type === "Int64") {
+        const cleaned = rawVal.replace(/_/gu, "").replace(/L$/u, "");
+        if (/^-?\d+$/u.test(cleaned)) {
+          const smt = cleaned.startsWith("-") ? `(- ${cleaned.slice(1)})` : cleaned;
+          constants.set(name, { sort: "Int", smt });
+        } else if (/^0[xX][0-9a-fA-F]+$/u.test(cleaned)) {
+          constants.set(name, { sort: "Int", smt: String(BigInt(cleaned)) });
+        }
+      }
     }
   }
 
@@ -179,14 +205,14 @@ export function parseMoonBitPackage(mbtDir) {
     }
   }
 
-  return { files: [...fileSources.keys()], fileSources, structs, functions };
+  return { files: [...fileSources.keys()], fileSources, structs, constants, functions };
 }
 
 /**
  * Translate a quantifier-free MoonBit boolean/integer precondition expression into SMT-LIB2.
  * Returns null if the expression contains syntax outside the supported QF_LIA subset.
  */
-function moonBitExprToSmt(expr, varDecls, structs) {
+function moonBitExprToSmt(expr, varDecls, structs, constants = new Map()) {
   const tokens = tokenizeMbtExpr(expr);
   if (!tokens) return null;
   let pos = 0;
@@ -332,15 +358,21 @@ function moonBitExprToSmt(expr, varDecls, structs) {
         const fieldVar = `${name}__${prop.value}`;
         const baseDecl = varDecls.get(name);
         let fieldSort = "Int";
+        let fieldMbtType = "Int";
         if (baseDecl && structs.has(baseDecl.mbtType)) {
           const f = structs.get(baseDecl.mbtType).find((entry) => entry.name === prop.value);
-          if (f && f.type === "Bool") fieldSort = "Bool";
+          if (f) {
+            fieldMbtType = f.type;
+            if (f.type === "Bool") fieldSort = "Bool";
+          }
         }
-        varDecls.set(fieldVar, { sort: fieldSort, nonNegative: false });
+        varDecls.set(fieldVar, { sort: fieldSort, mbtType: fieldMbtType, nonNegative: false });
         return fieldVar;
       }
       if (!varDecls.has(name)) {
-        // Constant identifiers (e.g., MAX_EVAL_COUNT) or unknown symbols
+        if (constants.has(name)) {
+          return constants.get(name).smt;
+        }
         return null;
       }
       return name;
@@ -429,7 +461,7 @@ export function checkPreconditionVacuity(parsedPkg, { env = buildProverEnv() } =
     const assertions = [];
     let ok = true;
     for (const req of fn.requires) {
-      const smt = moonBitExprToSmt(req, varDecls, parsedPkg.structs);
+      const smt = moonBitExprToSmt(req, varDecls, parsedPkg.structs, parsedPkg.constants || new Map());
       if (!smt) {
         ok = false;
         break;
@@ -446,7 +478,15 @@ export function checkPreconditionVacuity(parsedPkg, { env = buildProverEnv() } =
     for (const [vName, meta] of varDecls.entries()) {
       if (meta.sort === "Int" || meta.sort === "Bool") {
         lines.push(`(declare-const ${vName} ${meta.sort})`);
-        if (meta.nonNegative) lines.push(`(assert (>= ${vName} 0))`);
+        if (meta.sort === "Int") {
+          if (meta.nonNegative) {
+            lines.push(`(assert (and (>= ${vName} 0) (<= ${vName} 2147483647)))`);
+          } else if (meta.mbtType === "Int64") {
+            lines.push(`(assert (and (>= ${vName} (- 9223372036854775808)) (<= ${vName} 9223372036854775807)))`);
+          } else {
+            lines.push(`(assert (and (>= ${vName} (- 2147483648)) (<= ${vName} 2147483647)))`);
+          }
+        }
       }
     }
     for (const a of assertions) lines.push(`(assert ${a})`);
@@ -522,6 +562,7 @@ export function checkPreconditionVacuity(parsedPkg, { env = buildProverEnv() } =
  * parameter participation, and witness test presence.
  */
 export function analyzeContractCompleteness(parsedPkg, testSource) {
+  const cleanTestSource = stripComments(testSource);
   let totalStructFields = 0;
   let constrainedStructFields = 0;
   let totalParams = 0;
@@ -537,7 +578,7 @@ export function analyzeContractCompleteness(parsedPkg, testSource) {
   for (const fn of parsedPkg.functions) {
     if (fn.isPublic) {
       totalPublicFunctions += 1;
-      if (new RegExp(`\\b${fn.name}\\b`, "u").test(testSource)) {
+      if (new RegExp(`\\b${fn.name}\\s*\\(`, "u").test(cleanTestSource)) {
         publicWithWitness += 1;
       } else {
         publicMissingWitness.push(`${fn.file}:${fn.name}`);
@@ -553,7 +594,6 @@ export function analyzeContractCompleteness(parsedPkg, testSource) {
     }
 
     const contractText = [...fn.requires, ...fn.ensures].join("\n");
-    const ensureText = fn.ensures.join("\n");
 
     for (const p of fn.params) {
       totalParams += 1;
@@ -565,10 +605,22 @@ export function analyzeContractCompleteness(parsedPkg, testSource) {
     let fnHasUnconstrainedField = false;
     if (parsedPkg.structs.has(fn.returnType)) {
       const fields = parsedPkg.structs.get(fn.returnType);
+      const boundFields = new Set();
+      for (const ensureExpr of fn.ensures) {
+        const arrow = ensureExpr.match(/^([a-zA-Z0-9_]+)\s*=>\s*([\s\S]+)$/u);
+        if (!arrow) continue;
+        const param = arrow[1];
+        const pred = arrow[2];
+        for (const f of fields) {
+          if (new RegExp(`\\b${param}\\.${f.name}\\b`, "u").test(pred)) {
+            boundFields.add(f.name);
+          }
+        }
+      }
       const missing = [];
       for (const f of fields) {
         totalStructFields += 1;
-        if (new RegExp(`\\.${f.name}\\b`, "u").test(ensureText)) {
+        if (boundFields.has(f.name)) {
           constrainedStructFields += 1;
         } else {
           missing.push(f.name);
@@ -697,6 +749,11 @@ function analyzeProductionWiring(repoRoot, parsedPkg) {
  */
 function collectMoonWitnessCoverage(repoRoot, { env = buildProverEnv() } = {}) {
   const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+  execFileSync("moon", ["coverage", "clean"], {
+    cwd: mbtDir,
+    env,
+    stdio: "pipe",
+  });
   execFileSync("moon", ["test", "--enable-coverage"], {
     cwd: mbtDir,
     env,
@@ -735,20 +792,82 @@ export function parseMoonCoverageSummary(rawText) {
   return {
     coveredBranches: covered,
     totalBranches: total,
-    branchCoveragePct: total ? roundPct(covered / total) : 100,
+    branchCoveragePct: total > 0 ? roundPct(covered / total) : 0,
     zeroCoverageModules: zeroModules,
     byFile,
   };
 }
 
+function checkGeneratedArtifactsInSync(repoRoot, env) {
+  const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+  const generatedDir = path.join(repoRoot, "packages/core-mbt/generated");
+  const buildOutDir = path.join(mbtDir, "_build/js/release/build");
+  execFileSync("moon", ["build", "--target", "js", "--release"], {
+    cwd: mbtDir,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const drifted = [];
+  for (const name of ["core.js", "core.d.ts", "moonbit.d.ts"]) {
+    const srcPath = path.join(buildOutDir, name);
+    const dstPath = path.join(generatedDir, name);
+    let expected = fs.readFileSync(srcPath, "utf8").replace(/\r\n/gu, "\n");
+    if (name === "core.js" || name === "core.d.ts") {
+      expected = `// Generated from packages/core-mbt/mbt via \`node scripts/verify-moonbit.mjs --write\`. Do not edit by hand.\n${expected}`;
+    }
+    const existing = fs.existsSync(dstPath)
+      ? fs.readFileSync(dstPath, "utf8").replace(/\r\n/gu, "\n")
+      : null;
+    if (existing !== expected) drifted.push(`packages/core-mbt/generated/${name}`);
+  }
+  return drifted;
+}
+
+function runMoonProveCheck(repoRoot, { env = buildProverEnv() } = {}) {
+  const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+  const startedAt = Date.now();
+  try {
+    const stdout = execFileSync("moon", ["prove", "--deny-warn"], {
+      cwd: mbtDir,
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const match = stdout.match(/(\d+)\s+goals?\s+proved/u);
+    const driftedArtifacts = checkGeneratedArtifactsInSync(repoRoot, env);
+    return {
+      executed: true,
+      passed: true,
+      artifactsInSync: driftedArtifacts.length === 0,
+      driftedArtifacts,
+      goalsProved: match ? Number(match[1]) : 0,
+      durationMs: Date.now() - startedAt,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      executed: true,
+      passed: false,
+      artifactsInSync: false,
+      driftedArtifacts: [],
+      goalsProved: 0,
+      durationMs: Date.now() - startedAt,
+      error: err?.stderr?.toString?.() || err?.message || "moon prove failed",
+    };
+  }
+}
+
 /**
  * Classify production source files across `packages/` and `apps/` to compute
  * Formal Verification Codebase Share and rank the top unformalized pure-logic candidates.
+ *
+ * Strictly ONLY Z3-verified `.mbt` modules (`packages/core-mbt/mbt`) count as `formal: true`.
+ * The TypeScript bridge (`packages/core-mbt/src`) is measured under Unit Test V8 coverage.
  */
 function analyzeCodebaseFormalShare(repoRoot) {
   const packages = [
     { name: "@xmatrix/core-mbt", dir: "packages/core-mbt/mbt", extRe: /\.mbt$/u, formal: true },
-    { name: "@xmatrix/core-mbt (bridge)", dir: "packages/core-mbt/src", extRe: /\.(?:ts|tsx)$/u, formal: true },
+    { name: "@xmatrix/core-mbt (bridge)", dir: "packages/core-mbt/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
     { name: "@xmatrix/protocol", dir: "packages/protocol/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
     { name: "@xmatrix/hub", dir: "packages/hub/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
     { name: "@xmatrix/db", dir: "packages/db/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
@@ -771,7 +890,10 @@ function analyzeCodebaseFormalShare(repoRoot) {
     if (!fs.existsSync(absDir)) continue;
     const files = walkFiles(
       absDir,
-      (name, full) => name !== "core_test.mbt" && isProductionSourceCandidate(name, full, pkg.extRe),
+      (name, full) =>
+        name !== "core_test.mbt" &&
+        !isVendoredThirdPartyPath(full) &&
+        isProductionSourceCandidate(name, full, pkg.extRe),
       SKIP_DIRS,
     );
 
@@ -836,7 +958,7 @@ export function roundPct(ratio) {
   return Math.round(ratio * 1000) / 10;
 }
 
-export function collectFormalCoverageReport(repoRoot, { withWitness = false } = {}) {
+export function collectFormalCoverageReport(repoRoot, { withWitness = false, withProve = false } = {}) {
   const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
   const testSrc = fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8");
   const parsedPkg = parseMoonBitPackage(mbtDir);
@@ -852,6 +974,7 @@ export function collectFormalCoverageReport(repoRoot, { withWitness = false } = 
     hygieneViolations.push(...scanMoonBitFormalHygiene(src, `packages/core-mbt/mbt/${fileName}`, structFieldsMap));
   }
   const witness = withWitness ? collectMoonWitnessCoverage(repoRoot) : null;
+  const prove = withProve ? runMoonProveCheck(repoRoot) : null;
 
   return {
     schemaVersion: 1,
@@ -860,12 +983,13 @@ export function collectFormalCoverageReport(repoRoot, { withWitness = false } = 
     vacuity,
     wiring,
     witness,
+    prove,
     codebase,
     hygieneViolations,
   };
 }
 
-export function evaluateFormalRatchet(report, ratchet) {
+export function evaluateFormalRatchet(report, ratchet, { requireZ3 = false, requireProve = false } = {}) {
   const failures = [];
   const f = ratchet?.formal;
   if (!f) return failures;
@@ -893,9 +1017,34 @@ export function evaluateFormalRatchet(report, ratchet) {
       `public function witness coverage: ${report.contracts.publicWitnessPct}% < min ${f.minPublicWitnessPct}%`,
     );
   }
-  if (report.vacuity.z3Available && report.vacuity.vacuousFunctions.length > 0) {
+  if (report.vacuity.skippedFunctions.length > 0) {
     failures.push(
-      `vacuous preconditions (Z3 UNSAT): ${report.vacuity.vacuousFunctions.join(", ")}`,
+      `untranslated preconditions skipped by Z3 vacuity check: ${report.vacuity.skippedFunctions.join(", ")}`,
+    );
+  }
+  if (requireZ3 && !report.vacuity.z3Available) {
+    failures.push("Z3 solver unavailable for precondition non-vacuity check (fail closed)");
+  }
+  if (report.vacuity.z3Available) {
+    if (report.vacuity.vacuousFunctions.length > 0) {
+      failures.push(
+        `vacuous preconditions (Z3 UNSAT): ${report.vacuity.vacuousFunctions.join(", ")}`,
+      );
+    }
+    if (report.vacuity.unknownFunctions.length > 0) {
+      failures.push(
+        `indeterminate preconditions (Z3 unknown): ${report.vacuity.unknownFunctions.join(", ")}`,
+      );
+    }
+    if (report.vacuity.satFunctions !== report.vacuity.constrainedFunctions) {
+      failures.push(
+        `precondition SAT count mismatch: ${report.vacuity.satFunctions}/${report.vacuity.constrainedFunctions} SAT`,
+      );
+    }
+  }
+  if (requireProve && (!report.prove?.passed || !report.prove?.artifactsInSync)) {
+    failures.push(
+      `moon prove / generated artifact check failed: ${report.prove?.error || (report.prove?.driftedArtifacts?.length ? `drifted [${report.prove.driftedArtifacts.join(", ")}]` : "not executed")}`,
     );
   }
   if (report.wiring.orphanExports.length > f.maxOrphanExports) {
@@ -903,10 +1052,14 @@ export function evaluateFormalRatchet(report, ratchet) {
       `orphan #export_name proofs: ${report.wiring.orphanExports.length} > max ${f.maxOrphanExports}`,
     );
   }
-  if (report.witness && report.witness.branchCoveragePct < f.minWitnessBranchCoveragePct) {
-    failures.push(
-      `MoonBit witness branch coverage: ${report.witness.branchCoveragePct}% < min ${f.minWitnessBranchCoveragePct}%`,
-    );
+  if (report.witness) {
+    if (report.witness.totalBranches <= 0) {
+      failures.push("MoonBit witness coverage report is empty (0 total branches; fail closed)");
+    } else if (report.witness.branchCoveragePct < f.minWitnessBranchCoveragePct) {
+      failures.push(
+        `MoonBit witness branch coverage: ${report.witness.branchCoveragePct}% < min ${f.minWitnessBranchCoveragePct}%`,
+      );
+    }
   }
   return failures;
 }
@@ -942,9 +1095,10 @@ function main() {
   const args = new Set(process.argv.slice(2));
   const jsonOut = args.has("--json");
   const withWitness = args.has("--with-witness");
+  const withProve = args.has("--with-prove");
   const checkRatchet = args.has("--check-ratchet");
 
-  const report = collectFormalCoverageReport(repoRoot, { withWitness });
+  const report = collectFormalCoverageReport(repoRoot, { withWitness, withProve });
   if (jsonOut) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else {
@@ -958,7 +1112,10 @@ function main() {
       process.exit(1);
     }
     const ratchet = JSON.parse(fs.readFileSync(ratchetPath, "utf8"));
-    const failures = evaluateFormalRatchet(report, ratchet);
+    const failures = evaluateFormalRatchet(report, ratchet, {
+      requireZ3: withWitness || withProve,
+      requireProve: withProve,
+    });
     if (failures.length > 0) {
       console.error("\nFormal verification coverage ratchet failed:");
       for (const failure of failures) console.error(`  - ${failure}`);
