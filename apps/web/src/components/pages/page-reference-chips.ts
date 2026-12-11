@@ -21,6 +21,7 @@ import {
   PAGE_REFERENCE_CHIP_ICON_CLASS,
   PAGE_REFERENCE_CHIP_LABEL_CLASS,
   PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS,
+  sanitizePageChipTitle,
   splitChipLead,
 } from "@/components/dashboard/page-reference-chip";
 
@@ -36,6 +37,8 @@ import {
 export interface PageReferenceTargets {
   /** The title of a page this reader can see. */
   pageTitle: (pageId: string) => string | null;
+  /** The current head revision of a page, when known (matches Channel read-mode `· rN` badge). */
+  pageRevision?: (pageId: string) => number | null;
   /** The name of a channel this reader can see. */
   channelName: (channelId: string) => string | null;
   openPage: (pageId: string, blockId: string | null) => void;
@@ -111,9 +114,11 @@ function referenceLabel(span: PageSideReference, targets: PageReferenceTargets):
     targets.resolveChannel?.(span.channelId);
     return targets.isChannelResolving?.(span.channelId) ? "…" : "Channel";
   }
-  const title = targets.pageTitle(span.pageId) || "Page";
+  const rawTitle = targets.pageTitle(span.pageId);
+  const title = rawTitle ? sanitizePageChipTitle(rawTitle) : "Page";
   const heading = span.blockId ? `${title} › ${span.blockId}` : title;
-  return span.revision === null ? heading : `${heading} · r${span.revision}`;
+  const revision = span.revision ?? targets.pageRevision?.(span.pageId) ?? null;
+  return revision === null ? heading : `${heading} · r${revision}`;
 }
 
 /** The message chip's markup (page-reference-chip.tsx), built for a place React does not draw. */
