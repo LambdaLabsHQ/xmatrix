@@ -6,6 +6,7 @@ import {
   CHANNEL_BLOCK_YJS_MSG_FLUSH,
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
+  CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   DEFAULT_HUB_URL,
   HUB_ROUTES,
@@ -80,9 +81,122 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
       ...(payload.expectedEntityVersion !== undefined
         ? { expectedEntityVersion: payload.expectedEntityVersion }
         : {}),
+      ...(payload.recoveryOpIds !== undefined
+        ? { recoveryOpIds: payload.recoveryOpIds }
+        : {}),
     }),
   );
   return encoding.toUint8Array(encoder);
+}
+
+function locateXmlTextOffset(
+  fragment: Y.XmlFragment,
+  flatOffset: number,
+  preferNextAtBoundary: boolean,
+): { readonly node: Y.XmlText; readonly index: number } | null {
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [];
+  for (let i = fragment.length - 1; i >= 0; i -= 1) {
+    const child = fragment.get(i);
+    if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+  }
+  let cursor = 0;
+  let lastText: Y.XmlText | null = null;
+  while (stack.length > 0) {
+    const next = stack.pop()!;
+    if (next instanceof Y.XmlText) {
+      lastText = next;
+      const len = next.length;
+      // ProseMirror's flat text offset (`doc.textContent`) concatenates text nodes with NO extra
+      // separator between paragraphs (#123-1), so advance `cursor` by exact `len` (never `len + 1`).
+      const inRange = preferNextAtBoundary
+        ? flatOffset < cursor + len
+        : flatOffset <= cursor + len;
+      if (inRange) {
+        return { node: next, index: Math.max(0, flatOffset - cursor) };
+      }
+      cursor += len;
+    } else if (next instanceof Y.XmlElement) {
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        const child = next.get(i);
+        if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+      }
+    }
+  }
+  return lastText ? { node: lastText, index: lastText.length } : null;
+}
+
+/**
+ * Records a recovery operation's exact `Y.RelativePosition` anchor bounds,
+ * inserted text, and exact deleted CRDT item ranges (`tr.deleteSet`) inside the
+ * SAME `Y.Doc` (`Y.Map("xmatrix_recovery_ops")`). Call inside the same
+ * `doc.transact((tr) => ...)` as the edit so inserts, deletes, and `recoveryOpId`
+ * travel atomically in ONE single Yjs `SYNC` frame (#118-1, #152)!
+ */
+export function recordYjsRecoveryOp(
+  doc: Y.Doc,
+  fragment: Y.XmlFragment,
+  opId: string,
+  fromOffset: number,
+  toOffset: number,
+  text: string,
+  transaction?: Y.Transaction | null,
+): boolean {
+  if (!opId) return false;
+  const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
+  const deletedIds: Array<[number, number, number]> = [];
+  let createdRange: [number, number, number] | undefined;
+  if (activeTx) {
+    if (activeTx.deleteSet?.clients) {
+      activeTx.deleteSet.clients.forEach((items, client) => {
+        for (const item of items) {
+          if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
+        }
+      });
+    }
+    const startClock = activeTx.beforeState?.get(doc.clientID) ?? 0;
+    const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
+    if (endClock > startClock) {
+      createdRange = [doc.clientID, startClock, endClock - startClock];
+    }
+  }
+  const hasTextSpan = text.length > 0 && toOffset > fromOffset;
+  if (!hasTextSpan) {
+    // Structural-only recovery (e.g. `---` horizontal_rule or image with 0 plain text, #163):
+    // bind identity directly via `createdRange` + `deletedIds` so it still carries recoveryOpId!
+    if (!createdRange) return false;
+    doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+      text: "",
+      deletedIds,
+      createdRange,
+    });
+    return true;
+  }
+  const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
+  const endLoc = locateXmlTextOffset(fragment, toOffset, false);
+  if (!startLoc || !endLoc) return false;
+  const startRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
+  );
+  const endRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
+  );
+  doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+    startRel: Array.from(startRel),
+    endRel: Array.from(endRel),
+    text,
+    deletedIds,
+    ...(createdRange ? { createdRange } : {}),
+  });
+  return true;
+}
+
+/** Marks a revoked/undone recovery operation with a durable CRDT tombstone in `Y.Doc` so neither Yjs nor a late FLUSH can resurrect it (#127-1). */
+export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
+  const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+  if (!map.has(opId)) return;
+  doc.transact(() => {
+    map.set(opId, { revoked: true });
+  }, ySyncPluginKey);
 }
 
 /** Decodes a `CHANNEL_BLOCK_YJS_MSG_NOTICE` (2) binary frame, returning null for other/malformed frames. */
@@ -618,6 +732,7 @@ export class ChannelBlockYjsSession {
           this.settlePendingTombstones({ ok: true });
           this.closeNow();
         } else if (notice.type === "error") {
+          for (const listener of this.persistentListeners) listener(notice);
           this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
           this.closeNow();
         } else if (notice.type === "committed") {

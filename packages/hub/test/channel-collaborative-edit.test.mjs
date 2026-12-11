@@ -957,16 +957,19 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   assert.equal(merged.entityVersion, 3);
   assert.equal(merged.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 refined by Agent");
 
-  // Caller supplying an older baseBody against an already-committed edit converges cleanly without conflict markers.
-  const overlapping = await runEdit({
-    commandId: "cmd-basebody-merge-2",
-    baseBody: "Line 1 edited by Daniel\n\nLine 2 original",
-    body: "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
-  });
-  assert.equal(overlapping.entityVersion, 4);
-  assert.equal(overlapping.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel");
-  assert.equal(overlapping.editedMessage.body.includes("Concurrent edit"), false);
-  assert.equal(overlapping.editedMessage.body.includes("removed this block"), false);
+  // Overlapping conflict against an already-committed edit fails closed with 409 edit_conflict_unmerged
+  // (carrying rejectedIncomingBody) instead of silently dropping either side's edits.
+  await assert.rejects(
+    () => runEdit({
+      commandId: "cmd-basebody-merge-2",
+      baseBody: "Line 1 edited by Daniel\n\nLine 2 original",
+      body: "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
+    }),
+    (err) =>
+      err.code === "edit_conflict_unmerged"
+      && err.status === 409
+      && err.details?.rejectedIncomingBody === "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
+  );
 
   // Monotonic continuation arriving with a stale baseBody converges cleanly without a blockquote conflict marker.
   await runEdit({ commandId: "cmd-continuation-seed-3", body: "当前 web/hub" });
@@ -1002,8 +1005,9 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
     { ...editOpts, database },
   );
 
-  // Sole-author rewrites on the author's own block never emit `[Concurrent edit by ...]`
-  // even when a non-monotonic edit (e.g. voice-dictation correction) arrives with a stale baseBody.
+  // Same-person overlapping edit with a stale baseBody (e.g. dual-window edit) fails closed with
+  // 409 edit_conflict_unmerged instead of silently clobbering the other window's text or injecting
+  // `[Concurrent edit by ...]`, while updating with the current baseBody succeeds cleanly.
   const ownRow = await makeStoredBlock({
     messageId: "msg-own-rewrite",
     authorKind: "user",
@@ -1013,16 +1017,29 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   });
   const { db: ownDb } = makeEditDb(ownRow);
   const corrected = "怎么还会有冲突呢？那正确的东西就是不会有任何冲突";
+  await assert.rejects(
+    () => runDanielEditOn(ownDb, ownRow.message_id, {
+      commandId: "cmd-own-rewrite-stale",
+      baseBody: "怎么还会有冲突呢？",
+      body: corrected,
+    }),
+    (error) =>
+      error instanceof MessageAuthorityError
+      && error.code === "edit_conflict_unmerged"
+      && error.status === 409
+      && error.details?.rejectedIncomingBody === corrected,
+  );
   const selfRewrite = await runDanielEditOn(ownDb, ownRow.message_id, {
     commandId: "cmd-own-rewrite-1",
-    baseBody: "怎么还会有冲突呢？",
+    baseBody: "怎么还会有冲突呢？那正确的东西就是不会有任何处理。",
     body: corrected,
   });
   assert.equal(selfRewrite.editedMessage.body, corrected);
   assert.equal(selfRewrite.editedMessage.body.includes("Concurrent edit"), false);
 
-  // Cross-author co-edit regression (Daniel editing an Agent's block across rapid edits + deletion with stale baseBody)
-  // NEVER emits `[Concurrent edit by Daniel]` or `[Concurrent edit by Daniel removed this block]`.
+  // Cross-author co-edit (Daniel editing an Agent's block): fresh baseBody commits cleanly,
+  // while a stale overlapping baseBody fails closed with 409 edit_conflict_unmerged and NEVER
+  // injects `[Concurrent edit by Daniel]` or silently overwrites the first co-edit.
   const agentBlock = await makeStoredBlock({
     messageId: "msg-agent-coedit-cjk",
     authorKind: "agent",
@@ -1038,9 +1055,21 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   });
   assert.equal(firstCoedit.entityVersion, 2);
   const finalCoeditBody = "优化缓存的话，我们是不是可以进一步降低成本，提高加价来提高利润，同时对客户价格还下降";
+  await assert.rejects(
+    () => runDanielEditOn(coeditDb, agentBlock.message_id, {
+      commandId: "cmd-agent-coedit-2-stale",
+      baseBody: "旧结论段落\n\n优化缓存方案",
+      body: finalCoeditBody,
+    }),
+    (error) =>
+      error instanceof MessageAuthorityError
+      && error.code === "edit_conflict_unmerged"
+      && error.status === 409
+      && error.details?.rejectedIncomingBody === finalCoeditBody,
+  );
   const secondCoedit = await runDanielEditOn(coeditDb, agentBlock.message_id, {
     commandId: "cmd-agent-coedit-2",
-    baseBody: "旧结论段落\n\n优化缓存方案",
+    baseBody: firstCoedit.editedMessage.body,
     body: finalCoeditBody,
   });
   assert.equal(secondCoedit.editedMessage.body, finalCoeditBody);

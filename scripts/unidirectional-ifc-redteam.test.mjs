@@ -29,7 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { compileIfcDsl, IfcCompileError } from "./compile-ifc-dsl.mjs";
 import { analyzeInMemoryTs } from "./check-unidirectional-ifc.mjs";
@@ -1045,6 +1045,7 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
       orphaned.push(entry);
     },
     onOrphanedStorageError: options.onOrphanedStorageError,
+    onRecoveryOpRevoked: options.onRecoveryOpRevoked,
     orphanedPendingStore: options.orphanedPendingStore,
     settledRecoveryOpIds: options.settledRecoveryOpIds,
     querySettledRecoveryOpIds: options.querySettledRecoveryOpIds,
@@ -1334,7 +1335,7 @@ test("OrphanedPending survives editor close -> reopen via scoped store with expl
   reopenedMany.ctrl.destroy();
 });
 
-test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-confirm exit, and surfaces localStorage write failures (#86/#90)", () => {
+test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-confirm exit, and surfaces localStorage write failures (#86/#90)", async () => {
   const { createScopedOrphanedPendingStore } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
   );
@@ -1521,6 +1522,226 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(failedEntry.text, "未落盘稿");
     assert.equal(failedEntry.storageStatus, "unpersisted_storage_failed");
     winFail.ctrl.destroy();
+
+    // 5. Codex #110-2/#110-3 + #112 + #115-2/#115-3 + #118-3 + #121-1:
+    //    late 409 after blur-close, zero-guessing delta/full-snapshot recovery,
+    //    partial-deletion revocation, and unclosed AI stream preview isolation.
+    failWrites = false;
+    const { preserveRejectedEditDraft, extractIncrementalUnsavedDelta } = loadTsModule(
+      "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+    );
+    // (a) Same-person dual-window overlapping 409: preserves full snapshot + edit-start baseline;
+    //     when live text overlaps the preserved draft relative to base, recovery FAILS CLOSED
+    //     (preserving both live text AND draft) rather than silently overwriting the other window!
+    const conflictScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-409" };
+    const preservedDualWin = preserveRejectedEditDraft(conflictScope, {
+      text: "alpha\nwindow-B-edit",
+      baseBody: "alpha\noriginal",
+      currentBody: "alpha\nwindow-A-edit",
+    });
+    assert.equal(preservedDualWin.persisted, true);
+    assert.equal(preservedDualWin.entry?.reason, "save_conflict_rejected");
+    assert.equal(preservedDualWin.entry?.applyMode, "replace_document");
+    assert.equal(preservedDualWin.entry?.rejectedFullBody, "alpha\nwindow-B-edit");
+    assert.equal(preservedDualWin.entry?.rejectedBaseBody, "alpha\noriginal");
+    const winReopenConflict = createPmEnvelopeHarness("alpha\nwindow-A-edit", 0, 0, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(conflictScope),
+    });
+    const dualWinEntry = winReopenConflict.ctrl.getOrphanedPending()[0];
+    assert.equal(dualWinEntry.applyMode, "replace_document");
+    assert.equal(
+      winReopenConflict.ctrl.resolveOrphanedPendingInsert(dualWinEntry.entryId, 0, 0),
+      false,
+      "overlapping dual-window recovery must fail closed and keep both live text and preserved draft",
+    );
+    assert.equal(winReopenConflict.getState().doc.textContent, "alpha\nwindow-A-edit");
+    assert.equal(winReopenConflict.ctrl.getOrphanedPending().length, 1);
+    winReopenConflict.ctrl.destroy();
+
+    // (b) Codex #115-3 exact repro: authoritative body is "ab字ef", mixed 409 snapshot is "ab字ef新输入"
+    //     (tested BOTH with currentBody AND without currentBody!). Clicking insert at cursor MUST
+    //     produce "ab字ef新输入", NEVER "ab字efab字ef新输入"!
+    const mixedScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-mixed-409" };
+    const winMixed1 = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
+    });
+    triggerConflict(winMixed1, "字");
+    const settledOpId = winMixed1.ctrl.getOrphanedPending()[0].recoveryOpId;
+    winMixed1.ctrl.destroy();
+    const preservedMixed = preserveRejectedEditDraft(mixedScope, {
+      text: "ab字ef新输入",
+      currentBody: "ab字ef",
+      settledRecoveryOpIds: [settledOpId],
+    });
+    assert.equal(preservedMixed.persisted, true);
+    const winMixedReopen = createPmEnvelopeHarness("ab字ef", 5, 5, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
+    });
+    const mixedEntry = winMixedReopen.ctrl.getOrphanedPending()[0];
+    assert.equal(mixedEntry.text, "新输入", "must extract incremental unsaved delta instead of full saved body");
+    assert.equal(mixedEntry.applyMode, "insert_at_cursor");
+    assert.equal(winMixedReopen.ctrl.resolveOrphanedPendingInsert(mixedEntry.entryId, 5, 5), true);
+    assert.equal(
+      winMixedReopen.getState().doc.textContent,
+      "ab字ef新输入",
+      "recovering mixed 409 draft must produce ab字ef新输入, NEVER ab字efab字ef新输入",
+    );
+    winMixedReopen.ctrl.destroy();
+
+    // (c) Defense-in-depth when preserveRejectedEditDraft was called WITHOUT currentBody:
+    //     resolveOrphanedPendingInsert STILL strips live authoritative prefix "ab字ef" -> "ab字ef新输入"!
+    const noBaseScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-nobase-409" };
+    preserveRejectedEditDraft(noBaseScope, { text: "ab字ef新输入" });
+    const winNoBase = createPmEnvelopeHarness("ab字ef", 5, 5, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(noBaseScope),
+    });
+    const noBaseEntry = winNoBase.ctrl.getOrphanedPending()[0];
+    assert.equal(winNoBase.ctrl.resolveOrphanedPendingInsert(noBaseEntry.entryId, 5, 5), true);
+    assert.equal(winNoBase.getState().doc.textContent, "ab字ef新输入");
+    winNoBase.ctrl.destroy();
+
+    // (d) Codex #118-3a + #123-3 + #125-2: ZERO text-guessing dedup + true edit-start baseline 3-way merge!
+    //     1. Saved "a字bc" + user legitimately typed a second "字" ("a字字bc") MUST yield insert_delta "字" (NEVER noop!).
+    //     2. User started from baseBody="abcde", typed "aXbcYde", while another window ALREADY saved currentBody="abcdeZ"
+    //        before 409 -> recovery 3-way merges ("abcde", "abcdeZ", "aXbcYde") -> "aXbcYdeZ" (NEVER wipes "Z"!).
+    assert.deepEqual(
+      extractIncrementalUnsavedDelta("a字bc", "a字字bc"),
+      { kind: "insert_delta", text: "字" },
+      "legitimate second identical character must NEVER be dropped as noop",
+    );
+    const scatteredScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-scattered-409" };
+    const preservedScattered = preserveRejectedEditDraft(scatteredScope, {
+      text: "aXbcYde",
+      baseBody: "abcde",
+      currentBody: "abcdeZ",
+    });
+    assert.equal(preservedScattered.entry?.applyMode, "replace_document");
+    assert.equal(preservedScattered.entry?.rejectedFullBody, "aXbcYde");
+    assert.equal(preservedScattered.entry?.rejectedBaseBody, "abcde", "must store user's original edit-start baseBody, never newer currentBody");
+    const winScattered = createPmEnvelopeHarness("abcdeZ", 6, 6, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scatteredScope),
+    });
+    const scatEntry = winScattered.ctrl.getOrphanedPending()[0];
+    assert.equal(winScattered.ctrl.resolveOrphanedPendingInsert(scatEntry.entryId, 6, 6), true);
+    assert.equal(
+      winScattered.getState().doc.textContent,
+      "aXbcYdeZ",
+      "scattered multi-hunk 3-way recovery must produce aXbcYdeZ preserving newer Z!",
+    );
+    winScattered.ctrl.destroy();
+
+    // (e) Codex #121-1 client-side partial deletion guard:
+    //     Reinsert "你好世界", then delete ONLY "世界" -> collectActiveRecoveryOpIds MUST become [] & entry reverts to pending!
+    const partialScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-partial-del" };
+    const revokedOps = [];
+    const winPartial = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(partialScope),
+      onRecoveryOpRevoked: (opId) => revokedOps.push(opId),
+    });
+    triggerConflict(winPartial, "你好世界");
+    const partEntry = winPartial.ctrl.getOrphanedPending()[0];
+    assert.equal(winPartial.ctrl.resolveOrphanedPendingInsert(partEntry.entryId, 1, 1), true);
+    assert.equal(winPartial.getState().doc.textContent, "a你好世界bef");
+    assert.deepEqual(winPartial.ctrl.collectActiveRecoveryOpIds(), [partEntry.recoveryOpId]);
+    // Delete only "世界" (PM positions 4..6 inside paragraph starting at 1: "a"=1..2, "你好"=2..4, "世界"=4..6)
+    winPartial.applyTr(winPartial.bridge.sealKernelTransaction(winPartial.getState().tr.delete(4, 6)));
+    assert.equal(winPartial.getState().doc.textContent, "a你好bef");
+    assert.deepEqual(
+      winPartial.ctrl.collectActiveRecoveryOpIds(),
+      [],
+      "partially deleted recovered text must NOT remain in active recoveryOpIds",
+    );
+    assert.deepEqual(revokedOps, [partEntry.recoveryOpId]);
+    const revertedEntry = winPartial.ctrl.getOrphanedPending()[0];
+    assert.equal(revertedEntry.state, "pending");
+    // #129: Full cycle "recover -> undo/revoke -> explicit re-recover -> server settle":
+    // Revocation MUST rotate `recoveryOpId` while preserving `entryId`, so the second explicit
+    // recovery mints a fresh settleable ID instead of reusing the permanently tombstoned old ID!
+    assert.equal(revertedEntry.entryId, partEntry.entryId, "revoked draft must stay bound to the same entryId");
+    assert.notEqual(revertedEntry.recoveryOpId, partEntry.recoveryOpId, "revocation must rotate recoveryOpId for next explicit recovery (#129)");
+    assert.equal(winPartial.ctrl.resolveOrphanedPendingInsert(revertedEntry.entryId, 1, 1), true);
+    assert.deepEqual(winPartial.ctrl.collectActiveRecoveryOpIds(), [revertedEntry.recoveryOpId]);
+    winPartial.ctrl.confirmOrphanedPendingCommitted([revertedEntry.recoveryOpId]);
+    assert.equal(winPartial.ctrl.getOrphanedPending().length, 0, "settling fresh re-recovery opId must cleanly clear the preserved draft");
+    winPartial.ctrl.destroy();
+
+    // (e2) Codex #127-2: Formatted whole-doc recovery MUST feed Markdown (not plain textContent)
+    //      into 3-way merge so bold/formatting is preserved across BOTH untouched and concurrent edits!
+    const { EditorState } = await import(
+      pathToFileURL(path.join(rootDir, "apps/web/node_modules/prosemirror-state/dist/index.js")).href
+    );
+    const { markdownToPageDoc, pageDocToMarkdown } = webRequire("@xmatrix/protocol/page-document");
+    const bridgeMod = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+    const runFormattedRecovery = (blockKey, baseMd, liveMd, rejectedMd, expectedFinalMd) => {
+      const fmtScope = { userId: "u1", spaceId: "s1", blockKey };
+      const preserved = preserveRejectedEditDraft(fmtScope, {
+        text: rejectedMd,
+        baseBody: baseMd,
+        currentBody: liveMd,
+      });
+      assert.equal(preserved.persisted, true);
+      let fmtState = EditorState.create({
+        doc: markdownToPageDoc(liveMd),
+      });
+      const { fakeDom: fmtDom } = createFakeDom(() => fmtState.doc.textContent, null);
+      const fmtCtrl = bridgeMod.attachTcbDomInputEnvelope(fmtDom, {
+        readAuthoritativeText: () => fmtState.doc.textContent,
+        readAuthoritativeMarkdown: () => pageDocToMarkdown(fmtState.doc).trim(),
+        applyTrustedInsert(from, to, text, txToken, recoveryOpId) {
+          const pmFrom = bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, from, from < to);
+          const pmTo = to === from ? pmFrom : bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, to, false);
+          const tr = bridgeMod.sealKernelTransaction(
+            fmtState.tr.insertText(text, pmFrom, pmTo),
+            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+          );
+          fmtState = fmtState.apply(tr);
+          fmtCtrl.markTransactionApplied(tr);
+        },
+        applyTrustedReplace(fullMd, txToken, recoveryOpId) {
+          const nextDoc = markdownToPageDoc(fullMd);
+          const tr = bridgeMod.sealKernelTransaction(
+            fmtState.tr.replaceWith(0, fmtState.doc.content.size, nextDoc.content),
+            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+          );
+          fmtState = fmtState.apply(tr);
+          fmtCtrl.markTransactionApplied(tr);
+        },
+        applyHistoryIntent() {},
+        reconcileDomFromAuthoritative() {},
+        orphanedPendingStore: createScopedOrphanedPendingStore(fmtScope),
+      });
+      const fmtEntry = fmtCtrl.getOrphanedPending()[0];
+      assert.equal(fmtCtrl.resolveOrphanedPendingInsert(fmtEntry.entryId), true);
+      assert.equal(
+        pageDocToMarkdown(fmtState.doc).trim(),
+        expectedFinalMd,
+        `formatted recovery for ${blockKey} must preserve Markdown formatting`,
+      );
+      assert.deepEqual(fmtCtrl.collectActiveRecoveryOpIds(), [fmtEntry.recoveryOpId]);
+      // Subsequent typing after formatted recovery MUST NOT falsely revoke the active recoveryOpId!
+      const endPm = bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, fmtState.doc.textContent.length, false);
+      const appendTr = bridgeMod.sealKernelTransaction(fmtState.tr.insertText("!", endPm, endPm));
+      fmtState = fmtState.apply(appendTr);
+      fmtCtrl.markTransactionApplied(appendTr);
+      assert.deepEqual(
+        fmtCtrl.collectActiveRecoveryOpIds(),
+        [fmtEntry.recoveryOpId],
+        "subsequent typing after formatted whole-doc recovery must keep recoveryOpId active",
+      );
+      fmtCtrl.destroy();
+    };
+    runFormattedRecovery("ch1:blk-fmt-untouched", "**abc**de", "**abc**de", "**aXbc**Yde", "**aXbc**Yde");
+    runFormattedRecovery("ch1:blk-fmt-concurrent", "**abc**de", "**abc**deZ", "**aXbc**Yde", "**aXbc**YdeZ");
+
+    // (f) Codex #115-2 guard: workspace-message-row.tsx MUST NEVER seed LiveBlockEditor from streaming blockStreamView.
+    const msgRowSrc = fs.readFileSync(
+      path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      msgRowSrc.includes("const persistedStreamView = blockStreamView && !blockStreamView.streaming ? blockStreamView : undefined;"),
+      "workspace-message-row edit entrypoints must exclude unclosed streaming AI previews",
+    );
   } finally {
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
@@ -1770,7 +1991,10 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
 
     // 6. Real Chromium CJK keyboard.type (CDP Input.insertText without keydown):
     //    ControlOrMeta+a + typing "我已经打的新消息" MUST survive through DOMObserver without being swallowed!
+    await page.evaluate(() => window.__pmView.focus());
+    await page.waitForTimeout(30);
     await page.keyboard.press("ControlOrMeta+a");
+    await page.waitForTimeout(30);
     await page.keyboard.type("我已经打的新消息");
     await page.waitForTimeout(80);
     const afterCjkType = await page.evaluate(() => window.__pmView.state.doc.textContent);
