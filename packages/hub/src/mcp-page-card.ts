@@ -1,13 +1,17 @@
+import { CANONICAL_PUBLIC_SHARE_SEGMENT_PATTERN } from "@xmatrix/protocol";
 import type { McpResourceContent } from "./mcp-jsonrpc";
 
-export const PAGE_CARD_URI = "ui://xmatrix/page-card-v1.html";
+export const LEGACY_PAGE_CARD_URI = "ui://xmatrix/page-card-v1.html";
+export const PAGE_CARD_URI = "ui://xmatrix/page-card-v2.html";
 export const PAGE_CARD_MIME = "text/html;profile=mcp-app";
 
 /** A static MCP Apps view. Private page data only arrives in the authorized tool result. */
-export function pageCardResource(appUrl: string): McpResourceContent {
+export function pageCardResource(appUrl: string, shareSiteUrl: string,
+  uri: typeof PAGE_CARD_URI | typeof LEGACY_PAGE_CARD_URI = PAGE_CARD_URI): McpResourceContent {
   const origin = new URL(appUrl).origin;
+  const shareOrigin = new URL(shareSiteUrl).origin;
   return {
-    uri: PAGE_CARD_URI, mimeType: PAGE_CARD_MIME,
+    uri, mimeType: PAGE_CARD_MIME,
     _meta: { ui: { domain: origin, prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
       "openai/widgetDescription": "An xMatrix page with its title, revision, text preview and source link." },
     text: `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -21,7 +25,9 @@ button:disabled{opacity:.5;cursor:default}
 </style></head><body><p>xMatrix page</p><h1 id="title">Loading page…</h1>
 <p id="revision" aria-live="polite"></p><pre id="body"></pre><button id="open" disabled>Open in xMatrix</button>
 <script>
-const allowedOrigin = ${JSON.stringify(origin).replace(/</gu, "\\u003c")};
+const appOrigin = ${JSON.stringify(origin).replace(/</gu, "\\u003c")};
+const shareOrigin = ${JSON.stringify(shareOrigin).replace(/</gu, "\\u003c")};
+const pageSegment = ${CANONICAL_PUBLIC_SHARE_SEGMENT_PATTERN};
 const title = document.getElementById("title");
 const revision = document.getElementById("revision");
 const body = document.getElementById("body");
@@ -38,8 +44,11 @@ function render(data) {
   pageUrl = undefined;
   try {
     const url = new URL(data.url);
-    if (url.origin === allowedOrigin && !url.username && !url.password && /^\\/app\\/[^/]+\\/pages$/.test(url.pathname)
-      && url.searchParams.has("page")) pageUrl = url.href;
+    const workspace = url.origin === appOrigin && /^\\/app\\/[^/]+\\/pages$/.test(url.pathname)
+      && url.searchParams.has("page");
+    const shared = url.origin === shareOrigin && !url.search && url.pathname.startsWith("/p/")
+      && pageSegment.test(url.pathname.slice(3));
+    if (!url.username && !url.password && (workspace || shared)) pageUrl = url.href;
   } catch {}
   open.disabled = !pageUrl;
 }
@@ -70,7 +79,7 @@ window.addEventListener("message", (event) => {
 });
 open.onclick = () => { if (pageUrl) post({id:nextId++,method:"ui/open-link",params:{url:pageUrl}}); };
 post({id:1,method:"ui/initialize",params:{protocolVersion:"2026-01-26",
-  appInfo:{name:"xMatrix page",version:"1.0.0"},appCapabilities:{availableDisplayModes:["inline"]}}});
+  appInfo:{name:"xMatrix page",version:"2.0.0"},appCapabilities:{availableDisplayModes:["inline"]}}});
 </script></body></html>`,
   };
 }

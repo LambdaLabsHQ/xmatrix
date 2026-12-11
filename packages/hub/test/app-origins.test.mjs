@@ -4,16 +4,19 @@ import { Hono } from "hono";
 
 import { resolveAuthCookieDomain } from "../src/auth-cookie-domain.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
+import { shareSiteOrigin } from "../src/deployment-origins.ts";
 import { authCorsOrigin } from "../src/index-shared.ts";
 
 const env = {
   APP_URL: "https://xmatrix.sh",
   APP_BETA_URL: "https://beta.xmatrix.sh",
+  SHARE_SITE_URL: "https://xmatrix.page",
   HUB_URL: "https://xmatrix-hub.xmatrix.sh",
   AUTH_COOKIE_DOMAIN: ".xmatrix.sh",
 };
 // Origins a hostile page can send: lookalike hosts, another scheme or port, a sibling subdomain.
 const strangers = [
+  env.SHARE_SITE_URL,
   "https://beta.xmatrix.sh.evil.example",
   "https://evilbeta.xmatrix.sh",
   "http://beta.xmatrix.sh",
@@ -21,6 +24,12 @@ const strangers = [
   "https://preview.xmatrix.sh",
   "null",
 ];
+
+test("document links use the stable site or the app on single-origin deployments", () => {
+  assert.equal(shareSiteOrigin(env), "https://xmatrix.page");
+  assert.equal(shareSiteOrigin({ APP_URL: env.APP_URL }), env.APP_URL);
+  assert.throws(() => shareSiteOrigin({ ...env, SHARE_SITE_URL: "https://xmatrix.page/p/" }), /SHARE_SITE_URL/u);
+});
 
 const fromOrigin = (origin, init = {}) =>
   new Request("https://xmatrix-hub.xmatrix.sh/api/auth/get-session", { ...init, headers: { origin, ...init.headers } });

@@ -28,6 +28,14 @@ test("derivePublicSlugFromTitle auto-slugs Latin titles and omits auto-slug for 
   assert.equal(derivePublicSlugFromTitle("2026"), null);
 });
 
+test("a slug that would produce a UUID still gives the reader a usable short link", () => {
+  const id = "a1b2c3d4e5f6";
+  const slug = "aaaaaaaa-bbbb-cccc-dddd";
+  assert.equal(parsePublicShareSegment(`${slug}-${id}`), null);
+  assert.equal(formatPublicShareSegment(id, slug), id);
+  assert.equal(formatPublicShareSegment("z1b2c3d4e5f6", slug), "aaaaaaaa-bbbb-cccc-dddd-z1b2c3d4e5f6");
+});
+
 test("canonicalPublicShareSegment prefers explicit custom slug over title derivation", () => {
   const id = "k8x4m2n9q7p2";
   assert.equal(isValidPublicShareId(id), true);

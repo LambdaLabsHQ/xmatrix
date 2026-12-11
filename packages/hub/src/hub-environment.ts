@@ -121,6 +121,7 @@ export const HUB_ENVIRONMENT = {
 
   // Deployment identity and policy (deployment profile).
   APP_URL: { kind: "var", scope: "deployment", summary: "Web origin; rendered from the profile's `web.origin`. Unset: links, redirects and auth fail closed." },
+  SHARE_SITE_URL: { kind: "var", scope: "deployment", summary: "Stable document link origin from `web.siteOrigin`. Defaults to APP_URL. Grants no sign-in or direct read access." },
   APP_BETA_URL: { kind: "var", scope: "deployment", summary: "Beta Web origin every beta deploys; rendered from the profile's `web.beta.origin`. Trusted for sign-in and direct reads exactly like APP_URL; links still go to APP_URL. Unset: only APP_URL is trusted." },
   CONNECTOR_DINGTALK_COMPANY_CONFIG: { kind: "secret", scope: "feature", summary: "Verified company-console JSON: suite-ticket protocol, sync-http delivery, numeric suiteId, developerCorpId, appId and approved templateId/templateField. Requires complete native suite keys; unset keeps company routes and actions unavailable." },
   CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE: { kind: "var", scope: "feature", summary: "Set to `1` once Google OAuth verification approves `devstorage.read_only` for Google Play Console bulk reports (`store_reports`). Unset keeps Google Play OAuth on its two verified scopes." },

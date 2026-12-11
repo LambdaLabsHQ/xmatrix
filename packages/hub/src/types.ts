@@ -139,6 +139,8 @@ export interface Env {
   CF_VERSION_METADATA?: { id?: string; tag?: string };
   SEND_EMAIL?: SendEmail;
   APP_URL?: string;
+  /** Stable sharing site for document links. Falls back to APP_URL on single-origin deployments. */
+  SHARE_SITE_URL?: string;
   /** The Web every beta deploys (e.g. https://beta.xmatrix.sh); links still go to APP_URL. */
   APP_BETA_URL?: string;
   /** Verified console protocol/delivery/identifiers and approved template; absent keeps company installation closed. */
