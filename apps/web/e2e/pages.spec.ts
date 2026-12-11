@@ -1695,11 +1695,9 @@ test("unified desktop sidebar shows Flow above Memory simultaneously with all lo
   await expect(browser.getByTestId("flow-earlier-collapse")).toHaveCount(0);
   await expect(browser.locator(`[data-channel-row-id="${extraFlows[6]!.id}"]`)).toBeVisible();
 
-  // Clicking a Memory node from Recent opens its recent changes feed; switching to Document enters the live editor while keeping Flow visible above it.
+  // Clicking a Memory node directly from Flow opens the Memory page while keeping Flow visible above it.
   await memoryTree.getByRole("button", { name: /^Relay/u }).click();
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
-  await expect(browser.getByTestId("page-recent-changes")).toBeVisible();
-  await browser.getByTestId("page-view-mode-document").click();
   await expect(browser.getByTestId("page-editor")).toContainText("In progress");
   await expect(browser.getByTestId("flow-section-header")).toBeVisible();
 
