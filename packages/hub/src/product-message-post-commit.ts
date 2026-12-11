@@ -18,7 +18,6 @@ import {
 } from "./product-agent-mention-authority-adapter";
 import { startNornProgram, syncChannelMessageNornPrograms } from "./norn-programs";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import { backfillBirthplaceLaunchConditionsFromPrepared } from "./channel-messages";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
 import {
@@ -370,17 +369,9 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     }
   };
   try {
-    const { selectionCount, prepared, rejected } = await registration();
-    if (prepared?.length) {
-      await backfillBirthplaceLaunchConditionsFromPrepared({
-        env: input.env as Env,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        commandId: input.messageId,
-        prepared,
-      });
-    }
+    const { selectionCount, rejected } = await registration();
+    // Unidirectional document integrity: Hub never rewrites user-authored message
+    // bodies with inferred launch metadata; runtime records project presentation.
     // A successful dispatch can contain terminal preparation refusals without
     // allocating any Run. Persisted diagnose evidence alone is not a receipt.
     // The system notice is source-bound and idempotent across message retries.
