@@ -51,7 +51,7 @@ test("memory list mode defaults to recent and persists tree/recent choices", () 
   assert.equal(readMemoryListMode(storage), "recent");
 });
 
-test("orderRecentPages floats live editing first, then orders by lastEditedAt or fresher discussion, ignoring move-only updatedAt", () => {
+test("orderRecentPages orders strictly by lastEditedAt or fresher discussion, ignoring move-only updatedAt and active agents", () => {
   const movedOldDoc = makePage({
     pageId: "p-moved",
     title: "Moved folder",
@@ -70,32 +70,29 @@ test("orderRecentPages floats live editing first, then orders by lastEditedAt or
     updatedAt: minutesAgo(60),
     lastEditedAt: minutesAgo(60),
   });
-  const liveEditing = makePage({
-    pageId: "p-live",
-    title: "Live editing",
+  const olderDoc = makePage({
+    pageId: "p-older",
+    title: "Older doc",
     updatedAt: minutesAgo(120),
     lastEditedAt: minutesAgo(120),
   });
 
   const activity = {
-    agents: new Map([
-      ["p-live", [{ instanceId: "i1", name: "codex", status: "busy", conversationId: "c1", activity: "editing", blockId: "s1", section: "现状" }]],
-    ]),
     discussions: new Map([
       ["p-discussed", { open: 1, unread: 1, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Check this", sentAt: minutesAgo(5) } }],
     ]),
   };
 
-  const ordered = orderRecentPages([movedOldDoc, freshlyEdited, freshDiscussion, liveEditing], activity);
+  const ordered = orderRecentPages([movedOldDoc, freshlyEdited, freshDiscussion, olderDoc], activity);
   assert.deepEqual(
     ordered.map((p) => p.pageId),
-    ["p-live", "p-discussed", "p-edited", "p-moved"],
+    ["p-discussed", "p-edited", "p-older", "p-moved"],
   );
   assert.equal(pageActivityAt(freshDiscussion, activity.discussions.get("p-discussed")), minutesAgo(5));
   assert.equal(pageActivityAt(movedOldDoc), minutesAgo(180));
 });
 
-test("describePageRowMeta follows smart priority cascade: editing > fresh/unread discussion > latestResult > summary > reading > author > parent", () => {
+test("describePageRowMeta prioritizes crystallized knowledge: latestResult > unread/fresh discussion > summary > parent > edited", () => {
   const base = makePage({
     headRevision: 5,
     readRevision: 4,
@@ -111,24 +108,12 @@ test("describePageRowMeta follows smart priority cascade: editing > fresh/unread
     summary: { revision: 5, at: minutesAgo(10), text: "Current mobile status summary" },
   });
 
-  // 1. Live editing wins over everything
+  // 1. Latest recorded outcome (latestResult) wins first, even when discussions exist (discussion count sits on the right).
   assert.deepEqual(
     describePageRowMeta(
       base,
-      [{ instanceId: "i1", name: "codex", status: "busy", conversationId: "c1", activity: "editing", blockId: "status", section: "现状" }],
-      { open: 1, unread: 1, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Wait", sentAt: minutesAgo(1) } },
-      { now: NOW },
-    ),
-    { kind: "editing", text: "codex editing · 现状" },
-  );
-
-  // 2. Newer content result beats an older already-read discussion
-  assert.deepEqual(
-    describePageRowMeta(
-      base,
-      [],
-      { open: 1, unread: 0, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Old comment", sentAt: minutesAgo(120) } },
-      { now: NOW },
+      { open: 1, unread: 1, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Looks good", sentAt: minutesAgo(1) } },
+      { parentTitle: "xMatrix", now: NOW },
     ),
     {
       kind: "result",
@@ -140,42 +125,40 @@ test("describePageRowMeta follows smart priority cascade: editing > fresh/unread
     },
   );
 
-  // 3. Unread discussion wins over latestResult
+  // 2. Without latestResult, unread or fresh discussion wins over summary.
   assert.deepEqual(
     describePageRowMeta(
-      base,
-      [],
+      { ...base, latestResult: null },
       { open: 1, unread: 1, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Looks good", sentAt: minutesAgo(120) } },
       { now: NOW },
     ),
     { kind: "discussion", author: "Daniel", preview: "Looks good" },
   );
 
-  // 4. Without latestResult, falls back to current summary
+  // 3. Already-read older discussion yields to the current standing summary.
   assert.deepEqual(
-    describePageRowMeta({ ...base, latestResult: null }, [], undefined, { now: NOW }),
+    describePageRowMeta(
+      { ...base, latestResult: null },
+      { open: 1, unread: 0, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Old comment", sentAt: minutesAgo(120) } },
+      { now: NOW },
+    ),
     { kind: "summary", text: "Current mobile status summary", author: "codex" },
   );
 
-  // 5. Without latestResult or summary, falls back to reading agent, then editor, then parent
+  // 4. Without latestResult, discussion, or current summary, falls back to parent path, then editor/age.
   assert.deepEqual(
-    describePageRowMeta(
-      { ...base, latestResult: null, summary: null },
-      [{ instanceId: "i2", name: "claude", status: "busy", conversationId: "c1", activity: "viewing", blockId: "" }],
-      undefined,
-      { now: NOW },
-    ),
-    { kind: "reading", text: "claude reading" },
+    describePageRowMeta({ ...base, latestResult: null, summary: null }, undefined, { parentTitle: "增长与市场", now: NOW }),
+    { kind: "parent", text: "增长与市场 · Edited 10m ago" },
   );
 
   assert.deepEqual(
-    describePageRowMeta({ ...base, latestResult: null, summary: null }, [], undefined, { now: NOW }),
+    describePageRowMeta({ ...base, latestResult: null, summary: null }, undefined, { now: NOW }),
     { kind: "edited", text: "codex edited 10m ago" },
   );
 
   assert.deepEqual(
-    describePageRowMeta({ ...base, latestResult: null, summary: null, lastEditedBy: [] }, [], undefined, { parentTitle: "增长与市场", now: NOW }),
-    { kind: "parent", text: "增长与市场 · Edited 10m ago" },
+    describePageRowMeta({ ...base, latestResult: null, summary: null, lastEditedBy: [] }, undefined, { now: NOW }),
+    { kind: "edited", text: "Edited 10m ago" },
   );
 });
 

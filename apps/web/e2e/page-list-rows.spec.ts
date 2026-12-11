@@ -57,6 +57,117 @@ test("page list titles match the unified desktop sidebar's compact inscription",
   expect(pageSize).toBe("13.4px");
 });
 
+test("unified desktop Memory rows align left and right with Flow rows and omit active agent avatars", async ({ page }) => {
+  await installPageTreeStubs(page, ["DesignSpec", "DiscussionDoc"]);
+  const nowMs = Date.parse(E2E_NOW);
+  const ago = (minutes: number) => new Date(nowMs - minutes * 60_000).toISOString();
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [
+      {
+        pageId: "p-spec", parentPageId: null, title: "DesignSpec", position: "V",
+        accessMode: "open", headRevision: 5, readRevision: 4, agentSuggestOnly: false, canEdit: true,
+        updatedAt: ago(5), lastEditedAt: ago(5),
+        lastEditedBy: [{ kind: "agent", id: "codex:1", label: "codex" }],
+        publishedAt: null, governance: false,
+        latestResult: {
+          revision: 5, kind: "decided", text: "Align Flow and Memory columns on 38px axis",
+          block: { id: "list", title: "List" }, createdAt: ago(5),
+        },
+        summary: { revision: 5, at: ago(5), text: "Current design rules" },
+      },
+      {
+        pageId: "p-disc", parentPageId: null, title: "DiscussionDoc", position: "W",
+        accessMode: "open", headRevision: 3, readRevision: 3, agentSuggestOnly: false, canEdit: true,
+        updatedAt: ago(15), lastEditedAt: ago(15),
+        publishedAt: null, governance: false,
+        summary: { revision: 3, at: ago(15), text: "Standing summary text" },
+      },
+    ],
+  });
+  await fixtureJson(page, "page-agents", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\/agents$/u, {
+    pages: [
+      {
+        pageId: "p-spec",
+        agents: [{
+          instanceId: "i-ag", name: "antigravity:2", status: "busy",
+          conversationId: "c-1", activity: "editing", blockId: "list", section: "List",
+        }],
+        discussions: { open: 0, unread: 0, latest: null },
+      },
+      {
+        pageId: "p-disc",
+        agents: [{
+          instanceId: "i-codex", name: "codex:4", status: "idle",
+          conversationId: "c-2", activity: "viewing", blockId: "",
+        }],
+        discussions: {
+          open: 2, unread: 0,
+          latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Check right alignment", sentAt: ago(10) },
+        },
+      },
+    ],
+  });
+
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  const flowRow = page.locator(".app-channel-row.app-channel-chat-row:visible").first();
+  const specRow = page.locator('.app-page-row[data-page-id="p-spec"]:visible');
+  const discRow = page.locator('.app-page-row[data-page-id="p-disc"]:visible');
+  await expect(flowRow).toBeVisible({ timeout: 30_000 });
+  await expect(specRow).toBeVisible();
+  await expect(discRow).toBeVisible();
+
+  // Zero active-agent avatars or editing/reading text in Memory rows.
+  const memoryPane = page.getByTestId("page-tree");
+  await expect(memoryPane.getByTestId("page-tree-agents")).toHaveCount(0);
+  await expect(memoryPane).not.toContainText("editing");
+  await expect(memoryPane).not.toContainText("reading");
+  await expect(specRow.locator(".app-list-row-meta")).toContainText("Decided · Align Flow and Memory columns on 38px axis");
+  await expect(discRow.locator(".app-list-row-meta")).toContainText("Daniel: Check right alignment");
+
+  // Left and right pixel alignment across Flow rows, Memory Recent rows (with and without discussions), and header controls.
+  const [flowTitleBox, flowMetaBox, flowTimeBox, specTitleBox, specMetaBox, specTimeBox, discTimeBox, dotBox, memoryIconBox, toggleIconBox] = await Promise.all([
+    flowRow.locator(".app-channel-row-name").boundingBox(),
+    flowRow.locator(".app-channel-row-preview").boundingBox(),
+    flowRow.locator(".app-channel-row-title-line > span").last().boundingBox(),
+    specRow.locator(".app-page-row-title").boundingBox(),
+    specRow.locator(".app-list-row-meta").boundingBox(),
+    specRow.getByTestId("memory-row-time").boundingBox(),
+    discRow.getByTestId("memory-row-time").boundingBox(),
+    specRow.getByTestId("memory-updated-dot").boundingBox(),
+    page.getByTestId("memory-section-header").locator("svg").first().boundingBox(),
+    memoryPane.getByTestId("memory-view-toggle").locator("svg").boundingBox(),
+  ]);
+  expect(flowTitleBox).not.toBeNull();
+  expect(flowMetaBox).not.toBeNull();
+  expect(flowTimeBox).not.toBeNull();
+  expect(specTitleBox).not.toBeNull();
+  expect(specMetaBox).not.toBeNull();
+  expect(specTimeBox).not.toBeNull();
+  expect(discTimeBox).not.toBeNull();
+  expect(dotBox).not.toBeNull();
+  expect(memoryIconBox).not.toBeNull();
+  expect(toggleIconBox).not.toBeNull();
+
+  // Left text edge of Memory Recent matches Flow rows pixel-for-pixel.
+  expect(specTitleBox!.x).toBeCloseTo(flowTitleBox!.x, 0);
+  expect(specMetaBox!.x).toBeCloseTo(flowMetaBox!.x, 0);
+  // Unread brass dot sits in the left gutter centered under the Memory header icon (not next to timestamp).
+  expect(dotBox!.x + dotBox!.width / 2).toBeCloseTo(memoryIconBox!.x + memoryIconBox!.width / 2, 0);
+  expect(dotBox!.x + dotBox!.width).toBeLessThan(specTitleBox!.x);
+  // Right edge of timestamps aligns across Flow, Memory without discussions, Memory with discussions, and toggle icon.
+  expect(specTimeBox!.x + specTimeBox!.width).toBeCloseTo(flowTimeBox!.x + flowTimeBox!.width, 0);
+  expect(discTimeBox!.x + discTimeBox!.width).toBeCloseTo(flowTimeBox!.x + flowTimeBox!.width, 0);
+  expect(toggleIconBox!.x + toggleIconBox!.width).toBeCloseTo(flowTimeBox!.x + flowTimeBox!.width, 0);
+
+  // Switching to Tree mode keeps root titles on the exact same left axis as Flow rows.
+  await page.screenshot({ path: test.info().outputPath("unified-desktop-alignment-recent.png") });
+  await memoryPane.getByTestId("memory-view-toggle").click();
+  const treeTitleBox = await page.locator('.app-page-row[data-page-id="p-spec"]:visible .app-page-row-title').boundingBox();
+  expect(treeTitleBox).not.toBeNull();
+  expect(treeTitleBox!.x).toBeCloseTo(flowTitleBox!.x, 0);
+  await page.screenshot({ path: test.info().outputPath("unified-desktop-alignment-tree.png") });
+});
+
 // The parser's unit tests cover syntax; this regression protects the Pages
 // list actually using it, including the mobile list and its ellipsis layout.
 for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2E_MOBILE_CONTEXT]] as const) {
