@@ -602,15 +602,6 @@ export const blockSessionExternalEditPlan = (i: {
     i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming,
   )] ?? "ignore_inactive";
 
-export const blockSessionDisconnectAction = (i: {
-  readonly remainingClients: number;
-  readonly dirty: boolean;
-  readonly tombstoned: boolean;
-}): (typeof DISCONNECT_ACTIONS)[number] =>
-  DISCONNECT_ACTIONS[mbt.block_session_disconnect_action(
-    nat(i.remainingClients), i.dirty, i.tombstoned,
-  )] ?? "persist_and_hibernate";
-
 export const blockSessionWriteRoute = (i: {
   readonly hasLiveEditors: boolean;
   readonly skipYjsSync: boolean;
@@ -633,6 +624,82 @@ export const blockSessionPgMergeMode = (
   sameLastWriter: boolean,
 ): (typeof PG_MERGE_MODES)[number] =>
   PG_MERGE_MODES[mbt.block_session_pg_merge_mode(baseEqCurrent, incomingEqCurrent, sameLastWriter)] ?? "direct_incoming";
+
+const BLOCK_SESSION_ALARM_ACTIONS = [
+  "keep_active_no_flush",
+  "flush_dirty_keep_active",
+  "flush_dirty_and_hibernate",
+  "flush_unnotified_keep_active",
+  "flush_unnotified_and_hibernate",
+  "hibernate_clean",
+] as const;
+const BLOCK_SESSION_IDLE_SETTLE_ACTIONS = [
+  "schedule_dirty_alarm",
+  "schedule_unnotified_alarm",
+  "clear_alarm_keep_active",
+  "clear_alarm_and_hibernate",
+] as const;
+const BLOCK_SESSION_DORMANT_RELOAD_ACTIONS = [
+  "use_persisted_only",
+  "apply_newer_head_preserve_epoch",
+  "load_fresh_from_pg",
+] as const;
+
+export const blockSessionDisconnectPlan = (i: {
+  readonly remainingClients: number;
+  readonly dirty: boolean;
+  readonly tombstoned: boolean;
+  readonly hasActiveAgentStream: boolean;
+}): (typeof DISCONNECT_ACTIONS)[number] =>
+  DISCONNECT_ACTIONS[mbt.block_session_disconnect_plan(
+    nat(i.remainingClients), i.dirty, i.tombstoned, i.hasActiveAgentStream,
+  )] ?? "keep_active";
+
+export const blockSessionAlarmAction = (i: {
+  readonly hasActiveAgentStream: boolean;
+  readonly activeClients: number;
+  readonly hasPendingEdits: boolean;
+  readonly deferEmpty: boolean;
+  readonly hasUnnotifiedCommit: boolean;
+  readonly hasIncompleteDecl: boolean;
+}): (typeof BLOCK_SESSION_ALARM_ACTIONS)[number] =>
+  BLOCK_SESSION_ALARM_ACTIONS[mbt.block_session_alarm_action(
+    i.hasActiveAgentStream,
+    nat(i.activeClients),
+    i.hasPendingEdits,
+    i.deferEmpty,
+    i.hasUnnotifiedCommit,
+    i.hasIncompleteDecl,
+  )] ?? "keep_active_no_flush";
+
+export const blockSessionIdleSettleAction = (i: {
+  readonly hasActiveAgentStream: boolean;
+  readonly activeClients: number;
+  readonly hasPendingEdits: boolean;
+  readonly hasUnnotifiedCommit: boolean;
+  readonly hibernateIfIdle: boolean;
+}): (typeof BLOCK_SESSION_IDLE_SETTLE_ACTIONS)[number] =>
+  BLOCK_SESSION_IDLE_SETTLE_ACTIONS[mbt.block_session_idle_settle_action(
+    i.hasActiveAgentStream,
+    nat(i.activeClients),
+    i.hasPendingEdits,
+    i.hasUnnotifiedCommit,
+    i.hibernateIfIdle,
+  )] ?? "clear_alarm_keep_active";
+
+export const blockSessionExternalUnnotifiedAfter = (
+  priorUnnotified: boolean,
+  incomingNotifiesAgents: boolean,
+): boolean => mbt.block_session_external_unnotified_after(priorUnnotified, incomingNotifiesAgents);
+
+export const blockSessionDormantReloadAction = (i: {
+  readonly hasPersisted: boolean;
+  readonly isStaleVersion: boolean;
+  readonly isCleanBodyDrift: boolean;
+}): (typeof BLOCK_SESSION_DORMANT_RELOAD_ACTIONS)[number] =>
+  BLOCK_SESSION_DORMANT_RELOAD_ACTIONS[mbt.block_session_dormant_reload_action(
+    i.hasPersisted, i.isStaleVersion, i.isCleanBodyDrift,
+  )] ?? "use_persisted_only";
 
 // --- 15. Routing quota probe attribution, merge & skew ---
 
@@ -1061,57 +1128,6 @@ export function collaboratorBirthplaceEditDispatch(i: {
     reconcileAction: BIRTHPLACE_EDIT_ACTIONS[raw.reconcile_action] ?? "noop",
     allowNewLaunch: raw.allow_new_launch,
   };
-}
-
-const BIRTHPLACE_STOP_OUTCOMES = [
-  "keep_unchanged",
-  "edit_remove_declaration",
-  "edit_strip_empty_fence",
-] as const;
-export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
-
-/**
- * Z3-proved surgical stop outcome classifier for a birthplace block:
- * removing a collaborator NEVER deletes the host document block — it only
- * removes the target declaration span (or empty ` ```collaborators ` fence) in place.
- */
-export function collaboratorBirthplaceStopOutcome(i: {
-  readonly targetFound: boolean;
-  readonly isCollaboratorFence: boolean;
-  readonly hasRemainingDeclarations: boolean;
-}): BirthplaceStopOutcome {
-  const code = mbt.collaborator_birthplace_stop_outcome(
-    i.targetFound,
-    i.isCollaboratorFence,
-    i.hasRemainingDeclarations,
-  ) as number;
-  return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
-}
-
-const BIRTHPLACE_TARGET_MATCHES = [
-  "none",
-  "bound_ordinal",
-  "unbound_selection",
-  "unbound_unique_agent",
-] as const;
-export type BirthplaceTargetMatch = (typeof BIRTHPLACE_TARGET_MATCHES)[number];
-
-/**
- * Z3-proved anchor precedence inside a birthplace block:
- * an exact bound `:N` ordinal ALWAYS wins over positional `selectionIndex`
- * or unique unbound agent fallback.
- */
-export function collaboratorBirthplaceTargetMatch(i: {
-  readonly hasExactOrdinal: boolean;
-  readonly hasUnboundSelection: boolean;
-  readonly hasUniqueUnboundAgent: boolean;
-}): BirthplaceTargetMatch {
-  const code = mbt.collaborator_birthplace_target_match(
-    i.hasExactOrdinal,
-    i.hasUnboundSelection,
-    i.hasUniqueUnboundAgent,
-  ) as number;
-  return BIRTHPLACE_TARGET_MATCHES[code] ?? "none";
 }
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
@@ -1647,24 +1663,6 @@ export const hasTrailingHandoffIncomplete = (text: string): boolean =>
 
 export const findTrailingConditionSummonField = (text: string): string | null =>
   text && text.includes(":") ? sliceScanBounds(text, mbt.find_trailing_condition_summon_field) : null;
-
-export function parseStoppedCollaboratorComment(line: string): {
-  readonly indent: string;
-  readonly body: string;
-} | null {
-  if (!line || !line.includes("#")) return null;
-  const raw = mbt.parse_stopped_collaborator_comment(toUtf16Codes(line)) as {
-    matched: boolean;
-    indent_end: number;
-    body_start: number;
-    body_end: number;
-  };
-  if (!raw.matched) return null;
-  return {
-    indent: line.slice(0, raw.indent_end),
-    body: line.slice(raw.body_start, raw.body_end),
-  };
-}
 
 // --- 31. Wide-table horizontal scrollport, short-cell width & local cursor clip/layout ---
 
