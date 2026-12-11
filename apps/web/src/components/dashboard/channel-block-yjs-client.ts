@@ -126,22 +126,35 @@ function locateXmlTextOffset(
 }
 
 type YjsFormatChangeTuple = readonly [number, number, number, string, unknown];
+type YjsElementAttrChangeTuple = readonly [number, number, string, boolean, unknown];
 
 /**
- * Computes exact per-character-slice formatting deltas `(client, clock, len, key, afterVal)`
- * produced by the active Yjs transaction BEFORE Yjs garbage-collects deleted `ContentFormat`
- * items at transaction end (#173). Captures added, modified, AND removed (`afterVal = null`)
- * formats strictly on characters whose effective attributes actually changed in this tx, so
- * adjacent independent user formats merged later by Yjs are never attributed to this op.
+ * Computes exact per-character formatting deltas (`formatChanges`) AND per-`Y.XmlElement`
+ * attribute deltas (`attrChanges`, e.g. `heading.level`, `code_block.params`, `task_item.checked`)
+ * produced by the active Yjs transaction BEFORE Yjs garbage-collects deleted items at
+ * transaction end (#173, #175).
  */
-function collectTransactionFormatChanges(
+function collectTransactionRecoveryDeltas(
   fragment: Y.XmlFragment,
   createdRange: readonly [number, number, number] | undefined,
   deletedIds: ReadonlyArray<readonly [number, number, number]>,
-): YjsFormatChangeTuple[] {
-  const changes: YjsFormatChangeTuple[] = [];
+): { readonly formatChanges: YjsFormatChangeTuple[]; readonly attrChanges: YjsElementAttrChangeTuple[] } {
+  const formatChanges: YjsFormatChangeTuple[] = [];
+  const attrChanges: YjsElementAttrChangeTuple[] = [];
   const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [fragment];
   const createdEnd = createdRange ? createdRange[1] + createdRange[2] : 0;
+  const isItemCreated = (id: { readonly client: number; readonly clock: number }): boolean =>
+    createdRange !== undefined
+    && id.client === createdRange[0]
+    && id.clock >= createdRange[1]
+    && id.clock < createdEnd;
+  const isItemDeletedInTx = (
+    deleted: boolean,
+    id: { readonly client: number; readonly clock: number },
+  ): boolean =>
+    deleted
+    && deletedIds.some(([dc, dk, dl]) => dc === id.client && id.clock >= dk && id.clock < dk + dl);
+
   while (stack.length > 0) {
     const next = stack.pop()!;
     if (next instanceof Y.XmlText) {
@@ -159,16 +172,8 @@ function collectTransactionFormatChanges(
       })._start;
       while (cur) {
         const item = cur;
-        const isCreated =
-          createdRange !== undefined
-          && item.id.client === createdRange[0]
-          && item.id.clock >= createdRange[1]
-          && item.id.clock < createdEnd;
-        const isDeletedInTx =
-          item.deleted
-          && deletedIds.some(
-            ([dc, dk, dl]) => dc === item.id.client && item.id.clock >= dk && item.id.clock < dk + dl,
-          );
+        const isCreated = isItemCreated(item.id);
+        const isDeletedInTx = isItemDeletedInTx(item.deleted, item.id);
         if (!item.countable && typeof item.content?.key === "string") {
           const key = item.content.key;
           const val = item.content.value;
@@ -186,13 +191,47 @@ function collectTransactionFormatChanges(
             const bVal = key in beforeAttrs ? beforeAttrs[key] : null;
             const aVal = key in afterAttrs ? afterAttrs[key] : null;
             if (JSON.stringify(bVal) !== JSON.stringify(aVal)) {
-              changes.push([item.id.client, item.id.clock, item.length, key, aVal]);
+              formatChanges.push([item.id.client, item.id.clock, item.length, key, aVal]);
             }
           }
         }
         cur = item.right as typeof cur;
       }
     } else {
+      if (next instanceof Y.XmlElement) {
+        const elRaw = next as unknown as {
+          _item?: { readonly id: { readonly client: number; readonly clock: number }; readonly deleted: boolean } | null;
+          _map?: Map<string, {
+            readonly id: { readonly client: number; readonly clock: number };
+            readonly deleted: boolean;
+            readonly content?: { readonly arr?: readonly unknown[] };
+            readonly left?: unknown;
+          }>;
+        };
+        const elItem = elRaw._item;
+        if (elItem && !elItem.deleted && !isItemCreated(elItem.id) && elRaw._map) {
+          for (const [key, head] of elRaw._map.entries()) {
+            const afterPresent = !head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0;
+            const afterVal = afterPresent ? head.content!.arr![head.content!.arr!.length - 1] : null;
+            let beforePresent = false;
+            let beforeVal: unknown = null;
+            let cur: typeof head | null = head;
+            while (cur) {
+              if (!isItemCreated(cur.id) && (!cur.deleted || isItemDeletedInTx(cur.deleted, cur.id))) {
+                if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
+                  beforePresent = true;
+                  beforeVal = cur.content.arr[cur.content.arr.length - 1];
+                }
+                break;
+              }
+              cur = (cur.left as typeof head | null) ?? null;
+            }
+            if (beforePresent !== afterPresent || JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+              attrChanges.push([elItem.id.client, elItem.id.clock, key, afterPresent, afterVal]);
+            }
+          }
+        }
+      }
       for (let i = next.length - 1; i >= 0; i -= 1) {
         const child = next.get(i);
         if (child instanceof Y.XmlText || child instanceof Y.XmlElement) {
@@ -201,16 +240,16 @@ function collectTransactionFormatChanges(
       }
     }
   }
-  return changes;
+  return { formatChanges, attrChanges };
 }
 
 /**
  * Records a recovery operation's exact `Y.RelativePosition` anchor bounds,
- * inserted text, exact deleted CRDT item ranges (`tr.deleteSet`), and exact
- * per-character format deltas (`formatChanges`) inside the SAME `Y.Doc`
- * (`Y.Map("xmatrix_recovery_ops")`). Call inside the same `doc.transact((tr) => ...)`
- * as the edit so inserts, deletes, format deltas, and `recoveryOpId` travel
- * atomically in ONE single Yjs `SYNC` frame (#118-1, #152, #173)!
+ * inserted text, exact deleted CRDT item ranges (`tr.deleteSet`), per-character
+ * format deltas (`formatChanges`), and `Y.XmlElement` attribute deltas (`attrChanges`)
+ * inside the SAME `Y.Doc` (`Y.Map("xmatrix_recovery_ops")`). Call inside the same
+ * `doc.transact((tr) => ...)` as the edit so all changes and `recoveryOpId` travel
+ * atomically in ONE single Yjs `SYNC` frame (#118-1, #152, #173, #175)!
  */
 export function recordYjsRecoveryOp(
   doc: Y.Doc,
@@ -226,6 +265,7 @@ export function recordYjsRecoveryOp(
   const deletedIds: Array<[number, number, number]> = [];
   let createdRange: [number, number, number] | undefined;
   let formatChanges: YjsFormatChangeTuple[] = [];
+  let attrChanges: YjsElementAttrChangeTuple[] = [];
   if (activeTx) {
     if (activeTx.deleteSet?.clients) {
       activeTx.deleteSet.clients.forEach((items, client) => {
@@ -239,18 +279,20 @@ export function recordYjsRecoveryOp(
     if (endClock > startClock) {
       createdRange = [doc.clientID, startClock, endClock - startClock];
     }
-    formatChanges = collectTransactionFormatChanges(fragment, createdRange, deletedIds);
+    const deltas = collectTransactionRecoveryDeltas(fragment, createdRange, deletedIds);
+    formatChanges = deltas.formatChanges;
+    attrChanges = deltas.attrChanges;
   }
   const hasTextSpan = text.length > 0 && toOffset > fromOffset;
   if (!hasTextSpan) {
-    // Structural-only or pure format-removal recovery (e.g. `---` or unbolding with 0 created items, #163, #173):
-    // bind identity directly via `createdRange` / `formatChanges` + `deletedIds` so it still carries recoveryOpId!
-    if (!createdRange && formatChanges.length === 0) return false;
+    // Structural-only, pure format-removal, or element-attribute-only recovery (#163, #173, #175):
+    if (!createdRange && formatChanges.length === 0 && attrChanges.length === 0) return false;
     doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
       text: "",
       deletedIds,
       ...(createdRange ? { createdRange } : {}),
       ...(formatChanges.length > 0 ? { formatChanges } : {}),
+      ...(attrChanges.length > 0 ? { attrChanges } : {}),
     });
     return true;
   }
@@ -270,6 +312,7 @@ export function recordYjsRecoveryOp(
     deletedIds,
     ...(createdRange ? { createdRange } : {}),
     ...(formatChanges.length > 0 ? { formatChanges } : {}),
+    ...(attrChanges.length > 0 ? { attrChanges } : {}),
   });
   return true;
 }

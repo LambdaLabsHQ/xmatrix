@@ -122,17 +122,29 @@ export type YjsFormatChangeTuple = readonly [
   afterVal: unknown,
 ];
 
-export interface ChannelBlockPersistedRevokedAnchorCandidate {
-  readonly idKey: string;
-  readonly client: number;
-  readonly clock: number;
-  readonly directOpId: string | null;
-  readonly startBytes: readonly number[] | null;
-  readonly endBytes: readonly number[] | null;
+export type YjsElementAttrChangeTuple = readonly [
+  client: number,
+  clock: number,
+  key: string,
+  present: boolean,
+  afterVal: unknown,
+];
+
+export interface ChannelBlockRecoveryAnchorMeta<TBytes> {
+  readonly startBytes: TBytes | null;
+  readonly endBytes: TBytes | null;
   readonly text: string;
   readonly deletedIds?: readonly YjsDeletedIdTuple[];
   readonly createdRange?: YjsDeletedIdTuple;
   readonly formatChanges?: readonly YjsFormatChangeTuple[];
+  readonly attrChanges?: readonly YjsElementAttrChangeTuple[];
+}
+
+export interface ChannelBlockPersistedRevokedAnchorCandidate extends ChannelBlockRecoveryAnchorMeta<readonly number[]> {
+  readonly idKey: string;
+  readonly client: number;
+  readonly clock: number;
+  readonly directOpId: string | null;
 }
 
 export interface ChannelBlockPersistedState {
@@ -442,22 +454,13 @@ function exciseYjsItemsByRelativeIdentity(
   return excisedCount > 0;
 }
 
-interface RecoveryAnchorPayloadFields {
-  readonly startBytes: Uint8Array | null;
-  readonly endBytes: Uint8Array | null;
-  readonly text: string;
-  readonly deletedIds?: readonly YjsDeletedIdTuple[];
-  readonly createdRange?: YjsDeletedIdTuple;
-  readonly formatChanges?: readonly YjsFormatChangeTuple[];
-}
-
-interface IncomingRevokedRecoveryAnchor extends RecoveryAnchorPayloadFields {
+interface IncomingRevokedRecoveryAnchor extends ChannelBlockRecoveryAnchorMeta<Uint8Array> {
   readonly opId: string;
   readonly anchorClient: number;
   readonly anchorClock: number;
 }
 
-interface DecodedRecoveryAnchorCandidate extends RecoveryAnchorPayloadFields {
+interface DecodedRecoveryAnchorCandidate extends ChannelBlockRecoveryAnchorMeta<Uint8Array> {
   readonly idKey: string;
   readonly client: number;
   readonly clock: number;
@@ -478,34 +481,41 @@ function parseSingleIdTuple(raw: unknown): YjsDeletedIdTuple | undefined {
   return undefined;
 }
 
-function parseDeletedIdTuples(raw: unknown): readonly YjsDeletedIdTuple[] | undefined {
+function parseTypedTupleArray<T>(
+  raw: unknown,
+  parseEntry: (entry: unknown) => T | undefined,
+): readonly T[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const out: YjsDeletedIdTuple[] = [];
+  const out: T[] = [];
   for (const entry of raw) {
-    const parsed = parseSingleIdTuple(entry);
-    if (parsed) out.push(parsed);
+    const parsed = parseEntry(entry);
+    if (parsed !== undefined) out.push(parsed);
   }
   return out;
 }
 
+function parseDeletedIdTuples(raw: unknown): readonly YjsDeletedIdTuple[] | undefined {
+  return parseTypedTupleArray(raw, parseSingleIdTuple);
+}
+
 function parseFormatChangeTuples(raw: unknown): readonly YjsFormatChangeTuple[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const out: YjsFormatChangeTuple[] = [];
-  for (const entry of raw) {
-    if (
-      Array.isArray(entry)
-      && entry.length === 5
-      && typeof entry[0] === "number"
-      && typeof entry[1] === "number"
-      && typeof entry[2] === "number"
-      && entry[2] > 0
-      && typeof entry[3] === "string"
-      && entry[3].length > 0
-    ) {
-      out.push([entry[0], entry[1], entry[2], entry[3], entry[4]]);
-    }
-  }
-  return out;
+  return parseTypedTupleArray(raw, (e) => {
+    if (!Array.isArray(e) || e.length !== 5) return undefined;
+    const [client, clock, len, key, val] = e;
+    return typeof client === "number" && typeof clock === "number" && typeof len === "number" && len > 0 && typeof key === "string" && key.length > 0
+      ? [client, clock, len, key, val] as YjsFormatChangeTuple
+      : undefined;
+  });
+}
+
+function parseElementAttrChangeTuples(raw: unknown): readonly YjsElementAttrChangeTuple[] | undefined {
+  return parseTypedTupleArray(raw, (e) => {
+    if (!Array.isArray(e) || e.length !== 5) return undefined;
+    const [client, clock, key, present, val] = e;
+    return typeof client === "number" && typeof clock === "number" && typeof key === "string" && key.length > 0 && typeof present === "boolean"
+      ? [client, clock, key, present, val] as YjsElementAttrChangeTuple
+      : undefined;
+  });
 }
 
 function peekSyncFrameRawUpdate(decoder: decoding.Decoder): Uint8Array | null {
@@ -550,6 +560,7 @@ function decodeRecoveryAnchorCandidates(
           deletedIds?: unknown;
           createdRange?: unknown;
           formatChanges?: unknown;
+          attrChanges?: unknown;
         };
         if (rec.revoked === true) continue;
         const startBytes = toUint8Array(rec.startRel);
@@ -557,12 +568,14 @@ function decodeRecoveryAnchorCandidates(
         const deletedIds = parseDeletedIdTuples(rec.deletedIds);
         const createdRange = parseSingleIdTuple(rec.createdRange);
         const formatChanges = parseFormatChangeTuples(rec.formatChanges);
+        const attrChanges = parseElementAttrChangeTuples(rec.attrChanges);
         const text = typeof rec.text === "string" ? rec.text : "";
         const hasTextAnchor = text.length > 0 && startBytes !== null && endBytes !== null;
-        const hasFormatOrDeleteIdentity =
+        const hasDeltaIdentity =
           (formatChanges !== undefined && formatChanges.length > 0)
+          || (attrChanges !== undefined && attrChanges.length > 0)
           || (deletedIds !== undefined && deletedIds.length > 0);
-        if (!hasTextAnchor && !createdRange && !hasFormatOrDeleteIdentity) continue;
+        if (!hasTextAnchor && !createdRange && !hasDeltaIdentity) continue;
         out.push({
           idKey: `${item.id.client}:${item.id.clock}`,
           client: item.id.client,
@@ -574,6 +587,7 @@ function decodeRecoveryAnchorCandidates(
           ...(deletedIds !== undefined ? { deletedIds } : {}),
           ...(createdRange !== undefined ? { createdRange } : {}),
           ...(formatChanges !== undefined ? { formatChanges } : {}),
+          ...(attrChanges !== undefined ? { attrChanges } : {}),
         });
       }
     }
@@ -604,6 +618,7 @@ function resolveIncomingRevokedAnchors(
           ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
           ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
           ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
+          ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
         });
       }
     } else {
@@ -634,6 +649,7 @@ function resolveIncomingRevokedAnchors(
                 ...(found.deletedIds !== undefined ? { deletedIds: found.deletedIds } : {}),
                 ...(found.createdRange !== undefined ? { createdRange: found.createdRange } : {}),
                 ...(found.formatChanges !== undefined ? { formatChanges: found.formatChanges } : {}),
+                ...(found.attrChanges !== undefined ? { attrChanges: found.attrChanges } : {}),
               });
               unresolvedById.delete(`${cur.id.client}:${cur.id.clock}`);
             }
@@ -655,17 +671,50 @@ interface SavedPreSyncTextRange {
   readonly attrMarkIds?: Readonly<Record<string, { readonly client: number; readonly clock: number }>>;
 }
 
+interface SavedPreSyncElementAttr {
+  readonly value: unknown;
+  readonly markId: { readonly client: number; readonly clock: number };
+}
+
 interface PreSyncFragmentSnapshot {
   readonly markdown: string;
   readonly nodes: readonly Y.XmlText[];
   readonly rangesByNode: ReadonlyMap<Y.XmlText, readonly SavedPreSyncTextRange[]>;
   /** Recursive pre-sync child clones for every container (`Y.XmlFragment` and descendant `Y.XmlElement`s, #158-2). */
   readonly childrenByContainer: ReadonlyMap<Y.XmlFragment | Y.XmlElement, ReadonlyMap<string, Y.XmlElement | Y.XmlText>>;
+  /** Recursive pre-sync attribute maps + CRDT mark IDs for every `Y.XmlElement` (#175). */
+  readonly elementAttrsByNode: ReadonlyMap<Y.XmlElement, ReadonlyMap<string, SavedPreSyncElementAttr>>;
+}
+
+type YjsRawAttrItem = {
+  readonly id: { readonly client: number; readonly clock: number };
+  readonly length: number;
+  readonly deleted: boolean;
+  readonly content?: { readonly arr?: readonly unknown[] };
+};
+
+function readXmlElementMap(el: Y.XmlElement): Map<string, YjsRawAttrItem> | undefined {
+  return (el as unknown as { _map?: Map<string, YjsRawAttrItem> })._map;
+}
+
+function readXmlElementAttrValue(
+  el: Y.XmlElement,
+  key: string,
+): { readonly present: boolean; readonly value: unknown; readonly head: YjsRawAttrItem | null } {
+  const head = readXmlElementMap(el)?.get(key) ?? null;
+  const present = Boolean(head && !head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0);
+  const value = present ? head!.content!.arr![head!.content!.arr!.length - 1] : null;
+  return { present, value, head };
+}
+
+function setXmlElementAttrRaw(el: Y.XmlElement, key: string, value: unknown): void {
+  (el as unknown as { setAttribute(k: string, v: unknown): void }).setAttribute(key, value);
 }
 
 function capturePreSyncContainerChildren(
   container: Y.XmlFragment | Y.XmlElement,
   out: Map<Y.XmlFragment | Y.XmlElement, Map<string, Y.XmlElement | Y.XmlText>>,
+  elementAttrsOut: Map<Y.XmlElement, Map<string, SavedPreSyncElementAttr>>,
 ): void {
   const map = new Map<string, Y.XmlElement | Y.XmlText>();
   let cur = firstYjsItem(container);
@@ -675,7 +724,20 @@ function capturePreSyncContainerChildren(
       if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
         map.set(`${cur.id.client}:${cur.id.clock}`, child.clone());
         if (child instanceof Y.XmlElement) {
-          capturePreSyncContainerChildren(child, out);
+          const savedAttrs = new Map<string, SavedPreSyncElementAttr>();
+          const rawMap = readXmlElementMap(child);
+          if (rawMap) {
+            for (const [key, head] of rawMap.entries()) {
+              if (!head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0) {
+                savedAttrs.set(key, {
+                  value: head.content.arr[head.content.arr.length - 1],
+                  markId: { client: head.id.client, clock: head.id.clock },
+                });
+              }
+            }
+          }
+          elementAttrsOut.set(child, savedAttrs);
+          capturePreSyncContainerChildren(child, out, elementAttrsOut);
         }
       }
     }
@@ -721,12 +783,14 @@ function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmen
     rangesByNode.set(node, ranges);
   }
   const childrenByContainer = new Map<Y.XmlFragment | Y.XmlElement, Map<string, Y.XmlElement | Y.XmlText>>();
-  capturePreSyncContainerChildren(fragment, childrenByContainer);
+  const elementAttrsByNode = new Map<Y.XmlElement, Map<string, SavedPreSyncElementAttr>>();
+  capturePreSyncContainerChildren(fragment, childrenByContainer, elementAttrsByNode);
   return {
     markdown: readShardFragment(fragment),
     nodes,
     rangesByNode,
     childrenByContainer,
+    elementAttrsByNode,
   };
 }
 
@@ -957,15 +1021,22 @@ function restorePreExistingContentDeletedByRevokedOp(
 ): boolean {
   const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
   const explicitFormatChanges: YjsFormatChangeTuple[] = [];
+  const explicitAttrChanges: YjsElementAttrChangeTuple[] = [];
   const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
   const createdIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
   const legacyFormatCreatedRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
   const legacyFormatDeletedRanges: YjsDeletedIdTuple[] = [];
+  const legacyAttrCreatedRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
+  const legacyAttrDeletedRanges: YjsDeletedIdTuple[] = [];
   let hasLegacyAnchor = false;
   for (const anchor of excisedAnchors) {
     const hasExplicitFormat = anchor.formatChanges !== undefined && anchor.formatChanges.length > 0;
+    const hasExplicitAttr = anchor.attrChanges !== undefined && anchor.attrChanges.length > 0;
     if (hasExplicitFormat) {
       for (const fc of anchor.formatChanges!) explicitFormatChanges.push(fc);
+    }
+    if (hasExplicitAttr) {
+      for (const ac of anchor.attrChanges!) explicitAttrChanges.push(ac);
     }
     if (anchor.createdRange) {
       const range = {
@@ -975,11 +1046,13 @@ function restorePreExistingContentDeletedByRevokedOp(
       };
       createdIdentityRanges.push(range);
       if (!hasExplicitFormat) legacyFormatCreatedRanges.push(range);
+      if (!hasExplicitAttr) legacyAttrCreatedRanges.push(range);
     }
     if (anchor.deletedIds !== undefined) {
       for (const tuple of anchor.deletedIds) {
         explicitDeletedRanges.push(tuple);
         if (!hasExplicitFormat) legacyFormatDeletedRanges.push(tuple);
+        if (!hasExplicitAttr) legacyAttrDeletedRanges.push(tuple);
       }
     } else {
       hasLegacyAnchor = true;
@@ -1001,7 +1074,7 @@ function restorePreExistingContentDeletedByRevokedOp(
             //  - If `startRel.item` was created by `anchorClient`, items in `[startRel.item.clock, anchorClock - 1]`
             //    belong to this recovery op (#161).
             //  - If `startRel.item` belonged to a DIFFERENT client (e.g. format-only recovery on pre-existing
-            //    `abc`, #167), any format item created by `anchorClient` before `anchorClock` belongs to it!
+            //    `abc`, #167), any format/attr item created by `anchorClient` before `anchorClock` belongs to it!
             if (anchor.anchorClient === sRel.item.client) {
               const upperClock = anchor.anchorClock > eRel.item.clock ? anchor.anchorClock - 1 : eRel.item.clock;
               const range = {
@@ -1011,6 +1084,7 @@ function restorePreExistingContentDeletedByRevokedOp(
               };
               createdIdentityRanges.push(range);
               if (!hasExplicitFormat) legacyFormatCreatedRanges.push(range);
+              if (!hasExplicitAttr) legacyAttrCreatedRanges.push(range);
             } else if (anchor.anchorClock > 0) {
               const range = {
                 client: anchor.anchorClient,
@@ -1019,6 +1093,7 @@ function restorePreExistingContentDeletedByRevokedOp(
               };
               createdIdentityRanges.push(range);
               if (!hasExplicitFormat) legacyFormatCreatedRanges.push(range);
+              if (!hasExplicitAttr) legacyAttrCreatedRanges.push(range);
             }
           }
         }
@@ -1030,6 +1105,7 @@ function restorePreExistingContentDeletedByRevokedOp(
   if (
     explicitDeletedRanges.length === 0
     && explicitFormatChanges.length === 0
+    && explicitAttrChanges.length === 0
     && !hasLegacyAnchor
     && createdIdentityRanges.length === 0
   ) {
@@ -1055,6 +1131,78 @@ function restorePreExistingContentDeletedByRevokedOp(
       )
     ) {
       restoredAny = true;
+    }
+  }
+
+  // #175: Revert `Y.XmlElement` attribute changes (e.g. `heading.level` 2 -> 3, `code_block.params`,
+  // `ordered_list.order`, `task_item.checked`) owned by revoked recovery ops while preserving
+  // independent edits to other nodes, other keys, or subsequent user overwrites of the same key!
+  if (
+    explicitAttrChanges.length > 0
+    || legacyAttrCreatedRanges.length > 0
+    || legacyAttrDeletedRanges.length > 0
+  ) {
+    for (const container of liveContainers) {
+      if (!(container instanceof Y.XmlElement)) continue;
+      const savedAttrs = snapshot.elementAttrsByNode.get(container);
+      if (!savedAttrs) continue;
+      const elItem = (container as unknown as {
+        _item?: { readonly id: { readonly client: number; readonly clock: number } } | null;
+      })._item;
+      const revertedKeys = new Set<string>();
+      const revertElementAttrKey = (key: string): void => {
+        const saved = savedAttrs.get(key);
+        const cur = readXmlElementAttrValue(container, key);
+        if (saved) {
+          if (!cur.present || JSON.stringify(cur.value) !== JSON.stringify(saved.value)) {
+            setXmlElementAttrRaw(container, key, saved.value);
+            restoredAny = true;
+          }
+        } else if (cur.present) {
+          container.removeAttribute(key);
+          restoredAny = true;
+        }
+        revertedKeys.add(key);
+      };
+      if (explicitAttrChanges.length > 0 && elItem) {
+        for (const [acClient, acClock, key, afterPresent, afterVal] of explicitAttrChanges) {
+          if (acClient !== elItem.id.client || acClock !== elItem.id.clock) continue;
+          const cur = readXmlElementAttrValue(container, key);
+          if (cur.present === afterPresent && JSON.stringify(cur.value) === JSON.stringify(afterVal)) {
+            revertElementAttrKey(key);
+          }
+        }
+      }
+      if (legacyAttrCreatedRanges.length > 0 || legacyAttrDeletedRanges.length > 0) {
+        const rawMap = readXmlElementMap(container);
+        const candidateKeys = new Set<string>([...savedAttrs.keys(), ...(rawMap ? rawMap.keys() : [])]);
+        for (const key of candidateKeys) {
+          if (revertedKeys.has(key)) continue;
+          const cur = readXmlElementAttrValue(container, key);
+          if (
+            cur.head
+            && !cur.head.deleted
+            && itemMatchesIdentityRanges(cur.head as unknown as YjsTextItemNode, legacyAttrCreatedRanges)
+          ) {
+            revertElementAttrKey(key);
+            continue;
+          }
+          if (!cur.present && legacyAttrDeletedRanges.length > 0) {
+            const saved = savedAttrs.get(key);
+            if (
+              saved
+              && intersectDeletedSliceWithExplicitIds(
+                saved.markId.client,
+                saved.markId.clock,
+                1,
+                legacyAttrDeletedRanges,
+              ).length > 0
+            ) {
+              revertElementAttrKey(key);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -1334,12 +1482,36 @@ function hasLiveFormatChanges(
   return true;
 }
 
+function hasLiveElementAttrChanges(
+  fragment: Y.XmlFragment,
+  attrChanges: readonly YjsElementAttrChangeTuple[],
+): boolean {
+  if (attrChanges.length === 0) return false;
+  const liveContainers = new Set<Y.XmlFragment | Y.XmlElement>();
+  collectLiveContainers(fragment, liveContainers);
+  const byId = new Map<string, Y.XmlElement>();
+  for (const c of liveContainers) {
+    if (!(c instanceof Y.XmlElement)) continue;
+    const id = (c as unknown as { _item?: { readonly id: { readonly client: number; readonly clock: number } } | null })._item?.id;
+    if (id) byId.set(`${id.client}:${id.clock}`, c);
+  }
+  for (const [acClient, acClock, key, afterPresent, afterVal] of attrChanges) {
+    const el = byId.get(`${acClient}:${acClock}`);
+    if (!el) return false;
+    const cur = readXmlElementAttrValue(el, key);
+    if (cur.present !== afterPresent || JSON.stringify(cur.value) !== JSON.stringify(afterVal)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Classifies every `recoveryOpId` recorded in `doc`'s `Y.Map("xmatrix_recovery_ops")`
  * into `live` (anchor intact AND exact text equality, or live structural node in
- * `createdRange` for text-less drafts like `---`, #163, or live `formatChanges`, #173)
- * vs `invalidated` (deleted, undone, revoked, or partially deleted). A late out-of-band
- * `FLUSH` carrying an `invalidated` opId MUST NEVER resurrect it (#123-2)!
+ * `createdRange` for text-less drafts like `---`, #163, or live `formatChanges`/`attrChanges`,
+ * #173, #175) vs `invalidated` (deleted, undone, revoked, or partially deleted). A late
+ * out-of-band `FLUSH` carrying an `invalidated` opId MUST NEVER resurrect it (#123-2)!
  */
 function classifyYjsRecoveryOps(
   doc: Y.Doc,
@@ -1358,6 +1530,7 @@ function classifyYjsRecoveryOps(
       revoked?: unknown;
       createdRange?: unknown;
       formatChanges?: unknown;
+      attrChanges?: unknown;
     };
     if (rec.revoked === true) {
       invalidated.add(opId);
@@ -1365,13 +1538,15 @@ function classifyYjsRecoveryOps(
     }
     const createdRange = parseSingleIdTuple(rec.createdRange);
     const formatChanges = parseFormatChangeTuples(rec.formatChanges);
+    const attrChanges = parseElementAttrChangeTuples(rec.attrChanges);
     const startBytes = toUint8Array(rec.startRel);
     const endBytes = toUint8Array(rec.endRel);
     if (typeof rec.text !== "string" || rec.text.length === 0) {
-      // Text-less structural or pure format-removal recovery op (#163, #173):
+      // Text-less structural, format-removal, or element-attribute recovery op (#163, #173, #175):
       if (
         (createdRange && hasLiveItemInCreatedRange(fragment, createdRange))
         || (formatChanges && formatChanges.length > 0 && hasLiveFormatChanges(fragment, formatChanges))
+        || (attrChanges && attrChanges.length > 0 && hasLiveElementAttrChanges(fragment, attrChanges))
       ) {
         live.push(opId);
       } else {
@@ -1399,7 +1574,9 @@ function classifyYjsRecoveryOps(
       const liveText = readYjsRangeText(fragment, absStart.type, absStart.index, absEnd.type, absEnd.index);
       const formatStillLive =
         !formatChanges || formatChanges.length === 0 || hasLiveFormatChanges(fragment, formatChanges);
-      if (liveText === rec.text && formatStillLive) {
+      const attrsStillLive =
+        !attrChanges || attrChanges.length === 0 || hasLiveElementAttrChanges(fragment, attrChanges);
+      if (liveText === rec.text && formatStillLive && attrsStillLive) {
         live.push(opId);
       } else {
         invalidated.add(opId);
@@ -1586,10 +1763,12 @@ export class ChannelBlockSession {
                 const deletedIds = parseDeletedIdTuples(raw.deletedIds);
                 const createdRange = parseSingleIdTuple(raw.createdRange);
                 const formatChanges = parseFormatChangeTuples(raw.formatChanges);
-                const hasFormatOrDeleteIdentity =
+                const attrChanges = parseElementAttrChangeTuples(raw.attrChanges);
+                const hasDeltaIdentity =
                   (formatChanges !== undefined && formatChanges.length > 0)
+                  || (attrChanges !== undefined && attrChanges.length > 0)
                   || (deletedIds !== undefined && deletedIds.length > 0);
-                if ((startBytes && endBytes && raw.text.length > 0) || createdRange || hasFormatOrDeleteIdentity) {
+                if ((startBytes && endBytes && raw.text.length > 0) || createdRange || hasDeltaIdentity) {
                   this.pendingRevokedAnchorCandidates.set(raw.idKey, {
                     idKey: raw.idKey,
                     client: raw.client,
@@ -1601,6 +1780,7 @@ export class ChannelBlockSession {
                     ...(deletedIds !== undefined ? { deletedIds } : {}),
                     ...(createdRange !== undefined ? { createdRange } : {}),
                     ...(formatChanges !== undefined ? { formatChanges } : {}),
+                    ...(attrChanges !== undefined ? { attrChanges } : {}),
                   });
                 }
               }
@@ -3059,6 +3239,7 @@ export class ChannelBlockSession {
                   ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
                   ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
                   ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
+                  ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
                 })),
               }
             : {}),

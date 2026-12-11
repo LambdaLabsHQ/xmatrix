@@ -1886,7 +1886,7 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 });
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
-  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr, formatChanges) => {
+  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr, formatChanges, attrChanges) => {
     let deletedIds;
     let createdRange;
     if (tr) {
@@ -1909,6 +1909,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       ...(deletedIds !== undefined ? { deletedIds } : {}),
       ...(createdRange !== undefined ? { createdRange } : {}),
       ...(formatChanges !== undefined ? { formatChanges } : {}),
+      ...(attrChanges !== undefined ? { attrChanges } : {}),
     });
   };
   const replaceLeadingParagraphWith = (frag, deleteCount, text) => {
@@ -3048,6 +3049,87 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       },
       tc.expectedMd,
       tc.commits,
+    );
+  }
+  // #175: Y.XmlElement attribute revocation (`## abc` -> `### abc` in-place `heading.level` update):
+  // reverts `level` back to 2 (0 commits) both with explicit `attrChanges` and legacy fallback,
+  // preserves concurrent same-frame user typing (`## abc!`), AND preserves subsequent user level overwrite (`#### abc`)!
+  const headingAttrCases = [
+    {
+      label: "heading-level-2-to-3-explicit",
+      opId: "orph-h-lvl-exp",
+      explicit: true,
+      afterUserEdit: null,
+      expectedLevel: 2,
+      expectedText: "abc",
+      expectedMd: "## abc",
+      commits: 0,
+    },
+    {
+      label: "heading-level-2-to-3-legacy",
+      opId: "orph-h-lvl-leg",
+      explicit: false,
+      afterUserEdit: null,
+      expectedLevel: 2,
+      expectedText: "abc",
+      expectedMd: "## abc",
+      commits: 0,
+    },
+    {
+      label: "heading-level-revoked-keep-user-typing",
+      opId: "orph-h-lvl-bang",
+      explicit: true,
+      afterUserEdit: (el) => el.get(0).insert(3, "!"),
+      expectedLevel: 2,
+      expectedText: "abc!",
+      expectedMd: "## abc!",
+      commits: 1,
+    },
+    {
+      label: "heading-level-revoked-keep-user-level-4",
+      opId: "orph-h-lvl-4",
+      explicit: true,
+      afterUserEdit: (el) => el.setAttribute("level", 4),
+      expectedLevel: 4,
+      expectedText: "abc",
+      expectedMd: "#### abc",
+      commits: 1,
+    },
+  ];
+  for (const hc of headingAttrCases) {
+    await runFormatOrParagraphRevocationCheck(
+      hc.label,
+      "## abc",
+      hc.opId,
+      (doc, frag, opId) => {
+        const heading = frag.get(0);
+        const text = heading.get(0);
+        const hId = heading._item.id;
+        doc.transact((tr) => {
+          heading.setAttribute("level", 3);
+          setRecoveryAnchor(
+            doc,
+            text,
+            opId,
+            0,
+            3,
+            "abc",
+            tr,
+            undefined,
+            hc.explicit ? [[hId.client, hId.clock, "level", true, 3]] : undefined,
+          );
+        }, "local");
+        if (hc.afterUserEdit) {
+          doc.transact(() => hc.afterUserEdit(heading), "local");
+        }
+      },
+      (peer) => {
+        const h = peer.fragment.get(0);
+        assert.equal(h.getAttribute("level"), hc.expectedLevel, `heading level mismatch for ${hc.label} (#175)`);
+        assert.equal(h.get(0).toString(), hc.expectedText, `heading text mismatch for ${hc.label} (#175)`);
+      },
+      hc.expectedMd,
+      hc.commits,
     );
   }
 });
