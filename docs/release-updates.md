@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: center auth action button labels across login, OTP, two-factor, and password screens
+
+Fixes off-center button labels across the sign-in flow (`apps/web/src/components/auth/auth-shell.tsx`): Tailwind CSS v4's `before:flex-1` utility unconditionally sets `content: var(--tw-content)` (default `""`), which created an empty left `flex: 1` pseudo-element on every `.auth-button` even when no `.auth-last-used` badge was rendered, pushing labels right on email, login-code, two-factor (`Verify`), and password (`Sign in`) buttons. Scoping `before:flex-1` under `has-[>.auth-last-used]:before:flex-1` keeps the counterweight active only when `Last used` is present and restores true horizontal centering everywhere else, guarded by Playwright bounding-box assertions in `apps/web/e2e/login-code.spec.ts`. Web only. Recovery is a CI-validated beta reverting this PR.
+
 ## Unreleased: prevent Dream spentOneShotPrograms from flagging re-run active page Norn programs
 
 Fixes an adjacent SQL bug in `PostgresPageRepository.dreamSnapshot` (`packages/db/src/page-control.ts`, `page_dream_snapshot_spent_norns_v2`): previously `p.state IN ('completed','failed')` was filtered before `DISTINCT ON (p.page_id, p.page_name)`, so a page program revised and re-run (`running`) after an earlier terminal run was still flagged as a spent one-shot fence in Space Dream entropy signals. The query now selects the latest run per `(page_id, page_name)` first (`ORDER BY created_at DESC, updated_at DESC`) and filters terminal states on the outer result, backed by PostgreSQL integration tests in `packages/db/test/norn-page-retire.test.mjs` covering both `dreamSnapshot` re-run exclusion and `markNornProgramsRetiredFromPage` watermarks. Hub and DB. Recovery is a CI-validated beta reverting this PR.
