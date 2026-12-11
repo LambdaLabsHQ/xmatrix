@@ -1902,6 +1902,18 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       ...(input.recoveryOpIds?.length ? { settledRecoveryOpIds: [...input.recoveryOpIds] } : {}),
     };
   };
+  const observePeerSyncFrames = (peer) => {
+    const frames = [];
+    const orig = peer.receiveFromServer.bind(peer);
+    peer.receiveFromServer = (bytes) => {
+      orig(bytes);
+      const dec = decoding.createDecoder(bytes);
+      if (decoding.readVarUint(dec) === CHANNEL_BLOCK_YJS_MSG_SYNC) {
+        frames.push(peer.fragment.get(0).get(0).toString());
+      }
+    };
+    return frames;
+  };
   // 1) #118-1: Disconnect BEFORE FLUSH arrives — Yjs SYNC frame atomically carried `xmatrix_recovery_ops["orph-1"]`.
   let authBody1 = "a字bc";
   const settled1 = new Set(["orph-1"]);
@@ -2300,15 +2312,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       doc.getMap("xmatrix_recovery_ops").set("orph-ooo", { revoked: true });
     }));
     // #143: Record Window A's document text after EVERY SINGLE Yjs frame received from server!
-    const winAObservedFrames = [];
-    const origWinAReceive = win10A.receiveFromServer.bind(win10A);
-    win10A.receiveFromServer = (bytes) => {
-      origWinAReceive(bytes);
-      const dec = decoding.createDecoder(bytes);
-      if (decoding.readVarUint(dec) === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-        winAObservedFrames.push(win10A.fragment.get(0).get(0).toString());
-      }
-    };
+    const winAObservedFrames = observePeerSyncFrames(win10A);
     // Out-of-order delivery: Update 2 arrives BEFORE Update 1 (queued in Yjs pendingStructs):
     await h10.session.receive(win10B.id, oooRevokedRecoveryFrame);
     // Now Update 1 arrives, unlocking BOTH updates at once:
@@ -2397,5 +2401,50 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   } finally {
     win11A.destroy();
     win11B.destroy();
+  }
+
+  // 12) #146: Normal user typing ("!") inserted INSIDE a revoked recovery span ("复原" -> "复!原")
+  //     MUST excise ONLY the CRDT character items of "复原" while preserving "!" -> "a!bc"
+  //     (both in authoritative commit AND frame-by-frame for sibling Window A + initiator Window B)!
+  const commits12 = [];
+  const h12 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits12, 2, "2026-12-11T05:40:00.000Z"),
+  });
+  const win12A = makeYjsPeer("c-inside-a", { id: "u-daniel", label: "Daniel" });
+  const win12B = makeYjsPeer("c-inside-b", { id: "u-daniel", label: "Daniel" });
+  try {
+    await h12.join(win12A);
+    await h12.join(win12B);
+    // Window B recovers "复原" and then types "!" INSIDE it ("复!原"):
+    const recoverAndTypeInside = win12B.mutate((doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(1, "复原");
+      setRecoveryAnchor(doc, text, "orph-inside", 1, 3, "复原");
+      text.insert(2, "!");
+    });
+    // Window A revokes "orph-inside" first:
+    await h12.session.receive(win12A.id, win12A.mutate((doc) => {
+      doc.getMap("xmatrix_recovery_ops").set("orph-inside", { revoked: true });
+    }));
+    const win12AFrames = observePeerSyncFrames(win12A);
+    await h12.session.receive(win12B.id, recoverAndTypeInside);
+    assert.equal(h12.session.currentMarkdown(), "a!bc", "excising revoked '复原' must preserve inner user edit '!' -> 'a!bc' (#146)");
+    assert.ok(
+      win12AFrames.every((text) => !text.includes("复") && !text.includes("原")),
+      `sibling Window A must never observe '复' or '原', saw: ${JSON.stringify(win12AFrames)}`,
+    );
+    assert.equal(win12AFrames[win12AFrames.length - 1], "a!bc");
+    assert.equal(win12B.fragment.get(0).get(0).toString(), "a!bc", "initiating Window B must also converge to 'a!bc'");
+    await h12.session.flush({ notifyAgents: true, reason: "idle" });
+    await h12.session.disconnect(win12A.id);
+    await h12.session.disconnect(win12B.id);
+    assert.equal(commits12.length, 1);
+    assert.equal(commits12[0].body, "a!bc");
+    assert.equal(commits12[0].recoveryOpIds, undefined);
+  } finally {
+    win12A.destroy();
+    win12B.destroy();
   }
 });

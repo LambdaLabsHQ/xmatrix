@@ -311,6 +311,67 @@ function deleteYjsRange(
   }
 }
 
+/**
+ * Excises ONLY the exact CRDT character items created by the revoked recovery operation
+ * (`client === startRel.item.client` and `clock` within `[startRel.item.clock, endRel.item.clock]`).
+ * Any user typing inserted *inside* the revoked recovery span (e.g. `"复原"` + `"!"` -> `"复!原"`)
+ * carries a distinct CRDT `(client, clock)` identity and is preserved intact (`"a!bc"`, #146)!
+ */
+function exciseYjsItemsByRelativeIdentity(
+  fragment: Y.XmlFragment,
+  startRel: Y.RelativePosition,
+  endRel: Y.RelativePosition,
+): boolean {
+  const startItem = startRel.item;
+  const endItem = endRel.item;
+  if (!startItem || !endItem || startItem.client !== endItem.client || endItem.clock < startItem.clock) {
+    return false;
+  }
+  const targetClient = startItem.client;
+  const minClock = startItem.clock;
+  const maxClock = endItem.clock;
+  const nodes: Y.XmlText[] = [];
+  collectYjsXmlTextNodes(fragment, nodes);
+  let excisedCount = 0;
+  for (const node of nodes) {
+    const spans: Array<{ readonly offset: number; readonly length: number }> = [];
+    let cur = (node as unknown as {
+      _start?: {
+        id: { client: number; clock: number };
+        length: number;
+        deleted: boolean;
+        countable: boolean;
+        right: unknown;
+      } | null;
+    })._start ?? null;
+    let offset = 0;
+    while (cur) {
+      if (!cur.deleted && cur.countable) {
+        if (cur.id.client === targetClient) {
+          const itemStart = cur.id.clock;
+          const itemEnd = itemStart + cur.length - 1;
+          const overlapStart = Math.max(itemStart, minClock);
+          const overlapEnd = Math.min(itemEnd, maxClock);
+          if (overlapStart <= overlapEnd) {
+            spans.push({
+              offset: offset + (overlapStart - itemStart),
+              length: overlapEnd - overlapStart + 1,
+            });
+          }
+        }
+        offset += cur.length;
+      }
+      cur = (cur.right as typeof cur) ?? null;
+    }
+    for (let i = spans.length - 1; i >= 0; i -= 1) {
+      const span = spans[i]!;
+      node.delete(span.offset, span.length);
+      excisedCount += span.length;
+    }
+  }
+  return excisedCount > 0;
+}
+
 interface IncomingRevokedRecoveryAnchor {
   readonly opId: string;
   readonly startBytes: Uint8Array;
@@ -1346,20 +1407,21 @@ export class ChannelBlockSession {
             const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
             for (const anchor of incomingRevokedAnchors) {
               try {
-                const absStart = Y.createAbsolutePositionFromRelativePosition(
-                  Y.decodeRelativePosition(anchor.startBytes),
-                  doc,
-                );
-                const absEnd = Y.createAbsolutePositionFromRelativePosition(
-                  Y.decodeRelativePosition(anchor.endBytes),
-                  doc,
-                );
-                if (
-                  absStart
-                  && absEnd
-                  && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
-                ) {
-                  deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+                const startRel = Y.decodeRelativePosition(anchor.startBytes);
+                const endRel = Y.decodeRelativePosition(anchor.endBytes);
+                // Prefer exact CRDT character identity excision (#146) so normal user edits
+                // typed *inside* the revoked recovery span (e.g. `复!原` -> `!`) are preserved!
+                const excisedByIdentity = exciseYjsItemsByRelativeIdentity(frag, startRel, endRel);
+                if (!excisedByIdentity) {
+                  const absStart = Y.createAbsolutePositionFromRelativePosition(startRel, doc);
+                  const absEnd = Y.createAbsolutePositionFromRelativePosition(endRel, doc);
+                  if (
+                    absStart
+                    && absEnd
+                    && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
+                  ) {
+                    deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+                  }
                 }
               } catch {
                 // Invalid relative anchor — still reinforce tombstone below.
