@@ -3173,6 +3173,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           spaces={spaces}
           admin={Boolean(currentSpace && ["owner", "admin"].includes(transferSpaceRole(currentSpace, user.id) || ""))}
           canEdit={Boolean(currentSpace && transferSpaceRole(currentSpace, user.id) !== "viewer")}
+          onChannelUpdated={(patch) => {
+            const targetId = selectedChannel.id;
+            setChannels((current) => current.map((item) => (
+              item.id === targetId ? { ...item, ...patch } : item
+            )));
+          }}
         />
       )}
       {placement === "main" && !companion && !isDraftSurface && selectedChannel && currentSpaceId && token && isSpaceDreamChannel(selectedChannel) && (

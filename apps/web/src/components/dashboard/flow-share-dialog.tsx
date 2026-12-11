@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Users } from "lucide-react";
 import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
@@ -10,6 +10,8 @@ import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { absoluteChannelUrl, syncChannelShareSnapshot } from "./channel-links";
+
+type ChannelSharePatch = Partial<Pick<ChannelSnapshot, "publicId" | "publicSlug" | "published" | "mode">>;
 
 export interface FlowShareDialogProps {
   readonly open: boolean;
@@ -21,6 +23,7 @@ export interface FlowShareDialogProps {
   readonly spaces: SerializedSpace[];
   readonly admin: boolean;
   readonly canEdit: boolean;
+  readonly onChannelUpdated?: (patch: ChannelSharePatch) => void;
 }
 
 /**
@@ -39,32 +42,43 @@ export function FlowShareDialog({
   spaces,
   admin,
   canEdit,
+  onChannelUpdated,
 }: FlowShareDialogProps) {
   const queryClient = useQueryClient();
-  const queryKey = xmatrixQueryKeys.domain({ userId }, "channel-sharing", [channel.spaceId, channel.id]);
-  const sharing = useQuery({
-    queryKey,
-    enabled: open && Boolean(token),
-    queryFn: ({ signal }) => pageApi.channelSharing(channel.id, token, signal).then((result) => result.sharing),
-  });
-  const state = sharing.data;
-  useEffect(() => {
-    if (!state) return;
-    syncChannelShareSnapshot(channel.id, {
-      publicId: state.publicId ?? null,
-      publicSlug: state.publicSlug ?? null,
-      published: Boolean(state.published),
-      mode: state.mode,
-    });
-  }, [channel.id, state]);
-  const settle = (next: ChannelSharingState) => {
-    queryClient.setQueryData(queryKey, next);
-    syncChannelShareSnapshot(channel.id, {
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onChannelUpdatedRef = useRef(onChannelUpdated);
+  onChannelUpdatedRef.current = onChannelUpdated;
+  const applySharingState = (baseChannel: ChannelSnapshot, next: ChannelSharingState) => {
+    const patch: ChannelSharePatch = {
       publicId: next.publicId ?? null,
       publicSlug: next.publicSlug ?? null,
       published: Boolean(next.published),
       mode: next.mode,
-    });
+    };
+    syncChannelShareSnapshot(baseChannel, patch);
+    onChannelUpdatedRef.current?.(patch);
+  };
+  const queryKey = xmatrixQueryKeys.domain({ userId }, "channel-sharing", [channel.spaceId, channel.id]);
+  const sharing = useQuery({
+    queryKey,
+    enabled: open && Boolean(token),
+    queryFn: ({ signal }) => {
+      const startedChannel = channelRef.current;
+      return pageApi.channelSharing(channel.id, token, signal).then((result) => {
+        if (openRef.current && channelRef.current === startedChannel) {
+          applySharingState(startedChannel, result.sharing);
+        }
+        return result.sharing;
+      });
+    },
+  });
+  const state = sharing.data;
+  const settle = (next: ChannelSharingState) => {
+    queryClient.setQueryData(queryKey, next);
+    applySharingState(channelRef.current, next);
   };
 
   const space = spaces.find((item) => item.id === channel.spaceId);

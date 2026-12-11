@@ -11,6 +11,7 @@ const {
   resolveChannelRouteKey,
   resolveSpaceRouteKey,
   routeChannelTarget,
+  syncChannelShareSnapshot,
 } = require("./channel-links.ts");
 
 const spaces = [
@@ -217,4 +218,31 @@ test("unified /f/<seg> short links on allowed share origins resolve in-app with 
     parseInternalChannelLink("https://evil.example/f/a1b2c3d4e5f6", "https://xmatrix.sh/app"),
     null,
   );
+});
+
+test("channel share overlay applies to the pre-refresh snapshot and yields as soon as a newer catalog snapshot arrives", () => {
+  const base = {
+    ...channel,
+    id: "channel:overlay-test",
+    version: 1,
+    mode: "open",
+    publicId: "abcd1234efgh",
+    publicSlug: "launch-plan",
+    published: true,
+  };
+  syncChannelShareSnapshot(base, {
+    publicId: "abcd1234efgh",
+    publicSlug: "roadmap",
+    published: true,
+    mode: "open",
+  });
+  assert.equal(absoluteChannelUrl(base, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/roadmap-abcd1234efgh");
+  // Newer catalog snapshot revoking publication immediately supersedes the stale overlay.
+  const revoked = { ...base, version: 2, published: false };
+  assert.equal(absoluteChannelUrl(revoked, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/abcd1234efgh");
+  // Newer catalog snapshot setting a new slug or empty bare lock takes effect cleanly.
+  const renamed = { ...base, version: 3, publicSlug: "final-plan", published: true };
+  assert.equal(absoluteChannelUrl(renamed, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/final-plan-abcd1234efgh");
+  const bareLocked = { ...base, version: 4, publicSlug: "", published: true };
+  assert.equal(absoluteChannelUrl(bareLocked, spaces, "https://xmatrix.page"), "https://xmatrix.page/f/abcd1234efgh");
 });

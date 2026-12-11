@@ -34,18 +34,48 @@ type ChannelShareOverlay = {
   readonly publicSlug?: string | null;
   readonly published?: boolean;
   readonly mode?: "open" | "closed";
+  readonly baseVersion: unknown;
+  readonly baseUpdatedAt: string | undefined;
+  readonly baseMode: ChannelSnapshot["mode"];
+  readonly basePublished: boolean;
+  readonly basePublicSlug: string | null;
 };
 
 const channelShareOverlay = new Map<string, ChannelShareOverlay>();
 
+function channelSnapshotVersion(channel: ChannelSnapshot): unknown {
+  return Reflect.get(channel, "version");
+}
+
 /**
- * Records fresh publication/slug/id state returned by `FlowShareDialog` so menu, outline,
- * inline-comment, and cross-channel origin links immediately match the Share panel before the
- * next channel catalog refresh arrives.
+ * Records fresh publication/slug/id state returned by `FlowShareDialog` anchored to the
+ * `ChannelSnapshot` it was derived from, so menu, outline, inline-comment, and
+ * cross-channel origin links immediately match the Share panel before the next catalog refresh,
+ * and automatically yield as soon as any newer or changed authoritative `ChannelSnapshot` arrives.
  */
-export function syncChannelShareSnapshot(channelId: string, state: ChannelShareOverlay): void {
-  if (!channelId) return;
-  channelShareOverlay.set(channelId, state);
+export function syncChannelShareSnapshot(
+  channel: ChannelSnapshot,
+  state: Pick<ChannelShareOverlay, "publicId" | "publicSlug" | "published" | "mode">,
+): void {
+  if (!channel.id) return;
+  channelShareOverlay.set(channel.id, {
+    ...state,
+    baseVersion: channelSnapshotVersion(channel),
+    baseUpdatedAt: channel.updatedAt,
+    baseMode: channel.mode,
+    basePublished: Boolean(channel.published),
+    basePublicSlug: channel.publicSlug ?? null,
+  });
+}
+
+function isSameChannelSnapshotBase(channel: ChannelSnapshot, overlay: ChannelShareOverlay): boolean {
+  return (
+    channelSnapshotVersion(channel) === overlay.baseVersion
+    && channel.updatedAt === overlay.baseUpdatedAt
+    && channel.mode === overlay.baseMode
+    && Boolean(channel.published) === overlay.basePublished
+    && (channel.publicSlug ?? null) === overlay.basePublicSlug
+  );
 }
 
 export function effectiveChannelShareState(channel: ChannelSnapshot): {
@@ -53,7 +83,11 @@ export function effectiveChannelShareState(channel: ChannelSnapshot): {
   readonly publicSlug: string | null;
   readonly published: boolean;
 } {
-  const overlay = channelShareOverlay.get(channel.id);
+  let overlay = channelShareOverlay.get(channel.id);
+  if (overlay && !isSameChannelSnapshotBase(channel, overlay)) {
+    channelShareOverlay.delete(channel.id);
+    overlay = undefined;
+  }
   const publicId = overlay?.publicId ?? channel.publicId ?? null;
   const publicSlug = overlay && overlay.publicSlug !== undefined
     ? overlay.publicSlug
