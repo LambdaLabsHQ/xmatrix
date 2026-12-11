@@ -315,29 +315,40 @@ function routingQuotaWindowLength(label: string | undefined): number {
 }
 
 /**
- * How fast an account may spend against its provider's pace: each account
- * window's remaining share divided by the share of that window still to run
- * before it resets. At 1 the window is spent exactly by its reset; above 1
- * what is left is lost at the reset unless it is used, so it is the cheaper
- * quota to spend; below 1 it runs out first. Every window caps spending, so
- * the tightest one counts. A window with no known length or reset counts its
- * remaining share alone. Scoped windows constrain single models, not the
- * account, and are not read here.
+ * How fast an account (or a specific model's quota scopes, when `options.scopes`
+ * is given) may spend against its provider's pace: each applicable window's
+ * remaining share divided by the share of that window still to run before it
+ * resets. At 1 the window is spent exactly by its reset; above 1 what is left
+ * is lost at the reset unless it is used, so it is the cheaper quota to spend;
+ * below 1 it runs out first. Every window caps spending, so the tightest one
+ * counts. A window with no known length or reset counts its remaining share
+ * alone. Without `options.scopes`, scoped windows constrain single models, not
+ * the account, and are ignored; with `options.scopes`, scoped windows matching
+ * one of those scopes are paced alongside account windows.
  *
- * `remainingPercent` is the provider's verdict on the whole account: none left
- * is no pace, and an account served past its windows (credits) keeps that
- * small share instead of the windows' zero.
+ * `remainingPercent` is the provider's verdict on the whole account (or the
+ * targeted model's scoped reading): none left is no pace, and an account
+ * served past its windows (credits) keeps that small share instead of the
+ * windows' zero.
  */
-export function routingQuotaPace(quota: { remainingPercent: number; windows?: readonly RoutingQuotaWindow[] },
-  now: number): number {
+export function routingQuotaPace(
+  quota: { remainingPercent: number; windows?: readonly RoutingQuotaWindow[] },
+  now: number,
+  options?: { scopes?: readonly string[] },
+): number {
   if (!(quota.remainingPercent > 0)) return 0;
-  const paces = currentRoutingQuotaWindows(quota.windows ?? [], now).filter(window => !window.scope).map(window => {
-    const remaining = (100 - window.usedPercent) / 100;
-    const reset = window.resetAt ? Date.parse(window.resetAt) : NaN;
-    const length = routingQuotaWindowLength(window.label);
-    if (!Number.isFinite(reset) || !Number.isFinite(length)) return remaining;
-    return remaining / Math.min(1, (reset - now) / length);
-  });
+  const allowedScopes = options?.scopes?.length
+    ? new Set(options.scopes.map(scope => scope.trim().toLowerCase()).filter(Boolean))
+    : undefined;
+  const paces = currentRoutingQuotaWindows(quota.windows ?? [], now)
+    .filter(window => !window.scope || (allowedScopes !== undefined && allowedScopes.has(window.scope.trim().toLowerCase())))
+    .map(window => {
+      const remaining = (100 - window.usedPercent) / 100;
+      const reset = window.resetAt ? Date.parse(window.resetAt) : NaN;
+      const length = routingQuotaWindowLength(window.label);
+      if (!Number.isFinite(reset) || !Number.isFinite(length)) return remaining;
+      return remaining / Math.min(1, (reset - now) / length);
+    });
   const windowsPace = paces.length ? Math.min(...paces) : undefined;
   return windowsPace === undefined || windowsPace === 0 ? quota.remainingPercent / 100 : windowsPace;
 }

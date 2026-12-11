@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  decideNewConversationLaunch,
   dispatchRegistrationLaunchesAfterMessage,
   executeChannelAutoSummon,
   executeRegistrationLaunchDispatch,
@@ -236,4 +237,31 @@ test('edited message launch dispatch versions commandId per sourceRevision and f
     { commandId: 'registration-launch:msg-edit', allowedSummonTexts: undefined },
     { commandId: 'registration-launch:msg-edit:v2', allowedSummonTexts: ['@cursor'] },
   ]);
+});
+
+test('decideNewConversationLaunch records decision evidence under the real source messageId', async () => {
+  const recorded = [];
+  const result = await decideNewConversationLaunch({}, {
+    commandId: 'new-conversation:m1',
+    actorUserId: 'author',
+    channelId: 'channel',
+    messageId: 'm1',
+    body: 'fix the routing bias',
+    window: false,
+  }, {
+    evaluator: (_env, context) => {
+      recorded.push(context);
+      return () => async () => ({ answers: {} });
+    },
+    placement: () => ({ database: placedChannelDirectory(), directory: placedChannelDirectory() }),
+    execute: async () => ({ claimed: true, harness: 'antigravity', declaration: '@antigravity' }),
+  });
+  assert.deepEqual(result, { claimed: true, harness: 'antigravity', declaration: '@antigravity' });
+  assert.deepEqual(recorded, [{
+    feature: 'start_intent',
+    actorUserId: 'author',
+    channelId: 'channel',
+    sourceMessageId: 'm1',
+    invocationId: 'new-conversation:m1',
+  }]);
 });
