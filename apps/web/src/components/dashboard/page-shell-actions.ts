@@ -3,7 +3,6 @@ import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
 import { OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
-import { NEW_PAGE_ID } from "@/components/pages/page-creation";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
@@ -53,7 +52,6 @@ export function pageShellActions(input: {
     const step = !options.replace && (input.view !== "pages" || !input.selectedPageId
       || (input.selectedPageId === OVERVIEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID));
     const pushFromList = !options.replace
-      && pageId !== NEW_PAGE_ID
       && (!input.selectedPageId || (input.view !== "pages" && pageId === OVERVIEW_PAGE_ID));
     const commit = () => {
       input.setSelectedPageId(pageId);

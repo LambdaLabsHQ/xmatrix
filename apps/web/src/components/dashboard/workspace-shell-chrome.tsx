@@ -582,6 +582,7 @@ export function TopWorkspaceBar({
   onClosePage,
   composing = false,
   onCloseComposing,
+  draftTitle,
   draftMode = "open",
   draftModeDisabled = false,
   onToggleDraftMode,
@@ -624,6 +625,7 @@ export function TopWorkspaceBar({
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
+  draftTitle?: string;
   draftMode?: "open" | "closed";
   draftModeDisabled?: boolean;
   onToggleDraftMode?: () => void;
@@ -708,7 +710,7 @@ export function TopWorkspaceBar({
       : conversationOpen && channel
       ? channelTitle(channel)
       : composingOpen
-      ? "New flow"
+      ? (draftTitle?.trim() || "New flow")
       : pageOpen && page
       ? page.title
       : tabRoot

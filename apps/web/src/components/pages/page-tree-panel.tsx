@@ -1,9 +1,9 @@
 "use client";
 
-import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
-import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useAuth } from "@/lib/auth-context";
@@ -14,8 +14,6 @@ import { cn } from "@/lib/utils";
 import { PageListSkeleton } from "@/components/dashboard/view-skeletons";
 import { CountPill } from "@/components/dashboard/count-pill";
 import { Face } from "@/components/dashboard/face";
-import { MobileInlineActions } from "@/components/dashboard/mobile-inline-actions";
-import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
@@ -34,7 +32,6 @@ import {
 } from "./page-list-model";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
-import { NEW_PAGE_ID, type PageCreation } from "./page-creation";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { preloadDocumentEditor } from "@/components/document/lazy-document-editor";
 import { preloadPagesSurface } from "@/components/document/lazy-pages-surface";
@@ -261,7 +258,6 @@ interface PageRowCallbacks {
   onPrefetch: (pageId: string) => void;
   onPointerDownPage?: (pageId: string) => void;
   onPointerLeavePage?: (pageId: string) => void;
-  onCreateChild?: (pageId: string) => void;
   compact?: boolean;
   linkedPageIds?: ReadonlySet<string>;
 }
@@ -283,7 +279,6 @@ function PageListItem({
   onPrefetch,
   onPointerDownPage,
   onPointerLeavePage,
-  onCreateChild,
   compact = false,
   linkedPageIds,
   children,
@@ -301,15 +296,6 @@ function PageListItem({
   showParentTag?: boolean;
   children?: ReactNode;
 }) {
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const actions = useRef<HTMLDivElement | null>(null);
-  useScopedEffect("visit", "page-node-actions", (scope) => {
-    if (!actionsOpen) return;
-    const close = () => setActionsOpen(false);
-    scope.defer(listenForOverlayDismissal((e) => {
-      if (!(e.target instanceof Node && actions.current?.contains(e.target))) close();
-    }, close));
-  }, [actionsOpen]);
   const agents = activity?.agents.get(page.pageId) ?? [];
   const discussions = activity?.discussions.get(page.pageId);
   const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
@@ -329,7 +315,7 @@ function PageListItem({
   const unreadPill = unread > 0 ? (
     <CountPill count={unread} title="Changes since you read this page" className="shrink-0" />
   ) : null;
-  const dragProps = drag ? drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID) : undefined;
+  const dragProps = drag ? drag.bind(page.pageId, page.canEdit) : undefined;
   const compactOutline = compact && !flat;
   return (
     <li>
@@ -345,7 +331,6 @@ function PageListItem({
         dragging={drag?.draggingId === page.pageId}
         onToggle={onToggle}
         expandHidden={expandHidden}
-        onLongPress={onCreateChild ? () => setActionsOpen(true) : undefined}
       >
         <button
           type="button"
@@ -449,20 +434,7 @@ function PageListItem({
           )}
         </button>
         {discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
-        {onCreateChild && (
-          <button type="button" aria-label="New sub-page" title="New sub-page" onClick={() => onCreateChild(page.pageId)}
-            className="app-page-row-create flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-foreground/[0.07] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
-            <Plus className={compact ? "size-3.5" : "size-4"} />
-          </button>
-        )}
       </PageTreeRow>
-      {actionsOpen && onCreateChild && (
-        <div ref={actions}>
-          <MobileInlineActions label={`Page actions for ${page.title}`} className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
-            actions={[{ key: "new-sub-page", icon: Plus, label: "New sub-page",
-              onSelect: () => { setActionsOpen(false); onCreateChild(page.pageId); } }]} />
-        </div>
-      )}
       {children}
     </li>
   );
@@ -668,7 +640,7 @@ export function PageTreePanel({
   selectedPageId,
   onSelectPage,
   channels,
-  creation,
+  onStartFlow,
   layout = "sidebar",
   create,
   embedded = false,
@@ -681,7 +653,8 @@ export function PageTreePanel({
   selectedPageId: string | null;
   onSelectPage: (pageId: string) => void;
   channels: readonly ChannelSnapshot[];
-  creation: PageCreation;
+  /** Starts a new Flow from the empty Memory state (Memory emerges from Flows). */
+  onStartFlow?: () => void;
   create?: ReactNode;
   layout?: "sidebar" | "phone";
   /** Rendered inside the unified desktop Flow + Memory sidebar (shares parent scroll). */
@@ -714,7 +687,7 @@ export function PageTreePanel({
   const prefetch = useCallback((pageId: string) => {
     preloadPageChunks();
     if (!spaceId) return;
-    if (pageId !== NEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID) {
+    if (pageId !== OVERVIEW_PAGE_ID) {
       documentSessionPool?.prewarmDocument(pageId);
     }
     const summary = tree.data?.find((page) => page.pageId === pageId);
@@ -724,7 +697,7 @@ export function PageTreePanel({
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId]);
 
   const prewarmImmediate = useCallback((pageId: string) => {
-    if (!spaceId || pageId === NEW_PAGE_ID || pageId === OVERVIEW_PAGE_ID) return;
+    if (!spaceId || pageId === OVERVIEW_PAGE_ID) return;
     documentSessionPool?.prewarmDocument(pageId, { immediate: true });
   }, [documentSessionPool, spaceId]);
 
@@ -796,9 +769,13 @@ export function PageTreePanel({
       )}
       {tree.isError && <p className={`${inset} text-sm text-destructive`}>Memory is unavailable.</p>}
       {tree.data && roots.length === 0 && (
-        <div className={`${inset} py-3 text-sm text-muted-foreground`}>
-          <p>No memory yet.</p>
-          <Button className="mt-2" size="sm" variant="outline" onClick={() => void creation.create(null)}>Create the first memory</Button>
+        <div className={`${inset} py-3 text-sm text-muted-foreground`} data-testid="memory-empty-state">
+          <p>Memory grows from your flows.</p>
+          {onStartFlow && (
+            <Button className="mt-2" size="sm" variant="outline" onClick={onStartFlow}>
+              Start a flow
+            </Button>
+          )}
         </div>
       )}
       {roots.length > 0 && !hideOverview && layout !== "phone" && (
@@ -833,7 +810,6 @@ export function PageTreePanel({
             onPrefetch={prefetch}
             onPointerDownPage={prewarmImmediate}
             onPointerLeavePage={cancelHoverPrewarm}
-            onCreateChild={(pageId) => void creation.create(pageId)}
             compact={embedded}
             linkedPageIds={linkedPageIds}
           />
@@ -843,7 +819,7 @@ export function PageTreePanel({
           <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
             selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
             onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
-            onCreateChild={(pageId) => void creation.create(pageId)} drag={drag}
+            drag={drag}
             compact={embedded} linkedPageIds={linkedPageIds} />
         ))}</ul>
       )}
@@ -866,17 +842,6 @@ export function PageTreePanel({
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <MemoryViewToggle mode={viewMode} onChange={handleViewModeChange} compact />
-            <button
-              type="button"
-              aria-label="New memory"
-              title="New memory"
-              disabled={!spaceId}
-              onClick={() => void creation.create(null)}
-              className="inline-flex items-center gap-0.5 border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]! disabled:pointer-events-none disabled:opacity-40"
-            >
-              <Plus className="size-3" aria-hidden="true" />
-              <span>New</span>
-            </button>
           </div>
         </div>
         <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">

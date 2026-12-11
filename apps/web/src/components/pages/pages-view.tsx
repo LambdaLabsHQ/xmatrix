@@ -92,7 +92,6 @@ import {
 } from "./page-comment";
 import type { PageCommentComposerContext } from "./page-comment-box";
 import { instanceCall, pageInstances, type PageInstance } from "./page-instances";
-import { NEW_PAGE_ID, NEW_PAGE_TITLE, type PageCreation } from "./page-creation";
 import { pageMentions, type PageReferenceTargets } from "./page-reference-chips";
 import type { PageSummons } from "./page-mention-summons";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
@@ -138,11 +137,6 @@ const documentTitle = (blocks: PageDocBlock[], markdown: string | undefined): st
   sanitizePageTitle(
     blocks.length > 0 ? blocks.find((b) => b.depth === 1)?.title : pageTitleLine(markdown ?? "")?.title,
   );
-
-const unmadePage = (parentPageId: string | null): PageSummary => ({
-  pageId: NEW_PAGE_ID, parentPageId, title: NEW_PAGE_TITLE, position: "", accessMode: "open",
-  headRevision: 0, agentSuggestOnly: false, canEdit: true, updatedAt: "", publishedAt: null, governance: false,
-});
 
 function effectivelyRestricted(pageId: string, pages: readonly PageSummary[]): boolean {
   const byId = new Map(pages.map((p) => [p.pageId, p]));
@@ -217,7 +211,7 @@ function PagesView({
   renderConversation, onConversationDockChange, onOpenConversation,
   onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop",
   onRegisterSectionTarget, peekSectionTarget, onReturnToMessage,
-  creation, members = NO_MEMBERS, commentComposer,
+  onStartFlow, members = NO_MEMBERS, commentComposer,
   onOpenAgentTrace, onInterruptAgentInstance, onHandoffAgentInstance,
 }: {
   spaceId: string | null;
@@ -255,7 +249,7 @@ function PagesView({
   onOpenAgentTrace?: (target: AgentTraceTarget) => void;
   onInterruptAgentInstance?: (target: string, instanceId?: string) => void;
   onHandoffAgentInstance?: (instanceId: string, name: string) => void;
-  creation: PageCreation;
+  onStartFlow?: () => void;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -270,15 +264,13 @@ function PagesView({
   const [reviewing, setReviewing] = useState<string | null>(null);
   const migration = usePageMigration(spaceId ?? "", token, canMigrate && Boolean(spaceId));
 
-  const pending = selectedPageId === NEW_PAGE_ID;
-  const parentPageId = creation.parentPageId;
-  const newPage = useMemo(() => (pending ? unmadePage(parentPageId) : null), [parentPageId, pending]);
-  const pageId = pending ? null : selectedPageId ?? (phone ? null : pageChildren(pages).get(null)?.[0]?.pageId ?? null);
-  const page = newPage ?? pages.find((item) => item.pageId === pageId) ?? null;
+  const effectiveSelectedPageId = selectedPageId === "new" ? null : selectedPageId;
+  const pageId = effectiveSelectedPageId ?? (phone ? null : pageChildren(pages).get(null)?.[0]?.pageId ?? null);
+  const page = pages.find((item) => item.pageId === pageId) ?? null;
 
   const [session, setSession] = useState<PageLiveSession | null>(null);
-  const [sessionState, setSessionState] = useState<PageSessionView>(() => initialPageSession(pending));
-  const { editorReady, connected, offline, canEdit, headRevision, notice } = sessionState;
+  const [sessionState, setSessionState] = useState<PageSessionView>(() => initialPageSession(false));
+  const { connected, offline, canEdit, headRevision, notice } = sessionState;
   const drawn = isPageSessionDrawn(sessionState);
   const documentSessionPool = useDocumentSessionPool();
   const [pendingClickCaret, setPendingClickCaret] = useState<{
@@ -297,7 +289,7 @@ function PagesView({
   }, []);
   useEffect(() => {
     setPendingClickCaret(null);
-  }, [pageId, pending]);
+  }, [pageId]);
   const setNotice = useCallback((next: string | null) => setSessionState((s) => stepPageSession(s, { type: "notice", notice: next })), []);
   const invalidateTree = useCallback(() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree") }), [queryClient]);
   const answerProgramOpenCard = useCallback<AnswerPageProgramCard>(async ({ channelId, requestRef, outcome, text }) => {
@@ -416,10 +408,9 @@ function PagesView({
     onProgress: (percent: number) => void,
     precomputedHash?: import("@/lib/relay-v2/message-attachment-upload-client").PreparedBlobHash,
   ) => {
-    const writing = pageId ?? await session?.make();
-    if (!spaceId || !writing) throw new Error("The page is not ready for media uploads");
-    await pageApi.uploadMedia(spaceId, writing, token, file, onProgress, precomputedHash);
-  }, [spaceId, pageId, session, token]);
+    if (!spaceId || !pageId) throw new Error("The page is not ready for media uploads");
+    await pageApi.uploadMedia(spaceId, pageId, token, file, onProgress, precomputedHash);
+  }, [spaceId, pageId, token]);
 
   const toFocusTarget = useCallback((target: QueuedPageSectionTarget | null, fallbackSeq: number): PageFocusTarget | null => {
     if (!target) return null;
@@ -490,9 +481,7 @@ function PagesView({
 
   useEffect(() => { if (pageId && pageId !== selectedPageId) onSelectPage(pageId); }, [onSelectPage, pageId, selectedPageId]);
 
-  const madeHere = useRef<string | null>(null);
   useEffect(() => {
-    if (pageId !== null && pageId === madeHere.current) return;
     setMode("page");
     setDialog(null);
     setFocused(null);
@@ -503,14 +492,8 @@ function PagesView({
   const hasToken = Boolean(token);
   useEffect(() => { if (token) session?.setToken(token); }, [session, token]);
 
-  const make = useRef(creation.make);
-  make.current = creation.make;
-  const selectPage = useRef(onSelectPage);
-  selectPage.current = onSelectPage;
-  const madeSession = useRef<PageLiveSession | null>(null);
-
   useEffect(() => {
-    if (!spaceId || (!pageId && !pending) || !userId || !hasToken) return;
+    if (!spaceId || !pageId || !userId || !hasToken) return;
     let disposed = false;
     let lineageResets = 0;
     let currentLive: PageLiveSession | null = null;
@@ -520,25 +503,20 @@ function PagesView({
       currentOff = null;
       const live = currentLive;
       currentLive = null;
-      if (!live || madeSession.current === live) return;
+      if (!live) return;
       if (documentSessionPool && live.pageId !== null) {
         documentSessionPool.pool.release(spaceId, live.pageId, live);
       } else {
         live.destroy();
       }
     };
-    const mountSession = (reuseMade: boolean) => {
+    const mountSession = () => {
       if (disposed) return;
-      const made = reuseMade ? madeSession.current : null;
-      if (reuseMade) madeSession.current = null;
-      const kept = made && made.pageId === pageId ? made : null;
-      if (made && !kept) made.destroy();
       const sessionUser = { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) };
-      const acquiredFromPool = !kept && !pending && pageId !== null && Boolean(documentSessionPool);
-      const live = kept ?? (acquiredFromPool
-        ? documentSessionPool!.pool.acquire({
+      const live = documentSessionPool
+        ? documentSessionPool.pool.acquire({
             spaceId,
-            pageId: pageId!,
+            pageId,
             userId,
             token: tokenRef.current,
             user: sessionUser,
@@ -546,28 +524,13 @@ function PagesView({
         : new PageLiveSession({
             spaceId, pageId, token: tokenRef.current,
             user: sessionUser,
-            ...(pending ? {
-              make: (doc: Uint8Array) => make.current(doc).catch((cause: unknown) => {
-                setNotice(userErrorMessage(cause, "Couldn't create the page"));
-                throw cause;
-              }),
-            } : {}),
-          }));
+          });
       currentLive = live;
-      if (kept) {
-        setSession(live);
-        setSessionState((current) => (current.editorReady ? current : initialPageSession(true, live)));
-      } else {
-        setSession(live);
-        setSessionState(initialPageSession(pending, live));
-      }
+      setSession(live);
+      setSessionState(initialPageSession(false, live));
       currentOff = live.on((event) => {
         setSessionState((s) => stepPageSession(s, event, live.underway));
-        if (event.type === "made") {
-          madeHere.current = event.pageId;
-          if (event.seeded) madeSession.current = live;
-          selectPage.current(event.pageId);
-        } else if (event.type === "committed") {
+        if (event.type === "committed") {
           void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree-agents") });
         } else if (event.type === "suggestion") {
           waitingRefetch.current();
@@ -577,28 +540,19 @@ function PagesView({
             documentSessionPool.pool.evict(spaceId, live.pageId);
           }
           disposeCurrent();
-          mountSession(false);
+          mountSession();
         }
       });
     };
-    mountSession(true);
+    mountSession();
     return () => {
       disposed = true;
-      const handoff = Boolean(currentLive && madeSession.current === currentLive);
       disposeCurrent();
-      if (!handoff) {
-        setSession(null);
-        setSessionState(initialPageSession(false));
-        setChangesOpen(false);
-      }
+      setSession(null);
+      setSessionState(initialPageSession(false));
+      setChangesOpen(false);
     };
-  }, [spaceId, pageId, pending, hasToken, userId, userName, queryClient, setNotice, documentSessionPool]);
-
-  useEffect(() => () => {
-    const made = madeSession.current;
-    madeSession.current = null;
-    made?.destroy();
-  }, []);
+  }, [spaceId, pageId, hasToken, userId, userName, queryClient, setNotice, documentSessionPool]);
 
   const [editorBlocks, setEditorBlocks] = useState<{ session: PageLiveSession; blocks: PageDocBlock[] } | null>(null);
   const blocks = useMemo(() => (editorBlocks && editorBlocks.session === session ? editorBlocks.blocks : []), [editorBlocks, session]);
@@ -671,7 +625,7 @@ function PagesView({
   );
   const pageCommentsQuery = useQuery({
     queryKey: pageCommentsQueryKey,
-    enabled: Boolean(spaceId && pageId && !pending && token),
+    enabled: Boolean(spaceId && pageId && token),
     refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
     queryFn: ({ signal }) => pageApi.comments(spaceId!, pageId!, token, false, signal)
       .then((result) => (Array.isArray(result?.comments) ? result.comments : []))
@@ -1002,7 +956,7 @@ function PagesView({
   const toggleSuggestOnly = async () => { if (spaceId && page) { await pageApi.update(spaceId, page.pageId, token, { agentSuggestOnly: !page.agentSuggestOnly }); await invalidateTree(); } };
   const publicUrl = spaceId && page ? `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(page.pageId)}` : null;
 
-  const writeOn = pending && editorReady ? 1 : 0;
+  const writeOn = 0;
   const named = documentTitle(blocks, document.data?.body);
   const renamedInDocument = Boolean(page && named !== null && named !== page.title.trim());
   useEffect(() => { if (renamedInDocument) void invalidateTree(); }, [headRevision, invalidateTree, renamedInDocument]);
@@ -1127,13 +1081,16 @@ function PagesView({
   }
   if (tree.data && !page) {
     return (
-      <div className="relative flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        Pages describe how things stand. Create the first one from the Pages sidebar.
+      <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground" data-testid="pages-empty-state">
+        <p>Memory grows automatically as you work in flows.</p>
+        {onStartFlow && (
+          <Button size="sm" variant="outline" onClick={onStartFlow}>Start a flow</Button>
+        )}
       </div>
     );
   }
 
-  const restricted = page ? effectivelyRestricted(pending ? page.parentPageId ?? "" : page.pageId, pages) : false;
+  const restricted = page ? effectivelyRestricted(page.pageId, pages) : false;
   const pageLink = () => `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
   const blockLink = (blockId: string) => `${pageLink()}#${blockId}`;
   const takerOf = (blockId: string) => commentTaker(liveOnPage, blockId, (id) => Boolean(conversation(id)));
@@ -1176,7 +1133,7 @@ function PagesView({
     const trimmed = text.trim();
     if (!trimmed) return;
     try {
-      const targetPageId = pending && session ? await session.make() : page.pageId;
+      const targetPageId = page.pageId;
       const { comment: created } = await pageApi.createComment(spaceId, targetPageId, token, {
         blockId,
         anchor: anchor ?? null,
@@ -1403,7 +1360,7 @@ function PagesView({
     const section = blockId ? blocks.find((b) => b.id === blockId)?.title ?? null : null;
     try {
       if (harness !== "auto") writers.choose(harness);
-      const writing = pending && session ? await session.make() : page.pageId;
+      const writing = page.pageId;
       if (summon && writing !== summon.pageId) updateSummon(summon.id, { pageId: writing });
       const where = `page:${writing}${blockId ? ` (section #${blockId})` : ""}`;
       const mentionToken = options?.mentionText?.trim() || `@${harness}`;
@@ -1440,7 +1397,7 @@ function PagesView({
       return;
     }
     try {
-      const writing = pending && session ? await session.make() : page.pageId;
+      const writing = page.pageId;
       if (writing !== summon.pageId) updateSummon(summon.id, { pageId: writing });
       await pageApi.link(spaceId, token, { conversationId: instance.conversationId, pageId: writing, ...(blockId ? { blockId } : {}) });
       await pageApi.startCoWriting(spaceId, writing, token, instance.conversationId);
@@ -1471,7 +1428,7 @@ function PagesView({
     setDialog(null);
     onOpenConversation(conversationId, at ? { messageId: at.messageId, sequence: at.sequence } : undefined);
   };
-  const blame: PageBlameSource | undefined = spaceId && pageId && !pending && headRevision !== null ? {
+  const blame: PageBlameSource | undefined = spaceId && pageId && headRevision !== null ? {
     read: () => queryClient.fetchQuery({
       queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-blame", [spaceId, pageId, blameRevision.current]),
       queryFn: ({ signal }) => pageApi.blame(spaceId, pageId, token, signal),
@@ -1582,7 +1539,6 @@ function PagesView({
             page={page}
             pages={pages}
             title={currentPageTitle}
-            pending={pending}
             phone={phone}
             mode={mode}
             canEdit={canEdit}
@@ -1602,7 +1558,7 @@ function PagesView({
             historyBar={historyBar}
             onReturnToMessage={backTo ? () => onReturnToMessage!(backTo) : undefined}
             onSelectPage={onSelectPage}
-            onRenameTitle={canEdit && !pending ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
+            onRenameTitle={canEdit ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
             onInsertMedia={canEdit && drawn ? () => insertMediaRef.current?.() : undefined}
             onToggleChanges={() => setChangesOpen((o) => !o)}
             onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
@@ -1632,7 +1588,7 @@ function PagesView({
               </div>
             </aside>
           )}
-          {!page && !pending && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
+          {!page && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
             <ChannelDetailsSkeleton />
           )}
           {showPageDetailsDrawer && page && (
@@ -1798,7 +1754,7 @@ function PagesView({
                       />
                     </div>
                   )}
-                  {!pending && !drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
+                  {!drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
                     <PageDocumentSkeleton label="Loading page" />
                   )}
                   <div className={drawn ? undefined : "hidden"}>
@@ -1824,31 +1780,6 @@ function PagesView({
                         insertMediaRef={insertMediaRef} renameTitleRef={renameTitleRef} onChanges={setSessionChanges}
                         onAgentCursorClick={inspectPageAgentCursor}
                         blame={blame} />
-                    )}
-                    {pending && drawn && (
-                      <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-page-starters">
-                        {writers.agents.slice(0, 4).map((agent) => (
-                          <button
-                            key={agent.harness}
-                            type="button"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => void coWrite(agent.harness, null)}
-                            className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                          >
-                            <Face
-                              of={{ kind: "agent", name: agent.harness, harness: agent.harness }}
-                              size="xs"
-                              shape="circle"
-                              glass={false}
-                              className="size-4! pointer-events-none rounded-full"
-                            />
-                            <span>Co-write with @{agent.harness}</span>
-                          </button>
-                        ))}
-                        <span className="ml-auto text-[11px] text-muted-foreground/70">
-                          Type to create · @ to summon · / to insert media
-                        </span>
-                      </div>
                     )}
                   </div>
                 </div>

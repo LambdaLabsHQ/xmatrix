@@ -1289,9 +1289,6 @@ export function StartupShell({
               <div className="app-band-header flex items-center px-5 pt-3 pb-2">
                 <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Memory</span>
               </div>
-              <div className="pointer-events-none" aria-hidden>
-                <ListCreate action={{ label: "New memory", onCreate: inert, disabled: true }} />
-              </div>
               <div className="min-h-0 flex-1 overflow-y-auto pb-4">
                 <PageListSkeleton label="Loading memory" rows={6} />
               </div>

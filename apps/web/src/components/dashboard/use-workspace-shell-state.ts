@@ -105,7 +105,6 @@ import {
   hasAnyDraftAttachments,
   } from "@/components/dashboard/composer-draft-algebra";
 import { createComposerDraftAtom } from "@/components/dashboard/composer-draft-atom";
-import { NEW_PAGE_ID } from "@/components/pages/page-creation";
 import { startWebBuildMonitor } from "@/lib/stale-build-reload";
 import {
   purgeAgentTraceReplicas,
@@ -1268,8 +1267,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => startWebBuildMonitor({
     canReloadQuietly: () =>
       outgoingMessagesRef.current.length === 0 &&
-      !hasAnyDraftAttachments(composerDraftAtom.getBook()) &&
-      selectedPageIdRef.current !== NEW_PAGE_ID,
+      !hasAnyDraftAttachments(composerDraftAtom.getBook()),
     onBeforeReload: () => composerDraftAtom.flush(),
   }), [composerDraftAtom]);
 

@@ -72,6 +72,7 @@ import {
   DocumentComposeActionsContext,
   DocumentComposeContext,
   DraftChannelHeaderBar,
+  DraftFlowDetailsDrawer,
   prepareNewConversationSendSnapshot,
   resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
@@ -174,7 +175,6 @@ import {
 import { SpaceFirstTaskCard } from "./space-first-task-card";
 import type { CreateAction } from "./list-create";
 import {
-  DESKTOP_DETAILS_DRAWER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
@@ -190,7 +190,6 @@ import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverview
 import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
 import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
-import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
 import { searchWorkspacePages } from "./workspace-message-search";
 import { channelTitle } from "@/components/dashboard/channel-links";
 import { WorkspaceSearchDialog } from "./workspace-search";
@@ -643,8 +642,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       && currentSpaceId
       && token
       && selectedPageId
-      && selectedPageId !== OVERVIEW_PAGE_ID
-      && selectedPageId !== NEW_PAGE_ID,
+      && selectedPageId !== OVERVIEW_PAGE_ID,
     ),
   });
   const linkedFlowChannelIds = useMemo(() => {
@@ -788,7 +786,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // its sign and the controls at the bottom stay (use-mobile-list-transition).
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   const listTransitionChannel = view === "messages" && !composingConversation;
-  const listTransitionPage = view === "pages" && selectedPageId !== NEW_PAGE_ID && !phonePageConversation && !pageFromOverview;
+  const listTransitionPage = view === "pages" && !phonePageConversation && !pageFromOverview;
   const listTransitionFree = isMobileViewport && mobileDockPager && (listTransitionChannel || listTransitionPage) &&
     !mobileChannelDetailsOpen && !agentConfigDialog && !searchSurfaceActive;
   const listTransition = useMobileListTransition({
@@ -913,7 +911,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [spaceChannels],
   );
   const voiceActiveSurface = useMemo<VoiceActiveSurface>(() => {
-    if (view === "pages" && selectedPageId && selectedPageId !== NEW_PAGE_ID && selectedPageId !== OVERVIEW_PAGE_ID) {
+    if (view === "pages" && selectedPageId && selectedPageId !== OVERVIEW_PAGE_ID) {
       const pageSummary = pageTree.data?.find((p) => p.pageId === selectedPageId);
       return {
         kind: "page",
@@ -940,7 +938,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const searchHereFilters = useMemo<SearchFilters>(() => workspaceSearchHere && view === "messages" && selectedChannel
     ? { channel: { id: selectedChannel.id, label: channelTitle(selectedChannel) } }
     : {}, [selectedChannel, view, workspaceSearchHere]);
-  const pageCreation = usePageCreation(currentSpaceId, token ?? "", openPage);
   // A `page:<id>#<section>` chip or edit card hands its target directly to a mounted PagesView,
   // or queues it once for the upcoming mount without leaving replayable state behind.
   const pageSectionBridgeRef = useRef<{
@@ -1118,10 +1115,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // The route owns whether a page is open; its tree entry may arrive later.
   // Keep the back bar and its content spacing while the title is loading.
   const openedPage = phonePageOpen
-    ? selectedPageId === NEW_PAGE_ID ? { title: NEW_PAGE_TITLE }
-      // Back from a conversation over the Overview, and from a page it opened, is the Overview.
+    ? // Back from a conversation over the Overview, and from a page it opened, is the Overview.
       // On a phone the Overview lives at the top of Flow, so Back from Overview returns to Flow.
-      : selectedPageId === OVERVIEW_PAGE_ID
+      selectedPageId === OVERVIEW_PAGE_ID
         ? { title: OVERVIEW_TITLE, back: phonePageConversation ? `Back to ${OVERVIEW_TITLE}` : "Back to flow" }
       : { id: selectedPageId ?? undefined,
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
@@ -1224,6 +1220,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [newConversationError, setNewConversationError] = useState<string | null>(null);
   const [newConversationMode, setNewConversationMode] = useState<"open" | "closed">("open");
   const [newConversationTitleBody, setNewConversationTitleBody] = useState("");
+  const [newConversationCustomName, setNewConversationCustomName] = useState("");
   const [newConversationLocked, setNewConversationLocked] = useState(false);
   const newConversationCreateRef = useRef<Promise<ChannelSnapshot> | null>(null);
   const newConversationCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
@@ -1238,6 +1235,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const resetDraftChannelSession = useStableCallback((initialBody = "") => {
     setNewConversationMode("open");
     setNewConversationTitleBody(initialBody);
+    setNewConversationCustomName("");
     setNewConversationLocked(false);
     newConversationCreateRef.current = null;
     newConversationCreatedChannelRef.current = null;
@@ -1256,7 +1254,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const ensureDraftConversation = useStableCallback((body: string) => {
     if (!newConversationCreateRef.current) {
       setNewConversationLocked(true);
-      newConversationCreateRef.current = createConversationFromComposer(body, newConversationMode).catch((err: unknown) => {
+      newConversationCreateRef.current = createConversationFromComposer(
+        body,
+        newConversationMode,
+        newConversationCustomName.trim() || undefined,
+      ).catch((err: unknown) => {
         newConversationCreateRef.current = null;
         setNewConversationLocked(false);
         throw err;
@@ -1265,12 +1267,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return newConversationCreateRef.current;
   });
   // It opens with its first message at once; if it could not be made, its composer comes back holding that message.
-  const createConversationFromComposer = useStableCallback((body: string, mode: "open" | "closed") =>
+  const createConversationFromComposer = useStableCallback((
+    body: string,
+    mode: "open" | "closed",
+    customName?: string,
+  ) =>
     createNewConversation(body, mode, (error) => {
       setNewConversationDraft(body);
       setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
       openNewConversation();
-    }));
+    }, customName));
   const promoteCommentToChannel = useStableCallback(async (input: { readonly openingBody: string }) => {
     const mode = selectedChannel?.mode === "closed" ? "closed" : "open";
     const created = await createNewConversation(input.openingBody, mode);
@@ -1374,8 +1380,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [inlinePopover]);
-  const createCompanionConversation = useStableCallback(async (body: string, mode: "open" | "closed") => {
-    const channel = await createConversationFromComposer(body, mode);
+  const createCompanionConversation = useStableCallback(async (
+    body: string,
+    mode: "open" | "closed",
+    customName?: string,
+  ) => {
+    const channel = await createConversationFromComposer(body, mode, customName);
     // Started in this tab's side panel: bind this tab to the new conversation.
     const page = companionAsk ? embedBrowserPage() : null;
     announceEmbedPageThread({
@@ -1436,14 +1446,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     onOpenInApp: () => openEmbedInTab(selectedChannel && !composingConversation
       ? absoluteChannelUrl(selectedChannel, spaces) : appAddressHref()),
   } : undefined, [companion, companionPage, askAboutPage, selectedChannel, composingConversation, spaces]);
-  const createNewPage = useStableCallback(() => void pageCreation.create(null));
   const createActionForView = useCallback((targetView: AppView): CreateAction | null => (
-    targetView === "messages" && canCreateChannel
+    (targetView === "messages" || targetView === "pages") && canCreateChannel
       ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
-      : targetView === "pages"
-        ? { label: "New memory", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
-        : null
-  ), [canCreateChannel, composingConversation, createNewPage, currentSpaceId, startNewConversation]);
+      : null
+  ), [canCreateChannel, composingConversation, startNewConversation]);
   // One object while what it offers is the same: the list column that shows it is memoized.
   const listCreate = useMemo<CreateAction | null>(() => createActionForView(view), [createActionForView, view]);
   const listTransitionCreate = useMemo<CreateAction | null>(
@@ -1452,7 +1459,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
   const flowSidebarCreate = useMemo<CreateAction | null>(
     () => (!isMobileViewport && !agentConfigDialog && canCreateChannel && (view === "messages" || view === "pages")
-      ? { label: "New flow", onCreate: startNewConversation, active: view === "messages" && composingConversation, shortcut: view === "messages" }
+      ? { label: "New flow", onCreate: startNewConversation, active: view === "messages" && composingConversation, shortcut: true }
       : null),
     [agentConfigDialog, canCreateChannel, composingConversation, isMobileViewport, startNewConversation, view],
   );
@@ -2692,9 +2699,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCancel={() => setComposingConversation(false)}
       onOpenAppsForSpace={openAppsForSpace}
       onEditHarnessProfile={openHarnessProfile}
-      onToggleDetails={toggleMainChannelDetails}
       onOpenSearch={openWorkspaceSearch}
-      detailsOpen={desktopDetailsOpen}
       allowance={composerAllowance}
       companion={Boolean(companion)}
     />
@@ -2771,10 +2776,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     detailsDrawer={
       <>
         {!companion && isDraftSurface && canDockDesktopDetails && desktopDetailsOpen && (
-          <aside
-            aria-hidden="true"
-            data-details-drawer="new-conversation-placeholder"
-            className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+          <DraftFlowDetailsDrawer
+            mode={newConversationMode}
+            author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
           />
         )}
         {!companion && !isDraftSurface && ((canDockDesktopDetails && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
@@ -2840,12 +2844,20 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           mode={newConversationMode}
           modeLabel={draftModeLabel}
           headingLabel={draftHeadingLabel}
+          customTitle={newConversationCustomName}
+          draftKey={draftChannelSession?.key ?? "draft-new-flow"}
           hasDraftText={Boolean(newConversationTitleBody.trim())}
           disabled={newConversationLocked}
           detailsOpen={desktopDetailsOpen}
           spaceId={currentSpaceId}
           showVoice={!isMobileViewport}
           onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
+          onCustomTitleChange={setNewConversationCustomName}
+          onAttachFiles={currentSpace && token
+            ? (files) => {
+                if (files.length > 0) tailUploadHandleRef.current?.(files);
+              }
+            : undefined}
           onToggleDetails={toggleMainChannelDetails}
           onOpenSearch={openWorkspaceSearch}
         />
@@ -3066,15 +3078,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // who opens Pages.
   const pagesDockPane = dockTabMounted("pages") ? (
     <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={null}
-      onSelectPage={openPage} channels={spaceChannels} creation={pageCreation} layout="phone" />
+      onSelectPage={openPage} channels={spaceChannels}
+      onStartFlow={canCreateChannel ? startNewConversation : undefined} layout="phone" />
   ) : null;
 
   // One Pages document surface, whether read on the desktop, pushed over the
-  // phone's Pages list, shown while the Space is being moved to pages, or a new
-  // page not made until it is first written on.
+  // phone's Pages list, or shown while the Space is being moved to pages.
   const pagesViewSurface = (
     <LiveWorkControlsContext.Provider value={liveWorkControls}>
-    <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
+    <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId}
+      onStartFlow={canCreateChannel ? startNewConversation : undefined}
       overview={{ channels: spaceChannels, systemStatus: overviewSystem, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
         onLand: () => {
           if (selectedPageIdRef.current === null) openPage(OVERVIEW_PAGE_ID, { replace: true });
@@ -3322,7 +3335,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                       selectedPageId={selectedPageId}
                       onSelectPage={openPage}
                       channels={spaceChannels}
-                      creation={pageCreation}
+                      onStartFlow={canCreateChannel ? startNewConversation : undefined}
                       linkedPageIds={linkedMemoryPageIds}
                     />
                   ) : null
@@ -3364,6 +3377,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onClosePageConversation={phonePageConversation ? closePageConversation : undefined}
               composing={composingConversation}
               onCloseComposing={() => setComposingConversation(false)}
+              draftTitle={newConversationCustomName.trim() || (newConversationTitleBody.trim() ? automaticConversationName(newConversationTitleBody) : undefined)}
               draftMode={newConversationMode}
               draftModeDisabled={newConversationLocked}
               onToggleDraftMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}

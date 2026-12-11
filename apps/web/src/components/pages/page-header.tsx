@@ -53,7 +53,6 @@ export interface PageHeaderProps {
   readonly page: PageSummary | null;
   readonly pages: readonly PageSummary[];
   readonly title: string;
-  readonly pending: boolean;
   readonly phone: boolean;
   readonly mode: "page" | "history";
   readonly canEdit: boolean;
@@ -96,7 +95,6 @@ export function PageHeader(props: PageHeaderProps) {
     page,
     pages,
     title,
-    pending,
     phone,
     mode,
     canEdit,
@@ -148,7 +146,7 @@ export function PageHeader(props: PageHeaderProps) {
     [page?.pageId, pages],
   );
 
-  const canRename = Boolean(canEdit && !pending && drawn && onRenameTitle);
+  const canRename = Boolean(canEdit && drawn && onRenameTitle);
 
   const headerClassName = phone
     ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1"
@@ -250,7 +248,7 @@ export function PageHeader(props: PageHeaderProps) {
         >
           {offline
             ? "Offline · your changes sync when you reconnect"
-            : !pending && slowToConnect
+            : slowToConnect
               ? "Connecting…"
               : connected && !canEdit
                 ? (
@@ -265,21 +263,7 @@ export function PageHeader(props: PageHeaderProps) {
       }
       actions={
         <>
-          {pending && showInsertMedia && (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="page-insert-media"
-            aria-label="Insert photo or video"
-            title="Insert photo or video"
-            onClick={() => onInsertMedia?.()}
-          >
-            <ImagePlus />
-            {!phone && " Media"}
-          </Button>
-        )}
-
-        {!phone && !pending && page && (
+        {!phone && page && (
           <CodexVoiceControl
             spaceId={spaceId}
             containerKind="page"
@@ -288,8 +272,6 @@ export function PageHeader(props: PageHeaderProps) {
           />
         )}
 
-        {!pending && (
-          <>
             <Button
               variant="ghost"
               size="sm"
@@ -440,8 +422,6 @@ export function PageHeader(props: PageHeaderProps) {
                 <PanelRight />
               </Button>
             )}
-          </>
-        )}
         </>
       }
     />

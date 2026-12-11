@@ -1,19 +1,12 @@
-import type { Page } from "@playwright/test";
-
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
-import { startedMarkdown } from "./page-document-fixture";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, installPageTreeStubs, openWorkspaceWithStubs }
   from "./workspace-fixtures";
 
-/* In the unified desktop sidebar, New flow lives compactly in the Space header
-   and New memory lives inline inside the Memory band. Nothing floats over what is open. */
+/* In the unified desktop sidebar, New flow is the single creation entry in the
+   Space header. Memory grows automatically from Flows, with no manual New memory
+   or New sub-page buttons. Nothing floats over what is open. */
 
 test.use(E2E_DESKTOP_CONTEXT);
-
-const stubPageCreate = (page: Page) => fixtureJson(page, "page-create", /\/api\/xmatrix\/spaces\/[^/]+\/pages$/u,
-  { page: { pageId: "p-new", parentPageId: null, title: "Untitled", position: "Z", accessMode: "open", headRevision: 1,
-    agentSuggestOnly: false, canEdit: true, updatedAt: "2026-09-27T12:00:00.000Z" } }, { method: "POST" });
 
 test("the unified Flow + Memory sidebar exposes compact New flow in the Space header, lit while the draft is open", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
@@ -51,46 +44,26 @@ test("the unified Flow + Memory sidebar exposes compact New flow in the Space he
   await expect(create).toHaveClass(/app-list-create-active/u);
 });
 
-test("the unified sidebar exposes New memory inline and Ctrl+N in Memory view makes a memory page", async ({ page }) => {
+test("Memory exposes no manual creation buttons and Ctrl+N in Memory view opens the unified New flow canvas", async ({ page }) => {
   await installPageTreeStubs(page, ["Home"]);
   await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/pages`, { waitUntil: "domcontentloaded" });
   await page.locator(".app-sidebar").getByText("Home", { exact: true }).click();
   await expect(page.locator(".app-page-article")).toBeVisible();
 
-  const memoryCreate = page.getByTestId("memory-section-header").getByRole("button", { name: "New memory" });
-  await expect(memoryCreate).toBeVisible();
+  await expect(page.getByTestId("memory-section-header").getByRole("button", { name: "New memory" })).toHaveCount(0);
   await expect(page.locator(".app-main .app-list-create")).toHaveCount(0);
   const overview = page.locator(".app-sidebar").getByTestId("page-overview-entry");
   const row = page.locator(".app-sidebar .app-page-row").first();
   await expect(overview).toBeVisible();
   await expect(row).toBeVisible();
+  await expect(row.getByRole("button", { name: "New sub-page" })).toHaveCount(0);
 
-  // Ctrl+N opens an untitled page at once, as Notion does, as any page opens; it is named on the page.
-  await stubPageCreate(page);
+  // Ctrl+N anywhere (including while reading Memory) opens the single unified New flow draft.
   await page.keyboard.press("Control+n");
-  await expect(page).toHaveURL(/page=new/u);
-  await expect(page.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-  await expect(page.getByTestId("page-editor")).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByTestId("new-conversation")).toBeHidden();
-  // Left with nothing written, it is not kept.
-  await page.locator(".app-sidebar").getByText("Home", { exact: true }).click();
-  await expect(page).not.toHaveURL(/page=new/u);
-  expect(await fixtureRequestBodies(page, "page-create")).toEqual([]);
-
-  // Its first write makes it, copy-on-write, from what is written; Enter goes on into its text.
-  await page.keyboard.press("Control+n");
-  await expect(page.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-  await expect(page.getByTestId("page-title")).toHaveAttribute("data-placeholder", "Untitled");
-  // Its header has no Co-write, History, or Share until the page is materialized.
-  await expect(page.getByTestId("page-controls").getByRole("button", { name: /History|Share|Co-write/u })).toHaveCount(0);
-  await page.keyboard.type("Plans");
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await fixtureRequestBodies(page, "page-create")).length).toBe(1);
-  const [made] = await fixtureRequestBodies(page, "page-create");
-  expect(made).toMatchObject({ parentPageId: null });
-  expect(startedMarkdown(made!.document)).toBe("# P\n");
-  await expect(page).toHaveURL(/page=p-new/u);
+  await expect(page.getByTestId("new-conversation")).toBeVisible();
+  await expect(page.getByTestId("new-conversation").getByLabel("What should happen")).toBeFocused();
+  await expect(page.getByTestId("draft-channel-attach")).toBeVisible();
+  await expect(page.getByTestId("draft-flow-title")).toHaveText("New flow");
 });
 
 test("Agents is a matrix with no + of its own: an agent is added on its machine", async ({ page }) => {
@@ -102,25 +75,4 @@ test("Agents is a matrix with no + of its own: an agent is added on its machine"
   const matrix = page.getByTestId("fleet-matrix");
   await expect(matrix.getByRole("row", { name: "My Mac" }).getByTestId("agent-row")).toBeVisible();
   await expect(page.locator(".app-list-create")).toHaveCount(0);
-});
-
-test("a page row makes a page under it from its own +, shown while the row is hovered", async ({ page }) => {
-  await installPageTreeStubs(page, ["Home"]);
-  await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/pages`, { waitUntil: "domcontentloaded" });
-  const row = page.locator(".app-sidebar .app-page-row", { hasText: "Home" });
-  const create = row.getByRole("button", { name: "New sub-page" });
-  await expect(create).toHaveCSS("opacity", "0");
-  await row.hover();
-  await expect(create).toHaveCSS("opacity", "1");
-
-  await stubPageCreate(page);
-  await create.click();
-  await expect(page.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.keyboard.type("Child");
-  // Named, it is made under that row, from its document as its first letter left it.
-  await expect.poll(async () => (await fixtureRequestBodies(page, "page-create")).length).toBe(1);
-  const [made] = await fixtureRequestBodies(page, "page-create");
-  expect(made).toMatchObject({ parentPageId: "p-home" });
-  expect(startedMarkdown(made!.document)).toBe("# C\n");
 });

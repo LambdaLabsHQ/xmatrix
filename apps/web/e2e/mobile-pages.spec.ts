@@ -3,12 +3,12 @@ import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 
 import { encodePageSync } from "../src/lib/pages/page-sync-codec";
-import { pageDocument, startedMarkdown } from "./page-document-fixture";
+import { pageDocument } from "./page-document-fixture";
 import { paintedMainTop } from "./painted-timeline-frames";
 
 import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, E2E_SPACE, installWorkspaceStubs } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 
 test.use(E2E_MOBILE_CONTEXT);
 
@@ -27,26 +27,44 @@ async function installPageMediaUploadFixtures(page: Page, created: ReturnType<ty
   await fixtureJson(page, "page-media-ref", "**/relay-v2/private-r2/blob-refs", { version: 1 }, { method: "POST" });
 }
 
-// A first paste makes the Page asynchronously. Media must use that permanent
-// identity rather than capture the empty Page's null id before creation ends.
-test("a first image paste waits for its new Page before binding media", async ({ page }) => {
-  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs")]);
-  const created = summary("p-image", null, "Untitled");
-  await fixtureRule(page, { id: "image-page-create", pattern: PAGE_TREE_PATTERN, method: "POST",
-    responder: { kind: "deferred", json: { page: created, seeded: true } } });
-  await installPageMediaUploadFixtures(page, created);
-  await openMobilePages(page);
-  await page.locator(".app-mobile-create-fab").tap();
+async function stubLiveMobilePage(page: Page, doc: ReturnType<typeof summary>, body: string) {
+  await stubMobilePageDoc(page, doc, body);
+  await fixtureJson(page, `live-${doc.pageId}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${doc.pageId}/live$`, "u"), {
+    protocol: "xmatrix-page-v2.ticket",
+    socketPath: `/ws/pages/${E2E_SPACE.id}/${doc.pageId}`,
+    canEdit: true,
+    headRevision: doc.headRevision,
+  });
+  await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
+  await page.routeWebSocket(/\/ws\/pages\//u, (socket) => {
+    const serverDoc = pageDocument(body);
+    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc))));
+    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, serverDoc))));
+    const notice = encoding.createEncoder();
+    encoding.writeVarUint(notice, 2);
+    encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision: doc.headRevision, canEdit: true }));
+    socket.send(Buffer.from(encoding.toUint8Array(notice)));
+  });
+}
+
+// Pasting an image into an open Page uploads and binds media to that Page's identity.
+test("an image pasted into a Page binds media to that Page's identity", async ({ page }) => {
+  const doc = summary("p-image", null, "Image Notes");
+  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs"), doc]);
+  await stubLiveMobilePage(page, doc, "# Image Notes\n\nNotes.\n");
+  await installPageMediaUploadFixtures(page, doc);
+  const { list } = await openMobilePages(page);
+  await list.getByRole("button", { name: "Image Notes" }).click();
+  await expect(page).toHaveURL(/page=p-image/u);
   const editor = page.getByTestId("page-editor").locator(".page-document");
-  await expect(editor).toBeFocused();
+  await expect(editor).toBeVisible();
+  await editor.click();
   await editor.evaluate(element => {
     const data = new DataTransfer();
     data.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="),
       ch => ch.charCodeAt(0))], "first.png", { type: "image/png" }));
     element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   });
-  await expect.poll(async () => (await fixtureRequestBodies(page, "image-page-create")).length).toBe(1);
-  await releaseFixture(page, "image-page-create");
   await expect.poll(async () => (await fixtureRequestBodies(page, "page-media-ref")).length).toBe(1);
   const [bound] = await fixtureRequestBodies(page, "page-media-ref");
   expect(bound).toMatchObject({ ownerKind: "page_media", ownerId: "p-image", visibilityScopeId: `space:${E2E_SPACE.id}` });
@@ -121,134 +139,47 @@ test("switching dock tabs keeps the Pages list mounted instead of reloading it",
   await expect(list).toBeVisible();
 });
 
-// Like Notion, + opens an untitled page at once with its title focused, so typing
-// names it; the page is made on its first write, from what is written (copy-on-write).
-// No prompt or form: native shells decline prompts.
-for (const entry of ["FAB", "first page", "sub-page", "stale tree"] as const) {
-  test(`a phone opens an untitled page from the ${entry} and makes it once it is named`, async ({ page }) => {
-    const parent = summary("p-lambda", null, "Lambda Labs");
-    const initial = entry === "first page" ? [] : [parent];
-    // A member sees the empty list; owners see the migration screen instead.
-    const space = entry === "first page" ? { ...E2E_SPACE, ownerId: "another-user",
-      members: E2E_SPACE.members.map((member) => ({ ...member, role: "member" })) } : E2E_SPACE;
-    await installMobilePages(page, initial, space);
-    await page.addInitScript(() => {
-      window.prompt = () => { throw new Error("Native prompt is unavailable"); };
-    });
-    const created = summary("p-new", entry === "sub-page" ? parent.pageId : null, "Untitled");
-    await fixtureRule(page, { id: "page-create", pattern: PAGE_TREE_PATTERN, method: "POST",
-      responder: { kind: "deferred", json: { page: created } } });
-    await fixtureJson(page, "new-document", /\/pages\/p-new$/u, { page: {
-      ...created, body: "", revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } } },
-    { method: "GET" });
-    await fixtureJson(page, "page-live", /\/pages\/[^/]+\/live$/u, { protocol: "xmatrix-page-v2.ticket",
-      socketPath: "/ws/pages/space-personal/p-new", canEdit: true, headRevision: 3 });
-    await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
-    // The live session lets this person edit the empty page.
-    await page.routeWebSocket(/\/ws\/pages\//u, (socket) => {
-      socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, pageDocument("")))));
-      const notice = encoding.createEncoder();
-      encoding.writeVarUint(notice, 2);
-      encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision: 3, canEdit: true }));
-      socket.send(Buffer.from(encoding.toUint8Array(notice)));
-    });
-
-    let create;
-    if (entry === "first page") {
-      await page.goto("/app", { waitUntil: "domcontentloaded" });
-      await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
-      create = page.getByRole("button", { name: "Create the first memory" });
-    } else {
-      const { list } = await openMobilePages(page);
-      if (entry === "sub-page") {
-        // A touch screen has no hover: resting a finger on the row opens its actions under it.
-        const row = list.locator(".app-page-row").first();
-        const box = (await row.boundingBox())!;
-        await row.dispatchEvent("pointerdown", { pointerType: "touch", isPrimary: true, pointerId: 1,
-          clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
-        create = list.getByRole("toolbar").getByRole("button", { name: "New sub-page" });
-        await expect(create).toBeVisible();
-      } else create = page.locator(".app-mobile-create-fab");
-    }
-    // The document can be ready before the tree projection includes it.
-    await fixtureJson(page, "updated-tree", PAGE_TREE_PATTERN,
-      { pages: entry === "stale tree" ? initial : [...initial, created] }, { method: "GET" });
-    await create.tap();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    // It opens at once, untitled, with nothing made yet.
-    await expect(page).toHaveURL(/page=new/u);
-    await expect(page.getByRole("button", { name: "Back to pages", exact: true })).toBeVisible();
-    const backBar = await page.locator(".app-topbar:not([aria-hidden=true])").boundingBox();
-    const title = page.getByTestId("page-title");
-    const titleBox = await title.boundingBox();
-    expect(backBar).not.toBeNull();
-    expect(titleBox).not.toBeNull();
-    expect(titleBox!.y).toBeGreaterThanOrEqual(backBar!.y + backBar!.height);
-    await expect(page.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-    await expect(title).toHaveAttribute("data-placeholder", "Untitled");
-    expect(await fixtureRequestBodies(page, "page-create")).toEqual([]);
-    // Named, it is made under the page it was opened from, from its document: the name its heading gives it.
-    await page.keyboard.type("New notes");
-    await page.keyboard.press("Enter");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "page-create")).length).toBe(1);
-    const [made] = await fixtureRequestBodies(page, "page-create");
-    expect(made).toMatchObject({ parentPageId: created.parentPageId });
-    expect(startedMarkdown(made!.document)).toBe("# N\n");
-    // Writing on while it is on its way does not make a second page.
-    await expect(page.getByTestId("page-editor").locator("h1")).toHaveText("New notes");
-    await page.keyboard.type("First line");
-    await releaseFixture(page, "page-create");
-    await expect(page).toHaveURL(/page=p-new/u);
-    await expect(page.getByRole("button", { name: "Back to pages", exact: true })).toBeVisible();
-    if (entry === "stale tree") {
-      await page.getByRole("button", { name: "Back to pages", exact: true }).tap();
-      await expect(page.getByTestId("page-list")).toBeVisible();
-      await expect(page).not.toHaveURL(/page=p-new/u);
-      return;
-    }
-    await expect(page.getByTestId("page-controls")).toBeVisible();
-    expect(await fixtureRequestBodies(page, "page-create")).toHaveLength(1);
-  });
-}
-
-test("a phone shows why a page could not be made, and writing on it tries again", async ({ page }) => {
-  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs")]);
-  await fixtureJson(page, "failed-create", PAGE_TREE_PATTERN, { error: "Could not create the page" },
-    { method: "POST", status: 500 });
-  await openMobilePages(page);
-  await page.locator(".app-mobile-create-fab").tap();
-  await expect(page.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-  await page.keyboard.type("Retry");
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("pages-view")).toContainText("Couldn't create the page");
-  await expect(page).toHaveURL(/page=new/u);
-  await fixtureJson(page, "retry-create", PAGE_TREE_PATTERN,
-    { page: summary("p-retry", null, "Retry") }, { method: "POST" });
-  // What was written stays on the page, and words written a moment later make it (not one try per keystroke).
-  await expect(page.getByTestId("page-editor").locator("h1")).toHaveText("Retry");
-  await page.waitForTimeout(2_100);
-  await page.keyboard.type("Notes");
-  await expect(page).toHaveURL(/page=p-retry/u);
-  expect(await fixtureRequestBodies(page, "failed-create")).toHaveLength(1);
-  const retried = await fixtureRequestBodies(page, "retry-create");
-  expect(retried).toHaveLength(1);
-  expect(retried[0]).toMatchObject({ parentPageId: null });
-  expect(startedMarkdown(retried[0]!.document)).toMatch(/^# Retry\n\nN/u);
+// Memory grows automatically from Flows: on mobile, both the empty Memory state
+// ("Start a flow") and the Memory tab's + FAB open the single unified New flow screen.
+test("mobile Memory tab routes both its + FAB and empty-state CTA to the unified New flow canvas", async ({ page }) => {
+  const memberSpace = {
+    ...E2E_SPACE,
+    ownerId: "another-user",
+    members: E2E_SPACE.members.map((member) => ({ ...member, role: "member" })),
+  };
+  await installMobilePages(page, [], memberSpace);
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
+  await expect(page.getByTestId("memory-empty-state")).toContainText("Memory grows from your flows.");
+  await page.getByRole("button", { name: "Start a flow" }).tap();
+  await expect(page.getByTestId("new-conversation")).toBeVisible();
+  await expect(page.locator(".app-topbar:not([aria-hidden=true])")).toContainText("New flow");
+  await page.getByRole("button", { name: "Back to channels" }).tap();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
+  const fab = page.locator(".app-mobile-create-fab");
+  await expect(fab).toHaveAccessibleName("New flow");
+  await fab.tap();
+  await expect(page.getByTestId("new-conversation")).toBeVisible();
 });
 
 test("a phone inserts a video inline into a Page via the media button and slash menu", async ({ page }) => {
-  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs")]);
-  const created = summary("p-video", null, "Untitled");
-  await fixtureRule(page, { id: "video-page-create", pattern: PAGE_TREE_PATTERN, method: "POST",
-    responder: { kind: "json", json: { page: created, seeded: true } } });
-  await installPageMediaUploadFixtures(page, created);
+  const doc = summary("p-video", null, "Video Notes");
+  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs"), doc]);
+  await stubLiveMobilePage(page, doc, "# Video Notes\n\nNotes.\n");
+  await installPageMediaUploadFixtures(page, doc);
 
-  await openMobilePages(page);
-  await page.locator(".app-mobile-create-fab").tap();
+  const { list } = await openMobilePages(page);
+  await list.getByRole("button", { name: "Video Notes" }).click();
+  await expect(page).toHaveURL(/page=p-video/u);
   const editor = page.getByTestId("page-editor").locator(".page-document");
-  await expect(editor).toBeFocused();
+  await expect(editor).toBeVisible();
+  await page.getByTestId("page-more-menu").tap();
   await expect(page.getByTestId("page-insert-media")).toBeVisible();
+  await page.keyboard.press("Escape");
 
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
   await page.keyboard.type("/video");
   await expect(page.getByTestId("page-insert-menu")).toContainText("Photo or video");
   await page.keyboard.press("Escape");

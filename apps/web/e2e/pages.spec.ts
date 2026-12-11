@@ -10,7 +10,7 @@ import {
   CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelId, fixtureFaces, fixtureJson, fixtureRequestBodies,
   fixtureRequestRecords, fixtureRule, releaseFixture,
 } from "./in-page-api-fixtures";
-import { editPageMarkdown, pageDocument, pageMarkdown, startedMarkdown } from "./page-document-fixture";
+import { editPageMarkdown, pageDocument, pageMarkdown } from "./page-document-fixture";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, harnessRegistrations, installWorkspaceStubs,
 } from "./workspace-fixtures";
@@ -786,21 +786,11 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await expect.poll(() => fixtureRequestBodies(browser, "import-start")).toEqual([{ repository: "acme/widgets" }]);
 
   await fixtureJson(browser, "page-tree-first", pageTree, { pages: [page("p-first", null, "First document", "V")] });
-  await fixtureJson(browser, "page-create", pageTree, { page: page("p-first", null, "First document", "V") },
-    { method: "POST" });
   // Its name is its document's first top-level heading.
   await fixtureJson(browser, "first-document", /\/pages\/p-first$/u, { page: { ...page("p-first", null, "First document", "V"),
     body: "# First document\n", revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } } },
   { method: "GET" });
-  await browser.getByRole("button", { name: "Create the first memory" }).click();
-  // It opens on its title, the document's first line; the first letter typed there makes it.
-  await expect(browser.getByTestId("page-title")).toHaveAttribute("data-placeholder", "Untitled");
-  await expect(browser.getByTestId("page-editor").locator(".page-document")).toBeFocused();
-  await browser.keyboard.type("First document");
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "page-create")).length).toBe(1);
-  const [made] = await fixtureRequestBodies(browser, "page-create");
-  expect(made).toMatchObject({ parentPageId: null });
-  expect(startedMarkdown(made!.document)).toBe("# F\n");
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-first`, { waitUntil: "domcontentloaded" });
   await expect(browser.getByTestId("page-migration-review")).toBeHidden();
   await expect(browser.getByTestId("pages-view")).toContainText("First document");
   // An owner publishes the page for anyone with the link.
@@ -2410,14 +2400,31 @@ test("a page's code blocks take syntax inks by their fence's language, and a tab
 });
 
 test("a title typed through an IME hides \"Untitled\" while the text is composed, before the editor reads any in", async ({ page: browser }) => {
-  await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [] });
-  await fixtureJson(browser, "migration-read", /\/api\/xmatrix\/spaces\/[^/]+\/page-migration$/u,
-    { spaceId: E2E_SPACE.id, state: "none", version: 0, drafter: null, draft: { pages: [] }, sources: [], report: null });
-  await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Create the first memory" }).click();
+  await stubPages(browser, [page("p-untitled", null, "Untitled", "V")]);
+  await fixtureJson(browser, "page-doc-untitled", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-untitled$/u, {
+    page: { ...page("p-untitled", null, "Untitled", "V"), body: "# \n", revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+  await fixtureJson(browser, "page-live", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-untitled\/live$/u, {
+    protocol: "xmatrix-page-v2.ticket",
+    socketPath: "/ws/pages/space-personal/p-untitled",
+    canEdit: true,
+    headRevision: 1,
+  });
+  await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+  await browser.routeWebSocket(/\/ws\/pages\//u, (socket) => {
+    const serverDoc = pageDocument("# \n");
+    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc))));
+    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, serverDoc))));
+    const notice = encoding.createEncoder();
+    encoding.writeVarUint(notice, 2);
+    encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision: 1, canEdit: true }));
+    socket.send(Buffer.from(encoding.toUint8Array(notice)));
+  });
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-untitled`, { waitUntil: "domcontentloaded" });
   const title = browser.getByTestId("page-title");
   const editor = browser.getByTestId("page-editor").locator(".page-document");
+  await expect(title).toBeVisible();
+  await title.click();
   await expect(editor).toBeFocused();
   const placeholder = () => title.evaluate((node) => getComputedStyle(node, "::before").content);
   await expect.poll(placeholder).toBe('"Untitled"');
