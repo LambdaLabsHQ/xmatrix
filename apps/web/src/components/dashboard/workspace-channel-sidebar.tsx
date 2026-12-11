@@ -350,15 +350,23 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   );
 
   const unifiedDesktop = Boolean(memorySection);
-  const { orderedUnifiedFlows, waitingUnifiedFlows } = useMemo(() => {
+  const { orderedUnifiedFlows, waitingUnifiedFlows, lastPinnedBoundaryChannelId } = useMemo(() => {
     if (!unifiedDesktop) {
-      return { orderedUnifiedFlows: visibleChannels, waitingUnifiedFlows: [] as ChannelSnapshot[] };
+      return {
+        orderedUnifiedFlows: visibleChannels,
+        waitingUnifiedFlows: [] as ChannelSnapshot[],
+        lastPinnedBoundaryChannelId: null as string | null,
+      };
     }
-    const { orderedChannels, waitingChannels } = orderUnifiedDesktopFlowChannels({
+    const { orderedChannels, waitingChannels, lastPinnedBoundaryChannelId: boundaryId } = orderUnifiedDesktopFlowChannels({
       channels: visibleChannels,
       pinnedChannelIds: channelPinLookup.pinnedChannelIds,
     });
-    return { orderedUnifiedFlows: orderedChannels, waitingUnifiedFlows: waitingChannels };
+    return {
+      orderedUnifiedFlows: orderedChannels,
+      waitingUnifiedFlows: waitingChannels,
+      lastPinnedBoundaryChannelId: boundaryId,
+    };
   }, [channelPinLookup.pinnedChannelIds, unifiedDesktop, visibleChannels]);
   const displayedChannels = unifiedDesktop ? orderedUnifiedFlows : visibleChannels;
 
@@ -509,6 +517,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         readCountsBaselineReady={readCountsBaselineReady}
         hasUnreadMention={hasUnreadMention}
         isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
+        pinnedSectionEnd={unifiedDesktop && channel.id === lastPinnedBoundaryChannelId}
         onSelect={selectConversationRow}
         onTogglePinned={togglePinnedRow}
         onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
@@ -1486,6 +1495,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   displayChannel: catalogChannel,
   events,
   active,
+  pinned = false,
   badgeCount: listedBadgeCount,
   readCount,
   readCountsBaselineReady,
@@ -1497,6 +1507,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   /** This Channel's events only (`channelEventViews`), so other Channels' events do not re-render the row. */
   events: readonly ObservabilityEvent[];
   active: boolean;
+  pinned?: boolean;
   badgeCount: number;
   /** See `ChannelNavItemProps`: the row counts a message that has reached only it so far. */
   readCount?: number;
@@ -1638,6 +1649,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
       )}
       style={{ paddingLeft: `${channelRowIndentPx(0)}px` }}
       data-mobile-channel-row-id={displayChannel.id}
+      data-pinned={pinned ? "true" : undefined}
       data-unread-mention={hasMention ? "true" : undefined}
       aria-label={`Open #${channelTitle(displayChannel)}`}
       onClick={(event) => {
@@ -1694,7 +1706,14 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
           line, who said what, who is here and what is unread on the second. */}
       <span className={CHANNEL_ROW_TITLE_LINE_CLASS_NAME}>
         <span className={CHANNEL_ROW_TITLE_CLASS_NAME}>
-          <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>
+          {pinned ? (
+            <Pin
+              className="mr-1 size-3 shrink-0 self-center rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
+              aria-hidden="true"
+            />
+          ) : (
+            <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>
+          )}
           <span className={cn("app-mobile-chat-title", CHANNEL_ROW_NAME_CLASS_NAME)}>
             {channelTitle(displayChannel)}
           </span>
@@ -1927,6 +1946,7 @@ export function MobileChannelChatList({
                       active={channel.id === selectedChannelId
                         || channel.id === actionChannelId
                         || channel.id === pendingChannelId}
+                      pinned={pinnedChannelIds.has(channel.id)}
                       badgeCount={Math.max(unreadCount, channel.attention?.unreadAttentionCount || 0)}
                       readCount={readCounts[channel.id]}
                       readCountsBaselineReady={readCountsBaselineReady}
@@ -2038,6 +2058,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   readCountsBaselineReady,
   hasUnreadMention = false,
   isPinnedRoot,
+  pinnedSectionEnd = false,
   onSelect,
   onTogglePinned,
   onMarkDone,
@@ -2061,6 +2082,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
       enabled={active}
       fill={active}
       data-channel-row-id={channel.id}
+      data-pinned={isPinnedRoot ? "true" : undefined}
+      data-pinned-boundary={unifiedDesktop && pinnedSectionEnd ? "true" : undefined}
       data-unread-mention={hasUnreadMention ? "true" : undefined}
       data-linked-peer={unifiedDesktop && linkedPeer ? "true" : undefined}
       data-waiting={unifiedDesktop && waitsOnReader ? "true" : undefined}
@@ -2069,6 +2092,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         CHANNEL_CHAT_ROW_CLASS_NAME,
         unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME,
         unifiedDesktop && active && "[--app-row-title-weight:670]",
+        !active && isPinnedRoot && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
         active && "app-channel-row-active text-sidebar-accent-foreground",
       )}
       style={unifiedDesktop ? undefined : { paddingLeft: `${channelRowIndentPx(0)}px` }}
@@ -2086,6 +2110,13 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         {unifiedDesktop && waitsOnReader && (
           <span
             className="pointer-events-none absolute top-1/2 -left-[15.5px] size-[5.5px] -translate-y-1/2 rounded-full bg-[oklch(0.53_0.135_65)] shadow-[0_0_0_2.5px_oklch(0.54_0.13_66/0.14)]"
+            aria-hidden="true"
+          />
+        )}
+        {unifiedDesktop && isPinnedRoot && !waitsOnReader && (
+          <Pin
+            data-channel-pin-mark="true"
+            className="pointer-events-none absolute top-1/2 -left-[18px] size-[11px] -translate-y-1/2 rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
             aria-hidden="true"
           />
         )}
@@ -2157,35 +2188,64 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           )}
         >
           <CheckCheck className="size-3.5" />
-        </button>}<button
-          type="button"
-          data-channel-row-action="true"
-          aria-label={pinActionLabel}
-          title={pinActionLabel}
-          onClick={(event) => {
-            event.stopPropagation();
-            onTogglePinned(channel);
-          }}
-          className={cn(
-            "group/pin-toggle relative flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-            isPinnedRoot
-              ? "text-sidebar-accent-foreground"
-              : unifiedDesktop
+        </button>}{isPinnedRoot ? (
+          <button
+            type="button"
+            data-channel-row-action="true"
+            aria-label={pinActionLabel}
+            title={pinActionLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePinned(channel);
+            }}
+            className="group/pin-toggle relative inline-flex shrink-0 items-center justify-center rounded-full border-0! bg-transparent! p-0 text-[var(--m-ink-attention,oklch(0.42_0.11_64))] shadow-none! transition-opacity focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--m-ink-attention,oklch(0.42_0.11_64))]"
+          >
+            {unifiedDesktop ? (
+              <span className="inline-flex h-[18px] items-center gap-1 rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] px-1.5 text-[10.5px] leading-none font-semibold tracking-[0.01em] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
+                <span className="inline-flex items-center gap-1 group-focus-visible/pin-toggle:hidden group-hover/pin-toggle:hidden">
+                  <Pin className="size-2.5 shrink-0 rotate-45 fill-current" aria-hidden="true" />
+                  <span aria-hidden="true">Pinned</span>
+                </span>
+                <span className="hidden items-center gap-1 group-focus-visible/pin-toggle:inline-flex group-hover/pin-toggle:inline-flex">
+                  <PinOff className="size-2.5 shrink-0" aria-hidden="true" />
+                  <span aria-hidden="true">Unpin</span>
+                </span>
+              </span>
+            ) : (
+              <span className="relative inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
+                <Pin className="size-3 rotate-45 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
+                <PinOff className="absolute size-3 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" aria-hidden="true" />
+              </span>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-channel-row-action="true"
+            aria-label={pinActionLabel}
+            title={pinActionLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePinned(channel);
+            }}
+            className={cn(
+              "group/pin-toggle relative flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+              unifiedDesktop
                 ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
                 : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
-          )}
-        >
-          <Pin
-            className={cn(
-              "size-3.5 transition-opacity",
-              isPinnedRoot && "group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0"
             )}
-          />
-          {isPinnedRoot && (
-            <PinOff className="absolute size-3.5 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" />
-          )}
-        </button></>}
+          >
+            <Pin className="size-3.5 transition-opacity" aria-hidden="true" />
+          </button>
+        )}</>}
       />
+      {unifiedDesktop && pinnedSectionEnd && (
+        <span
+          aria-hidden="true"
+          data-channel-pin-divider="true"
+          className="pointer-events-none absolute right-3 bottom-0 left-[var(--app-channel-row-start,38px)] h-px bg-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_12%,transparent)]"
+        />
+      )}
     </LiquidGlassPill>
   );
 });
