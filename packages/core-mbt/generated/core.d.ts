@@ -113,6 +113,41 @@ export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
 export function block_resolve_one_level_parent(is_under: MoonBit.Bool,
                                                target_has_parent: MoonBit.Bool): any;
 
+export function block_session_stream_abort_rollback_mode(unpersisted: MoonBit.Bool,
+                                                         raw_eq_pre_stream: MoonBit.Bool,
+                                                         human_edited_during_stream: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_stream_open_merge_mode(dirty: MoonBit.Bool,
+                                                     unpersisted: MoonBit.Bool,
+                                                     raw_eq_committed: MoonBit.Bool,
+                                                     mode_is_append: MoonBit.Bool,
+                                                     initial_non_empty: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_dormant_reload_action(has_persisted: MoonBit.Bool,
+                                                    is_stale_version: MoonBit.Bool,
+                                                    is_clean_body_drift: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_external_unnotified_after(prior_unnotified: MoonBit.Bool,
+                                                        incoming_notifies_agents: MoonBit.Bool): MoonBit.Bool;
+
+export function block_session_idle_settle_action(has_active_agent_stream: MoonBit.Bool,
+                                                 active_clients: MoonBit.Int,
+                                                 has_pending_edits: MoonBit.Bool,
+                                                 has_unnotified_commit: MoonBit.Bool,
+                                                 hibernate_if_idle: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_alarm_action(has_active_agent_stream: MoonBit.Bool,
+                                           active_clients: MoonBit.Int,
+                                           has_pending_edits: MoonBit.Bool,
+                                           defer_empty: MoonBit.Bool,
+                                           has_unnotified_commit: MoonBit.Bool,
+                                           has_incomplete_decl: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_disconnect_plan(remaining_clients: MoonBit.Int,
+                                              dirty: MoonBit.Bool,
+                                              tombstoned: MoonBit.Bool,
+                                              has_active_agent_stream: MoonBit.Bool): MoonBit.Int;
+
 export function block_session_crdt_reconnect_action(has_synced_once: MoonBit.Bool,
                                                     has_server_epoch: MoonBit.Bool,
                                                     epoch_matches: MoonBit.Bool): MoonBit.Int;
