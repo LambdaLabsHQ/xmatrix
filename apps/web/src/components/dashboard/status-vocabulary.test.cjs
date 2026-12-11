@@ -365,3 +365,37 @@ test("Flow prose stays free of inline Fresh Ink bars, green edit washes, and top
       offenders.join("\n")
   );
 });
+
+test("MessageNeedsYouBar Done button uses flat borderless paper style without glass pill or shadow", () => {
+  /* Product owner ruling (2026-12-11): the inline Needs-you Done button sits
+     directly on Flow's warm paper ground and must render in flat borderless
+     paper style (no raised translucent-white glass pill, no drop shadow, no
+     backdrop blur, no capsule border-radius). Paper action overrides in
+     globals.css also cover `.app-message-timeline` and `.app-page-overview`
+     so board glass never leaks onto Flow or Overview paper surfaces. */
+  const barFiles = tree.files(/message-needs-you-bar\.tsx$/);
+  assert.equal(barFiles.length, 1, "expected message-needs-you-bar.tsx");
+  const barSrc = strippedOfComments(tree.read(barFiles[0]));
+  assert.doesNotMatch(barSrc, /\bactionClass\b/u, "MessageNeedsYouBar must not opt into raised board actionClass pills");
+  assert.match(barSrc, /\[box-shadow:none\]/u, "MessageNeedsYouBar Done button must explicitly remain shadowless");
+  const offenders = findForbiddenMatches(barFiles, [
+    { name: "glass/white background", re: /\bbg-(?:card|white)\b/u },
+    { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+  ]);
+  assert.deepEqual(
+    offenders,
+    [],
+    "MessageNeedsYouBar must stay flat warm paper without glass fill, blur, or drop shadow:\n" +
+      offenders.join("\n")
+  );
+
+  const globalsFile = tree.files(/globals\.css$/);
+  assert.equal(globalsFile.length, 1, "expected globals.css");
+  const globalsSrc = strippedOfComments(tree.read(globalsFile[0]));
+  assert.match(
+    globalsSrc,
+    /:is\(\.app-tool-detail,\s*\.app-tool-list,\s*\.app-paper-card,\s*\.app-message-timeline,\s*\.app-page-overview\)/u,
+    "globals.css paper action overrides must cover .app-message-timeline and .app-page-overview"
+  );
+});
