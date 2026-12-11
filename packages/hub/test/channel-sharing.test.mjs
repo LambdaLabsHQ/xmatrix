@@ -4,11 +4,11 @@ import { buildPublicChannelDocument } from "../src/index-routes-channel-sharing.
 import { prepareRelayV2MessageRecord } from "../src/relay-v2-message-record.ts";
 import { base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
 
-async function encodedBlock(messageId, seq, body, senderName = "Daniel", senderKind = "user") {
+async function makeReaderBlock(messageId, position, sequence, body, senderName = "Daniel", senderKind = "user") {
   const prepared = await prepareRelayV2MessageRecord({
     channelId: "ch-1",
     messageId,
-    timelineSequence: seq,
+    timelineSequence: sequence,
     payloadSchemaVersion: 1,
     entityVersion: 1,
     senderKind,
@@ -18,48 +18,36 @@ async function encodedBlock(messageId, seq, body, senderName = "Daniel", senderK
     body,
     senderSnapshot: { name: senderName },
   });
-  return base64UrlEncodeBytes(prepared.payloadBundleBytes);
+  return {
+    messageId,
+    position,
+    sequence,
+    payloadBundleBase64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+    authorKind: senderKind,
+    authorId: senderKind === "agent" ? "a1" : "u1",
+    sentAt: "2026-12-09T11:00:00.000Z",
+  };
 }
 
-test("buildPublicChannelDocument projects visible Flow prose and filters empty rows", async () => {
-  const doc = buildPublicChannelDocument({
+function projectTestDoc(title, blocks) {
+  return buildPublicChannelDocument({
     spaceId: "space-1",
     channelId: "ch-1",
     spaceName: "Lambda Labs",
-    title: "Release Spec",
+    title,
     updatedAt: "2026-12-09T12:00:00.000Z",
     publishedAt: "2026-12-09T12:00:00.000Z",
     role: "public",
-    blocks: [
-      {
-        messageId: "m1",
-        position: "a0",
-        sequence: 1,
-        payloadBundleBase64: await encodedBlock("m1", 1, "# Release Spec\n\nFirst paragraph.", "Daniel", "user"),
-        authorKind: "user",
-        authorId: "u1",
-        sentAt: "2026-12-09T11:00:00.000Z",
-      },
-      {
-        messageId: "m2",
-        position: "a1",
-        sequence: 2,
-        payloadBundleBase64: await encodedBlock("m2", 2, "   ", "Daniel", "user"),
-        authorKind: "user",
-        authorId: "u1",
-        sentAt: "2026-12-09T11:01:00.000Z",
-      },
-      {
-        messageId: "m3",
-        position: "a2",
-        sequence: 3,
-        payloadBundleBase64: await encodedBlock("m3", 3, "Second section written by Agent.", "antigravity", "agent"),
-        authorKind: "agent",
-        authorId: "a1",
-        sentAt: "2026-12-09T11:02:00.000Z",
-      },
-    ],
+    blocks,
   });
+}
+
+test("buildPublicChannelDocument projects visible Flow prose and filters empty rows", async () => {
+  const doc = projectTestDoc("Release Spec", [
+    await makeReaderBlock("m1", "a0", 1, "# Release Spec\n\nFirst paragraph.", "Daniel", "user"),
+    await makeReaderBlock("m2", "a1", 2, "   ", "Daniel", "user"),
+    await makeReaderBlock("m3", "a2", 3, "Second section written by Agent.", "antigravity", "agent"),
+  ]);
 
   assert.equal(doc.spaceId, "space-1");
   assert.equal(doc.pageId, "ch-1");
@@ -70,4 +58,33 @@ test("buildPublicChannelDocument projects visible Flow prose and filters empty r
     { kind: "user", label: "Daniel" },
     { kind: "agent", label: "antigravity" },
   ]);
+});
+
+test("buildPublicChannelDocument excludes superseded blocks while preserving normal collapsible details", async () => {
+  const doc = projectTestDoc("Schedule", [
+    await makeReaderBlock(
+      "m1",
+      "a0",
+      1,
+      "```superseded\nby: #2\nreason: Replaced by Q2 schedule\n```\nOld secret schedule ![old](https://example.com/old.png)",
+      "Daniel",
+      "user",
+    ),
+    await makeReaderBlock(
+      "m2",
+      "a1",
+      2,
+      "Current live schedule.\n\n<details><summary>Details</summary>Kept details.</details>",
+      "antigravity",
+      "agent",
+    ),
+  ]);
+
+  assert.equal(
+    doc.body,
+    "Current live schedule.\n\n<details><summary>Details</summary>Kept details.</details>",
+  );
+  assert.doesNotMatch(doc.body, /Old secret schedule/u);
+  assert.doesNotMatch(doc.body, /old\.png/u);
+  assert.deepEqual(doc.authors, [{ kind: "agent", label: "antigravity" }]);
 });

@@ -5,7 +5,7 @@ import {
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageLatestResult, type PageOverview, type PageRecentChangeEntry, type PageRecentChangesFeed, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
-  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
+  type NornRequestView, type PageProgramStatus, type PageSharing, type PublicShareKind, type SharedPageRead, type ShareResolveResult, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
 } from "@xmatrix/protocol";
 
 export type { ChannelSharingState };
@@ -179,6 +179,18 @@ export const pageApi = {
   reader: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
       url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/reader`, token, signal }),
+  /** Resolves an opaque 12-char `publicId` to its authorized target `(spaceId, targetId, audience)`. */
+  resolveShare: (kind: PublicShareKind, publicId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ target: ShareResolveResult }>({
+      url: WEB_PROXY_ROUTES.share_resolve(kind, publicId), token, signal }),
+  /** Signed-in reader view for a Page addressed by its opaque 12-char `publicId` (`/p/<seg>`). */
+  readerByPublicId: (publicId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
+      url: WEB_PROXY_ROUTES.page_short_reader(publicId), token, signal }),
+  /** Signed-in reader view for a Flow addressed by its opaque 12-char `publicId` (`/f/<seg>`). */
+  channelReaderByPublicId: (publicId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
+      url: WEB_PROXY_ROUTES.channel_short_reader(publicId), token, signal }),
   /** How far this person has read the page: the newest version they have had open; null before their first visit. */
   readState: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixHubRead<{ revision: number | null }>({ hubPath: hubPage(spaceId, pageId, "read"),

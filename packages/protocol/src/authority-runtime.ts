@@ -314,6 +314,10 @@ export interface SerializedChannel {
   id: string;
   spaceId: string;
   name?: string;
+  /** Short opaque 12-char base36 id used in unified share links (`/f/<shortId>` or `/f/<slug>-<shortId>`). */
+  publicId?: string | null;
+  /** Optional custom ASCII slug chosen by a Space owner/admin for public links. */
+  publicSlug?: string | null;
   topic?: string;
   summary?: string;
   /** Who wrote `summary`, when, and how far into the conversation it reaches. */

@@ -6,6 +6,7 @@ import {
 } from "@xmatrix/db";
 import {
   CHANNEL_DOCUMENT_SEPARATOR,
+  parseSupersededBlock,
   type PublicPage,
   type SharedPageRead,
 } from "@xmatrix/protocol";
@@ -51,6 +52,7 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
         continue;
       }
       if (!bundle.body.trim()) continue;
+      if (parseSupersededBlock(bundle.body)) continue;
       parts.push(bundle.body);
       const kind: "user" | "agent" = row.authorKind === "agent" ? "agent" : "user";
       const snapshotName = typeof bundle.senderSnapshot?.name === "string" ? bundle.senderSnapshot.name.trim() : "";
@@ -59,6 +61,10 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
     } catch {
       // Skip unreadable archived/corrupt payload rows in public projection.
     }
+  }
+
+  if (meta.truncated) {
+    parts.push("> *This Flow exceeds the single-page public view limit. Open it in xMatrix to read the remaining content.*");
   }
 
   return {
@@ -250,24 +256,58 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
     },
   );
 
-  // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).
-  app.get("/api/spaces/:spaceId/channels/:channelId/reader", (c) => jsonErrors(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const spaceId = c.req.param("spaceId");
-    const channelId = c.req.param("channelId");
-    const meta = await sharingRepo(c.env).readSharedMeta({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      channelId,
-      userId: authUser.id,
-      email: authUser.email,
-    });
-    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
+  const respondSharedChannelReader = (c: Context<{ Bindings: Env }>, meta: ChannelReaderMeta | null) => {
+    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, NO_STORE);
     const response: SharedPageRead & { present: [] } = {
       page: buildPublicChannelDocument(meta),
       audience: meta.role,
       present: [],
     };
     return c.json(response, 200, NO_STORE);
+  };
+
+  // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).
+  app.get("/api/spaces/:spaceId/channels/:channelId/reader", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const meta = await sharingRepo(c.env).readSharedMeta({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId"),
+      channelId: c.req.param("channelId"),
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    return respondSharedChannelReader(c, meta);
+  }));
+
+  // Authorized short-ID resolution for `/f/<seg>` links (humans and Agent Runs).
+  // Missing and unauthorized targets both answer 404 so existence is never leaked.
+  app.get("/api/share/resolve/channel/:publicId", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const run = authUser.agentRun;
+    const principalKind = run ? "agent" : "user";
+    const principalId = run ? (run.instanceId ?? "") : authUser.id;
+    const target = principalId
+      ? await sharingRepo(c.env).resolveByPublicId({
+          requestId: crypto.randomUUID(),
+          publicId: c.req.param("publicId") ?? "",
+          principalKind,
+          principalId,
+          email: authUser.email,
+        })
+      : null;
+    if (!target) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404, NO_STORE);
+    return c.json({ target }, 200, NO_STORE);
+  }));
+
+  // Signed-in reader view by opaque 12-char `publicId` (`/f/<seg>`).
+  app.get("/api/channels/:publicId/reader", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const meta = await sharingRepo(c.env).readSharedMetaByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId") ?? "",
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    return respondSharedChannelReader(c, meta);
   }));
 }

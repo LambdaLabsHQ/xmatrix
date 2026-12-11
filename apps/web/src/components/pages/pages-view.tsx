@@ -214,7 +214,7 @@ function PagesView({
   onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop",
   onRegisterSectionTarget, peekSectionTarget, onReturnToMessage,
   onStartFlow, members = NO_MEMBERS, commentComposer,
-  onOpenAgentTrace, onInterruptAgentInstance, onHandoffAgentInstance,
+  onOpenAgentTrace, onInterruptAgentInstance, onHandoffAgentInstance, onOpenInternalLink,
 }: {
   spaceId: string | null;
   commentComposer?: PageCommentComposerContext;
@@ -256,6 +256,7 @@ function PagesView({
     channelId?: string,
     successorAgent?: string,
   ) => Promise<HandoffActionResult> | HandoffActionResult | void;
+  onOpenInternalLink?: (href: string) => boolean;
   onStartFlow?: () => void;
 }) {
   const { user } = useAuth();
@@ -1001,13 +1002,37 @@ function PagesView({
     })}`;
   }, []);
   useEffect(() => {
-    if (!pageId || pageOutlineEntries.length === 0 || typeof window === "undefined") return;
-    const parsed = parseChannelDocumentHash(window.location.hash);
-    if (!parsed || parsed.kind !== "section") return;
-    const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
-    clearBrowserHash();
-    if (matched) handleSelectPageOutlineEntry(matched);
-  }, [handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
+    if (!pageId || typeof window === "undefined") return;
+    const rawHash = window.location.hash;
+    if (!rawHash || rawHash === "#") return;
+    const parsed = parseChannelDocumentHash(rawHash);
+    if (parsed && parsed.kind === "section") {
+      if (pageOutlineEntries.length === 0) return;
+      const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
+      clearBrowserHash();
+      if (matched) handleSelectPageOutlineEntry(matched);
+      return;
+    }
+    let decoded = rawHash.slice(1);
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // keep raw fragment
+    }
+    if (!decoded) return;
+    const outlineMatch = pageOutlineEntries.find(
+      (entry) => entry.blockId === decoded || entry.sectionSlug === decoded,
+    );
+    if (outlineMatch) {
+      clearBrowserHash();
+      handleSelectPageOutlineEntry(outlineMatch);
+      return;
+    }
+    if (drawn) {
+      clearBrowserHash();
+      followBlock(decoded, "start");
+    }
+  }, [drawn, handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
@@ -1860,6 +1885,7 @@ function PagesView({
                         mediaUrl={mediaUrl}
                         canEdit={previewCanEdit}
                         onClickProse={capturePreviewClick}
+                        onOpenInternalLink={onOpenInternalLink}
                         focusTarget={activePreviewFocus}
                         onFocusApplied={handlePreviewFocusApplied}
                         recentDiffBaseline={activeRecentDiffBaseline}
@@ -1900,6 +1926,7 @@ function PagesView({
                         readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia}
                         insertMediaRef={insertMediaRef} renameTitleRef={renameTitleRef} onChanges={setSessionChanges}
                         onAgentCursorClick={inspectPageAgentCursor}
+                        onOpenInternalLink={onOpenInternalLink}
                         blame={blame} />
                     )}
                   </div>
