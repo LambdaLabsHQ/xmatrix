@@ -1210,10 +1210,21 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
             }),
           ],
         });
-        const view = new EditorView(host, { state });
+        let envelope = null;
+        const view = new EditorView(host, {
+          state,
+          dispatchTransaction(tr) {
+            const nextState = view.state.apply(tr);
+            view.updateState(nextState);
+            if (tr.docChanged) {
+              envelope?.markTransactionApplied(tr);
+            }
+          },
+        });
         view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
         view.focus();
-        const envelope = attachTcbDomInputEnvelope(view.dom, {
+        window.__imeEffects = [];
+        envelope = attachTcbDomInputEnvelope(view.dom, {
           readAuthoritativeText: () => view.state.doc.textContent,
           applyTrustedInsert: (from, to, text) => {
             if (!text) return;
@@ -1227,6 +1238,7 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
             view.updateState(view.state);
           },
           onTamperRejected: (d) => window.__tampers.push(d),
+          onImeEffect: (e) => window.__imeEffects.push(e),
         });
         window.__pmView = view;
         window.__tcbEnvelope = envelope;
@@ -1322,6 +1334,31 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
     assert.equal(afterTamper.text, "prefixY", "must preserve real typed Y and purge injected @antigravity");
     assert.equal(afterTamper.domText, "prefixY", "DOM itself must be restored to prefixY");
     assert.ok(afterTamper.tampers >= 1 || afterTamper.rejected >= 3, "must record tamper or untrusted rejection");
+
+    // 5. Codex #72 combined guard + envelope IME test in real Chromium ProseMirror:
+    //    reset to "prefix" -> compose "zi" -> commit "字" -> type "!" ->
+    //    EditorState.doc.textContent MUST be "prefix字!" (NEVER "prefix字字!"!) and emit exactly 1 IME commit effect!
+    await page.evaluate(() => {
+      window.__sealUndoToPrefix();
+      window.__imeEffects = [];
+      window.__pmView.focus();
+    });
+    await page.waitForTimeout(30);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "zi", selectionStart: 2, selectionEnd: 2 });
+    await page.waitForTimeout(30);
+    await cdp.send("Input.insertText", { text: "字" });
+    await page.waitForTimeout(40);
+    await page.keyboard.type("!");
+    await page.waitForTimeout(50);
+    const afterIme = await page.evaluate(() => ({
+      docText: window.__pmView.state.doc.textContent,
+      domText: window.__pmView.dom.textContent,
+      imeEffects: window.__imeEffects,
+    }));
+    assert.equal(afterIme.docText, "prefix字!", "IME commit + next keystroke must insert '字' ONCE, never 'prefix字字!'");
+    assert.equal(afterIme.domText, "prefix字!");
+    assert.equal(afterIme.imeEffects.length, 1, `expected exactly 1 confirmed IME effect, got ${JSON.stringify(afterIme.imeEffects)}`);
   } finally {
     await browser.close();
   }

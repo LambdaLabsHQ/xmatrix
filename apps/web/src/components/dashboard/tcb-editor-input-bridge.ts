@@ -510,7 +510,7 @@ export interface DomBridgeCallbacks {
 
 export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
-  readonly markTransactionApplied: () => void;
+  readonly markTransactionApplied: (tr?: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
     readonly accepted: boolean;
@@ -537,6 +537,7 @@ export function attachTcbDomInputEnvelope(
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
   let lastImeSessionTxToken: number | null = null;
   const appliedTxTokens = new Set<number>();
+  const imeSessionsAppliedInDoc = new Set<number>();
 
   function recordAppliedToken(txToken: number) {
     appliedTxTokens.add(txToken);
@@ -557,7 +558,14 @@ export function attachTcbDomInputEnvelope(
       if (effect.kind === "emit_authored_insert") {
         const txToken = lastImeSessionTxToken ?? nextDomTxToken++;
         lastImeSessionTxToken = null;
-        applyInsertOnce(effect.from, effect.to, effect.text, txToken);
+        // If ProseMirror ALREADY applied this exact IME session's text into `EditorState`
+        // during composition (`markTransactionApplied(tr)`), do NOT insert a duplicate copy
+        // into `view.state.doc`; still deliver `onImeEffect` so persistence commits once!
+        if (!imeSessionsAppliedInDoc.has(effect.sessionId)) {
+          applyInsertOnce(effect.from, effect.to, effect.text, txToken);
+        } else {
+          recordAppliedToken(txToken);
+        }
       } else if (effect.kind === "emit_history_intent") {
         callbacks.applyHistoryIntent(effect.direction);
       }
@@ -801,14 +809,33 @@ export function attachTcbDomInputEnvelope(
 
   return {
     getImeState: () => imeState,
-    markTransactionApplied() {
+    markTransactionApplied(tr?: Transaction) {
       if (lastTrustedEnvelope) {
         recordAppliedToken(lastTrustedEnvelope.txToken);
         lastTrustedEnvelope = null;
       }
-      if (lastImeSessionTxToken !== null && imeState.core.phase !== "composing") {
-        recordAppliedToken(lastImeSessionTxToken);
-        lastImeSessionTxToken = null;
+      // Track when ProseMirror itself applies the active IME session's composed text
+      // directly into `EditorState`, so confirming the UncertainCandidate later promotes
+      // persistence WITHOUT duplicating the characters in `EditorState`.
+      if (
+        (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate")
+        && imeState.candidateText.length > 0
+      ) {
+        const appliedDocText = tr ? tr.doc.textContent : callbacks.readAuthoritativeText();
+        const sliceAtTarget = appliedDocText.slice(
+          imeState.targetFrom,
+          imeState.targetFrom + imeState.candidateText.length,
+        );
+        if (sliceAtTarget === imeState.candidateText) {
+          imeSessionsAppliedInDoc.add(imeState.core.sessionId);
+          if (imeSessionsAppliedInDoc.size > 64) {
+            const oldest = imeSessionsAppliedInDoc.values().next().value;
+            if (oldest !== undefined) imeSessionsAppliedInDoc.delete(oldest);
+          }
+          if (lastImeSessionTxToken !== null) {
+            recordAppliedToken(lastImeSessionTxToken);
+          }
+        }
       }
     },
     isTransactionApplied: (txToken: number) => appliedTxTokens.has(txToken),
