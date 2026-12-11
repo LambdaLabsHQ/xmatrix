@@ -984,12 +984,24 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
   }
 
   // Case 2: WebKit quirk where `getTargetRanges()` is empty/collapsed during incremental dictation,
-  // yet ProseMirror replaces the preceding dictation span with the extended hypothesis.
-  const h2 = makeMockView("前言：还");
+  // bounded strictly to the active dictation session span (NEVER erasing pre-existing text before it!).
+  const h2 = makeMockView("还留着旧正文");
   try {
+    const preExistingLen = "还留着旧正文".length;
+    // Start dictation session at the end of pre-existing text: first utterance "还"
+    h2.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertText",
+      data: "还",
+      isComposing: false,
+      getTargetRanges: () => [],
+    });
+    h2.view.dispatch(h2.view.state.tr.insertText("还", 1 + preExistingLen, 1 + preExistingLen));
+    assert.equal(h2.view.state.doc.textContent, "还留着旧正文还");
+
     for (const nextPhrase of ["还发现", "还发现一个问题", "还发现一个问题，你看我用这个iOS自带"]) {
       const full = h2.view.state.doc.textContent;
-      const prefixLen = "前言：".length;
       h2.dom.emit("beforeinput", {
         type: "beforeinput",
         isTrusted: true,
@@ -998,18 +1010,43 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
         isComposing: false,
         getTargetRanges: () => [],
       });
-      h2.view.dispatch(h2.view.state.tr.insertText(nextPhrase, 1 + prefixLen, 1 + full.length));
+      h2.view.dispatch(h2.view.state.tr.insertText(nextPhrase, 1 + preExistingLen, 1 + full.length));
     }
-    assert.equal(h2.view.state.doc.textContent, "前言：还发现一个问题，你看我用这个iOS自带");
+    assert.equal(h2.view.state.doc.textContent, "还留着旧正文还发现一个问题，你看我用这个iOS自带");
     assert.equal(h2.tampers.length, 0);
     assert.equal(h2.rejected.length, 0);
+
+    // Even though pre-existing "还留着旧正文" shares prefix "还", a rogue tamper widening
+    // past the active dictation session start (`0..end`) MUST be rejected!
+    const beforeTamper = h2.view.state.doc.textContent;
+    h2.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertText",
+      data: "还发现新句子",
+      isComposing: false,
+      getTargetRanges: () => [],
+    });
+    h2.view.dispatch(h2.view.state.tr.insertText("还发现新句子", 1, 1 + beforeTamper.length));
+    assert.equal(h2.tampers.length, 1, "must reject replacement widening into pre-existing text outside dictation session");
   } finally {
     h2.destroy();
   }
 
-  // Case 3: iOS dictation with `isComposing: true` passes cleanly.
-  const h3 = makeMockView("在");
+  // Case 3: iOS dictation with `isComposing: true` replaces homophone inside active session
+  // while still rejecting any out-of-range tamper erasing pre-existing prefix!
+  const h3 = makeMockView("前缀：");
   try {
+    const prefixLen = "前缀：".length;
+    h3.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertText",
+      data: "在",
+      isComposing: true,
+      getTargetRanges: () => [],
+    });
+    h3.view.dispatch(h3.view.state.tr.insertText("在", 1 + prefixLen, 1 + prefixLen));
     h3.dom.emit("beforeinput", {
       type: "beforeinput",
       isTrusted: true,
@@ -1018,28 +1055,47 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
       isComposing: true,
       getTargetRanges: () => [],
     });
-    h3.view.dispatch(h3.view.state.tr.insertText("再见", 1, 2));
-    assert.equal(h3.view.state.doc.textContent, "再见");
+    h3.view.dispatch(h3.view.state.tr.insertText("再见", 1 + prefixLen, 1 + prefixLen + 1));
+    assert.equal(h3.view.state.doc.textContent, "前缀：再见");
     assert.equal(h3.tampers.length, 0);
+
+    // Tamper erasing pre-existing "前缀：" during `isComposing: true` MUST still be rejected!
+    h3.dom.emit("beforeinput", {
+      type: "beforeinput",
+      isTrusted: true,
+      inputType: "insertText",
+      data: "再见了",
+      isComposing: true,
+      getTargetRanges: () => [],
+    });
+    h3.view.dispatch(h3.view.state.tr.insertText("再见了", 1, 1 + h3.view.state.doc.textContent.length));
+    assert.equal(h3.tampers.length, 1, "isComposing: true must still protect text outside active dictation session");
   } finally {
     h3.destroy();
   }
 
-  // Case 4: Security preservation — unrelated rogue replacement during multi-char insert
-  // STILL triggers tamper rejection!
-  const h4 = makeMockView("prefix");
+  // Case 4: Explicit browser non-collapsed targetRange CANNOT be widened, and lingering
+  // ProseMirror `view.composing = true` MUST NOT bypass out-of-range tamper checks!
+  const h4 = makeMockView("还旧文还新");
   try {
+    h4.view.composing = true; // Simulate lingering ProseMirror composing flag after compositionend
     h4.dom.emit("beforeinput", {
       type: "beforeinput",
       isTrusted: true,
       inputType: "insertText",
-      data: "hello",
+      data: "还新词",
       isComposing: false,
-      getTargetRanges: () => [],
+      getTargetRanges: () => [
+        { startContainer: h4.textNode, startOffset: 3, endContainer: h4.textNode, endOffset: 5 },
+      ],
     });
-    // Rogue script wipes unrelated "prefix" and leaves only "hello" (or "@antigravity")
-    h4.view.dispatch(h4.view.state.tr.insertText("hello", 1, 1 + "prefix".length));
-    assert.equal(h4.tampers.length, 1, "deleting unrelated prefix during multi-char insert must still be flagged as tamper");
+    // Rogue tamper tries to widen replacement from [3..5] to [0..5], erasing "还旧文"!
+    h4.view.dispatch(h4.view.state.tr.insertText("还新词", 1, 6));
+    assert.equal(
+      h4.tampers.length,
+      1,
+      "explicit targetRange [3..5] must NEVER be widened to [0..5] even when view.composing lingers",
+    );
   } finally {
     h4.destroy();
   }
