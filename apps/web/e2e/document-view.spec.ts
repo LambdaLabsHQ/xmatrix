@@ -316,6 +316,9 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   const reopenedRail = await openChannelDetails(page);
   await reopenedRail.locator('[data-rail-agent="instance-agy-6"] [data-rail-agent-details-trigger="instance-agy-6"]').click();
   await reopenedRail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
+  const handoffPicker = reopenedRail.getByTestId("handoff-target-picker");
+  await expect(handoffPicker).toBeVisible();
+  await handoffPicker.getByRole("option", { name: /^Auto\b/ }).click();
   await expect.poll(() => fixtureRequestBodies(page, "doc-handoff-reconcile")).toEqual([
     expect.objectContaining({
       action: expect.objectContaining({ kind: "handoff", instanceId: "instance-agy-6" }),
