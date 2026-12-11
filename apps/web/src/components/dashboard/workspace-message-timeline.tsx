@@ -862,6 +862,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [cursorDirectory.names, viewerUserId, workingCursorColors],
   );
   const { pool: crdtSessionPool, prewarmBlock: prewarmBlockCrdt } = useChannelBlockYjsPool({
+    spaceId: channel?.spaceId,
     channelId: channel?.id,
     token,
     viewerUserId,
