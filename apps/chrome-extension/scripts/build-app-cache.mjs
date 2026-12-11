@@ -7,7 +7,7 @@
 // under CI lets Actions restore/save it outside node_modules and keeps
 // persistent runners warm across clean checkouts.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -54,6 +54,31 @@ export function reactCompilerCacheKey({ repoRoot, file, source, compilerFingerpr
     .update("\0")
     .update(source)
     .digest("hex");
+}
+
+/**
+ * Content fingerprint of compiled `.tsx` cache entries currently in `directory`.
+ * Returns `"empty"` when absent or empty, or the SHA-256 hex digest of the
+ * sorted entry filenames so CI uploads PR caches only when new transforms ran.
+ */
+export function buildAppCacheFingerprint(directory) {
+  if (!directory || !existsSync(directory)) return "empty";
+  const names = readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && CACHE_ENTRY_FILE.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  return names.length === 0 ? "empty" : createHash("sha256").update(names.join("\n")).digest("hex");
+}
+
+/**
+ * Reports whether `directory` gained new compiled `.tsx` entries relative to
+ * `beforeFingerprint`. An empty directory is never dirty.
+ */
+export function isBuildAppCacheDirty(directory, beforeFingerprint = "") {
+  const after = buildAppCacheFingerprint(directory);
+  const before = String(beforeFingerprint ?? "").trim();
+  if (after === "empty") return { dirty: false, before, after };
+  return { dirty: !before || after !== before, before, after };
 }
 
 /**
@@ -128,13 +153,38 @@ function main(argv = process.argv.slice(2)) {
     options: {
       "max-mb": { type: "string" },
       dir: { type: "string" },
+      before: { type: "string" },
+      "github-output": { type: "boolean", default: false },
     },
   });
-  const maxMiB = Number(values["max-mb"]);
-  if (positionals[0] !== "prune" || !Number.isFinite(maxMiB) || maxMiB <= 0) {
-    throw new Error("Usage: node apps/chrome-extension/scripts/build-app-cache.mjs prune --max-mb <MiB> [--dir <path>]");
-  }
+  const command = positionals[0];
   const directory = values.dir || resolveBuildAppCacheDir();
+  const emitOutput = (record) => {
+    if (!values["github-output"] || !process.env.GITHUB_OUTPUT) return;
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      Object.entries(record).map(([key, value]) => `${key}=${value}\n`).join(""),
+      "utf8",
+    );
+  };
+  if (command === "fingerprint") {
+    const fingerprint = buildAppCacheFingerprint(directory);
+    emitOutput({ fingerprint });
+    console.log(fingerprint);
+    return;
+  }
+  if (command === "check-dirty") {
+    const { dirty, before, after } = isBuildAppCacheDirty(directory, values.before ?? "");
+    emitOutput({ dirty: String(dirty), fingerprint: after });
+    console.log(`[chrome-extension-cache] ${dirty ? "changed" : "unchanged"} (${before.slice(0, 12) || "none"} -> ${after.slice(0, 12)})`);
+    return;
+  }
+  const maxMiB = Number(values["max-mb"]);
+  if (command !== "prune" || !Number.isFinite(maxMiB) || maxMiB <= 0) {
+    throw new Error(
+      "Usage: node apps/chrome-extension/scripts/build-app-cache.mjs <fingerprint|check-dirty --before <fp>|prune --max-mb <MiB>> [--dir <path>] [--github-output]",
+    );
+  }
   const result = pruneBuildAppCache(directory, { maxBytes: Math.round(maxMiB * BYTES_PER_MIB) });
   console.log(
     `[chrome-extension-cache] pruned ${result.removedEntries} of ${result.totalEntries} entries `

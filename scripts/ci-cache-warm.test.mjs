@@ -160,13 +160,30 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     /turbo-\$\{\{ runner\.os \}\}-\$\{\{ inputs\.scope \}\}-/u,
   );
 
-  // Collision safety: exact-SHA hits skip duplicate saves across node, web, hub, and rust.
+  // Collision safety & dirty-aware PR saves: exact-SHA hits skip duplicate saves,
+  // while non-main PR jobs save incremental Turbo/Chrome-extension artifacts only
+  // when new cache entries were actually written during the run.
   assert.equal(stepById(nodeRestore, "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
   assert.match(stepByName(nodeSave, "Save the Turbo cache").if, /inputs\.turbo-cache-hit != 'true'/u);
+  assert.match(stepByName(nodeSave, "Save the Turbo cache").if, /steps\.turbo-dirty\.outputs\.dirty == 'true'/u);
+  assert.match(
+    stepByName(nodeSave, "Save the Chrome extension React Compiler cache").if,
+    /steps\.chrome-dirty\.outputs\.dirty == 'true'/u,
+  );
+  assert.match(
+    stepByName(nodeSave, "Trim the Chrome extension React Compiler cache").run,
+    /--max-mb 32/u,
+  );
+  assert.match(
+    stepByName(scopedSave.runs.steps, "Save the Turbo cache").if,
+    /steps\.turbo-dirty\.outputs\.dirty == 'true'/u,
+  );
   assert.match(stepByName(rustSave, "Save the kache store").if, /inputs\.cache-hit != 'true'/u);
   for (const jobName of ["web", "hub"]) {
     const saveTurbo = stepByName(ci.jobs[jobName].steps, "Save the Turbo cache");
+    assert.equal(saveTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
     assert.match(saveTurbo.if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
+    assert.equal(saveTurbo.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
   }
   const ciHubTestCache = stepById(ci.jobs.hub.steps, "test-pass-cache");
   assert.equal(ciHubTestCache.with["lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
