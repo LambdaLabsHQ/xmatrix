@@ -85,6 +85,11 @@ export function productionAgentInstanceTransport(runtime) {
   const factory = createProductionRelayRuntimeProductPortFactory({}, {
     readChannel: async () => undefined,
     ...(runtime ? { runtime } : {}),
+    messages: {
+      append: async () => { throw Error("unexpected message append"); },
+      acknowledge: async () => { throw Error("unexpected message acknowledge"); },
+      settleEvaluationTracesForInstance: async () => [],
+    },
     analytics: { writeDataPoint() {} },
     readHistory: async () => { throw Error("unexpected history"); },
   });

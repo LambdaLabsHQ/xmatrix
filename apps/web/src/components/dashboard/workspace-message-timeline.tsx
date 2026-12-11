@@ -890,7 +890,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     liveInstanceById,
     stalledInstanceIds,
     filteredBlockAliases,
-    persistedWorkStartedAtByInstance,
     persistedWorkByInstance,
     agentCursorsByBlock,
     commentCursorsByThread,
@@ -954,7 +953,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       liveInstanceById,
       stalledInstanceIds,
       filteredBlockAliases: blockAliases,
-      persistedWorkStartedAtByInstance: projection.persistedWorkStartedAtByInstance,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
       commentCursorsByThread: projection.commentCursorsByThread,
@@ -1870,13 +1868,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       viewerUserId,
       actorColors: workingCursorColors,
       anchorXByActor: cursorPartition.anchorXByActor,
-      persistedWorkStartedAtByInstance,
       resolveActor: resolveOffscreenActor,
     }),
     [
       cursorPartition.above,
       cursorPartition.anchorXByActor,
-      persistedWorkStartedAtByInstance,
       recentOffscreenUpdates,
       viewerUserId,
       workingCursorColors,
@@ -1891,13 +1887,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       viewerUserId,
       actorColors: workingCursorColors,
       anchorXByActor: cursorPartition.anchorXByActor,
-      persistedWorkStartedAtByInstance,
       resolveActor: resolveOffscreenActor,
     }),
     [
       cursorPartition.below,
       cursorPartition.anchorXByActor,
-      persistedWorkStartedAtByInstance,
       recentOffscreenUpdates,
       viewerUserId,
       workingCursorColors,
@@ -2840,7 +2834,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                 statusText={placed.descriptor.verbText}
                 face={placed.descriptor.face}
                 liveInstanceId={placed.descriptor.liveInstanceId}
-                persistedWorkStartedAt={placed.descriptor.persistedWorkStartedAt}
                 live={!placed.resting}
                 parked={placed.resting}
                 onFlagClick={(event) =>

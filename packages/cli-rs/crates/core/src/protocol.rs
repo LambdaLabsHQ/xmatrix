@@ -1498,6 +1498,9 @@ pub struct LiveOutputFrame {
     /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub anchor_message_id: Option<String>,
+    /// Epoch milliseconds when the current live phase (`thinking`, `writing`, or current `tool`) began.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub phase_since: Option<u64>,
     /// Unified working-cursor presence (`{ blockId, verb, object, waitingOn, since }`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub working_presence: Option<WorkingPresenceInput>,
@@ -2920,6 +2923,7 @@ mod tests {
                 tool_diff: Some("-old\n+new".into()),
                 work_message_id: Some("work-1".into()),
                 anchor_message_id: Some("block-9".into()),
+                phase_since: Some(1_700_000_000_000),
                 working_presence: Some(WorkingPresenceInput {
                     block_id: Some("block-9".into()),
                     verb: "tool".into(),
@@ -2943,6 +2947,7 @@ mod tests {
                 "segmentId": "segment-1", "state": "tool", "toolName": "Edit",
                 "toolDetail": "src/main.rs", "toolDiff": "-old\n+new", "workMessageId": "work-1",
                 "anchorMessageId": "block-9",
+                "phaseSince": 1_700_000_000_000_u64,
                 "workingPresence": {
                     "blockId": "block-9",
                     "verb": "tool",

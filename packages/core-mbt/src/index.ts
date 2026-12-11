@@ -18,6 +18,29 @@ const DIFF_ACTIONS = ["noop", "evict_prev", "evict_and_focus", "focus_next"] as 
 
 export const attentionVerbCode = (verb: string): number => VERB_CODES[verb] ?? 7;
 
+export function attentionResolvePhaseSince(i: {
+  readonly hasPrev: boolean;
+  readonly sameContainer: boolean;
+  readonly prevVerb: string;
+  readonly nextVerb: string;
+  readonly sameObject: boolean;
+  readonly prevSince: number;
+  readonly explicitSince?: number;
+  readonly at: number;
+}): number {
+  return num(mbt.attention_resolve_phase_since(
+    i.explicitSince !== undefined,
+    i64(i.explicitSince ?? 0),
+    i.hasPrev,
+    i.sameContainer,
+    attentionVerbCode(i.prevVerb),
+    attentionVerbCode(i.nextVerb),
+    i.sameObject,
+    i64(i.prevSince),
+    i64(Math.max(0, Math.trunc(i.at))),
+  ));
+}
+
 export function attentionDecideFocus(i: {
   readonly hasPrev: boolean;
   readonly sameContainer: boolean;
@@ -25,6 +48,7 @@ export function attentionDecideFocus(i: {
   readonly prevVerb: string;
   readonly prevSince: number;
   readonly nextVerb: string;
+  readonly sameObject: boolean;
   readonly softRead: boolean;
   readonly hasResolvedBlock: boolean;
   readonly explicitSince?: number;
@@ -32,8 +56,8 @@ export function attentionDecideFocus(i: {
 }): { readonly action: (typeof FOCUS_ACTIONS)[number]; readonly since: number; readonly keepWaitingOn: boolean } {
   const raw = mbt.attention_decide_focus(
     i.hasPrev, i.sameContainer, i.sameBlock, attentionVerbCode(i.prevVerb), i64(i.prevSince),
-    attentionVerbCode(i.nextVerb), i.softRead, i.hasResolvedBlock,
-    i.explicitSince !== undefined, i64(i.explicitSince ?? 0), i64(i.at),
+    attentionVerbCode(i.nextVerb), i.sameObject, i.softRead, i.hasResolvedBlock,
+    i.explicitSince !== undefined, i64(i.explicitSince ?? 0), i64(Math.max(0, Math.trunc(i.at))),
   ) as { action: number; since: bigint; keep_waiting_on: boolean };
   return { action: FOCUS_ACTIONS[raw.action] ?? "clear", since: num(raw.since), keepWaitingOn: raw.keep_waiting_on };
 }
