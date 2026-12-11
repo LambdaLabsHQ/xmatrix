@@ -33,28 +33,6 @@
 ///      between Read and Edit modes.
 
 ///|
-/// Surface render mode for a co-editable Channel block:
-///   0 = ReadBody   (`RichMessageContent` stays mounted)
-///   1 = LiveEditor (`LiveBlockEditor` mounted in place)
-///
-/// Proves there is NO collapsed loading placeholder state (`0 <= res <= 1`),
-/// and whenever the lazy editor chunk is not yet ready, `ReadBody` stays mounted.
-#export_name("channel_edit_surface_mode")
-pub fn channel_edit_surface_mode(
-  edit_requested : Bool,
-  editor_chunk_ready : Bool,
-) -> Int where {
-  proof_ensure: res => (res == 0 || res == 1) &&
-    (if !edit_requested || !editor_chunk_ready { res == 0 } else { res == 1 }),
-} {
-  if edit_requested && editor_chunk_ready {
-    1
-  } else {
-    0
-  }
-}
-
-///|
 /// Stream-aware Channel Read/Edit surface transition algebra:
 ///   0 = ReadBody   (`RichMessageContent` stays mounted; live stream uninterrupted)
 ///   1 = LiveEditor (`LiveBlockEditor` mounted in place)
@@ -408,22 +386,6 @@ pub fn channel_edit_inline_code_ref_promoted(
   proof_ensure: res => res == (is_lone_ref && !is_request_ref && !caret_inside),
 } {
   is_lone_ref && !is_request_ref && !caret_inside
-}
-
-///|
-/// Whether entering edit mode on a block that currently displays a remote live
-/// draft or streaming agent edit must seed `initialBody` from that visible
-/// `displayBody` (preserving `message.body` as `initialBaselineBody`) instead of
-/// snapping back to stale `message.body` before CRDT sync attaches.
-#export_name("channel_edit_seed_from_display")
-pub fn channel_edit_seed_from_display(
-  has_live_display_override : Bool,
-  display_differs_from_committed : Bool,
-) -> Bool where {
-  proof_ensure: res => res ==
-    (has_live_display_override && display_differs_from_committed),
-} {
-  has_live_display_override && display_differs_from_committed
 }
 
 ///|

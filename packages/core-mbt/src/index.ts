@@ -1795,12 +1795,6 @@ const CHANNEL_EDIT_ROW_SLOT_KINDS = {
 
 export type ChannelEditRowSlotKind = keyof typeof CHANNEL_EDIT_ROW_SLOT_KINDS;
 
-export const channelEditSurfaceMode = (
-  editRequested: boolean,
-  editorChunkReady: boolean,
-): "read" | "edit" =>
-  mbt.channel_edit_surface_mode(editRequested, editorChunkReady) === 1 ? "edit" : "read";
-
 export const channelEditStreamSurfaceMode = (input: {
   readonly editRequested: boolean;
   readonly editorChunkReady: boolean;
@@ -1901,12 +1895,6 @@ export const channelEditInlineCodeRefPromoted = (
   isRequestRef: boolean,
   caretInside: boolean,
 ): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
-
-export const channelEditSeedFromDisplay = (
-  hasLiveDisplayOverride: boolean,
-  displayDiffersFromCommitted: boolean,
-): boolean =>
-  mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
 
 export type ChannelEditSeedPlan =
   | "block_entry_streaming"

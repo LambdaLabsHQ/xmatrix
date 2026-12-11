@@ -310,9 +310,6 @@ export function channel_edit_seed_plan(is_writing_new: MoonBit.Bool,
                                        has_remote_draft: MoonBit.Bool,
                                        seed_differs_from_history: MoonBit.Bool): MoonBit.Int;
 
-export function channel_edit_seed_from_display(has_live_display_override: MoonBit.Bool,
-                                               display_differs_from_committed: MoonBit.Bool): MoonBit.Bool;
-
 export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
                                                       is_request_ref: MoonBit.Bool,
                                                       caret_inside: MoonBit.Bool): MoonBit.Bool;
@@ -376,9 +373,6 @@ export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
                                                  is_stream_active: MoonBit.Bool,
                                                  is_smooth_draining: MoonBit.Bool,
                                                  was_already_editing: MoonBit.Bool): MoonBit.Int;
-
-export function channel_edit_surface_mode(edit_requested: MoonBit.Bool,
-                                          editor_chunk_ready: MoonBit.Bool): MoonBit.Int;
 
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,

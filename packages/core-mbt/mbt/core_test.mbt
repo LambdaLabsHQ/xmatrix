@@ -1001,11 +1001,9 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
 
 ///|
 test "channel_edit_layout: zero-collapse surface, chrome conservation, tail preservation, and CSS cascade" {
-  // Never collapses to a loading stub while chunk is loading.
-  assert_eq(@core.channel_edit_surface_mode(false, false), 0)
-  assert_eq(@core.channel_edit_surface_mode(true, false), 0)
-  assert_eq(@core.channel_edit_surface_mode(true, true), 1)
-  // Active streaming (new, in-place, or smooth-draining) locks surface in Read unless already editing.
+  // Never collapses to a loading stub while chunk is loading, and locks streaming blocks in Read unless already editing.
+  assert_eq(@core.channel_edit_stream_surface_mode(false, false, false, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, false, false, false, false, false), 0)
   assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, false), 0)
   assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, true), 0)
   assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, false), 0)
