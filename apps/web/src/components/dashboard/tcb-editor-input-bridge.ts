@@ -22,7 +22,12 @@ import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { ifcResolveAnchorDecision } from "@xmatrix/core-mbt";
-import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
+import {
+  listScopedStorageKeys,
+  readScopedStorage,
+  tryRemoveScopedStorage,
+  tryWriteScopedStorage,
+} from "@/lib/user-space-local-state";
 import {
   applySemanticInsertWithLedger,
   createInitialIfcDocState,
@@ -613,64 +618,123 @@ export interface TrustedDomEnvelope {
 }
 
 export interface OrphanedPendingInput {
+  readonly entryId: string;
   readonly text: string;
   readonly txToken: number;
   readonly sessionId?: number;
   readonly reason: "anchor_deleted";
+  /** Two-phase recovery state: stays durable until the reinserted write is confirmed by server persistence. */
+  readonly state: "pending" | "inserting_unconfirmed";
+  readonly reinsertEpoch?: number;
+  readonly createdAt?: number;
+  readonly storageStatus: "persisted" | "unpersisted_storage_failed";
 }
 
 export interface OrphanedPendingStore {
   readonly load: () => readonly OrphanedPendingInput[];
-  readonly save: (entries: readonly OrphanedPendingInput[]) => void;
+  /** Per-entry disjoint write (`<prefix><entryId>`) — mathematically commutative across overlapping tabs! */
+  readonly putEntry?: (entry: OrphanedPendingInput) => boolean;
+  /** Per-entry disjoint delete (`<prefix><entryId>`) — never touches entries owned by sibling tabs! */
+  readonly removeEntry?: (entryId: string) => boolean;
+  /** Legacy whole-list fallback for simple in-memory test stores. */
+  readonly save?: (entries: readonly OrphanedPendingInput[]) => boolean | void;
+}
+
+function makeOrphanedEntryId(txToken: number): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `orphan-${Date.now()}-${txToken}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function mergeOrphanedEntriesById(
+  latest: readonly OrphanedPendingInput[],
+  additions: readonly OrphanedPendingInput[],
+): readonly OrphanedPendingInput[] {
+  const byId = new Map<string, OrphanedPendingInput>();
+  for (const item of latest) {
+    byId.set(item.entryId, item);
+  }
+  for (const item of additions) {
+    byId.set(item.entryId, item);
+  }
+  return Array.from(byId.values());
+}
+
+function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
+  if (
+    !item
+    || typeof item !== "object"
+    || typeof (item as { text?: unknown }).text !== "string"
+    || typeof (item as { txToken?: unknown }).txToken !== "number"
+    || (item as { reason?: unknown }).reason !== "anchor_deleted"
+  ) {
+    return null;
+  }
+  const rec = item as {
+    entryId?: unknown;
+    text: string;
+    txToken: number;
+    sessionId?: unknown;
+    reason: "anchor_deleted";
+    state?: unknown;
+    createdAt?: unknown;
+  };
+  return {
+    entryId: typeof rec.entryId === "string" && rec.entryId.length > 0 ? rec.entryId : `legacy-${rec.txToken}`,
+    text: rec.text,
+    txToken: rec.txToken,
+    ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
+    reason: "anchor_deleted",
+    state: rec.state === "inserting_unconfirmed" ? "inserting_unconfirmed" : "pending",
+    ...(typeof rec.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
+    storageStatus: "persisted",
+  };
 }
 
 /**
  * Owner-and-block-scoped durable store for `OrphanedPending` user inputs, backed by
- * `@/lib/user-space-local-state` so conflict-preserved text survives editor close & reopen
- * without leaking across accounts or Spaces.
+ * per-entry disjoint keys (`<prefix><entryId>`) via `@/lib/user-space-local-state`.
+ * Because each conflict entry owns its own key, even truly overlapping read/write
+ * interleavings across sibling windows can NEVER overwrite each other.
  */
 export function createScopedOrphanedPendingStore(scope: {
   readonly userId: string | null | undefined;
   readonly spaceId: string | null | undefined;
   readonly blockKey: string;
 }): OrphanedPendingStore {
-  const storageKey =
+  const entryPrefix =
     scope.userId && scope.spaceId && scope.blockKey
-      ? `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-pending", scope.userId, scope.spaceId, scope.blockKey])}`
+      ? `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-entry", scope.userId, scope.spaceId, scope.blockKey])}:`
       : null;
-  return {
-    load() {
-      const raw = readScopedStorage(storageKey);
-      if (!raw) return [];
+
+  const entryKeyOf = (entryId: string): string | null =>
+    entryPrefix && entryId.length > 0 ? `${entryPrefix}${entryId}` : null;
+
+  const load = (): readonly OrphanedPendingInput[] => {
+    const keys = listScopedStorageKeys(entryPrefix);
+    const out: OrphanedPendingInput[] = [];
+    for (const key of keys) {
+      const raw = readScopedStorage(key);
+      if (!raw) continue;
       try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (!Array.isArray(parsed)) return [];
-        const out: OrphanedPendingInput[] = [];
-        for (const item of parsed) {
-          if (
-            item
-            && typeof item === "object"
-            && typeof (item as { text?: unknown }).text === "string"
-            && typeof (item as { txToken?: unknown }).txToken === "number"
-            && (item as { reason?: unknown }).reason === "anchor_deleted"
-          ) {
-            const rec = item as { text: string; txToken: number; sessionId?: unknown; reason: "anchor_deleted" };
-            out.push({
-              text: rec.text,
-              txToken: rec.txToken,
-              ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
-              reason: "anchor_deleted",
-            });
-          }
-        }
-        return out;
+        const parsed = parseOrphanedEntry(JSON.parse(raw));
+        if (parsed) out.push(parsed);
       } catch {
-        return [];
+        // Ignore corrupted entry without dropping sibling entries.
       }
+    }
+    out.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.txToken - b.txToken || a.entryId.localeCompare(b.entryId));
+    return out;
+  };
+
+  return {
+    load,
+    putEntry(entry) {
+      return tryWriteScopedStorage(entryKeyOf(entry.entryId), JSON.stringify(entry));
     },
-    save(entries) {
-      if (!storageKey) return;
-      writeScopedStorage(storageKey, JSON.stringify(entries));
+    removeEntry(entryId) {
+      return tryRemoveScopedStorage(entryKeyOf(entryId));
     },
   };
 }
@@ -683,6 +747,7 @@ export interface DomBridgeCallbacks {
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
   readonly onOrphanedPending?: (entry: OrphanedPendingInput) => void;
   readonly onOrphanedPendingChange?: (entries: readonly OrphanedPendingInput[]) => void;
+  readonly onOrphanedStorageError?: (error: "local_storage_write_failed" | null) => void;
   readonly orphanedPendingStore?: OrphanedPendingStore;
   readonly onImeEffect?: (effect: ImeEffect) => void;
 }
@@ -691,8 +756,11 @@ export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
   readonly getPendingInputIdentity: () => TcbInputIdentity | null;
   readonly getOrphanedPending: () => readonly OrphanedPendingInput[];
-  readonly resolveOrphanedPendingInsert: (txToken: number, from?: number, to?: number) => boolean;
-  readonly discardOrphanedPending: (txToken: number) => boolean;
+  readonly getOrphanedStorageError: () => "local_storage_write_failed" | null;
+  readonly resolveOrphanedPendingInsert: (txTokenOrEntryId: number | string, from?: number, to?: number) => boolean;
+  readonly snapshotReinsertEpoch: () => number;
+  readonly confirmOrphanedPendingCommitted: (maxReinsertEpoch?: number) => void;
+  readonly discardOrphanedPending: (txTokenOrEntryId: number | string) => boolean;
   readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
@@ -765,8 +833,19 @@ export function attachTcbDomInputEnvelope(
   dom: HTMLElement,
   callbacks: DomBridgeCallbacks,
 ): DomEnvelopeController {
-  const initialOrphaned = callbacks.orphanedPendingStore?.load() ?? [];
-  const orphanedPendingQueue: OrphanedPendingInput[] = [...initialOrphaned];
+  // On mount, hydrate any durable orphaned entries. Any entry left in `inserting_unconfirmed`
+  // from a previous session that closed BEFORE server confirmation resets to `pending` so
+  // the user never loses text across crashes or premature closes!
+  const initialOrphaned = (callbacks.orphanedPendingStore?.load() ?? []).map((entry): OrphanedPendingInput => ({
+    ...entry,
+    entryId: entry.entryId || makeOrphanedEntryId(entry.txToken),
+    state: "pending",
+    reinsertEpoch: undefined,
+    storageStatus: "persisted",
+  }));
+  let orphanedPendingQueue: OrphanedPendingInput[] = [...initialOrphaned];
+  let orphanedStorageError: "local_storage_write_failed" | null = null;
+  let reinsertEpochCounter = 0;
   let nextDomTxToken = orphanedPendingQueue.reduce((max, entry) => Math.max(max, entry.txToken), 0) + 1;
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let kernelDocState = createInitialIfcDocState();
@@ -780,17 +859,87 @@ export function attachTcbDomInputEnvelope(
     { readonly updateSeq: number; readonly from: number; readonly to: number }
   >();
 
-  function persistOrphanedQueue() {
-    callbacks.orphanedPendingStore?.save([...orphanedPendingQueue]);
+  function finishOrphanedMutation(ok: boolean) {
+    if (!ok) {
+      orphanedStorageError = "local_storage_write_failed";
+      callbacks.onOrphanedStorageError?.("local_storage_write_failed");
+    } else if (!orphanedPendingQueue.some((e) => e.storageStatus === "unpersisted_storage_failed")) {
+      orphanedStorageError = null;
+      callbacks.onOrphanedStorageError?.(null);
+    }
     callbacks.onOrphanedPendingChange?.([...orphanedPendingQueue]);
   }
 
-  function recordOrphanedPending(entry: OrphanedPendingInput) {
-    // NEVER silently evict user-authored conflict inputs: every preserved entry stays
-    // durable until the user explicitly chooses to re-place or discard it.
-    orphanedPendingQueue.push(entry);
-    persistOrphanedQueue();
-    callbacks.onOrphanedPending?.(entry);
+  function putDurableEntry(entry: OrphanedPendingInput): boolean {
+    const store = callbacks.orphanedPendingStore;
+    if (!store) {
+      orphanedPendingQueue = [...mergeOrphanedEntriesById(orphanedPendingQueue, [entry])];
+      callbacks.onOrphanedPendingChange?.([...orphanedPendingQueue]);
+      return true;
+    }
+    let ok: boolean;
+    if (store.putEntry) {
+      // Disjoint per-entry write: ZERO read-modify-write over a shared list!
+      ok = store.putEntry(entry);
+    } else if (store.save) {
+      const merged = mergeOrphanedEntriesById(store.load(), [entry]);
+      ok = store.save(merged) !== false;
+    } else {
+      ok = true;
+    }
+    const storedEntry: OrphanedPendingInput = {
+      ...entry,
+      storageStatus: ok ? "persisted" : "unpersisted_storage_failed",
+    };
+    const latestFromStore = store.load();
+    orphanedPendingQueue = [...mergeOrphanedEntriesById(
+      mergeOrphanedEntriesById(latestFromStore, orphanedPendingQueue),
+      [storedEntry],
+    )];
+    finishOrphanedMutation(ok);
+    return ok;
+  }
+
+  function removeDurableEntries(entryIds: ReadonlySet<string>): boolean {
+    if (entryIds.size === 0) return true;
+    const store = callbacks.orphanedPendingStore;
+    let ok = true;
+    if (store?.removeEntry) {
+      for (const id of entryIds) {
+        if (!store.removeEntry(id)) ok = false;
+      }
+    } else if (store?.save) {
+      const next = store.load().filter((item) => !entryIds.has(item.entryId));
+      ok = store.save(next) !== false;
+    }
+    orphanedPendingQueue = orphanedPendingQueue.filter((item) => !entryIds.has(item.entryId));
+    finishOrphanedMutation(ok);
+    return ok;
+  }
+
+  function recordOrphanedPending(entry: {
+    readonly text: string;
+    readonly txToken: number;
+    readonly sessionId?: number;
+    readonly reason: "anchor_deleted";
+  }) {
+    // NEVER silently evict user-authored conflict inputs, and write each entry under its
+    // own unique key (`putEntry`) so even overlapping dual-window writes NEVER clobber!
+    const created: OrphanedPendingInput = {
+      entryId: makeOrphanedEntryId(entry.txToken),
+      text: entry.text,
+      txToken: entry.txToken,
+      ...(entry.sessionId !== undefined ? { sessionId: entry.sessionId } : {}),
+      reason: entry.reason,
+      state: "pending",
+      createdAt: Date.now(),
+      storageStatus: "persisted",
+    };
+    const ok = putDurableEntry(created);
+    callbacks.onOrphanedPending?.({
+      ...created,
+      storageStatus: ok ? "persisted" : "unpersisted_storage_failed",
+    });
   }
 
   function recordAppliedToken(txToken: number) {
@@ -1127,14 +1276,29 @@ export function attachTcbDomInputEnvelope(
   dom.addEventListener("blur", onBlur, true);
   dom.ownerDocument?.addEventListener("pointerdown", onDocumentPointerDown, true);
 
+  const findOrphanedIndex = (txTokenOrEntryId: number | string): number =>
+    typeof txTokenOrEntryId === "string"
+      ? orphanedPendingQueue.findIndex((entry) => entry.entryId === txTokenOrEntryId)
+      : orphanedPendingQueue.findIndex((entry) => entry.txToken === txTokenOrEntryId);
+
   return {
     getImeState: () => imeState,
     getOrphanedPending: () => [...orphanedPendingQueue],
-    resolveOrphanedPendingInsert(txToken: number, from?: number, to?: number): boolean {
-      const idx = orphanedPendingQueue.findIndex((entry) => entry.txToken === txToken);
+    getOrphanedStorageError: () => orphanedStorageError,
+    resolveOrphanedPendingInsert(txTokenOrEntryId: number | string, from?: number, to?: number): boolean {
+      const idx = findOrphanedIndex(txTokenOrEntryId);
       if (idx === -1) return false;
-      const [entry] = orphanedPendingQueue.splice(idx, 1);
-      persistOrphanedQueue();
+      const entry = orphanedPendingQueue[idx];
+      if (!entry || entry.state === "inserting_unconfirmed") return false;
+      const epoch = ++reinsertEpochCounter;
+      const marked: OrphanedPendingInput = {
+        ...entry,
+        state: "inserting_unconfirmed",
+        reinsertEpoch: epoch,
+      };
+      // Two-phase recovery: KEEP entry durable in storage under its own key as
+      // `inserting_unconfirmed` until `confirmOrphanedPendingCommitted(epoch)` confirms!
+      putDurableEntry(marked);
       const sel = currentSelectionOffsets();
       const targetFrom = from ?? sel.from;
       const targetTo = to ?? sel.to;
@@ -1142,11 +1306,27 @@ export function attachTcbDomInputEnvelope(
       applyInsertOnce(targetFrom, targetTo, entry.text, resolveToken);
       return true;
     },
-    discardOrphanedPending(txToken: number): boolean {
-      const idx = orphanedPendingQueue.findIndex((entry) => entry.txToken === txToken);
+    snapshotReinsertEpoch: () => reinsertEpochCounter,
+    confirmOrphanedPendingCommitted(maxReinsertEpoch?: number) {
+      const threshold = maxReinsertEpoch ?? reinsertEpochCounter;
+      const confirmedIds = new Set(
+        orphanedPendingQueue
+          .filter(
+            (entry) =>
+              entry.state === "inserting_unconfirmed"
+              && (entry.reinsertEpoch ?? 0) <= threshold,
+          )
+          .map((entry) => entry.entryId),
+      );
+      if (confirmedIds.size === 0) return;
+      removeDurableEntries(confirmedIds);
+    },
+    discardOrphanedPending(txTokenOrEntryId: number | string): boolean {
+      const idx = findOrphanedIndex(txTokenOrEntryId);
       if (idx === -1) return false;
-      orphanedPendingQueue.splice(idx, 1);
-      persistOrphanedQueue();
+      const entry = orphanedPendingQueue[idx];
+      if (!entry) return false;
+      removeDurableEntries(new Set([entry.entryId]));
       return true;
     },
     getPendingInputIdentity() {
@@ -1332,9 +1512,16 @@ export function attachTcbDomInputEnvelope(
       return { accepted: false, tampered: true, resultingText: expectedText };
     },
     destroy() {
-      // Flush any preserved orphaned conflict entries before unmounting so reopen recovers them verbatim.
-      if (orphanedPendingQueue.length > 0) {
-        callbacks.orphanedPendingStore?.save([...orphanedPendingQueue]);
+      // NEVER overwrite storage with a stale whole-list snapshot on destroy (which would
+      // clobber entries persisted by sibling windows). Only retry writing any individual
+      // entry that previously failed to persist.
+      const unpersisted = orphanedPendingQueue.filter(
+        (entry) => entry.storageStatus === "unpersisted_storage_failed",
+      );
+      for (const entry of unpersisted) {
+        if (callbacks.orphanedPendingStore?.putEntry) {
+          callbacks.orphanedPendingStore.putEntry(entry);
+        }
       }
       lastTrustedEnvelope = null;
       domInputTrackers.delete(dom);

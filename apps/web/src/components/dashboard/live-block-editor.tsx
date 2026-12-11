@@ -95,6 +95,7 @@ import {
   type TableToolbarCoords,
 } from "@/components/document/document-table-toolbar";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { noticeClass } from "@/components/ui/status-tone";
 import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
@@ -798,6 +799,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
   const [orphanedPending, setOrphanedPending] = useState<readonly OrphanedPendingInput[]>([]);
+  const [orphanedStorageError, setOrphanedStorageError] = useState<"local_storage_write_failed" | null>(null);
   const tcbDomEnvelopeRef = useRef<DomEnvelopeController | null>(null);
   const scheduleAutoCommitRef = useRef<(() => void) | null>(null);
   const currentUserIdRef = useRef<string | undefined>(user?.id);
@@ -2049,6 +2051,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         setAttachedFiles((prev) => prev.filter((item) => !committedIds.has(item.id)));
       }
       const activeBoundId = isBoundInsert ? boundBlockId : null;
+      const orphanedCommitEpoch = tcbDomEnvelope?.snapshotReinsertEpoch() ?? 0;
       const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
         ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then(() => activeBoundId)
         : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
@@ -2070,6 +2073,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(opening?.body ?? wireBody, opening?.attachments ?? attachments);
+          tcbDomEnvelope?.confirmOrphanedPendingCommitted(orphanedCommitEpoch);
           if (notifyAgents) {
             lastNotifiedServerBody = lastConfirmedServerBody;
           }
@@ -3693,6 +3697,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       onOrphanedPendingChange: (entries) => {
         setOrphanedPending(entries);
       },
+      onOrphanedStorageError: (err) => {
+        setOrphanedStorageError(err);
+      },
       onImeEffect: (effect) => {
         if (effect.kind === "emit_authored_insert" && !view.isDestroyed) {
           scheduleAutoCommit();
@@ -3781,6 +3788,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               && baselineMarkdown.trim() === currentMd.trim();
             if (!isStaleCommitNotice) {
               lastConfirmedServerBody = event.body;
+              if (event.body.trim() === currentMd.trim()) {
+                tcbDomEnvelope?.confirmOrphanedPendingCommitted();
+              }
               if (!hasUserDocChange) {
                 const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
                 const stalePauseAck = alreadyLandedAll && pendingBlockCommands(event.body, currentMd).length > 0;
@@ -4259,21 +4269,36 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           })}
         </div>
       )}
-      {orphanedPending.length > 0 && (
+      {(orphanedPending.length > 0 || orphanedStorageError !== null) && (
         <div
           data-tcb-orphaned-pending-banner
-          className="mt-1.5 flex flex-col gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-foreground"
+          className={noticeClass(
+            orphanedStorageError !== null || orphanedPending.some((e) => e.storageStatus === "unpersisted_storage_failed")
+              ? "alert"
+              : "attention",
+            "mt-1.5 flex flex-col gap-1 rounded-md px-2.5 py-1.5 text-xs",
+          )}
           role="status"
         >
+          {(orphanedStorageError !== null || orphanedPending.some((e) => e.storageStatus === "unpersisted_storage_failed")) && (
+            <div data-tcb-orphaned-storage-warning className="font-medium text-destructive" role="alert">
+              本地存储写入失败：以下文字尚未落盘，关闭页面将会丢失，请先复制或插入并等待保存确认。
+            </div>
+          )}
           {orphanedPending.map((entry) => (
-            <div key={entry.txToken} className="flex flex-wrap items-center justify-between gap-2">
+            <div key={entry.entryId} className="flex flex-wrap items-center justify-between gap-2">
               <span className="truncate">
-                原选区已被协同修改，保留待放置输入：「{entry.text}」
+                {entry.state === "inserting_unconfirmed"
+                  ? `已插入待服务端保存确认：「${entry.text}」`
+                  : entry.storageStatus === "unpersisted_storage_failed"
+                    ? `原选区已被修改（未写入本地存储）：「${entry.text}」`
+                    : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
               </span>
               <span className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   data-tcb-orphaned-action="insert"
+                  disabled={entry.state === "inserting_unconfirmed"}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     const currentView = viewRef.current;
@@ -4282,21 +4307,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                       currentView.state.doc,
                       currentView.state.selection.from,
                     );
-                    if (tcbDomEnvelopeRef.current?.resolveOrphanedPendingInsert(entry.txToken, caretFlat, caretFlat)) {
+                    if (tcbDomEnvelopeRef.current?.resolveOrphanedPendingInsert(entry.entryId, caretFlat, caretFlat)) {
                       scheduleAutoCommitRef.current?.();
                       currentView.focus();
                     }
                   }}
-                  className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90"
+                  className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-50"
                 >
-                  插入到光标处
+                  {entry.state === "inserting_unconfirmed" ? "等待保存确认…" : "插入到光标处"}
                 </button>
                 <button
                   type="button"
                   data-tcb-orphaned-action="discard"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
-                    tcbDomEnvelopeRef.current?.discardOrphanedPending(entry.txToken);
+                    tcbDomEnvelopeRef.current?.discardOrphanedPending(entry.entryId);
                   }}
                   className="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                 >

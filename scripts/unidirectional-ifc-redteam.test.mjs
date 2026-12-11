@@ -1041,6 +1041,7 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     onOrphanedPending(entry) {
       orphaned.push(entry);
     },
+    onOrphanedStorageError: options.onOrphanedStorageError,
     orphanedPendingStore: options.orphanedPendingStore,
     onImeEffect(e) {
       imeEffects.push(e);
@@ -1279,11 +1280,20 @@ test("OrphanedPending survives editor close -> reopen via scoped store with expl
   const reopened = createPmEnvelopeHarness("abef", 4, 4, { orphanedPendingStore: store });
   assert.equal(reopened.ctrl.getOrphanedPending().length, 1, "reopened editor must recover preserved conflict text");
   assert.equal(reopened.ctrl.getOrphanedPending()[0].text, "字");
-  const token = reopened.ctrl.getOrphanedPending()[0].txToken;
-  assert.equal(reopened.ctrl.resolveOrphanedPendingInsert(token, 4, 4), true);
+  const entryId = reopened.ctrl.getOrphanedPending()[0].entryId;
+  const epochBefore = reopened.ctrl.snapshotReinsertEpoch();
+  assert.equal(reopened.ctrl.resolveOrphanedPendingInsert(entryId, 4, 4), true);
   assert.equal(reopened.getState().doc.textContent, "abef字", "explicit user placement must insert recovered text at caret");
+  // Two-phase recovery (#86-2): before server commit confirms, entry MUST remain durable!
+  assert.equal(persisted.length, 1, "entry must remain in durable store until server commit confirms");
+  assert.equal(reopened.ctrl.getOrphanedPending()[0].state, "inserting_unconfirmed");
+  // A stale commit that started BEFORE the reinsert MUST NOT clear it:
+  reopened.ctrl.confirmOrphanedPendingCommitted(epochBefore);
+  assert.equal(persisted.length, 1, "stale pre-reinsert commit epoch must not clear unconfirmed recovery");
+  // Now server commit confirms the reinsert epoch -> cleared cleanly:
+  reopened.ctrl.confirmOrphanedPendingCommitted(reopened.ctrl.snapshotReinsertEpoch());
   assert.equal(reopened.ctrl.getOrphanedPending().length, 0);
-  assert.equal(persisted.length, 0, "resolved entry must be cleared from durable store");
+  assert.equal(persisted.length, 0, "confirmed entry must be cleared from durable store");
   reopened.ctrl.destroy();
 
   // 2. Explicit discard clears store without mutating doc
@@ -1296,7 +1306,7 @@ test("OrphanedPending survives editor close -> reopen via scoped store with expl
 
   const reopenedDiscard = createPmEnvelopeHarness("abef", 2, 2, { orphanedPendingStore: store });
   assert.equal(reopenedDiscard.ctrl.getOrphanedPending().length, 1);
-  assert.equal(reopenedDiscard.ctrl.discardOrphanedPending(reopenedDiscard.ctrl.getOrphanedPending()[0].txToken), true);
+  assert.equal(reopenedDiscard.ctrl.discardOrphanedPending(reopenedDiscard.ctrl.getOrphanedPending()[0].entryId), true);
   assert.equal(reopenedDiscard.getState().doc.textContent, "abef");
   assert.equal(persisted.length, 0);
   reopenedDiscard.ctrl.destroy();
@@ -1316,6 +1326,122 @@ test("OrphanedPending survives editor close -> reopen via scoped store with expl
   assert.equal(recovered[0].text, "稿1");
   assert.equal(recovered[69].text, "稿70");
   reopenedMany.ctrl.destroy();
+});
+
+test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-confirm exit, and surfaces localStorage write failures (#86/#90)", () => {
+  const { createScopedOrphanedPendingStore } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+  );
+  const backing = new Map();
+  let failWrites = false;
+  let holdWrites = false;
+  const queuedWrites = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      get length() {
+        return backing.size;
+      },
+      key: (i) => Array.from(backing.keys())[i] ?? null,
+      getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+      setItem: (k, v) => {
+        if (failWrites) throw new Error("QuotaExceededError");
+        if (holdWrites) {
+          queuedWrites.push(() => backing.set(k, String(v)));
+          return;
+        }
+        backing.set(k, String(v));
+      },
+      removeItem: (k) => {
+        backing.delete(k);
+      },
+    },
+  };
+
+  const triggerConflict = (harness, text) => {
+    harness.fireCompositionStart();
+    harness.fireBeforeInput("insertCompositionText", text, true);
+    harness.applyRemote((tr) => tr.delete(3, 5));
+    harness.fireCompositionEnd(text, true);
+  };
+
+  try {
+    const scope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk1" };
+
+    // 1. Truly overlapping dual-window interleaving (#86-1 + #90):
+    //    Both Window A and Window B finish reading the empty store BEFORE either write lands!
+    //    Then both writes are held and released in reverse order (B then A).
+    //    Because each entry writes its own disjoint key `<prefix><entryId>`, BOTH 「甲」 and 「乙」 survive!
+    const winA = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
+    });
+    const winB = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
+    });
+    holdWrites = true;
+    triggerConflict(winA, "甲");
+    triggerConflict(winB, "乙");
+    assert.equal(backing.size, 0, "neither write has landed yet while both windows finished reading");
+    assert.equal(queuedWrites.length, 2, "both disjoint per-entry writes must be queued independently");
+    // Release Window B's write FIRST, then Window A's write SECOND:
+    holdWrites = false;
+    queuedWrites[1]();
+    queuedWrites[0]();
+    winA.ctrl.destroy();
+    winB.ctrl.destroy();
+
+    const winC = createPmEnvelopeHarness("abef", 4, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
+    });
+    assert.deepEqual(
+      winC.ctrl.getOrphanedPending().map((e) => e.text).sort(),
+      ["乙", "甲"],
+      "truly overlapping dual-window writes + closing Tab A must NEVER clobber either 「甲」 or 「乙」",
+    );
+
+    // 2. Exit before server confirms reinsert (#86-2): click insert on 「甲」, close WITHOUT confirm -> reopen STILL has 「甲」!
+    const jiaEntry = winC.ctrl.getOrphanedPending().find((e) => e.text === "甲");
+    assert.ok(jiaEntry);
+    assert.equal(winC.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 4, 4), true);
+    assert.equal(winC.getState().doc.textContent, "abef甲");
+    winC.ctrl.destroy();
+
+    const winReopen = createPmEnvelopeHarness("abef", 4, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
+    });
+    const afterCrash = winReopen.ctrl.getOrphanedPending();
+    assert.deepEqual(
+      afterCrash.map((e) => [e.text, e.state]).sort((a, b) => a[0].localeCompare(b[0])),
+      [
+        ["乙", "pending"],
+        ["甲", "pending"],
+      ],
+      "closing before server confirmation must keep 「甲」 recoverable as pending on reopen",
+    );
+    winReopen.ctrl.destroy();
+
+    // 3. Injected localStorage write failure (#86-3): MUST surface failure to UI instead of claiming saved!
+    failWrites = true;
+    const storageErrors = [];
+    const winFail = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore({
+        userId: "u1",
+        spaceId: "s1",
+        blockKey: "ch1:blk-fail",
+      }),
+      onOrphanedStorageError: (err) => storageErrors.push(err),
+    });
+    triggerConflict(winFail, "未落盘稿");
+    assert.equal(winFail.ctrl.getOrphanedStorageError(), "local_storage_write_failed");
+    assert.equal(storageErrors.at(-1), "local_storage_write_failed");
+    const failedEntry = winFail.ctrl.getOrphanedPending()[0];
+    assert.equal(failedEntry.text, "未落盘稿");
+    assert.equal(failedEntry.storageStatus, "unpersisted_storage_failed");
+    winFail.ctrl.destroy();
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
 });
 
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {
