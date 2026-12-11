@@ -29,10 +29,11 @@ export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
   "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block [contain:layout_style] px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] hover:z-10 focus-within:z-10";
-/** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph/block rhythm):
-    adjacent blocks sit ~10px apart (`pt-2 pb-0.5`) and continuations ~4px (`pt-0.5 pb-0.5`),
-    so a Channel reads as one continuous document rather than spaced-out chat bubbles. */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-2 pb-0.5";
+/** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph rhythm):
+    author-switch boundaries breathe slightly wider (`pt-3.5 pb-0.5`, ~16px) so Human
+    and Agent turns scan effortlessly on blank paper while same-author continuations
+    stay tight (`pt-0.5 pb-0.5`, ~4px). */
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-0.5";
 export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-0.5";
 /** Unified paper-style jump highlight for timeline rows.
     Prose and folded rows receive a calm rounded warm-paper wash plus a crisp

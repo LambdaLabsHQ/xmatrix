@@ -238,3 +238,79 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
 
   return { headerEntries, byMessageId };
 }
+
+export interface GroupableMemoryTrailItem {
+  readonly key: string;
+  readonly pageId: string;
+  readonly blockId: string;
+  readonly activity: string;
+  readonly activeCursors: readonly unknown[];
+  readonly readers: readonly { readonly id: string; readonly label: string }[];
+}
+
+export type GroupedMemoryTrailSlot<T extends GroupableMemoryTrailItem> =
+  | { readonly kind: "item"; readonly item: T }
+  | {
+      readonly kind: "read-group";
+      readonly key: string;
+      readonly items: readonly T[];
+      readonly readers: readonly { readonly id: string; readonly label: string }[];
+    };
+
+function isCompactWholePageRead(item: GroupableMemoryTrailItem): boolean {
+  return (
+    item.activity === "read"
+    && item.blockId.trim().length === 0
+    && item.activeCursors.length === 0
+  );
+}
+
+/**
+ * Collapses consecutive whole-page read-only Memory trail receipts (`>= 2`) into
+ * a single compact digest group so an Agent reading multiple Memory pages no
+ * longer stacks thick full-width rows across the live document. Single reads,
+ * live-cursor visits, section transclusions, and `Memory updated` cards stay
+ * individual slots.
+ */
+export function groupFlowMemoryTrailItems<T extends GroupableMemoryTrailItem>(
+  items: readonly T[],
+): GroupedMemoryTrailSlot<T>[] {
+  const out: GroupedMemoryTrailSlot<T>[] = [];
+  let buffer: T[] = [];
+
+  const flush = () => {
+    if (buffer.length === 0) return;
+    if (buffer.length === 1) {
+      out.push({ kind: "item", item: buffer[0]! });
+    } else {
+      const seenReaders = new Set<string>();
+      const readers: { readonly id: string; readonly label: string }[] = [];
+      for (const item of buffer) {
+        for (const reader of item.readers) {
+          const dedupKey = reader.id || reader.label;
+          if (!dedupKey || seenReaders.has(dedupKey)) continue;
+          seenReaders.add(dedupKey);
+          readers.push(reader);
+        }
+      }
+      out.push({
+        kind: "read-group",
+        key: `read-group:${buffer.map((entry) => entry.key).join("|")}`,
+        items: buffer,
+        readers,
+      });
+    }
+    buffer = [];
+  };
+
+  for (const item of items) {
+    if (isCompactWholePageRead(item)) {
+      buffer.push(item);
+    } else {
+      flush();
+      out.push({ kind: "item", item });
+    }
+  }
+  flush();
+  return out;
+}
