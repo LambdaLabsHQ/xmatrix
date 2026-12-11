@@ -112,6 +112,7 @@ export function syncLiveChannelBlockEdit(
     body: string;
     authorLabel: string;
     authorId?: string;
+    notifyAgents?: boolean;
   },
 ): Promise<void> {
   return postChannelBlockInternal(
