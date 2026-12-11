@@ -219,6 +219,11 @@ export interface ChannelBlockPersistedRevokedAnchorCandidate extends ChannelBloc
   readonly directOpId: string | null;
 }
 
+export interface ChannelBlockPersistedOutOfOrderUpdate {
+  readonly update: readonly number[];
+  readonly clientId: string;
+}
+
 export interface ChannelBlockPersistedState {
   readonly update: Uint8Array;
   readonly committedBody: string;
@@ -231,6 +236,7 @@ export interface ChannelBlockPersistedState {
   readonly pendingFlushRecoveryOps?: ChannelBlockPendingFlushRecoveryOps;
   readonly revokedRecoveryOpIds?: readonly string[];
   readonly pendingRevokedAnchorCandidates?: readonly ChannelBlockPersistedRevokedAnchorCandidate[];
+  readonly pendingOutOfOrderUpdates?: readonly ChannelBlockPersistedOutOfOrderUpdate[];
 }
 
 export interface ChannelBlockExternalEditInput {
@@ -778,6 +784,65 @@ function materializeDeletedXmlNode(spec: YjsSerializedXmlNode): Y.XmlElement | Y
     el.insert(0, liveChildren.map((child) => materializeDeletedXmlNode(child)));
   }
   return el;
+}
+
+function hasMissingUpdatePrerequisites(
+  rawUpdate: Uint8Array,
+  stateVector: ReadonlyMap<number, number>,
+): boolean {
+  if (rawUpdate.byteLength <= 2) return false;
+  try {
+    const { structs } = Y.decodeUpdate(rawUpdate);
+    if (structs.length === 0) return false;
+    const projected = new Map<number, number>(stateVector);
+    const byClient = new Map<number, Array<{ readonly clock: number; readonly length: number }>>();
+    for (const raw of structs) {
+      const s = raw as {
+        readonly id?: { readonly client?: number; readonly clock?: number };
+        readonly length?: number;
+      };
+      if (!s.id || typeof s.id.client !== "number" || typeof s.id.clock !== "number") continue;
+      const len = typeof s.length === "number" && s.length > 0 ? s.length : 1;
+      let list = byClient.get(s.id.client);
+      if (!list) {
+        list = [];
+        byClient.set(s.id.client, list);
+      }
+      list.push({ clock: s.id.clock, length: len });
+    }
+    for (const [client, items] of byClient.entries()) {
+      items.sort((a, b) => a.clock - b.clock);
+      let cursor = projected.get(client) ?? 0;
+      for (const it of items) {
+        if (it.clock > cursor) return true;
+        const end = it.clock + it.length;
+        if (end > cursor) cursor = end;
+      }
+      projected.set(client, cursor);
+    }
+    for (const raw of structs) {
+      const s = raw as {
+        readonly origin?: { readonly client?: number; readonly clock?: number } | null;
+        readonly rightOrigin?: { readonly client?: number; readonly clock?: number } | null;
+        readonly parent?: unknown;
+      };
+      if (s.origin && typeof s.origin.client === "number" && typeof s.origin.clock === "number") {
+        if ((projected.get(s.origin.client) ?? 0) <= s.origin.clock) return true;
+      }
+      if (s.rightOrigin && typeof s.rightOrigin.client === "number" && typeof s.rightOrigin.clock === "number") {
+        if ((projected.get(s.rightOrigin.client) ?? 0) <= s.rightOrigin.clock) return true;
+      }
+      if (s.parent && typeof s.parent === "object" && s.parent !== null) {
+        const pid = s.parent as { readonly client?: unknown; readonly clock?: unknown };
+        if (typeof pid.client === "number" && typeof pid.clock === "number") {
+          if ((projected.get(pid.client) ?? 0) <= pid.clock) return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function decodeUpdateDeletedIds(rawUpdate: Uint8Array): readonly YjsDeletedIdTuple[] {
@@ -2602,6 +2667,8 @@ export class ChannelBlockSession {
   private readonly revokedYjsRecoveryOpIds = new Set<string>();
   /** Un-integrated recovery-op anchor candidates buffered while their Yjs frame waits in `pendingStructs` (#137). */
   private readonly pendingRevokedAnchorCandidates = new Map<string, DecodedRecoveryAnchorCandidate>();
+  /** Out-of-order Yjs updates carrying deletions or recovery anchors deferred until prerequisite clocks arrive so Yjs deleteSets never blank the live doc prematurely (#195). */
+  private readonly pendingOutOfOrderUpdates: Array<{ readonly update: Uint8Array; readonly clientId: string }> = [];
   private loading: Promise<void> | null = null;
   private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
   private persisting: Promise<void> | null = null;
@@ -2770,6 +2837,17 @@ export class ChannelBlockSession {
               }
             }
           }
+          this.pendingOutOfOrderUpdates.length = 0;
+          if (Array.isArray(persisted.pendingOutOfOrderUpdates)) {
+            for (const raw of persisted.pendingOutOfOrderUpdates) {
+              if (raw && typeof raw.clientId === "string" && Array.isArray(raw.update) && raw.update.length > 0) {
+                const bytes = toUint8Array(raw.update);
+                if (bytes && bytes.byteLength > 2) {
+                  this.pendingOutOfOrderUpdates.push({ update: bytes, clientId: raw.clientId });
+                }
+              }
+            }
+          }
         } else {
           const head = prefetchedHead ?? await this.ports.loadBlock(principal!);
           const normalized = normalizeBlockBody(head.body);
@@ -2786,6 +2864,7 @@ export class ChannelBlockSession {
           this.pendingFlushRecoveryOps = null;
           this.revokedYjsRecoveryOpIds.clear();
           this.pendingRevokedAnchorCandidates.clear();
+          this.pendingOutOfOrderUpdates.length = 0;
         }
 
         this.attachDocListeners(doc);
@@ -2828,6 +2907,7 @@ export class ChannelBlockSession {
     this.lastEditor = undefined;
     this.revokedYjsRecoveryOpIds.clear();
     this.pendingRevokedAnchorCandidates.clear();
+    this.pendingOutOfOrderUpdates.length = 0;
     this.attachDocListeners(doc);
     this.doc = doc;
     this.fragment = fragment;
@@ -3363,6 +3443,80 @@ export class ChannelBlockSession {
     }
   }
 
+  private processNewlyIntegratedRevokedAnchors(
+    doc: Y.Doc,
+    frag: Y.XmlFragment,
+    preSyncSnapshot: PreSyncFragmentSnapshot | null,
+    beforeStateVector: ReadonlyMap<number, number> | null,
+    frameDeletedIds: readonly YjsDeletedIdTuple[],
+  ): boolean {
+    if (this.pendingRevokedAnchorCandidates.size === 0) return false;
+    const svAfter = Y.decodeStateVector(Y.encodeStateVector(doc));
+    const newlyIntegrated: DecodedRecoveryAnchorCandidate[] = [];
+    for (const [idKey, candidate] of this.pendingRevokedAnchorCandidates.entries()) {
+      if ((svAfter.get(candidate.client) ?? 0) > candidate.clock) {
+        newlyIntegrated.push(candidate);
+        this.pendingRevokedAnchorCandidates.delete(idKey);
+      }
+    }
+    const incomingRevokedAnchors =
+      newlyIntegrated.length > 0 && this.revokedYjsRecoveryOpIds.size > 0
+        ? resolveIncomingRevokedAnchors(doc, newlyIntegrated, this.revokedYjsRecoveryOpIds)
+        : [];
+    if (incomingRevokedAnchors.length === 0) return false;
+    doc.transact(() => {
+      const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+      const excisedTextNodes = new Set<Y.XmlText>();
+      for (const anchor of incomingRevokedAnchors) {
+        if (anchor.createdRange || (anchor.startBytes && anchor.endBytes)) {
+          try {
+            // Prefer exact CRDT character identity excision (#146, #167):
+            // - Never deletes pre-existing characters (e.g. format-only `abc -> **abc**`)!
+            // - Preserves user typing inserted inside a revoked span (`复!原` -> `!`)!
+            const excisedByIdentity = exciseYjsItemsByRelativeIdentity(
+              frag,
+              anchor,
+              preSyncSnapshot,
+              excisedTextNodes,
+            );
+            if (!excisedByIdentity && !anchor.createdRange && anchor.startBytes && anchor.endBytes) {
+              const startRel = Y.decodeRelativePosition(anchor.startBytes);
+              const endRel = Y.decodeRelativePosition(anchor.endBytes);
+              const absStart = Y.createAbsolutePositionFromRelativePosition(startRel, doc);
+              const absEnd = Y.createAbsolutePositionFromRelativePosition(endRel, doc);
+              const rangeTouchesPreExisting =
+                absStart
+                && absStart.type instanceof Y.XmlText
+                && (preSyncSnapshot?.rangesByNode.get(absStart.type)?.length ?? 0) > 0
+                && startRel.item
+                && startRel.item.client !== anchor.anchorClient;
+              if (
+                !rangeTouchesPreExisting
+                && absStart
+                && absEnd
+                && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
+              ) {
+                if (absStart.type instanceof Y.XmlText) excisedTextNodes.add(absStart.type);
+                if (absEnd.type instanceof Y.XmlText) excisedTextNodes.add(absEnd.type);
+                deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+              }
+            }
+          } catch {
+            // Invalid relative anchor — still reinforce tombstone below.
+          }
+        }
+        map.set(anchor.opId, { revoked: true });
+      }
+      if (preSyncSnapshot) {
+        restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot, incomingRevokedAnchors, excisedTextNodes, {
+          beforeStateVector,
+          frameDeletedIds,
+        });
+      }
+    }, ORIGIN_EXTERNAL);
+    return true;
+  }
+
   private handleSyncFrame(client: ChannelBlockSessionClient, decoder: decoding.Decoder): Promise<void> | void {
     const doc = this.doc;
     if (!doc) return;
@@ -3388,6 +3542,7 @@ export class ChannelBlockSession {
     const beforeState = isWriteUpdate ? Y.encodeStateVector(doc) : null;
     const revokedSizeBefore = this.revokedYjsRecoveryOpIds.size;
     const pendingCandidatesSizeBefore = this.pendingRevokedAnchorCandidates.size;
+    const pendingOutOfOrderSizeBefore = this.pendingOutOfOrderUpdates.length;
     // Decode any recovery-op anchors BEFORE `readSyncMessage` integrates/GCs LWW losers,
     // and buffer un-integrated out-of-order candidates until their prerequisite frames arrive (#137).
     const rawFrameUpdate = isWriteUpdate ? peekSyncFrameRawUpdate(decoder) : null;
@@ -3397,9 +3552,44 @@ export class ChannelBlockSession {
     for (const candidate of frameCandidates) {
       this.pendingRevokedAnchorCandidates.set(candidate.idKey, candidate);
     }
+    // #195: Never feed an out-of-order Yjs update carrying a deleteSet or recovery anchor directly
+    // into `doc` while its prerequisite structs are missing! Yjs quarantines missing structs in
+    // `pendingStructs` yet applies `deleteSet` immediately, which would blank the live doc and
+    // let another window's blur flush invoke `tombstoneBlock`. Defer the whole update cleanly until
+    // its prerequisite frames arrive (persisted across DO restarts!).
+    const shouldDeferOutOfOrder =
+      Boolean(rawFrameUpdate)
+      && Boolean(beforeStateVector)
+      && (
+        frameCandidates.length > 0
+        || frameDeletedIds.length > 0
+        || this.pendingOutOfOrderUpdates.length > 0
+      )
+      && hasMissingUpdatePrerequisites(rawFrameUpdate!, beforeStateVector!);
+    if (shouldDeferOutOfOrder && rawFrameUpdate) {
+      const copy = new Uint8Array(rawFrameUpdate);
+      const duplicate = this.pendingOutOfOrderUpdates.some(
+        (q) => q.update.byteLength === copy.byteLength && q.update.every((b, idx) => b === copy[idx]),
+      );
+      if (!duplicate && this.pendingOutOfOrderUpdates.length < 64) {
+        this.pendingOutOfOrderUpdates.push({ update: copy, clientId: client.id });
+      }
+      if (
+        this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
+        || this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore
+      ) {
+        return this.persistSnapshot();
+      }
+      return;
+    }
+
     const bufferForRevocationFilter =
       isWriteUpdate
-      && (this.revokedYjsRecoveryOpIds.size > 0 || this.pendingRevokedAnchorCandidates.size > 0);
+      && (
+        this.revokedYjsRecoveryOpIds.size > 0
+        || this.pendingRevokedAnchorCandidates.size > 0
+        || this.pendingOutOfOrderUpdates.length > 0
+      );
     const preSyncSnapshot =
       bufferForRevocationFilter && this.fragment
         ? capturePreSyncFragmentSnapshot(this.fragment)
@@ -3409,6 +3599,7 @@ export class ChannelBlockSession {
       this.bufferedBroadcastUpdates = capturedUpdates;
     }
     let excisedAny = false;
+    let drainedOutOfOrderAny = false;
     try {
       syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
       if (encoding.length(replyEncoder) > 1) {
@@ -3416,75 +3607,34 @@ export class ChannelBlockSession {
       }
 
       // #134-1 + #137 + #143 + #146 + #149: Inspect ALL candidates that actually became integrated
-      // into `doc` during this step (whether from this frame OR unlocked out-of-order from
-      // `pendingStructs`), excise revoked recovery-op characters by CRDT identity, AND restore any
-      // pre-existing text deleted by a revoked whole-doc/selection replacement BEFORE broadcasting!
-      if (this.pendingRevokedAnchorCandidates.size > 0 && this.fragment) {
-        const svAfter = Y.decodeStateVector(Y.encodeStateVector(doc));
-        const newlyIntegrated: DecodedRecoveryAnchorCandidate[] = [];
-        for (const [idKey, candidate] of this.pendingRevokedAnchorCandidates.entries()) {
-          if ((svAfter.get(candidate.client) ?? 0) > candidate.clock) {
-            newlyIntegrated.push(candidate);
-            this.pendingRevokedAnchorCandidates.delete(idKey);
+      // into `doc` during this step, excise revoked recovery-op characters by CRDT identity, AND
+      // restore any pre-existing text deleted by a revoked replacement BEFORE broadcasting!
+      if (this.fragment && this.processNewlyIntegratedRevokedAnchors(doc, this.fragment, preSyncSnapshot, beforeStateVector, frameDeletedIds)) {
+        excisedAny = true;
+      }
+
+      // #195: Drain any previously deferred out-of-order updates whose prerequisites are now
+      // satisfied in causal order, capturing a fresh pre-sync snapshot (including the prerequisite
+      // edits that just arrived!) before applying and revoking each unlocked update atomically!
+      if (this.pendingOutOfOrderUpdates.length > 0 && this.fragment) {
+        let progressed = true;
+        while (progressed && this.pendingOutOfOrderUpdates.length > 0) {
+          progressed = false;
+          const currentSV = Y.decodeStateVector(Y.encodeStateVector(doc));
+          const readyIdx = this.pendingOutOfOrderUpdates.findIndex(
+            (q) => !hasMissingUpdatePrerequisites(q.update, currentSV),
+          );
+          if (readyIdx === -1) break;
+          const [ready] = this.pendingOutOfOrderUpdates.splice(readyIdx, 1);
+          if (!ready) break;
+          drainedOutOfOrderAny = true;
+          progressed = true;
+          const queuedPreSync = capturePreSyncFragmentSnapshot(this.fragment);
+          const queuedDeletedIds = decodeUpdateDeletedIds(ready.update);
+          Y.applyUpdate(doc, ready.update, ready.clientId);
+          if (this.processNewlyIntegratedRevokedAnchors(doc, this.fragment, queuedPreSync, currentSV, queuedDeletedIds)) {
+            excisedAny = true;
           }
-        }
-        const incomingRevokedAnchors =
-          newlyIntegrated.length > 0 && this.revokedYjsRecoveryOpIds.size > 0
-            ? resolveIncomingRevokedAnchors(doc, newlyIntegrated, this.revokedYjsRecoveryOpIds)
-            : [];
-        if (incomingRevokedAnchors.length > 0) {
-          excisedAny = true;
-          const frag = this.fragment;
-          doc.transact(() => {
-            const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
-            const excisedTextNodes = new Set<Y.XmlText>();
-            for (const anchor of incomingRevokedAnchors) {
-              if (anchor.createdRange || (anchor.startBytes && anchor.endBytes)) {
-                try {
-                  // Prefer exact CRDT character identity excision (#146, #167):
-                  // - Never deletes pre-existing characters (e.g. format-only `abc -> **abc**`)!
-                  // - Preserves user typing inserted inside a revoked span (`复!原` -> `!`)!
-                  const excisedByIdentity = exciseYjsItemsByRelativeIdentity(
-                    frag,
-                    anchor,
-                    preSyncSnapshot,
-                    excisedTextNodes,
-                  );
-                  if (!excisedByIdentity && !anchor.createdRange && anchor.startBytes && anchor.endBytes) {
-                    const startRel = Y.decodeRelativePosition(anchor.startBytes);
-                    const endRel = Y.decodeRelativePosition(anchor.endBytes);
-                    const absStart = Y.createAbsolutePositionFromRelativePosition(startRel, doc);
-                    const absEnd = Y.createAbsolutePositionFromRelativePosition(endRel, doc);
-                    const rangeTouchesPreExisting =
-                      absStart
-                      && absStart.type instanceof Y.XmlText
-                      && (preSyncSnapshot?.rangesByNode.get(absStart.type)?.length ?? 0) > 0
-                      && startRel.item
-                      && startRel.item.client !== anchor.anchorClient;
-                    if (
-                      !rangeTouchesPreExisting
-                      && absStart
-                      && absEnd
-                      && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
-                    ) {
-                      if (absStart.type instanceof Y.XmlText) excisedTextNodes.add(absStart.type);
-                      if (absEnd.type instanceof Y.XmlText) excisedTextNodes.add(absEnd.type);
-                      deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
-                    }
-                  }
-                } catch {
-                  // Invalid relative anchor — still reinforce tombstone below.
-                }
-              }
-              map.set(anchor.opId, { revoked: true });
-            }
-            if (preSyncSnapshot) {
-              restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot, incomingRevokedAnchors, excisedTextNodes, {
-                beforeStateVector,
-                frameDeletedIds,
-              });
-            }
-          }, ORIGIN_EXTERNAL);
         }
       }
     } finally {
@@ -3494,16 +3644,17 @@ export class ChannelBlockSession {
     }
 
     if (capturedUpdates.length > 0) {
-      if (excisedAny) {
-        // Atomic broadcast (#143): sibling windows receive ONE merged update where the revoked
-        // text is ALREADY excised (never observing transient `a字bc!`), while the initiating
-        // client receives the compensating excision update to converge cleanly to `abc!`.
+      if (excisedAny || drainedOutOfOrderAny) {
+        // Atomic broadcast (#143, #195): sibling windows receive ONE merged update where unlocked
+        // out-of-order updates and revoked excisions are ALREADY settled (never observing empty
+        // blocks or transient revoked text), while the initiating client receives any compensating
+        // updates not originated by itself.
         const mergedForSiblings = capturedUpdates.length === 1
           ? capturedUpdates[0]!.update
           : Y.mergeUpdates(capturedUpdates.map((item) => item.update));
         this.broadcastYjsUpdate(mergedForSiblings, client.id);
         const corrections = capturedUpdates
-          .filter((item) => item.origin === ORIGIN_EXTERNAL)
+          .filter((item) => item.origin !== client.id)
           .map((item) => item.update);
         if (corrections.length > 0) {
           const correctionForInitiator = corrections.length === 1
@@ -3534,12 +3685,13 @@ export class ChannelBlockSession {
           return this.persistSnapshot();
         }
         // User undid back to committedBody, revoked a recovery op, or queued/drained an
-        // out-of-order recovery anchor candidate (#131-1, #140): persist the Y.Doc + metadata
-        // atomically so a DO restart keeps pendingStructs and anchor candidates in lockstep!
+        // out-of-order recovery anchor candidate (#131-1, #140, #195): persist the Y.Doc + metadata
+        // atomically so a DO restart keeps pending updates and anchor candidates in lockstep!
         if (
           this.dirty
           || this.revokedYjsRecoveryOpIds.size > revokedSizeBefore
           || this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
+          || this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore
         ) {
           this.dirty = false;
           this.editEpoch += 1;
@@ -3547,7 +3699,10 @@ export class ChannelBlockSession {
           this.lastEditorConnectionId = client.id;
           return this.persistSnapshot();
         }
-      } else if (this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore) {
+      } else if (
+        this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
+        || this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore
+      ) {
         return this.persistSnapshot();
       }
     }
@@ -4171,6 +4326,7 @@ export class ChannelBlockSession {
     this.pendingFlushRecoveryOps = null;
     this.revokedYjsRecoveryOpIds.clear();
     this.pendingRevokedAnchorCandidates.clear();
+    this.pendingOutOfOrderUpdates.length = 0;
     this.bufferedBroadcastUpdates = null;
     this.loading = null;
   }
@@ -4227,6 +4383,14 @@ export class ChannelBlockSession {
                   ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
                   ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
                   ...(c.deletedChildren !== undefined ? { deletedChildren: c.deletedChildren } : {}),
+                })),
+              }
+            : {}),
+          ...(this.pendingOutOfOrderUpdates.length > 0
+            ? {
+                pendingOutOfOrderUpdates: this.pendingOutOfOrderUpdates.map((q) => ({
+                  update: Array.from(q.update),
+                  clientId: q.clientId,
                 })),
               }
             : {}),

@@ -3661,4 +3661,92 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       expectedXml: "abc!",
     });
   }
+  // #195: Out-of-order delivery of a revoked whole-paragraph replacement (Frame 2 arrives BEFORE
+  // prerequisite Frame 1 `!`): Hub MUST NOT prematurely apply Frame 2's deleteSet (which would
+  // blank Hub + Window A and let Window A's blur flush invoke `tombstoneBlock`!). Both live AND
+  // across DO hibernation/restart, Hub stays at `abc` with 0 tombstones, then unlocks Frame 2 once
+  // Frame 1 arrives and converges both windows & authoritative commit to `abc!`.
+  for (const restartMidFlight of [false, true]) {
+    const commits195 = [];
+    const tombstones195 = [];
+    const h195 = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: async (input) => {
+        commits195.push(input);
+        return { entityVersion: 1 + commits195.length, editedAt: "2026-12-11T09:05:00.000Z", body: input.body };
+      },
+      onTombstone: async (input) => {
+        tombstones195.push(input);
+      },
+    });
+    const winA = makeYjsPeer(`c-195-${restartMidFlight}-a`, { id: "u-daniel", label: "Daniel" });
+    const winB = makeYjsPeer(`c-195-${restartMidFlight}-b`, { id: "u-daniel", label: "Daniel" });
+    try {
+      await h195.join(winA);
+      await h195.join(winB);
+      const opId = `orph-195-${restartMidFlight}`;
+      const frame1Bang = winB.mutate((_doc, frag) => {
+        frag.get(0).get(0).insert(3, "!");
+      });
+      const frame2RevokedReplace = encodeLocalTransactionFrame(winB, (doc, frag) => {
+        replaceWithHeadingAndRecord(doc, frag, opId, undefined);
+      });
+      // Revocation arrives from Window A first:
+      await h195.session.receive(winA.id, winA.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
+      }));
+      const winAFrames = observePeerSyncFrames(winA);
+      // Out-of-order: Frame 2 (revoked whole replacement) arrives BEFORE Frame 1 (`!`):
+      await h195.session.receive(winB.id, frame2RevokedReplace);
+      assert.equal(h195.session.currentMarkdown(), "abc", "Hub MUST remain 'abc' while Frame 2 waits on Frame 1 (#195)");
+      assert.equal(winA.fragment.get(0)?.get(0)?.toString(), "abc", "Window A MUST remain 'abc' (never blank) (#195)");
+      assert.ok(
+        winAFrames.every((t) => t === "abc"),
+        `Window A must never see empty or revoked frame while Frame 2 is deferred, saw: ${JSON.stringify(winAFrames)}`,
+      );
+      // Window A blurs -> MUST NOT invoke tombstoneBlock or commit blank!
+      await h195.session.flush({ notifyAgents: true, reason: "blur", principal: winA.principal, initiatorConnectionId: winA.id });
+      assert.equal(tombstones195.length, 0, "blur flush during deferred out-of-order replacement MUST NOT tombstone block (#195)");
+      assert.equal(commits195.length, 0);
+      assert.ok(h195.persisted?.pendingOutOfOrderUpdates?.length === 1, "deferred out-of-order update must be persisted (#195)");
+      if (restartMidFlight) {
+        const snap195 = h195.persisted;
+        h195.session.hibernate();
+        const h195R = createHarness({
+          initialBody: "abc",
+          initialVersion: 1,
+          onCommit: async (input) => {
+            commits195.push(input);
+            return { entityVersion: 1 + commits195.length, editedAt: "2026-12-11T09:05:01.000Z", body: input.body };
+          },
+          onTombstone: async (input) => {
+            tombstones195.push(input);
+          },
+        });
+        await h195R.session.ensureLoaded({ id: "u-daniel", label: "Daniel" }, snap195);
+        h195R.session.connect({ id: winB.id, principal: winB.principal, canEdit: true }, { resumed: true });
+        await h195R.session.receive(winB.id, frame1Bang);
+        assert.equal(h195R.session.currentMarkdown(), "abc!", "restarted DO must unlock Frame 2 and converge to 'abc!' (#195)");
+        await h195R.session.disconnect(winB.id);
+      } else {
+        await h195.session.receive(winB.id, frame1Bang);
+        assert.equal(h195.session.currentMarkdown(), "abc!", "Hub must converge to 'abc!' once Frame 1 unlocks Frame 2 (#195)");
+        assert.equal(winA.fragment.get(0)?.get(0)?.toString(), "abc!", "Window A must converge to 'abc!' (#195)");
+        assert.equal(winB.fragment.get(0)?.get(0)?.toString(), "abc!", "Window B must converge to 'abc!' (#195)");
+        assert.ok(
+          winAFrames.every((t) => t !== "" && !t.includes("xyz")),
+          `Window A must NEVER observe empty or 'xyz' on any frame, saw: ${JSON.stringify(winAFrames)}`,
+        );
+        await h195.session.disconnect(winA.id);
+        await h195.session.disconnect(winB.id);
+      }
+      assert.equal(tombstones195.length, 0);
+      assert.equal(commits195.length, 1);
+      assert.equal(commits195[0].body, "abc!");
+    } finally {
+      winA.destroy();
+      winB.destroy();
+    }
+  }
 });
