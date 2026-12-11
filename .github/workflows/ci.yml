@@ -340,7 +340,9 @@ jobs:
       - name: Point the Next.js build cache at the Actions cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next
         shell: bash
-        run: echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
+        run: |
+          echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
+          echo "XMATRIX_NEXT_CACHE_REPORT_PATH=$RUNNER_TEMP/xmatrix-next-cache-report.json" >> "$GITHUB_ENV"
       - name: Restore the Next.js build cache
         id: next-cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next
@@ -381,13 +383,17 @@ jobs:
         # Keep the complete browser matrix required remotely while allowing
         # developers to run/retry it independently of the commit hook.
         run: node scripts/ci.mjs ${{ matrix.partitions }}
-      # One writer per run; main refreshes it. A branch seeds when the restore missed or matched a different lockfile prefix.
+      # One writer per run. `main` refreshes when webpack actually updated the
+      # cache; pull requests also save when a divergent compile crosses the
+      # duration threshold so multi-push PRs reuse their own warm webpack packs
+      # instead of recompiling the entire PR diff against `main`, while tiny
+      # fast PRs and Turbo cache hits skip the ~346 MiB upload.
       - name: Save the Next.js build cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next && matrix.primary && success() && steps.next-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.next-cache.outputs.cache-matched-key, format('next-cache-{0}-', hashFiles('pnpm-lock.yaml'))))
-        uses: actions/cache/save@v6
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next && matrix.primary && success() && steps.next-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/next-build-cache-save
         with:
-          path: ~/.cache/xmatrix/next-cache/hosted
-          key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          matched-key: ${{ steps.next-cache.outputs.cache-matched-key }}
+          is-main: ${{ github.ref == 'refs/heads/main' }}
       - name: Save the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && steps.turbo-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/scoped-turbo-cache-save
