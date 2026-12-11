@@ -82,7 +82,6 @@ export function FlowShareDialog({
           <ShareGuestSection
             guests={state?.guests ?? []}
             ready={Boolean(state)}
-            publicLink={shareLink}
             onAdd={(emails) => pageApi.channelAddGuests(channel.id, token, emails).then((result) => {
               settle(result.sharing);
               return result;

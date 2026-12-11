@@ -102,7 +102,6 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       <ShareGuestSection
         guests={state?.guests ?? []}
         ready={Boolean(state)}
-        publicLink={shareLink}
         onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
           await settle(result.sharing);
           return result;
@@ -213,7 +212,6 @@ const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-menisc
 export function ShareGuestSection({
   guests,
   ready,
-  publicLink,
   onAdd,
   onRemove,
   addErrorAction,
@@ -221,7 +219,6 @@ export function ShareGuestSection({
 }: {
   readonly guests: readonly { readonly email: string; readonly openedAt: string | null }[];
   readonly ready: boolean;
-  readonly publicLink: string;
   readonly onAdd: (emails: string[]) => Promise<{ failed?: ReadonlyArray<{ email: string }> }>;
   readonly onRemove: (email: string) => Promise<void>;
   readonly addErrorAction: Parameters<typeof userErrorMessage>[1];
@@ -270,8 +267,7 @@ export function ShareGuestSection({
         </form>
         {failed.length > 0 && (
           <p role="status" className={cn(NOTE, statusInkClass("alert"))}>
-            Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out. Send them the link:
-            {" "}<CopyButton text={publicLink} label="Copy link" className="h-6 min-w-0 px-2 text-[12px]" />
+            Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out. Use Copy link above to send it directly.
           </p>
         )}
         {error && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{error}</p>}
