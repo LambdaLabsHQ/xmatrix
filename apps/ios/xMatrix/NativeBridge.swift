@@ -14,9 +14,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     private var lastBadgeCount: Int?
     var onMobileTabStateChanged: ((MobileTabState) -> Void)?
     var onOpenURL: ((URL) -> Void)?
-    private static let notificationURLKey = "xmatrix.url"
-    private static let notificationChannelIDKey = "xmatrix.channelId"
-    private static let pushedChannelIDKey = "channelId"
+    nonisolated private static let notificationURLKey = "xmatrix.url"
+    nonisolated private static let notificationChannelIDKey = "xmatrix.channelId"
+    nonisolated private static let pushedChannelIDKey = "channelId"
 
     nonisolated static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
