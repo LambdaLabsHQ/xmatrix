@@ -1,0 +1,44 @@
+name: Save the hosted Next.js build cache
+description: >-
+  Evaluates dirty and compile-duration policy via `scripts/next-build-cache.mjs
+  check-save` and saves `~/.cache/xmatrix/next-cache/hosted` under the
+  lockfile-scoped exact-SHA key when warranted. Callers gate on
+  `cache-hit != 'true'` to prevent duplicate exact-SHA saves.
+inputs:
+  matched-key:
+    description: Restored cache key from actions/cache/restore
+    required: false
+    default: ""
+  is-main:
+    description: Whether the job runs on the default branch (refs/heads/main)
+    required: false
+    default: "false"
+  min-pr-elapsed-sec:
+    description: Minimum dirty build seconds before saving a pull-request Next.js cache
+    required: false
+    default: "38"
+runs:
+  using: composite
+  steps:
+    - name: Evaluate Next.js build cache save
+      id: next-cache-save
+      shell: bash
+      env:
+        MATCHED_KEY: ${{ inputs.matched-key }}
+        LOCKFILE_PREFIX: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+        IS_MAIN: ${{ inputs.is-main }}
+        MIN_PR_ELAPSED_SEC: ${{ inputs.min-pr-elapsed-sec }}
+      run: |
+        node scripts/next-build-cache.mjs check-save \
+          --is-main "$IS_MAIN" \
+          --cache-hit false \
+          --matched-key "$MATCHED_KEY" \
+          --lockfile-prefix "$LOCKFILE_PREFIX" \
+          --min-pr-elapsed-sec "$MIN_PR_ELAPSED_SEC" \
+          --github-output
+    - name: Save the Next.js build cache
+      if: steps.next-cache-save.outputs.should_save == 'true' || !startsWith(inputs.matched-key, format('next-cache-{0}-', hashFiles('pnpm-lock.yaml')))
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/next-cache/hosted
+        key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}

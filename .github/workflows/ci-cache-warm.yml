@@ -160,7 +160,9 @@ jobs:
       - name: Point the Next.js build cache at the Actions cache
         if: matrix.next == 'true'
         shell: bash
-        run: echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
+        run: |
+          echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
+          echo "XMATRIX_NEXT_CACHE_REPORT_PATH=$RUNNER_TEMP/xmatrix-next-cache-report.json" >> "$GITHUB_ENV"
       - name: Restore the Next.js build cache
         if: matrix.next == 'true'
         id: next-cache
@@ -194,10 +196,10 @@ jobs:
           fi
       - name: Save the Next.js build cache
         if: matrix.next == 'true' && success() && steps.next-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/next-build-cache-save
         with:
-          path: ~/.cache/xmatrix/next-cache/hosted
-          key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          matched-key: ${{ steps.next-cache.outputs.cache-matched-key }}
+          is-main: "true"
       - name: Save the Turbo cache
         if: success() && steps.turbo-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/scoped-turbo-cache-save

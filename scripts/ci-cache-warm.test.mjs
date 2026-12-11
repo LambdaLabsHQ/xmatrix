@@ -112,7 +112,11 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.equal(warmNext.with.path, ciNext.with.path);
   assert.equal(warmNext.with.key, ciNext.with.key);
   assert.equal(warmNext.with["restore-keys"].trim(), ciNext.with["restore-keys"].trim());
-  assert.match(stepByName(warmWebSteps, "Save the Next.js build cache").if, /matrix\.next == 'true'/u);
+  const ciNextSave = stepByName(ciWebSteps, "Save the Next.js build cache");
+  const warmNextSave = stepByName(warmWebSteps, "Save the Next.js build cache");
+  assert.equal(ciNextSave.uses, "./.github/actions/next-build-cache-save");
+  assert.equal(warmNextSave.uses, ciNextSave.uses);
+  assert.match(warmNextSave.if, /matrix\.next == 'true'/u);
   assert.match(
     stepByName(warmWebSteps, "Require a seeded Next.js build cache after warm").if,
     /matrix\.next == 'true'/u,

@@ -93,10 +93,16 @@ test("CI, visual review, and production Web builds restore Next.js caches only f
   );
   const ciSave = ci.jobs.web.steps.find((step) => step.name === "Save the Next.js build cache");
   assert.ok(ciSave, "ci.yml saves the Next.js build cache");
+  assert.equal(ciSave.uses, "./.github/actions/next-build-cache-save");
   assert.match(ciSave.if, /steps\.next-cache\.outputs\.cache-hit != 'true'/u);
+  const nextSaveAction = parse(readRepoFile(".github/actions/next-build-cache-save/action.yml")).runs.steps;
+  const nextSaveEval = nextSaveAction.find((step) => step.id === "next-cache-save");
+  const nextSaveUpload = nextSaveAction.find((step) => step.name === "Save the Next.js build cache");
+  assert.match(nextSaveEval?.run ?? "", /node scripts\/next-build-cache\.mjs check-save/u);
+  assert.match(nextSaveUpload?.if ?? "", /steps\.next-cache-save\.outputs\.should_save == 'true'/u);
   assert.match(
-    ciSave.if,
-    /!startsWith\(steps\.next-cache\.outputs\.cache-matched-key, format\('next-cache-\{0\}-', hashFiles\('pnpm-lock\.yaml'\)\)\)/u,
+    nextSaveUpload?.if ?? "",
+    /!startsWith\(inputs\.matched-key, format\('next-cache-\{0\}-', hashFiles\('pnpm-lock\.yaml'\)\)\)/u,
   );
 
   const visual = parse(readRepoFile(".github/workflows/ui-visual-review.yml"));
