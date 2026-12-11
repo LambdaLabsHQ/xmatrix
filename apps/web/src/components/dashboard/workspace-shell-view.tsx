@@ -46,7 +46,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
 
 const MOBILE_DOCK_PAGE_CLASS =
-  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]]:[content-visibility:hidden] group-data-[dock-sliding=true]/dock-track:[&[inert]]:[content-visibility:visible]";
+  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]]:invisible [&[inert]]:[content-visibility:hidden] group-data-[dock-sliding=true]/dock-track:[&[inert]]:visible group-data-[dock-sliding=true]/dock-track:[&[inert]]:[content-visibility:visible]";
 
 const FrozenDockPane = memo(
   function FrozenDockPane({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
@@ -95,7 +95,8 @@ import {
 } from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
-import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import type { HandoffActionResult } from "./handoff-candidates";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
 import { createChannelReferenceResolver } from "./channel-reference-resolver";
@@ -1669,28 +1670,67 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       usage: instance.usage,
     });
   });
+  const spaceRegistrations = registrationCatalog.data?.registrations;
   const liveWorkControls = useMemo<LiveWorkControls>(
-    () => ({ stop: stopLiveWorkInstance, stopping: stoppingAgentInstanceIds, openTrace: openLiveWorkTrace }),
-    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace]);
+    () => ({
+      stop: stopLiveWorkInstance,
+      stopping: stoppingAgentInstanceIds,
+      openTrace: openLiveWorkTrace,
+      registrations: spaceRegistrations,
+    }),
+    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace, spaceRegistrations]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
   const interruptDockInstance = useStableCallback((target: string, instanceId?: string, ordinal?: number) =>
     void interruptAgentInstance(target, instanceId, ordinal));
-  const handoffDockInstance = useStableCallback((
+  const handoffDockInstance = useStableCallback(async (
     agentId: string,
     instance: SerializedAgentInstance,
     agentLabel: string,
-  ) => {
-    closeAgentTraceStable();
-    handoffAgentInstance(agentId, instance, agentLabel);
+    successorAgent?: string,
+  ): Promise<HandoffActionResult> => {
+    const result = await handoffAgentInstance(
+      agentId,
+      instance,
+      agentLabel,
+      successorAgent ? { successorAgent } : undefined,
+    );
+    if (result.ok) closeAgentTraceStable();
+    return result;
   });
-  const handoffCursorInstance = useStableCallback((instanceId: string, name: string) => {
-    const inst = selectedChannel
-      ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
+  const handoffCursorInstance = useStableCallback(async (
+    instanceId: string,
+    name: string,
+    channelId?: string,
+    successorAgent?: string,
+  ): Promise<HandoffActionResult> => {
+    const parsedNatural = parseNaturalInstanceId(instanceId);
+    const targetChannelId = channelId?.trim() || parsedNatural?.channelId || selectedChannel?.id;
+    const inst = targetChannelId
+      ? model.realtimeChannels.get(targetChannelId)?.presence?.instances.get(presenceInstanceId(instanceId))
       : undefined;
-    if (inst) {
-      handoffAgentInstance(inst.id, inst as unknown as SerializedAgentInstance, inst.agentName || name);
+    const effectiveInstance: SerializedAgentInstance | null = inst
+      ? (inst as unknown as SerializedAgentInstance)
+      : parsedNatural
+        ? ({
+            id: instanceId,
+            channelId: parsedNatural.channelId,
+            channelInstanceId: parsedNatural.channelInstanceId,
+            status: "offline",
+          } as unknown as SerializedAgentInstance)
+        : null;
+    if (!effectiveInstance) {
+      return { ok: false, error: "This instance cannot be handed off from the cursor menu." };
     }
+    return handoffAgentInstance(
+      inst?.id ?? instanceId,
+      effectiveInstance,
+      inst?.agentName || name,
+      {
+        ...(successorAgent ? { successorAgent } : {}),
+        ...(targetChannelId ? { channelId: targetChannelId } : {}),
+      },
+    );
   });
   const [tailDraftState, setTailDraftState] = useState<{
     readonly channelId: string;
@@ -2416,7 +2456,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         } else if (silentPending) {
           throw new UserFacingProblem(
             firstSaveFailure
-              ? `${firstSaveFailure} Press ⌘/Ctrl+Enter to retry.`
+              ? `${firstSaveFailure} Press ⌘/Ctrl+Enter to retry the first save.`
               : "Press ⌘/Ctrl+Enter to retry the first save.",
           );
         }
@@ -3590,6 +3630,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     mobileDockCovered && "invisible absolute inset-0 [content-visibility:hidden]"
                   )}
                   inert={mobileDockCovered}
+                  aria-hidden={mobileDockCovered || undefined}
                 >
                   <AnimationActivityScope active={!mobileDockCovered}>
                   <div
@@ -3600,16 +3641,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     {/* One pane per dock tab, in DOCK_TAB_VIEWS order: Flow,
                         Memory, Agents, More. Each is independent; nothing is
                         swapped in place, so a tab's screen never rebuilds. */}
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0} aria-hidden={mobileDockSlot !== 0 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 0}>{mobileChannelListPane}</FrozenDockPane>
                     </div>
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1} aria-hidden={mobileDockSlot !== 1 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 1}>{pagesDockPane}</FrozenDockPane>
                     </div>
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2} aria-hidden={mobileDockSlot !== 2 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 2}>{statusSurface}</FrozenDockPane>
                     </div>
-                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 3}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 3} aria-hidden={mobileDockSlot !== 3 || undefined}>
                       <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 3}>{moreSurface}</FrozenDockPane>
                     </div>
                   </div>
@@ -3684,6 +3725,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onStopAgentInstance={stopDockInstance}
           onRebornAgentInstance={rebornDockInstance}
           onHandoffAgentInstance={handoffDockInstance}
+          registrations={spaceRegistrations}
           onLoadOlder={loadOlderAgentTrace}
           onClose={closeAgentTraceStable}
         />

@@ -482,3 +482,23 @@ test("a refused handoff segment names the successor it asked for", () => {
   assert.equal(segment?.successor, "@claude");
   assert.equal(segment?.ordinal, 1);
 });
+
+test("segmentMessageInteraction binds CommandResult.reusedInstances onto @auto? and @claude? launch segments", () => {
+  const reused = {
+    sourceMention: "@auto?",
+    instanceId: "ch-1:1",
+    agentName: "antigravity",
+    harness: "antigravity",
+    channelInstanceId: "1",
+    mode: "live",
+    at: "2026-12-11T20:40:00.000Z",
+  };
+  const segs = segmentMessageInteraction("@auto? 正在检查 183 篇公开记忆。", {
+    reusedInstances: [reused],
+  });
+  const launchSeg = segs.find((s) => s.presentationRef === "launch.v1");
+  assert.ok(launchSeg, "expected @auto? to parse as a launch.v1 segment");
+  assert.equal(launchSeg.text, "@auto?");
+  assert.equal(launchSeg.mention?.tags.reuse, "idle");
+  assert.deepEqual(launchSeg.reused, reused);
+});

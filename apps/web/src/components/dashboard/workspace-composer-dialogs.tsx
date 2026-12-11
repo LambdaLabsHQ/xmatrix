@@ -2397,9 +2397,12 @@ export const ChannelDetails = memo(function ChannelDetails({
       }
     : onOpenAgentTrace;
   const handleHandoffInDetails = mobileOverlayOpen && onCloseMobileOverlay && onHandoffAgentInstance
-    ? (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => {
-        closeOverlayOnPhoneOnly();
-        onHandoffAgentInstance(agentId, instance, agentLabel);
+    ? async (agentId: string, instance: SerializedAgentInstance, agentLabel: string, successorAgent?: string) => {
+        const result = await onHandoffAgentInstance(agentId, instance, agentLabel, successorAgent);
+        if (!result || result.ok) {
+          closeOverlayOnPhoneOnly();
+        }
+        return result ?? { ok: true };
       }
     : onHandoffAgentInstance;
 

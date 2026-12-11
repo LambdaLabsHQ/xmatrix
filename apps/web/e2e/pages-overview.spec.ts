@@ -677,6 +677,7 @@ test.describe("on a phone", () => {
     await dreamEntry.tap();
 
     // Opens the Space's reusable Memory Dream Flow directly instead of a custom static card board.
+    await expect(browser.locator("[data-list-transition]")).toHaveCount(0);
     await expect(browser.locator(".app-mobile-channel-detail-bar .app-mobile-bar-title")).toHaveText("Memory Dream");
     await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
     const runBtn = browser.getByTestId("dream-flow-run-button");
@@ -743,21 +744,22 @@ test.describe("on a phone", () => {
   });
 });
 
+const DREAM_CHANNEL = {
+  ...E2E_CHANNEL,
+  id: "channel-memory-dream",
+  name: "Memory Dream",
+  metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
+};
+
 test.describe("Memory Dream on desktop", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
   test("desktop opens the reusable Memory Dream Flow from the Memory sidebar header, triggers Dream now in the Flow header, and keeps Overview free of the buried dream block", async ({ page: browser }) => {
     await browser.setViewportSize({ width: 1440, height: 900 });
-  const dreamChannel = {
-    ...E2E_CHANNEL,
-    id: "channel-memory-dream",
-    name: "Memory Dream",
-    metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
-  };
-  await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, dreamChannel] });
-  await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
-    state: "running",
-    channelId: dreamChannel.id,
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, DREAM_CHANNEL] });
+    await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
+      state: "running",
+      channelId: DREAM_CHANNEL.id,
     channelExists: true,
     activeAgentCount: 1,
     dream: {
@@ -851,5 +853,98 @@ test.describe("Memory Dream on desktop", () => {
   await sidebar.getByTestId("page-overview-row").click();
   await expect(browser.getByTestId("pages-overview")).toBeVisible();
   await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
+  });
+
+  test("Memory Dream Rules popover uses flat PaperPopover paper style with zero glass blur, zero shadows, and an in-flow page picker", async ({ page: browser }) => {
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, DREAM_CHANNEL] });
+
+    const baseDreamResponse = {
+      state: "idle",
+      channelId: DREAM_CHANNEL.id,
+    channelExists: true,
+    activeAgentCount: 0,
+    dream: null,
+    earlier: null,
+    baselinePrompt: "# Official Baseline\nKeep open pages clean; never touch restricted pages.",
+    rulesPageId: null as string | null,
+    rulesPageTitle: null as string | null,
+    canManageRules: true,
+  };
+
+  await fixtureJson(browser, "space-dream-get", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream$/u, baseDreamResponse, {
+    method: "GET",
+  });
+  await fixtureJson(browser, "space-dream-rules-put", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/rules$/u, {
+    ...baseDreamResponse,
+    rulesPageId: "p-notes",
+    rulesPageTitle: "Notes",
+  }, {
+    method: "PUT",
+  });
+
+  await browser.goto("/app", { waitUntil: "domcontentloaded" });
+  const sidebar = browser.getByTestId("unified-flow-memory-sidebar");
+  await sidebar.getByTestId("memory-section-header").getByTestId("memory-dream-entry").click();
+
+  const rulesBtn = browser.getByTestId("dream-flow-rules-button");
+  await expect(rulesBtn).toBeVisible();
+  const rulesBtnStyles = await rulesBtn.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { boxShadow: s.boxShadow, borderTopWidth: s.borderTopWidth };
+  });
+  expect(rulesBtnStyles.boxShadow).toBe("none");
+  expect(rulesBtnStyles.borderTopWidth).toBe("0px");
+
+  await rulesBtn.click();
+  const popover = browser.getByTestId("dream-rules-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover.getByTestId("dream-rules-create-page")).toBeVisible();
+
+  // Verify pure flat paper style: PaperPopover shell, no backdrop-filter, no shadows, no borders, no native select.
+  const popoverAudit = await popover.evaluate((root) => {
+    const rootStyle = getComputedStyle(root);
+    const baseline = root.querySelector<HTMLElement>('[data-testid="dream-baseline-section"]');
+    const custom = root.querySelector<HTMLElement>('[data-testid="dream-custom-rules-section"]');
+    const createBtn = root.querySelector<HTMLElement>('[data-testid="dream-rules-create-page"]');
+    return {
+      material: root.getAttribute("data-material"),
+      rootShadow: rootStyle.boxShadow,
+      rootBackdrop: rootStyle.backdropFilter,
+      rootBorder: rootStyle.borderTopWidth,
+      sectionCount: root.querySelectorAll("section").length,
+      nativeSelectCount: root.querySelectorAll("select").length,
+      baselineShadow: baseline ? getComputedStyle(baseline).boxShadow : null,
+      customShadow: custom ? getComputedStyle(custom).boxShadow : null,
+      createBtnShadow: createBtn ? getComputedStyle(createBtn).boxShadow : null,
+    };
+  });
+  const isZeroShadow = (value: string | null) =>
+    value === "none" || /^(?:rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+$/u.test(value ?? "");
+  expect(popoverAudit.material, "outer surface must be PaperPopover").toBe("paper-popover");
+  expect(isZeroShadow(popoverAudit.rootShadow), `PaperPopover has zero drop shadow (got: ${popoverAudit.rootShadow})`).toBe(true);
+  expect(popoverAudit.rootBackdrop, "PaperPopover has zero backdrop-filter blur").toBe("none");
+  expect(popoverAudit.rootBorder, "PaperPopover has zero border").toBe("0px");
+  expect(popoverAudit.sectionCount, "no nested <section> glass cards").toBe(0);
+  expect(popoverAudit.nativeSelectCount, "no native <select> dropdown").toBe(0);
+  expect(isZeroShadow(popoverAudit.baselineShadow), "baseline section stays flat without drop shadow").toBe(true);
+  expect(isZeroShadow(popoverAudit.customShadow), "custom rules section stays flat without drop shadow").toBe(true);
+  expect(isZeroShadow(popoverAudit.createBtnShadow), "primary paper button is flat without shadow").toBe(true);
+
+  // Expand read-only baseline preview and ensure it stays shadowless.
+  await popover.getByTestId("dream-baseline-toggle").click();
+  const preview = popover.getByTestId("dream-baseline-preview");
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("Official Baseline");
+  await expect(preview).toHaveCSS("box-shadow", "none");
+
+  // Expand the in-flow open-page picker and link an existing page.
+  await popover.getByTestId("dream-rules-pick-page-toggle").click();
+  const picker = popover.getByTestId("dream-rules-page-picker");
+  await expect(picker).toBeVisible();
+  await picker.getByTestId("dream-rules-page-option-p-notes").click();
+
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-rules-put")).length).toBe(1);
+  await expect(popover.getByTestId("dream-rules-open-page")).toBeVisible();
+  await expect(popover.getByTestId("dream-rules-unlink")).toBeVisible();
   });
 });

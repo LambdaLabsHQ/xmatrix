@@ -221,16 +221,17 @@ for (const width of [1280, 393]) {
     const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
     await expect(row("Current")).toContainText("Ready to ship");
     await expect(row("Current").locator("strong")).toHaveText("Ready");
-    await expect(row("Outdated")).toContainText("Edited");
+    // While a newer revision's summary is still generating, keep showing the previous AI summary instead of dropping to Edited (#3081).
+    await expect(row("Outdated")).toContainText("Obsolete conclusion");
     await expect(row("Missing")).toContainText("Edited");
-    // Active agents do not render avatars or hijack Memory list subtitles with editing/reading strings.
-    await expect(row("Reading")).toContainText("Edited");
+    // Active agents do not render avatars or hijack Memory list subtitles with editing/reading strings;
+    // a prior AI summary stays visible while the newer revision summary regenerates (#3081).
+    await expect(row("Reading")).toContainText("Obsolete reading");
     await expect(row("Editing")).toContainText("Ada: Check the release");
     await expect(row("Discussion")).toContainText("Ada: Check the release");
     await expect(tree.getByTestId("page-tree-agents")).toHaveCount(0);
     await expect(tree).not.toContainText("codex:1 reading");
     await expect(tree).not.toContainText("codex:1 editing");
-    await expect(tree).not.toContainText("Obsolete");
     await expect(tree).not.toContainText("Hidden by");
     if (width >= 768) {
       // Desktop Tree mode stays a quiet 1-line outline without inline summary metadata.
@@ -461,7 +462,7 @@ for (const width of [1000, 1440, 1600]) for (const refused of [false, true]) {
       const failed = editor.getByRole("button", { name: "@codex: Failed. Show invocation details" });
       await expect(failed).toBeVisible();
       await failed.click();
-      await expect(browser.getByRole("dialog", { name: "@codex", exact: true })).toContainText("Couldn't start the Agent");
+      await expect(browser.getByTestId("invocation-inspector")).toContainText("Couldn't start the Agent");
       expect(await fixtureRequestBodies(browser, "write-message")).toEqual([]);
       return;
     }

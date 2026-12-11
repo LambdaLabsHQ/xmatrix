@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useContext, useLayoutEffect, useRef, useState } from "react";
+import { memo, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Activity, ArrowRightLeft, AtSign, MessageSquare, PauseCircle, Square } from "lucide-react";
 import type { ChannelActivity, FaceOf } from "@xmatrix/protocol";
@@ -9,6 +9,8 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useNow } from "./agent-work-intent";
 import { WorkFoldSteps } from "./conversation-activity-row";
 import { Face } from "./face";
+import { buildHandoffSuccessorOptions, type HandoffActionResult } from "./handoff-candidates";
+import { HandoffTargetPicker } from "./handoff-target-picker";
 import { LIVE_DOING, LiveWorkControlsContext, workElapsed } from "./live-work-mark";
 import { useRealtimeChannel } from "./realtime-channels";
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
@@ -65,7 +67,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   onOpenTrace?: () => void;
   onMention?: () => void;
   onInterrupt?: () => void;
-  onHandoff?: () => void;
+  onHandoff?: (successorAgent: string) => Promise<HandoffActionResult> | HandoffActionResult | void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const controls = useContext(LiveWorkControlsContext);
@@ -109,7 +111,25 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const diffSummary = sumStepDiffStats(steps);
 
   const [stopArmed, setStopArmed] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number; width: number } | null>(null);
+
+  const detailsFaceHarness = details.face.kind === "agent" ? details.face.harness : null;
+  const handoffOptions = useMemo(
+    () => buildHandoffSuccessorOptions(controls?.registrations, {
+      harness: registration?.harness ?? detailsFaceHarness,
+      machineId: liveInstance?.machineId ?? registration?.machineId,
+      ownerUserId: registration?.ownerUserId,
+    }),
+    [
+      controls?.registrations,
+      registration?.harness,
+      detailsFaceHarness,
+      liveInstance?.machineId,
+      registration?.machineId,
+      registration?.ownerUserId,
+    ],
+  );
 
   useLayoutEffect(() => {
     const width = Math.min(POPOVER_WIDTH, Math.max(220, window.innerWidth - EDGE * 2));
@@ -117,7 +137,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
     const left = Math.max(EDGE, Math.min(point.x, window.innerWidth - width - EDGE));
     const below = point.y + 8 + height + EDGE <= window.innerHeight;
     setPosition({ left, top: below ? point.y + 8 : Math.max(EDGE, point.y - height - 8), width });
-  }, [point.x, point.y, steps.length]);
+  }, [point.x, point.y, steps.length, handoffOpen]);
 
   useLayoutEffect(() => {
     const stopDismiss = listenForOverlayDismissal((event) => {
@@ -226,6 +246,15 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
           </div>
         )}
 
+        {handoffOpen && onHandoff ? (
+          <HandoffTargetPicker
+            sourceLabel={details.name}
+            options={handoffOptions}
+            onBack={() => setHandoffOpen(false)}
+            onHandoff={onHandoff}
+            onComplete={onClose}
+          />
+        ) : (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           {onOpenConversation && (
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenConversation(); }}>
@@ -252,7 +281,15 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
             </button>
           )}
           {onHandoff && (
-            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onHandoff(); }}>
+            <button
+              type="button"
+              data-action="handoff"
+              className={ACTION_BUTTON_CLASS}
+              onClick={() => {
+                setStopArmed(false);
+                setHandoffOpen(true);
+              }}
+            >
               <ArrowRightLeft className="size-3" aria-hidden="true" />
               <span>Handoff</span>
             </button>
@@ -275,6 +312,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
             </button>
           )}
         </div>
+        )}
       </PaperPopover>
     </div>,
     document.body,

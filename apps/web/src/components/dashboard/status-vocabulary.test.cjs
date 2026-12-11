@@ -400,19 +400,23 @@ test("MessageNeedsYouBar Done button uses flat borderless paper style without gl
   );
 });
 
-test("Memory Dream Flow header controls use flat paper buttons with MoonStar icon and no native select", () => {
+test("Memory Dream Flow header controls and Rules popover use flat PaperPopover paper style with MoonStar icon and no native select", () => {
   /* Product owner ruling (2026-12-11): `Dream now` and `Rules` in the
      Memory Dream Flow header sit on the shared warm paper `.app-panel-header`
-     band alongside `Voice`, `History`, and `Share`. They must never use
-     `actionClass` raised-glass pills, bordered chrome, or `Sparkles`; every
-     Dream trigger uses the unified `MoonStar` icon, and the Rules popover uses
-     `GlassSelect` rather than native `<select>`. */
+     band alongside `Voice`, `History`, and `Share`. Every Dream trigger uses
+     the unified `MoonStar` icon, and the Rules popover renders as a pure flat
+     `PaperPopover` — never `LiquidGlassCard`, `app-dialog-panel`, nested
+     `<section>` glass cards, board `actionClass` pills, bordered chrome,
+     backdrop blur, drop shadows, or native `<select>`. */
   const dreamFiles = tree.files(/page-overview-dream\.tsx$/);
   assert.equal(dreamFiles.length, 1, "expected page-overview-dream.tsx");
   const dreamSrc = strippedOfComments(tree.read(dreamFiles[0]));
-  assert.doesNotMatch(dreamSrc, /\bactionClass\b/u, "Memory Dream header buttons must not opt into raised board actionClass pills");
+  assert.match(dreamSrc, /<PaperPopover\b/u, "DreamRulesDialog must compose PaperPopover");
+  assert.doesNotMatch(dreamSrc, /\bLiquidGlassCard\b/u, "DreamRulesDialog must not use LiquidGlassCard");
+  assert.doesNotMatch(dreamSrc, /\bapp-dialog-panel\b/u, "DreamRulesDialog must not use glass app-dialog-panel");
+  assert.doesNotMatch(dreamSrc, /\bactionClass\b/u, "Memory Dream controls must not opt into raised board actionClass pills");
   assert.doesNotMatch(dreamSrc, /\bSparkles\b/u, "Memory Dream must use MoonStar, not Sparkles");
-  assert.doesNotMatch(dreamSrc, /<select(?:\s|>|$)/mu, "DreamRulesDialog must use GlassSelect instead of native <select>");
+  assert.doesNotMatch(dreamSrc, /<select(?:\s|>|$)/mu, "DreamRulesDialog must not use native <select>");
   assert.match(dreamSrc, /<MoonStar\b/u, "Memory Dream buttons must render the MoonStar icon");
   const moonStarCount = (dreamSrc.match(/<MoonStar\b/gu) ?? []).length;
   assert.ok(
@@ -424,11 +428,13 @@ test("Memory Dream Flow header controls use flat paper buttons with MoonStar ico
     { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
     { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
     { name: "bordered chrome triggering board glass", re: /\bborder-border\b/u },
+    { name: "nested <section> box", re: /<section(?:\s|>|$)/u },
+    { name: "bordered rounded box (triggers globals.css glass shadow)", re: /\brounded-(?:md|lg|xl)\b[^\n]*(?:^|[\s"'`])border(?=$|[\s"'`])/u },
   ]);
   assert.deepEqual(
     offenders,
     [],
-    "page-overview-dream.tsx must stay flat warm paper without glass fill, border chrome, blur, or drop shadow:\n" +
+    "page-overview-dream.tsx must stay pure flat warm paper without LiquidGlass, nested cards, border chrome, blur, or drop shadow:\n" +
       offenders.join("\n")
   );
 });
@@ -450,13 +456,25 @@ test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderl
   assert.match(taskSrc, /\brounded-\[10px\]/u, "TaskPlanCard must use xMatrix's 10px warm-paper slip radius");
   assert.match(taskSrc, /\bborder-0\b/u, "TaskPlanCard must remain borderless");
   assert.match(taskSrc, /\bshadow-none\b/u, "TaskPlanCard must remain shadowless");
+  assert.match(taskSrc, /TASK_HEADER_LABEL_CLASS[\s\S]*text-\[14px\]\s+font-semibold[\s\S]*text-foreground/u, "TaskPlanCard header title must stay prominent 14px semibold ink");
   assert.match(taskSrc, /\[&_div\.app-connector-receipt\]:bg-transparent/u, "nested PullRequestSlip inside TaskPlanCard must fuse transparently without card-in-card shading");
   assert.doesNotMatch(taskSrc, /\[border:1px_solid_/u, "TaskPlanCard must not draw a 1px outer perimeter border");
+  assert.doesNotMatch(taskSrc, /\[border-width:/u, "TaskPlanCard step marks must stay borderless flat paper discs with zero wireframe stroke");
   assert.doesNotMatch(taskSrc, /\[box-shadow:0_1px_/u, "TaskPlanCard must not cast a drop shadow");
   assert.doesNotMatch(taskSrc, /inset_0_1px_0/u, "TaskPlanCard must not draw horizontal row-divider grids");
   assert.doesNotMatch(taskSrc, /inset_0_-1px_0/u, "TaskPlanCard header must not draw a bottom divider band");
   assert.doesNotMatch(taskSrc, /inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "TaskPlanCard must not draw a left vertical highlight rail");
   assert.doesNotMatch(taskSrc, /\bdark:/u, "TaskPlanCard must stay single-theme Wood light without dead dark: overrides");
+
+  const pageDocCssFile = tree.files(/page-document\.css$/);
+  assert.equal(pageDocCssFile.length, 1, "expected page-document.css");
+  const pageDocCss = strippedOfComments(tree.read(pageDocCssFile[0]));
+  const taskInputBlocks = pageDocCss.match(/li\.page-task[^{]*>\s*input(?::checked)?\s*\{[^}]*\}/gu) ?? [];
+  assert.ok(taskInputBlocks.length >= 4, "expected li.page-task > input rules in page-document.css");
+  for (const block of taskInputBlocks) {
+    assert.match(block, /\bborder\s*:\s*0\b/u, "li.page-task > input must remain borderless (border: 0) with zero wireframe ring");
+    assert.doesNotMatch(block, /\bborder-color\s*:/u, "li.page-task > input must not paint a wireframe border-color");
+  }
 
   const calloutSrc = strippedOfComments(tree.read(calloutModelFile[0]));
   assert.match(calloutSrc, /\brounded-\[10px\]/u, "DocumentCalloutCard must use 10px warm-paper slip corners");

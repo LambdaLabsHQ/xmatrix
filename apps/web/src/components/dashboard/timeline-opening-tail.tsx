@@ -353,10 +353,12 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     landing.observe(list, { attributes: true, attributeFilter: ["style"] });
     // If `<Virtuoso>` was already mounted and visible before this opening tail
     // mounted (e.g. transitioning from 0 -> N rows), its `visibility` will
-    // never cycle through `"hidden"`; hand over after layout commits instead
-    // of leaving the sticky opening overlay wedged forever.
+    // never cycle through `"hidden"`; hand over after two animation frames once
+    // Virtuoso has had its chance to hide the list for an initial tail jump.
+    let alreadyLandedFrame1 = 0;
+    let alreadyLandedFrame2 = 0;
     const checkAlreadyLanded = () => {
-      if (settled || landed) return;
+      if (settled || landed || hidden) return;
       if (list.style.visibility === "hidden") {
         hidden = true;
         return;
@@ -365,8 +367,14 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
         markLanded();
       }
     };
-    if (typeof queueMicrotask === "function") queueMicrotask(checkAlreadyLanded);
-    else void Promise.resolve().then(checkAlreadyLanded);
+    alreadyLandedFrame1 = requestAnimationFrame(() => {
+      if (settled || landed || hidden) return;
+      if (list.style.visibility === "hidden") {
+        hidden = true;
+        return;
+      }
+      alreadyLandedFrame2 = requestAnimationFrame(checkAlreadyLanded);
+    });
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
       viewport.style.height = `${scrollRoot.clientHeight}px`;
@@ -374,6 +382,8 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     resize.observe(scrollRoot);
     return () => {
       settled = true;
+      cancelAnimationFrame(alreadyLandedFrame1);
+      cancelAnimationFrame(alreadyLandedFrame2);
       cancelAnimationFrame(quietFrame);
       if (finishTimer !== null) {
         window.clearTimeout(finishTimer);
