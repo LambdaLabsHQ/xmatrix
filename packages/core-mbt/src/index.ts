@@ -644,17 +644,6 @@ const BLOCK_SESSION_DORMANT_RELOAD_ACTIONS = [
   "apply_newer_head_preserve_epoch",
   "load_fresh_from_pg",
 ] as const;
-const BLOCK_SESSION_STREAM_OPEN_MODES = [
-  "preserve_local_no_wipe",
-  "merge_with_human",
-  "direct_write",
-] as const;
-const BLOCK_SESSION_STREAM_ABORT_MODES = [
-  "abandon_unpersisted",
-  "noop_already_clean",
-  "restore_pre_stream_exact",
-  "strip_stream_preserve_human_delta",
-] as const;
 
 export const blockSessionDisconnectPlan = (i: {
   readonly remainingClients: number;
@@ -711,26 +700,6 @@ export const blockSessionDormantReloadAction = (i: {
   BLOCK_SESSION_DORMANT_RELOAD_ACTIONS[mbt.block_session_dormant_reload_action(
     i.hasPersisted, i.isStaleVersion, i.isCleanBodyDrift,
   )] ?? "use_persisted_only";
-
-export const blockSessionStreamOpenMergeMode = (i: {
-  readonly dirty: boolean;
-  readonly unpersisted: boolean;
-  readonly rawEqCommitted: boolean;
-  readonly modeIsAppend: boolean;
-  readonly initialNonEmpty: boolean;
-}): (typeof BLOCK_SESSION_STREAM_OPEN_MODES)[number] =>
-  BLOCK_SESSION_STREAM_OPEN_MODES[mbt.block_session_stream_open_merge_mode(
-    i.dirty, i.unpersisted, i.rawEqCommitted, i.modeIsAppend, i.initialNonEmpty,
-  )] ?? "preserve_local_no_wipe";
-
-export const blockSessionStreamAbortRollbackMode = (i: {
-  readonly unpersisted: boolean;
-  readonly rawEqPreStream: boolean;
-  readonly humanEditedDuringStream: boolean;
-}): (typeof BLOCK_SESSION_STREAM_ABORT_MODES)[number] =>
-  BLOCK_SESSION_STREAM_ABORT_MODES[mbt.block_session_stream_abort_rollback_mode(
-    i.unpersisted, i.rawEqPreStream, i.humanEditedDuringStream,
-  )] ?? "restore_pre_stream_exact";
 
 // --- 15. Routing quota probe attribution, merge & skew ---
 

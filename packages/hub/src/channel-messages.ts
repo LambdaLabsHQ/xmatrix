@@ -9,7 +9,6 @@ import {
   isChannelResidentInstance,
   messagePublicationEvidence,
   parseMessageInteraction,
-  rewriteBirthplaceSummonExpression,
   selectionLaunchConditions,
   summonMentions,
   SYSTEM_ANNOTATION_AUTHOR,
@@ -22,8 +21,6 @@ import {
   dispatchRegistrationLaunchesAfterMessage,
   wakeRestingInstances,
   type MessageLaunchRejection,
-  type PreparedMessageLaunch,
-  type ResolvedBirthplaceLaunchConditions,
 } from "./registration-launch-dispatch";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { evaluateEditWakeGate } from "./edit-wake-gate";
@@ -81,7 +78,6 @@ import {
   postgresMessageLiveAgentPresence,
   postgresMessageLiveAudience,
   postgresMessageLiveDeliveryRouting,
-  postgresReadCollaborativeChannelBlock,
   postgresMessageLiveRecipientUserIds,
   postgresMessageMove,
   postgresMessageMoves,
@@ -862,17 +858,9 @@ export async function channelMessageCommand(
               });
               return undefined;
             });
-            if (dispatched?.prepared?.length) {
-            await backfillBirthplaceLaunchConditionsFromPrepared({
-              env,
-              channelId,
-              messageId: editedMessageId,
-              actorUserId,
-              commandId: `edit:${editedMessageId}:v${entityVersion}`,
-              prepared: dispatched.prepared,
-            });
-          }
-          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+            // Unidirectional document integrity: runtime launch conditions project from
+            // invocation/runtime records rather than mutating user-authored message bodies.
+            if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
           }
         })());
       }
@@ -2068,89 +2056,4 @@ export function scheduleChannelLiveDelivery(
     });
   });
   waitUntil(task);
-}
-
-/**
- * Pure projection: materializes Jev-inferred launch parameters onto each bare
- * summon expression in `body`, preserving every author-written condition and
- * returning `null` when nothing needs to be backfilled.
- */
-export function applyResolvedLaunchConditionsToBody(
-  body: string,
-  entries: readonly ResolvedBirthplaceLaunchConditions[],
-): string | null {
-  if (!body || entries.length === 0) return null;
-  let current = body;
-  let changed = false;
-  for (const entry of entries) {
-    if (!entry.agent && !entry.machine && !entry.model && !entry.effort && !entry.repo && !entry.pwd) continue;
-    const rewritten = rewriteBirthplaceSummonExpression(current, {
-      selectionIndex: entry.selectionIndex,
-      agentName: entry.agent,
-      mode: {
-        kind: "update",
-        agent: entry.agent,
-        ...(entry.machine ? { machine: entry.machine } : {}),
-        ...(entry.model ? { model: entry.model } : {}),
-        ...(entry.effort ? { effort: entry.effort } : {}),
-        ...(entry.repo ? { repo: entry.repo } : {}),
-        ...(entry.pwd ? { pwd: entry.pwd } : {}),
-      },
-    });
-    if (rewritten && rewritten !== current) {
-      current = rewritten;
-      changed = true;
-    }
-  }
-  return changed ? current : null;
-}
-
-/**
- * Backfills Hub-inferred launch parameters (`agent`, `machine:`, `model:`,
- * `effort:`, `repo:`/`pwd:`) into the birthplace message body as soon as a
- * buffered summon commits and resolves, syncing live Yjs blocks with
- * `notifyAgents: false` + `skipLaunchDispatch: true`.
- */
-export async function backfillBirthplaceLaunchConditionsFromPrepared(input: {
-  readonly env: Env;
-  readonly channelId: string;
-  readonly messageId: string;
-  readonly actorUserId: string;
-  readonly commandId: string;
-  readonly prepared: readonly PreparedMessageLaunch[];
-}): Promise<boolean> {
-  const entries = input.prepared
-    .map((item) => item.resolvedConditions)
-    .filter((entry): entry is ResolvedBirthplaceLaunchConditions => Boolean(entry));
-  if (entries.length === 0) return false;
-  const principal = { kind: "user" as const, id: input.actorUserId };
-  const block = await postgresReadCollaborativeChannelBlock(input.env, {
-    channelId: input.channelId,
-    blockId: input.messageId,
-    principal,
-  }).catch(() => null);
-  if (!block) return false;
-  const nextBody = applyResolvedLaunchConditionsToBody(block.body, entries);
-  if (!nextBody) return false;
-  await channelMessageCommand(input.env, input.channelId, "edit-message", {
-    commandId: `launch-params-backfill:${input.commandId}`.slice(0, 200),
-    messageId: input.messageId,
-    channelId: input.channelId,
-    body: nextBody,
-    baseBody: block.body,
-    expectedEntityVersion: block.entityVersion,
-    notifyAgents: false,
-    skipLaunchDispatch: true,
-    principal,
-  }).catch((error: unknown) => {
-    if (error && typeof error === "object" && "status" in error && (error as { status?: unknown }).status === 409) {
-      return;
-    }
-    console.warn("Birthplace launch parameter backfill failed", {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
-  return true;
 }

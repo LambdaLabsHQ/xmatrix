@@ -907,6 +907,7 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
   });
 
   const settledRows = new Set();
+  let editUpdateCount = 0;
   const db = sessionAuthorityDatabase((query) => {
     const base = baseChannelAuthorityRows(query, 2);
     if (base) return base;
@@ -917,7 +918,10 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
     ) {
       return [candidateRow];
     }
-    if (query.name === "message_edit_update_v1") return [{ message_id: "msg-p2-1" }];
+    if (query.name === "message_edit_update_v1") {
+      editUpdateCount += 1;
+      return [{ message_id: "msg-p2-1" }];
+    }
     if (query.name === "document_settled_ops_insert_v1") {
       for (const opId of query.values[3]) settledRows.add(`${query.values[0]}:${query.values[1]}:${opId}`);
       return [];
@@ -933,28 +937,48 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
   });
   const deps = { database: db, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } };
 
-  // 1) Stale cross-actor edit with conflicting baseBody must prefer committed ("ours") over stale incoming ("theirs"),
-  //    AND fail-closed: MUST NOT settle recoveryOpIds whose incoming text was dropped by the conflict merge!
-  const conflictReceipt = await postgresMessageMutation(
-    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
-    "edit-message",
-    {
-      commandId: "cmd-p2-conflict-1",
-      channelId: "channel-1",
-      messageId: "msg-p2-1",
-      baseBody: "Original text",
-      body: "Stale conflicting overwrite",
-      recoveryOpIds: ["orph-dropped-by-conflict"],
-      principal: { kind: "user", id: "user-2" },
-    },
-    deps,
+  // 1a) Cross-actor overlapping conflict MUST fail closed with 409 edit_conflict_unmerged (zero silent drop).
+  await assert.rejects(
+    () => postgresMessageMutation(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      "edit-message",
+      {
+        commandId: "cmd-p2-conflict-cross",
+        channelId: "channel-1",
+        messageId: "msg-p2-1",
+        baseBody: "Original text",
+        body: "Cross-actor conflicting overwrite",
+        principal: { kind: "user", id: "user-2" },
+      },
+      deps,
+    ),
+    (err) =>
+      err.code === "edit_conflict_unmerged"
+      && err.status === 409
+      && err.details?.rejectedIncomingBody === "Cross-actor conflicting overwrite",
   );
-  assert.equal(conflictReceipt.editedMessage.body, "Committed human text");
-  assert.equal(
-    conflictReceipt.settledRecoveryOpIds,
-    undefined,
-    "conflict merge that dropped incoming text must never falsely settle recoveryOpIds",
+
+  // 1b) Same-person dual-window overlapping conflict (#112) MUST ALSO fail closed with 409 edit_conflict_unmerged.
+  await assert.rejects(
+    () => postgresMessageMutation(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      "edit-message",
+      {
+        commandId: "cmd-p2-conflict-same-actor",
+        channelId: "channel-1",
+        messageId: "msg-p2-1",
+        baseBody: "Original text",
+        body: "Window 2 same-author conflicting edit",
+        principal: { kind: "user", id: "user-1" },
+      },
+      deps,
+    ),
+    (err) =>
+      err.code === "edit_conflict_unmerged"
+      && err.status === 409
+      && err.details?.rejectedIncomingBody === "Window 2 same-author conflicting edit",
   );
+  assert.equal(editUpdateCount, 0, "conflicting edits must never mutate data.messages");
 
   // 2) Clean recovery edit atomically inserts into document_settled_ops and returns settledRecoveryOpIds.
   const cleanReceipt = await postgresMessageMutation(
@@ -973,15 +997,41 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
   );
   assert.equal(cleanReceipt.editedMessage.body, "Committed human text 字");
   assert.deepEqual(cleanReceipt.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
+  assert.equal(editUpdateCount, 1);
 
-  // 3) Reopen query returns ONLY truly settled ops (never dropped-by-conflict or unseen ops).
+  // 2b) Duplicate recoveryOpId under a different commandId (even mixed with new typing!) MUST fail closed
+  //     with 409 recovery_op_already_settled BEFORE updating data.messages (zero a字字bc duplicate).
+  await assert.rejects(
+    () => postgresMessageMutation(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      "edit-message",
+      {
+        commandId: "cmd-p2-dup-mixed",
+        channelId: "channel-1",
+        messageId: "msg-p2-1",
+        baseBody: "Committed human text",
+        body: "Committed human text 字字 新输入",
+        recoveryOpIds: ["orph-p2-1"],
+        principal: { kind: "user", id: "user-1" },
+      },
+      deps,
+    ),
+    (err) =>
+      err.code === "recovery_op_already_settled"
+      && err.status === 409
+      && Array.isArray(err.details?.settledRecoveryOpIds)
+      && err.details.settledRecoveryOpIds.includes("orph-p2-1"),
+  );
+  assert.equal(editUpdateCount, 1, "duplicate recoveryOpId must be rejected BEFORE UPDATE data.messages");
+
+  // 3) Reopen query returns ONLY truly settled ops.
   const queried = await postgresListSettledDocumentOpIds(
     { RELAY_POSTGRES_SHARD_ID: "shard-0" },
     {
       channelId: "channel-1",
       blockId: "msg-p2-1",
       principal: { kind: "user", id: "user-1" },
-      opIds: ["orph-p2-1", "orph-dropped-by-conflict", "orph-unseen", "orph-p2-2"],
+      opIds: ["orph-p2-1", "orph-unseen", "orph-p2-2"],
     },
     deps,
   );

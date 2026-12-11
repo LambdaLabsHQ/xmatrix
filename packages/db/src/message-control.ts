@@ -50,6 +50,12 @@ import {
 } from "./channel-capability-policy.js";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { MessageAuthorityError } from "./message-authority-error.js";
+import {
+  assertNoDuplicateSettledRecoveryOps,
+  normalizeDocumentRecoveryOpIds,
+  readReadableChannelBlockRow,
+  settleDocumentRecoveryOpsInTx,
+} from "./document-settled-ops.js";
 import { storedMessagePreview, type MessagePreview } from "./message-preview.js";
 import { PostgresSpacePlacementDirectory, type SpacePlacement } from "./placement.js";
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
@@ -893,113 +899,6 @@ async function applyMessageEditRowUpdate(
     previewJson: storedMessagePreview(input.prepared.preview),
   });
   if (!ok) requireMessageUpdate([]);
-}
-
-const MAX_DOCUMENT_RECOVERY_OP_IDS = 64;
-const MAX_DOCUMENT_RECOVERY_OP_ID_LENGTH = 200;
-
-export function normalizeDocumentRecoveryOpIds(raw: unknown): readonly string[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > MAX_DOCUMENT_RECOVERY_OP_IDS) {
-    throw new MessageAuthorityError("invalid_command", 400, "recoveryOpIds must be an array of at most 64 IDs");
-  }
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-  for (const entry of raw) {
-    if (typeof entry !== "string") {
-      throw new MessageAuthorityError("invalid_command", 400, "recoveryOpIds entries must be non-empty strings");
-    }
-    const trimmed = entry.trim();
-    if (!trimmed || trimmed.length > MAX_DOCUMENT_RECOVERY_OP_ID_LENGTH) {
-      throw new MessageAuthorityError("invalid_command", 400, "recoveryOpIds entries must be 1..200 characters");
-    }
-    if (!seen.has(trimmed)) {
-      seen.add(trimmed);
-      normalized.push(trimmed);
-    }
-  }
-  return normalized;
-}
-
-async function querySettledDocumentRecoveryOps(
-  transaction: DatabaseTransaction,
-  input: { readonly spaceId: string; readonly docId: string; readonly opIds: readonly string[] },
-): Promise<string[]> {
-  if (input.opIds.length === 0) return [];
-  const rows = await transaction.query<{ op_id: string }>({
-    name: "document_settled_ops_query_v1",
-    text: `SELECT op_id
-      FROM data.document_settled_ops
-      WHERE space_id = $1 AND doc_id = $2 AND op_id = ANY($3::text[])
-      ORDER BY op_id ASC`,
-    values: [input.spaceId, input.docId, [...input.opIds]],
-    maxRows: MAX_DOCUMENT_RECOVERY_OP_IDS,
-  });
-  return rows.map((row) => String(row.op_id));
-}
-
-async function recordSettledDocumentRecoveryOps(
-  transaction: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly docId: string;
-    readonly opIds: readonly string[];
-    readonly appliedVersion: number;
-  },
-): Promise<string[]> {
-  if (input.opIds.length === 0) return [];
-  await transaction.query({
-    name: "document_settled_ops_insert_v1",
-    text: `INSERT INTO data.document_settled_ops (space_id, doc_id, op_id, outcome, applied_version)
-      SELECT $1, $2, op_id, 'applied', $3
-      FROM unnest($4::text[]) AS t(op_id)
-      ON CONFLICT (space_id, doc_id, op_id) DO NOTHING`,
-    values: [input.spaceId, input.docId, input.appliedVersion, [...input.opIds]],
-    maxRows: 0,
-  });
-  return querySettledDocumentRecoveryOps(transaction, {
-    spaceId: input.spaceId,
-    docId: input.docId,
-    opIds: input.opIds,
-  });
-}
-
-async function readReadableChannelBlockRow(
-  transaction: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly blockId: string;
-    readonly principal: MessagePrincipal;
-  },
-): Promise<{ readonly row: MutableMessageRow; readonly homeContainerId: string }> {
-  await messageChannelCapability(
-    transaction,
-    { spaceId: input.spaceId, channelId: input.channelId, principal: input.principal },
-    "message_content_read",
-  );
-  const rows = await transaction.query<MutableMessageRow>({
-    name: "block_revision_message_read_v1",
-    text: `SELECT m.* FROM data.messages m
-      WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
-        AND m.deleted_at IS NULL
-      LIMIT 1`,
-    values: [input.spaceId, input.channelId, input.blockId],
-    maxRows: 1,
-  });
-  const row = rows[0];
-  if (!row) throw new MessageAuthorityError("message_not_found", 404, "Block not found");
-  const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
-    ? row.home_container_id
-    : row.channel_id;
-  if (homeContainerId !== input.channelId) {
-    await messageChannelCapability(
-      transaction,
-      { spaceId: input.spaceId, channelId: homeContainerId, principal: input.principal },
-      "message_content_read",
-    );
-  }
-  return { row, homeContainerId };
 }
 
 async function applyMessageTombstoneRowUpdate(
@@ -3040,6 +2939,9 @@ export class PostgresMessageRepository {
             editorUserId: principal.id,
           })
         : undefined;
+      if (normalizedRecoveryOpIds.length > 0) {
+        await assertNoDuplicateSettledRecoveryOps(transaction, { spaceId, docId: messageId, opIds: normalizedRecoveryOpIds });
+      }
       await applyMessageEditRowUpdate(transaction, {
         spaceId, channelId, messageId, expectedVersion, entityVersion,
         bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
@@ -3057,27 +2959,15 @@ export class PostgresMessageRepository {
           now,
         });
       }
-      const allowInsertRecoveryOps =
-        input.settleRecoveryOpIds !== false
+      const allowInsert = input.settleRecoveryOpIds !== false
         && (input.previousBody === undefined || input.nextBody === undefined || input.previousBody !== input.nextBody);
-      const settledRecoveryOpIds = normalizedRecoveryOpIds.length > 0
-        ? (allowInsertRecoveryOps
-            ? await recordSettledDocumentRecoveryOps(transaction, {
-                spaceId,
-                docId: messageId,
-                opIds: normalizedRecoveryOpIds,
-                appliedVersion: entityVersion,
-              })
-            : await querySettledDocumentRecoveryOps(transaction, {
-                spaceId,
-                docId: messageId,
-                opIds: normalizedRecoveryOpIds,
-              }))
-        : undefined;
+      const settledRecoveryOpIds = await settleDocumentRecoveryOpsInTx(transaction, {
+        spaceId, docId: messageId, opIds: normalizedRecoveryOpIds, appliedVersion: entityVersion, allowInsert,
+      });
       const result = {
         messageId, channelId, sequence: Number(candidate.timeline_sequence), entityVersion,
         editedAt: now, committedAt: now, bodyHash, senderSnapshotDigest, recordDigest,
-        ...(settledRecoveryOpIds && settledRecoveryOpIds.length > 0 ? { settledRecoveryOpIds } : {}),
+        ...(settledRecoveryOpIds ? { settledRecoveryOpIds } : {}),
       };
       const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
@@ -3661,61 +3551,13 @@ export class PostgresMessageRepository {
     const blockId = bounded(input.blockId, "blockId");
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 20)), 50);
     return this.inSpace(requestId, "message.block-revisions", spaceId, async (transaction) => {
-      const { row, homeContainerId } = await readReadableChannelBlockRow(transaction, {
-        spaceId,
-        channelId,
-        blockId,
-        principal,
+      const { row, homeContainerId } = await readReadableChannelBlockRow<MutableMessageRow>(transaction, {
+        spaceId, channelId, blockId, principal,
       });
       const revisions = await listStoredBlockRevisions(transaction, { spaceId, blockId, limit });
       return {
-        blockId,
-        channelId,
-        homeContainerId,
-        currentVersion: Number(row.entity_version),
-        recalledAt: iso(row.recalled_at),
-        revisions,
-      };
-    });
-  }
-
-  /**
-   * Authoritatively queries which client recovery operation IDs have already
-   * been atomically settled in PostgreSQL (`data.document_settled_ops`) for
-   * this block, gated by `message_content_read` access on the viewing and
-   * home Containers.
-   */
-  async listSettledDocumentOpIds(input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    blockId: string;
-    principal: MessagePrincipal;
-    opIds: readonly string[];
-  }): Promise<{
-    blockId: string;
-    channelId: string;
-    currentVersion: number;
-    settledRecoveryOpIds: string[];
-  }> {
-    const { requestId, spaceId, channelId, principal } = messageScope(input);
-    const blockId = bounded(input.blockId, "blockId");
-    const opIds = normalizeDocumentRecoveryOpIds(input.opIds);
-    return this.inSpace(requestId, "message.settled-ops", spaceId, async (transaction) => {
-      const { row } = await readReadableChannelBlockRow(transaction, {
-        spaceId,
-        channelId,
-        blockId,
-        principal,
-      });
-      const settledRecoveryOpIds = opIds.length > 0
-        ? await querySettledDocumentRecoveryOps(transaction, { spaceId, docId: blockId, opIds })
-        : [];
-      return {
-        blockId,
-        channelId,
-        currentVersion: Number(row.entity_version),
-        settledRecoveryOpIds,
+        blockId, channelId, homeContainerId,
+        currentVersion: Number(row.entity_version), recalledAt: iso(row.recalled_at), revisions,
       };
     });
   }

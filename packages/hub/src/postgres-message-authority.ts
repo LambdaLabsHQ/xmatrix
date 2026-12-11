@@ -7,6 +7,7 @@ import {
   ContentControlError,
   MessageAuthorityError,
   PostgresBlockEvaluationTraceRepository,
+  PostgresDocumentSettledOpsRepository,
   type UpsertBlockEvaluationTraceResult,
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
@@ -468,9 +469,18 @@ export function postgresMessageFailure(error: unknown): {
   // retryable 503 of its own.
   if (error instanceof MessageAuthorityError || error instanceof ContentControlError ||
       (error instanceof SpaceControlError && (error.status < 500 || error.retryable))) {
-    return { status: error.status, body: { error: error.message, code: error.code, retryable: error.retryable },
-      outage: error.retryable && error.status === 503, reported: false,
-      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}) };
+    return {
+      status: error.status,
+      body: {
+        error: error.message,
+        code: error.code,
+        retryable: error.retryable,
+        ...(error instanceof MessageAuthorityError && error.details !== undefined ? { details: error.details } : {}),
+      },
+      outage: error.retryable && error.status === 503,
+      reported: false,
+      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}),
+    };
   }
   if (postgresTransactionConflict(error)) {
     reportPostgresConflict(error);
@@ -1672,36 +1682,42 @@ async function prepareEditedCandidate(
         normalizedIncoming === normalizedCurrent,
         sameLastWriter,
       );
-      if (mergeMode === "same_actor_word_merge_or_incoming") {
-        const wordMerge = mergePageWords(
-          `${normalizedBase}\n`,
-          `${normalizedCurrent}\n`,
-          `${normalizedIncoming}\n`,
-        );
-        if (wordMerge.ok) {
-          body = normalizeMessageBodyForMerge(wordMerge.text);
+      if (mergeMode === "same_actor_word_merge_or_incoming" || mergeMode === "cross_actor_converge_prefer_incoming") {
+        // Monotonic prefix continuation by the same last writer never drops any committed characters.
+        if (mergeMode === "same_actor_word_merge_or_incoming" && normalizedIncoming.startsWith(normalizedCurrent)) {
+          body = normalizedIncoming;
         } else {
-          const converged = mergePageConverging(
-            `${normalizedBase}\n`,
-            `${normalizedCurrent}\n`,
-            `${normalizedIncoming}\n`,
-            "ours",
-          );
-          body = normalizeMessageBodyForMerge(converged.text);
-          if (converged.overlaps > 0) mergeDroppedIncoming = true;
+          const wordMerge = mergeMode === "same_actor_word_merge_or_incoming"
+            ? mergePageWords(`${normalizedBase}\n`, `${normalizedCurrent}\n`, `${normalizedIncoming}\n`)
+            : null;
+          if (wordMerge?.ok) {
+            body = normalizeMessageBodyForMerge(wordMerge.text);
+          } else {
+            const merged = mergePageConverging(
+              `${normalizedBase}\n`,
+              `${normalizedCurrent}\n`,
+              `${normalizedIncoming}\n`,
+              "ours",
+            );
+            if (merged.overlaps > 0) {
+              // Fail closed on overlapping conflicts (both cross-actor and same-person dual-window)
+              // so neither committed text nor unsaved incoming edits are ever silently dropped!
+              throw new MessageAuthorityError(
+                "edit_conflict_unmerged",
+                409,
+                "Concurrent edit conflicted with your unsaved changes; your text was kept in the editor",
+                false,
+                "edit_conflict_unmerged",
+                {
+                  currentBody: normalizedCurrent,
+                  rejectedIncomingBody: normalizedIncoming,
+                  overlaps: merged.overlaps,
+                },
+              );
+            }
+            body = normalizeMessageBodyForMerge(merged.text);
+          }
         }
-        if (utf8ByteLength(body) > 64 * 1024) {
-          throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
-        }
-      } else if (mergeMode === "cross_actor_converge_prefer_incoming") {
-        const merged = mergePageConverging(
-          `${normalizedBase}\n`,
-          `${normalizedCurrent}\n`,
-          `${normalizedIncoming}\n`,
-          "ours",
-        );
-        body = normalizeMessageBodyForMerge(merged.text);
-        if (merged.overlaps > 0) mergeDroppedIncoming = true;
         if (utf8ByteLength(body) > 64 * 1024) {
           throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
         }
@@ -3078,9 +3094,11 @@ export async function postgresListSettledDocumentOpIds(
   currentVersion: number;
   settledRecoveryOpIds: string[];
 }> {
-  const { actor, requestId, channelId, spaceId, messages } =
+  const db = dependencies.database ?? database(env);
+  const { actor, requestId, channelId, spaceId } =
     await postgresMessageQueryContextFromDependencies(env, input, "settled-ops", dependencies);
-  return messages.listSettledDocumentOpIds({
+  const settledOps = new PostgresDocumentSettledOpsRepository(db);
+  return settledOps.listSettledDocumentOpIds({
     requestId,
     spaceId,
     channelId,

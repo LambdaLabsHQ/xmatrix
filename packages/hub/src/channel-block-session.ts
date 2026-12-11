@@ -7,8 +7,6 @@ import {
   blockSessionPostCommitDirty,
   blockSessionPostCommitReconcileAction,
   blockSessionShouldRefillAfterWait,
-  blockSessionStreamAbortRollbackMode,
-  blockSessionStreamOpenMergeMode,
   blockStreamCommitVersion,
   blockStreamDoOpPlan,
   blockStreamNextLiveRev,
@@ -168,10 +166,6 @@ interface ActiveAgentBlockStream {
   readonly authorLabel: string;
   readonly mode: BlockStreamMode;
   readonly baseBody: string;
-  /** Exact Human Y.XmlFragment content before this Agent stream opened (used for lossless rollback & close merge). */
-  readonly preStreamHumanBody: string;
-  readonly preStreamEditEpoch: number;
-  lastStreamedBody: string;
   streamedText: string;
   lastSeq: number;
   readonly placement?: BlockStreamPlacement;
@@ -486,17 +480,6 @@ export class ChannelBlockSession {
     return landed !== reconciledLocal ? normalizeBlockBody(landed) : reconciledLocal;
   }
 
-  private writeAgentStreamToFragment(shouldMerge: boolean, mergeBase: string, targetBody: string): string {
-    const rawLocal = readShardFragment(this.fragment!);
-    const nextBody = shouldMerge
-      ? normalizeBlockBody(mergePageConverging(`${mergeBase}\n`, `${rawLocal}\n`, `${targetBody}\n`, "ours").text)
-      : targetBody;
-    if (nextBody !== rawLocal) {
-      writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
-    }
-    return nextBody;
-  }
-
   private emitExternalSyncNotice(entityVersion: number, authorLabel: string): void {
     this.ports.broadcast(
       encodeChannelBlockNotice({
@@ -510,9 +493,11 @@ export class ChannelBlockSession {
   }
 
   /**
-   * Opens a single-writer Agent stream directly onto this block's live `Y.Doc`.
-   * Connected Human Yjs editors immediately receive native Yjs `SYNC` updates;
-   * watching Humans receive the returned monotonic `channel_block_state` frame.
+   * Opens a single-writer Agent ephemeral preview stream isolated from the
+   * Human `Y.XmlFragment`. Unclosed AI stream text NEVER enters `this.fragment`
+   * (so Human blur/pause flushes can NEVER commit uncommitted AI drafts);
+   * viewers receive monotonic `channel_block_state` preview frames, and the AI
+   * output only enters authoritative content on explicit `closeAgentStream`.
    */
   openAgentStream(input: ChannelBlockAgentStreamOpenInput): ChannelBlockAgentStreamStepResult {
     const guard = this.guardAgentStreamOp(input.ownerId, "open");
@@ -522,17 +507,6 @@ export class ChannelBlockSession {
       : normalizeBlockBody(typeof input.baseBody === "string" ? input.baseBody : this.committedBody);
     const initialText = input.initialText ?? "";
     const nextAgentBody = this.computeAgentStreamBody(input.mode, baseBody, initialText);
-    const rawLocal = readShardFragment(this.fragment!);
-    const openMergeMode = blockSessionStreamOpenMergeMode({
-      dirty: this.dirty,
-      unpersisted: this.unpersisted,
-      rawEqCommitted: rawLocal === this.committedBody,
-      modeIsAppend: input.mode === "append",
-      initialNonEmpty: nextAgentBody.length > 0,
-    });
-    const nextBody = openMergeMode === "preserve_local_no_wipe"
-      ? rawLocal
-      : this.writeAgentStreamToFragment(openMergeMode === "merge_with_human", baseBody, nextAgentBody);
     this.liveRev = blockStreamNextLiveRev(this.liveRev);
     const since = input.since ?? Date.now();
     this.activeAgentStream = {
@@ -540,22 +514,18 @@ export class ChannelBlockSession {
       authorLabel: input.authorLabel || "agent",
       mode: input.mode,
       baseBody,
-      preStreamHumanBody: rawLocal,
-      preStreamEditEpoch: this.editEpoch,
-      lastStreamedBody: nextBody,
       streamedText: initialText,
       lastSeq: 0,
       ...(input.placement ? { placement: input.placement } : {}),
       ...(input.from ? { from: input.from } : {}),
       since,
     };
-    return { ok: true, stateFrame: this.buildStreamingStateFrame(this.activeAgentStream, { body: nextBody }) };
+    return { ok: true, stateFrame: this.buildStreamingStateFrame(this.activeAgentStream, { body: nextAgentBody }) };
   }
 
   /**
    * Applies one strictly ordered, idempotent incremental Agent stream chunk
-   * onto the live `Y.Doc`. Returns a lightweight delta frame when contiguous
-   * and unmerged, or a full-body frame when converged with concurrent Human typing.
+   * onto the isolated ephemeral stream buffer (never mutating Human Y.XmlFragment).
    */
   applyAgentStreamDelta(input: {
     readonly ownerId: string;
@@ -571,15 +541,11 @@ export class ChannelBlockSession {
     stream.streamedText += input.append;
     stream.lastSeq = input.seq;
     const nextAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, stream.streamedText);
-    const rawLocal = readShardFragment(this.fragment!);
-    const humanDiverged = this.dirty && !this.unpersisted && rawLocal !== stream.lastStreamedBody;
-    const nextBody = this.writeAgentStreamToFragment(humanDiverged, stream.lastStreamedBody, nextAgentBody);
-    stream.lastStreamedBody = nextBody;
     this.liveRev = blockStreamNextLiveRev(this.liveRev);
-    const isPureSuffix = !humanDiverged && nextBody.startsWith(prevAgentBody) && nextBody.length > prevAgentBody.length;
+    const isPureSuffix = nextAgentBody.startsWith(prevAgentBody) && nextAgentBody.length > prevAgentBody.length;
     const payload = isPureSuffix
-      ? { baseLiveRev: prevLiveRev, append: nextBody.slice(prevAgentBody.length) }
-      : { body: nextBody };
+      ? { baseLiveRev: prevLiveRev, append: nextAgentBody.slice(prevAgentBody.length) }
+      : { body: nextAgentBody };
     return { ok: true, stateFrame: this.buildStreamingStateFrame(stream, payload) };
   }
 
@@ -622,32 +588,21 @@ export class ChannelBlockSession {
       let convergedBody = targetAgentBody;
       let safeLocalForCommit = this.committedBody;
       if (!isCreate) {
+        // Because AI stream previews never enter `this.fragment`, `safeLocalForCommit`
+        // contains strictly pure Human edits (0 bytes of unclosed AI draft).
         safeLocalForCommit = this.computeSafeLocalBody(targetAgentBody);
-        const humanEditedDuringStream = this.editEpoch !== stream.preStreamEditEpoch;
-        const humanEditedBeforeStream =
-          stream.preStreamHumanBody !== this.committedBody && stream.preStreamHumanBody !== stream.baseBody;
-        if (this.dirty && (humanEditedBeforeStream || humanEditedDuringStream)) {
-          const pureHumanBody = humanEditedDuringStream && safeLocalForCommit !== stream.preStreamHumanBody
-            ? normalizeBlockBody(
-                mergePageConverging(
-                  `${stream.lastStreamedBody}\n`,
-                  `${safeLocalForCommit}\n`,
-                  `${stream.preStreamHumanBody}\n`,
-                  "ours",
-                ).text,
-              )
-            : stream.preStreamHumanBody;
-          convergedBody = normalizeBlockBody(
-            mergePageConverging(
-              `${stream.baseBody}\n`,
-              `${pureHumanBody}\n`,
-              `${targetAgentBody}\n`,
-              "ours",
-            ).text,
-          );
-        } else {
-          convergedBody = targetAgentBody;
-        }
+        const humanHasOwnDelta =
+          this.dirty && safeLocalForCommit !== this.committedBody && safeLocalForCommit !== stream.baseBody;
+        convergedBody = humanHasOwnDelta
+          ? normalizeBlockBody(
+              mergePageConverging(
+                `${stream.baseBody}\n`,
+                `${safeLocalForCommit}\n`,
+                `${targetAgentBody}\n`,
+                "ours",
+              ).text,
+            )
+          : targetAgentBody;
       }
       const epochBefore = this.editEpoch;
       try {
@@ -775,13 +730,7 @@ export class ChannelBlockSession {
     if (!stream || !this.doc || !this.fragment) return undefined;
     this.activeAgentStream = null;
     this.liveRev = blockStreamNextLiveRev(this.liveRev);
-    const rawLocal = readShardFragment(this.fragment);
-    const rollbackMode = blockSessionStreamAbortRollbackMode({
-      unpersisted: this.unpersisted,
-      rawEqPreStream: rawLocal === stream.preStreamHumanBody,
-      humanEditedDuringStream: this.editEpoch !== stream.preStreamEditEpoch,
-    });
-    if (rollbackMode === "abandon_unpersisted") {
+    if (this.unpersisted) {
       const frame: HumanChannelBlockStateMessage = {
         type: "channel_block_state",
         channelId: this.ports.channelId,
@@ -795,21 +744,8 @@ export class ChannelBlockSession {
       }
       return frame;
     }
-    if (rollbackMode === "restore_pre_stream_exact") {
-      writeShardFragment(this.fragment, stream.preStreamHumanBody, ORIGIN_EXTERNAL);
-    } else if (rollbackMode === "strip_stream_preserve_human_delta") {
-      const stripped = normalizeBlockBody(
-        mergePageConverging(
-          `${stream.lastStreamedBody}\n`,
-          `${rawLocal}\n`,
-          `${stream.preStreamHumanBody}\n`,
-          "ours",
-        ).text,
-      );
-      if (stripped !== rawLocal) {
-        writeShardFragment(this.fragment, stripped, ORIGIN_EXTERNAL);
-      }
-    }
+    // Human `Y.XmlFragment` was never written with unclosed AI preview text: keep it
+    // untouched and emit a dominating persisted frame carrying `this.committedBody`.
     const finalBody = readShardFragment(this.fragment);
     this.dirty = finalBody !== this.committedBody;
     return {
@@ -819,7 +755,7 @@ export class ChannelBlockSession {
       entityVersion: this.entityVersion,
       liveRev: this.liveRev,
       status: "persisted",
-      body: finalBody,
+      body: this.committedBody,
     };
   }
 

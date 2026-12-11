@@ -81,6 +81,7 @@ import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { fetchChannelMessageSettledOps } from "./workspace-admin-views";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
+import { extractRejectedEditDetails, preserveRejectedEditDraft } from "./tcb-editor-input-bridge";
 import { MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -2005,6 +2006,8 @@ export const MessageRow = memo(function MessageRow({
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
                 let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
+                const shouldCloseEditor =
+                  meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
                   if (trimmed && targetChannelId && message.messageId) {
                     blockStreamStore?.recordLocalCommit({
@@ -2046,13 +2049,31 @@ export const MessageRow = memo(function MessageRow({
                       if (commitToken && message.messageId) {
                         blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
                       }
+                      // If blur/close already unmounted the editor before a 409 conflict or save
+                      // failure returned, durably preserve the rejected draft and reopen the editor
+                      // so unsaved text (including new typing mixed with settled recoveryOpIds) is never lost.
+                      if (shouldCloseEditor && message.messageId) {
+                        const { settledRecoveryOpIds: settledIds, rejectedIncomingBody } = extractRejectedEditDetails(err);
+                        preserveRejectedEditDraft(
+                          {
+                            userId: viewerUserId || "me",
+                            spaceId: channel?.spaceId ?? "default",
+                            blockKey: `${targetChannelId ?? "draft"}:${message.messageId}`,
+                          },
+                          {
+                            text: rejectedIncomingBody ?? effectiveBody,
+                            ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
+                          },
+                        );
+                        requestEdit();
+                      }
                       throw err;
                     });
                   } else {
                     pending = editResult;
                   }
                 }
-                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
+                if (shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;

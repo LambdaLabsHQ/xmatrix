@@ -808,6 +808,10 @@ export async function attachChannelMessageAttachments(
   if (!res.ok) throw await errorFromResponse(res);
 }
 
+export type ChannelMessageEditReceipt = ChannelMessage & {
+  readonly settledRecoveryOpIds?: readonly string[];
+};
+
 export async function updateChannelMessage(
   token: string,
   channelId: string,
@@ -820,7 +824,7 @@ export async function updateChannelMessage(
     invocationSelections?: unknown;
     recoveryOpIds?: readonly string[];
   },
-): Promise<ChannelMessage> {
+): Promise<ChannelMessageEditReceipt> {
   const res = await hubReadResponse({
     hubPath: HUB_ROUTES.channel_message(channelId, messageId),
     webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
@@ -836,7 +840,7 @@ export async function updateChannelMessage(
     },
   });
 
-  return requireMessageResponse(res);
+  return requireMessageResponse(res) as Promise<ChannelMessageEditReceipt>;
 }
 
 export async function fetchChannelMessageSettledOps(

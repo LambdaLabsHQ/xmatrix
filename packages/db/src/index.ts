@@ -112,7 +112,6 @@ export {
   type AppendPostgresMessage,
   type MessageEditFamily,
   type MessageMutationFamily,
-  normalizeDocumentRecoveryOpIds,
   type ChannelLiveAudience,
   type MessageLiveRouting,
   type MessagePrincipal,
@@ -131,6 +130,10 @@ export {
   type PostgresSenderSnapshotRepair,
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
+export {
+  PostgresDocumentSettledOpsRepository,
+  normalizeDocumentRecoveryOpIds,
+} from "./document-settled-ops.js";
 export {
   PostgresBlockEvaluationTraceRepository,
   mergeEvaluationTraceTurns,
