@@ -565,9 +565,9 @@ export function verifyNornLedgerMigration(
   return { migration, report };
 }
 
-/** A holder that names an Agent this host starts: a harness by its name, or `@auto`. */
+/** A holder that names an Agent this host starts: a harness by its name, or `@auto` (optionally with `?` reuse sugar). */
 export const agentHolder = (holder: string): boolean =>
-  holder === "@auto" || (!holder.includes(":") && parseHarnessCapabilityMentions(holder).length === 1);
+  /^@auto\??$/u.test(holder) || (!holder.includes(":") && parseHarnessCapabilityMentions(holder).length === 1);
 /**
  * A holder that can only be a person: a name that is no harness and no
  * Instance address. Who that is, and whether anyone is, is known only where

@@ -7,6 +7,7 @@ import {
   renamedPageBody,
   SPACE_DREAM_OPEN_SCOPE,
   SpaceControlError,
+  XMATRIX_SYSTEM_AUTHOR_ID,
   type PagePrincipal,
   type SpaceDreamSnapshotPage,
 } from "@xmatrix/db";
@@ -25,12 +26,16 @@ import {
   type TextTaskResult,
 } from "@xmatrix/protocol";
 import type { AuthUser } from "./auth";
+import { deliverTargetedAgentWorkMessage } from "./channel-messages";
+import { recordCommandResult } from "./command-result";
+import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./index-routes-pages";
 import { runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
+import { XMATRIX_MESSAGE_SENDER_SNAPSHOT } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import { precheckRegistrationInput } from "./registration-launch-dispatch";
+import { findReusableChannelInstance, precheckRegistrationInput, wakeRestingInstances } from "./registration-launch-dispatch";
 import { runPrincipalOf } from "./run-principal";
 import {
   analyzeSpaceDreamEntropy,
@@ -404,25 +409,35 @@ export async function triggerSpaceDream(
     rulesPage,
   });
 
-  // Verify an authorized online Agent can accept this Dream before appending a trigger block.
-  try {
-    await precheckRegistrationInput(env, {
-      commandId,
-      actorUserId: input.userId,
-      channelId,
-      body: flowPrompt,
-    });
-  } catch (error) {
-    if (error instanceof RegistrationAccessError) {
-      if (input.triggerKind === "manual") {
-        throw mapDreamRegistrationError(error);
+  // Reuse an idle or resting Agent already in the Memory Dream Flow when available
+  // (`@auto?` / `reuse:idle` semantics); only precheck a fresh launch when none exists.
+  const reusable = await findReusableChannelInstance(env, {
+    commandId: `space-dream-reuse:${dreamId}`.slice(0, 200),
+    channelId,
+    policy: "idle",
+  }).catch(() => undefined);
+
+  if (!reusable) {
+    // Verify an authorized online Agent can accept this Dream before appending a trigger block.
+    try {
+      await precheckRegistrationInput(env, {
+        commandId,
+        actorUserId: input.userId,
+        channelId,
+        body: flowPrompt,
+      });
+    } catch (error) {
+      if (error instanceof RegistrationAccessError) {
+        if (input.triggerKind === "manual") {
+          throw mapDreamRegistrationError(error);
+        }
+        return {
+          started: false,
+          read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+        };
       }
-      return {
-        started: false,
-        read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
-      };
+      throw error;
     }
-    throw error;
   }
 
   const started = await repo.startDream({
@@ -464,38 +479,117 @@ export async function triggerSpaceDream(
   }
 
   try {
-    // Route and launch the Agent before appending the visible run header so
-    // failed launches (e.g. routing, quota, or offline machine errors) never
-    // leave orphan empty Memory Dream headers in the Flow.
-    await launchConversationAgent(env, input.userId, {
-      channelId,
-      commandId,
-      body: flowPrompt,
-      initialMessageId: dreamMessageId,
-      presentationMessageId: dreamMessageId,
-      runMetadata: {
-        routedAs: "space_dream",
-        dreamId,
-        triggerKind: input.triggerKind,
-        treeHash: currentHash,
-      },
-    });
-    const appendResp = await dispatchProductMessageAppend(env, channelId, {
-      commandId: `space-dream-msg:${dreamId}`.slice(0, 200),
-      messageId: dreamMessageId,
-      channelId,
-      principal: { kind: "user", id: input.userId },
-      xmatrixAuthor: true,
-      body: formatDreamRunMessage({
-        nowIso,
-        triggerKind: input.triggerKind,
-        metrics: entropy.metrics,
-        language,
-        rulesPage,
-      }),
-    });
-    if (!appendResp.ok) {
-      throw new PageControlError("dream_flow_append_failed", appendResp.status, "Could not append Memory Dream run block.");
+    const launchFresh = async () => {
+      // Route and launch the Agent before appending the visible run header so
+      // failed launches (e.g. routing, quota, or offline machine errors) never
+      // leave orphan empty Memory Dream headers in the Flow.
+      await launchConversationAgent(env, input.userId, {
+        channelId,
+        commandId,
+        body: flowPrompt,
+        initialMessageId: dreamMessageId,
+        presentationMessageId: dreamMessageId,
+        runMetadata: {
+          sourceMention: "@auto?",
+          routedAs: "space_dream",
+          dreamId,
+          triggerKind: input.triggerKind,
+          treeHash: currentHash,
+        },
+      });
+    };
+    const appendDreamHeader = async (): Promise<{ sequence: number; committedAt: string }> => {
+      const appendResp = await dispatchProductMessageAppend(env, channelId, {
+        commandId: `space-dream-msg:${dreamId}`.slice(0, 200),
+        messageId: dreamMessageId,
+        channelId,
+        principal: { kind: "user", id: input.userId },
+        xmatrixAuthor: true,
+        body: formatDreamRunMessage({
+          nowIso,
+          triggerKind: input.triggerKind,
+          metrics: entropy.metrics,
+          language,
+          rulesPage,
+        }),
+        // Mark as system_fact so appending the header never broadcasts work to
+        // unrelated live peers in the Flow (prevents dual-agent races).
+        residual: {
+          appMetadata: {
+            xmatrixProvenance: "system_fact",
+          },
+        },
+      });
+      if (!appendResp.ok) {
+        throw new PageControlError("dream_flow_append_failed", appendResp.status, "Could not append Memory Dream run block.");
+      }
+      const committed = await appendResp.json().catch(() => ({})) as {
+        sequence?: unknown;
+        committedAt?: unknown;
+        message?: { sequence?: unknown; sentAt?: unknown };
+      };
+      const seq = Number(committed.sequence ?? committed.message?.sequence ?? 1);
+      const sentAt = typeof committed.committedAt === "string"
+        ? committed.committedAt
+        : typeof committed.message?.sentAt === "string"
+          ? committed.message.sentAt
+          : nowIso;
+      return { sequence: Number.isSafeInteger(seq) && seq >= 1 ? seq : 1, committedAt: sentAt };
+    };
+    const recordDreamReuse = async (target: NonNullable<typeof reusable>) => {
+      await recordCommandResult(env, {
+        channelId,
+        messageId: dreamMessageId,
+        key: "reuse",
+        entry: {
+          reusedInstances: [{
+            sourceMention: "@auto?",
+            instanceId: target.instanceId,
+            agentName: target.agentName,
+            ...(target.harness ? { harness: target.harness } : {}),
+            channelInstanceId: String(target.channelInstanceId),
+            mode: target.mode,
+          }],
+        },
+      }).catch(() => undefined);
+    };
+
+    if (reusable?.mode === "resting") {
+      const wake = await wakeRestingInstances(env, {
+        commandId: `space-dream-wake:${dreamId}`.slice(0, 200),
+        channelId,
+        sourceMessageId: dreamMessageId,
+        targetInstanceId: reusable.instanceId,
+        prompt: flowPrompt,
+        actorUserId: input.userId,
+      });
+      if (wake.woken.length > 0) {
+        await appendDreamHeader();
+        await recordDreamReuse(reusable);
+      } else {
+        await launchFresh();
+        await appendDreamHeader();
+      }
+    } else if (reusable?.mode === "live") {
+      const { sequence, committedAt } = await appendDreamHeader();
+      const { delivered } = await deliverTargetedAgentWorkMessage(env, {
+        channelId,
+        messageId: dreamMessageId,
+        sequence,
+        body: flowPrompt,
+        from: productMessageSenderPresentation(XMATRIX_MESSAGE_SENDER_SNAPSHOT, "system", XMATRIX_SYSTEM_AUTHOR_ID),
+        sentAt: committedAt,
+        instanceId: reusable.instanceId,
+        ownerUserId: reusable.ownerUserId,
+      });
+      if (delivered) {
+        await recordDreamReuse(reusable);
+      } else {
+        await launchFresh();
+      }
+    } else {
+      await launchFresh();
+      await appendDreamHeader();
     }
     await repo.recordDream({
       requestId: crypto.randomUUID(),
