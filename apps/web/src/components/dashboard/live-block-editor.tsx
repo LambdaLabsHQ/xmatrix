@@ -54,7 +54,9 @@ import {
   createTcbInputGuardPlugin,
   createTcbTokenPinPlugin,
   dispatchPinnedCompletionFromLiveAnchor,
+  flatTextOffsetOfProseMirrorPos,
   pinTokenAnchor,
+  proseMirrorPosOfFlatTextOffset,
   sealKernelTransaction,
   sealKeymapCommands,
   type DomEnvelopeController,
@@ -3640,8 +3642,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const docText = view.state.doc.textContent;
         const expectedSlice = docText.slice(from, from + text.length);
         if (expectedSlice === text) return;
-        const pmFrom = Math.max(1, Math.min(from + 1, view.state.doc.content.size));
-        const pmTo = Math.max(pmFrom, Math.min(to + 1, view.state.doc.content.size));
+        const selFrom = view.state.selection.from;
+        const pmFrom = from === to && flatTextOffsetOfProseMirrorPos(view.state.doc, selFrom) === from
+          ? selFrom
+          : proseMirrorPosOfFlatTextOffset(view.state.doc, from);
+        const pmTo = to === from
+          ? pmFrom
+          : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to));
         view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo)));
       },
       applyHistoryIntent: (dir) => {

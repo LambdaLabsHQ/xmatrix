@@ -960,6 +960,43 @@ test("Real ProseMirror createTcbTokenPinPlugin tracks token identity across prep
   assert.equal(plan.verdict, "reject_deleted_item");
 });
 
+test("Multi-paragraph ProseMirror recovery maps flat text offset inside paragraph 2 without splitting into a new paragraph (Codex #68)", () => {
+  const { EditorState } = webRequire("prosemirror-state");
+  const { Schema } = webRequire("prosemirror-model");
+  const {
+    createTcbInputGuardPlugin,
+    flatTextOffsetOfProseMirrorPos,
+    proseMirrorPosOfFlatTextOffset,
+    sealKernelTransaction,
+  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "paragraph+" },
+      paragraph: { content: "text*", toDOM: () => ["p", 0] },
+      text: {},
+    },
+  });
+  let state = EditorState.create({
+    schema,
+    doc: schema.node("doc", null, [
+      schema.node("paragraph", null, [schema.text("abc")]),
+      schema.node("paragraph", null, [schema.text("xyz")]),
+    ]),
+    plugins: [createTcbInputGuardPlugin()],
+  });
+
+  // Flat offset 4 = after 'x' in second paragraph ("abc" + "x"); ProseMirror pos MUST be 7, NOT 5 (boundary)!
+  const pmPos = proseMirrorPosOfFlatTextOffset(state.doc, 4);
+  assert.equal(pmPos, 7, "flat offset 4 in <p>abc</p><p>xyz</p> must map to PM pos 7 (after 'x'), never boundary 5");
+  assert.equal(flatTextOffsetOfProseMirrorPos(state.doc, 7), 4);
+
+  state = state.apply(sealKernelTransaction(state.tr.insertText("字", pmPos, pmPos)));
+  const paragraphs = [];
+  state.doc.forEach((child) => paragraphs.push(child.textContent));
+  assert.deepEqual(paragraphs, ["abc", "x字yz"], "must insert '字' after 'x' in paragraph 2 without creating a third paragraph");
+});
+
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {
   const { attachTcbDomInputEnvelope } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",

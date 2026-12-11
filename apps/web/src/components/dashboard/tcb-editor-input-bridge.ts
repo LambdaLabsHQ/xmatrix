@@ -18,6 +18,7 @@
  *        `KERNEL_WRITE_PLAN_SYM`, preventing stale whole-body overwrites.
  */
 import { Plugin, PluginKey, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import {
@@ -190,6 +191,65 @@ export function sealKeymapCommands(
   return sealed;
 }
 
+/**
+ * Exact conversion from a flat `doc.textContent` character offset to a valid
+ * ProseMirror document position inside the owning text/paragraph node (never
+ * landing on inter-paragraph structural boundaries like pos 5 between `<p>abc</p>`
+ * and `<p>xyz</p>`).
+ */
+export function proseMirrorPosOfFlatTextOffset(
+  doc: PmNode,
+  flatOffset: number,
+  preferAfterBoundary = false,
+): number {
+  const target = Math.max(0, flatOffset);
+  let acc = 0;
+  let resolved: number | null = null;
+  let lastTextEndPos: number | null = null;
+
+  doc.descendants((node, pos) => {
+    if (resolved !== null) return false;
+    if (node.isText && node.text) {
+      const len = node.text.length;
+      if (target < acc + len || (target === acc + len && !preferAfterBoundary)) {
+        resolved = pos + (target - acc);
+        return false;
+      }
+      acc += len;
+      lastTextEndPos = pos + len;
+      return false;
+    }
+    return true;
+  });
+
+  if (resolved !== null) return resolved;
+  if (lastTextEndPos !== null) return lastTextEndPos;
+  return Math.min(1, doc.content.size);
+}
+
+/**
+ * Exact inverse of `proseMirrorPosOfFlatTextOffset`: maps a ProseMirror position
+ * to its flat `doc.textContent` character offset across multi-paragraph docs.
+ */
+export function flatTextOffsetOfProseMirrorPos(doc: PmNode, pmPos: number): number {
+  const clamped = Math.max(0, Math.min(pmPos, doc.content.size));
+  let acc = 0;
+  doc.nodesBetween(0, clamped, (node, pos) => {
+    if (node.isText && node.text) {
+      const start = pos;
+      const end = pos + node.text.length;
+      if (clamped >= end) {
+        acc += node.text.length;
+      } else if (clamped > start) {
+        acc += clamped - start;
+      }
+      return false;
+    }
+    return true;
+  });
+  return acc;
+}
+
 export interface TcbGuardCallbacks {
   readonly onRejectedTransaction?: (reason: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
@@ -344,24 +404,17 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       if (pendingTrusted !== null || trustedSyncEventDepth > 0) {
         const trusted = pendingTrusted;
         // Guard against mid-input DOM tamper on non-handleTextInput DOMObserver flushes
-        // (e.g., if rogue script replaced the entire paragraph text during an insertText turn).
-        if (
-          trusted
-          && trusted.inputType === "insertText"
-          && trusted.data !== null
-          && tr.doc.textContent !== (
-            trusted.preEditText.slice(0, Math.max(0, trusted.selFrom - 1))
-            + trusted.data
-            + trusted.preEditText.slice(Math.max(0, trusted.selTo - 1))
-          )
-        ) {
+        // (e.g., if rogue script replaced paragraph text during an insertText turn).
+        if (trusted && trusted.inputType === "insertText" && trusted.data !== null && activeView && !activeView.isDestroyed) {
+          const flatFrom = flatTextOffsetOfProseMirrorPos(activeView.state.doc, trusted.selFrom);
+          const flatTo = flatTextOffsetOfProseMirrorPos(activeView.state.doc, trusted.selTo);
           const expected =
-            trusted.preEditText.slice(0, Math.max(0, trusted.selFrom - 1))
+            trusted.preEditText.slice(0, flatFrom)
             + trusted.data
-            + trusted.preEditText.slice(Math.max(0, trusted.selTo - 1));
-          callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
-          pendingTrusted = null;
-          if (activeView && !activeView.isDestroyed) {
+            + trusted.preEditText.slice(flatTo);
+          if (tr.doc.textContent !== expected) {
+            callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
+            pendingTrusted = null;
             const viewRef = activeView;
             const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
             const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, viewRef.state.doc.content.size));
@@ -370,8 +423,8 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
                 viewRef.dispatch(sealKernelTransaction(viewRef.state.tr.insertText(trusted.data ?? "", safeFrom, safeTo)));
               }
             });
+            return false;
           }
-          return false;
         }
         pendingTrusted = null;
         return true;
