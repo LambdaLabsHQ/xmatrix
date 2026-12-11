@@ -188,7 +188,7 @@ import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
-import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
+import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
 import { shouldOpenPageInRecentChanges } from "@/components/pages/page-recent-changes-model";
 import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
@@ -644,7 +644,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       && currentSpaceId
       && token
       && selectedPageId
-      && selectedPageId !== OVERVIEW_PAGE_ID,
+      && !isVirtualPageId(selectedPageId),
     ),
   });
   const linkedFlowChannelIds = useMemo(() => {
@@ -913,7 +913,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [spaceChannels],
   );
   const voiceActiveSurface = useMemo<VoiceActiveSurface>(() => {
-    if (view === "pages" && selectedPageId && selectedPageId !== OVERVIEW_PAGE_ID) {
+    if (view === "pages" && selectedPageId && !isVirtualPageId(selectedPageId)) {
       const pageSummary = pageTree.data?.find((p) => p.pageId === selectedPageId);
       return {
         kind: "page",
@@ -984,7 +984,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const openPageFromMemoryList = useStableCallback(
     (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => {
-      if (pageId === OVERVIEW_PAGE_ID) {
+      if (isVirtualPageId(pageId)) {
         openPage(pageId);
         return;
       }
@@ -1134,6 +1134,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       // On a phone the Overview lives at the top of Flow, so Back from Overview returns to Flow.
       selectedPageId === OVERVIEW_PAGE_ID
         ? { title: OVERVIEW_TITLE, back: phonePageConversation ? `Back to ${OVERVIEW_TITLE}` : "Back to flow" }
+      : selectedPageId === DREAM_PAGE_ID
+        ? { title: DREAM_TITLE, back: phonePageConversation ? `Back to ${DREAM_TITLE}` : "Back to memory" }
       : { id: selectedPageId ?? undefined,
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
@@ -3294,7 +3296,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           searching={searchSurfaceActive}
           onOpenSearch={openWorkspaceSearch}
           spaceId={currentSpaceId}
-          showVoice={!isMobileViewport && !(view === "pages" && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID)}
+          showVoice={!isMobileViewport && !(view === "pages" && Boolean(selectedPageId) && !isVirtualPageId(selectedPageId))}
         />}
         {!companion && (
           <SlidingCreateFab

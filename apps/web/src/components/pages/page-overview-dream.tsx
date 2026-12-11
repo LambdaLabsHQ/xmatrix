@@ -10,7 +10,7 @@ import type {
   SpaceDreamRead,
   SpaceDreamRecord,
 } from "@xmatrix/protocol";
-import { Check, ChevronRight, FileText, Loader2, MoonStar, Sparkles, X } from "lucide-react";
+import { Check, FileText, Loader2, MoonStar, Sparkles, X } from "lucide-react";
 
 import { SkeletonBar } from "@/components/dashboard/content-skeleton";
 import { actionClass } from "@/components/ui/action-tone";
@@ -21,9 +21,95 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { BRIEFING_LEAD_CLASS, formatBriefingAsOf } from "./page-overview-briefing";
-import { overviewTreeKey } from "./page-overview-model";
+import { DREAM_TITLE, overviewTreeKey } from "./page-overview-model";
 
 const RUNNING_POLL_MS = 4_000;
+
+export function spaceDreamQueryKey(userId: string | null | undefined, spaceId: string | null, treeKey: string) {
+  return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "space-dream", [spaceId, treeKey]);
+}
+
+function activeDreamOf(data: SpaceDreamRead | undefined): SpaceDreamRecord | null {
+  if (!data) return null;
+  if (data.state === "done") return data.dream;
+  if (data.state === "running" || data.state === "failed") return data.earlier;
+  return null;
+}
+
+function openDreamProposalCount(dream: SpaceDreamRecord | null): number {
+  const proposals = dream?.report?.proposals;
+  if (!proposals) return 0;
+  return proposals.filter((proposal) => !dream.proposalStates[proposal.id]).length;
+}
+
+/**
+ * Memory header entry button for Space-level Memory Dream: sits directly inside
+ * the Memory section header (desktop sidebar & mobile Memory tab) and observes
+ * the cached Dream state without issuing eager cold-start requests.
+ */
+export function MemoryDreamHeaderButton({
+  spaceId,
+  token,
+  pages,
+  active,
+  compact = false,
+  onOpen,
+}: {
+  spaceId: string | null;
+  token: string;
+  pages: readonly PageSummary[];
+  active: boolean;
+  compact?: boolean;
+  onOpen: () => void;
+}) {
+  const { user } = useAuth();
+  const treeKey = useMemo(() => overviewTreeKey(pages), [pages]);
+  const dreamQuery = useQuery<SpaceDreamRead>({
+    queryKey: spaceDreamQueryKey(user?.id, spaceId, treeKey),
+    enabled: false,
+    queryFn: ({ signal }) => pageApi.dream(spaceId!, token, signal),
+  });
+  const data = dreamQuery.data;
+  const running = data?.state === "running";
+  const openCount = openDreamProposalCount(activeDreamOf(data));
+  const label = running ? "Memory Dream running" : openCount > 0 ? `Memory Dream (${openCount} suggested)` : "Memory Dream";
+
+  return (
+    <button
+      type="button"
+      data-testid="memory-dream-entry"
+      data-active={active ? "true" : "false"}
+      aria-pressed={active}
+      aria-label={label}
+      title={label}
+      onClick={onOpen}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 border-0! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none!",
+        compact
+          ? "h-[22px] rounded-[5px] px-1.5 text-[11.5px] font-semibold"
+          : "h-7 -my-1 rounded-[6px] px-2 text-[12.5px] font-semibold",
+        active
+          ? "bg-foreground/[0.11]! text-[var(--app-panel-ink,var(--foreground))]!"
+          : "bg-transparent! text-[var(--app-panel-ink-muted,var(--muted-foreground))]! hover:bg-foreground/[0.06]! hover:text-[var(--app-panel-ink,var(--foreground))]!",
+      )}
+    >
+      {running ? (
+        <Loader2 className={cn(compact ? "size-3" : "size-3.5", "shrink-0 animate-spin")} aria-hidden="true" />
+      ) : (
+        <MoonStar className={cn(compact ? "size-3" : "size-3.5", "shrink-0")} aria-hidden="true" />
+      )}
+      <span>{running ? "Dreaming" : "Dream"}</span>
+      {!running && openCount > 0 && (
+        <span
+          className={cn(statusChipClass("attention"), "px-1.5 py-0 text-[10.5px] leading-[15px] tabular-nums")}
+          data-testid="memory-dream-entry-count"
+        >
+          {openCount}
+        </span>
+      )}
+    </button>
+  );
+}
 
 const FINDING_LABELS: Record<SpaceDreamFindingKind, { label: string; tone: "attention" | "alert" | "settled" }> = {
   contradiction: { label: "Contradiction", tone: "alert" },
@@ -103,9 +189,10 @@ function DreamPageChips({
   );
 }
 
-export interface OverviewDreamSectionProps {
+export interface MemoryDreamViewProps {
   spaceId: string;
   token: string;
+  layout: "desktop" | "phone";
   pages: readonly PageSummary[];
   onOpenSection: (pageId: string, blockId: string | null) => void;
   onOpenConversation: (conversationId: string) => void;
@@ -122,28 +209,30 @@ export interface OverviewDreamSectionProps {
 }
 
 /**
- * Space-level Memory Dream consolidation board rendered inside the Overview:
- * displays deterministic tree health metrics, cross-page findings (contradictions,
- * staleness, duplicates, bloat, orphans), and tiered Apply / Consolidate / Dismiss controls.
+ * Space-level Memory Dream consolidation board opened directly from Memory:
+ * pins the "Dream now" trigger in the top band and surfaces deterministic tree
+ * health metrics, actionable cleanups (Apply / Consolidate / Dismiss), and
+ * cross-page findings without burying them beneath Overview briefings.
  */
-export function OverviewDreamSection({
+export function MemoryDreamView({
   spaceId,
   token,
+  layout,
   pages,
   onOpenSection,
   onOpenConversation,
   onDiscuss,
-}: OverviewDreamSectionProps) {
+}: MemoryDreamViewProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const phone = layout === "phone";
   const treeKey = useMemo(() => overviewTreeKey(pages), [pages]);
   const titleById = useMemo(() => new Map(pages.map((p) => [p.pageId, p.title || "Untitled"])), [pages]);
-  const [expanded, setExpanded] = useState(true);
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const dreamQueryKey = useMemo(
-    () => xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "space-dream", [spaceId, treeKey]),
+    () => spaceDreamQueryKey(user?.id, spaceId, treeKey),
     [spaceId, treeKey, user?.id],
   );
 
@@ -171,12 +260,7 @@ export function OverviewDreamSection({
   });
 
   const data = dreamQuery.data;
-  const activeDream: SpaceDreamRecord | null =
-    data?.state === "done"
-      ? data.dream
-      : data?.state === "running" || data?.state === "failed"
-        ? data.earlier
-        : null;
+  const activeDream = activeDreamOf(data);
   const running = data?.state === "running" || runMutation.isPending;
   const behind = data?.state === "done" && data.behind;
   const metrics = data?.state === "none" ? data.metrics : (activeDream?.metrics ?? data?.dream?.metrics ?? null);
@@ -241,44 +325,59 @@ export function OverviewDreamSection({
   const openProposals = proposals.filter((p) => !activeDream?.proposalStates[p.id]);
   const resolvedProposals = proposals.filter((p) => Boolean(activeDream?.proposalStates[p.id]));
 
-  return (
-    <section className="mt-6 pt-5 [border-top:1px_solid_color-mix(in_oklab,var(--foreground)_10%,transparent)]" data-testid="overview-dream">
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
-          className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-foreground/[0.045]"
-        >
-          <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} aria-hidden="true" />
-          <MoonStar className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <h2 className="text-[15px] font-extrabold tracking-tight">Memory Dream</h2>
-        </button>
-        {openProposals.length > 0 && (
-          <span className={statusChipClass("attention")} data-testid="overview-dream-open-count">
-            {openProposals.length}
-          </span>
-        )}
-        {activeDream?.completedAt && (
-          <span className="text-[12.5px] text-muted-foreground tabular-nums">
-            {formatBriefingAsOf(activeDream.completedAt)}
-            {behind ? " · tree changed" : ""}
-          </span>
-        )}
-        <button
-          type="button"
-          disabled={running || pages.length === 0}
-          onClick={() => runMutation.mutate()}
-          data-testid="overview-dream-run-button"
-          className={cn(actionClass({ variant: behind ? "primary" : "secondary", size: "sm" }), "ml-auto")}
-        >
-          {running ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="size-3.5" aria-hidden="true" />}
-          <span>{running ? "Dreaming…" : "Dream now"}</span>
-        </button>
-      </div>
+  const strip = (
+    <div className="flex min-w-0 flex-1 items-center gap-2.5 text-sm" data-testid="memory-dream-strip">
+      {!phone && (
+        <span className="inline-flex items-center gap-1.5 text-[17px] font-extrabold tracking-tight">
+          <MoonStar className="size-[17px]" aria-hidden="true" />
+          {DREAM_TITLE}
+        </span>
+      )}
+      {openProposals.length > 0 && (
+        <span className={statusChipClass("attention")} data-testid="overview-dream-open-count">
+          {openProposals.length}
+        </span>
+      )}
+      {activeDream?.completedAt && (
+        <span className="truncate text-[12.5px] text-muted-foreground tabular-nums">
+          {formatBriefingAsOf(activeDream.completedAt)}
+          {behind ? " · tree changed" : ""}
+        </span>
+      )}
+      <button
+        type="button"
+        disabled={running || pages.length === 0}
+        onClick={() => runMutation.mutate()}
+        data-testid="overview-dream-run-button"
+        className={cn(actionClass({ variant: "primary", size: "sm" }), "ml-auto shrink-0")}
+      >
+        {running ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="size-3.5" aria-hidden="true" />}
+        <span>{running ? "Dreaming…" : "Dream now"}</span>
+      </button>
+    </div>
+  );
 
-      {expanded && (
-        <div className="mt-3 flex flex-col gap-3">
+  return (
+    <div
+      className={cn(
+        "app-page-overview relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+        phone && "pb-[env(safe-area-inset-bottom)]",
+      )}
+      data-testid="overview-dream"
+    >
+      {!phone && (
+        <div className="app-page-band shrink-0 px-6 lg:px-12">
+          <header className="app-band-header mx-auto flex w-full max-w-[840px] items-center">{strip}</header>
+        </div>
+      )}
+      <div
+        className={phone
+          ? "min-h-0 min-w-0 flex-1 overflow-y-auto px-6"
+          : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 lg:px-12"}
+      >
+        <div className={cn("mx-auto flex w-full max-w-[840px] flex-col gap-4", phone ? "pt-1 pb-10" : "pt-5 pb-24")}>
+          {phone && <div className="flex min-h-10 items-center">{strip}</div>}
+
           {metrics && metrics.pageCount > 0 && <MetricPills metrics={metrics} />}
 
           {actionError && (
@@ -321,33 +420,6 @@ export function OverviewDreamSection({
                 >
                   {activeDream.report.lead}
                 </p>
-              )}
-
-              {activeDream.report.findings.length > 0 && (
-                <div className="flex flex-col gap-2" data-testid="overview-dream-findings">
-                  <h3 className="text-[12px] font-bold tracking-wide text-muted-foreground uppercase">Findings</h3>
-                  <ul className="flex flex-col divide-y divide-foreground/10">
-                    {activeDream.report.findings.map((finding) => {
-                      const badge = FINDING_LABELS[finding.kind];
-                      return (
-                        <li key={finding.id} className="py-2.5 first:pt-1 last:pb-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className={statusChipClass(badge.tone)}>{badge.label}</span>
-                            <span className="text-[14px] font-bold [overflow-wrap:anywhere]">{finding.title}</span>
-                          </div>
-                          <p className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-                            {finding.detail}
-                          </p>
-                          <DreamPageChips
-                            ids={finding.pages}
-                            titleById={titleById}
-                            onOpen={(pageId) => onOpenSection(pageId, null)}
-                          />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
               )}
 
               {openProposals.length > 0 && (
@@ -415,6 +487,33 @@ export function OverviewDreamSection({
                 </div>
               )}
 
+              {activeDream.report.findings.length > 0 && (
+                <div className="flex flex-col gap-2" data-testid="overview-dream-findings">
+                  <h3 className="text-[12px] font-bold tracking-wide text-muted-foreground uppercase">Findings</h3>
+                  <ul className="flex flex-col divide-y divide-foreground/10">
+                    {activeDream.report.findings.map((finding) => {
+                      const badge = FINDING_LABELS[finding.kind];
+                      return (
+                        <li key={finding.id} className="py-2.5 first:pt-1 last:pb-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={statusChipClass(badge.tone)}>{badge.label}</span>
+                            <span className="text-[14px] font-bold [overflow-wrap:anywhere]">{finding.title}</span>
+                          </div>
+                          <p className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                            {finding.detail}
+                          </p>
+                          <DreamPageChips
+                            ids={finding.pages}
+                            titleById={titleById}
+                            onOpen={(pageId) => onOpenSection(pageId, null)}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
               {resolvedProposals.length > 0 && (
                 <ul className="flex flex-col gap-1 text-[12.5px] text-muted-foreground" data-testid="overview-dream-resolved">
                   {resolvedProposals.map((proposal) => {
@@ -441,7 +540,7 @@ export function OverviewDreamSection({
             </>
           )}
         </div>
-      )}
-    </section>
+      </div>
+    </div>
   );
 }
