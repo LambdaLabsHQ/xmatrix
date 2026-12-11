@@ -35,9 +35,7 @@ import {
 } from "@/components/dashboard/document-heading-outline-model";
 import { useDocumentOutlineScrollSpy } from "@/components/dashboard/use-document-outline-scrollspy";
 import {
-  readStoredDesktopChannelDetailsOpen,
   scrollElementIntoContainerTop,
-  writeStoredDesktopChannelDetailsOpen,
 } from "@/components/dashboard/workspace-shell-helpers";
 import { PageDetailsDrawer } from "./page-details-drawer";
 import { InvocationInspectorProvider } from "@/components/dashboard/invocation-inspector-context";
@@ -322,16 +320,6 @@ function PagesView({
   const [mode, setMode] = useState<"page" | "history">("page");
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(() =>
-    typeof window !== "undefined" ? readStoredDesktopChannelDetailsOpen() : true,
-  );
-  const toggleDesktopDetails = useCallback(() => {
-    setDesktopDetailsOpen((open) => {
-      const next = !open;
-      writeStoredDesktopChannelDetailsOpen(next);
-      return next;
-    });
-  }, []);
   const [overlayDetailsOpen, setOverlayDetailsOpen] = useState(false);
   const [isDesktopDetailsViewport, setIsDesktopDetailsViewport] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -968,7 +956,7 @@ function PagesView({
   const outlineScrollSpyEnabled = Boolean(page)
     && mode === "page"
     && !(Boolean(activeConversationId) && !phone)
-    && ((!phone && isDesktopDetailsViewport && desktopDetailsOpen) || overlayDetailsOpen);
+    && ((!phone && isDesktopDetailsViewport) || overlayDetailsOpen);
   const { activeId: activePageOutlineId, notifyJumpToEntry: notifyPageOutlineJump } =
     useDocumentOutlineScrollSpy({
       entries: outlineScrollSpyEnabled ? pageOutlineEntries : [],
@@ -1608,21 +1596,14 @@ function PagesView({
     && previewRecentDiffRef.current.scrolled,
   );
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
-  const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
-  const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
+  const showPageDetailsDrawer = Boolean(page) && (canDockPageDetails || showPageDetailsOverlay);
   const currentPageTitle = page ? (named || page.title || "Page") : "Page";
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
   const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
 
   const previewCanEdit = canEdit || Boolean(document.data?.canEdit);
   const ensurePageDetailsForInspector = () => {
-    if (canDockPageDetails) {
-      if (!desktopDetailsOpen) {
-        setDesktopDetailsOpen(true);
-        writeStoredDesktopChannelDetailsOpen(true);
-      }
-      return;
-    }
+    if (canDockPageDetails) return;
     if (!overlayDetailsOpen) {
       inspectorOpenedOverlayRef.current = true;
       setOverlayDetailsOpen(true);
@@ -1667,8 +1648,6 @@ function PagesView({
             conversationCount={conversations.length}
             hasUnreadConversations={conversations.some((i) => i.unread > 0)}
             shareOpen={dialog === "share"}
-            docked={docked}
-            detailsExpanded={pageDetailsExpanded}
             backToLabel={backToLabel}
             historyBar={historyBar}
             onReturnToMessage={backTo ? () => onReturnToMessage!(backTo) : undefined}
@@ -1684,10 +1663,7 @@ function PagesView({
               setDialog((o) => (o === "share" ? null : "share"));
             }}
             onRequestDelete={() => setDialog("delete")}
-            onToggleDetails={() => {
-              if (canDockPageDetails) toggleDesktopDetails();
-              else setOverlayDetailsOpen((open) => !open);
-            }}
+            onOpenDetails={phone && !docked ? () => setOverlayDetailsOpen(true) : undefined}
           />
         </>
       }
@@ -1703,7 +1679,7 @@ function PagesView({
               </div>
             </aside>
           )}
-          {!page && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && !isVirtualPageId(selectedPageId) && (tree.isLoading || document.isLoading) && (
+          {!page && canDockPageDetails && Boolean(selectedPageId) && !isVirtualPageId(selectedPageId) && (tree.isLoading || document.isLoading) && (
             <ChannelDetailsSkeleton />
           )}
           {showPageDetailsDrawer && page && (
