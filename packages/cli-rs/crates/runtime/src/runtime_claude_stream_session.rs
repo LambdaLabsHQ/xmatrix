@@ -904,7 +904,7 @@ impl ClaudeStreamSession {
         Ok(None)
     }
 
-    async fn ensure_alive(&mut self) -> error::Result<()> {
+    pub(crate) async fn ensure_alive(&mut self) -> error::Result<()> {
         if self.alive.load(Ordering::SeqCst) && self.stdin.is_some() {
             return Ok(());
         }
