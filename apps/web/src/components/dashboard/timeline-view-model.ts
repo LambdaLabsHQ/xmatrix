@@ -226,6 +226,8 @@ export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
   connectorCalls?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
   connectorResults?: readonly Pick<TimelineItem, "id" | "messageId">[];
   ownedNornCards?: readonly Pick<TimelineItem, "id" | "messageId">[];
+  ownedGitHubSlips?: readonly import("./workspace-shell-message-model").GitHubSlipEntry[];
+  ownedConnectorGroups?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorCalls" | "connectorResults">[];
   attachedWorkTraces?: readonly Pick<TimelineItem, "id" | "messageId">[];
   attachedConnectorTraces?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
 };
@@ -258,6 +260,17 @@ export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
   for (const card of row.ownedNornCards ?? []) {
     add(card.id);
     add(card.messageId);
+  }
+  for (const slip of row.ownedGitHubSlips ?? []) {
+    if (slip.kind === "workflow_run") {
+      visitChild(slip.item);
+    } else {
+      for (const item of slip.items) visitChild(item);
+    }
+  }
+  for (const group of row.ownedConnectorGroups ?? []) {
+    visitChild(group);
+    for (const call of group.connectorCalls ?? []) visitChild(call);
   }
   return Array.from(keys);
 }

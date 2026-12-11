@@ -31,6 +31,8 @@ import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./at
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
 import { INLINE_COMMENT_SLOT_TAG, type SelectionHastNode } from "./collaborative-selection";
 import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
+import { FlowParagraphInlineEmbeds } from "./flow-inline-embeds";
+import { CONNECTOR_EMBED_SCHEME, parseConnectorEmbedHref } from "./flow-inline-embeds-model";
 import { MessagePicture } from "./inline-pictures";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { MediaLink } from "./media-player";
@@ -363,11 +365,11 @@ function renderHastNode(
           {renderHastChildren(node.children, options, true)}
         </CommentPassage>
       );
-      if (embeddedGitHubFiles.length === 0) return paragraph;
       return (
         <Fragment key={key}>
           {paragraph}
-          <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />
+          {embeddedGitHubFiles.length > 0 && <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />}
+          <FlowParagraphInlineEmbeds node={node} splitPart={splitPart} />
         </Fragment>
       );
     }
@@ -512,6 +514,17 @@ function renderHastNode(
             </a>
           );
         }
+      }
+      if (href.startsWith(CONNECTOR_EMBED_SCHEME) && parseConnectorEmbedHref(href)) {
+        return (
+          <span
+            key={key}
+            data-connector-embed-ref={parseConnectorEmbedHref(href) ?? undefined}
+            className="inline-flex items-center rounded-[5px] bg-foreground/[0.055] px-1.5 py-[0.5px] text-[0.92em] font-medium text-foreground/85"
+          >
+            {children}
+          </span>
+        );
       }
       const safeHref = isSafeRichTextHref(href) ? href : undefined;
       if (!safeHref) return <Fragment key={key}>{children}</Fragment>;

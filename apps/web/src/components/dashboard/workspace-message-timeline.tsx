@@ -1302,6 +1302,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
     if (matchedRow.connectorCalls?.length) expandAutoFoldGroup(matchedRow.id);
+    if (matchedRow.ownedConnectorGroups?.length) {
+      for (const group of matchedRow.ownedConnectorGroups) {
+        const calls = group.connectorCalls ?? [group];
+        if (calls.some((call) =>
+          call.messageId === messageId
+          || call.connectorResults?.some((receipt) => receipt.messageId === messageId))) {
+          expandAutoFoldGroup(group.id);
+        }
+      }
+    }
     cancelAutoFillPin();
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
@@ -2245,7 +2255,31 @@ export const MessageTimeline = memo(function MessageTimeline({
               ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined);
             return { settled, canStop: Boolean(liveMatch), ...(resolvedAddress ? { resolvedAddress } : {}) };
           })()}
-          prReviewStates={message.githubSlip ? prReviewStates : undefined}
+          prReviewStates={(message.githubSlip || message.ownedGitHubSlips?.length) ? prReviewStates : undefined}
+          renderConnectorGroup={message.ownedConnectorGroups?.length
+            ? (group) => {
+                const groupCalls = group.connectorCalls ?? [group];
+                const groupExpanded = expandedAutoFoldIds.has(group.id);
+                const groupJumpHighlighted = Boolean(
+                  highlightMessageId && groupCalls.some((call) =>
+                    call.messageId === highlightMessageId
+                    || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
+                );
+                return (
+                  <ConnectorCallsFoldRow
+                    message={group}
+                    calls={groupCalls}
+                    expanded={groupExpanded}
+                    compactLayout={compactLayout}
+                    inPageMargin={inPageMargin}
+                    insideFold
+                    isJumpHighlighted={groupJumpHighlighted}
+                    onToggle={toggleAutoFoldGroup}
+                    renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
+                  />
+                );
+              }
+            : undefined}
           liveEditActive={isLiveEditingRow}
           liveEditCaret={isLiveEditingRow ? activeLiveEdit?.caret : undefined}
           liveEditInitialBody={isLiveEditingRow ? activeLiveEdit?.initialBodyOverride : undefined}

@@ -38,6 +38,7 @@ export const MessageMemoryEmbeds = memo(function MessageMemoryEmbeds({
     >
       {visibleTargets.map((target) => {
         const hasReaders = Boolean(target.readers && target.readers.length > 0);
+        const resolvedActivity = target.activity ?? (hasReaders ? "read" : "referenced");
         return (
           <MemoryLiveBlockWindow
             key={target.key}
@@ -47,8 +48,10 @@ export const MessageMemoryEmbeds = memo(function MessageMemoryEmbeds({
             pageTitle={knownById?.get(target.pageId)}
             blockId={target.blockId}
             token={scope.token}
-            activity={hasReaders ? "read" : "referenced"}
+            activity={resolvedActivity}
             readers={hasReaders ? target.readers : undefined}
+            focusTexts={target.focusTexts}
+            activeCursors={target.activeCursors}
             collapsible
             hideWhenUnavailable
             onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(pageId, blockId ?? null, {

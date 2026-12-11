@@ -189,6 +189,16 @@ export function useTimelineMemoryEmbeds({
     return keys;
   }, [inlineMemoryEmbedsByMessage]);
 
+  const embeddedPageIdsByMessage = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const [messageId, targets] of inlineMemoryEmbedsByMessage) {
+      const ids = new Set<string>();
+      for (const target of targets) ids.add(target.pageId);
+      if (ids.size > 0) map.set(messageId, ids);
+    }
+    return map;
+  }, [inlineMemoryEmbedsByMessage]);
+
   const trailProjection = useMemo(() => {
     if (!channelId || inPageMargin) {
       return {
@@ -198,6 +208,9 @@ export function useTimelineMemoryEmbeds({
         trailCoveredPageIds: new Set<string>(),
         readersByTargetKey: new Map(),
         readersByPageId: new Map(),
+        updatedTargetKeys: new Set<string>(),
+        focusTextsByTargetKey: new Map<string, readonly string[]>(),
+        activeCursorsByTargetKey: new Map(),
       };
     }
     return projectMemoryCursorTrail({
@@ -208,9 +221,10 @@ export function useTimelineMemoryEmbeds({
       editedWholePageIds,
       editedPageIdsByMessage,
       embeddedSectionKeys,
+      embeddedPageIdsByMessage,
       pageTitleLookup,
     });
-  }, [channelId, confirmedPageIds, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
+  }, [channelId, confirmedPageIds, editedPageIdsByMessage, editedWholePageIds, embeddedPageIdsByMessage, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
 
   const attributedInlineMemoryEmbedsByMessage = useMemo(() => {
     if (inlineMemoryEmbedsByMessage.size === 0) return inlineMemoryEmbedsByMessage;
@@ -221,12 +235,30 @@ export function useTimelineMemoryEmbeds({
         targets.map((target) => {
           const readers = trailProjection.readersByTargetKey.get(target.key)
             ?? trailProjection.readersByPageId.get(target.pageId);
-          return readers && readers.length > 0 ? { ...target, readers } : target;
+          const isUpdated = trailProjection.updatedTargetKeys.has(target.key);
+          const focusTexts = trailProjection.focusTextsByTargetKey.get(target.key);
+          const activeCursors = trailProjection.activeCursorsByTargetKey.get(target.key);
+          return (readers && readers.length > 0) || isUpdated || (focusTexts && focusTexts.length > 0) || (activeCursors && activeCursors.length > 0)
+            ? {
+                ...target,
+                ...(isUpdated ? { activity: "updated" as const } : {}),
+                ...(readers && readers.length > 0 ? { readers } : {}),
+                ...(focusTexts && focusTexts.length > 0 ? { focusTexts } : {}),
+                ...(activeCursors && activeCursors.length > 0 ? { activeCursors } : {}),
+              }
+            : target;
         }),
       );
     }
     return enriched;
-  }, [inlineMemoryEmbedsByMessage, trailProjection.readersByPageId, trailProjection.readersByTargetKey]);
+  }, [
+    inlineMemoryEmbedsByMessage,
+    trailProjection.activeCursorsByTargetKey,
+    trailProjection.focusTextsByTargetKey,
+    trailProjection.readersByPageId,
+    trailProjection.readersByTargetKey,
+    trailProjection.updatedTargetKeys,
+  ]);
 
   const linkedMemoryAssignment = useMemo(() => {
     if (!channelId) {

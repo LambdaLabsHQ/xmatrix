@@ -147,6 +147,8 @@ shouldEagerlyResolveMessageAttachment,
 } from "./message-attachment-media-loader";
 import { BlockContextMenu,type BlockContextMenuPoint } from "./block-context-menu";
 import { FlowGitHubFileContext } from "./flow-github-file-embed";
+import { FlowInlineEmbedsProvider, FlowUnplacedEmbeddedCards, type FlowInlineEmbedsContextValue } from "./flow-inline-embeds";
+import { planMessageParagraphEmbeds } from "./flow-inline-embeds-model";
 import { carriesNornBlock, ExecutableBlockSurface, useChannelMessagePrograms } from "./message-program-flow";
 import {
 AttachmentMediaUnavailable,
@@ -364,6 +366,7 @@ export const MessageRow = memo(function MessageRow({
   turnContinued = false,
   stalledNoticeState,
   prReviewStates,
+  renderConnectorGroup,
   liveEditActive = false,
   liveEditCaret,
   liveEditInitialBody,
@@ -450,6 +453,7 @@ export const MessageRow = memo(function MessageRow({
     readonly resolvedAddress?: string;
   };
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
+  renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   liveEditActive?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
@@ -1721,6 +1725,49 @@ export const MessageRow = memo(function MessageRow({
     optimisticCrdtBody,
     recalled,
   ]);
+  const inlineEmbedLayout = useMemo(
+    () => (
+      !editing && !recalled && !hasCardBody && channel && message.messageId
+        ? planMessageParagraphEmbeds({
+            body: richMessageBody,
+            memoryEmbeds,
+            pageEdits,
+            ownedGitHubSlips: message.ownedGitHubSlips,
+            ownedConnectorGroups: message.ownedConnectorGroups,
+          })
+        : null
+    ),
+    [
+      channel,
+      editing,
+      hasCardBody,
+      memoryEmbeds,
+      message.messageId,
+      message.ownedConnectorGroups,
+      message.ownedGitHubSlips,
+      pageEdits,
+      recalled,
+      richMessageBody,
+    ],
+  );
+  const inlineEmbedsContextValue = useMemo<FlowInlineEmbedsContextValue | undefined>(
+    () => (
+      inlineEmbedLayout && inlineEmbedLayout.byParagraphOffset.size > 0 && channel && message.messageId
+        ? {
+            channelId: channel.id,
+            messageId: message.messageId,
+            layout: inlineEmbedLayout,
+            prReviewStates,
+            renderConnectorGroup,
+          }
+        : undefined
+    ),
+    [channel, inlineEmbedLayout, message.messageId, prReviewStates, renderConnectorGroup],
+  );
+  const footerPageEdits = inlineEmbedLayout ? inlineEmbedLayout.unplacedPageEdits : pageEdits;
+  const footerMemoryEmbeds = inlineEmbedLayout ? inlineEmbedLayout.unplacedMemoryEmbeds : memoryEmbeds;
+  const footerGitHubSlips = inlineEmbedLayout ? inlineEmbedLayout.unplacedGitHubSlips : message.ownedGitHubSlips;
+  const footerConnectorGroups = inlineEmbedLayout ? inlineEmbedLayout.unplacedConnectorGroups : message.ownedConnectorGroups;
   const renderedProseContent = (
     <MentionReadMessageScopeProvider scope={readScopeWithDeclarationActions}>
       <div
@@ -1728,6 +1775,7 @@ export const MessageRow = memo(function MessageRow({
         {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}
       >
         <FlowGitHubFileContext.Provider value={readGitHubFile}>
+        <FlowInlineEmbedsProvider value={inlineEmbedsContextValue}>
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
             <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
@@ -1745,6 +1793,7 @@ export const MessageRow = memo(function MessageRow({
             ) : null}
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
+        </FlowInlineEmbedsProvider>
         </FlowGitHubFileContext.Provider>
         {readInlineComments.portals}
       </div>
@@ -2185,8 +2234,16 @@ export const MessageRow = memo(function MessageRow({
             )}
           </div>
         )}
-        {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {memoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={memoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
+        {footerPageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={footerPageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {footerMemoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={footerMemoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
+        {!recalled && (footerGitHubSlips?.length || footerConnectorGroups?.length) ? (
+          <FlowUnplacedEmbeddedCards
+            githubSlips={footerGitHubSlips}
+            connectorGroups={footerConnectorGroups}
+            prReviewStates={prReviewStates}
+            renderConnectorGroup={renderConnectorGroup}
+          />
+        ) : null}
         {linkedMemory && !recalled && channel ? <FlowLinkedMemoryStrip bundle={linkedMemory} channelId={channel.id} messageId={message.messageId} canWriteFlow={isJoined} /> : null}
         {!recalled && proofSummary && !foldsDiscussionHead && (
           <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />

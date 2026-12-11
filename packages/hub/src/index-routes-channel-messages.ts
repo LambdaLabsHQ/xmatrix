@@ -55,6 +55,7 @@ import {
   channelMessageMoves,
   channelMessageResponse,
   channelMessageResult,
+  inferAgentRunWorkBlockId,
   scheduleChannelLiveDelivery,
   committedEditPostCommit,
   committedLiveRouting,
@@ -680,12 +681,19 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         false,
       );
       if (!placement.ok) return c.json({ error: placement.error, code: "invalid_placement_anchor" }, 400);
+      const effectiveUnderMessageId = placement.underMessageId === undefined && placement.afterMessageId === undefined && run.instanceId
+        ? await inferAgentRunWorkBlockId(c.env, {
+            channelId,
+            instanceId: run.instanceId,
+            principal: { kind: "agent", id: run.agentId, agentSpaceId: run.spaceId },
+          })
+        : placement.underMessageId;
       try {
         return c.json({ ok: true, ...await subscription.subscribe(c.env, {
           spaceId: run.spaceId, channelId, ownerUserId: run.ownerUserId, url: body.url,
           subscriberInstanceId: run.instanceId,
           commandId: productCommandId(c.req.raw, subscription.command),
-          ...(placement.underMessageId !== undefined ? { underMessageId: placement.underMessageId } : {}),
+          ...(effectiveUnderMessageId !== undefined ? { underMessageId: effectiveUnderMessageId } : {}),
           ...(placement.afterMessageId !== undefined ? { afterMessageId: placement.afterMessageId } : {}),
         }) });
       } catch (error) {

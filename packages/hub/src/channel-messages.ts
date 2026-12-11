@@ -1,6 +1,7 @@
 import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
 import {
   addressesInstance,
+  CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_ACTIVITY_PROVENANCE,
   diffBirthplaceSummonDelta,
   existingInstanceMentionScanner,
@@ -8,6 +9,7 @@ import {
   hasBirthplaceDeclarationCandidates,
   isChannelResidentInstance,
   messagePublicationEvidence,
+  parseConnectorInvocation,
   parseMessageInteraction,
   selectionLaunchConditions,
   summonMentions,
@@ -1904,6 +1906,79 @@ export async function channelMessageHistory(
   },
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageHistory(env, input, scope));
+}
+
+function recordObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+/**
+ * Pure selector picking the newest non-recalled prose work block authored by `instanceId`
+ * from a chronological (oldest-first) Channel history slice. Ignores channel activities,
+ * system facts, read-only connector traces, and pure standalone `@provider:action` commands.
+ */
+export function selectAgentRunWorkBlockId(
+  messages: readonly unknown[],
+  instanceId: string,
+): string | undefined {
+  const targetInstanceId = instanceId.trim();
+  if (!targetInstanceId) return undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = recordObject(messages[i]);
+    if (!msg) continue;
+    const messageId = typeof msg.messageId === "string" ? msg.messageId.trim() : "";
+    if (!messageId || msg.recalledAt) continue;
+    if (msg.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND) continue;
+    const from = recordObject(msg.from);
+    const senderSnapshot = recordObject(msg.senderSnapshot);
+    const msgInstanceId =
+      (typeof from?.instanceId === "string" && from.instanceId.trim())
+      || (typeof senderSnapshot?.instanceId === "string" && senderSnapshot.instanceId.trim())
+      || (typeof msg.senderInstanceId === "string" && msg.senderInstanceId.trim())
+      || "";
+    if (msgInstanceId !== targetInstanceId) continue;
+    const residual = recordObject(msg.messageResidual);
+    const appMetadata = recordObject(residual?.appMetadata);
+    if (appMetadata?.xmatrixConnectorResultVisibility !== undefined) continue;
+    if (appMetadata?.xmatrixProvenance === "system_fact" || appMetadata?.xmatrixActivity !== undefined) continue;
+    const body = typeof msg.body === "string" ? msg.body : "";
+    if (!body.trim()) continue;
+    const invocation = parseConnectorInvocation(body);
+    if (invocation && body.slice(invocation.end).trim().length === 0) continue;
+    return messageId;
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort server-side fallback resolving an Agent Run's latest active prose work block
+ * in `channelId` when a subscription or recorded connector read omits an explicit anchor.
+ */
+export async function inferAgentRunWorkBlockId(
+  env: Env,
+  input: {
+    channelId: string;
+    instanceId: string;
+    principal: AuthorityPrincipal;
+  },
+): Promise<string | undefined> {
+  if (!input.instanceId.trim()) return undefined;
+  try {
+    const history = await channelMessageHistory(env, {
+      channelId: input.channelId,
+      limit: 16,
+      senderKind: "agent",
+      order: "sequence",
+      principal: input.principal,
+    });
+    return Array.isArray(history.messages)
+      ? selectAgentRunWorkBlockId(history.messages, input.instanceId)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function channelMessageOutline(

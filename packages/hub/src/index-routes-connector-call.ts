@@ -13,6 +13,7 @@ import { ConnectorRemedy, ProviderRequestError } from "./connectors/http";
 import { appExecutionRetry } from "./apps";
 import { commandResult, publishCommandStatus } from "./connectors/command-support";
 import { getAppConnectorProvider } from "./app-connectors";
+import { inferAgentRunWorkBlockId } from "./channel-messages";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import type { ConnectorCommandInput } from "./connectors/provider";
 import type { Env } from "./types";
@@ -172,12 +173,35 @@ export async function recordedRead(env: Env, call: {
   const manifest = getAppConnectorProvider(provider.id)!;
   const input: ConnectorCommandInput = { env, channelId: call.channelId, actorUserId: call.ownerUserId,
     senderKind: call.sender.kind, senderId: call.sender.id, messageId: crypto.randomUUID(), body: call.command };
-  const appended = await dispatchProductMessageAppend(env, call.channelId, {
+  const inferredWorkBlockId = call.sender.kind === "agent" && call.agentRunProof?.instanceId
+    ? await inferAgentRunWorkBlockId(env, {
+        channelId: call.channelId,
+        instanceId: call.agentRunProof.instanceId,
+        principal: call.principal,
+      })
+    : undefined;
+  const baseAppend = {
     commandId: `connector-call:${input.messageId}`, messageId: input.messageId,
     channelId: call.channelId, body: call.command, principal: call.principal,
     ...(call.agentRunProof ? { agentRunProof: call.agentRunProof } : {}),
-    residual: { appMetadata: { xmatrixConnectorResultVisibility: call.visibility, xmatrixAgentContext: true } },
+  };
+  let appended = await dispatchProductMessageAppend(env, call.channelId, {
+    ...baseAppend,
+    ...(inferredWorkBlockId ? { underMessageId: inferredWorkBlockId } : {}),
+    residual: {
+      appMetadata: {
+        xmatrixConnectorResultVisibility: call.visibility,
+        xmatrixAgentContext: true,
+        ...(inferredWorkBlockId ? { subjectBlockId: inferredWorkBlockId } : {}),
+      },
+    },
   });
+  if (!appended.ok && inferredWorkBlockId && (appended.status === 400 || appended.status === 404 || appended.status === 409)) {
+    appended = await dispatchProductMessageAppend(env, call.channelId, {
+      ...baseAppend,
+      residual: { appMetadata: { xmatrixConnectorResultVisibility: call.visibility, xmatrixAgentContext: true } },
+    });
+  }
   if (!appended.ok) throw new ProviderRequestError(appended.status, "The call's Channel record could not be saved");
   const publish = async (status: "completed" | "failed" | "blocked", summary: string, masked = PRIVATE_CONNECTOR_RESULT) => {
     if (call.visibility === "private") await writeConnectorPrivateResult(env, {
