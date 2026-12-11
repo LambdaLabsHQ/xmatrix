@@ -4,7 +4,6 @@ import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
 import {
   analyzeSpaceDreamEntropy,
   buildSpaceDreamFlowPrompt,
-  buildSpaceDreamRequestId,
   countActiveDreamAgents,
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
@@ -251,8 +250,8 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.equal(merged.proposals[1]!.targetPageId, "p-empty");
   });
 
-  it("round-trips request IDs and computes deterministic tree hashes", async () => {
-    const reqId = buildSpaceDreamRequestId({ spaceId: "sp-1", dreamId: "dr-1" });
+  it("parses legacy request IDs and computes deterministic tree hashes", async () => {
+    const reqId = "space-dream:sp-1:dr-1:00000000-0000-0000-0000-000000000000";
     assert.deepEqual(spaceDreamRequest(reqId), { spaceId: "sp-1", dreamId: "dr-1" });
     assert.equal(spaceDreamRequest("memory-organizer:ch-1:sp-1:1:r1:00000000-0000-0000-0000-000000000000"), null);
 

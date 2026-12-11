@@ -53,13 +53,6 @@ export interface ParsedSpaceDreamRequest {
   readonly dreamId: string;
 }
 
-export function buildSpaceDreamRequestId(input: {
-  readonly spaceId: string;
-  readonly dreamId: string;
-}): string {
-  return `space-dream:${input.spaceId}:${input.dreamId}:${crypto.randomUUID()}`;
-}
-
 export function spaceDreamRequest(requestId: string): ParsedSpaceDreamRequest | null {
   const match = REQUEST_PATTERN.exec(requestId);
   if (!match) return null;

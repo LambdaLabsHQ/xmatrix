@@ -55,8 +55,6 @@ import { launchConversationAgent, openConversation } from "./system-conversation
 import { textTaskMachines } from "./text-task-machines";
 import type { Env } from "./types";
 
-export { buildSpaceDreamFlowPrompt, countActiveDreamAgents, formatDreamRunMessage, spaceDreamChannelId };
-
 const DREAM_INPUT_MAX_BYTES = 180 * 1024;
 const DUE_DREAM_SPACES_PER_PASS = 5;
 const DREAM_CHANNEL_MAX_EPOCHS = 10;
@@ -225,6 +223,21 @@ async function loadDreamContext(repo: PostgresPageRepository, spaceId: string, u
   return { pages, stored, readableIds, currentHash, entropy };
 }
 
+async function loadDreamFlowContext(
+  env: Env,
+  repo: PostgresPageRepository,
+  spaceId: string,
+  userId: string,
+  nowMs: number,
+) {
+  const channelId = await resolveActiveSpaceDreamChannelId(env, spaceId);
+  const [context, channelState] = await Promise.all([
+    loadDreamContext(repo, spaceId, userId, nowMs),
+    readDreamChannelState(env, spaceId, channelId, userId),
+  ]);
+  return { ...context, channelId, channelState };
+}
+
 /** Reads the Space's current Memory Dream status and Flow linkage, scoped to open readable pages. */
 export async function readSpaceDream(
   env: Env,
@@ -232,11 +245,8 @@ export async function readSpaceDream(
 ): Promise<SpaceDreamRead> {
   const repo = dreamPages(env);
   const nowMs = Date.now();
-  const channelId = await resolveActiveSpaceDreamChannelId(env, input.spaceId);
-  const [{ stored, readableIds, currentHash, entropy }, channelState] = await Promise.all([
-    loadDreamContext(repo, input.spaceId, input.userId, nowMs),
-    readDreamChannelState(env, input.spaceId, channelId, input.userId),
-  ]);
+  const { stored, readableIds, currentHash, entropy, channelId, channelState } =
+    await loadDreamFlowContext(env, repo, input.spaceId, input.userId, nowMs);
   const flowLink: SpaceDreamFlowLink = {
     channelId,
     channelExists: channelState.exists,
@@ -289,11 +299,8 @@ export async function triggerSpaceDream(
 ): Promise<{ readonly started: boolean; readonly read: SpaceDreamRead }> {
   const repo = dreamPages(env);
   const nowMs = input.nowMs ?? Date.now();
-  const channelId = await resolveActiveSpaceDreamChannelId(env, input.spaceId);
-  const [{ pages, stored, readableIds, currentHash, entropy }, channelState] = await Promise.all([
-    loadDreamContext(repo, input.spaceId, input.userId, nowMs),
-    readDreamChannelState(env, input.spaceId, channelId, input.userId),
-  ]);
+  const { pages, stored, readableIds, currentHash, entropy, channelId, channelState } =
+    await loadDreamFlowContext(env, repo, input.spaceId, input.userId, nowMs);
 
   const lastCompleted = stored.latest?.state === "done" ? stored.latest : stored.earlierDone;
   const recentlyLaunched = Boolean(
