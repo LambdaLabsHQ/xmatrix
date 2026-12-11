@@ -9,6 +9,7 @@ import { parse as parseYaml } from "yaml";
 import {
   buildServerBetaReceipt,
   createSiblingReleaseCommit,
+  inlineWebBuildEnv,
   orchestrateServerBetaDeploy,
   parseServerBetaScope,
   renderServerBetaConfigs,
@@ -17,7 +18,7 @@ import {
   serverBetaTagMessage,
   verifyCiLedgerForScope,
 } from "./server-beta-deploy.mjs";
-import { loadProfile, resolveProfile } from "./deploy-config.mjs";
+import { loadProfile, profileEnvironment, resolveProfile } from "./deploy-config.mjs";
 import { releaseCommitProblemAt } from "./release-commit.mjs";
 import { listReleaseTags } from "./release-version-order.mjs";
 import { verifyProductionDeploymentReceipt } from "./verify-production-deployment-receipt.mjs";
@@ -175,6 +176,22 @@ test("renderServerBetaConfigs resolves async production profile and stamps beta 
   assert.equal(webJson.vars.XMATRIX_WEB_BUILD_ID, SHA);
   assert.equal(webJson.vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v4.16.1-beta.434");
   assert.equal(webJson.vars.XMATRIX_RELEASE_VERSION, "4.16.1-beta.434");
+
+  const inlineEnv = inlineWebBuildEnv({
+    profile,
+    env: { ...env, SENTRY_DSN_WEB: "https://dsn.example/1", SENTRY_AUTH_TOKEN: "tok" },
+    skipWebChecks: true,
+  });
+  const canonical = profileEnvironment(profile, "web-beta");
+  for (const [key, value] of Object.entries(canonical)) {
+    assert.equal(inlineEnv[key], value, `inline Web build must match web-beta-prebuild SSOT for ${key}`);
+  }
+  assert.equal(inlineEnv.NEXT_PUBLIC_SITE_URL, "https://beta.xmatrix.page");
+  assert.equal(inlineEnv.NEXT_PUBLIC_SHARE_SITE_URL, "https://xmatrix.page");
+  assert.equal(inlineEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(inlineEnv.NEXT_PUBLIC_SENTRY_DSN, "https://dsn.example/1");
+  assert.equal(inlineEnv.XMATRIX_WEB_SOURCE_MAPS, "1");
+  assert.equal(inlineEnv.XMATRIX_NEXT_BUILD_SKIP_CHECKS, "1");
 });
 
 test("createSiblingReleaseCommit keeps beta tags off main's merged history and passes release-commit check", () => {
