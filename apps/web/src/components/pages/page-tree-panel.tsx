@@ -13,7 +13,6 @@ import { pageApi, pageChildren, type PageSummary, type PageTreeActivity, type Pa
 import { cn } from "@/lib/utils";
 import { PageListSkeleton } from "@/components/dashboard/view-skeletons";
 import { CountPill } from "@/components/dashboard/count-pill";
-import { Face } from "@/components/dashboard/face";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
@@ -169,8 +168,6 @@ function resultKindToneClass(kind: Extract<PageRowMetaDescriptor, { kind: "resul
 
 function PageRowMetaContent({ descriptor }: { descriptor: PageRowMetaDescriptor }): ReactNode {
   switch (descriptor.kind) {
-    case "editing":
-      return <strong className="font-[600]! text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">{descriptor.text}</strong>;
     case "discussion":
       return <>{descriptor.author}: <InlineRowPreview text={descriptor.preview} /></>;
     case "result":
@@ -183,7 +180,6 @@ function PageRowMetaContent({ descriptor }: { descriptor: PageRowMetaDescriptor 
       );
     case "summary":
       return <InlineRowPreview text={descriptor.text} />;
-    case "reading":
     case "edited":
     case "parent":
       return descriptor.text;
@@ -212,7 +208,7 @@ function MemoryViewToggle({
       onClick={() => onChange(nextMode)}
       className={cn(
         "inline-flex shrink-0 items-center justify-center border-0! bg-transparent! p-0! text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-foreground/[0.06]! hover:text-[var(--app-panel-ink,var(--foreground))]!",
-        compact ? "size-[22px] rounded-[5px]" : "size-7 -my-1 -mr-1.5 rounded-[6px]",
+        compact ? "size-[22px] -mr-1 rounded-[5px]" : "size-7 -my-1 -mr-1.5 rounded-[6px]",
       )}
     >
       <Icon className={compact ? "size-3.5" : "size-4"} aria-hidden="true" />
@@ -222,33 +218,23 @@ function MemoryViewToggle({
 
 const NOOP_TOGGLE = () => {};
 
-function PageRowAgentFaces({ agents, size, limit }: {
-  agents: readonly PageTreeAgent[];
-  size: "xs" | "sm";
-  limit: number;
-}) {
-  if (agents.length === 0) return null;
-  const unique = [...new Map(agents.map((a) => [a.name, a])).values()].slice(0, limit);
-  return (
-    <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
-      {unique.map((agent) => (
-        <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
-          status={agent.status} size={size} showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
-      ))}
-    </span>
-  );
-}
-
-function PageDiscussionCount({ open, unread }: { open: number; unread: number }) {
+function PageDiscussionCount({ open, unread, compact = false }: { open: number; unread: number; compact?: boolean }) {
   const label = `${open} open discussion${open === 1 ? "" : "s"}${unread > 0 ? `, ${unread} with unread replies` : ""}`;
   return unread > 0 ? (
-    <span className="app-page-row-discussions flex shrink-0 items-center px-0.5" data-testid="page-tree-discussions" aria-label={label}>
+    <span className={cn("app-page-row-discussions flex shrink-0 items-center", !compact && "px-0.5")} data-testid="page-tree-discussions" aria-label={label}>
       <CountPill count={open} title={label} />
     </span>
   ) : (
-    <span className="app-page-row-discussions app-page-row-discussions-read flex shrink-0 items-center gap-1 px-0.5 text-xs tabular-nums text-muted-foreground"
-      data-testid="page-tree-discussions" title={label} aria-label={label}>
-      <MessageSquare className="size-3.5" aria-hidden="true" />{open}
+    <span
+      className={cn(
+        "app-page-row-discussions app-page-row-discussions-read flex shrink-0 items-center tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!",
+        compact ? "gap-0.5 text-[11.3px]! leading-[16px]! font-[520]!" : "gap-1 px-0.5 text-xs! font-medium!",
+      )}
+      data-testid="page-tree-discussions"
+      title={label}
+      aria-label={label}
+    >
+      <MessageSquare className={compact ? "size-3" : "size-3.5"} aria-hidden="true" />{open}
     </span>
   );
 }
@@ -297,18 +283,17 @@ function PageListItem({
   showParentTag?: boolean;
   children?: ReactNode;
 }) {
-  const agents = activity?.agents.get(page.pageId) ?? [];
   const discussions = activity?.discussions.get(page.pageId);
   const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
-  const hasFreshActivity = unread > 0 || agents.some((a) => a.activity === "editing");
+  const hasUnread = unread > 0;
   const isLinkedPeer = Boolean(linkedPageIds?.has(page.pageId)) && page.pageId !== selectedPageId;
   const activityAt = pageActivityAt(page, discussions);
-  const metaDescriptor = describePageRowMeta(page, agents, discussions, { parentTitle });
-  const freshDot = hasFreshActivity ? (
+  const metaDescriptor = describePageRowMeta(page, discussions, { parentTitle });
+  const freshDot = hasUnread ? (
     <span
       data-testid="memory-updated-dot"
       aria-label="Recently updated"
-      title={unread > 0 ? `${unread} changes since you read this page` : "Recently updated"}
+      title={`${unread} changes since you read this page`}
       className="size-1.5 shrink-0 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
     />
   ) : null;
@@ -376,11 +361,19 @@ function PageListItem({
             </>
           ) : compact ? (
             <>
-              <span className="app-page-row-title-line flex min-w-0 items-center gap-1.5">
+              <span className="app-page-row-title-line relative flex min-w-0 items-center gap-1.5">
+                {hasUnread && (
+                  <span
+                    data-testid="memory-updated-dot"
+                    aria-hidden="true"
+                    title={`${unread} changes since you read this page`}
+                    className="pointer-events-none absolute top-1/2 -left-[15.5px] size-[5.5px] -translate-y-1/2 rounded-full bg-[var(--m-ink-attention,oklch(0.53_0.135_65))]"
+                  />
+                )}
                 <span
                   className={cn(
                     "app-page-row-title app-list-row-title min-w-0 truncate [font-family:var(--font-heading-family)]",
-                    hasFreshActivity && "font-[630]!",
+                    hasUnread && "font-[630]!",
                     page.pageId === selectedPageId && "font-[650]! text-[var(--app-panel-ink,var(--foreground))]!",
                     isLinkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!",
                   )}
@@ -396,18 +389,20 @@ function PageListItem({
                   <ArrowUpRight className="size-3 shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open flow" />
                 )}
                 {restrictedIcon}
-                <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1.5">
-                  {freshDot}
-                  <span className="[font-family:var(--font-heading-family)] text-[11.3px]! leading-[16px]! font-[540]! whitespace-nowrap tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!">
-                    {mobileChatTimeLabel(activityAt)}
-                  </span>
+                <span
+                  data-testid="memory-row-time"
+                  className="ml-auto shrink-0 pl-1.5 [font-family:var(--font-heading-family)] text-[11.3px]! leading-[16px]! font-[540]! whitespace-nowrap tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!"
+                >
+                  {mobileChatTimeLabel(activityAt)}
                 </span>
               </span>
               <span className="flex h-[17px] min-w-0 items-center gap-1.5">
                 <span className="app-list-row-meta min-w-0 flex-1 truncate">
                   <PageRowMetaContent descriptor={metaDescriptor} />
                 </span>
-                <PageRowAgentFaces agents={agents} size="xs" limit={2} />
+                {discussions && discussions.open > 0 && (
+                  <PageDiscussionCount open={discussions.open} unread={discussions.unread} compact />
+                )}
               </span>
             </>
           ) : (
@@ -428,13 +423,15 @@ function PageListItem({
                 <span className="app-list-row-meta min-w-0 flex-1 truncate">
                   <PageRowMetaContent descriptor={metaDescriptor} />
                 </span>
-                <PageRowAgentFaces agents={agents} size="sm" limit={3} />
+                {discussions && discussions.open > 0 && (
+                  <PageDiscussionCount open={discussions.open} unread={discussions.unread} />
+                )}
                 {unreadPill}
               </span>
             </>
           )}
         </button>
-        {discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
+        {compactOutline && discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
       </PageTreeRow>
       {children}
     </li>

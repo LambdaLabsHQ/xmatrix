@@ -223,9 +223,13 @@ for (const width of [1280, 393]) {
     await expect(row("Current").locator("strong")).toHaveText("Ready");
     await expect(row("Outdated")).toContainText("Edited");
     await expect(row("Missing")).toContainText("Edited");
-    await expect(row("Reading")).toContainText("codex:1 reading");
-    await expect(row("Editing")).toContainText("codex:1 editing · Status");
+    // Active agents do not render avatars or hijack Memory list subtitles with editing/reading strings.
+    await expect(row("Reading")).toContainText("Edited");
+    await expect(row("Editing")).toContainText("Ada: Check the release");
     await expect(row("Discussion")).toContainText("Ada: Check the release");
+    await expect(tree.getByTestId("page-tree-agents")).toHaveCount(0);
+    await expect(tree).not.toContainText("codex:1 reading");
+    await expect(tree).not.toContainText("codex:1 editing");
     await expect(tree).not.toContainText("Obsolete");
     await expect(tree).not.toContainText("Hidden by");
     if (width >= 768) {
@@ -290,12 +294,13 @@ test("a page is co-edited live and shows an Agent working on a section", async (
   await tree.getByTestId("memory-view-toggle").click();
   await tree.getByRole("button", { name: /^Company/u }).click();
   // A page's row counts its open discussions, in the count chip while one has replies not yet read;
-  // in the compact desktop Memory outline, live editing shows as a quiet brass dot instead of avatar/preview rows.
+  // active agents do not trigger Memory list avatars or unread dots (only unread revisions do).
   const counts = tree.getByTestId("page-tree-discussions");
   await expect(counts.filter({ has: browser.locator(".app-count-pill") }))
     .toHaveAccessibleName("2 open discussions, 1 with unread replies");
   await expect(counts.filter({ hasNot: browser.locator(".app-count-pill") })).toHaveAccessibleName("1 open discussion");
-  await expect(tree.getByTestId("memory-updated-dot")).toHaveCount(1);
+  await expect(tree.getByTestId("page-tree-agents")).toHaveCount(0);
+  await expect(tree.getByTestId("memory-updated-dot")).toHaveCount(0);
   await expect(tree.getByRole("button", { name: /^Relay/u })).toBeVisible();
   await expect(tree.getByRole("button", { name: /^Company/u })).toBeVisible();
   // The first page is open; count the sessions of the page we switch to.

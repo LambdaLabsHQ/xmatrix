@@ -670,7 +670,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
                   <button
                     type="button"
                     onClick={unifiedMarkAllDone.onClick}
-                    className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+                    className="border-0! bg-transparent! px-0 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
                   >
                     {unifiedMarkAllDone.label}
                   </button>
