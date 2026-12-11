@@ -462,37 +462,34 @@ test("a train planned while a client release runs ships the non-overlapping inte
   });
 });
 
-test("a planned train ships Hub and Web together, keeps slow clients open and wakes the train for them", async (t) => {
-  await eachInRepository(t, [{ name: "a Hub, Web and CLI request beside a CLI one" }], (_scenario, repo) => {
+test("a planned train ships fast server surfaces ahead of slow clients and wakes the train for them", async (t) => {
+  const cases = [
+    {
+      name: "Hub, Web and CLI beside CLI",
+      intents: [["50", ["hub", "web", "cli"]], ["60", ["cli"]]],
+      expectedScope: "hub,web",
+      expectedRefs: (tag) => [intentRef("50", ["cli"]), intentRef("60", ["cli"]), `refs/release-inflight/${tag}/50/hub+web`],
+    },
+    {
+      name: "Web beside iOS without Hub",
+      intents: [["50", ["web"]], ["60", ["ios"]]],
+      expectedScope: "web",
+      expectedRefs: (tag) => [intentRef("60", ["ios"]), `refs/release-inflight/${tag}/50/web`],
+    },
+  ];
+  await eachInRepository(t, cases, (scenario, repo) => {
     const source = repo.commitMain("service and client changes");
     repo.push();
-    repo.pushRefs(`${source}:${intentRef("50", ["hub", "web", "cli"])}`, `${source}:${intentRef("60", ["cli"])}`);
+    repo.pushRefs(...scenario.intents.map(([id, scope]) => `${source}:${intentRef(id, scope)}`));
     const result = repo.plan(source, `
       globalThis.fetch = async () => new Response(JSON.stringify({ workflow_runs: [] }));
     `);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, /^scope=hub,web$/mu);
+    assert.match(result.stdout, new RegExp(`^scope=${scenario.expectedScope}$`, "mu"));
     assert.match(result.stdout, /^betas_waiting=true$/mu);
     const tag = /^tag=(.+)$/mu.exec(result.stdout)[1];
     const refs = repo.remoteIntents().trim().split("\n").map((line) => line.split("\t")[1]).toSorted();
-    assert.deepEqual(refs, [intentRef("50", ["cli"]), intentRef("60", ["cli"]), `refs/release-inflight/${tag}/50/hub+web`].toSorted());
-  });
-});
-
-test("a planned train ships Web ahead of slow clients even without Hub, keeping slow clients open", async (t) => {
-  await eachInRepository(t, [{ name: "a Web request beside an iOS one" }], (_scenario, repo) => {
-    const source = repo.commitMain("web and ios changes");
-    repo.push();
-    repo.pushRefs(`${source}:${intentRef("50", ["web"])}`, `${source}:${intentRef("60", ["ios"])}`);
-    const result = repo.plan(source, `
-      globalThis.fetch = async () => new Response(JSON.stringify({ workflow_runs: [] }));
-    `);
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, /^scope=web$/mu);
-    assert.match(result.stdout, /^betas_waiting=true$/mu);
-    const tag = /^tag=(.+)$/mu.exec(result.stdout)[1];
-    const refs = repo.remoteIntents().trim().split("\n").map((line) => line.split("\t")[1]).toSorted();
-    assert.deepEqual(refs, [intentRef("60", ["ios"]), `refs/release-inflight/${tag}/50/web`].toSorted());
+    assert.deepEqual(refs, scenario.expectedRefs(tag).toSorted());
   });
 });
 
