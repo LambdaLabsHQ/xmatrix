@@ -95,6 +95,12 @@ test("PostgresBlockEvaluationTraceRepository settles stale running traces on new
     updated_at: "2026-12-09T21:18:30.000Z",
   });
   const db = {
+    openSession() {
+      return {
+        transaction: (...args) => db.transaction(...args),
+        close: async () => {},
+      };
+    },
     async transaction(_meta, fn) {
       const tx = {
         async query(spec) {
@@ -192,4 +198,89 @@ test("PostgresBlockEvaluationTraceRepository settles stale running traces on new
   assert.equal(settledOnIdle[0].evaluationId, "eval-new");
   assert.equal(settledOnIdle[0].status, "settled");
   assert.equal(settledOnIdle[0].turns[0].inProgress, undefined);
+});
+
+test("XMATRIX-HUB-G0: PostgresBlockEvaluationTraceRepository replays upsert and settle once on a fresh session after 55P03 lock timeout", async () => {
+  for (const kind of ["upsert", "settle"]) {
+    let sessionsOpened = 0;
+    let sessionsClosed = 0;
+    let attempts = 0;
+    const db = {
+      openSession() {
+        sessionsOpened++;
+        return {
+          async transaction(_meta, fn) {
+            attempts++;
+            if (attempts === 1) {
+              throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+            }
+            const tx = {
+              async query(spec) {
+                if (spec.name.includes("capability") || spec.text.includes("authorized_channel")) {
+                  return [{ authorized: true }];
+                }
+                if (spec.name === "block_evaluation_trace_select_other_running_v1" || spec.name === "block_evaluation_trace_select_running_v1") {
+                  return [];
+                }
+                if (spec.name === "block_evaluation_trace_select_for_update_v1") {
+                  return [];
+                }
+                if (spec.name === "block_evaluation_trace_upsert_v1") {
+                  const [
+                    space_id, channel_id, evaluation_id, subject_block_id,
+                    actor_instance_id, actor_name, status, turnsJson,
+                    total_duration_ms, action_count, added_lines, removed_lines,
+                    created_at, updated_at,
+                  ] = spec.values;
+                  return [{
+                    space_id, channel_id, evaluation_id, subject_block_id,
+                    actor_instance_id, actor_name, status, turns_json: JSON.parse(turnsJson),
+                    total_duration_ms, action_count, added_lines, removed_lines,
+                    created_at, updated_at,
+                  }];
+                }
+                throw new Error(`unexpected query: ${spec.name}`);
+              },
+            };
+            return fn(tx);
+          },
+          async close() {
+            sessionsClosed++;
+          },
+        };
+      },
+    };
+    const repo = new PostgresBlockEvaluationTraceRepository(db);
+    if (kind === "upsert") {
+      const result = await repo.upsert({
+        requestId: "req-g0-upsert",
+        spaceId: "sp-1",
+        channelId: "ch-1",
+        evaluationId: "eval-g0",
+        actorInstanceId: "ch-1:3",
+        actorName: "antigravity:3",
+        principal: { kind: "agent", id: "ch-1:3" },
+        now: "2026-12-11T13:39:16.000Z",
+        turn: {
+          turnId: "t-1",
+          startedAt: "2026-12-11T13:39:14.000Z",
+          endedAt: "2026-12-11T13:39:16.000Z",
+          steps: [{ tool: "Read", at: "2026-12-11T13:39:15.000Z" }],
+        },
+      });
+      assert.equal(result.trace.evaluationId, "eval-g0");
+    } else {
+      const result = await repo.settleRunningForInstance({
+        requestId: "req-g0-settle",
+        spaceId: "sp-1",
+        channelId: "ch-1",
+        actorInstanceId: "ch-1:3",
+        principal: { kind: "agent", id: "ch-1:3" },
+      });
+      assert.deepEqual(result, []);
+    }
+    assert.equal(attempts, 2, `${kind} should retry once after 55P03`);
+    assert.equal(sessionsOpened, 2, `${kind} should open a fresh session per attempt`);
+    assert.equal(sessionsClosed, 2, `${kind} should close every opened session`);
+  }
 });
