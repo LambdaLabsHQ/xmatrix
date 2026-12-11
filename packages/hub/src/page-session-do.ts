@@ -440,7 +440,15 @@ export class RelayPageSession extends DurableObject<Env> {
         const persisted = await this.ctx.storage.get<PageSessionState>("state");
         this.persistedDocChunkCount = persisted?.docChunkCount ?? 0;
         this.persistedBaseBodyChunkCount = persisted?.baseBodyChunkCount ?? 0;
-        const loader = first?.principal ?? principal;
+        const persistedEditor = persisted?.editors?.length
+          ? persisted.editors[persisted.editors.length - 1]?.principal
+          : undefined;
+        // Phase 3: With 0 sockets connected (e.g. `onAlarm()` or `/internal/block-shard-sync`
+        // after hibernation), fall back to the persisted editor principal (or system rehydration
+        // sentinel when persisted state already holds `base` + `update`) so uncommitted human
+        // edits are never stranded in storage!
+        const loader = first?.principal ?? principal ?? persistedEditor
+          ?? (persisted ? { kind: "user" as const, id: "system:page-session-rehydrate", label: "system" } : undefined);
         if (loader && (persisted || sockets.length)) await this.session.ensureLoaded(loader, persisted ?? null);
         for (const socket of sockets) {
           const attachment = socket.deserializeAttachment() as Attachment | null;
@@ -727,6 +735,7 @@ export class RelayPageSession extends DurableObject<Env> {
       socket.close(1003, "Invalid page session frame");
       return;
     }
+    this.later(this.session.flushPersist());
     if (this.session.hasPendingEdits) await this.scheduleAlarm(COMMIT_IDLE_MS);
   }
 
@@ -941,12 +950,20 @@ export class RelayPageSession extends DurableObject<Env> {
    * storage, so a client that reconnects later with its own replica merges
    * into the same document instead of a fresh copy of the same text.
    */
-  private async settle(): Promise<void> {
+  private async settle(options?: { skipCommit?: boolean }): Promise<void> {
     if (this.ctx.getWebSockets().length) return;
-    await this.commitPending();
+    if (!options?.skipCommit) {
+      await this.commitPending();
+    }
     // A Hub that used to end co-writing when people left may still have that alarm stored.
     await this.ctx.storage.delete("peopleLeft");
-    if (!this.session.hasPendingEdits && !(await this.ctx.storage.get("programsDue"))) await this.ctx.storage.deleteAlarm();
+    if (this.session.hasPendingEdits) {
+      // Phase 3: Cloudflare DO alarms are one-shot; if a transient Postgres error left edits
+      // pending with 0 sockets connected, arm a bounded retry alarm instead of stranding them!
+      await this.scheduleAlarm(15_000);
+      return;
+    }
+    if (!(await this.ctx.storage.get("programsDue"))) await this.ctx.storage.deleteAlarm();
   }
 
   /**
@@ -1015,38 +1032,41 @@ export class RelayPageSession extends DurableObject<Env> {
     await this.ctx.storage.delete("peopleLeft");
     // Access changes reach open connections: re-authorize each distinct principal.
     // Access is the read check without the page's text, which a verdict never needs.
-    const repository = pages(this.env);
-    const verdicts = new Map<string, { canRead: boolean; canEdit: boolean }>();
-    for (const socket of this.ctx.getWebSockets()) {
-      const attachment = socket.deserializeAttachment() as Attachment | null;
-      if (!attachment) continue;
-      const key = `${attachment.principal.kind}:${attachment.principal.id}:${attachment.principal.runProof?.runId ?? ""}`;
-      if (!verdicts.has(key)) {
-        try {
-          const { canEdit } = await repository.access({ requestId: crypto.randomUUID(), spaceId: attachment.spaceId,
-            pageId: attachment.pageId, principal: pagePrincipalFromSession(attachment.principal) });
-          verdicts.set(key, { canRead: true, canEdit });
-        } catch (error) {
-          if (!(error instanceof PageControlError) || error.status >= 500) continue;
-          verdicts.set(key, { canRead: false, canEdit: false });
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length > 0) {
+      const repository = pages(this.env);
+      const verdicts = new Map<string, { canRead: boolean; canEdit: boolean }>();
+      for (const socket of sockets) {
+        const attachment = socket.deserializeAttachment() as Attachment | null;
+        if (!attachment) continue;
+        const key = `${attachment.principal.kind}:${attachment.principal.id}:${attachment.principal.runProof?.runId ?? ""}`;
+        if (!verdicts.has(key)) {
+          try {
+            const { canEdit } = await repository.access({ requestId: crypto.randomUUID(), spaceId: attachment.spaceId,
+              pageId: attachment.pageId, principal: pagePrincipalFromSession(attachment.principal) });
+            verdicts.set(key, { canRead: true, canEdit });
+          } catch (error) {
+            if (!(error instanceof PageControlError) || error.status >= 500) continue;
+            verdicts.set(key, { canRead: false, canEdit: false });
+          }
         }
-      }
-      const verdict = verdicts.get(key);
-      if (!verdict) continue;
-      if (!verdict.canRead) {
-        try { socket.send(encodeNotice({ type: "access", canRead: false })); } catch { /* closed */ }
-        socket.close(4003, "Page access revoked");
-        this.session.disconnect(attachment.connectionId);
-        continue;
-      }
-      if (verdict.canEdit !== attachment.canEdit) {
-        socket.serializeAttachment({ ...attachment, canEdit: verdict.canEdit });
-        this.session.setCanEdit(attachment.connectionId, verdict.canEdit);
+        const verdict = verdicts.get(key);
+        if (!verdict) continue;
+        if (!verdict.canRead) {
+          try { socket.send(encodeNotice({ type: "access", canRead: false })); } catch { /* closed */ }
+          socket.close(4003, "Page access revoked");
+          this.session.disconnect(attachment.connectionId);
+          continue;
+        }
+        if (verdict.canEdit !== attachment.canEdit) {
+          socket.serializeAttachment({ ...attachment, canEdit: verdict.canEdit });
+          this.session.setCanEdit(attachment.connectionId, verdict.canEdit);
+        }
       }
     }
     // The fired alarm is spent; one set above for co-writing that waits to end may come sooner.
     if (this.ctx.getWebSockets().length) await this.scheduleAlarm(REVALIDATE_MS);
-    else await this.settle();
+    else await this.settle({ skipCommit: true });
   }
 }
 

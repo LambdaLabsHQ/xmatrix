@@ -480,6 +480,7 @@ test("a session stored mid-typing by an earlier version puts the rest of the com
   const at = "Shipped".length;
   h.session.doc.transact(() => paragraph.delete(at, " to every Space".length), "server");
   ann.text.insert(ann.text.toString().indexOf("none"), "human note, ");
+  await h.session.flushPersist();
   const state = { runs: [{ at: Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(paragraph, at, -1)),
     words: [" ", "to", " ", "every", " ", "Space"].map((text) => ({ text, attrs: {} })), block: "status" }] };
   const interrupted = { ...h.persisted.at(-1), typing: [{ clientId: 1234567, state }] };
@@ -1183,6 +1184,186 @@ test("commit refuses when UTF-8 bytes exceed the 16 MiB safety ceiling even if s
   assert.equal(await h.session.commit(), null);
   assert.equal(h.commits.length, 0, "authority must not see a body above the safety ceiling");
   assert.ok(h.notices.some((n) => n.type === "error" && n.code === "page_body_too_large"));
+});
+
+test("0-socket DO alarm rehydrates persisted pending human edits and schedules retry alarm on transient commit failure", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+  ann.text.insert(HEAD.indexOf("none") + "none".length, " + offline human save");
+  await h.session.flushPersist();
+  const persistedState = h.persisted.at(-1);
+  assert.ok(persistedState);
+
+  let failFirstCommit = true;
+  const freshCommits = [];
+  const freshPorts = {
+    ...h.ports,
+    commit: async (principal, input) => {
+      if (failFirstCommit) {
+        failFirstCommit = false;
+        throw new Error("simulated transient postgres outage");
+      }
+      freshCommits.push({ principal: principal.id, body: input.body });
+      return h.ports.commit(principal, input);
+    },
+  };
+  const freshSession = new PageSession(freshPorts);
+  cleanups.push(() => freshSession.destroy());
+
+  const data = new Map([
+    ["identity", { spaceId: "space", pageId: "page" }],
+    ["state", persistedState],
+  ]);
+  let scheduledAlarm = null;
+  const doObj = Object.create(RelayPageSession.prototype);
+  Object.assign(doObj, {
+    session: freshSession,
+    tickets: new Map(),
+    spaceId: null,
+    pageId: null,
+    rehydrated: null,
+    persistedDocChunkCount: 0,
+    persistedBaseBodyChunkCount: 0,
+    env: {},
+    ctx: {
+      getWebSockets: () => [],
+      waitUntil: () => {},
+      storage: {
+        get: async (key) => data.get(key),
+        put: async (...args) => {
+          if (args.length === 2) data.set(args[0], args[1]);
+          else for (const [k, v] of Object.entries(args[0])) data.set(k, v);
+        },
+        delete: async (key) => data.delete(key),
+        getAlarm: async () => scheduledAlarm,
+        setAlarm: async (value) => { scheduledAlarm = value; },
+        deleteAlarm: async () => { scheduledAlarm = null; },
+        deleteAll: async () => data.clear(),
+      },
+    },
+  });
+
+  // First alarm with 0 sockets: rehydrates from persisted state, commit fails transiently -> schedules retry alarm & keeps state.
+  await doObj.alarm();
+  assert.equal(freshSession.loaded, true, "0-socket alarm must rehydrate persisted session");
+  assert.equal(freshSession.hasPendingEdits, true, "failed commit must keep pending human edits");
+  assert.ok(typeof scheduledAlarm === "number" && scheduledAlarm > Date.now(), "retry alarm must be scheduled");
+  assert.equal(data.has("state"), true, "DO storage must not be wiped while edits remain pending");
+
+  // Second alarm: retries and commits cleanly under the original human author.
+  scheduledAlarm = null;
+  await doObj.alarm();
+  assert.equal(freshCommits.length, 1);
+  assert.equal(freshCommits[0].principal, "ann");
+  assert.ok(freshCommits[0].body.includes("none + offline human save"));
+  assert.equal(freshSession.hasPendingEdits, false);
+});
+
+test("commitNow conflict recovery does not corrupt base when retry commit fails transiently", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+  ann.text.insert(ann.text.toString().indexOf("none") + "none".length, " + local draft");
+  await h.session.flushPersist();
+
+  // Move PG head externally to revision 2, then fail the retry commit transiently once.
+  const externalHeadBody = HEAD.replace("In progress", "External rev 2");
+  h.moveHead(externalHeadBody);
+  let failRetryOnce = true;
+  const origCommit = h.ports.commit;
+  h.ports.commit = async (principal, input) => {
+    if (input.baseRevision === 2 && failRetryOnce) {
+      failRetryOnce = false;
+      throw new Error("transient pg timeout on retry");
+    }
+    return origCommit(principal, input);
+  };
+
+  await assert.rejects(() => h.session.commit(), /transient pg timeout on retry/u);
+  assert.equal(h.session.headRevision, 1, "base revision must remain at rev 1 until retry commit actually succeeds");
+  assert.equal(h.session.hasPendingEdits, true, "pending edits must remain uncommitted");
+  assert.ok(h.session.markdown().includes("none + local draft"), "local human draft must remain intact");
+
+  // Next commit retries conflict recovery cleanly and commits both external rev 2 and local draft.
+  await h.session.commit();
+  assert.equal(h.commits.at(-1).body.includes("External rev 2"), true);
+  assert.equal(h.commits.at(-1).body.includes("none + local draft"), true);
+});
+
+test("submitEdit head-catchup preserves uncommitted live human edits even on overlapping text", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+
+  // Move PG head externally on the exact same line ("In progress" -> "External moved head"),
+  // and while loadHead is in flight during submitEdit, the human types an overlapping edit in the live Y.Doc.
+  const externalHeadBody = HEAD.replace("In progress", "External moved head");
+  h.moveHead(externalHeadBody);
+  const origLoadHead = h.ports.loadHead;
+  let injectedHumanEdit = false;
+  h.ports.loadHead = async (principal) => {
+    if (!injectedHumanEdit) {
+      injectedHumanEdit = true;
+      const statusIdx = ann.text.toString().indexOf("In progress");
+      ann.text.delete(statusIdx, "In progress".length);
+      ann.text.insert(statusIdx, "Human local rewrite");
+    }
+    return origLoadHead(principal);
+  };
+
+  // Agent submits an edit targeting a different section ("Notes"), forcing submitEdit to catch up to rev 2 first.
+  await h.session.submitEdit(agent, {
+    baseRevision: 2,
+    body: externalHeadBody.replace("none", "Agent note"),
+    conversationIds: ["conv-1"],
+  });
+  assert.ok(
+    h.session.markdown().includes("Human local rewrite"),
+    "submitEdit head-catchup must never wipe uncommitted overlapping live human edits",
+  );
+  assert.ok(h.session.markdown().includes("Agent note"));
+});
+
+test("coalesced persist serializes concurrent updates without losing dirty state on storage failure", async () => {
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  let failOnce = false;
+  const persistedBodies = [];
+  const h = harness();
+  const origPersist = h.ports.persist;
+  h.ports.persist = async (state, shardDelta, docChunks, baseBodyChunks) => {
+    inFlight++;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    try {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient storage write failure");
+      }
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, state.update);
+      persistedBodies.push(pageFragmentMarkdown(doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT)));
+      doc.destroy();
+      return await origPersist(state, shardDelta, docChunks, baseBodyChunks);
+    } finally {
+      inFlight--;
+    }
+  };
+
+  const ann = await annConnected(h);
+  failOnce = true;
+  const insertAtEndOfNotes = (suffix) => {
+    const cur = ann.text.toString();
+    ann.text.insert(cur.lastIndexOf("\n"), suffix);
+  };
+  insertAtEndOfNotes(" A");
+  insertAtEndOfNotes(" B");
+  insertAtEndOfNotes(" C");
+  await h.session.flushPersist();
+  assert.equal(maxConcurrent, 1, "concurrent doc updates must serialize DO storage writes");
+
+  // Trigger another update after the first transient failure and ensure latest state persists cleanly.
+  insertAtEndOfNotes(" D");
+  await h.session.flushPersist();
+  assert.ok(persistedBodies.at(-1)?.includes("none A B C D"), "latest state must persist after transient storage error");
 });
 
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));

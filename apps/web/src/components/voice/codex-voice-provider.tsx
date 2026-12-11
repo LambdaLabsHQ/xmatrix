@@ -1073,10 +1073,17 @@ export function CodexVoiceProvider({
           if (!activeToken) throw new Error("Voice session is no longer authenticated.");
           return sendVoiceMessageToChannel({ channelId, body, token: activeToken, launch });
         },
-        patchMessage: async ({ channelId, messageId, body }) => {
+        patchMessage: async ({ channelId, messageId, body, baseBody, expectedEntityVersion }) => {
           const activeToken = liveRef.current.token;
           if (!activeToken) return;
-          await patchVoiceChannelMessage({ channelId, messageId, body, token: activeToken });
+          return patchVoiceChannelMessage({
+            channelId,
+            messageId,
+            body,
+            ...(baseBody !== undefined ? { baseBody } : {}),
+            ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+            token: activeToken,
+          });
         },
         fetchHistory: async (channelId, limit, signal) => {
           const activeToken = liveRef.current.token;

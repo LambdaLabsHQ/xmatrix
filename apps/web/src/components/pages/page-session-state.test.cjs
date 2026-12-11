@@ -98,3 +98,27 @@ test("Law 5: projectPageViewport classifies active suggestion mark relative to v
   const inactive = projectPageViewport({ ...base, active: false, anchorTops: new Map([["suggestion", 240]]) });
   assert.equal(inactive.suggestionMark, null);
 });
+
+test("Law 6: parked offline session with hasSyncedOnce stays in live editor mode, and session-reset surfaces an explicit notice", () => {
+  const parkedOffline = initialPageSession(false, {
+    synced: false,
+    hasSyncedOnce: true,
+    connected: false,
+    canEdit: true,
+    headRevision: 12,
+  });
+  assert.equal(parkedOffline.synced, true, "reopening a previously synced offline session must not hide the live editor behind stale static HTML");
+  assert.equal(parkedOffline.connected, false);
+  assert.equal(parkedOffline.headRevision, 12);
+
+  const edited = stepPageSession(parkedOffline, { type: "local-edit" }, false);
+  assert.equal(edited.offline, true);
+  const reset = stepPageSession(edited, { type: "session-reset", reason: "crdt_lineage_mismatch" });
+  assert.equal(reset.connected, false);
+  assert.equal(reset.offline, true);
+  assert.match(reset.notice, /Document sync reset/u);
+
+  const recovered = stepPageSession(reset, { type: "synced" });
+  assert.equal(recovered.synced, true);
+  assert.equal(recovered.notice, null);
+});

@@ -523,7 +523,13 @@ function PagesView({
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const hasToken = Boolean(token);
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
   useEffect(() => { if (token) session?.setToken(token); }, [session, token]);
+  useEffect(() => {
+    if (!session || !userId) return;
+    session.updateUser({ id: userId, name: userName, color: pageAuthorColor({ kind: "user", id: userId }) });
+  }, [session, userId, userName]);
 
   useEffect(() => {
     if (!spaceId || !pageId || !userId || !hasToken) return;
@@ -545,7 +551,7 @@ function PagesView({
     };
     const mountSession = () => {
       if (disposed) return;
-      const sessionUser = { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) };
+      const sessionUser = { ...(userId ? { id: userId } : {}), name: userNameRef.current, color: pageAuthorColor({ kind: "user", id: userId }) };
       const live = documentSessionPool
         ? documentSessionPool.pool.acquire({
             spaceId,
@@ -585,7 +591,7 @@ function PagesView({
       setSessionState(initialPageSession(false));
       setChangesOpen(false);
     };
-  }, [spaceId, pageId, hasToken, userId, userName, queryClient, setNotice, documentSessionPool]);
+  }, [spaceId, pageId, hasToken, userId, queryClient, setNotice, documentSessionPool]);
 
   const [editorBlocks, setEditorBlocks] = useState<{ session: PageLiveSession; blocks: PageDocBlock[] } | null>(null);
   const blocks = useMemo(() => (editorBlocks && editorBlocks.session === session ? editorBlocks.blocks : []), [editorBlocks, session]);
@@ -661,8 +667,7 @@ function PagesView({
     enabled: Boolean(spaceId && pageId && token),
     refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
     queryFn: ({ signal }) => pageApi.comments(spaceId!, pageId!, token, false, signal)
-      .then((result) => (Array.isArray(result?.comments) ? result.comments : []))
-      .catch(() => [] as PageComment[]),
+      .then((result) => (Array.isArray(result?.comments) ? result.comments : [])),
   });
   const pageComments = useMemo(() => pageCommentsQuery.data ?? [], [pageCommentsQuery.data]);
   const [promotingCommentIds, setPromotingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -1187,6 +1192,7 @@ function PagesView({
       void pageCommentsQuery.refetch();
     } catch (cause) {
       setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      throw cause;
     }
   };
 
