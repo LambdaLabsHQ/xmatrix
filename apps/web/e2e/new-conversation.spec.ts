@@ -1,7 +1,7 @@
 import { expectDraft } from "./composer-draft";
 import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, routeHumanSocket, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
+import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelIds, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
 // A new conversation is an empty conversation with the usual composer: + or Ctrl+N, type, send.
 test.describe("on a desktop", () => {
@@ -373,6 +373,63 @@ test("a new conversation opens at once, its first message pending while the Hub 
   await releaseFixture(page, "conversation-create");
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
     .toEqual([expect.objectContaining({ body: "@auto check the deploy" })]);
+});
+
+test("retrying an unconfirmed opening save preserves later typing in the same block", async ({ page }) => {
+  const firstBody = "打开文档时查看更改";
+  const editedBody = `${firstBody}，按最近修改排序`;
+  const messageId = "opening-retry";
+  await setupSeamlessNewConversation(page, { firstBody, editedBody, messageId, delayMs: 0 });
+  const append = new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u");
+  await fixtureJson(page, "opening-send-first", append, { error: "Opening send was interrupted" },
+    { method: "POST", status: 409 });
+
+  const composer = await startNewConversation(page);
+  const editor = composer.getByLabel("What should happen");
+  await editor.fill(firstBody);
+  await expect(composer.getByText(/retry the first save/u)).toBeVisible();
+  await expect(editor).toContainText(firstBody);
+  await fixtureJson(page, "opening-send-retry", append, {
+    message: { messageId, channelId: "echoed", body: firstBody, sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: "2026-07-01T00:00:00.000Z" },
+  }, { method: "POST", echoChannelId: true });
+  await editor.press("End");
+  await page.keyboard.insertText("，按最近修改排序");
+  await expect(editor).toContainText(editedBody);
+  await editor.press("ControlOrMeta+Enter");
+
+  const liveEdit = page.locator(`[data-live-block-editor="edit"][data-live-block-id="${messageId}"]`);
+  await expect(liveEdit).toContainText(editedBody);
+  const first = await fixtureRequestBodies(page, "opening-send-first");
+  expect(first).toEqual([expect.objectContaining({ body: firstBody, clientMessageId: expect.any(String) })]);
+  expect(await fixtureRequestBodies(page, "opening-send-retry")).toEqual([
+    expect.objectContaining({ body: firstBody, clientMessageId: first[0]!.clientMessageId }),
+  ]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-first-message-edit")).at(-1))
+    .toEqual(expect.objectContaining({ body: editedBody }));
+});
+
+test("a lost create receipt keeps the opening text and appends it to the original channel", async ({ page }) => {
+  const body = "打开文档时显示最近的更改";
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureChannelCreate(page, "opening-create", { ...E2E_CHANNEL, name: body }, { loseFirstReceipt: true });
+  await fixtureJson(page, "opening-send", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"), {
+    message: { messageId: "opening-block", channelId: "echoed", sequence: 1, entityVersion: 1,
+      body, from: E2E_USER_SENDER, sentAt: "2026-07-01T00:00:00.000Z" },
+  }, { method: "POST", echoChannelId: true });
+
+  const composer = await startNewConversation(page);
+  await composer.getByLabel("What should happen").fill(body);
+  await page.keyboard.press("ControlOrMeta+Enter");
+
+  await expect.poll(() => fixtureRequestBodies(page, "opening-send")).toEqual([
+    expect.objectContaining({ body }),
+  ]);
+  const creates = await fixtureCreatedChannelIds(page, "opening-create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1]).toBe(creates[0]);
+  await expect(page).toHaveURL(new RegExp(`--${creates[0]}$`, "u"));
+  await expect(page.locator(".app-message-timeline")).toContainText(body);
 });
 
 test("an open draft gives way to every other rail destination and does not come back", async ({ page }) => {

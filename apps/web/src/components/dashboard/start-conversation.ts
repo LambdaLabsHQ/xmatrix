@@ -1,9 +1,10 @@
 import {
   CHANNEL_CREATE_KEY_HEADER, HUB_ROUTES, WEB_PROXY_ROUTES, automaticConversationName, channelCreateId, type ChannelSnapshot,
 } from "@xmatrix/protocol";
-import { errorFromResponse, requireField } from "../../lib/query/api-client";
+import { errorFromResponse, requireJson, unexpectedResponse, withAttemptTimeout } from "../../lib/query/api-client";
 import { hubReadResponse } from "../../lib/query/hub-read";
 import { UserFacingProblem } from "../../lib/user-facing-error";
+import { runIdempotentMutationFetchWithRetry, workspaceAttemptSignal, WORKSPACE_FETCH_ATTEMPT_TIMEOUT_MS } from "./workspace-refresh-policy";
 
 export type ConversationRequest = {
   spaceId: string;
@@ -40,15 +41,23 @@ export async function createConversation(input: ConversationRequest & {
   /** Names the create, so its id is known before the Hub answers and a retry makes no second one. */
   requestKey?: string;
 }): Promise<ChannelSnapshot> {
-  const response = await hubReadResponse({
-    hubPath: HUB_ROUTES.channels,
-    webUrl: WEB_PROXY_ROUTES.channels,
-    method: "POST",
-    headers: input.requestKey ? { [CHANNEL_CREATE_KEY_HEADER]: input.requestKey } : undefined,
-    body: { ...conversationFields(input), memberName: input.memberName },
-    token: input.token,
+  return withAttemptTimeout(WORKSPACE_FETCH_ATTEMPT_TIMEOUT_MS, undefined, async (signal) => {
+    const send = (requestSignal: AbortSignal) => hubReadResponse({
+      hubPath: HUB_ROUTES.channels,
+      webUrl: WEB_PROXY_ROUTES.channels,
+      method: "POST",
+      headers: input.requestKey ? { [CHANNEL_CREATE_KEY_HEADER]: input.requestKey } : undefined,
+      body: { ...conversationFields(input), memberName: input.memberName },
+      token: input.token,
+      signal: requestSignal,
+    });
+    const response = input.requestKey
+      ? await runIdempotentMutationFetchWithRetry(() => send(workspaceAttemptSignal(signal)), { signal })
+      : await send(signal);
+    const payload = await requireJson<{ channel?: ChannelSnapshot }>(response, signal);
+    if (!payload.channel) throw unexpectedResponse("The conversation");
+    return payload.channel;
   });
-  return requireField<ChannelSnapshot>(response, "channel", "The conversation");
 }
 
 /**

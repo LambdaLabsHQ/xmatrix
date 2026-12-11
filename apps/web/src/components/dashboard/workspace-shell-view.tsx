@@ -154,7 +154,7 @@ import {
   useChannelCatalogPaging,
   StartupShell,
 } from "./workspace-shell-modules";
-import { userErrorMessage } from "@/lib/user-facing-error";
+import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 import { usePlatformAdminCapability } from "./use-platform-admin-capability";
 import { spaceAgentSetupState } from "./space-agent-setup";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
@@ -1227,6 +1227,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [newConversationLocked, setNewConversationLocked] = useState(false);
   const newConversationCreateRef = useRef<Promise<ChannelSnapshot> | null>(null);
   const newConversationCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
+  const openingSendRef = useRef<{
+    clientMessageId: string;
+    snapshot: Awaited<ReturnType<typeof prepareNewConversationSendSnapshot>>;
+    body: string;
+    attachments: readonly ChannelAttachment[];
+  } | null>(null);
   const [draftChannelSession, setDraftChannelSession] = useState<DraftChannelSessionState | null>(null);
   const draftSessionSeedRef = useRef(0);
   const resetDraftChannelSession = useStableCallback((initialBody = "") => {
@@ -1235,6 +1241,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setNewConversationLocked(false);
     newConversationCreateRef.current = null;
     newConversationCreatedChannelRef.current = null;
+    openingSendRef.current = null;
     setDraftChannelSession({
       key: `draft-ch:${(draftSessionSeedRef.current += 1)}`,
       adoptedChannelId: null,
@@ -2304,12 +2311,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const commitDraftChannelFirstBlock = useStableCallback(async (
     body: string,
     meta: import("./lazy-live-block-editor").LiveBlockCommitMeta,
-  ): Promise<string | null> => {
+  ): Promise<import("./live-block-editor").LiveBlockOpeningReceipt | string | null> => {
     const trimmed = body.trim();
     const attachments = meta.attachments ? [...meta.attachments] : [];
     if (!trimmed && attachments.length === 0) return null;
     const seamlessBind = meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true;
-    return await runTailInsertCommit(
+    return runTailInsertCommit(
       seamlessBind,
       () => {
         setDraftChannelSession(null);
@@ -2317,26 +2324,32 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       async ({ clientMessageId, silentPending }) => {
         const ch = await ensureDraftConversation(trimmed || attachments[0]?.name || "New conversation");
         newConversationCreatedChannelRef.current = ch;
-        const snapshot = await prepareNewConversationSendSnapshot({
+        const held = openingSendRef.current;
+        const replayed = held && held.clientMessageId === clientMessageId ? held : null;
+        const snapshot = replayed?.snapshot ?? await prepareNewConversationSendSnapshot({
           channelId: ch.id,
-          spaceId: currentSpace?.id,
+          spaceId: ch.spaceId,
           body,
           attachments,
           selections: meta.selections,
           launch: meta.launch,
         });
-        const committedId = await sendNewConversationMessage(
-          ch,
-          snapshot,
-          {
-            ...(clientMessageId ? { clientMessageId } : {}),
-            ...(seamlessBind ? { deferChannelSwitch: true } : {}),
-            ...(silentPending ? { silentPending: true } : {}),
-          },
-        );
-        if (committedId) rememberBoundTailChannel(committedId, ch.id);
-        return committedId ?? null;
+        if (clientMessageId && !replayed) openingSendRef.current = { clientMessageId, snapshot, body, attachments };
+        const committedId = await sendNewConversationMessage(ch, snapshot, {
+          clientMessageId,
+          ...(silentPending ? { deferChannelSwitch: true, silentPending: true } : {}),
+        });
+        if (committedId) {
+          openingSendRef.current = null;
+          rememberBoundTailChannel(committedId, ch.id);
+        } else if (silentPending) {
+          throw new UserFacingProblem("Press ⌘/Ctrl+Enter to retry the first save.");
+        }
+        return committedId && replayed
+          ? { blockId: committedId, body: replayed.body, attachments: replayed.attachments }
+          : committedId;
       },
+      true,
     );
   });
   const handleDeleteTailBoundBlock = useStableCallback((blockId: string) => {
