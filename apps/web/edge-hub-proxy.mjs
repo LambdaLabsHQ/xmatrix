@@ -89,21 +89,21 @@ const EDGE_HUB_ROUTES = [
 ];
 
 /** Explicit allowlist of request headers forwarded to the Hub (Cookie is NEVER forwarded). */
-const FORWARDED_REQUEST_HEADERS = [
+export const FORWARDED_REQUEST_HEADERS = Object.freeze([
   "authorization",
   "content-type",
   "accept",
   "if-none-match",
   "range",
   "x-request-id",
-  "x-xmatrix-channel-create-key",
+  "x-xmatrix-idempotency-key",
   "x-xmatrix-client-component",
   "x-xmatrix-client-version",
   "x-xmatrix-client-protocol",
   "x-xmatrix-client-platform",
-  "x-xmatrix-blob-sha256",
-  "x-xmatrix-blob-part-state",
-];
+  "x-xmatrix-content-sha256",
+  "x-xmatrix-part-sha256-state",
+]);
 
 export function isEdgeHubRouteAllowed(method, hubPathname) {
   return EDGE_HUB_ROUTES.some((route) => route.method === method && route.path.test(hubPathname));
