@@ -888,7 +888,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   section.border,
   .app-sidebar .app-channel-row,
   .app-rail button,
-  .bg-primary,
+  .bg-primary:not(.identity-avatar-face),
   button.bg-primary,
   .bg-sidebar-accent
 )::before,
@@ -903,7 +903,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   section.border,
   .app-sidebar .app-channel-row,
   .app-rail button,
-  .bg-primary,
+  .bg-primary:not(.identity-avatar-face),
   button.bg-primary,
   .bg-sidebar-accent
 )::after {
@@ -911,7 +911,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   background-image: none !important;
 }
 
-.xmatrix-app :is(.bg-primary, button.bg-primary, .bg-sidebar-accent, .app-rail .bg-primary, .app-rail button.bg-primary) {
+.xmatrix-app :is(.bg-primary:not(.identity-avatar-face), button.bg-primary, .bg-sidebar-accent, .app-rail .bg-primary:not(.identity-avatar-face), .app-rail button.bg-primary) {
   background: oklch(1 0 0 / 0.14) !important;
   border-color: transparent !important;
   color: var(--foreground) !important;

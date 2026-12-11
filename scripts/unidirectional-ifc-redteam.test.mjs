@@ -2075,7 +2075,7 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     runFormattedRecovery("ch1:blk-fmt-untouched", "**abc**de", "**abc**de", "**aXbc**Yde", "**aXbc**Yde");
     runFormattedRecovery("ch1:blk-fmt-concurrent", "**abc**de", "**abc**deZ", "**aXbc**Yde", "**aXbc**YdeZ");
 
-    // (f) Codex #115-2 + Z3 streaming lock guard: workspace-message-row.tsx MUST route
+    // (f) Codex #115-2 + #3097 + Z3 streaming lock guard: workspace-message-row.tsx MUST route
     //     edit entry & surface switching through Z3-proved `channelEditSeedPlan` and
     //     `channelEditStreamSurfaceMode` so unclosed streaming AI previews can NEVER seed LiveBlockEditor.
     const msgRowSrc = fs.readFileSync(

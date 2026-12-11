@@ -3478,31 +3478,48 @@ export type MemoryOrganizerRunEligibility =
   | "skip_already_current"
   | "defer_in_flight"
   | "defer_active_churn"
+  | "defer_cooldown"
   | "run_organizer";
 const MEMORY_ORGANIZER_RUN_ELIGIBILITIES: readonly MemoryOrganizerRunEligibility[] = [
   "skip_already_current",
   "defer_in_flight",
   "defer_active_churn",
+  "defer_cooldown",
   "run_organizer",
 ];
 
-export type MemoryOrganizerActionKind = "skip" | "update_section" | "create_page";
+export type MemoryOrganizerActionKind = "skip" | "update_page" | "create_page" | "apply_sections";
 const MEMORY_ORGANIZER_ACTION_CODES: Record<MemoryOrganizerActionKind, number> = {
   skip: 0,
-  update_section: 1,
+  update_page: 1,
   create_page: 2,
+  apply_sections: 3,
 };
 
 export type MemoryOrganizerActionGate =
   | "noop_skip"
   | "reject_invalid"
-  | "apply_update_section"
-  | "apply_create_page";
+  | "reconcile_page"
+  | "apply_create_page"
+  | "apply_reconcile_sections";
 const MEMORY_ORGANIZER_ACTION_GATES: readonly MemoryOrganizerActionGate[] = [
   "noop_skip",
   "reject_invalid",
-  "apply_update_section",
+  "reconcile_page",
   "apply_create_page",
+  "apply_reconcile_sections",
+];
+
+export type MemoryOrganizerCreateGuard =
+  | "block_invalid_parent"
+  | "block_root_drift"
+  | "block_duplicate_page"
+  | "allow_create";
+const MEMORY_ORGANIZER_CREATE_GUARDS: readonly MemoryOrganizerCreateGuard[] = [
+  "block_invalid_parent",
+  "block_root_drift",
+  "block_duplicate_page",
+  "allow_create",
 ];
 
 export function memoryOrganizerWriteGuard(i: {
@@ -3526,16 +3543,24 @@ export function memoryOrganizerRunEligibility(i: {
   readonly hasNewMessages: boolean;
   readonly quietElapsedMs: number;
   readonly quietThresholdMs: number;
+  readonly cooldownElapsedMs: number;
+  readonly cooldownMs: number;
   readonly hasInFlight: boolean;
+  readonly hasActiveAgent: boolean;
   readonly watermarkCurrent: boolean;
 }): MemoryOrganizerRunEligibility {
   const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.quietElapsedMs)));
   const threshold = Math.max(0, Math.min(86_400_000, Math.trunc(i.quietThresholdMs)));
+  const cooldownElapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.cooldownElapsedMs)));
+  const cooldown = Math.max(0, Math.min(86_400_000, Math.trunc(i.cooldownMs)));
   const code = mbt.memory_organizer_run_eligibility(
     i.hasNewMessages,
     i64(elapsed),
     i64(threshold),
+    i64(cooldownElapsed),
+    i64(cooldown),
     i.hasInFlight,
+    i.hasActiveAgent,
     i.watermarkCurrent,
   );
   return MEMORY_ORGANIZER_RUN_ELIGIBILITIES[code] ?? "skip_already_current";
@@ -3544,18 +3569,33 @@ export function memoryOrganizerRunEligibility(i: {
 export function memoryOrganizerActionGate(i: {
   readonly action: MemoryOrganizerActionKind;
   readonly hasTargetPage: boolean;
-  readonly hasSectionId: boolean;
+  readonly hasSectionUpdates: boolean;
   readonly hasTitle: boolean;
   readonly hasNonEmptyBody: boolean;
 }): MemoryOrganizerActionGate {
   const code = mbt.memory_organizer_action_gate(
     MEMORY_ORGANIZER_ACTION_CODES[i.action],
     i.hasTargetPage,
-    i.hasSectionId,
+    i.hasSectionUpdates,
     i.hasTitle,
     i.hasNonEmptyBody,
   );
   return MEMORY_ORGANIZER_ACTION_GATES[code] ?? "reject_invalid";
+}
+
+export function memoryOrganizerCreateGuard(i: {
+  readonly hasParentId: boolean;
+  readonly parentValidAndCompatible: boolean;
+  readonly spaceHasHierarchy: boolean;
+  readonly hasDuplicatePage: boolean;
+}): MemoryOrganizerCreateGuard {
+  const code = mbt.memory_organizer_create_guard(
+    i.hasParentId,
+    i.parentValidAndCompatible,
+    i.spaceHasHierarchy,
+    i.hasDuplicatePage,
+  );
+  return MEMORY_ORGANIZER_CREATE_GUARDS[code] ?? "block_invalid_parent";
 }
 
 // --- Space Memory Dream scheduling & proposal apply guardrails ---

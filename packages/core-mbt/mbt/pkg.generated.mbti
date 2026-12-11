@@ -404,7 +404,9 @@ pub fn memory_dream_schedule_decision(Bool, Bool, Int64, Int64, Bool, Bool, Int3
 
 pub fn memory_organizer_action_gate(Int32, Bool, Bool, Bool, Bool) -> Int32
 
-pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
+pub fn memory_organizer_create_guard(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Int64, Int64, Bool, Bool, Bool) -> Int32
 
 pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
 

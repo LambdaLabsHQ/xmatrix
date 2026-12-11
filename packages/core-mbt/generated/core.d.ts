@@ -972,16 +972,24 @@ export function memory_dream_schedule_decision(has_pages: MoonBit.Bool,
                                                max_attempts: MoonBit.Int,
                                                retry_backoff_elapsed: MoonBit.Bool): MoonBit.Int;
 
+export function memory_organizer_create_guard(has_parent_id: MoonBit.Bool,
+                                              parent_valid_and_compatible: MoonBit.Bool,
+                                              space_has_hierarchy: MoonBit.Bool,
+                                              has_duplicate_page: MoonBit.Bool): MoonBit.Int;
+
 export function memory_organizer_action_gate(action_kind: MoonBit.Int,
                                              has_target_page: MoonBit.Bool,
-                                             has_section_id: MoonBit.Bool,
+                                             has_section_updates: MoonBit.Bool,
                                              has_title: MoonBit.Bool,
                                              has_non_empty_body: MoonBit.Bool): MoonBit.Int;
 
 export function memory_organizer_run_eligibility(has_new_messages: MoonBit.Bool,
                                                  quiet_elapsed_ms: MoonBit.Int64,
                                                  quiet_threshold_ms: MoonBit.Int64,
+                                                 cooldown_elapsed_ms: MoonBit.Int64,
+                                                 cooldown_ms: MoonBit.Int64,
                                                  has_in_flight: MoonBit.Bool,
+                                                 has_active_agent: MoonBit.Bool,
                                                  watermark_current: MoonBit.Bool): MoonBit.Int;
 
 export function memory_organizer_write_guard(flow_is_closed: MoonBit.Bool,
