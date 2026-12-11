@@ -142,7 +142,18 @@ export function writeNextBuildCacheLockfileMarker(cacheDir, {
 }
 
 export function nextBuildCacheDir(env = process.env, home = os.homedir()) {
-  if (env.XMATRIX_NEXT_CACHE_DIR) return env.XMATRIX_NEXT_CACHE_DIR;
+  if (env.XMATRIX_NEXT_CACHE_DIR) {
+    const raw = env.XMATRIX_NEXT_CACHE_DIR.trim();
+    if (/^\/\.cache(?:\/|$)/u.test(raw)) {
+      throw new Error(
+        `Refusing root-relative XMATRIX_NEXT_CACHE_DIR=${JSON.stringify(raw)} ` +
+        "(likely caused by an empty GitHub Actions `${{ env.HOME }}` expression; expand $HOME in bash or use ~/.cache/...)",
+      );
+    }
+    if (raw === "~") return home;
+    if (raw.startsWith("~/")) return path.join(home, raw.slice(2));
+    return raw;
+  }
   if (!env.CI || !env.RUNNER_NAME || !/^[A-Za-z0-9._-]+$/u.test(env.RUNNER_NAME)) return null;
   return path.join(home, ".cache", "xmatrix", "next-cache", env.RUNNER_NAME);
 }

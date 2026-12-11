@@ -9,6 +9,7 @@ on:
       - "apps/web/e2e/visual-review.spec.ts"
       - "apps/web/e2e/working-agents-fixtures.ts"
       - "apps/web/e2e/workspace-fixtures.ts"
+      - "scripts/ensure-cjk-fonts.sh"
       - "scripts/ui-visual-review-comment.mjs"
       - ".github/workflows/ui-visual-review.yml"
   workflow_dispatch:
@@ -39,6 +40,8 @@ jobs:
 
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/web..."
 
       - name: Restore Next.js build cache
         uses: actions/cache/restore@v6
@@ -48,13 +51,14 @@ jobs:
           restore-keys: |
             next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      - name: Restore Playwright browsers and Linux libraries
+      - name: Restore Playwright browsers, Linux libraries, and CJK fonts
         uses: actions/cache@v6
         with:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/xmatrix/playwright-linux-deps
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
+            ~/.cache/xmatrix/cjk-fonts
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs', 'scripts/ensure-cjk-fonts.sh') }}
 
       - name: Ensure Playwright Chromium, Linux libraries, and CJK fonts are ready
         run: |
