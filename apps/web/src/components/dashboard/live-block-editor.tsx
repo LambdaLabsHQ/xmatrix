@@ -55,11 +55,13 @@ import {
   createTcbTokenPinPlugin,
   dispatchPinnedCompletionFromLiveAnchor,
   flatTextOffsetOfProseMirrorPos,
+  createScopedOrphanedPendingStore,
   pinTokenAnchor,
   proseMirrorPosOfFlatTextOffset,
   sealKernelTransaction,
   sealKeymapCommands,
   type DomEnvelopeController,
+  type OrphanedPendingInput,
 } from "./tcb-editor-input-bridge";
 import { planStaleSafeCompletionPatch } from "./tcb-editor-pure-reducers";
 import { buildProgramsMap, programChips, programsKey, type AnswerPageProgramCard } from "@/components/pages/page-program-chips";
@@ -294,6 +296,8 @@ export interface LiveBlockOpeningReceipt {
 export interface LiveBlockCrdtSessionConfig {
   readonly channelId: string;
   readonly token: string;
+  /** Authoritative persisted entityVersion already known for this block; a lagging CRDT session with a lower version may NEVER overwrite it. */
+  readonly expectedEntityVersion?: number;
   readonly userColor?: string;
   readonly sessionPool?: ChannelBlockYjsPool;
   readonly resolveCursorFace?: (user: PageCursorAwarenessUser) => PageCursorRenderOptions | undefined;
@@ -793,6 +797,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   openDraftImageIdRef.current = openDraftImageId;
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
+  const [orphanedPending, setOrphanedPending] = useState<readonly OrphanedPendingInput[]>([]);
+  const tcbDomEnvelopeRef = useRef<DomEnvelopeController | null>(null);
+  const scheduleAutoCommitRef = useRef<(() => void) | null>(null);
+  const currentUserIdRef = useRef<string | undefined>(user?.id);
+  currentUserIdRef.current = user?.id;
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
   const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
@@ -3186,18 +3195,26 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const syncedMd = crdtSession.fragment.length > 0
         ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema))
         : editableMarkdownOf(view.state.doc);
-      const decision = decideCrdtAttach({
-        composing: isImeBusy(),
-        committing: writeLoop.isInFlight(),
-        lastUserInputAt,
-        now: Date.now(),
-        quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
-        hasLocalHttpCommit,
-        preHttpCommitServerBody,
-        lastConfirmedServerBody,
-        syncedMd,
-        hasReceivedPostCommitSync,
-      });
+      const expectedEntityVersion = propsRef.current.crdtSession?.expectedEntityVersion ?? 0;
+      const isLaggingCrdtVersion =
+        expectedEntityVersion > 0
+        && crdtSession.entityVersion > 0
+        && crdtSession.entityVersion < expectedEntityVersion
+        && syncedMd.trim() !== editableMarkdownOf(view.state.doc).trim();
+      const decision = isLaggingCrdtVersion
+        ? { action: "defer" as const, reason: "awaiting_http_sync" as const }
+        : decideCrdtAttach({
+            composing: isImeBusy(),
+            committing: writeLoop.isInFlight(),
+            lastUserInputAt,
+            now: Date.now(),
+            quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
+            hasLocalHttpCommit,
+            preHttpCommitServerBody,
+            lastConfirmedServerBody,
+            syncedMd,
+            hasReceivedPostCommitSync,
+          });
       if (decision.action === "defer") {
         pendingCrdtAttach = true;
         if (decision.reason === "quiet_window") {
@@ -3272,9 +3289,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           crdtSession.start();
         }
         crdtSession.bindComposingGate(() => imeGuard.isComposing());
+        const expectedEntityVersion = crdtConfig.expectedEntityVersion ?? 0;
+        const isFrameZeroLaggingCrdt =
+          expectedEntityVersion > 0
+          && crdtSession.entityVersion > 0
+          && crdtSession.entityVersion < expectedEntityVersion;
         const canMountCrdtFrameZero = Boolean(
           crdtSession.synced
           && !crdtSession.fallback
+          && !isFrameZeroLaggingCrdt
           && crdtSession.fragment.length > 0
           && !propsRef.current.initialDirty
           && propsRef.current.initialBaselineBody === undefined,
@@ -3634,6 +3657,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
+    const orphanedPendingStore = createScopedOrphanedPendingStore({
+      userId: currentUserIdRef.current ?? "me",
+      spaceId:
+        propsRef.current.completion?.space?.id
+        ?? propsRef.current.completion?.channel?.spaceId
+        ?? "default",
+      blockKey: `${propsRef.current.crdtSession?.channelId ?? "draft"}:${propsRef.current.blockId ?? propsRef.current.draftId}`,
+    });
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
       applyTrustedInsert: (from, to, text, txToken) => {
@@ -3658,12 +3689,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         // Force ProseMirror to re-sync DOM from authoritative `view.state.doc` without altering doc state.
         view.updateState(view.state);
       },
+      orphanedPendingStore,
+      onOrphanedPendingChange: (entries) => {
+        setOrphanedPending(entries);
+      },
       onImeEffect: (effect) => {
         if (effect.kind === "emit_authored_insert" && !view.isDestroyed) {
           scheduleAutoCommit();
         }
       },
     });
+    tcbDomEnvelopeRef.current = tcbDomEnvelope;
+    scheduleAutoCommitRef.current = () => scheduleAutoCommit();
+    setOrphanedPending(tcbDomEnvelope.getOrphanedPending());
     if (propsRef.current.programs?.length) {
       view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
     }
@@ -3918,6 +3956,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       clearTimers();
       tcbDomEnvelope?.destroy();
       tcbDomEnvelope = null;
+      tcbDomEnvelopeRef.current = null;
+      scheduleAutoCommitRef.current = null;
       imeGuard.destroy();
       if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       crdtUnsubscribe?.();
@@ -4217,6 +4257,54 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               </span>
             );
           })}
+        </div>
+      )}
+      {orphanedPending.length > 0 && (
+        <div
+          data-tcb-orphaned-pending-banner
+          className="mt-1.5 flex flex-col gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-foreground"
+          role="status"
+        >
+          {orphanedPending.map((entry) => (
+            <div key={entry.txToken} className="flex flex-wrap items-center justify-between gap-2">
+              <span className="truncate">
+                原选区已被协同修改，保留待放置输入：「{entry.text}」
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-tcb-orphaned-action="insert"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    const currentView = viewRef.current;
+                    if (!currentView || currentView.isDestroyed) return;
+                    const caretFlat = flatTextOffsetOfProseMirrorPos(
+                      currentView.state.doc,
+                      currentView.state.selection.from,
+                    );
+                    if (tcbDomEnvelopeRef.current?.resolveOrphanedPendingInsert(entry.txToken, caretFlat, caretFlat)) {
+                      scheduleAutoCommitRef.current?.();
+                      currentView.focus();
+                    }
+                  }}
+                  className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90"
+                >
+                  插入到光标处
+                </button>
+                <button
+                  type="button"
+                  data-tcb-orphaned-action="discard"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    tcbDomEnvelopeRef.current?.discardOrphanedPending(entry.txToken);
+                  }}
+                  className="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                >
+                  放弃
+                </button>
+              </span>
+            </div>
+          ))}
         </div>
       )}
       {commitError && (

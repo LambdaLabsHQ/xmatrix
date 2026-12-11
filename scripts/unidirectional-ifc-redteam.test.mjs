@@ -1041,6 +1041,7 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     onOrphanedPending(entry) {
       orphaned.push(entry);
     },
+    orphanedPendingStore: options.orphanedPendingStore,
     onImeEffect(e) {
       imeEffects.push(e);
     },
@@ -1254,6 +1255,67 @@ test("IME per-candidate update identity replaces stale native candidate 'zi' wit
     assert.equal(h.ctrl.getOrphanedPending()[0].text, "字");
     h.ctrl.destroy();
   }
+});
+
+test("OrphanedPending survives editor close -> reopen via scoped store with explicit re-place/discard and zero 64-item eviction (#84)", () => {
+  let persisted = [];
+  const store = {
+    load: () => persisted.map((e) => ({ ...e })),
+    save: (entries) => {
+      persisted = entries.map((e) => ({ ...e }));
+    },
+  };
+
+  // 1. Conflict on ab[cd]ef -> close editor -> reopen on abef -> recover 「字」 -> explicit insert at caret
+  const first = createPmEnvelopeHarness("abcdef", 2, 4, { orphanedPendingStore: store });
+  first.fireCompositionStart();
+  first.fireBeforeInput("insertCompositionText", "字", true);
+  first.applyRemote((tr) => tr.delete(3, 5));
+  first.fireCompositionEnd("字", true);
+  assert.equal(first.getState().doc.textContent, "abef");
+  assert.equal(first.ctrl.getOrphanedPending().length, 1);
+  first.ctrl.destroy();
+
+  const reopened = createPmEnvelopeHarness("abef", 4, 4, { orphanedPendingStore: store });
+  assert.equal(reopened.ctrl.getOrphanedPending().length, 1, "reopened editor must recover preserved conflict text");
+  assert.equal(reopened.ctrl.getOrphanedPending()[0].text, "字");
+  const token = reopened.ctrl.getOrphanedPending()[0].txToken;
+  assert.equal(reopened.ctrl.resolveOrphanedPendingInsert(token, 4, 4), true);
+  assert.equal(reopened.getState().doc.textContent, "abef字", "explicit user placement must insert recovered text at caret");
+  assert.equal(reopened.ctrl.getOrphanedPending().length, 0);
+  assert.equal(persisted.length, 0, "resolved entry must be cleared from durable store");
+  reopened.ctrl.destroy();
+
+  // 2. Explicit discard clears store without mutating doc
+  const second = createPmEnvelopeHarness("abcdef", 2, 4, { orphanedPendingStore: store });
+  second.fireCompositionStart();
+  second.fireBeforeInput("insertCompositionText", "丢弃测试", true);
+  second.applyRemote((tr) => tr.delete(3, 5));
+  second.fireCompositionEnd("丢弃测试", true);
+  second.ctrl.destroy();
+
+  const reopenedDiscard = createPmEnvelopeHarness("abef", 2, 2, { orphanedPendingStore: store });
+  assert.equal(reopenedDiscard.ctrl.getOrphanedPending().length, 1);
+  assert.equal(reopenedDiscard.ctrl.discardOrphanedPending(reopenedDiscard.ctrl.getOrphanedPending()[0].txToken), true);
+  assert.equal(reopenedDiscard.getState().doc.textContent, "abef");
+  assert.equal(persisted.length, 0);
+  reopenedDiscard.ctrl.destroy();
+
+  // 3. 70 consecutive conflicts NEVER silently evict the earliest entry (no 64-item drop!)
+  for (let i = 1; i <= 70; i++) {
+    const h = createPmEnvelopeHarness("abcdef", 2, 4, { orphanedPendingStore: store });
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", `稿${i}`, true);
+    h.applyRemote((tr) => tr.delete(3, 5));
+    h.fireCompositionEnd(`稿${i}`, true);
+    h.ctrl.destroy();
+  }
+  const reopenedMany = createPmEnvelopeHarness("abef", 0, 0, { orphanedPendingStore: store });
+  const recovered = reopenedMany.ctrl.getOrphanedPending();
+  assert.equal(recovered.length, 70, "70th conflict must NEVER silently evict earliest preserved entry");
+  assert.equal(recovered[0].text, "稿1");
+  assert.equal(recovered[69].text, "稿70");
+  reopenedMany.ctrl.destroy();
 });
 
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {
@@ -1496,6 +1558,14 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
     assert.equal(afterIme.docText, "prefix字!", "IME commit + next keystroke must insert '字' ONCE, never 'prefix字字!'");
     assert.equal(afterIme.domText, "prefix字!");
     assert.equal(afterIme.imeEffects.length, 1, `expected exactly 1 confirmed IME effect, got ${JSON.stringify(afterIme.imeEffects)}`);
+
+    // 6. Real Chromium CJK keyboard.type (CDP Input.insertText without keydown):
+    //    ControlOrMeta+a + typing "我已经打的新消息" MUST survive through DOMObserver without being swallowed!
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("我已经打的新消息");
+    await page.waitForTimeout(80);
+    const afterCjkType = await page.evaluate(() => window.__pmView.state.doc.textContent);
+    assert.equal(afterCjkType, "我已经打的新消息", "CJK keyboard.type must not be swallowed by premature microtask clear");
   } finally {
     await browser.close();
   }

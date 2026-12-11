@@ -22,6 +22,7 @@ import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { ifcResolveAnchorDecision } from "@xmatrix/core-mbt";
+import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import {
   applySemanticInsertWithLedger,
   createInitialIfcDocState,
@@ -304,36 +305,56 @@ interface PendingTrustedNativeInput {
  */
 export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Plugin {
   let pendingTrusted: PendingTrustedNativeInput | null = null;
+  let pendingClearTimer: ReturnType<typeof setTimeout> | null = null;
   let trustedSyncEventDepth = 0;
+  let beforeInputConsumedInTurn = false;
   let activeView: EditorView | null = null;
 
-  const consumePendingOnMicrotask = () => {
-    Promise.resolve().then(() => {
-      if (trustedSyncEventDepth === 0) {
+  // Use macrotask `setTimeout(..., 0)` (NEVER `Promise.resolve().then(...)`) so the
+  // trusted browser envelope stays alive through DOM mutation and ProseMirror's
+  // `MutationObserver` (`DOMObserver.flush`) microtask — including CJK `Input.insertText`
+  // turns that fire `beforeinput` -> DOM mutate -> `input` without a preceding `keydown`.
+  const schedulePendingClear = (captured: PendingTrustedNativeInput) => {
+    if (pendingClearTimer !== null) {
+      clearTimeout(pendingClearTimer);
+    }
+    pendingClearTimer = setTimeout(() => {
+      pendingClearTimer = null;
+      beforeInputConsumedInTurn = false;
+      if (pendingTrusted === captured && trustedSyncEventDepth === 0) {
         pendingTrusted = null;
       }
-    });
+    }, 0);
   };
 
   const onBeforeInput = (event: Event) => {
     if (!event.isTrusted) return;
+    beforeInputConsumedInTurn = false;
     const ie = event as InputEvent;
     const view = activeView;
-    pendingTrusted = {
+    const captured: PendingTrustedNativeInput = {
       inputType: ie.inputType ?? "insertText",
       data: ie.data ?? null,
       preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
       selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
       selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
     };
-    consumePendingOnMicrotask();
+    pendingTrusted = captured;
+    schedulePendingClear(captured);
   };
 
   const onTrustedEvent = (event: Event) => {
     if (!event.isTrusted) return;
+    // If the `beforeinput` for this exact browser input turn ALREADY produced and applied
+    // its ProseMirror transaction, do NOT re-open `pendingTrusted` on the trailing `input`
+    // event — otherwise a rogue `input` listener mutating DOM would bypass the tamper gate!
+    if (event.type === "input" && beforeInputConsumedInTurn) {
+      return;
+    }
     if (!pendingTrusted) {
+      beforeInputConsumedInTurn = false;
       const view = activeView;
-      pendingTrusted = {
+      const captured: PendingTrustedNativeInput = {
         inputType: event.type,
         data: "data" in event && typeof (event as InputEvent).data === "string"
           ? (event as InputEvent).data
@@ -342,8 +363,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
         selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
       };
+      pendingTrusted = captured;
+      schedulePendingClear(captured);
+    } else {
+      schedulePendingClear(pendingTrusted);
     }
-    consumePendingOnMicrotask();
   };
 
   return new Plugin({
@@ -366,9 +390,14 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       }
       return {
         destroy() {
+          if (pendingClearTimer !== null) {
+            clearTimeout(pendingClearTimer);
+            pendingClearTimer = null;
+          }
           activeView = null;
           pendingTrusted = null;
           trustedSyncEventDepth = 0;
+          beforeInputConsumedInTurn = false;
           dom.removeEventListener("beforeinput", onBeforeInput, true);
           for (const evt of otherNativeEvents) {
             dom.removeEventListener(evt, onTrustedEvent, true);
@@ -381,63 +410,15 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         keydown(_view, event) {
           if (event.isTrusted) {
             trustedSyncEventDepth += 1;
-            Promise.resolve().then(() => {
+            setTimeout(() => {
               trustedSyncEventDepth = Math.max(0, trustedSyncEventDepth - 1);
-            });
+            }, 0);
           }
           return false;
         },
       },
-      handleTextInput(view, _from, _to, text, deflt) {
-        const trusted = pendingTrusted;
-        if (!trusted) {
-          callbacks.onRejectedTransaction?.("UNTRUSTED_TRANSACTION_REJECTED");
-          return true;
-        }
-        pendingTrusted = null;
-        const tracker = domInputTrackers.get(view.dom);
-        const resolveIdentity = (tr?: Transaction): TcbInputIdentity | undefined => {
-          if (!tracker) return undefined;
-          const isComp = tr?.getMeta("composition") !== undefined || trusted.inputType === "insertCompositionText";
-          if (isComp) {
-            const activeIme = tracker.getActiveImeSession();
-            if (activeIme) {
-              return {
-                imeSessionId: activeIme.sessionId,
-                imeUpdateSeq: activeIme.updateSeq,
-                ...(activeIme.txToken !== null ? { txToken: activeIme.txToken } : {}),
-              };
-            }
-            return undefined;
-          }
-          const pendingToken = tracker.getPendingInsertToken();
-          return pendingToken !== null ? { txToken: pendingToken } : undefined;
-        };
-        // Verify DOMObserver text against the captured trusted `beforeinput` envelope
-        // when `beforeinput` carried explicit `insertText` data: if rogue JS tampered with
-        // the DOM during the real input turn, reject the tampered batch and apply ONLY
-        // the user's real trusted keystroke!
-        if (
-          trusted.inputType === "insertText"
-          && trusted.data !== null
-          && text !== trusted.data
-        ) {
-          callbacks.onTamperRejected?.({ expected: trusted.data, observed: text });
-          const safeFrom = Math.max(0, Math.min(trusted.selFrom, view.state.doc.content.size));
-          const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, view.state.doc.content.size));
-          const cleanTr = sealKernelTransaction(
-            view.state.tr.insertText(trusted.data, safeFrom, safeTo),
-            resolveIdentity(),
-          );
-          view.dispatch(cleanTr);
-          return true;
-        }
-        const defaultTr = deflt();
-        view.dispatch(sealKernelTransaction(defaultTr, resolveIdentity(defaultTr)));
-        return true;
-      },
     },
-    filterTransaction(tr) {
+    filterTransaction(tr, state) {
       if (!tr.docChanged) return true;
       // 1. Unforgeable TCB private Symbol token (`KERNEL_WRITE_PLAN_TOKEN`)
       if (tr.getMeta(kernelWritePlanMetaKey) === KERNEL_WRITE_PLAN_TOKEN) return true;
@@ -458,16 +439,28 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       }
       const yUndoMeta = tr.getMeta(yUndoPluginKey);
       if (yUndoMeta !== undefined) return true;
-      // 3. Real browser-native editing (Backspace/Delete/Paste/Cut/Drop/IME/DOMObserver flush)
+      // 3. Real browser-native editing (Backspace/Delete/Paste/Cut/Drop/IME/inputRules/DOMObserver flush)
       //    ONLY while a real `isTrusted === true` native browser event was captured on `view.dom`.
       //    Forged `.setMeta("uiEvent", "input")` / `.setMeta("paste", true)` without a real
       //    trusted browser event has `pendingTrusted === null` and is REJECTED!
       if (pendingTrusted !== null || trustedSyncEventDepth > 0) {
         const trusted = pendingTrusted;
         const tracker = activeView ? domInputTrackers.get(activeView.dom) : undefined;
-        // Guard against mid-input DOM tamper on non-handleTextInput DOMObserver flushes
-        // (e.g., if rogue script replaced paragraph text during an insertText turn).
-        if (trusted && trusted.inputType === "insertText" && trusted.data !== null && activeView && !activeView.isDestroyed) {
+        const isInputRuleTr = state.plugins.some(
+          (p) => Boolean((p.spec as { isInputRules?: boolean }).isInputRules) && tr.getMeta(p) !== undefined,
+        );
+        // Guard against mid-input DOM tamper on single-line `insertText` DOMObserver flushes
+        // (e.g., if rogue script replaced paragraph text during an insertText turn), while
+        // permitting legitimate ProseMirror `inputRules` transforms triggered by real typing.
+        if (
+          !isInputRuleTr
+          && trusted
+          && trusted.inputType === "insertText"
+          && trusted.data !== null
+          && !/[\r\n]/u.test(trusted.data)
+          && activeView
+          && !activeView.isDestroyed
+        ) {
           const flatFrom = flatTextOffsetOfProseMirrorPos(activeView.state.doc, trusted.selFrom);
           const flatTo = flatTextOffsetOfProseMirrorPos(activeView.state.doc, trusted.selTo);
           const expected =
@@ -478,6 +471,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
             const pendingToken = tracker?.getPendingInsertToken() ?? undefined;
             pendingTrusted = null;
+            trustedSyncEventDepth = 0;
             const viewRef = activeView;
             const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
             const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, viewRef.state.doc.content.size));
@@ -489,6 +483,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
                     pendingToken !== undefined ? { txToken: pendingToken } : undefined,
                   ),
                 );
+                viewRef.updateState(viewRef.state);
               }
             });
             return false;
@@ -525,12 +520,23 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           }
         }
         pendingTrusted = null;
+        trustedSyncEventDepth = 0;
+        beforeInputConsumedInTurn = true;
         return true;
       }
       if (callbacks.isAllowedLegacyMeta?.(tr) === true) {
         return true;
       }
       callbacks.onRejectedTransaction?.("UNTRUSTED_TRANSACTION_REJECTED");
+      const rejectedView = activeView;
+      if (rejectedView && !rejectedView.isDestroyed && (rejectedView.dom.textContent ?? "") !== rejectedView.state.doc.textContent) {
+        queueMicrotask(() => {
+          if (!rejectedView.isDestroyed) {
+            // Re-sync DOM back to authoritative `EditorState` so a rejected rogue DOM mutation is purged.
+            rejectedView.updateState(rejectedView.state);
+          }
+        });
+      }
       return false;
     },
   });
@@ -613,6 +619,62 @@ export interface OrphanedPendingInput {
   readonly reason: "anchor_deleted";
 }
 
+export interface OrphanedPendingStore {
+  readonly load: () => readonly OrphanedPendingInput[];
+  readonly save: (entries: readonly OrphanedPendingInput[]) => void;
+}
+
+/**
+ * Owner-and-block-scoped durable store for `OrphanedPending` user inputs, backed by
+ * `@/lib/user-space-local-state` so conflict-preserved text survives editor close & reopen
+ * without leaking across accounts or Spaces.
+ */
+export function createScopedOrphanedPendingStore(scope: {
+  readonly userId: string | null | undefined;
+  readonly spaceId: string | null | undefined;
+  readonly blockKey: string;
+}): OrphanedPendingStore {
+  const storageKey =
+    scope.userId && scope.spaceId && scope.blockKey
+      ? `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-pending", scope.userId, scope.spaceId, scope.blockKey])}`
+      : null;
+  return {
+    load() {
+      const raw = readScopedStorage(storageKey);
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!Array.isArray(parsed)) return [];
+        const out: OrphanedPendingInput[] = [];
+        for (const item of parsed) {
+          if (
+            item
+            && typeof item === "object"
+            && typeof (item as { text?: unknown }).text === "string"
+            && typeof (item as { txToken?: unknown }).txToken === "number"
+            && (item as { reason?: unknown }).reason === "anchor_deleted"
+          ) {
+            const rec = item as { text: string; txToken: number; sessionId?: unknown; reason: "anchor_deleted" };
+            out.push({
+              text: rec.text,
+              txToken: rec.txToken,
+              ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
+              reason: "anchor_deleted",
+            });
+          }
+        }
+        return out;
+      } catch {
+        return [];
+      }
+    },
+    save(entries) {
+      if (!storageKey) return;
+      writeScopedStorage(storageKey, JSON.stringify(entries));
+    },
+  };
+}
+
 export interface DomBridgeCallbacks {
   readonly readAuthoritativeText: () => string;
   readonly applyTrustedInsert: (from: number, to: number, text: string, txToken: number) => void;
@@ -620,6 +682,8 @@ export interface DomBridgeCallbacks {
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
   readonly onOrphanedPending?: (entry: OrphanedPendingInput) => void;
+  readonly onOrphanedPendingChange?: (entries: readonly OrphanedPendingInput[]) => void;
+  readonly orphanedPendingStore?: OrphanedPendingStore;
   readonly onImeEffect?: (effect: ImeEffect) => void;
 }
 
@@ -627,6 +691,8 @@ export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
   readonly getPendingInputIdentity: () => TcbInputIdentity | null;
   readonly getOrphanedPending: () => readonly OrphanedPendingInput[];
+  readonly resolveOrphanedPendingInsert: (txToken: number, from?: number, to?: number) => boolean;
+  readonly discardOrphanedPending: (txToken: number) => boolean;
   readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
@@ -699,7 +765,9 @@ export function attachTcbDomInputEnvelope(
   dom: HTMLElement,
   callbacks: DomBridgeCallbacks,
 ): DomEnvelopeController {
-  let nextDomTxToken = 1;
+  const initialOrphaned = callbacks.orphanedPendingStore?.load() ?? [];
+  const orphanedPendingQueue: OrphanedPendingInput[] = [...initialOrphaned];
+  let nextDomTxToken = orphanedPendingQueue.reduce((max, entry) => Math.max(max, entry.txToken), 0) + 1;
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let kernelDocState = createInitialIfcDocState();
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
@@ -711,13 +779,17 @@ export function attachTcbDomInputEnvelope(
     number,
     { readonly updateSeq: number; readonly from: number; readonly to: number }
   >();
-  const orphanedPendingQueue: OrphanedPendingInput[] = [];
+
+  function persistOrphanedQueue() {
+    callbacks.orphanedPendingStore?.save([...orphanedPendingQueue]);
+    callbacks.onOrphanedPendingChange?.([...orphanedPendingQueue]);
+  }
 
   function recordOrphanedPending(entry: OrphanedPendingInput) {
+    // NEVER silently evict user-authored conflict inputs: every preserved entry stays
+    // durable until the user explicitly chooses to re-place or discard it.
     orphanedPendingQueue.push(entry);
-    if (orphanedPendingQueue.length > 64) {
-      orphanedPendingQueue.shift();
-    }
+    persistOrphanedQueue();
     callbacks.onOrphanedPending?.(entry);
   }
 
@@ -1058,6 +1130,25 @@ export function attachTcbDomInputEnvelope(
   return {
     getImeState: () => imeState,
     getOrphanedPending: () => [...orphanedPendingQueue],
+    resolveOrphanedPendingInsert(txToken: number, from?: number, to?: number): boolean {
+      const idx = orphanedPendingQueue.findIndex((entry) => entry.txToken === txToken);
+      if (idx === -1) return false;
+      const [entry] = orphanedPendingQueue.splice(idx, 1);
+      persistOrphanedQueue();
+      const sel = currentSelectionOffsets();
+      const targetFrom = from ?? sel.from;
+      const targetTo = to ?? sel.to;
+      const resolveToken = nextDomTxToken++;
+      applyInsertOnce(targetFrom, targetTo, entry.text, resolveToken);
+      return true;
+    },
+    discardOrphanedPending(txToken: number): boolean {
+      const idx = orphanedPendingQueue.findIndex((entry) => entry.txToken === txToken);
+      if (idx === -1) return false;
+      orphanedPendingQueue.splice(idx, 1);
+      persistOrphanedQueue();
+      return true;
+    },
     getPendingInputIdentity() {
       if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
         return {
@@ -1241,6 +1332,10 @@ export function attachTcbDomInputEnvelope(
       return { accepted: false, tampered: true, resultingText: expectedText };
     },
     destroy() {
+      // Flush any preserved orphaned conflict entries before unmounting so reopen recovers them verbatim.
+      if (orphanedPendingQueue.length > 0) {
+        callbacks.orphanedPendingStore?.save([...orphanedPendingQueue]);
+      }
       lastTrustedEnvelope = null;
       domInputTrackers.delete(dom);
       dom.removeEventListener("compositionstart", onCompositionStart, true);
