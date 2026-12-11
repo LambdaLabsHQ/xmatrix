@@ -11,6 +11,7 @@ import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { type DiscussionQuote } from "./selection-discussion";
+import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedReady, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedOpen, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
@@ -185,6 +186,7 @@ import {
   threadChannelForMessage,
   timelineBelongsToChannel,
   attachChannelMessageAttachments,
+  type ChannelMessageEditReceipt,
   updateChannelMessage,
   useStableCallback,
   viewLabels,
@@ -379,6 +381,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     attachments?: readonly ChannelAttachment[];
     selections?: readonly AgentInvocationSelection[];
     attachmentsOnly?: boolean;
+    recoveryOpIds?: readonly string[];
   };
 
   const handleTimelineEdit = useStableCallback((
@@ -3478,26 +3481,28 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    * Applies one change to a sent message and merges the Hub's updated copy
    * into the channel's history.
    */
-  async function changeMessageInSelectedChannel(
+  async function changeMessageInSelectedChannel<T extends ChannelMessage>(
     message: TimelineItem,
-    change: (accessToken: string, channelId: string, messageId: string) => Promise<ChannelMessage>,
+    change: (accessToken: string, channelId: string, messageId: string) => Promise<T>,
     options?: { readonly rethrow?: boolean },
-  ) {
+  ): Promise<T | undefined> {
     const targetChannelId = message.channelId || s.selectedChannel?.id;
     if (!s.token || !targetChannelId || !message.messageId || message.isEvent) {
       if (options?.rethrow) {
         throw new Error("Couldn't update the message because its conversation isn't ready yet");
       }
-      return;
+      return undefined;
     }
 
     try {
       const updatedMessage = await change(s.token, targetChannelId, message.messageId);
       mergeAndRememberChannelHistory(targetChannelId, [updatedMessage]);
       setHistoryError(null);
+      return updatedMessage;
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't update the message"));
       if (options?.rethrow) throw err;
+      return undefined;
     }
   }
 
@@ -3512,13 +3517,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     message: TimelineItem,
     body: string,
     options?: EditMessageOptions,
-  ) {
+  ): Promise<LiveBlockOpeningReceipt | void> {
     const targetChannelId = message.channelId || s.selectedChannel?.id;
     const channel =
       (targetChannelId ? s.channelsRef.current.find((candidate) => candidate.id === targetChannelId) : undefined)
       ?? (s.selectedChannel?.id === targetChannelId ? s.selectedChannel : null);
     const spaceId = channel?.spaceId ?? s.currentSpace?.id;
-    await changeMessageInSelectedChannel(
+    const committed = await changeMessageInSelectedChannel<ChannelMessageEditReceipt>(
       message,
       async (accessToken, channelId, messageId) => {
         const existingAttachments = message.attachments ?? [];
@@ -3600,6 +3605,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
             ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
             ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
             ...(invocationSelections ? { invocationSelections } : {}),
+            ...(options?.recoveryOpIds?.length ? { recoveryOpIds: options.recoveryOpIds } : {}),
           });
           const mergedAttachments = updated.attachments && updated.attachments.length > 0
             ? updated.attachments
@@ -3630,6 +3636,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       },
       { rethrow: true },
     );
+    if (!committed) return undefined;
+    return {
+      blockId: committed.messageId,
+      body: committed.body,
+      attachments: committed.attachments ?? [],
+      ...(committed.settledRecoveryOpIds?.length ? { settledRecoveryOpIds: committed.settledRecoveryOpIds } : {}),
+    };
   }
 
   async function recallMessage(message: TimelineItem, options?: RecallMessageOptions) {

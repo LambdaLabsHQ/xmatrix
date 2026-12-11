@@ -787,6 +787,7 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
     send: () => {},
     close: (code) => { closedCode = code; },
   };
+  let isConnected = connected;
   const fakeCtx = {
     storage: {
       get: async (key) => storageMap.get(key),
@@ -800,13 +801,14 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
       },
       deleteAll: async () => { storageMap.clear(); },
     },
-    getWebSockets: () => (connected ? [fakeSocket] : []),
+    getWebSockets: () => (isConnected ? [fakeSocket] : []),
   };
   return {
     host: new ChannelBlockDoHost(fakeCtx, {}),
     attachment,
     fakeSocket,
     storageMap,
+    setConnected(next) { isConnected = next; },
     get scheduledAlarm() { return scheduledAlarm; },
     get deleteAlarmCalls() { return deleteAlarmCalls; },
     get closedCode() { return closedCode; },
@@ -1679,4 +1681,371 @@ test("ChannelBlockDoHost arms safety-net unnotified settle alarm after silent fl
   } finally {
     peer.destroy();
   }
+});
+
+test("Phase 2 ChannelBlockSession forwards recoveryOpIds on FLUSH and broadcasts authoritative settledRecoveryOpIds on committed", async () => {
+  const h = createHarness({ initialBody: "abef", initialVersion: 1 });
+  const originalCommit = h.session["ports"].commitBlock;
+  h.session["ports"].commitBlock = async (input) => {
+    const base = await originalCommit(input);
+    return {
+      ...base,
+      ...(input.recoveryOpIds?.length ? { settledRecoveryOpIds: [...input.recoveryOpIds] } : {}),
+    };
+  };
+  const daniel = makeYjsPeer("c-rec", { id: "u-rec", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    await h.session.receive(daniel.id, replacePeerMarkdown(daniel, "ab字ef"));
+    await h.session.receive(
+      daniel.id,
+      encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1", "orph-2"] }),
+    );
+    assert.equal(h.commits.length, 1);
+    assert.deepEqual(h.commits[0].recoveryOpIds, ["orph-1", "orph-2"]);
+    const committedNotice = [...daniel.notices].reverse().find((n) => n.type === "committed");
+    assert.ok(committedNotice);
+    assert.deepEqual(committedNotice.settledRecoveryOpIds, ["orph-1", "orph-2"]);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("Phase 2 silent external edit (notifyAgents: false) preserves pending human unnotifiedCommit", async () => {
+  const h = createHarness({ initialBody: "@antigravity 修一下", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-silent-ext", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    await h.session.receive(daniel.id, replacePeerMarkdown(daniel, "@antigravity 修一下 补充说明"));
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.session.hasUnnotifiedCommit, true);
+
+    // Silent birthplace backfill arrives with notifyAgents: false — MUST NOT clear human's pending wake!
+    await h.session.applyExternalEdit({
+      entityVersion: 3,
+      body: "@antigravity:2 machine:srv1 修一下 补充说明",
+      authorLabel: "system",
+      notifyAgents: false,
+    });
+    assert.equal(h.session.hasUnnotifiedCommit, true, "silent backfill must keep human unnotifiedCommit armed");
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("Phase 2 ChannelBlockDoHost self-reloads dormant dirty state on 0-socket onAlarm and retries on transient PG failure", async (t) => {
+  const { fixture, peer } = createSeededDoHostPeer({
+    channelId: "chan-alarm-retry",
+    blockId: "blk-alarm-retry",
+    initialBody: "Start",
+    lastNotifiedBody: "Start",
+  });
+  const { host, attachment, fakeSocket } = fixture;
+  const readySession = await host["ready"](attachment.principal);
+  assert.ok(readySession);
+
+  let attempts = 0;
+  let version = 1;
+  readySession["ports"].commitBlock = async (input) => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error("transient_pg_unavailable");
+    }
+    version += 1;
+    return { entityVersion: version, editedAt: "2026-12-11T03:30:00.000Z", body: input.body };
+  };
+
+  let fakeNow = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+  try {
+    const edit = replacePeerMarkdown(peer, "Start + unsaved typing");
+    await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+    assert.equal(readySession.hasPendingEdits, true);
+
+    // Simulate 0 sockets + in-memory hibernation while dirty snapshot sits in DO storage.
+    fixture.setConnected(false);
+    readySession.hibernate();
+    assert.equal(readySession.loaded, false);
+
+    // First alarm tick self-reloads persisted dirty snapshot; commitBlock fails once -> alarm MUST stay armed!
+    fakeNow += 3_000;
+    await host.onAlarm();
+    assert.equal(attempts, 1);
+    assert.equal(readySession.hasPendingEdits, true);
+    assert.equal(
+      fixture.scheduledAlarm,
+      fakeNow + CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS,
+      "transient flush failure must reschedule retry alarm instead of hibernating/dropping edits",
+    );
+
+    // Second alarm tick succeeds -> edits persisted, cleanly hibernates, alarm cleared!
+    fakeNow += CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS;
+    await host.onAlarm();
+    assert.equal(attempts, 2);
+    assert.equal(readySession.loaded, false);
+    assert.equal(fixture.scheduledAlarm, null);
+  } finally {
+    peer.destroy();
+  }
+});
+
+function createSettledOpRejectHandler(settledOps, getBody, setBody, onCall) {
+  return async (input) => {
+    onCall?.(input);
+    const dupes = (input.recoveryOpIds ?? []).filter((id) => settledOps.has(id));
+    if (dupes.length > 0) {
+      throw Object.assign(new Error("Recovery operation was already settled"), {
+        code: "recovery_op_already_settled",
+        status: 409,
+        details: { settledRecoveryOpIds: dupes, currentBody: getBody() },
+      });
+    }
+    setBody(input.body);
+    return { entityVersion: 3, editedAt: "2026-12-11T04:40:00.000Z", body: input.body };
+  };
+}
+
+test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnect never bypasses opId dedup, and transient failure preserves recoveryOpIds across alarm", async () => {
+  // 1) Authoritative body is "a字bc"; client flushes "a字字bc" with settled recoveryOpId -> 409 -> immediate disconnect.
+  const settledOps = new Set(["orph-1"]);
+  let authoritativeBody = "a字bc";
+  let commitAttempts = 0;
+  const h = createHarness({
+    initialBody: authoritativeBody,
+    initialVersion: 2,
+    onCommit: createSettledOpRejectHandler(
+      settledOps,
+      () => authoritativeBody,
+      (next) => { authoritativeBody = next; },
+      () => { commitAttempts += 1; },
+    ),
+  });
+  const peer = makeYjsPeer("c-dup-disc", { id: "u-daniel", label: "Daniel" });
+  await h.join(peer);
+  await h.session.receive(peer.id, replacePeerMarkdown(peer, "a字字bc"));
+  await h.session.receive(
+    peer.id,
+    encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1"] }),
+  );
+  // Immediately disconnect last client after 409!
+  await h.session.disconnect(peer.id);
+  h.peers.delete(peer.id);
+  peer.destroy();
+
+  assert.equal(commitAttempts, 1, "immediate disconnect after 409 must NOT re-submit rejected duplicate with empty recoveryOpIds");
+  assert.equal(authoritativeBody, "a字bc", "authoritative body must remain a字bc, never a字字bc");
+  const errNotice = [...peer.notices].reverse().find((n) => n.type === "error");
+  assert.equal(errNotice?.code, "recovery_op_already_settled");
+  assert.deepEqual(errNotice?.settledRecoveryOpIds, ["orph-1"]);
+  assert.equal(errNotice?.rejectedIncomingBody, "a字字bc");
+  assert.equal(errNotice?.currentBody, "a字bc");
+
+  // 2) Transient 503 failure keeps pendingRecoveryOpIds in persisted DO snapshot so disconnect/alarm retry STILL carries them!
+  const retryInputs = [];
+  let retryAttempt = 0;
+  const hRetry = createHarness({
+    initialBody: "a字bc",
+    initialVersion: 2,
+    onCommit: async (input) => {
+      retryInputs.push(input);
+      retryAttempt += 1;
+      if (retryAttempt === 1) {
+        throw Object.assign(new Error("postgres_unavailable"), { code: "postgres_unavailable", status: 503 });
+      }
+      throw Object.assign(new Error("Recovery operation was already settled"), {
+        code: "recovery_op_already_settled",
+        status: 409,
+        details: { settledRecoveryOpIds: ["orph-1"], currentBody: "a字bc" },
+      });
+    },
+  });
+  const peer2 = makeYjsPeer("c-503-disc", { id: "u-daniel", label: "Daniel" });
+  await hRetry.join(peer2);
+  await hRetry.session.receive(peer2.id, replacePeerMarkdown(peer2, "a字字bc"));
+  await hRetry.session.receive(
+    peer2.id,
+    encodeFlushFrame({ notifyAgents: true, reason: "pause", recoveryOpIds: ["orph-1"] }),
+  );
+  assert.deepEqual(hRetry.persisted?.pendingFlushRecoveryOps, {
+    body: "a字字bc",
+    opIds: ["orph-1"],
+  });
+  // Simulate DO hibernation + reload + disconnect flush: recoveryOpIds MUST survive and still be sent!
+  const snap = hRetry.persisted;
+  hRetry.session.hibernate();
+  await hRetry.session.ensureLoaded(peer2.principal, snap);
+  hRetry.session.connect({ id: peer2.id, principal: peer2.principal, canEdit: true }, { resumed: true });
+  await hRetry.session.disconnect(peer2.id);
+  peer2.destroy();
+  assert.equal(retryInputs.length, 2);
+  assert.deepEqual(retryInputs[1].recoveryOpIds, ["orph-1"], "disconnect retry after hibernation must still carry pendingFlushRecoveryOps");
+});
+
+test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
+  // 1) #118-1: Disconnect BEFORE FLUSH arrives — Yjs SYNC frame atomically carried `xmatrix_recovery_ops["orph-1"]`.
+  let authBody1 = "a字bc";
+  const settled1 = new Set(["orph-1"]);
+  const commits1 = [];
+  const h1 = createHarness({
+    initialBody: authBody1,
+    initialVersion: 2,
+    onCommit: createSettledOpRejectHandler(
+      settled1,
+      () => authBody1,
+      (next) => { authBody1 = next; },
+      (input) => commits1.push(input),
+    ),
+  });
+  const peer1 = makeYjsPeer("c-preflush", { id: "u-daniel", label: "Daniel" });
+  await h1.join(peer1);
+  const atomicFrame = peer1.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(2, "字");
+    doc.getMap("xmatrix_recovery_ops").set("orph-1", {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 2, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 3, -1))),
+      text: "字",
+    });
+  });
+  await h1.session.receive(peer1.id, atomicFrame);
+  // Disconnect immediately WITHOUT ever sending a FLUSH frame!
+  await h1.session.disconnect(peer1.id);
+  peer1.destroy();
+  assert.equal(commits1.length, 1);
+  assert.deepEqual(commits1[0].recoveryOpIds, ["orph-1"], "disconnect before FLUSH must carry atomic Yjs recoveryOpId");
+  assert.equal(authBody1, "a字bc", "authoritative body must stay a字bc, never a字字bc");
+
+  // 2) #118-2: 503 failure on "a字bc" (with orph-2) -> Undo "字" + type "." -> FLUSH "abc." with recoveryOpIds: []
+  //    MUST NOT reuse stale "orph-2"!
+  const commits2 = [];
+  let attempt2 = 0;
+  const h2 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits2.push(input);
+      attempt2 += 1;
+      if (attempt2 === 1) {
+        throw Object.assign(new Error("transient_503"), { code: "postgres_unavailable", status: 503 });
+      }
+      return {
+        entityVersion: 2,
+        editedAt: "2026-12-11T04:41:00.000Z",
+        body: input.body,
+        ...(input.recoveryOpIds?.length ? { settledRecoveryOpIds: [...input.recoveryOpIds] } : {}),
+      };
+    },
+  });
+  const peer2 = makeYjsPeer("c-503-undo", { id: "u-daniel", label: "Daniel" });
+  await h2.join(peer2);
+  await h2.session.receive(peer2.id, replacePeerMarkdown(peer2, "a字bc"));
+  await h2.session.receive(peer2.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-2"] }));
+  // Undo "字" and type "." -> flush "abc." with explicit recoveryOpIds: []
+  await h2.session.receive(peer2.id, replacePeerMarkdown(peer2, "abc."));
+  await h2.session.receive(peer2.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: [] }));
+  await h2.session.disconnect(peer2.id);
+  peer2.destroy();
+  assert.equal(commits2.length, 2);
+  assert.deepEqual(commits2[0].recoveryOpIds, ["orph-2"]);
+  assert.equal(commits2[1].body, "abc.");
+  assert.equal(commits2[1].recoveryOpIds, undefined, "undone recovery op after 503 must NEVER be settled on later abc. commit");
+
+  // 3) #121-1: Partial deletion of recovered snippet ("你好世界" -> delete "世界" leaving "你好")
+  //    MUST NOT include "orph-part" even though the start anchor is still live!
+  const commits3 = [];
+  const h3 = createHarness({
+    initialBody: "ab",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits3.push(input);
+      return { entityVersion: 2, editedAt: "2026-12-11T04:42:00.000Z", body: input.body };
+    },
+  });
+  const peer3 = makeYjsPeer("c-partial-del", { id: "u-daniel", label: "Daniel" });
+  await h3.join(peer3);
+  const insertRec = peer3.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "你好世界");
+    doc.getMap("xmatrix_recovery_ops").set("orph-part", {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 5, -1))),
+      text: "你好世界",
+    });
+  });
+  await h3.session.receive(peer3.id, insertRec);
+  // Delete only "世界" (indices 3..5), leaving "a你好b"!
+  const partialDel = peer3.mutate((_doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.delete(3, 2);
+  });
+  await h3.session.receive(peer3.id, partialDel);
+  // #123-2: even a LATE FLUSH still carrying the invalidated "orph-part" MUST NOT resurrect it!
+  await h3.session.receive(peer3.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-part"] }));
+  await h3.session.disconnect(peer3.id);
+  peer3.destroy();
+  assert.equal(commits3.length, 1);
+  assert.equal(commits3[0].body, "a你好b");
+  assert.equal(commits3[0].recoveryOpIds, undefined, "late FLUSH after partial delete must NOT resurrect invalidated opId");
+
+  // 4) #121-2 + #123-4: Two windows open on same block; Window A triggers 409 (both explicit FLUSH AND automatic idle flush)
+  //    -> ONLY Window A receives error notices; sibling Window B receives ZERO error notices!
+  const h4 = createHarness({
+    initialBody: "base",
+    initialVersion: 1,
+    onCommit: async () => {
+      throw Object.assign(new Error("conflict"), {
+        code: "edit_conflict_unmerged",
+        status: 409,
+        details: { currentBody: "base" },
+      });
+    },
+  });
+  const winA = makeYjsPeer("c-win-a", { id: "u-daniel", label: "Daniel" });
+  const winB = makeYjsPeer("c-win-b", { id: "u-daniel", label: "Daniel" });
+  await h4.join(winA);
+  await h4.join(winB);
+  await h4.session.receive(winA.id, replacePeerMarkdown(winA, "winA edit"));
+  await h4.session.receive(winA.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  assert.equal(winA.notices.filter((n) => n.type === "error").length, 1, "initiating Window A must receive 409 notice");
+  assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "sibling Window B must NOT receive Window A's 409 notice");
+  // Automatic idle flush without explicit initiatorConnectionId still unicasts to lastEditorConnectionId (Window A):
+  await h4.session.receive(winA.id, replacePeerMarkdown(winA, "winA edit 2"));
+  await h4.session.flush({ notifyAgents: true, reason: "idle" });
+  assert.equal(winA.notices.filter((n) => n.type === "error").length, 2, "automatic flush 409 must unicast to lastEditorConnectionId");
+  assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "automatic flush 409 must NEVER broadcast to sibling Window B");
+  await h4.session.disconnect(winA.id);
+  await h4.session.disconnect(winB.id);
+  winA.destroy();
+  winB.destroy();
+
+  // 5) #125-1: Formatted Y.XmlText (`a**字**b` with strong mark) MUST verify plain text "字", NEVER XML tag "<"!
+  const commits5 = [];
+  const h5 = createHarness({
+    initialBody: "ab",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits5.push(input);
+      return { entityVersion: 2, editedAt: "2026-12-11T05:00:00.000Z", body: input.body };
+    },
+  });
+  const peer5 = makeYjsPeer("c-fmt-anchor", { id: "u-daniel", label: "Daniel" });
+  await h5.join(peer5);
+  const fmtUpdate = peer5.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "字", { strong: {} });
+    doc.getMap("xmatrix_recovery_ops").set("orph-bold", {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 2, -1))),
+      text: "字",
+    });
+  });
+  await h5.session.receive(peer5.id, fmtUpdate);
+  await h5.session.disconnect(peer5.id);
+  peer5.destroy();
+  assert.equal(commits5.length, 1);
+  assert.deepEqual(commits5[0].recoveryOpIds, ["orph-bold"], "formatted bold anchor must read plain text '字', never '<strong>'");
 });
