@@ -1,4 +1,4 @@
-import type { PageAuthor, PageLatestResult, PageResultKind, PageSummary, PageTreeActivity, PageTreeAgent } from "@xmatrix/protocol";
+import type { PageAuthor, PageLatestResult, PageResultKind, PageSummary, PageTreeActivity } from "@xmatrix/protocol";
 import { formatRelativeAge } from "../dashboard/time-display";
 
 export type MemoryListMode = "recent" | "tree";
@@ -15,12 +15,10 @@ export const PAGE_RESULT_KIND_LABEL: Readonly<Record<PageResultKind, string>> = 
 };
 
 export interface MemoryListActivities {
-  readonly agents: ReadonlyMap<string, readonly PageTreeAgent[]>;
   readonly discussions: ReadonlyMap<string, PageTreeActivity["discussions"]>;
 }
 
 export type PageRowMetaDescriptor =
-  | { readonly kind: "editing"; readonly text: string }
   | { readonly kind: "discussion"; readonly author: string; readonly preview: string }
   | {
     readonly kind: "result";
@@ -31,7 +29,6 @@ export type PageRowMetaDescriptor =
     readonly author: string | null;
   }
   | { readonly kind: "summary"; readonly text: string; readonly author: string | null }
-  | { readonly kind: "reading"; readonly text: string }
   | { readonly kind: "edited"; readonly text: string }
   | { readonly kind: "parent"; readonly text: string };
 
@@ -80,19 +77,15 @@ export function orderRecentPages(
   if (pages.length <= 1) return [...pages];
   return pages
     .map((page, index) => {
-      const agents = activity?.agents.get(page.pageId) ?? [];
       const discussions = activity?.discussions.get(page.pageId);
-      const editing = agents.some((agent) => agent.activity === "editing");
       const activityMs = Date.parse(pageActivityAt(page, discussions));
       return {
         page,
         index,
-        editing,
         activityMs: Number.isFinite(activityMs) ? activityMs : 0,
       };
     })
     .sort((a, b) => {
-      if (a.editing !== b.editing) return a.editing ? -1 : 1;
       if (b.activityMs !== a.activityMs) return b.activityMs - a.activityMs;
       if (b.page.headRevision !== a.page.headRevision) return b.page.headRevision - a.page.headRevision;
       return a.index - b.index;
@@ -139,11 +132,6 @@ export function duplicatePageTitleSet(pages: readonly Pick<PageSummary, "title">
   return duplicates;
 }
 
-function formatAgentNames(agents: readonly PageTreeAgent[]): string {
-  const unique = [...new Set(agents.map((a) => a.name))];
-  return unique.length > 2 ? `${unique.slice(0, 2).join(", ")} +${unique.length - 2}` : unique.join(", ");
-}
-
 export function formatPageAuthors(authors: readonly PageAuthor[] | undefined): string | null {
   if (!authors || authors.length === 0) return null;
   const unique = [...new Set(authors.map((author) => author.label.trim()).filter(Boolean))];
@@ -165,37 +153,10 @@ function shouldShowLatestResult(
 
 export function describePageRowMeta(
   page: Pick<PageSummary, "updatedAt" | "lastEditedAt" | "lastEditedBy" | "summary" | "latestResult" | "headRevision" | "readRevision">,
-  agents: readonly PageTreeAgent[],
   discussions?: PageTreeActivity["discussions"],
   options?: { parentTitle?: string | null; now?: number },
 ): PageRowMetaDescriptor {
   const now = options?.now ?? Date.now();
-  const editing = agents.filter((a) => a.activity === "editing");
-  if (editing.length > 0) {
-    const sections = [...new Set(editing.map((a) => a.section).filter(Boolean))];
-    return {
-      kind: "editing",
-      text: `${formatAgentNames(editing)} editing${sections.length === 1 ? ` · ${sections[0]}` : ""}`,
-    };
-  }
-
-  const contentEditedAt = pageContentEditedAt(page);
-  const contentEditedMs = Date.parse(contentEditedAt);
-  const latestDiscussion = discussions?.latest ?? null;
-  if (latestDiscussion) {
-    const discussionMs = Date.parse(latestDiscussion.sentAt);
-    const hasUnreadReplies = (discussions?.unread ?? 0) > 0;
-    const discussionIsFresh = Number.isFinite(discussionMs)
-      && (!Number.isFinite(contentEditedMs) || discussionMs >= contentEditedMs);
-    if (hasUnreadReplies || discussionIsFresh || !shouldShowLatestResult(page)) {
-      return {
-        kind: "discussion",
-        author: latestDiscussion.from.label,
-        preview: latestDiscussion.bodyPreview,
-      };
-    }
-  }
-
   if (shouldShowLatestResult(page)) {
     const result = page.latestResult;
     return {
@@ -208,6 +169,24 @@ export function describePageRowMeta(
     };
   }
 
+  const contentEditedAt = pageContentEditedAt(page);
+  const contentEditedMs = Date.parse(contentEditedAt);
+  const hasCurrentSummary = Boolean(page.summary?.text && page.summary.revision === page.headRevision);
+  const latestDiscussion = discussions?.latest ?? null;
+  if (latestDiscussion) {
+    const discussionMs = Date.parse(latestDiscussion.sentAt);
+    const hasUnreadReplies = (discussions?.unread ?? 0) > 0;
+    const discussionIsFresh = Number.isFinite(discussionMs)
+      && (!Number.isFinite(contentEditedMs) || discussionMs >= contentEditedMs);
+    if (hasUnreadReplies || discussionIsFresh || !hasCurrentSummary) {
+      return {
+        kind: "discussion",
+        author: latestDiscussion.from.label,
+        preview: latestDiscussion.bodyPreview,
+      };
+    }
+  }
+
   if (page.summary?.text && page.summary.revision === page.headRevision) {
     return {
       kind: "summary",
@@ -216,26 +195,19 @@ export function describePageRowMeta(
     };
   }
 
-  if (agents.length > 0) {
+  const age = formatRelativeAge(contentEditedAt, now);
+  if (options?.parentTitle) {
     return {
-      kind: "reading",
-      text: `${formatAgentNames(agents)} reading`,
+      kind: "parent",
+      text: age ? `${options.parentTitle} · Edited ${age}` : options.parentTitle,
     };
   }
 
-  const age = formatRelativeAge(contentEditedAt, now);
   const editors = formatPageAuthors(page.lastEditedBy);
   if (editors) {
     return {
       kind: "edited",
       text: `${editors} edited${age ? ` ${age}` : ""}`,
-    };
-  }
-
-  if (options?.parentTitle) {
-    return {
-      kind: "parent",
-      text: age ? `${options.parentTitle} · Edited ${age}` : options.parentTitle,
     };
   }
 
