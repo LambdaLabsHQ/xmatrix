@@ -6,7 +6,7 @@ import { sentryInstallationClient } from "./connectors/sentry-installation";
 import { feishuNativeApp } from "./connectors/feishu-native";
 import { googleChatNativeApp } from "./connectors/googlechat-native";
 import type { Hono } from "hono";
-import { HUB_ROUTES, appViewAddress, sha256Hex } from "@xmatrix/protocol";
+import { HUB_ROUTES, appViewAddress } from "@xmatrix/protocol";
 import { checkAppConnection } from "./app-connection-check";
 import { getAppConnectorProvider } from "./app-connectors";
 import { connectorCredentialRepository, INGRESS_KEY_FIELD, mintConnectorSecret } from "./connectors/credentials";
@@ -21,12 +21,9 @@ import { getAppConnection, upsertAppConnection } from "./apps";
 import type { Env } from "./types";
 import { addConnectedMailbox } from "./connectors/gmail-mailboxes";
 import { connectStripeAccount } from "./connectors/stripe-accounts";
-import { connectXAccount } from "./connectors/x-accounts";
 import { connectCloudflareLogin } from "./connectors/cloudflare-api";
 import { upstreamMeter } from "./usage-cost-metering";
 import { gmailPollCallback } from "./connectors/gmail-poll-oauth";
-import { paidCallRepository, paidXCalls } from "./billing-paid-calls";
-import { platformAdminSpaceId } from "./admin-platform-access";
 import { completeGitHubConnectAuthorization, isGitHubConnectState } from "./github-connect-authorization";
 import { confirmGitHubInstallations, linkGitHubInstallation } from "./index-routes-auth-space-management";
 
@@ -71,23 +68,13 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
       if (!original || current.connectionVersion !== original.connectionVersion || current.credentialVersion !== original.credentialVersion ||
           current.connectionGeneration !== original.connectionGeneration) throw new Error("Discord connection changed before installation");
     }
-    const meter = providerId === "x" ? paidXCalls(env, { spaceId: verified.spaceId, actorUserId: verified.userId,
-      billingKey: `oauth:${await sha256Hex(state)}`, action: "connect" }).meter
-      : upstreamMeter(env, { spaceId: verified.spaceId, connector: providerId, action: "connect" });
+    const meter = upstreamMeter(env, { spaceId: verified.spaceId, connector: providerId, action: "connect" });
     const grant = await exchangeOAuthGrant(verified.client, input.code ?? "", oauthRedirectUri(connectorHubOrigin(env, request)), state, meter);
     if (providerId === "stripe") {
       if (!verified.connectionSnapshot || verified.authorizationStartedAt === undefined) throw new Error("Restart Stripe Connect");
       await connectStripeAccount(env, { spaceId: verified.spaceId, actorUserId: verified.userId, fields: grant.fields,
         appClientId: verified.client.clientId, authorizedAt: verified.authorizationStartedAt, snapshot: verified.connectionSnapshot });
       return appsRedirect(env, verified, providerId, "connected");
-    }
-    if (providerId === "x") {
-      if (!verified.connectionSnapshot) throw new Error("Restart X Connect");
-      await connectXAccount(env, { spaceId: verified.spaceId, actorUserId: verified.userId,
-        fields: grant.fields, snapshot: verified.connectionSnapshot });
-      const checked = await checkAppConnection(env, { spaceId: verified.spaceId, providerId,
-        userId: verified.userId, commandId: `connector-x-check:${crypto.randomUUID()}` });
-      return appsRedirect(env, verified, providerId, (checked as { ok?: unknown }).ok === true ? "connected" : "failed");
     }
     /* A Cloudflare Connect adds one login to the connection's list. */
     if (providerId === "cloudflare") {
@@ -126,7 +113,7 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
     if (error instanceof ControlError && error.code === SLACK_WORKSPACE_TAKEN) {
       return appsRedirect(env, verified, providerId, "elsewhere");
     }
-    console.error("Connector OAuth callback failed", providerId, ["discord", "x"].includes(providerId) ? "installation rejected" : error instanceof Error ? error.message : "unknown");
+    console.error("Connector OAuth callback failed", providerId, providerId === "discord" ? "installation rejected" : error instanceof Error ? error.message : "unknown");
     return appsRedirect(env, verified, providerId, "failed");
   }
 }
@@ -164,20 +151,9 @@ export function registerConnectorOAuthRoutes(app: Hono<{ Bindings: Env }>): void
     if (providerId === "stripe" && !stripeAuthorizeUrl) {
       return c.json({ error: "One-click connect is not configured for this app" }, 404);
     }
-    let accountId: string | undefined;
-    if (client.manifest.id === "x") {
-      if (body?.accountId !== undefined) {
-        if (typeof body.accountId !== "string" || !/^[1-9][0-9]{0,19}$/u.test(body.accountId)) {
-          return c.json({ error: "Invalid X account" }, 400);
-        }
-        accountId = body.accountId;
-      }
-      await paidCallRepository(c.env).authorize({ spaceId: c.req.param("spaceId"), actorUserId: user.id,
-        creditsWaived: c.req.param("spaceId") === platformAdminSpaceId(c.env) });
-    }
     let connectionSnapshot;
-    if (["discord", "x", "stripe"].includes(client.manifest.id)) {
-      const providerId = client.manifest.id as "discord" | "x" | "stripe";
+    if (["discord", "stripe"].includes(client.manifest.id)) {
+      const providerId = client.manifest.id as "discord" | "stripe";
       const existing = await getAppConnection(c.env, { connectionId: `${spaceId}:${providerId}`, actorUserId: user.id })
         .catch((error: unknown) => { if (error instanceof ControlError && error.status === 404) return null; throw error; });
       if (!existing) {
@@ -187,7 +163,7 @@ export function registerConnectorOAuthRoutes(app: Hono<{ Bindings: Env }>): void
       connectionSnapshot = await repository.installationSnapshot({ requestId: crypto.randomUUID(), spaceId,
         providerId, actorUserId: user.id });
     }
-    return c.json({ url: await oauthAuthorizeUrl(client, { spaceId, userId: user.id, connectionSnapshot, accountId,
+    return c.json({ url: await oauthAuthorizeUrl(client, { spaceId, userId: user.id, connectionSnapshot,
       desktop: body?.returnTo === "desktop",
       // Started on the beta Web: the callback returns there, not to the stable app.
       beta: typeof body?.returnOrigin === "string" && appOrigins(c.env).slice(1).includes(body.returnOrigin),

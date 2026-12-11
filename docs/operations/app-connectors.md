@@ -1155,13 +1155,14 @@ required. It currently supports Human-owned mailboxes whose owner is a Space
 admin. Existing Composio content access and per-message send approval remain the
 same. Provisioning and acceptance are in [Native Gmail notifications](gmail-notifications.md).
 
-## X company application and durable video jobs
+## X BYO OAuth 1.0a accounts and durable media jobs
 
-Configure the complete `CONNECTOR_X_CLIENT_ID` / `CONNECTOR_X_CLIENT_SECRET`
-pair in the production release environment and deliver it through Production
-Release Intent. Follow [X setup and native acceptance](../connectors/x.md) for
-company/personal account consent, account ownership, API budget and the
-Enterprise-only quote parameter.
+X accounts connect with bring-your-own (BYO) OAuth 1.0a keys from each user's
+own X Developer App in **Apps → X** (no shared company `CONNECTOR_X_CLIENT_ID`
+or `CONNECTOR_X_CLIENT_SECRET` is configured on the Hub). Follow
+[X setup](../connectors/x.md) for the four-step Developer Console setup,
+Read-and-write permission order, account ownership, and the Enterprise-only
+quote parameter.
 
 `RELAY_X_UPLOAD_EXECUTOR` runs one scoped alarm executor per upload request.
 PostgreSQL action requests own encrypted frozen inputs, consumption and

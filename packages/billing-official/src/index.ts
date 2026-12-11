@@ -9,7 +9,6 @@ import type {
   BillingNotice, BillingRejection, BillingTransaction, SpaceBillingPolicy,
 } from "@xmatrix/billing";
 import { CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT } from "./credit-allowances.js";
-import { paidCalls } from "./paid-calls.js";
 export { CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT } from "./credit-allowances.js";
 
 export const FREE_SPACE_HUMAN_SEAT_LIMIT = 3;
@@ -278,7 +277,6 @@ export const spaceBilling: SpaceBillingPolicy = {
   id: "official",
   metered: true,
   credits: { perSeat: CREDITS_PER_SEAT, gracePerSeat: GRACE_CREDITS_PER_SEAT, packCredits: CREDIT_PACK_CREDITS },
-  paidCalls,
 
   spaceCreation,
 
