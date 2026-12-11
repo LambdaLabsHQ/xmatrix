@@ -3592,4 +3592,73 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     expectedFinal: "abXc",
     expectedXml: "abXc",
   });
+  // #193: Concurrent Y.XmlElement attribute updates (`## abc` -> A sets level=4, offline B sets
+  // level=3 + appends `!` then replaces whole doc) MUST follow native Yjs `_map` YATA LWW rules:
+  //  - `clientA=50 > clientB=30` => `#### abc!` (A wins)
+  //  - `clientA=20 < clientB=30` => `### abc!` (B wins)
+  const serializeElAttrHistory = (el) => {
+    const out = {};
+    for (const [k, head] of (el._map?.entries() ?? [])) {
+      const chain = [];
+      let cur = head;
+      while (cur) {
+        const hasVal = !cur.deleted && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
+        chain.push([
+          cur.id.client,
+          cur.id.clock,
+          cur.deleted,
+          hasVal ? cur.content.arr[cur.content.arr.length - 1] : null,
+          cur.origin ? [cur.origin.client, cur.origin.clock] : null,
+          cur.rightOrigin ? [cur.rightOrigin.client, cur.rightOrigin.clock] : null,
+        ]);
+        cur = cur.left ?? null;
+      }
+      chain.reverse();
+      out[k] = chain;
+    }
+    return out;
+  };
+  for (const [label, clientA, clientB, expectedMd] of [
+    ["193-heading-attr-yata-a-wins", 50, 30, "#### abc!"],
+    ["193-heading-attr-yata-b-wins", 20, 30, "### abc!"],
+  ]) {
+    await runDualWindowReplacedParaCase({
+      label,
+      initialBody: "## abc",
+      opId: `orph-${label}`,
+      clientA,
+      clientB,
+      mutateA: (_doc, frag) => frag.get(0).setAttribute("level", 4),
+      mutateB: (doc, frag, opId) => {
+        const h1 = frag.get(0);
+        const t1 = h1.get(0);
+        doc.transact(() => {
+          h1.setAttribute("level", 3);
+          t1.insert(t1.length, "!");
+        }, "local");
+        const maxCk = (doc.store.clients.get(doc.clientID)?.slice(-1)[0]?.id.clock ?? 0);
+        const h1Id = h1._item.id;
+        const t1Id = t1._item.id;
+        const deletedChildren = [[
+          h1Id.client,
+          h1Id.clock,
+          doc.clientID,
+          maxCk,
+          {
+            t: "el",
+            id: [h1Id.client, h1Id.clock],
+            name: "heading",
+            attrs: { level: 3 },
+            attrMarkIds: { level: [doc.clientID, h1._map.get("level").id.clock] },
+            attrHistory: serializeElAttrHistory(h1),
+            children: [{ t: "text", id: [t1Id.client, t1Id.clock], runs: serializeXmlTextRunsWithFormat(t1) }],
+          },
+        ]];
+        replaceWithHeadingAndRecord(doc, frag, opId, deletedChildren);
+      },
+      expectedAfterA: "#### abc",
+      expectedFinal: expectedMd,
+      expectedXml: "abc!",
+    });
+  }
 });

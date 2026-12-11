@@ -163,6 +163,14 @@ type YjsSerializedTextRun = readonly [
   YjsMarkIdTuple | null,
   (readonly [string, unknown])?,
 ];
+type YjsSerializedAttrEntry = readonly [
+  number,
+  number,
+  boolean,
+  unknown,
+  YjsMarkIdTuple | null,
+  YjsMarkIdTuple | null,
+];
 type YjsSerializedXmlNode =
   | {
       readonly t: "del";
@@ -185,6 +193,7 @@ type YjsSerializedXmlNode =
       readonly name: string;
       readonly attrs: Record<string, unknown> | null;
       readonly attrMarkIds: Record<string, YjsMarkIdTuple> | null;
+      readonly attrHistory: Record<string, readonly YjsSerializedAttrEntry[]>;
       readonly children: readonly YjsSerializedXmlNode[];
     };
 type YjsDeletedChildTuple = readonly [
@@ -326,20 +335,38 @@ function collectTransactionRecoveryDeltas(
       }
       const attrsObj: Record<string, unknown> = {};
       const attrMarksObj: Record<string, YjsMarkIdTuple> = {};
+      const attrHistoryObj: Record<string, YjsSerializedAttrEntry[]> = {};
       const rawMap = (n as unknown as { _map?: Map<string, YjsRawListItem> })._map;
       if (rawMap) {
         for (const [key, head] of rawMap.entries()) {
+          const chain: YjsSerializedAttrEntry[] = [];
+          let foundLive = false;
           let cur: YjsRawListItem | null = head;
           while (cur) {
-            if (wasLiveBeforeTx(cur)) {
-              if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
-                trackLocal(cur.id, 1);
-                attrsObj[key] = cur.content.arr[cur.content.arr.length - 1];
+            if (!isItemCreated(cur.id)) {
+              trackLocal(cur.id, 1);
+              const live = wasLiveBeforeTx(cur);
+              const hasVal = live && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
+              const val = hasVal ? cur.content!.arr![cur.content!.arr!.length - 1] : null;
+              if (hasVal && !foundLive) {
+                attrsObj[key] = val;
                 attrMarksObj[key] = [cur.id.client, cur.id.clock];
+                foundLive = true;
               }
-              break;
+              chain.push([
+                cur.id.client,
+                cur.id.clock,
+                !live,
+                val,
+                toMarkTuple(cur.origin),
+                toMarkTuple(cur.rightOrigin),
+              ]);
             }
             cur = cur.left ?? null;
+          }
+          if (chain.length > 0) {
+            chain.reverse();
+            attrHistoryObj[key] = chain;
           }
         }
       }
@@ -370,6 +397,7 @@ function collectTransactionRecoveryDeltas(
         name: n.nodeName,
         attrs: hasAttrs ? attrsObj : null,
         attrMarkIds: hasAttrs ? attrMarksObj : null,
+        attrHistory: attrHistoryObj,
         children,
       };
     };

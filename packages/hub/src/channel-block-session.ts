@@ -157,6 +157,15 @@ export type YjsSerializedTextRun = readonly [
   formatOp?: readonly [key: string, value: unknown] | null,
 ];
 
+export type YjsSerializedAttrEntry = readonly [
+  client: number,
+  clock: number,
+  deleted: boolean,
+  value: unknown,
+  origin: YjsMarkIdTuple | null,
+  rightOrigin: YjsMarkIdTuple | null,
+];
+
 export type YjsSerializedXmlNode =
   | {
       readonly t: "del";
@@ -179,6 +188,7 @@ export type YjsSerializedXmlNode =
       readonly name: string;
       readonly attrs: Readonly<Record<string, unknown>> | null;
       readonly attrMarkIds?: Readonly<Record<string, YjsMarkIdTuple>> | null;
+      readonly attrHistory?: Readonly<Record<string, readonly YjsSerializedAttrEntry[]>>;
       readonly children: readonly YjsSerializedXmlNode[];
     };
 
@@ -620,6 +630,28 @@ function parseAttrMarkIdMap(raw: unknown): Readonly<Record<string, YjsMarkIdTupl
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function parseAttrHistoryMap(raw: unknown): Readonly<Record<string, readonly YjsSerializedAttrEntry[]>> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, YjsSerializedAttrEntry[]> = {};
+  for (const [k, rawChain] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(rawChain)) continue;
+    const chain: YjsSerializedAttrEntry[] = [];
+    for (const e of rawChain) {
+      if (
+        Array.isArray(e)
+        && e.length === 6
+        && typeof e[0] === "number"
+        && typeof e[1] === "number"
+        && typeof e[2] === "boolean"
+      ) {
+        chain.push([e[0], e[1], e[2], e[3], parseMarkIdTuple(e[4]), parseMarkIdTuple(e[5])]);
+      }
+    }
+    if (chain.length > 0) out[k] = chain;
+  }
+  return out;
+}
+
 function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode | undefined {
   if (depth > 32 || !raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as {
@@ -631,6 +663,7 @@ function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode |
     name?: unknown;
     attrs?: unknown;
     attrMarkIds?: unknown;
+    attrHistory?: unknown;
     children?: unknown;
   };
   const nodeId = parseMarkIdTuple(obj.id) ?? undefined;
@@ -687,6 +720,7 @@ function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode |
       ? obj.attrs as Readonly<Record<string, unknown>>
       : null;
     const attrMarkIds = parseAttrMarkIdMap(obj.attrMarkIds);
+    const attrHistory = parseAttrHistoryMap(obj.attrHistory);
     const children: YjsSerializedXmlNode[] = [];
     for (const c of obj.children) {
       const parsed = parseSerializedXmlNode(c, depth + 1);
@@ -700,6 +734,7 @@ function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode |
       name: obj.name,
       attrs,
       ...(attrMarkIds ? { attrMarkIds } : {}),
+      ...(attrHistory !== undefined ? { attrHistory } : {}),
       children,
     };
   }
@@ -1015,12 +1050,31 @@ function serializeLiveXmlNodeForPreSync(
   }
   const attrs: Record<string, unknown> = {};
   const attrMarkIds: Record<string, YjsMarkIdTuple> = {};
+  const attrHistory: Record<string, YjsSerializedAttrEntry[]> = {};
   const rawMap = readXmlElementMap(node);
   if (rawMap) {
     for (const [key, head] of rawMap.entries()) {
       if (!head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0) {
         attrs[key] = head.content.arr[head.content.arr.length - 1];
         attrMarkIds[key] = [head.id.client, head.id.clock];
+      }
+      const chain: YjsSerializedAttrEntry[] = [];
+      let cur: YjsRawAttrItem | null = head;
+      while (cur) {
+        const hasVal = !cur.deleted && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
+        chain.push([
+          cur.id.client,
+          cur.id.clock,
+          cur.deleted,
+          hasVal ? cur.content!.arr![cur.content!.arr!.length - 1] : null,
+          toYjsMarkTuple(cur.origin),
+          toYjsMarkTuple(cur.rightOrigin),
+        ]);
+        cur = cur.left ?? null;
+      }
+      if (chain.length > 0) {
+        chain.reverse();
+        attrHistory[key] = chain;
       }
     }
   }
@@ -1048,6 +1102,7 @@ function serializeLiveXmlNodeForPreSync(
     name: node.nodeName,
     attrs: hasAttrs ? attrs : null,
     attrMarkIds: hasAttrs ? attrMarkIds : null,
+    attrHistory,
     children,
   };
 }
@@ -1346,19 +1401,70 @@ function mergeSavedWithRecordedXmlNode(
     if (recorded && recorded.children.some((c) => !c.id)) {
       return recorded;
     }
-    const mergedAttrs: Record<string, unknown> = saved.attrs ? { ...saved.attrs } : {};
-    if (saved.attrMarkIds) {
-      for (const [k, markId] of Object.entries(saved.attrMarkIds)) {
-        if ((!recorded || !recorded.attrs || !(k in recorded.attrs)) && deletedByTx1(markId[0], markId[1])) {
-          delete mergedAttrs[k];
+    let mergedAttrs: Record<string, unknown>;
+    if (saved.attrHistory && (!recorded || recorded.attrHistory)) {
+      mergedAttrs = {};
+      const attrKeys = new Set<string>([
+        ...Object.keys(saved.attrHistory),
+        ...Object.keys(recorded?.attrHistory ?? {}),
+      ]);
+      type AttrNode = {
+        readonly key: string;
+        readonly client: number;
+        readonly clock: number;
+        readonly deleted: boolean;
+        readonly val: unknown;
+        readonly originKey: string | null;
+        readonly rightOriginKey: string | null;
+      };
+      const toAttrNode = (e: YjsSerializedAttrEntry, markDel: boolean): AttrNode => ({
+        key: `${e[0]}:${e[1]}`,
+        client: e[0],
+        clock: e[1],
+        deleted: e[2] || (markDel && deletedByTx1(e[0], e[1])),
+        val: e[3],
+        originKey: markTupleKey(e[4]),
+        rightOriginKey: markTupleKey(e[5]),
+      });
+      for (const k of attrKeys) {
+        const mergedChain = (saved.attrHistory[k] ?? []).map((e) => toAttrNode(e, true));
+        const existingAttrKeys = new Set<string>(mergedChain.map((a) => a.key));
+        const recChain = recorded?.attrHistory?.[k];
+        if (recChain) {
+          const pendingAttrs = recChain
+            .filter((e) => isMarkCreatedInCurrentFrame([e[0], e[1]], beforeStateVector) && !existingAttrKeys.has(`${e[0]}:${e[1]}`))
+            .map((e) => toAttrNode(e, false));
+          integratePendingYataEntries(
+            mergedChain,
+            pendingAttrs,
+            existingAttrKeys,
+            (a) => a.key,
+            (a) => a.client,
+            (a) => a.clock,
+            (a) => a.originKey,
+            (a) => a.rightOriginKey,
+          );
+        }
+        const winner = mergedChain[mergedChain.length - 1];
+        if (winner && !winner.deleted) {
+          mergedAttrs[k] = winner.val;
         }
       }
-    }
-    if (recorded?.attrs) {
-      for (const [k, v] of Object.entries(recorded.attrs)) {
-        const recMark = recorded.attrMarkIds?.[k];
-        if (isMarkCreatedInCurrentFrame(recMark, beforeStateVector)) {
-          mergedAttrs[k] = v;
+    } else {
+      mergedAttrs = saved.attrs ? { ...saved.attrs } : {};
+      if (saved.attrMarkIds) {
+        for (const [k, markId] of Object.entries(saved.attrMarkIds)) {
+          if ((!recorded || !recorded.attrs || !(k in recorded.attrs)) && deletedByTx1(markId[0], markId[1])) {
+            delete mergedAttrs[k];
+          }
+        }
+      }
+      if (recorded?.attrs) {
+        for (const [k, v] of Object.entries(recorded.attrs)) {
+          const recMark = recorded.attrMarkIds?.[k];
+          if (isMarkCreatedInCurrentFrame(recMark, beforeStateVector)) {
+            mergedAttrs[k] = v;
+          }
         }
       }
     }
@@ -1444,6 +1550,9 @@ function mergeSavedWithRecordedXmlNode(
 
 type YjsRawAttrItem = {
   readonly id: { readonly client: number; readonly clock: number };
+  readonly left?: YjsRawAttrItem | null;
+  readonly origin?: { readonly client: number; readonly clock: number } | null;
+  readonly rightOrigin?: { readonly client: number; readonly clock: number } | null;
   readonly length: number;
   readonly deleted: boolean;
   readonly content?: { readonly arr?: readonly unknown[] };

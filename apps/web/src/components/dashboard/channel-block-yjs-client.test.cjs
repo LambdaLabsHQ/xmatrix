@@ -1086,6 +1086,33 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
           assert.ok(tombRuns.some((r) => r[0] === "" && r[5] === 1), "must emit tombstone run for deleted 'b' (#185)");
           const yRun = tombRuns.find((r) => r[0] === "Y");
           assert.ok(yRun && yRun.length === 8 && Array.isArray(yRun[6]) && Array.isArray(yRun[7]), "must emit exact Yjs origin & rightOrigin on deletedChildren runs (#187)");
+          // #193: Verify deleted heading emits full attrHistory YATA chain (`level` 2 -> 3)
+          const ahDoc = new Y.Doc();
+          try {
+            const ahFrag = ahDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+            prosemirrorToYXmlFragment(markdownToPageDoc("## abc"), ahFrag);
+            ahDoc.transact(() => {
+              ahFrag.get(0).setAttribute("level", 3);
+            });
+            ahDoc.transact((tr) => {
+              ahFrag.delete(0, ahFrag.length);
+              const np = new Y.XmlElement("paragraph");
+              const nt = new Y.XmlText();
+              nt.insert(0, "xyz");
+              np.insert(0, [nt]);
+              ahFrag.insert(0, [np]);
+              assert.equal(recordYjsRecoveryOp(ahDoc, ahFrag, "op-193-attr", 0, 3, "xyz", tr), true);
+            });
+            const ahNode = ahDoc.getMap("xmatrix_recovery_ops").get("op-193-attr")?.deletedChildren?.[0]?.[4];
+            const lvlChain = ahNode?.attrHistory?.level;
+            assert.ok(Array.isArray(lvlChain) && lvlChain.length === 2, "must emit full Yjs _map attrHistory chain (#193)");
+            assert.equal(lvlChain[0][2], true, "overwritten level=2 entry must be marked deleted");
+            assert.equal(lvlChain[1][2], false, "live level=3 entry must not be deleted");
+            assert.equal(lvlChain[1][3], 3);
+            assert.deepEqual(lvlChain[1][4], [lvlChain[0][0], lvlChain[0][1]], "level=3 origin must point to level=2");
+          } finally {
+            ahDoc.destroy();
+          }
         } finally {
           tDoc.destroy();
         }
