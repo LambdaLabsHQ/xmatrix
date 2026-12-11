@@ -274,15 +274,32 @@ export class PostgresPublicShareRouteDirectory {
     const rows = await this.directoryDatabase.transaction({
       requestId,
       operation: context.operation,
-    }, (tx) => tx.query<PublicShareRouteRow>({
-      name: "public_share_route_sync_space_v1",
-      text: `UPDATE control.public_share_routes
-        SET space_id = $2, updated_at = $3
-        WHERE kind = $1 AND target_id = ANY($4::text[]) AND space_id <> $2
-        RETURNING public_id, kind, space_id, target_id`,
-      values: [input.kind, targetSpaceId, updatedAt, targetIds],
-      maxRows: Math.max(targetIds.length, 1),
-    }));
+    }, async (tx) => {
+      await tx.query({
+        name: "public_share_route_sync_space_dedupe_v1",
+        text: `DELETE FROM control.public_share_routes AS dst
+          WHERE dst.kind = $1
+            AND dst.space_id = $2
+            AND dst.target_id = ANY($3::text[])
+            AND EXISTS (
+              SELECT 1 FROM control.public_share_routes AS src
+              WHERE src.kind = dst.kind
+                AND src.target_id = dst.target_id
+                AND src.space_id <> $2
+            )`,
+        values: [input.kind, targetSpaceId, targetIds],
+        maxRows: 0,
+      });
+      return tx.query<PublicShareRouteRow>({
+        name: "public_share_route_sync_space_v1",
+        text: `UPDATE control.public_share_routes
+          SET space_id = $2, updated_at = $3
+          WHERE kind = $1 AND target_id = ANY($4::text[]) AND space_id <> $2
+          RETURNING public_id, kind, space_id, target_id`,
+        values: [input.kind, targetSpaceId, updatedAt, targetIds],
+        maxRows: Math.max(targetIds.length, 1),
+      });
+    });
     return rows.map((row) => this.rememberRouteRow(row));
   }
 

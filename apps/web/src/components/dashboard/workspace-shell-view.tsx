@@ -3173,10 +3173,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           spaces={spaces}
           admin={Boolean(currentSpace && ["owner", "admin"].includes(transferSpaceRole(currentSpace, user.id) || ""))}
           canEdit={Boolean(currentSpace && transferSpaceRole(currentSpace, user.id) !== "viewer")}
-          onChannelUpdated={(patch) => {
-            const targetId = selectedChannel.id;
+          onChannelUpdated={(channelId, patch) => {
             setChannels((current) => current.map((item) => (
-              item.id === targetId ? { ...item, ...patch } : item
+              item.id === channelId ? { ...item, ...patch } : item
             )));
           }}
         />

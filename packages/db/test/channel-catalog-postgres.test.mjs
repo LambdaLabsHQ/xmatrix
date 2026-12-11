@@ -28,7 +28,7 @@ async function seed() {
   try {
     await client.query(`TRUNCATE
       data.space_agent_registration_access,data.channel_transfer_proposals,data.outbox,data.idempotency_keys,data.message_mutations,control.scoped_control_command_replays,
-      control.channel_space_directory,control.channel_space_routes,control.entity_space_routes,
+      control.channel_space_directory,control.channel_space_routes,control.entity_space_routes,control.public_share_routes,
       control.user_space_memberships,control.user_space_membership_routes,data.space_billing_usage,
       data.message_attachments,data.message_attachment_refs,data.trace_access_grants,
       data.app_source_relations,

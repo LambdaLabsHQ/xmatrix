@@ -21,6 +21,11 @@ import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
  * everyone with access (Space members, invited email guests, and anyone once published). A Space owner
  * or admin changes each audience in place; everyone else sees where the page stands and copies the link.
  */
+function pageShareSnapshotTag(restricted: boolean, published: boolean, publicSlug?: string | null): string {
+  const slug = publicSlug === null || publicSlug === undefined ? "null" : `s:${publicSlug}`;
+  return `${restricted ? "r" : "o"}|${published ? "1" : "0"}|${slug}`;
+}
+
 export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
   publicId, publicSlug, published, loadingPublicId = false, onChanged }: {
   userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
@@ -42,12 +47,22 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   onChanged: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
-  const key = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId]);
+  const snapshotTag = pageShareSnapshotTag(restricted, published, publicSlug);
+  const key = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, snapshotTag]);
   const sharing = useQuery({ queryKey: key, enabled: admin,
     queryFn: ({ signal }) => pageApi.sharing(spaceId, pageId, token, signal).then((r) => r.sharing) });
   const settle = async (next?: PageSharing) => {
-    if (next) queryClient.setQueryData(key, next);
-    else await queryClient.invalidateQueries({ queryKey: key });
+    if (next) {
+      queryClient.setQueryData(key, next);
+      const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [
+        spaceId,
+        pageId,
+        pageShareSnapshotTag(restricted || next.accessMode === "restricted", Boolean(next.published), next.publicSlug),
+      ]);
+      queryClient.setQueryData(nextKey, next);
+    } else {
+      await queryClient.invalidateQueries({ queryKey: key });
+    }
     await onChanged();
   };
   const state = sharing.data;
@@ -107,16 +122,24 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());
   const settlePublication = (updated: { publishedAt: string | null; publicId?: string | null; publicSlug?: string | null }) => {
-    queryClient.setQueryData<PageSharing | undefined>(key, (prev) => (
-      prev
-        ? {
-            ...prev,
-            published: updated.publishedAt !== null,
-            publicId: updated.publicId ?? prev.publicId ?? null,
-            publicSlug: updated.publicSlug !== undefined ? updated.publicSlug : (prev.publicSlug ?? null),
-          }
-        : prev
-    ));
+    const nextPublished = updated.publishedAt !== null;
+    const nextPublicSlug = updated.publicSlug !== undefined ? updated.publicSlug : (resolvedPublicSlug ?? null);
+    const prev = queryClient.getQueryData<PageSharing>(key);
+    if (prev) {
+      const merged: PageSharing = {
+        ...prev,
+        published: nextPublished,
+        publicId: updated.publicId ?? prev.publicId ?? null,
+        publicSlug: nextPublicSlug,
+      };
+      queryClient.setQueryData(key, merged);
+      const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [
+        spaceId,
+        pageId,
+        pageShareSnapshotTag(restricted, nextPublished, nextPublicSlug),
+      ]);
+      queryClient.setQueryData(nextKey, merged);
+    }
     void onChanged();
   };
   return (

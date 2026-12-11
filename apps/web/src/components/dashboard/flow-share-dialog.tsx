@@ -9,7 +9,7 @@ import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-s
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { absoluteChannelUrl, syncChannelShareSnapshot } from "./channel-links";
+import { absoluteChannelUrl, channelShareSnapshotTag, syncChannelShareSnapshot } from "./channel-links";
 
 type ChannelSharePatch = Partial<Pick<ChannelSnapshot, "publicId" | "publicSlug" | "published" | "mode">>;
 
@@ -23,7 +23,15 @@ export interface FlowShareDialogProps {
   readonly spaces: SerializedSpace[];
   readonly admin: boolean;
   readonly canEdit: boolean;
-  readonly onChannelUpdated?: (patch: ChannelSharePatch) => void;
+  readonly onChannelUpdated?: (channelId: string, patch: ChannelSharePatch) => void;
+}
+
+function channelSharingQueryKey(userId: string, channel: ChannelSnapshot) {
+  return xmatrixQueryKeys.domain({ userId }, "channel-sharing", [
+    channel.spaceId,
+    channel.id,
+    channelShareSnapshotTag(channel),
+  ]);
 }
 
 /**
@@ -58,17 +66,26 @@ export function FlowShareDialog({
       published: Boolean(next.published),
       mode: next.mode,
     };
+    const targetId = next.channelId || baseChannel.id;
+    const patchedChannel: ChannelSnapshot = { ...baseChannel, id: targetId, ...patch };
+    queryClient.setQueryData(channelSharingQueryKey(userId, baseChannel), next);
+    queryClient.setQueryData(channelSharingQueryKey(userId, patchedChannel), next);
     syncChannelShareSnapshot(baseChannel, patch);
-    onChannelUpdatedRef.current?.(patch);
+    onChannelUpdatedRef.current?.(targetId, patch);
   };
-  const queryKey = xmatrixQueryKeys.domain({ userId }, "channel-sharing", [channel.spaceId, channel.id]);
+  const queryKey = channelSharingQueryKey(userId, channel);
   const sharing = useQuery({
     queryKey,
     enabled: open && Boolean(token),
     queryFn: ({ signal }) => {
-      const startedChannel = channelRef.current;
-      return pageApi.channelSharing(channel.id, token, signal).then((result) => {
-        if (openRef.current && channelRef.current === startedChannel) {
+      const startedChannel = channel;
+      const startedTag = channelShareSnapshotTag(startedChannel);
+      return pageApi.channelSharing(startedChannel.id, token, signal).then((result) => {
+        if (
+          openRef.current
+          && channelRef.current.id === startedChannel.id
+          && channelShareSnapshotTag(channelRef.current) === startedTag
+        ) {
           applySharingState(startedChannel, result.sharing);
         }
         return result.sharing;
@@ -76,9 +93,8 @@ export function FlowShareDialog({
     },
   });
   const state = sharing.data;
-  const settle = (next: ChannelSharingState) => {
-    queryClient.setQueryData(queryKey, next);
-    applySharingState(channelRef.current, next);
+  const settle = (targetChannel: ChannelSnapshot, next: ChannelSharingState) => {
+    applySharingState(targetChannel, next);
   };
 
   const space = spaces.find((item) => item.id === channel.spaceId);
@@ -134,13 +150,19 @@ export function FlowShareDialog({
           <ShareGuestSection
             guests={state?.guests ?? []}
             ready={Boolean(state)}
-            onAdd={(emails) => pageApi.channelAddGuests(channel.id, token, emails).then((result) => {
-              settle(result.sharing);
-              return result;
-            })}
-            onRemove={(email) => pageApi.channelRemoveGuest(channel.id, token, email).then((result) => {
-              settle(result.sharing);
-            })}
+            onAdd={(emails) => {
+              const targetChannel = channel;
+              return pageApi.channelAddGuests(targetChannel.id, token, emails).then((result) => {
+                settle(targetChannel, result.sharing);
+                return result;
+              });
+            }}
+            onRemove={(email) => {
+              const targetChannel = channel;
+              return pageApi.channelRemoveGuest(targetChannel.id, token, email).then((result) => {
+                settle(targetChannel, result.sharing);
+              });
+            }}
             addErrorAction="Couldn't share this page"
             removeErrorAction="Couldn't stop sharing this page"
           />
@@ -155,12 +177,18 @@ export function FlowShareDialog({
             publicSlug={resolvedPublicSlug}
             openTitle="Preview the public flow"
             warningText="Public: anyone with the link sees this flow and its updates."
-            onToggle={() => pageApi.channelPublish(channel.id, token, !published).then((result) => {
-              settle(result.sharing);
-            })}
-            onSaveSlug={(slug) => pageApi.channelSetPublicSlug(channel.id, token, slug).then((result) => {
-              settle(result.sharing);
-            })}
+            onToggle={() => {
+              const targetChannel = channel;
+              return pageApi.channelPublish(targetChannel.id, token, !published).then((result) => {
+                settle(targetChannel, result.sharing);
+              });
+            }}
+            onSaveSlug={(slug) => {
+              const targetChannel = channel;
+              return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
+                settle(targetChannel, result.sharing);
+              });
+            }}
           />
         </>
       )}
@@ -177,11 +205,12 @@ export function FlowShareDialog({
       canEdit={canEdit}
       suggestOnly={state?.agentSuggestOnly}
       rulesPage={undefined}
-      onToggleSuggestOnly={() =>
-        pageApi.channelSuggestOnly(channel.id, token, !state?.agentSuggestOnly).then((result) => {
-          settle(result.sharing);
-        })
-      }
+      onToggleSuggestOnly={() => {
+        const targetChannel = channel;
+        return pageApi.channelSuggestOnly(targetChannel.id, token, !state?.agentSuggestOnly).then((result) => {
+          settle(targetChannel, result.sharing);
+        });
+      }}
       onToggleRulesPage={() => Promise.resolve()}
     />
   );
