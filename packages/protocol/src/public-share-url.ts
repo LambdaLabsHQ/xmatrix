@@ -1,4 +1,5 @@
 import { trimOuterChar, trimTrailingChar } from "@xmatrix/core-mbt";
+import { trimEnd } from "./field-validation.js";
 
 /**
  * Public share URL contract for Pages (`/p/<slug>-<shortId>`) and Flows (`/f/<slug>-<shortId>`).
@@ -218,7 +219,7 @@ export function parseShareShortLink(
 }
 
 // Trailing ASCII sentence punctuation or CJK punctuation that often immediately follows a pasted URL.
-const TRAILING_PROSE_PUNCTUATION_RE = /[,.;:!?。，；：！？、》」）】]+$/u;
+const TRAILING_PROSE_PUNCTUATION = ",.;:!?。，；：！？、》」）】";
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>()[\]"'`。，；：！？、》」）】]+/gu;
 const RELATIVE_SHORT_LINK_RE = /(^|[\s([<"'`])(\/(p|f)\/[^\s<>()[\]"'`#?。，；：！？、》」）】]+(?:\?[^\s<>()[\]"'`#。，；：！？、》」）】]*)?(?:#[^\s<>()[\]"'`。，；：！？、》」）】]*)?)/gu;
 
@@ -241,7 +242,7 @@ export function extractShareShortLinkMatches(
   for (const match of text.matchAll(URL_IN_TEXT_RE)) {
     const start = match.index ?? 0;
     const rawCandidate = match[0] ?? "";
-    const trimmed = rawCandidate.replace(TRAILING_PROSE_PUNCTUATION_RE, "");
+    const trimmed = trimEnd(rawCandidate, TRAILING_PROSE_PUNCTUATION);
     if (!trimmed) continue;
     const parsed = parseShareShortLink(trimmed);
     if (!parsed || parsed.kind !== kind || !allowed.has(parsed.origin)) continue;
@@ -263,7 +264,7 @@ export function extractShareShortLinkMatches(
     const matchedPrefix = match[3] ?? "";
     if (matchedPrefix !== prefix) continue;
     const start = (match.index ?? 0) + lead.length;
-    const trimmed = rawCandidate.replace(TRAILING_PROSE_PUNCTUATION_RE, "");
+    const trimmed = trimEnd(rawCandidate, TRAILING_PROSE_PUNCTUATION);
     if (!trimmed) continue;
     const parsed = parseShareShortLink(trimmed, { base: "https://xmatrix.local" });
     if (!parsed || parsed.kind !== kind) continue;

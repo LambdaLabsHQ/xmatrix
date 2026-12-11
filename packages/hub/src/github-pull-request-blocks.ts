@@ -2,6 +2,7 @@ import {
   extractShareShortLinkMatches,
   parseChannelDocumentHash,
   plainRecord,
+  trimEnd,
   unifiedSharePath,
 } from "@xmatrix/protocol";
 import { PostgresGovernanceRepository, PostgresPageRepository } from "@xmatrix/db";
@@ -40,7 +41,7 @@ function normalizePullRequestBlockFragment(rawFragment: string | undefined): str
   } catch {
     decoded = rawFragment;
   }
-  const cleaned = decoded.replace(/[,.;:!?。，；：！？、》」）】]+$/u, "").trim();
+  const cleaned = trimEnd(decoded, ",.;:!?。，；：！？、》」）】").trim();
   // Preserve `#section:<slug>[~N]` verbatim here so `onPullRequestNamingBlocks` resolves it
   // against the target page's actual outline headings (`resolvePageBlockIdForHash`).
   const parsedDocHash = parseChannelDocumentHash(`#${cleaned}`);
