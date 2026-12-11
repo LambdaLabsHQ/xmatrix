@@ -325,12 +325,30 @@ interface YjsTextItemNode {
   readonly length: number;
   readonly deleted: boolean;
   readonly countable: boolean;
-  readonly content?: { readonly str?: unknown };
+  readonly content?: {
+    readonly str?: unknown;
+    readonly key?: unknown;
+    readonly value?: unknown;
+    readonly type?: unknown;
+  };
   readonly right: YjsTextItemNode | null;
 }
 
-function firstYjsTextItem(node: Y.XmlText): YjsTextItemNode | null {
-  return (node as unknown as { _start?: YjsTextItemNode | null })._start ?? null;
+function firstYjsItem(parent: Y.XmlText | Y.XmlFragment): YjsTextItemNode | null {
+  return (parent as unknown as { _start?: YjsTextItemNode | null })._start ?? null;
+}
+
+function applyFormatItemToAttrs(
+  item: YjsTextItemNode,
+  activeAttrs: Record<string, unknown>,
+): void {
+  if (item.deleted || item.countable) return;
+  if (typeof item.content?.key !== "string") return;
+  if (item.content.value === null) {
+    delete activeAttrs[item.content.key];
+  } else {
+    activeAttrs[item.content.key] = item.content.value;
+  }
 }
 
 function exciseYjsItemsByRelativeIdentity(
@@ -351,7 +369,7 @@ function exciseYjsItemsByRelativeIdentity(
   let excisedCount = 0;
   for (const node of nodes) {
     const spans: Array<{ readonly offset: number; readonly length: number }> = [];
-    let cur = firstYjsTextItem(node);
+    let cur = firstYjsItem(node);
     let offset = 0;
     while (cur) {
       if (!cur.deleted && cur.countable) {
@@ -541,12 +559,14 @@ interface SavedPreSyncTextRange {
   readonly startClock: number;
   readonly endClock: number;
   readonly str: string;
+  readonly attrs?: Readonly<Record<string, unknown>>;
 }
 
 interface PreSyncFragmentSnapshot {
   readonly markdown: string;
   readonly nodes: readonly Y.XmlText[];
   readonly rangesByNode: ReadonlyMap<Y.XmlText, readonly SavedPreSyncTextRange[]>;
+  readonly topLevelChildrenById: ReadonlyMap<string, Y.XmlElement | Y.XmlText>;
 }
 
 function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmentSnapshot {
@@ -555,24 +575,40 @@ function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmen
   const rangesByNode = new Map<Y.XmlText, SavedPreSyncTextRange[]>();
   for (const node of nodes) {
     const ranges: SavedPreSyncTextRange[] = [];
-    let cur = firstYjsTextItem(node);
+    const activeAttrs: Record<string, unknown> = {};
+    let cur = firstYjsItem(node);
     while (cur) {
+      applyFormatItemToAttrs(cur, activeAttrs);
       if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
+        const attrKeys = Object.keys(activeAttrs);
         ranges.push({
           client: cur.id.client,
           startClock: cur.id.clock,
           endClock: cur.id.clock + cur.length - 1,
           str: cur.content.str,
+          ...(attrKeys.length > 0 ? { attrs: { ...activeAttrs } } : {}),
         });
       }
       cur = cur.right;
     }
     rangesByNode.set(node, ranges);
   }
+  const topLevelChildrenById = new Map<string, Y.XmlElement | Y.XmlText>();
+  let fragCur = firstYjsItem(fragment);
+  while (fragCur) {
+    if (!fragCur.deleted && fragCur.countable) {
+      const child = fragCur.content?.type;
+      if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+        topLevelChildrenById.set(`${fragCur.id.client}:${fragCur.id.clock}`, child.clone());
+      }
+    }
+    fragCur = fragCur.right;
+  }
   return {
     markdown: readShardFragment(fragment),
     nodes,
     rangesByNode,
+    topLevelChildrenById,
   };
 }
 
@@ -581,14 +617,125 @@ function lookupSavedDeletedSlice(
   client: number,
   clock: number,
   length: number,
-): string | null {
+): { readonly str: string; readonly attrs?: Readonly<Record<string, unknown>> } | null {
   for (const r of ranges) {
     if (r.client !== client) continue;
     if (clock >= r.startClock && clock + length - 1 <= r.endClock) {
-      return r.str.slice(clock - r.startClock, clock - r.startClock + length);
+      return {
+        str: r.str.slice(clock - r.startClock, clock - r.startClock + length),
+        ...(r.attrs ? { attrs: r.attrs } : {}),
+      };
     }
   }
   return null;
+}
+
+function mergeRestoreAttributes(
+  savedAttrs: Readonly<Record<string, unknown>> | undefined,
+  liveActiveAttrs: Readonly<Record<string, unknown>>,
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = savedAttrs ? { ...savedAttrs } : {};
+  for (const key of Object.keys(liveActiveAttrs)) {
+    if (!savedAttrs || !(key in savedAttrs)) {
+      out[key] = null;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function xmlChildPlainTextLength(child: Y.XmlElement | Y.XmlText): number {
+  if (child instanceof Y.XmlText) return plainTextOfYjsXmlText(child).length;
+  const nested: Y.XmlText[] = [];
+  collectYjsXmlTextNodes(child, nested);
+  let total = 0;
+  for (const n of nested) total += plainTextOfYjsXmlText(n).length;
+  return total;
+}
+
+function restoreDroppedTopLevelChildren(
+  fragment: Y.XmlFragment,
+  snapshot: PreSyncFragmentSnapshot,
+  explicitDeletedRanges: readonly YjsDeletedIdTuple[],
+  excisedClients: ReadonlySet<number>,
+  hasLegacyAnchor: boolean,
+): boolean {
+  const fragItems: YjsTextItemNode[] = [];
+  const liveIndices: number[] = [];
+  const emptyRevokedShells: Array<Y.XmlElement | Y.XmlText> = [];
+  let cur = firstYjsItem(fragment);
+  let liveIdx = 0;
+  while (cur) {
+    fragItems.push(cur);
+    liveIndices.push(liveIdx);
+    if (!cur.deleted && cur.countable) {
+      const child = cur.content?.type;
+      if (
+        (child instanceof Y.XmlElement || child instanceof Y.XmlText)
+        && !snapshot.topLevelChildrenById.has(`${cur.id.client}:${cur.id.clock}`)
+        && excisedClients.has(cur.id.client)
+        && xmlChildPlainTextLength(child) === 0
+      ) {
+        emptyRevokedShells.push(child);
+      }
+      liveIdx += 1;
+    }
+    cur = cur.right;
+  }
+
+  const shellSet = new Set<unknown>(emptyRevokedShells);
+  const legacyFragAdjacent = new Uint8Array(fragItems.length);
+  if (hasLegacyAnchor && emptyRevokedShells.length > 0) {
+    let runStart = 0;
+    while (runStart < fragItems.length) {
+      const isDeletedOrShell = (item: YjsTextItemNode) =>
+        item.deleted || shellSet.has(item.content?.type);
+      if (!isDeletedOrShell(fragItems[runStart]!)) {
+        runStart += 1;
+        continue;
+      }
+      let runEnd = runStart;
+      let touchesShell = false;
+      while (runEnd < fragItems.length && isDeletedOrShell(fragItems[runEnd]!)) {
+        if (shellSet.has(fragItems[runEnd]!.content?.type)) touchesShell = true;
+        runEnd += 1;
+      }
+      if (touchesShell) {
+        for (let k = runStart; k < runEnd; k += 1) legacyFragAdjacent[k] = 1;
+      }
+      runStart = runEnd;
+    }
+  }
+
+  const childInsertions: Array<{ readonly index: number; readonly clone: Y.XmlElement | Y.XmlText }> = [];
+  for (let i = 0; i < fragItems.length; i += 1) {
+    const item = fragItems[i]!;
+    if (!item.deleted) continue;
+    const saved = snapshot.topLevelChildrenById.get(`${item.id.client}:${item.id.clock}`);
+    if (!saved) continue;
+    const matchedExplicit = explicitDeletedRanges.length > 0
+      && intersectDeletedSliceWithExplicitIds(item.id.client, item.id.clock, 1, explicitDeletedRanges).length > 0;
+    const matchedLegacy = legacyFragAdjacent[i] === 1
+      || (hasLegacyAnchor && emptyRevokedShells.length === 0 && explicitDeletedRanges.length === 0);
+    if (matchedExplicit || matchedLegacy) {
+      childInsertions.push({ index: liveIndices[i]!, clone: saved });
+    }
+  }
+
+  let changed = false;
+  for (let i = childInsertions.length - 1; i >= 0; i -= 1) {
+    const ins = childInsertions[i]!;
+    fragment.insert(ins.index, [ins.clone]);
+    changed = true;
+  }
+  for (const shell of emptyRevokedShells) {
+    const arr = fragment.toArray();
+    const idx = arr.indexOf(shell);
+    if (idx !== -1) {
+      fragment.delete(idx, 1);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function intersectDeletedSliceWithExplicitIds(
@@ -642,15 +789,17 @@ function restorePreExistingContentDeletedByRevokedOp(
 ): boolean {
   const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
   const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
+  const excisedClients = new Set<number>();
   let hasLegacyAnchor = false;
   for (const anchor of excisedAnchors) {
-    if (anchor.deletedIds !== undefined) {
-      for (const tuple of anchor.deletedIds) explicitDeletedRanges.push(tuple);
-    } else {
-      hasLegacyAnchor = true;
-      try {
-        const sRel = Y.decodeRelativePosition(anchor.startBytes);
-        const eRel = Y.decodeRelativePosition(anchor.endBytes);
+    try {
+      const sRel = Y.decodeRelativePosition(anchor.startBytes);
+      const eRel = Y.decodeRelativePosition(anchor.endBytes);
+      if (sRel.item) excisedClients.add(sRel.item.client);
+      if (anchor.deletedIds !== undefined) {
+        for (const tuple of anchor.deletedIds) explicitDeletedRanges.push(tuple);
+      } else {
+        hasLegacyAnchor = true;
         if (sRel.item && eRel.item && sRel.item.client === eRel.item.client && eRel.item.clock >= sRel.item.clock) {
           legacyIdentityRanges.push({
             client: sRel.item.client,
@@ -658,8 +807,12 @@ function restorePreExistingContentDeletedByRevokedOp(
             maxClock: eRel.item.clock,
           });
         }
-      } catch {
-        // Malformed relative anchor — skip identity range.
+      }
+    } catch {
+      if (anchor.deletedIds !== undefined) {
+        for (const tuple of anchor.deletedIds) explicitDeletedRanges.push(tuple);
+      } else {
+        hasLegacyAnchor = true;
       }
     }
   }
@@ -670,30 +823,30 @@ function restorePreExistingContentDeletedByRevokedOp(
   const liveNodesAfter: Y.XmlText[] = [];
   collectYjsXmlTextNodes(fragment, liveNodesAfter);
   const liveNodeSet = new Set<Y.XmlText>(liveNodesAfter);
-  const droppedWholeNodes = snapshot.nodes.some((n) => !liveNodeSet.has(n));
-  if (droppedWholeNodes) {
-    if (snapshot.markdown.length === 0) return false;
-    const afterExciseMd = readShardFragment(fragment);
-    if (afterExciseMd === snapshot.markdown) return false;
-    const restoredMd = afterExciseMd.trim().length === 0
-      ? snapshot.markdown
-      : `${snapshot.markdown}${afterExciseMd}`;
-    // Caller is already inside `doc.transact(..., ORIGIN_EXTERNAL)`, so rebuild fragment in place.
-    writeShardFragment(fragment, restoredMd, ORIGIN_EXTERNAL);
-    return true;
+  let restoredAny = false;
+  if (snapshot.nodes.some((n) => !liveNodeSet.has(n))) {
+    // Restore ONLY the specific deleted top-level block(s) (preserving untouched sibling
+    // paragraphs such as paragraph 2 `def` without duplicating them, #155-2!).
+    if (restoreDroppedTopLevelChildren(fragment, snapshot, explicitDeletedRanges, excisedClients, hasLegacyAnchor)) {
+      restoredAny = true;
+    }
   }
 
-  let restoredAny = false;
   for (const node of snapshot.nodes) {
+    if (!liveNodeSet.has(node)) continue;
     const savedRanges = snapshot.rangesByNode.get(node);
     if (!savedRanges || savedRanges.length === 0) continue;
     const items: YjsTextItemNode[] = [];
     const offsets: number[] = [];
-    let cur = firstYjsTextItem(node);
+    const liveAttrsAtItem: Array<Readonly<Record<string, unknown>>> = [];
+    const liveActiveAttrs: Record<string, unknown> = {};
+    let cur = firstYjsItem(node);
     let offset = 0;
     while (cur) {
+      applyFormatItemToAttrs(cur, liveActiveAttrs);
       items.push(cur);
       offsets.push(offset);
+      liveAttrsAtItem.push({ ...liveActiveAttrs });
       if (!cur.deleted && cur.countable) offset += cur.length;
       cur = cur.right;
     }
@@ -723,7 +876,7 @@ function restorePreExistingContentDeletedByRevokedOp(
       }
     }
 
-    const insertions: Array<{ readonly offset: number; readonly str: string }> = [];
+    const insertions: Array<{ readonly offset: number; readonly str: string; readonly attrs?: Record<string, unknown> }> = [];
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]!;
       if (!item.deleted) continue;
@@ -736,19 +889,28 @@ function restorePreExistingContentDeletedByRevokedOp(
         );
         for (const ov of overlaps) {
           const slice = lookupSavedDeletedSlice(savedRanges, item.id.client, ov.clock, ov.length);
-          if (slice && slice.length > 0) insertions.push({ offset: offsets[i]!, str: slice });
+          if (slice && slice.str.length > 0) {
+            insertions.push({
+              offset: offsets[i]!,
+              str: slice.str,
+              attrs: mergeRestoreAttributes(slice.attrs, liveAttrsAtItem[i]!),
+            });
+          }
         }
-      }
-      if (legacyAdjacent[i] === 1) {
-        const deletedStr = lookupSavedDeletedSlice(savedRanges, item.id.client, item.id.clock, item.length);
-        if (deletedStr && deletedStr.length > 0) {
-          insertions.push({ offset: offsets[i]!, str: deletedStr });
+      } else if (legacyAdjacent[i] === 1) {
+        const slice = lookupSavedDeletedSlice(savedRanges, item.id.client, item.id.clock, item.length);
+        if (slice && slice.str.length > 0) {
+          insertions.push({
+            offset: offsets[i]!,
+            str: slice.str,
+            attrs: mergeRestoreAttributes(slice.attrs, liveAttrsAtItem[i]!),
+          });
         }
       }
     }
     for (let i = insertions.length - 1; i >= 0; i -= 1) {
       const ins = insertions[i]!;
-      node.insert(ins.offset, ins.str);
+      node.insert(ins.offset, ins.str, ins.attrs);
       restoredAny = true;
     }
   }

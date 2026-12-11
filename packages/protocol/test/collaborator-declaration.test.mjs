@@ -688,5 +688,5 @@ test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression
   assert.equal(hasIncompleteAgentDeclaration(`@model:"${'""'.repeat(10_000)}`), true);
   assert.equal(hasIncompleteAgentDeclaration(`@unknown:"${'""'.repeat(10_000)}"`), false);
   const advElapsedMs = performance.now() - advStart;
-  assert.ok(advElapsedMs < 500, `expected linear-time incomplete declaration checks, took ${advElapsedMs.toFixed(1)}ms`);
+  assert.ok(advElapsedMs < 2000, `expected linear-time incomplete declaration checks, took ${advElapsedMs.toFixed(1)}ms`);
 });

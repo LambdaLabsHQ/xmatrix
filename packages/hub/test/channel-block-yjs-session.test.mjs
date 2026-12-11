@@ -1886,12 +1886,31 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 });
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
-  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet) => {
+  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr) => {
+    const deletedIds = tr
+      ? (() => {
+          const out = [];
+          tr.deleteSet.clients.forEach((items, client) => {
+            for (const it of items) out.push([client, it.clock, it.len]);
+          });
+          return out;
+        })()
+      : undefined;
     doc.getMap("xmatrix_recovery_ops").set(opId, {
       startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, start, 0))),
       endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(textNode, end, -1))),
       text: snippet,
+      ...(deletedIds !== undefined ? { deletedIds } : {}),
     });
+  };
+  const replaceLeadingParagraphWith = (frag, deleteCount, text) => {
+    frag.delete(0, deleteCount);
+    const nextP = new Y.XmlElement("paragraph");
+    const nextText = new Y.XmlText();
+    nextText.insert(0, text);
+    nextP.insert(0, [nextText]);
+    frag.insert(0, [nextP]);
+    return nextText;
   };
   const echoCommitReceipt = (commits, baseVersion, editedAt) => async (input) => {
     commits.push(input);
@@ -2508,12 +2527,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   await runWholeReplaceRevocationCheck(
     "paragraph-replace",
     (doc, frag, opId) => {
-      frag.delete(0, frag.length);
-      const nextP = new Y.XmlElement("paragraph");
-      const nextText = new Y.XmlText();
-      nextText.insert(0, "xyz");
-      nextP.insert(0, [nextText]);
-      frag.insert(0, [nextP]);
+      const nextText = replaceLeadingParagraphWith(frag, frag.length, "xyz");
       setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz");
     },
     "abc",
@@ -2521,6 +2535,23 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   );
   await runWholeReplaceRevocationCheck("replace-plus-legit", (doc, frag, opId) => replaceInlineTextWithRecovery(doc, frag, opId, "!"), "abc!", 1);
 
+  const encodeLocalTransactionFrame = (peer, fn) => {
+    const rawUpdates = [];
+    const onUp = (u, origin) => {
+      if (origin === "local") rawUpdates.push(u);
+    };
+    peer.doc.on("update", onUp);
+    try {
+      fn(peer.doc, peer.fragment);
+    } finally {
+      peer.doc.off("update", onUp);
+    }
+    const mergedUpdate = rawUpdates.length === 1 ? rawUpdates[0] : Y.mergeUpdates(rawUpdates);
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(enc, mergedUpdate);
+    return encoding.toUint8Array(enc);
+  };
   // 14) #152: Merged sync frame carrying BOTH a revoked replacement ("bc" -> "xy") AND an
   //     independent user deletion MUST restore ONLY "bc" while keeping the user's deletion!
   //     (a) Explicit deletedIds (production recordYjsRecoveryOp): even an ADJACENT deletion
@@ -2540,21 +2571,9 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       await h14.join(win14B);
       const opId = `orph-sel-${label}`;
       // Capture two separate local transactions on win14B and merge into ONE single sync update!
-      const rawUpdates = [];
-      const onBUpdate = (u, origin) => {
-        if (origin === "local") rawUpdates.push(u);
-      };
-      win14B.doc.on("update", onBUpdate);
-      try {
-        mutateFn(win14B.doc, win14B.fragment, opId, withExplicitDeletedIds);
-      } finally {
-        win14B.doc.off("update", onBUpdate);
-      }
-      const mergedUpdate = Y.mergeUpdates(rawUpdates);
-      const enc = encoding.createEncoder();
-      encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
-      syncProtocol.writeUpdate(enc, mergedUpdate);
-      const mergedFrame = encoding.toUint8Array(enc);
+      const mergedFrame = encodeLocalTransactionFrame(win14B, (doc, frag) =>
+        mutateFn(doc, frag, opId, withExplicitDeletedIds),
+      );
 
       // Window A revokes opId first:
       await h14.session.receive(win14A.id, win14A.mutate((doc) => {
@@ -2585,16 +2604,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
         const text = frag.get(0).get(0);
         text.delete(1, 2); // delete "bc"
         text.insert(1, "xy");
-        const deletedIds = [];
-        tr.deleteSet.clients.forEach((items, client) => {
-          for (const it of items) deletedIds.push([client, it.clock, it.len]);
-        });
-        doc.getMap("xmatrix_recovery_ops").set(opId, {
-          startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
-          endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 3, -1))),
-          text: "xy",
-          deletedIds,
-        });
+        setRecoveryAnchor(doc, text, opId, 1, 3, "xy", tr);
       }, "local");
       // Separate user edit deletes BOTH adjacent "d" AND trailing "e"!
       doc.transact(() => {
@@ -2620,5 +2630,69 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       }, "local");
     },
     "abcd",
+  );
+
+  // 15) #155: Revoked replacement MUST preserve inline formatting (`a**bc**de` -> `a**bc**de`,
+  //     NEVER stripping bold to `abcde`) AND per-paragraph replacement (`abc\n\ndef` replacing
+  //     ONLY paragraph 1 -> `abc\n\ndef`, NEVER duplicating paragraph 2 to `defdef`)!
+  const runFormatOrParagraphRevocationCheck = async (label, initialBody, opId, mutateB, verifyPeers) => {
+    const commits15 = [];
+    const h15 = createHarness({
+      initialBody,
+      initialVersion: 1,
+      onCommit: echoCommitReceipt(commits15, 2, "2026-12-11T05:56:00.000Z"),
+    });
+    const winA = makeYjsPeer(`c-15-a-${label}`, { id: "u-daniel", label: "Daniel" });
+    const winB = makeYjsPeer(`c-15-b-${label}`, { id: "u-daniel", label: "Daniel" });
+    try {
+      await h15.join(winA);
+      await h15.join(winB);
+      const frameB = encodeLocalTransactionFrame(winB, (doc, frag) => {
+        doc.transact((tr) => mutateB(doc, frag, tr, opId), "local");
+      });
+      await h15.session.receive(winA.id, winA.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
+      }));
+      await h15.session.receive(winB.id, frameB);
+      assert.equal(h15.session.currentMarkdown(), initialBody, `${label}: server must restore exact '${initialBody}' (#155)`);
+      verifyPeers(winA, winB);
+      await h15.session.disconnect(winA.id);
+      await h15.session.disconnect(winB.id);
+      assert.equal(commits15.length, 0);
+    } finally {
+      winA.destroy();
+      winB.destroy();
+    }
+  };
+  await runFormatOrParagraphRevocationCheck(
+    "inline-bold",
+    "a**bc**de",
+    "orph-bold-rep",
+    (doc, frag, tr, opId) => {
+      const text = frag.get(0).get(0);
+      text.delete(1, 2); // delete bold "bc"
+      text.insert(1, "xy");
+      setRecoveryAnchor(doc, text, opId, 1, 3, "xy", tr);
+    },
+    (winA, winB) => {
+      assert.ok(winA.fragment.get(0).get(0).toString().includes("<strong>bc</strong>"), "Window A must keep bold on 'bc'");
+      assert.ok(winB.fragment.get(0).get(0).toString().includes("<strong>bc</strong>"), "Window B must keep bold on 'bc'");
+    },
+  );
+  await runFormatOrParagraphRevocationCheck(
+    "para1-only",
+    "abc\n\ndef",
+    "orph-p1-rep",
+    (doc, frag, tr, opId) => {
+      // Replace ONLY paragraph 1 (`abc`) with `<paragraph>xyz</paragraph>`, leaving paragraph 2 (`def`) untouched!
+      const nextText = replaceLeadingParagraphWith(frag, 1, "xyz");
+      setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr);
+    },
+    (winA, winB) => {
+      assert.equal(winA.fragment.length, 2, "Window A must keep exactly 2 paragraphs");
+      assert.equal(winA.fragment.get(1).get(0).toString(), "def", "Window A paragraph 2 must remain 'def'");
+      assert.equal(winB.fragment.length, 2, "Window B must converge to exactly 2 paragraphs");
+      assert.equal(winB.fragment.get(1).get(0).toString(), "def", "Window B paragraph 2 must remain 'def'");
+    },
   );
 });

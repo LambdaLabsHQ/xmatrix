@@ -25,10 +25,14 @@ outputs:
     value: ${{ steps.turbo-cache.outputs.cache-hit }}
   turbo-matched-key:
     value: ${{ steps.turbo-cache.outputs.cache-matched-key }}
+  turbo-fingerprint:
+    value: ${{ steps.turbo-prepare.outputs.fingerprint }}
   chrome-extension-cache-hit:
     value: ${{ steps.chrome-extension-cache.outputs.cache-hit }}
   chrome-extension-matched-key:
     value: ${{ steps.chrome-extension-cache.outputs.cache-matched-key }}
+  chrome-extension-fingerprint:
+    value: ${{ steps.chrome-extension-fingerprint.outputs.fingerprint }}
   test-pass-cache-hit:
     value: ${{ steps.test-pass-cache.outputs.cache-hit }}
 runs:
@@ -45,9 +49,10 @@ runs:
           turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
           turbo-${{ runner.os }}-node-
     - name: Prepare the restored Turbo cache for LRU pruning
-      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true' && inputs.prepare-turbo == 'true' && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+      id: turbo-prepare
+      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true' && inputs.prepare-turbo == 'true'
       shell: bash
-      run: node scripts/turbo-cache.mjs prepare
+      run: node scripts/turbo-cache.mjs prepare --github-output
     - name: Restore the Chrome extension React Compiler cache
       id: chrome-extension-cache
       if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true'
@@ -58,6 +63,11 @@ runs:
         restore-keys: |
           chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-
           chrome-extension-build-app-
+    - name: Fingerprint the restored Chrome extension cache
+      id: chrome-extension-fingerprint
+      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true'
+      shell: bash
+      run: node apps/chrome-extension/scripts/build-app-cache.mjs fingerprint --github-output
     - name: Restore content-addressed test pass cache
       id: test-pass-cache
       if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true' && inputs.restore-test-pass-cache == 'true'
