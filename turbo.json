@@ -70,9 +70,17 @@
       "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN"],
       "outputs": []
     },
+    "@xmatrix/protocol#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/test-content-cache.mjs"],
+      "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
+      "outputs": []
+    },
     "@xmatrix/db#test:unit": {
       "dependsOn": ["^build", "build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/test-content-cache.mjs"],
       "env": ["XMATRIX_TEST_POSTGRES_URL", "XMATRIX_REQUIRE_POSTGRES_TEST"],
+      "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     },
     "@xmatrix/chrome-extension#test": {
