@@ -51,6 +51,7 @@ export interface TcbInputIdentity {
   readonly txToken?: number;
   readonly imeSessionId?: number;
   readonly imeUpdateSeq?: number;
+  readonly recoveryOpId?: string;
 }
 
 interface TcbInputIdentityMeta extends TcbInputIdentity {
@@ -619,13 +620,20 @@ export interface TrustedDomEnvelope {
 
 export interface OrphanedPendingInput {
   readonly entryId: string;
+  /** Stable per-recovery operation ID sent to the server and matched on receipt/reopen reconciliation. */
+  readonly recoveryOpId: string;
   readonly text: string;
   readonly txToken: number;
   readonly sessionId?: number;
   readonly reason: "anchor_deleted";
-  /** Two-phase recovery state: stays durable until the reinserted write is confirmed by server persistence. */
-  readonly state: "pending" | "inserting_unconfirmed";
-  readonly reinsertEpoch?: number;
+  /**
+   * Three-phase recovery state:
+   *   - "pending": awaiting user decision to place or discard
+   *   - "inserting_unconfirmed": inserted into current EditorState, awaiting server ack of `recoveryOpId`
+   *   - "awaiting_server_verification": hydrated after an unconfirmed close; MUST be reconciled against
+   *     server-settled `recoveryOpId`s before re-enabling insertion (preventing duplicate `a字字bc`)
+   */
+  readonly state: "pending" | "inserting_unconfirmed" | "awaiting_server_verification";
   readonly createdAt?: number;
   readonly storageStatus: "persisted" | "unpersisted_storage_failed";
 }
@@ -673,6 +681,7 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
   }
   const rec = item as {
     entryId?: unknown;
+    recoveryOpId?: unknown;
     text: string;
     txToken: number;
     sessionId?: unknown;
@@ -680,13 +689,21 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     state?: unknown;
     createdAt?: unknown;
   };
+  const entryId = typeof rec.entryId === "string" && rec.entryId.length > 0 ? rec.entryId : `legacy-${rec.txToken}`;
+  const recoveryOpId =
+    typeof rec.recoveryOpId === "string" && rec.recoveryOpId.length > 0 ? rec.recoveryOpId : entryId;
+  const state: OrphanedPendingInput["state"] =
+    rec.state === "inserting_unconfirmed" || rec.state === "awaiting_server_verification"
+      ? rec.state
+      : "pending";
   return {
-    entryId: typeof rec.entryId === "string" && rec.entryId.length > 0 ? rec.entryId : `legacy-${rec.txToken}`,
+    entryId,
+    recoveryOpId,
     text: rec.text,
     txToken: rec.txToken,
     ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
     reason: "anchor_deleted",
-    state: rec.state === "inserting_unconfirmed" ? "inserting_unconfirmed" : "pending",
+    state,
     ...(typeof rec.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
     storageStatus: "persisted",
   };
@@ -741,7 +758,13 @@ export function createScopedOrphanedPendingStore(scope: {
 
 export interface DomBridgeCallbacks {
   readonly readAuthoritativeText: () => string;
-  readonly applyTrustedInsert: (from: number, to: number, text: string, txToken: number) => void;
+  readonly applyTrustedInsert: (
+    from: number,
+    to: number,
+    text: string,
+    txToken: number,
+    recoveryOpId?: string,
+  ) => void;
   readonly applyHistoryIntent: (direction: "undo" | "redo") => void;
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
@@ -749,6 +772,16 @@ export interface DomBridgeCallbacks {
   readonly onOrphanedPendingChange?: (entries: readonly OrphanedPendingInput[]) => void;
   readonly onOrphanedStorageError?: (error: "local_storage_write_failed" | null) => void;
   readonly orphanedPendingStore?: OrphanedPendingStore;
+  /**
+   * Authoritative server-settled recovery `opId`s known at mount time:
+   *   - Any hydrated `inserting_unconfirmed` / `awaiting_server_verification` entry whose
+   *     `recoveryOpId` IS in this list is auto-cleared (preventing duplicate `a字字bc`).
+   *   - Any such entry NOT in this list is safely unlocked back to `pending` (retaining
+   *     its same `recoveryOpId` for idempotent retry).
+   */
+  readonly settledRecoveryOpIds?: readonly string[];
+  /** Optional async server query to reconcile hydrated unconfirmed `recoveryOpId`s on reopen. */
+  readonly querySettledRecoveryOpIds?: (opIds: readonly string[]) => Promise<readonly string[]>;
   readonly onImeEffect?: (effect: ImeEffect) => void;
 }
 
@@ -758,8 +791,12 @@ export interface DomEnvelopeController {
   readonly getOrphanedPending: () => readonly OrphanedPendingInput[];
   readonly getOrphanedStorageError: () => "local_storage_write_failed" | null;
   readonly resolveOrphanedPendingInsert: (txTokenOrEntryId: number | string, from?: number, to?: number) => boolean;
-  readonly snapshotReinsertEpoch: () => number;
-  readonly confirmOrphanedPendingCommitted: (maxReinsertEpoch?: number) => void;
+  /** Exact `recoveryOpId`s whose reinserted text is currently LIVE (not undone/deleted) in EditorState. */
+  readonly collectActiveRecoveryOpIds: () => readonly string[];
+  /** Clear ONLY the exact `recoveryOpId`s confirmed persisted by the server! */
+  readonly confirmOrphanedPendingCommitted: (confirmedRecoveryOpIds: readonly string[]) => void;
+  /** Reconcile hydrated unconfirmed entries against the server's authoritative settled `recoveryOpId` set. */
+  readonly reconcileSettledRecoveryOpIds: (settledRecoveryOpIds: readonly string[]) => void;
   readonly discardOrphanedPending: (txTokenOrEntryId: number | string) => boolean;
   readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
@@ -834,18 +871,28 @@ export function attachTcbDomInputEnvelope(
   callbacks: DomBridgeCallbacks,
 ): DomEnvelopeController {
   // On mount, hydrate any durable orphaned entries. Any entry left in `inserting_unconfirmed`
-  // from a previous session that closed BEFORE server confirmation resets to `pending` so
-  // the user never loses text across crashes or premature closes!
-  const initialOrphaned = (callbacks.orphanedPendingStore?.load() ?? []).map((entry): OrphanedPendingInput => ({
-    ...entry,
-    entryId: entry.entryId || makeOrphanedEntryId(entry.txToken),
-    state: "pending",
-    reinsertEpoch: undefined,
-    storageStatus: "persisted",
-  }));
+  // from a previous session that closed before receipt MUST NOT blindly revert to `pending`
+  // until reconciled against server-settled `recoveryOpId`s (preventing duplicate `a字字bc`
+  // when the server DID save `a字bc` and only the receipt was lost!).
+  const rawHydrated = callbacks.orphanedPendingStore?.load() ?? [];
+  const initialOrphaned = rawHydrated.map((entry): OrphanedPendingInput => {
+    const entryId = entry.entryId || makeOrphanedEntryId(entry.txToken);
+    const recoveryOpId = entry.recoveryOpId || entryId;
+    const state: OrphanedPendingInput["state"] =
+      entry.state === "inserting_unconfirmed" || entry.state === "awaiting_server_verification"
+        ? "awaiting_server_verification"
+        : "pending";
+    return {
+      ...entry,
+      entryId,
+      recoveryOpId,
+      state,
+      storageStatus: "persisted",
+    };
+  });
   let orphanedPendingQueue: OrphanedPendingInput[] = [...initialOrphaned];
   let orphanedStorageError: "local_storage_write_failed" | null = null;
-  let reinsertEpochCounter = 0;
+  let destroyed = false;
   let nextDomTxToken = orphanedPendingQueue.reduce((max, entry) => Math.max(max, entry.txToken), 0) + 1;
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let kernelDocState = createInitialIfcDocState();
@@ -858,6 +905,12 @@ export function attachTcbDomInputEnvelope(
     number,
     { readonly updateSeq: number; readonly from: number; readonly to: number }
   >();
+  // Tracks the exact ProseMirror flat-text span of each reinserted `recoveryOpId` currently
+  // alive in `EditorState`. If the user undoes or deletes that reinserted text before saving,
+  // `markTransactionApplied(tr)` removes it from this map and reverts the entry to `pending`
+  // so a subsequent save of unrelated edits (`abc.`) NEVER clears the undone recovery entry!
+  const liveReinsertSpans = new Map<string, { readonly from: number; readonly to: number }>();
+  const pendingReinsertTargetByOpId = new Map<string, { readonly from: number; readonly to: number }>();
 
   function finishOrphanedMutation(ok: boolean) {
     if (!ok) {
@@ -925,8 +978,10 @@ export function attachTcbDomInputEnvelope(
   }) {
     // NEVER silently evict user-authored conflict inputs, and write each entry under its
     // own unique key (`putEntry`) so even overlapping dual-window writes NEVER clobber!
+    const entryId = makeOrphanedEntryId(entry.txToken);
     const created: OrphanedPendingInput = {
-      entryId: makeOrphanedEntryId(entry.txToken),
+      entryId,
+      recoveryOpId: entryId,
       text: entry.text,
       txToken: entry.txToken,
       ...(entry.sessionId !== undefined ? { sessionId: entry.sessionId } : {}),
@@ -940,6 +995,45 @@ export function attachTcbDomInputEnvelope(
       ...created,
       storageStatus: ok ? "persisted" : "unpersisted_storage_failed",
     });
+  }
+
+  function reconcileSettledOpIdsInternal(settledRecoveryOpIds: readonly string[]) {
+    const settledSet = new Set(settledRecoveryOpIds);
+    const toRemove = new Set<string>();
+    const toUnlock: OrphanedPendingInput[] = [];
+    for (const entry of orphanedPendingQueue) {
+      if (settledSet.has(entry.recoveryOpId)) {
+        toRemove.add(entry.entryId);
+        liveReinsertSpans.delete(entry.recoveryOpId);
+      } else if (entry.state === "awaiting_server_verification") {
+        toUnlock.push({ ...entry, state: "pending" });
+      }
+    }
+    if (toRemove.size > 0) {
+      removeDurableEntries(toRemove);
+    }
+    for (const unlocked of toUnlock) {
+      putDurableEntry(unlocked);
+    }
+  }
+
+  // Immediately reconcile hydrated unconfirmed entries when authoritative server-settled
+  // `recoveryOpId`s are supplied synchronously or via async query on reopen.
+  if (callbacks.settledRecoveryOpIds !== undefined) {
+    reconcileSettledOpIdsInternal(callbacks.settledRecoveryOpIds);
+  } else if (callbacks.querySettledRecoveryOpIds) {
+    const unverifiedOpIds = orphanedPendingQueue
+      .filter((entry) => entry.state === "awaiting_server_verification")
+      .map((entry) => entry.recoveryOpId);
+    if (unverifiedOpIds.length > 0) {
+      void callbacks.querySettledRecoveryOpIds(unverifiedOpIds).then((settledIds) => {
+        if (!destroyed) {
+          reconcileSettledOpIdsInternal(settledIds);
+        }
+      }).catch(() => {
+        // Leave in `awaiting_server_verification` if server query fails (fail-closed, no duplicate).
+      });
+    }
   }
 
   function recordAppliedToken(txToken: number) {
@@ -960,7 +1054,13 @@ export function attachTcbDomInputEnvelope(
     }
   }
 
-  function applyInsertOnce(from: number, to: number, text: string, txToken: number) {
+  function applyInsertOnce(
+    from: number,
+    to: number,
+    text: string,
+    txToken: number,
+    recoveryOpId?: string,
+  ) {
     if (appliedTxTokens.has(txToken)) return;
     const step = stepUnidirectionalKernel(kernelDocState, {
       kind: "authored_op",
@@ -970,7 +1070,7 @@ export function attachTcbDomInputEnvelope(
     kernelDocState = step.next;
     if (step.writePlanKind !== "atomic_commit_plan") return;
     recordAppliedToken(txToken);
-    callbacks.applyTrustedInsert(from, to, text, txToken);
+    callbacks.applyTrustedInsert(from, to, text, txToken, recoveryOpId);
   }
 
   function transitionImeState(nextState: ImeEnvelopeState, alreadyCountedCandidate?: string) {
@@ -1289,37 +1389,55 @@ export function attachTcbDomInputEnvelope(
       const idx = findOrphanedIndex(txTokenOrEntryId);
       if (idx === -1) return false;
       const entry = orphanedPendingQueue[idx];
-      if (!entry || entry.state === "inserting_unconfirmed") return false;
-      const epoch = ++reinsertEpochCounter;
+      if (!entry || entry.state !== "pending") return false;
       const marked: OrphanedPendingInput = {
         ...entry,
         state: "inserting_unconfirmed",
-        reinsertEpoch: epoch,
       };
-      // Two-phase recovery: KEEP entry durable in storage under its own key as
-      // `inserting_unconfirmed` until `confirmOrphanedPendingCommitted(epoch)` confirms!
+      // Three-phase recovery: KEEP entry durable under its own key as `inserting_unconfirmed`
+      // carrying its stable `recoveryOpId` until server confirms that EXACT `recoveryOpId`!
       putDurableEntry(marked);
       const sel = currentSelectionOffsets();
       const targetFrom = from ?? sel.from;
       const targetTo = to ?? sel.to;
       const resolveToken = nextDomTxToken++;
-      applyInsertOnce(targetFrom, targetTo, entry.text, resolveToken);
+      pendingReinsertTargetByOpId.set(entry.recoveryOpId, { from: targetFrom, to: targetTo });
+      applyInsertOnce(targetFrom, targetTo, entry.text, resolveToken, entry.recoveryOpId);
+      // If callback applied synchronously without calling `markTransactionApplied(tr)`,
+      // register the live span directly as a fallback so `collectActiveRecoveryOpIds` tracks it.
+      if (pendingReinsertTargetByOpId.has(entry.recoveryOpId)) {
+        pendingReinsertTargetByOpId.delete(entry.recoveryOpId);
+        liveReinsertSpans.set(entry.recoveryOpId, {
+          from: targetFrom,
+          to: targetFrom + entry.text.length,
+        });
+      }
       return true;
     },
-    snapshotReinsertEpoch: () => reinsertEpochCounter,
-    confirmOrphanedPendingCommitted(maxReinsertEpoch?: number) {
-      const threshold = maxReinsertEpoch ?? reinsertEpochCounter;
-      const confirmedIds = new Set(
+    collectActiveRecoveryOpIds(): readonly string[] {
+      return orphanedPendingQueue
+        .filter(
+          (entry) =>
+            entry.state === "inserting_unconfirmed" && liveReinsertSpans.has(entry.recoveryOpId),
+        )
+        .map((entry) => entry.recoveryOpId);
+    },
+    confirmOrphanedPendingCommitted(confirmedRecoveryOpIds: readonly string[]) {
+      if (confirmedRecoveryOpIds.length === 0) return;
+      const confirmedSet = new Set(confirmedRecoveryOpIds);
+      const toRemove = new Set(
         orphanedPendingQueue
-          .filter(
-            (entry) =>
-              entry.state === "inserting_unconfirmed"
-              && (entry.reinsertEpoch ?? 0) <= threshold,
-          )
+          .filter((entry) => confirmedSet.has(entry.recoveryOpId))
           .map((entry) => entry.entryId),
       );
-      if (confirmedIds.size === 0) return;
-      removeDurableEntries(confirmedIds);
+      for (const opId of confirmedSet) {
+        liveReinsertSpans.delete(opId);
+      }
+      if (toRemove.size === 0) return;
+      removeDurableEntries(toRemove);
+    },
+    reconcileSettledRecoveryOpIds(settledRecoveryOpIds: readonly string[]) {
+      reconcileSettledOpIdsInternal(settledRecoveryOpIds);
     },
     discardOrphanedPending(txTokenOrEntryId: number | string): boolean {
       const idx = findOrphanedIndex(txTokenOrEntryId);
@@ -1344,6 +1462,57 @@ export function attachTcbDomInputEnvelope(
     },
     markTransactionApplied(tr: Transaction) {
       const idMeta = tr.getMeta(tcbInputIdentityMetaKey) as TcbInputIdentityMeta | undefined;
+      const appliedRecoveryOpId =
+        idMeta && idMeta.seal === KERNEL_WRITE_PLAN_TOKEN ? idMeta.recoveryOpId : undefined;
+
+      // Track liveness of all previously reinserted `recoveryOpId` spans across ANY subsequent
+      // document mutation (including Undo or manual deletion!). If a reinserted span is undone/deleted,
+      // remove it from `liveReinsertSpans` and revert its entry from `inserting_unconfirmed` -> `pending`
+      // so a later unrelated save (e.g. `abc.`) NEVER clears the undone conflict entry!
+      if (tr.docChanged && tr.docs.length > 0 && liveReinsertSpans.size > 0) {
+        const prevDoc = tr.docs[0];
+        const undoneOpIds: string[] = [];
+        for (const [opId, span] of liveReinsertSpans.entries()) {
+          if (opId === appliedRecoveryOpId) continue;
+          const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, span.from, span.from < span.to);
+          const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, span.to, false);
+          const startRes = tr.mapping.mapResult(oldPmFrom, 1);
+          const endRes = tr.mapping.mapResult(oldPmTo, -1);
+          if (startRes.deleted || endRes.deleted || startRes.pos >= endRes.pos) {
+            undoneOpIds.push(opId);
+          } else {
+            const nextFrom = flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
+            const nextTo = Math.max(nextFrom, flatTextOffsetOfProseMirrorPos(tr.doc, endRes.pos));
+            liveReinsertSpans.set(opId, { from: nextFrom, to: nextTo });
+          }
+        }
+        for (const opId of undoneOpIds) {
+          liveReinsertSpans.delete(opId);
+          const entry = orphanedPendingQueue.find(
+            (item) => item.recoveryOpId === opId && item.state === "inserting_unconfirmed",
+          );
+          if (entry) {
+            putDurableEntry({ ...entry, state: "pending" });
+          }
+        }
+      }
+
+      if (appliedRecoveryOpId && tr.docChanged && tr.docs.length > 0) {
+        const pendingTarget = pendingReinsertTargetByOpId.get(appliedRecoveryOpId);
+        pendingReinsertTargetByOpId.delete(appliedRecoveryOpId);
+        if (pendingTarget) {
+          const prevDoc = tr.docs[0];
+          const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.from, pendingTarget.from < pendingTarget.to);
+          const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.to, false);
+          const newPmFrom = tr.mapping.map(oldPmFrom, -1);
+          const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, 1));
+          liveReinsertSpans.set(appliedRecoveryOpId, {
+            from: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
+            to: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
+          });
+        }
+      }
+
       if (!idMeta || idMeta.seal !== KERNEL_WRITE_PLAN_TOKEN) {
         // Unrelated transaction (concurrent remote Yjs CRDT edit, another local edit,
         // completion, undo, etc.): NEVER consume `lastTrustedEnvelope` or mark any IME
@@ -1512,6 +1681,7 @@ export function attachTcbDomInputEnvelope(
       return { accepted: false, tampered: true, resultingText: expectedText };
     },
     destroy() {
+      destroyed = true;
       // NEVER overwrite storage with a stale whole-list snapshot on destroy (which would
       // clobber entries persisted by sibling windows). Only retry writing any individual
       // entry that previously failed to persist.

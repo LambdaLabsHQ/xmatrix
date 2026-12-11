@@ -1025,11 +1025,14 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
   );
   const ctrl = bridge.attachTcbDomInputEnvelope(fakeDom, {
     readAuthoritativeText: () => state.doc.textContent,
-    applyTrustedInsert(from, to, text, txToken) {
+    applyTrustedInsert(from, to, text, txToken, recoveryOpId) {
       applyCount += 1;
       const pFrom = bridge.proseMirrorPosOfFlatTextOffset(state.doc, from, from < to);
       const pTo = to === from ? pFrom : Math.max(pFrom, bridge.proseMirrorPosOfFlatTextOffset(state.doc, to, false));
-      const tr = bridge.sealKernelTransaction(state.tr.insertText(text, pFrom, pTo), { txToken });
+      const tr = bridge.sealKernelTransaction(
+        state.tr.insertText(text, pFrom, pTo),
+        { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+      );
       state = state.apply(tr);
       ctrl.markTransactionApplied(tr);
       fakeDom.textContent = state.doc.textContent;
@@ -1043,6 +1046,8 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     },
     onOrphanedStorageError: options.onOrphanedStorageError,
     orphanedPendingStore: options.orphanedPendingStore,
+    settledRecoveryOpIds: options.settledRecoveryOpIds,
+    querySettledRecoveryOpIds: options.querySettledRecoveryOpIds,
     onImeEffect(e) {
       imeEffects.push(e);
     },
@@ -1281,17 +1286,18 @@ test("OrphanedPending survives editor close -> reopen via scoped store with expl
   assert.equal(reopened.ctrl.getOrphanedPending().length, 1, "reopened editor must recover preserved conflict text");
   assert.equal(reopened.ctrl.getOrphanedPending()[0].text, "字");
   const entryId = reopened.ctrl.getOrphanedPending()[0].entryId;
-  const epochBefore = reopened.ctrl.snapshotReinsertEpoch();
+  const opId = reopened.ctrl.getOrphanedPending()[0].recoveryOpId;
   assert.equal(reopened.ctrl.resolveOrphanedPendingInsert(entryId, 4, 4), true);
   assert.equal(reopened.getState().doc.textContent, "abef字", "explicit user placement must insert recovered text at caret");
-  // Two-phase recovery (#86-2): before server commit confirms, entry MUST remain durable!
+  // Two-phase recovery (#86-2/#91): before server commit confirms this exact recoveryOpId, entry MUST remain durable!
   assert.equal(persisted.length, 1, "entry must remain in durable store until server commit confirms");
   assert.equal(reopened.ctrl.getOrphanedPending()[0].state, "inserting_unconfirmed");
-  // A stale commit that started BEFORE the reinsert MUST NOT clear it:
-  reopened.ctrl.confirmOrphanedPendingCommitted(epochBefore);
-  assert.equal(persisted.length, 1, "stale pre-reinsert commit epoch must not clear unconfirmed recovery");
-  // Now server commit confirms the reinsert epoch -> cleared cleanly:
-  reopened.ctrl.confirmOrphanedPendingCommitted(reopened.ctrl.snapshotReinsertEpoch());
+  assert.deepEqual(reopened.ctrl.collectActiveRecoveryOpIds(), [opId]);
+  // An unrelated commit confirming zero recoveryOpIds MUST NOT clear it:
+  reopened.ctrl.confirmOrphanedPendingCommitted([]);
+  assert.equal(persisted.length, 1, "unrelated commit must not clear unconfirmed recovery");
+  // Now server commit confirms the exact recoveryOpId -> cleared cleanly:
+  reopened.ctrl.confirmOrphanedPendingCommitted([opId]);
   assert.equal(reopened.ctrl.getOrphanedPending().length, 0);
   assert.equal(persisted.length, 0, "confirmed entry must be cleared from durable store");
   reopened.ctrl.destroy();
@@ -1399,28 +1405,78 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
       "truly overlapping dual-window writes + closing Tab A must NEVER clobber either 「甲」 or 「乙」",
     );
 
-    // 2. Exit before server confirms reinsert (#86-2): click insert on 「甲」, close WITHOUT confirm -> reopen STILL has 「甲」!
+    // 2. Exit before server confirms reinsert (#86-2 + #91-1):
+    //    (a) Reopen BEFORE server verification -> locked as `awaiting_server_verification` (cannot duplicate-insert!)
+    //    (b) Server confirms `jiaOpId` was NOT settled (`[]`) -> unlocks to `pending` with SAME `recoveryOpId`!
+    //    (c) Server confirms `jiaOpId` WAS settled (`[jiaOpId]`, e.g. receipt lost after `a字bc` saved!) -> auto-cleared, ZERO `a字字bc`!
     const jiaEntry = winC.ctrl.getOrphanedPending().find((e) => e.text === "甲");
     assert.ok(jiaEntry);
+    const jiaOpId = jiaEntry.recoveryOpId;
     assert.equal(winC.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 4, 4), true);
     assert.equal(winC.getState().doc.textContent, "abef甲");
     winC.ctrl.destroy();
 
-    const winReopen = createPmEnvelopeHarness("abef", 4, 4, {
+    const winUnverified = createPmEnvelopeHarness("abef甲", 5, 5, {
       orphanedPendingStore: createScopedOrphanedPendingStore(scope),
     });
-    const afterCrash = winReopen.ctrl.getOrphanedPending();
-    assert.deepEqual(
-      afterCrash.map((e) => [e.text, e.state]).sort((a, b) => a[0].localeCompare(b[0])),
-      [
-        ["乙", "pending"],
-        ["甲", "pending"],
-      ],
-      "closing before server confirmation must keep 「甲」 recoverable as pending on reopen",
-    );
-    winReopen.ctrl.destroy();
+    const jiaLocked = winUnverified.ctrl.getOrphanedPending().find((e) => e.recoveryOpId === jiaOpId);
+    assert.equal(jiaLocked?.state, "awaiting_server_verification", "unverified reopen must not blindly re-enable duplicate insert");
+    assert.equal(winUnverified.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 5, 5), false, "locked entry must reject duplicate insert");
+    // Server says `jiaOpId` was NOT settled -> unlocks to `pending` preserving same `recoveryOpId`:
+    winUnverified.ctrl.reconcileSettledRecoveryOpIds([]);
+    const jiaUnlocked = winUnverified.ctrl.getOrphanedPending().find((e) => e.recoveryOpId === jiaOpId);
+    assert.equal(jiaUnlocked?.state, "pending");
+    assert.equal(jiaUnlocked?.recoveryOpId, jiaOpId);
+    // Re-insert and exit again, this time simulating server DID save `a甲bc` (`settledRecoveryOpIds: [jiaOpId]`):
+    assert.equal(winUnverified.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 4, 4), true);
+    winUnverified.ctrl.destroy();
 
-    // 3. Injected localStorage write failure (#86-3): MUST surface failure to UI instead of claiming saved!
+    const winAfterLostReceipt = createPmEnvelopeHarness("abef甲", 5, 5, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
+      settledRecoveryOpIds: [jiaOpId],
+    });
+    assert.deepEqual(
+      winAfterLostReceipt.ctrl.getOrphanedPending().map((e) => e.text),
+      ["乙"],
+      "lost receipt after server settled recoveryOpId must auto-clear 「甲」 on reopen with zero duplicate insert",
+    );
+    winAfterLostReceipt.ctrl.destroy();
+
+    // 3. Insert -> Undo -> save unrelated `.` (`abc.`) MUST NOT clear undone conflict entry (#91-2)!
+    const undoScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-undo" };
+    const winUndo = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(undoScope),
+    });
+    triggerConflict(winUndo, "字");
+    const ziEntry = winUndo.ctrl.getOrphanedPending()[0];
+    assert.equal(winUndo.ctrl.resolveOrphanedPendingInsert(ziEntry.entryId, 1, 1), true);
+    assert.equal(winUndo.getState().doc.textContent, "a字bef");
+    assert.deepEqual(winUndo.ctrl.collectActiveRecoveryOpIds(), [ziEntry.recoveryOpId]);
+
+    // Simulate Undo removing the reinserted `字` at PM pos 2..3:
+    winUndo.applyTr(winUndo.bridge.sealKernelTransaction(winUndo.getState().tr.delete(2, 3)));
+    assert.equal(winUndo.getState().doc.textContent, "abef");
+    assert.deepEqual(
+      winUndo.ctrl.collectActiveRecoveryOpIds(),
+      [],
+      "undone recovery insert must NOT be included in subsequent commit recoveryOpIds",
+    );
+    assert.equal(winUndo.ctrl.getOrphanedPending()[0].state, "pending");
+
+    // Save an unrelated trailing `.` -> `abef.`: receipt carries `collectActiveRecoveryOpIds()` (`[]`),
+    // so 「字」 MUST remain safely preserved!
+    const endPos = winUndo.bridge.proseMirrorPosOfFlatTextOffset(winUndo.getState().doc, 4);
+    winUndo.applyTr(winUndo.bridge.sealKernelTransaction(winUndo.getState().tr.insertText(".", endPos, endPos)));
+    const commitOpIds = winUndo.ctrl.collectActiveRecoveryOpIds();
+    assert.deepEqual(commitOpIds, []);
+    winUndo.ctrl.confirmOrphanedPendingCommitted(commitOpIds);
+    assert.equal(winUndo.getState().doc.textContent, "abef.");
+    assert.equal(winUndo.ctrl.getOrphanedPending().length, 1);
+    assert.equal(winUndo.ctrl.getOrphanedPending()[0].text, "字");
+    assert.equal(winUndo.ctrl.getOrphanedPending()[0].state, "pending");
+    winUndo.ctrl.destroy();
+
+    // 4. Injected localStorage write failure (#86-3): MUST surface failure to UI instead of claiming saved!
     failWrites = true;
     const storageErrors = [];
     const winFail = createPmEnvelopeHarness("abcdef", 2, 4, {

@@ -286,12 +286,15 @@ export interface LiveBlockCommitMeta {
    * caret where it was, so the host keeps it mounted as it does on a pause.
    */
   readonly keepOpen?: boolean;
+  /** Exact `recoveryOpId`s whose reinserted conflict text is live in this committed snapshot. */
+  readonly recoveryOpIds?: readonly string[];
 }
 
 export interface LiveBlockOpeningReceipt {
   readonly blockId: string;
   readonly body: string;
   readonly attachments: readonly ChannelAttachment[];
+  readonly settledRecoveryOpIds?: readonly string[];
 }
 
 export interface LiveBlockCrdtSessionConfig {
@@ -370,6 +373,10 @@ export interface LiveBlockEditorProps {
   readonly autoCommitMs?: number;
   readonly completion?: LiveBlockCompletionContext;
   readonly crdtSession?: LiveBlockCrdtSessionConfig;
+  /** Authoritative server-settled recovery `opId`s known for this block at mount time. */
+  readonly settledRecoveryOpIds?: readonly string[];
+  /** Optional server query to reconcile unconfirmed `recoveryOpId`s on reopen after a lost receipt. */
+  readonly querySettledRecoveryOpIds?: (opIds: readonly string[]) => Promise<readonly string[]>;
   /** Optional collision-free collaborator color for the local human editing cursor when `crdtSession` is absent (e.g. `insert` mode). */
   readonly localCursorColor?: string;
   readonly mentionCandidates?: readonly InlineMentionCandidate[];
@@ -2035,15 +2042,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ...meta,
         ...((deferAutoSummon || suppressAutoSummon) && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
       };
-      const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit" || isBoundInsert
-        ? {
-            ...effectiveMeta,
-            baseBody: httpBaseBody,
-            ...(notifyAgents && lastNotifiedServerBody !== wireBody
-              ? { diffPreviousBody: lastNotifiedServerBody }
-              : {}),
-          }
-        : effectiveMeta;
+      const commitRecoveryOpIds = tcbDomEnvelope?.collectActiveRecoveryOpIds() ?? [];
+      const commitMeta: LiveBlockCommitMeta = {
+        ...(propsRef.current.mode === "edit" || isBoundInsert
+          ? {
+              ...effectiveMeta,
+              baseBody: httpBaseBody,
+              ...(notifyAgents && lastNotifiedServerBody !== wireBody
+                ? { diffPreviousBody: lastNotifiedServerBody }
+                : {}),
+            }
+          : effectiveMeta),
+        ...(commitRecoveryOpIds.length > 0 ? { recoveryOpIds: commitRecoveryOpIds } : {}),
+      };
       const committedIds = new Set(attachments.map((item) => item.id));
       // Z3-proved media buffer invariant: NEVER clear `attachedFiles` while the
       // editor stays mounted during channel-create / POST / bound edit PATCH.
@@ -2051,7 +2062,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         setAttachedFiles((prev) => prev.filter((item) => !committedIds.has(item.id)));
       }
       const activeBoundId = isBoundInsert ? boundBlockId : null;
-      const orphanedCommitEpoch = tcbDomEnvelope?.snapshotReinsertEpoch() ?? 0;
       const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
         ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then(() => activeBoundId)
         : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
@@ -2073,7 +2083,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(opening?.body ?? wireBody, opening?.attachments ?? attachments);
-          tcbDomEnvelope?.confirmOrphanedPendingCommitted(orphanedCommitEpoch);
+          const confirmedOpIds = opening?.settledRecoveryOpIds ?? commitRecoveryOpIds;
+          if (confirmedOpIds.length > 0) {
+            tcbDomEnvelope?.confirmOrphanedPendingCommitted(confirmedOpIds);
+          }
           if (notifyAgents) {
             lastNotifiedServerBody = lastConfirmedServerBody;
           }
@@ -3671,7 +3684,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     });
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
-      applyTrustedInsert: (from, to, text, txToken) => {
+      applyTrustedInsert: (from, to, text, txToken, recoveryOpId) => {
         if (view.isDestroyed || text.length === 0) return;
         // Dedup is enforced by transaction identity (`txToken`) inside `attachTcbDomInputEnvelope`,
         // NEVER by peeking at adjacent characters (so inserting a duplicate "字" at `a|字z` produces `a字字z`).
@@ -3682,7 +3695,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const pmTo = to === from
           ? pmFrom
           : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to, false));
-        view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo), { txToken }));
+        view.dispatch(
+          sealKernelTransaction(
+            view.state.tr.insertText(text, pmFrom, pmTo),
+            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+          ),
+        );
       },
       applyHistoryIntent: (dir) => {
         if (dir === "undo") runUndo();
@@ -3694,6 +3712,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         view.updateState(view.state);
       },
       orphanedPendingStore,
+      ...(propsRef.current.settledRecoveryOpIds !== undefined
+        ? { settledRecoveryOpIds: propsRef.current.settledRecoveryOpIds }
+        : {}),
+      ...(propsRef.current.querySettledRecoveryOpIds
+        ? { querySettledRecoveryOpIds: propsRef.current.querySettledRecoveryOpIds }
+        : {}),
       onOrphanedPendingChange: (entries) => {
         setOrphanedPending(entries);
       },
@@ -3789,7 +3813,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             if (!isStaleCommitNotice) {
               lastConfirmedServerBody = event.body;
               if (event.body.trim() === currentMd.trim()) {
-                tcbDomEnvelope?.confirmOrphanedPendingCommitted();
+                const liveOpIds = tcbDomEnvelope?.collectActiveRecoveryOpIds() ?? [];
+                if (liveOpIds.length > 0) {
+                  tcbDomEnvelope?.confirmOrphanedPendingCommitted(liveOpIds);
+                }
               }
               if (!hasUserDocChange) {
                 const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
@@ -4288,17 +4315,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           {orphanedPending.map((entry) => (
             <div key={entry.entryId} className="flex flex-wrap items-center justify-between gap-2">
               <span className="truncate">
-                {entry.state === "inserting_unconfirmed"
-                  ? `已插入待服务端保存确认：「${entry.text}」`
-                  : entry.storageStatus === "unpersisted_storage_failed"
-                    ? `原选区已被修改（未写入本地存储）：「${entry.text}」`
-                    : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
+                {entry.state === "awaiting_server_verification"
+                  ? `已提交待核对服务端落盘状态（操作 ${entry.recoveryOpId.slice(0, 8)}）：「${entry.text}」`
+                  : entry.state === "inserting_unconfirmed"
+                    ? `已插入待服务端保存确认：「${entry.text}」`
+                    : entry.storageStatus === "unpersisted_storage_failed"
+                      ? `原选区已被修改（未写入本地存储）：「${entry.text}」`
+                      : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
               </span>
               <span className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   data-tcb-orphaned-action="insert"
-                  disabled={entry.state === "inserting_unconfirmed"}
+                  disabled={entry.state !== "pending"}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     const currentView = viewRef.current;
@@ -4314,7 +4343,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   }}
                   className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-50"
                 >
-                  {entry.state === "inserting_unconfirmed" ? "等待保存确认…" : "插入到光标处"}
+                  {entry.state === "awaiting_server_verification"
+                    ? "等待服务端核对…"
+                    : entry.state === "inserting_unconfirmed"
+                      ? "等待保存确认…"
+                      : "插入到光标处"}
                 </button>
                 <button
                   type="button"
