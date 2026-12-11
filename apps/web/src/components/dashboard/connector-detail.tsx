@@ -458,7 +458,7 @@ const RENEWS_IN_ITS_OWN_LIST = new Set(["github", "stripe", "gmail", "cloudflare
  * User Data Policy, and the privacy policy's promise). They cannot be paused:
  * stopping one is signing out.
  */
-const SIGNS_OUT_WHEN_STOPPED = new Set(["google", "googlesearchconsole", "googleadsense", "googlecalendar",
+const SIGNS_OUT_WHEN_STOPPED = new Set(["google", "googlesearchconsole", "googleadsense", "googleadmob", "googlecalendar",
   "googleanalytics", "googleads", "googlebusinessprofile", "gcp", "googleplay"]);
 
 /** How a connection with one account is put on another, paused or removed. */

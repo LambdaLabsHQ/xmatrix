@@ -2356,15 +2356,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           launch: meta.launch,
         });
         if (clientMessageId && !replayed) openingSendRef.current = { clientMessageId, snapshot, body, attachments };
+        let firstSaveFailure: string | undefined;
         const committedId = await sendNewConversationMessage(ch, snapshot, {
           clientMessageId,
           ...(silentPending ? { deferChannelSwitch: true, silentPending: true } : {}),
+          onFailure: (message) => {
+            firstSaveFailure = message;
+          },
         });
         if (committedId) {
           openingSendRef.current = null;
           rememberBoundTailChannel(committedId, ch.id);
         } else if (silentPending) {
-          throw new UserFacingProblem("Press ⌘/Ctrl+Enter to retry the first save.");
+          throw new UserFacingProblem(
+            firstSaveFailure
+              ? `${firstSaveFailure} Press ⌘/Ctrl+Enter to retry.`
+              : "Press ⌘/Ctrl+Enter to retry the first save.",
+          );
         }
         return committedId && replayed
           ? { blockId: committedId, body: replayed.body, attachments: replayed.attachments }
