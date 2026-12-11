@@ -103,7 +103,7 @@ import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popo
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
-import { userErrorMessage } from "@/lib/user-facing-error";
+import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
@@ -2029,7 +2029,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   return;
                 }
               }
-              throw new Error("Live editing connection dropped before saving");
+              if (view.isDestroyed) return;
+              // XMATRIX-WEB-1F / WEB-1E: a dropped live CRDT socket while uploading attachments
+              // or preparing selections is a retryable connection problem, not a client defect.
+              throw new UserFacingProblem("The live editing connection dropped before saving. Try again.", true);
             } catch (error: unknown) {
               rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks, prevLocalLandedAt);
             }

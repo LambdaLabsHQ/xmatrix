@@ -414,6 +414,18 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     // Committed launch work its Channel was not told about: fail the message
     // request instead, so its idempotent retry prepares nothing new and tells it.
     if (error instanceof AgentLaunchHandoverUnavailable) throw error;
+    // XMATRIX-HUB-FY: readMessageInvocationSelections checks the message body hash
+    // before any launch is prepared. A concurrent edit or recall makes this older
+    // post-commit dispatch stale; the newer edit's own dispatch owns any summons.
+    if (error instanceof ControlError &&
+      (error.code === "invocation_selection_stale" || error.code === "invocation_source_unavailable")) {
+      console.warn("Registration launch dispatch skipped because invocation source changed", {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        code: error.code,
+      });
+      return false;
+    }
     if (!directMention) {
       logPostCommitFailure("post_commit.launch_dispatch", input, error);
       return false;

@@ -460,3 +460,25 @@ test("post-commit skips Hub system-fact message kinds and reports real causes on
   assert.equal(reported[0].exception.values[0].value, "requestId is invalid");
   assert.equal(reported[0].tags.operation, "post_commit.launch_dispatch");
 });
+
+test("XMATRIX-HUB-FY: stale or recalled invocation source during post-commit warns without Sentry or Channel failure notice", async (t) => {
+  const { MessageAuthorityError } = await import("@xmatrix/db");
+  for (const code of ["invocation_selection_stale", "invocation_source_unavailable"]) {
+    const envelopes = captureErrorReports(t);
+    const notices = [];
+    const logged = await capturingConsole(async () => {
+      const ok = await dispatchProductMessageLaunches({
+        env: {}, channelId: "channel", messageId: "m-stale",
+        body: "@claude check this", actorUserId: "owner", senderKind: "user", senderId: "owner",
+      }, {
+        registration: async () => { throw new MessageAuthorityError(code, 409, "Invocation source has changed"); },
+      }, async value => { notices.push(value); });
+      assert.equal(ok, false);
+      await sendErrorReports();
+    });
+    assert.equal(notices.length, 0, `${code} must not post a false failure notice to the Channel`);
+    assert.equal(logged.error.length, 0, `${code} must not log at error`);
+    assert.equal(logged.warn.length, 1, `${code} should log a bounded warning`);
+    assert.equal(exceptionEvents(envelopes).length, 0, `${code} must not report to Sentry`);
+  }
+});

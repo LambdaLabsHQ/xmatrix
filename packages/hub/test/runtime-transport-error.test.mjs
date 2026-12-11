@@ -153,6 +153,21 @@ test("XMATRIX-HUB-7S: a launch transition conflict logs the bounded states", asy
   assert.doesNotMatch(JSON.stringify(frame), /connected_to_prepared/);
 });
 
+test("XMATRIX-HUB-FE: terminal launch transition conflicts warn instead of logging an error", async () => {
+  for (const reason of ["cancelled_to_failed", "cancelled_to_admitted", "cancelled_to_spawned", "cancelled_to_connected", "connected_to_failed"]) {
+    const conflict = Object.assign(new ControlError("launch_transition_conflict", 409,
+      `Invalid Agent Launch transition ${reason}`), { reason });
+    const { frame, logged } = await answered(conflict);
+    assert.equal(frame.failure.code, "runtime.authority_rejected");
+    assert.equal(frame.failure.retryable, false);
+    assert.equal(logged.error.length, 0, `${reason} is a terminal lifecycle fence, not a Hub error`);
+    const [[, detail]] = logged.warn.filter(([message]) => message === "xMatrix runtime authority rejection");
+    assert.equal(detail.authorityCode, "launch_transition_conflict");
+    assert.equal(detail.authorityReason, reason);
+    assert.equal(detail.status, 409);
+  }
+});
+
 test("XMATRIX-HUB-7F: a stale lease logs which fence refused it and on what command type", async () => {
   const stale = Object.assign(new ControlError("machine_command_stale_lease", 409, "Machine command lease is stale"),
     { reason: "complete.owner", commandType: "harness_action" });

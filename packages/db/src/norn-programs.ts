@@ -1354,17 +1354,19 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
         space_id: string; page_id: string; page_name: string; program_id: string; channel_id: string;
         source: string; authority_user_id: string; updated_at: Date | string;
         stop_reason: string | null; ended_error: string | null;
-        governance: boolean | null; agent_suggest_only: boolean | null;
+        is_governance: boolean | null; agent_suggest_only: boolean | null;
       }>({
-        name: "norn_retirable_completed_page_v2",
+        name: "norn_retirable_completed_page_v3",
         text: `SELECT p.space_id, p.page_id, p.page_name, p.program_id, p.channel_id, p.source,
             p.authority_user_id, p.updated_at, p.stop_reason,
             NULLIF(COALESCE(p.ledger_json->'ended'->>'error', ''), '') AS ended_error,
-            pg.governance, pg.agent_suggest_only
+            COALESCE(p.page_id = (s.metadata_json->>'governancePageId'), false) AS is_governance,
+            pg.agent_suggest_only
           FROM data.norn_programs p
           JOIN control.space_placement sp ON sp.space_id=p.space_id
             AND sp.state='active' AND sp.target_shard_id IS NULL AND sp.shard_id=$1
           JOIN data.pages pg ON pg.space_id=p.space_id AND pg.page_id=p.page_id
+          LEFT JOIN data.spaces s ON s.space_id=p.space_id
           WHERE p.page_id IS NOT NULL
             AND p.page_name IS NOT NULL
             AND p.state='completed'
@@ -1372,7 +1374,7 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
             AND p.reported_at IS NOT NULL
             AND p.retired_from_page_at IS NULL
             AND COALESCE(p.ledger_json->'ended'->>'error', '') = ''
-            AND COALESCE(pg.governance, false) = false
+            AND COALESCE(p.page_id = (s.metadata_json->>'governancePageId'), false) = false
             AND COALESCE(pg.agent_suggest_only, false) = false
             AND p.updated_at <= now() - make_interval(secs => $2::double precision)
             AND NOT EXISTS (
@@ -1398,7 +1400,7 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
         updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
         stopReason: row.stop_reason == null ? null : String(row.stop_reason),
         endedError: row.ended_error == null ? null : String(row.ended_error),
-        governance: Boolean(row.governance),
+        governance: Boolean(row.is_governance),
         agentSuggestOnly: Boolean(row.agent_suggest_only),
       }));
     },
