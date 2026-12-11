@@ -20,7 +20,7 @@ export interface XAccount extends XAccountView {
 }
 export interface XActionCapability {
   accounts(): Promise<XAccountView[]>;
-  request(account: XAccountView, method: "GET" | "POST", path: string,
+  request(account: XAccountView, method: "GET" | "POST" | "DELETE", path: string,
     body?: Record<string, unknown>): Promise<Record<string, unknown>>;
   reserveMedia?(maximumRequests: number): Promise<() => Promise<void>>;
   billingSummary?(): string;

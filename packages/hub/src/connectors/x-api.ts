@@ -72,13 +72,19 @@ export async function refreshXAccount(store: Store, spaceId: string, client: OAu
   });
 }
 
-function allowedPath(account: XAccountView, method: "GET" | "POST", path: string): boolean {
+function allowedPath(account: XAccountView, method: "GET" | "POST" | "DELETE", path: string): boolean {
+  if (method === "DELETE") return /^\/2\/tweets\/[1-9][0-9]{0,19}$/u.test(path);
   if (method === "POST") return path === "/2/tweets" || path === "/2/media/upload/initialize" ||
-    /^\/2\/media\/upload\/[1-9][0-9]{0,19}\/(?:append|finalize)$/u.test(path);
+    /^\/2\/media\/upload\/[1-9][0-9]{0,19}\/(?:append|finalize)$/u.test(path) ||
+    path === "/2/articles/draft" || /^\/2\/articles\/[1-9][0-9]{0,19}\/publish$/u.test(path);
   return path === "/2/users/me" || /^\/2\/tweets\/[1-9][0-9]{0,19}\?tweet\.fields=author_id,created_at$/u.test(path) ||
     path === `/2/users/${account.id}/tweets?max_results=10&tweet.fields=author_id,created_at` ||
     /^\/2\/media\/upload\?command=STATUS&media_id=[1-9][0-9]{0,19}$/u.test(path);
 }
+
+const X_WRITE_OPERATIONS = new Set([
+  "posts_create", "posts_delete", "media_initialize", "media_append", "media_finalize", "articles_draft", "articles_publish",
+]);
 
 export function xActionCapability(env: Env, input: { spaceId: string; channelId: string; actorUserId: string;
   action: string; billingKey: string; authorizeWrite: () => Promise<void> }): XActionCapability {
@@ -92,7 +98,7 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
   };
   const paid = paidXCalls(env, { ...input, beforeCall: async operation => {
     await live();
-    if (operation === "posts_create" || ["media_initialize", "media_append", "media_finalize"].includes(operation)) {
+    if (X_WRITE_OPERATIONS.has(operation)) {
       await input.authorizeWrite();
     }
   } });
@@ -108,7 +114,7 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
       const client = oauthClient(env, "x");
       if (!client) throw new ProviderRequestError(503, "The X company app is not configured");
       await refreshXAccount(store, input.spaceId, client, account, meter);
-      if (method === "POST") await input.authorizeWrite();
+      if (method === "POST" || method === "DELETE") await input.authorizeWrite();
       current = selected(await live(), account);
       if (current.ownerUserId !== input.actorUserId || current.refreshing || current.expiresAt <= Date.now()) {
         throw new ProviderRequestError(409, "This X account grant changed before the request");

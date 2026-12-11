@@ -357,6 +357,58 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
   });
 }
 
+function clipPreview(text: string | undefined, max = 1_000): string {
+  if (!text) return "";
+  return text.length <= max ? text : `${text.slice(0, max)}… (${text.length} chars)`;
+}
+
+function xActionPreview(actionId: string, prepared: Record<string, string>): Record<string, string> {
+  if (actionId === "accounts") {
+    return { account: "Connected X accounts owned by the requesting member", text: "List handles and account IDs" };
+  }
+  const account = `@${prepared.accountUsername} (X account ${prepared.accountId})`;
+  if (actionId === "edit_post") {
+    return { account, editPost: prepared.postId ?? "", text: clipPreview(prepared.text) };
+  }
+  if (actionId === "delete_post") {
+    return { account, deletePost: prepared.postId ?? "" };
+  }
+  if (actionId === "thread") {
+    let previewText = "";
+    try {
+      const posts = JSON.parse(prepared.threadPosts ?? "[]") as { text: string; media?: unknown[] }[];
+      previewText = posts.map((post, index) => `${index + 1}. ${clipPreview(post.text, 240)}${post.media?.length ? ` [${post.media.length} media]` : ""}`).join("\n");
+    } catch { previewText = ""; }
+    return {
+      account,
+      posts: prepared.postCount ?? "0",
+      ...(prepared.mediaCount ? { mediaCount: prepared.mediaCount } : {}),
+      ...(prepared.replyTo ? { replyTo: prepared.replyTo } : {}),
+      text: clipPreview(previewText, 1_200),
+    };
+  }
+  if (actionId === "draft_article" || actionId === "publish_article") {
+    if (prepared.draftId) return { account, draftId: prepared.draftId };
+    return {
+      account,
+      title: prepared.title ?? "",
+      ...(prepared.imageCount ? { images: prepared.imageCount } : {}),
+      markdown: clipPreview(prepared.markdown, 1_000),
+    };
+  }
+  return {
+    account,
+    text: clipPreview(prepared.text),
+    ...(prepared.postId ? { quotedPost: prepared.postId } : {}),
+    ...(prepared.replyTo ? { replyTo: prepared.replyTo } : {}),
+    ...(prepared.mediaReceipt ? { media: "Media from this account and Channel's approved upload receipt" } : {}),
+    ...(prepared.mediaReceipts ? { media: "Uploaded media receipts from this account and Channel" } : {}),
+    ...(prepared.mediaNames ? { mediaCount: prepared.mediaCount ?? "1", files: clipPreview(prepared.mediaNames, 300) } : {}),
+    ...(prepared.sourceName ? { filename: prepared.sourceName, bytes: prepared.sourceSize!,
+      sha256: prepared.sourceHash!, attachment: `${prepared.messageId}/${prepared.attachmentId}` } : {}),
+  };
+}
+
 /** What an admin is shown of a request before answering it: the frozen account, recipient and content. */
 function actionPreview(providerId: string, actionId: string, prepared: Record<string, string>,
   statement: Parameters<ConnectorAction["parse"]>[0]): Record<string, string> {
@@ -364,12 +416,8 @@ function actionPreview(providerId: string, actionId: string, prepared: Record<st
     ? JSON.parse(prepared.preview) as Record<string, string>
     : providerId === "gmail"
     ? gmailPreview(prepared)
-    : providerId === "x" && actionId === "accounts" ? { account: "Connected X accounts owned by the requesting member", text: "List handles and account IDs" }
-    : providerId === "x" ? { account: `@${prepared.accountUsername} (X account ${prepared.accountId})`,
-      text: prepared.text ?? "", ...(prepared.postId ? { quotedPost: prepared.postId } : {}),
-      ...(prepared.mediaReceipt ? { video: "Video from this account and Channel's approved upload receipt" } : {}),
-      ...(prepared.sourceName ? { filename: prepared.sourceName, bytes: prepared.sourceSize!,
-        sha256: prepared.sourceHash!, attachment: `${prepared.messageId}/${prepared.attachmentId}` } : {}) }
+    : providerId === "x"
+    ? xActionPreview(actionId, prepared)
     : providerId === "cloudflare" && actionId === "put_worker_secret"
     ? { worker: prepared.script ?? statement.target, secret: prepared.name ?? "", value: `<redacted, ${(prepared.value ?? "").length} chars>` }
     : providerId === "cloudflare" && actionId === "send_email"

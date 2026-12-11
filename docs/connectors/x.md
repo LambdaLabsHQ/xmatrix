@@ -109,10 +109,17 @@ the authorizing account can access; choose visibility and Space accordingly.
 | `accounts` | `*` | Lists the caller's usable connected accounts without tokens |
 | `read_post` | `<account ID or @handle>/<post ID>` | Reads one selected post |
 | `timeline` | `<account ID or @handle>` | Reads up to ten of the selected account's own recent posts |
+| `upload_media` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel PNG/JPEG/WebP image (<= 5 MiB), GIF (<= 15 MiB), or MP4 video (<= 64 MiB) under its own write approval |
 | `upload_video` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel MP4 attachment under its own write approval |
-| `media_status` | `<account ID or @handle> <media receipt>` | Reads processing status once for the scoped upload receipt |
-| `post` | `<account ID or @handle> {"text":"…","mediaReceipt":"…"}` | Publishes the exact text with an optional ready video under the app permission |
-| `publish_video` | `<account ID or @handle> {"text":"…","video":"<message ID>/<attachment ID>"}` | Uploads one current-Channel MP4 attachment and publishes it with the exact text, under one write approval |
+| `media_status` | `<account ID or @handle> <media receipt>` | Reads processing status once for the scoped upload receipt (static images return `succeeded` immediately) |
+| `post` | `<account ID or @handle> {"text":"…","replyTo":"…","mediaReceipt":"…","mediaReceipts":[…]}` | Publishes the exact text (supporting X Premium long posts up to 25,000 chars), optional `replyTo`, and up to 4 ready images, 1 GIF, or 1 video under the app permission |
+| `publish_media` | `<account ID or @handle> {"text":"…","media":["<message ID>/<attachment ID>"],"replyTo":"…"}` | Uploads 1–4 images, 1 GIF, or 1 MP4 from this Channel and publishes with the exact text (and optional `replyTo`) under one write approval |
+| `publish_video` | `<account ID or @handle> {"text":"…","video":"<message ID>/<attachment ID>","replyTo":"…"}` | Uploads one current-Channel MP4 attachment and publishes it with the exact text (and optional `replyTo`) under one write approval |
+| `thread` | `<account ID or @handle> {"posts":[{"text":"…","media":["…"]},{"text":"…"}],"replyTo":"…"}` | Uploads all attached Channel media and publishes 2–10 chained posts (threads or main post plus first-reply link) under one write approval |
+| `edit_post` | `<account ID or @handle>/<post ID> {"text":"…"}` | Edits a recent post via X `edit_options.previous_post_id` (requires X Premium within X's edit window) |
+| `delete_post` | `<account ID or @handle>/<post ID>` | Deletes one post owned by the selected account (`DELETE /2/tweets/{id}`) |
+| `draft_article` | `<account ID or @handle> {"title":"…","markdown":"…","coverImage":"…","images":{"key":"…"}}` | Compiles Markdown (with optional cover/inline Channel images) into an X Article draft (`POST /2/articles/draft`, requires X Premium) |
+| `publish_article` | `<account ID or @handle> {"title":"…","markdown":"…"}` or `<account ID or @handle>/<draft ID>` | Publishes an X Article from Markdown (uploading optional images, creating a draft, and publishing) or publishes an existing draft ID (`POST /2/articles/{id}/publish`) |
 | `quote` | `<account ID or @handle>/<post ID> <text>` | Quotes the selected post with exact text; requires X Enterprise API access |
 
 For example, after `@x:accounts:*` returns the intended stable account ID:
@@ -121,30 +128,43 @@ For example, after `@x:accounts:*` returns the intended stable account ID:
 @x:timeline:123456789
 @x:read_post:123456789/987654321
 @x:post:123456789 {"text":"Company update for review."}
+@x:publish_media:123456789 {"text":"Architecture diagram","media":["msg-1/img-1"]}
+@x:thread:123456789 {"posts":[{"text":"Main post with chart","media":["msg-1/img-1"]},{"text":"Full write-up: https://example.com"}]}
+@x:edit_post:123456789/987654321 {"text":"Corrected text"}
+@x:delete_post:123456789/987654321
+@x:draft_article:123456789 {"title":"Deep Dive","markdown":"# Overview\n\nBody text."}
 ```
 
-Text must fit X's 280 weighted-character limit. The connector validates URL
-and Unicode weighting rather than treating that as 280 code units. Post
-reads and timeline results are bounded and identify truncation; they are not
-complete exports. There is no implicit or most-recent default account.
+Standard X accounts allow up to 280 weighted characters; X Premium accounts
+allow long posts up to 25,000 characters. The connector bounds each post to
+25,000 characters (28,000 UTF-8 bytes) and lets X enforce the authenticated
+account's tier limit. Post reads and timeline results are bounded and identify
+truncation; they are not complete exports. There is no implicit or most-recent
+default account.
 
-Video upload accepts one nonempty MP4 attachment of at most 64 MiB from a
-message in the calling Channel, with a filename of at most 255 UTF-8 bytes.
-It does not accept a remote URL or a caller-supplied X media ID. The upload's
-approval freezes the stable account and authorization generation along with
-the source message, attachment ID, name, size, content hash and version.
+Media upload accepts nonempty Channel attachments from the calling Channel with
+a filename of at most 255 UTF-8 bytes: PNG/JPEG/WebP images (`tweet_image`, at
+most 5 MiB each, up to 4 per post), animated GIFs (`tweet_gif`, at most 15 MiB,
+1 per post), or MP4 videos (`tweet_video`, at most 64 MiB, 1 per post). Static
+images cannot be mixed with GIFs or videos on the same post. `upload_video` and
+`publish_video` remain MP4-only for compatibility. None of these actions accept
+remote URLs or caller-supplied X media IDs. The upload's approval freezes the
+stable account and authorization generation along with each source message,
+attachment ID, name, MIME type, size, content hash and version.
 Source access, immutable metadata and current app permission are checked again
 while streaming the upload. Initialize, append and finalize use X's v2 media
 API with at most 64 one-MiB chunks and no automatic replay of an uncertain
 write. The transfer has a two-minute deadline, with each provider request
-separately bounded. Both approved and write-mode uploads first freeze their
-input in the encrypted PostgreSQL action-request authority, then hand only a
-request reference to a scoped Durable Object alarm executor. HTTP and CLI
-requests acknowledge admission without waiting for the transfer. The executor
-records a started marker before provider I/O and never repeats an uncertain
-transfer after a restart. Its encrypted outcome remains in PostgreSQL until a
-stable, idempotent Channel receipt is confirmed; delivery retries are bounded.
-The executor stores only scheduling references, never tokens or private media.
+separately bounded. Both approved and write-mode durable actions (`upload_media`,
+`upload_video`, `publish_media`, `publish_video`, `thread`, `draft_article`,
+`publish_article`) first freeze their input in the encrypted PostgreSQL
+action-request authority, then hand only a request reference to a scoped Durable
+Object alarm executor. HTTP and CLI requests acknowledge admission without
+waiting for the transfer. The executor records a started marker before provider
+I/O and never repeats an uncertain transfer after a restart. Its encrypted
+outcome remains in PostgreSQL until a stable, idempotent Channel receipt is
+confirmed; delivery retries are bounded. The executor stores only scheduling
+references, never tokens or private media.
 
 The result includes an opaque media receipt scoped to the Space, Channel,
 calling member, account and authorization generation. It expires within one
