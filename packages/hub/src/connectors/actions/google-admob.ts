@@ -1,11 +1,3 @@
-import { accountDays, cell as text, keyedOptions, mappedChoices } from "./google-report";
-import { googleHeaders } from "./google-headers";
-import { quoteRetrievedText } from "./common";
-import { createDeclarativeGatewayActions } from "../gateway";
-import { providerJson, ProviderRequestError, providerUrl } from "../http";
-import type { ConnectorAction } from "../provider";
-import { record } from "../command-support";
-
 /*
  * Google AdMob API v1 / v1beta (read-only). Uses a dedicated OAuth grant on
  * the company Google client holding only `admob.readonly`. AdMob's v1beta write
@@ -13,13 +5,31 @@ import { record } from "../command-support";
  * allowlisting and are intentionally excluded.
  */
 
-const API = "https://admob.googleapis.com/v1";
-const SERVICE = "Google AdMob";
-const ACCOUNT = /^(?:accounts\/)?(pub-\d{6,24})$/u;
-const PUB_ID = { account: /^pub-\d{6,24}$/u };
-const AD_UNIT_SEGMENT = { account: /^pub-\d{6,24}$/u, adUnit: /^[A-Za-z0-9_-]{1,64}$/u };
-const AD_SOURCE_SEGMENT = { account: /^pub-\d{6,24}$/u, adSource: /^[A-Za-z0-9_-]{1,64}$/u };
+import {
+  accountDays,
+  cell as text,
+  keyedOptions,
+  mappedChoices,
+  parseIsoCalendarDate,
+  PUB_ACCOUNT_PARAM,
+  publisherAccount,
+  reportWindowLimits,
+} from "./google-report";
+import { googleHeaders } from "./google-headers";
+import { createDeclarativeGatewayActions } from "../gateway";
+import { quoteRetrievedText } from "./common";
+import { record } from "../command-support";
+import { providerJson, ProviderRequestError, providerUrl } from "../http";
+import type { ConnectorAction } from "../provider";
+
+export { publisherAccount as admobAccount };
+
+const ADMOB_API = "https://admob.googleapis.com/v1";
+const ADMOB_SERVICE = "Google AdMob";
+const AD_UNIT_SEGMENT = { ...PUB_ACCOUNT_PARAM, adUnit: /^[A-Za-z0-9_-]{1,64}$/u };
+const AD_SOURCE_SEGMENT = { ...PUB_ACCOUNT_PARAM, adSource: /^[A-Za-z0-9_-]{1,64}$/u };
 const APP_ID = /^ca-app-pub-\d{6,24}~\d{6,20}$/u;
+const AD_UNIT_ID = /^ca-app-pub-\d{6,24}\/\d{6,20}$/u;
 
 const TIME_DIMENSIONS = new Set(["DATE", "MONTH", "WEEK"]);
 const COMMON_DIMENSIONS: Record<string, string> = {
@@ -29,10 +39,7 @@ const COMMON_DIMENSIONS: Record<string, string> = {
   os_version: "MOBILE_OS_VERSION", sdk_version: "GMA_SDK_VERSION",
   app_version: "APP_VERSION_NAME", serving_restriction: "SERVING_RESTRICTION",
 };
-const NETWORK_DIMENSIONS: Record<string, string> = {
-  ...COMMON_DIMENSIONS,
-  ad_type: "AD_TYPE",
-};
+const NETWORK_DIMENSIONS: Record<string, string> = { ...COMMON_DIMENSIONS, ad_type: "AD_TYPE" };
 const MEDIATION_DIMENSIONS: Record<string, string> = {
   ...COMMON_DIMENSIONS,
   ad_source: "AD_SOURCE",
@@ -53,6 +60,7 @@ const PLATFORMS: Record<string, string> = { android: "Android", ios: "iOS" };
 
 const MAX_ROWS = 250;
 const MAX_DAYS = 1_095;
+const DAY_MS = 86_400_000;
 
 export type AdmobReportType = "network" | "mediation";
 
@@ -61,20 +69,22 @@ export interface AdmobReportOptions {
   dimensions: string[];
   days: number;
   limit: number;
+  start?: string;
+  end?: string;
   app?: string;
+  adUnit?: string;
   platform?: string;
   includeToday: boolean;
-}
-
-/** `pub-1234567890` or `accounts/pub-1234567890`, normalised to the API resource name. */
-export function admobAccount(target: string): string | undefined {
-  const match = target.match(ACCOUNT);
-  return match ? `accounts/${match[1]}` : undefined;
 }
 
 /** External AdMob app ID (`ca-app-pub-1234567890~0123456789`). */
 export function admobAppId(value: string): string | undefined {
   return APP_ID.test(value) ? value : undefined;
+}
+
+/** External AdMob ad unit ID (`ca-app-pub-1234567890/0123456789`). */
+export function admobAdUnitId(value: string): string | undefined {
+  return AD_UNIT_ID.test(value) ? value : undefined;
 }
 
 export function admobReportOptions(input: string): AdmobReportOptions | string {
@@ -83,8 +93,8 @@ export function admobReportOptions(input: string): AdmobReportOptions | string {
   if (words.filter(word => word === "include_today").length > 1) return "include_today is given at most once";
   const options = keyedOptions(
     words.filter(word => word !== "include_today").join(" "),
-    ["type", "by", "days", "limit", "app", "platform"],
-    "use [type=network|mediation] [by=date,app,…|none] [days=1-1095] [limit=1-250] [app=ca-app-pub-…~…] [platform=android|ios] [include_today]",
+    ["type", "by", "days", "start", "end", "limit", "app", "ad_unit", "platform"],
+    "use [type=network|mediation] [by=date,app,…|none] [days=1-1095 | start=YYYY-MM-DD end=YYYY-MM-DD] [limit=1-250] [app=ca-app-pub-…~…] [ad_unit=ca-app-pub-…/…] [platform=android|ios] [include_today]",
   );
   if (typeof options === "string") return options;
   const rawType = (options.get("type") ?? "network").toLowerCase();
@@ -97,29 +107,40 @@ export function admobReportOptions(input: string): AdmobReportOptions | string {
   if (dimensions.filter(dim => TIME_DIMENSIONS.has(dim)).length > 1) {
     return "specify at most one time dimension (date, month or week)";
   }
-  const days = Number(options.get("days") ?? "7");
-  const limit = Number(options.get("limit") ?? "50");
-  if (!Number.isSafeInteger(days) || days < 1 || days > MAX_DAYS) return `days is a whole number from 1 to ${MAX_DAYS}`;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ROWS) return `limit is a whole number from 1 to ${MAX_ROWS}`;
+  const start = options.get("start");
+  const end = options.get("end");
+  if ((start !== undefined) !== (end !== undefined)) return "provide both start=YYYY-MM-DD and end=YYYY-MM-DD";
+  if (start !== undefined && (options.has("days") || includeToday)) {
+    return "start/end cannot be combined with days or include_today";
+  }
+  if (start !== undefined && end !== undefined) {
+    if (!parseIsoCalendarDate(start) || !parseIsoCalendarDate(end)) {
+      return "start and end must be valid YYYY-MM-DD dates";
+    }
+    const spanDays = Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1;
+    if (spanDays < 1) return "end date must be on or after start date";
+    if (spanDays > MAX_DAYS) return `date range cannot exceed ${MAX_DAYS} days`;
+  }
+  const bounds = reportWindowLimits(options, 7, MAX_DAYS, MAX_ROWS);
+  if (typeof bounds === "string") return bounds;
   const app = options.get("app");
   if (app !== undefined && !admobAppId(app)) return "app is an AdMob app ID such as ca-app-pub-1234567890~0123456789";
+  const adUnit = options.get("ad_unit");
+  if (adUnit !== undefined && !admobAdUnitId(adUnit)) return "ad_unit is an AdMob ad unit ID such as ca-app-pub-1234567890/0123456789";
   const rawPlatform = options.get("platform")?.toLowerCase();
   const platform = rawPlatform !== undefined ? PLATFORMS[rawPlatform] : undefined;
   if (rawPlatform !== undefined && !platform) return "platform is android or ios";
   return {
     type,
     dimensions,
-    days,
-    limit,
+    days: bounds.days,
+    limit: bounds.limit,
     includeToday,
+    ...(start && end ? { start, end } : {}),
     ...(app ? { app } : {}),
+    ...(adUnit ? { adUnit } : {}),
     ...(platform ? { platform } : {}),
   };
-}
-
-function splitDate(day: string): { year: number; month: number; day: number } {
-  const [year, month, date] = day.split("-").map(Number);
-  return { year: year!, month: month!, day: date! };
 }
 
 export function admobReportMetrics(options: AdmobReportOptions): string[] {
@@ -137,19 +158,19 @@ export function admobReportBody(
 ): Record<string, unknown> {
   const metrics = admobReportMetrics(options);
   const dimensionFilters: Record<string, unknown>[] = [];
-  if (options.app) {
-    dimensionFilters.push({ dimension: "APP", matchesAny: { values: [options.app] } });
-  }
-  if (options.platform) {
-    dimensionFilters.push({ dimension: "PLATFORM", matchesAny: { values: [options.platform] } });
-  }
+  if (options.app) dimensionFilters.push({ dimension: "APP", matchesAny: { values: [options.app] } });
+  if (options.adUnit) dimensionFilters.push({ dimension: "AD_UNIT", matchesAny: { values: [options.adUnit] } });
+  if (options.platform) dimensionFilters.push({ dimension: "PLATFORM", matchesAny: { values: [options.platform] } });
   const firstDimension = options.dimensions[0];
   const sortConditions = firstDimension && TIME_DIMENSIONS.has(firstDimension)
     ? [{ dimension: firstDimension, order: "DESCENDING" }]
     : [{ metric: "ESTIMATED_EARNINGS", order: "DESCENDING" }];
   return {
     reportSpec: {
-      dateRange: { startDate: splitDate(range.start), endDate: splitDate(range.end) },
+      dateRange: {
+        startDate: parseIsoCalendarDate(range.start)!,
+        endDate: parseIsoCalendarDate(range.end)!,
+      },
       ...(options.dimensions.length ? { dimensions: options.dimensions } : {}),
       metrics,
       ...(dimensionFilters.length ? { dimensionFilters } : {}),
@@ -171,15 +192,15 @@ export function formatMicros(raw: string): string {
   return `${negative ? "-" : ""}${whole}.${frac.padEnd(2, "0")}`;
 }
 
+function formatRate(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(4).replace(/0+$/u, "").replace(/\.$/u, "");
+}
+
 function formatMetricCell(entry: unknown): string {
   const metric = record(entry);
   if (metric.microsValue !== undefined) return formatMicros(String(metric.microsValue));
   if (metric.integerValue !== undefined) return text(metric.integerValue);
-  if (typeof metric.doubleValue === "number" && Number.isFinite(metric.doubleValue)) {
-    return Number.isInteger(metric.doubleValue)
-      ? String(metric.doubleValue)
-      : metric.doubleValue.toFixed(4).replace(/0+$/u, "").replace(/\.$/u, "");
-  }
+  if (typeof metric.doubleValue === "number" && Number.isFinite(metric.doubleValue)) return formatRate(metric.doubleValue);
   return "";
 }
 
@@ -197,20 +218,87 @@ function formatDimensionCell(dimension: string, entry: unknown): string {
   return label || value;
 }
 
-function get(url: string, credentials: Readonly<Record<string, string>>): Promise<Record<string, unknown>> {
-  return providerJson(url, { headers: googleHeaders(credentials, SERVICE) });
+/** Compute an exact period TOTAL row when all matching rows are present. */
+function buildTotalRow(dimensions: readonly string[], metrics: readonly string[], rowObjs: readonly Record<string, unknown>[]): string[] | undefined {
+  if (rowObjs.length < 2) return undefined;
+  let earningsMicros = 0n;
+  let hasEarnings = false;
+  const sums = new Map<string, bigint>();
+  const addInt = (name: string, raw: unknown) => {
+    const str = typeof raw === "string" || typeof raw === "number" ? String(raw) : "";
+    if (!/^-?\d+$/u.test(str)) return;
+    sums.set(name, (sums.get(name) ?? 0n) + BigInt(str));
+  };
+  for (const row of rowObjs) {
+    const mv = record(row.metricValues);
+    const earn = record(mv.ESTIMATED_EARNINGS).microsValue;
+    if (earn !== undefined && /^-?\d+$/u.test(String(earn))) {
+      earningsMicros += BigInt(String(earn));
+      hasEarnings = true;
+    }
+    for (const countMetric of ["IMPRESSIONS", "CLICKS", "AD_REQUESTS", "MATCHED_REQUESTS"]) {
+      const iv = record(mv[countMetric]).integerValue;
+      if (iv !== undefined) addInt(countMetric, iv);
+    }
+  }
+  const impressions = sums.get("IMPRESSIONS");
+  const clicks = sums.get("CLICKS");
+  const adRequests = sums.get("AD_REQUESTS");
+  const matchedRequests = sums.get("MATCHED_REQUESTS");
+  const dimCells = dimensions.length ? ["TOTAL", ...Array<string>(dimensions.length - 1).fill("")] : ["TOTAL"];
+  const metricCells = metrics.map(metric => {
+    if (metric === "ESTIMATED_EARNINGS") return hasEarnings ? formatMicros(earningsMicros.toString()) : "";
+    if (metric === "IMPRESSIONS" || metric === "CLICKS" || metric === "AD_REQUESTS" || metric === "MATCHED_REQUESTS") {
+      return sums.has(metric) ? sums.get(metric)!.toString() : "";
+    }
+    if (metric === "IMPRESSION_CTR" && clicks !== undefined && impressions !== undefined && impressions > 0n) {
+      return formatRate(Number(clicks) / Number(impressions));
+    }
+    if ((metric === "IMPRESSION_RPM" || metric === "OBSERVED_ECPM") && hasEarnings && impressions !== undefined && impressions > 0n) {
+      const rpmMicros = (earningsMicros * 1_000n) / impressions;
+      return formatMicros(rpmMicros.toString());
+    }
+    if (metric === "MATCH_RATE" && matchedRequests !== undefined && adRequests !== undefined && adRequests > 0n) {
+      return formatRate(Number(matchedRequests) / Number(adRequests));
+    }
+    if (metric === "SHOW_RATE" && impressions !== undefined && matchedRequests !== undefined && matchedRequests > 0n) {
+      return formatRate(Number(impressions) / Number(matchedRequests));
+    }
+    return "";
+  });
+  return [...dimCells, ...metricCells];
 }
 
-function post(url: string, credentials: Readonly<Record<string, string>>, json: unknown): Promise<Record<string, unknown>> {
-  return providerJson(url, { method: "POST", headers: googleHeaders(credentials, SERVICE), json });
+function admobRequest(url: string, credentials: Readonly<Record<string, string>>, json?: unknown): Promise<Record<string, unknown>> {
+  return providerJson(url, {
+    ...(json !== undefined ? { method: "POST", json } : {}),
+    headers: googleHeaders(credentials, ADMOB_SERVICE),
+  });
+}
+
+function accountReadAction(
+  parseText: (textInput: string) => Record<string, string> | string,
+  execute: ConnectorAction["execute"],
+): ConnectorAction {
+  return {
+    effect: "read",
+    requires: ["oauthToken"],
+    parse(statement) {
+      const account = publisherAccount(statement.target);
+      if (!account) return "name an account: pub-1234567890123456";
+      const extra = parseText(statement.text);
+      return typeof extra === "string" ? extra : { account, ...extra };
+    },
+    execute,
+  };
 }
 
 const ADMOB_GATEWAY = createDeclarativeGatewayActions({
   providerId: "googleadmob",
-  providerName: SERVICE,
+  providerName: ADMOB_SERVICE,
   requires: ["oauthToken"],
   resolveUrl: (_credentials, path) => providerUrl("https://admob.googleapis.com", path),
-  headers: credentials => googleHeaders(credentials, SERVICE),
+  headers: credentials => googleHeaders(credentials, ADMOB_SERVICE),
   recipes: [
     "All routes are read-only (`admob.readonly` scope). Example: `@googleadmob:api_read:/v1/accounts/pub-1234567890/apps select=apps[].{appId,platform,appApprovalState}`.",
     "Use `@googleadmob:report:<pub-…>` for timezone-aligned earnings tables with micros converted to currency units, or `POST:/v1/accounts/{account}/networkReport:generate` / `mediationReport:generate` for custom specs.",
@@ -218,22 +306,22 @@ const ADMOB_GATEWAY = createDeclarativeGatewayActions({
   ],
   routes: [
     { method: "GET", pattern: "/v1/accounts", effect: "read", summary: "List AdMob publisher accounts" },
-    { method: "GET", pattern: "/v1/accounts/{account}", effect: "read", params: PUB_ID, summary: "Read one AdMob publisher account (time zone & currency)" },
-    { method: "GET", pattern: "/v1/accounts/{account}/apps", effect: "read", params: PUB_ID, summary: "List apps in an AdMob account" },
-    { method: "GET", pattern: "/v1/accounts/{account}/adUnits", effect: "read", params: PUB_ID, summary: "List ad units in an AdMob account" },
-    { method: "POST", pattern: "/v1/accounts/{account}/networkReport:generate", effect: "read", params: PUB_ID, summary: "Generate custom AdMob Network report" },
-    { method: "POST", pattern: "/v1/accounts/{account}/mediationReport:generate", effect: "read", params: PUB_ID, summary: "Generate custom AdMob Mediation report" },
+    { method: "GET", pattern: "/v1/accounts/{account}", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Read one AdMob publisher account (time zone & currency)" },
+    { method: "GET", pattern: "/v1/accounts/{account}/apps", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List apps in an AdMob account" },
+    { method: "GET", pattern: "/v1/accounts/{account}/adUnits", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List ad units in an AdMob account" },
+    { method: "POST", pattern: "/v1/accounts/{account}/networkReport:generate", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Generate custom AdMob Network report" },
+    { method: "POST", pattern: "/v1/accounts/{account}/mediationReport:generate", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Generate custom AdMob Mediation report" },
     { method: "GET", pattern: "/v1beta/accounts", effect: "read", summary: "List AdMob publisher accounts (v1beta)" },
-    { method: "GET", pattern: "/v1beta/accounts/{account}", effect: "read", params: PUB_ID, summary: "Read one AdMob publisher account (v1beta)" },
-    { method: "GET", pattern: "/v1beta/accounts/{account}/apps", effect: "read", params: PUB_ID, summary: "List apps in an AdMob account (v1beta)" },
-    { method: "GET", pattern: "/v1beta/accounts/{account}/adUnits", effect: "read", params: PUB_ID, summary: "List ad units in an AdMob account (v1beta)" },
+    { method: "GET", pattern: "/v1beta/accounts/{account}", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Read one AdMob publisher account (v1beta)" },
+    { method: "GET", pattern: "/v1beta/accounts/{account}/apps", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List apps in an AdMob account (v1beta)" },
+    { method: "GET", pattern: "/v1beta/accounts/{account}/adUnits", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List ad units in an AdMob account (v1beta)" },
     { method: "GET", pattern: "/v1beta/accounts/{account}/adUnits/{adUnit}/adUnitMappings", effect: "read", params: AD_UNIT_SEGMENT, summary: "List mediation ad unit mappings (v1beta)" },
-    { method: "GET", pattern: "/v1beta/accounts/{account}/mediationGroups", effect: "read", params: PUB_ID, summary: "List mediation groups (v1beta)" },
-    { method: "GET", pattern: "/v1beta/accounts/{account}/adSources", effect: "read", params: PUB_ID, summary: "List ad sources (v1beta)" },
+    { method: "GET", pattern: "/v1beta/accounts/{account}/mediationGroups", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List mediation groups (v1beta)" },
+    { method: "GET", pattern: "/v1beta/accounts/{account}/adSources", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List ad sources (v1beta)" },
     { method: "GET", pattern: "/v1beta/accounts/{account}/adSources/{adSource}/adapters", effect: "read", params: AD_SOURCE_SEGMENT, summary: "List adapters for an ad source (v1beta)" },
-    { method: "POST", pattern: "/v1beta/accounts/{account}/networkReport:generate", effect: "read", params: PUB_ID, summary: "Generate custom AdMob Network report (v1beta)" },
-    { method: "POST", pattern: "/v1beta/accounts/{account}/mediationReport:generate", effect: "read", params: PUB_ID, summary: "Generate custom AdMob Mediation report (v1beta)" },
-    { method: "POST", pattern: "/v1beta/accounts/{account}/campaignReport:generate", effect: "read", params: PUB_ID, summary: "Generate custom AdMob Campaign report (v1beta)" },
+    { method: "POST", pattern: "/v1beta/accounts/{account}/networkReport:generate", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Generate custom AdMob Network report (v1beta)" },
+    { method: "POST", pattern: "/v1beta/accounts/{account}/mediationReport:generate", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Generate custom AdMob Mediation report (v1beta)" },
+    { method: "POST", pattern: "/v1beta/accounts/{account}/campaignReport:generate", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Generate custom AdMob Campaign report (v1beta)" },
   ],
 });
 
@@ -243,19 +331,14 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
     effect: "read", requires: ["oauthToken"],
     parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "use @googleadmob:list_accounts:*",
     async execute({ credentials }) {
-      const result = await get(`${API}/accounts?pageSize=${MAX_ROWS}`, credentials);
+      const result = await admobRequest(`${ADMOB_API}/accounts?pageSize=${MAX_ROWS}`, credentials);
       if (result.account !== undefined && !Array.isArray(result.account)) {
         throw new ProviderRequestError(502, "Google did not return an AdMob account list");
       }
       const accounts = ((result.account as unknown[] | undefined) ?? []).slice(0, MAX_ROWS);
       const lines = accounts.map(value => {
         const account = record(value);
-        return [
-          text(account.name),
-          text(account.publisherId),
-          text(account.reportingTimeZone),
-          text(account.currencyCode),
-        ].join("\t");
+        return [text(account.name), text(account.publisherId), text(account.reportingTimeZone), text(account.currencyCode)].join("\t");
       });
       return {
         summary: "AdMob accounts (name, publisher id, reporting time zone, currency):\n" +
@@ -263,15 +346,10 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
       };
     },
   },
-  list_apps: {
-    effect: "read", requires: ["oauthToken"],
-    parse(statement) {
-      const account = admobAccount(statement.target);
-      if (!account) return "name an account: pub-1234567890123456";
-      return statement.text.trim() ? "use @googleadmob:list_apps:<pub-…>" : { account };
-    },
-    async execute({ credentials }, input) {
-      const result = await get(`${API}/${input.account}/apps?pageSize=${MAX_ROWS}`, credentials);
+  list_apps: accountReadAction(
+    raw => raw.trim() ? "use @googleadmob:list_apps:<pub-…>" : {},
+    async ({ credentials }, input) => {
+      const result = await admobRequest(`${ADMOB_API}/${input.account}/apps?pageSize=${MAX_ROWS}`, credentials);
       if (result.apps !== undefined && !Array.isArray(result.apps)) {
         throw new ProviderRequestError(502, "Google did not return an AdMob app list");
       }
@@ -280,11 +358,10 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
         const app = record(value);
         const linked = record(app.linkedAppInfo);
         const manual = record(app.manualAppInfo);
-        const displayName = text(linked.displayName) || text(manual.displayName);
         return [
           text(app.appId),
           text(app.platform),
-          displayName,
+          text(linked.displayName) || text(manual.displayName),
           text(linked.appStoreId),
           text(app.appApprovalState),
         ].join("\t");
@@ -294,20 +371,17 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
           quoteRetrievedText(lines.join("\n") || "(no AdMob apps for this account)"),
       };
     },
-  },
-  list_adunits: {
-    effect: "read", requires: ["oauthToken"],
-    parse(statement) {
-      const account = admobAccount(statement.target);
-      if (!account) return "name an account: pub-1234567890123456";
-      const options = keyedOptions(statement.text, ["app"], "use @googleadmob:list_adunits:<pub-…> [app=ca-app-pub-…~…]");
+  ),
+  list_adunits: accountReadAction(
+    (raw): Record<string, string> | string => {
+      const options = keyedOptions(raw, ["app"], "use @googleadmob:list_adunits:<pub-…> [app=ca-app-pub-…~…]");
       if (typeof options === "string") return options;
       const app = options.get("app");
       if (app !== undefined && !admobAppId(app)) return "app is an AdMob app ID such as ca-app-pub-1234567890~0123456789";
-      return { account, ...(app ? { app } : {}) };
+      return app ? { app } : {};
     },
-    async execute({ credentials }, input) {
-      const result = await get(`${API}/${input.account}/adUnits?pageSize=${MAX_ROWS}`, credentials);
+    async ({ credentials }, input) => {
+      const result = await admobRequest(`${ADMOB_API}/${input.account}/adUnits?pageSize=${MAX_ROWS}`, credentials);
       if (result.adUnits !== undefined && !Array.isArray(result.adUnits)) {
         throw new ProviderRequestError(502, "Google did not return an AdMob ad unit list");
       }
@@ -316,49 +390,41 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
       const lines = filtered.map(value => {
         const unit = record(value);
         const adTypes = Array.isArray(unit.adTypes) ? unit.adTypes.map(item => text(item)).filter(Boolean).join(",") : "";
-        return [
-          text(unit.adUnitId),
-          text(unit.displayName),
-          text(unit.adFormat),
-          text(unit.appId),
-          adTypes,
-        ].join("\t");
+        return [text(unit.adUnitId), text(unit.displayName), text(unit.adFormat), text(unit.appId), adTypes].join("\t");
       });
       return {
         summary: `AdMob ad units for ${input.account}${input.app ? ` (app ${input.app})` : ""} (ad unit id, display name, format, app id, ad types):\n` +
           quoteRetrievedText(lines.join("\n") || "(no matching AdMob ad units)"),
       };
     },
-  },
-  report: {
-    effect: "read", requires: ["oauthToken"],
-    parse(statement) {
-      const account = admobAccount(statement.target);
-      if (!account) return "name an account: pub-1234567890123456";
-      const options = admobReportOptions(statement.text);
-      return typeof options === "string" ? options : { account, options: JSON.stringify(options) };
+  ),
+  report: accountReadAction(
+    raw => {
+      const options = admobReportOptions(raw);
+      return typeof options === "string" ? options : { options: JSON.stringify(options) };
     },
-    async execute({ credentials }, input) {
+    async ({ credentials }, input) => {
       const options = JSON.parse(input.options!) as AdmobReportOptions;
-      const accountInfo = await get(`${API}/${input.account}`, credentials);
+      const accountInfo = await admobRequest(`${ADMOB_API}/${input.account}`, credentials);
       const timeZone = typeof accountInfo.reportingTimeZone === "string" ? accountInfo.reportingTimeZone : "";
       let range: { start: string; end: string };
       try {
         if (!timeZone) throw new Error("missing");
-        range = accountDays(timeZone, options.days, options.includeToday);
+        range = options.start && options.end
+          ? { start: options.start, end: options.end }
+          : accountDays(timeZone, options.days, options.includeToday);
       } catch {
         throw new ProviderRequestError(502, "Google did not return the AdMob account reporting time zone");
       }
       const endpoint = options.type === "mediation" ? "mediationReport:generate" : "networkReport:generate";
-      const raw = await post(`${API}/${input.account}/${endpoint}`, credentials, admobReportBody(options, range, timeZone));
+      const raw = await admobRequest(`${ADMOB_API}/${input.account}/${endpoint}`, credentials, admobReportBody(options, range, timeZone));
       if (!Array.isArray(raw.items)) {
         throw new ProviderRequestError(502, "Google did not return an AdMob report");
       }
-      const chunks = raw.items as unknown[];
       let headerObj: Record<string, unknown> = {};
       let footerObj: Record<string, unknown> = {};
       const rowObjs: Record<string, unknown>[] = [];
-      for (const chunk of chunks) {
+      for (const chunk of raw.items as unknown[]) {
         const entry = record(chunk);
         if (entry.header && typeof entry.header === "object") headerObj = record(entry.header);
         if (entry.row && typeof entry.row === "object") rowObjs.push(record(entry.row));
@@ -366,7 +432,6 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
       }
       const currency = text(record(headerObj.localizationSettings).currencyCode) || text(accountInfo.currencyCode);
       const metrics = admobReportMetrics(options);
-      // AdMob automatically includes APP whenever AD_UNIT is requested.
       const dimensions = [...options.dimensions];
       if (dimensions.includes("AD_UNIT") && !dimensions.includes("APP") &&
           rowObjs.some(row => record(row.dimensionValues).APP !== undefined)) {
@@ -376,7 +441,8 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
         ...dimensions,
         ...metrics.map(metric => currency && CURRENCY_METRICS.has(metric) ? `${metric} (${currency})` : metric),
       ];
-      const rows = rowObjs.slice(0, MAX_ROWS).map(row => {
+      const shownObjs = rowObjs.slice(0, MAX_ROWS);
+      const rows = shownObjs.map(row => {
         const dimValues = record(row.dimensionValues);
         const metricValues = record(row.metricValues);
         return [
@@ -388,19 +454,21 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
         ? (footerObj.warnings as unknown[]).map(item => text(record(item).description || record(item).type)).filter(Boolean)
         : [];
       const matchingRowCount = Number(footerObj.matchingRowCount);
+      const truncated = Number.isSafeInteger(matchingRowCount) && matchingRowCount > rows.length;
+      const totalRow = !truncated ? buildTotalRow(dimensions, metrics, shownObjs) : undefined;
       const filterNotes = [
         ...(options.app ? [`app=${options.app}`] : []),
+        ...(options.adUnit ? [`ad_unit=${options.adUnit}`] : []),
         ...(options.platform ? [`platform=${options.platform}`] : []),
       ];
       const notes = [
         ...(options.includeToday ? ["today's figures are estimates and keep changing"] : []),
         ...(options.type === "network" && options.dimensions.includes("AD_TYPE")
           ? ["AD_TYPE omits AD_REQUESTS, MATCH_RATE and IMPRESSION_RPM"] : []),
-        ...(Number.isSafeInteger(matchingRowCount) && matchingRowCount > rows.length
-          ? [`showing ${rows.length} of ${matchingRowCount} matching rows`] : []),
+        ...(truncated ? [`showing ${rows.length} of ${matchingRowCount} matching rows`] : []),
         ...warnings,
       ];
-      const lines = [headers.join("\t"), ...rows];
+      const lines = [headers.join("\t"), ...rows, ...(totalRow ? [totalRow.join("\t")] : [])];
       return {
         summary: `AdMob ${options.type} report for ${input.account}${filterNotes.length ? ` (${filterNotes.join(", ")})` : ""}, ` +
           `${range.start} to ${range.end} in the account reporting time zone (${text(timeZone)}` +
@@ -408,12 +476,12 @@ export const GOOGLE_ADMOB_ACTIONS: Record<string, ConnectorAction> = {
           quoteRetrievedText(rows.length ? lines.join("\n") : "(no data for this range)"),
       };
     },
-  },
+  ),
 };
 
 /** Confirm the grant with a real read; the account list is not stored. */
 export async function verifyGoogleAdmob(credentials: Readonly<Record<string, string>>): Promise<void> {
-  const result = await get(`${API}/accounts?pageSize=1`, credentials);
+  const result = await admobRequest(`${ADMOB_API}/accounts?pageSize=1`, credentials);
   if (result.account !== undefined && !Array.isArray(result.account)) {
     throw new ProviderRequestError(502, "Google did not confirm AdMob access");
   }

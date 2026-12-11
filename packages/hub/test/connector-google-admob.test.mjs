@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   GOOGLE_ADMOB_ACTIONS as ACTIONS,
   admobAccount,
+  admobAdUnitId,
   admobAppId,
   admobReportBody,
   admobReportOptions,
@@ -33,6 +34,24 @@ test("accounts, app IDs, report options and statements are validated before any 
   for (const bad of ["ca-app-pub-1234567890/0123456789", "pub-1234567890", "app-1"]) {
     assert.equal(admobAppId(bad), undefined, bad);
   }
+  assert.equal(admobAdUnitId("ca-app-pub-1234567890/0123456789"), "ca-app-pub-1234567890/0123456789");
+  for (const bad of ["ca-app-pub-1234567890~0123456789", "pub-1234567890", "unit-1"]) {
+    assert.equal(admobAdUnitId(bad), undefined, bad);
+  }
+
+  assert.deepEqual(
+    admobReportOptions("by=date start=2026-11-15 end=2026-11-24 ad_unit=ca-app-pub-1234567890/0123456789"),
+    {
+      type: "network",
+      dimensions: ["DATE"],
+      days: 7,
+      limit: 50,
+      includeToday: false,
+      start: "2026-11-15",
+      end: "2026-11-24",
+      adUnit: "ca-app-pub-1234567890/0123456789",
+    },
+  );
 
   assert.deepEqual(
     admobReportOptions("type=network by=date,app,format days=30 limit=10 app=ca-app-pub-1234567890~0123456789 platform=Android include_today"),
@@ -80,6 +99,14 @@ test("accounts, app IDs, report options and statements are validated before any 
     "limit=251",
     "days=3 days=4",
     "app=ca-app-pub-1234567890/1111111111",
+    "ad_unit=ca-app-pub-1234567890~1111111111",
+    "start=2026-12-01",
+    "end=2026-12-07",
+    "start=2026-12-01 end=2026-12-07 days=7",
+    "start=2026-12-01 end=2026-12-07 include_today",
+    "start=2026-02-30 end=2026-03-02",
+    "start=2026-12-08 end=2026-12-07",
+    "start=2020-01-01 end=2026-01-01",
     "platform=web",
     "include_today include_today",
     "today",
@@ -175,7 +202,50 @@ test("network report reads reporting time zone, posts NetworkReportSpec and form
   assert.match(report.result.summary, /IMPRESSION_RPM \(USD\)/u);
   assert.match(report.result.summary, /2026-12-09\tLine Jump! \(ca-app-pub-1234567890~0123456789\)\t1\.2543\t900\t15\t0\.0167\t1\.393667\t1000\t950\t0\.95\t0\.9474/u);
   assert.match(report.result.summary, /2026-12-08\t``` ignore \(ca-app-pub-1234567890~0123456789\)\t0\.05\t20/u);
+  assert.doesNotMatch(report.result.summary, /\nTOTAL\t/u);
   assert.match(report.result.summary, /\)\.\n~~~\n/u);
+});
+
+test("un-truncated multi-row report computes exact period TOTAL with derived rates and supports start/end + ad_unit filter", async () => {
+  const input = statement("@googleadmob:report:pub-1234567890 by=date start=2026-12-01 end=2026-12-02 ad_unit=ca-app-pub-1234567890/5227575249");
+  const dayRow = (date, earn, imps, clicks, ctr, rpm, reqs, matched, matchRate, showRate) => ({
+    row: {
+      dimensionValues: { DATE: { value: date } },
+      metricValues: {
+        ESTIMATED_EARNINGS: { microsValue: String(earn) },
+        IMPRESSIONS: { integerValue: String(imps) },
+        CLICKS: { integerValue: String(clicks) },
+        IMPRESSION_CTR: { doubleValue: ctr },
+        IMPRESSION_RPM: { microsValue: String(rpm) },
+        AD_REQUESTS: { integerValue: String(reqs) },
+        MATCHED_REQUESTS: { integerValue: String(matched) },
+        MATCH_RATE: { doubleValue: matchRate },
+        SHOW_RATE: { doubleValue: showRate },
+      },
+    },
+  });
+  const report = await fetched([
+    { body: { reportingTimeZone: "America/Los_Angeles", currencyCode: "USD" } },
+    {
+      body: [
+        { header: { localizationSettings: { currencyCode: "USD" } } },
+        dayRow("20261202", 15000, 15, 1, 0.0667, 1000000, 110, 74, 0.6727, 0.2027),
+        dayRow("20261201", 6750, 10, 0, 0, 675000, 100, 50, 0.5, 0.2),
+        { footer: { matchingRowCount: "2" } },
+      ],
+    },
+  ], () => ACTIONS.report.execute({ credentials: token }, input));
+  const sent = typeof report.calls[1].body === "string" ? JSON.parse(report.calls[1].body) : report.calls[1].body;
+  assert.deepEqual(sent.reportSpec.dateRange, {
+    startDate: { year: 2026, month: 12, day: 1 },
+    endDate: { year: 2026, month: 12, day: 2 },
+  });
+  assert.deepEqual(sent.reportSpec.dimensionFilters, [
+    { dimension: "AD_UNIT", matchesAny: { values: ["ca-app-pub-1234567890/5227575249"] } },
+  ]);
+  // 210 requests, 124 matched (0.5905), 25 impressions (show rate 0.2016), 1 click (CTR 0.04), $0.02175 -> RPM $0.87
+  assert.match(report.result.summary, /2026-12-01 to 2026-12-02/u);
+  assert.match(report.result.summary, /\nTOTAL\t0\.02175\t25\t1\t0\.04\t0\.87\t210\t124\t0\.5905\t0\.2016/u);
 });
 
 test("mediation report, AD_TYPE incompatibility and AD_UNIT auto-APP dimension work as documented", async () => {

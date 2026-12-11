@@ -36,7 +36,7 @@ accounts the connected user may read.
 | `list_accounts:*` | Publisher account resource name, publisher ID, reporting time zone and currency code |
 | `list_apps:<pub-…>` | Each app's AdMob app ID (`ca-app-pub-…~…`), platform (`ANDROID` / `IOS`), display name, store ID and approval state |
 | `list_adunits:<pub-…> [app=ca-app-pub-…~…]` | Each ad unit's ID (`ca-app-pub-…/…`), display name, format, app ID and ad types |
-| `report:<pub-…> [type=network\|mediation] [by=…] [days=1-1095] [limit=1-250] [app=ca-app-pub-…~…] [platform=android\|ios] [include_today]` | Timezone-aligned Network or Mediation report table with micros converted to currency units |
+| `report:<pub-…> [type=network\|mediation] [by=…] [days=1-1095 \| start=YYYY-MM-DD end=YYYY-MM-DD] [limit=1-250] [app=ca-app-pub-…~…] [ad_unit=ca-app-pub-…/…] [platform=android\|ios] [include_today]` | Timezone-aligned Network or Mediation report table with micros converted to currency units and exact period `TOTAL` row when un-truncated |
 | `api_schema:* [keyword]` | Allowlisted AdMob v1 / v1beta read-only REST gateway routes |
 | `api_read:[METHOD:]/path[?k=v] [select=…]` | Structured JSON read against any allowlisted AdMob v1 / v1beta route (including `mediationGroups`, `adUnitMappings`, `adSources`, `adapters`, and `campaignReport:generate`) |
 

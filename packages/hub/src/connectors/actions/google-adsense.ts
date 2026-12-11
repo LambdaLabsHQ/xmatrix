@@ -1,5 +1,14 @@
-import { accountDays, cell as text, keyedOptions, mappedChoices } from "./google-report";
+import {
+  accountDays,
+  cell as text,
+  keyedOptions,
+  mappedChoices,
+  PUB_ACCOUNT_PARAM,
+  publisherAccount,
+  reportWindowLimits,
+} from "./google-report";
 export { accountDays };
+export { publisherAccount as adsenseAccount };
 import { googleHeaders } from "./google-headers";
 import { quoteRetrievedText } from "./common";
 import { createDeclarativeGatewayActions } from "../gateway";
@@ -9,8 +18,6 @@ import { record } from "../command-support";
 
 const API = "https://adsense.googleapis.com/v2";
 const SERVICE = "Google AdSense";
-const ACCOUNT = /^(?:accounts\/)?(pub-\d{6,24})$/u;
-const PUB_ID = { account: /^pub-\d{6,24}$/u };
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u;
 const DIMENSIONS: Record<string, string> = {
   date: "DATE", month: "MONTH", domain: "DOMAIN_NAME", site: "OWNED_SITE_DOMAIN_NAME",
@@ -22,11 +29,6 @@ const METRICS = ["ESTIMATED_EARNINGS", "PAGE_VIEWS", "PAGE_VIEWS_RPM", "IMPRESSI
 const MAX_ROWS = 250;
 const MAX_DAYS = 1_095;
 const NO_AUTO_ADS_IN_UNIT_SPLIT = "Auto ads have no ad unit name, so an ad_unit split leaves them out; read them with by=format or by=none.";
-
-export function adsenseAccount(target: string): string | undefined {
-  const match = target.match(ACCOUNT);
-  return match ? `accounts/${match[1]}` : undefined;
-}
 
 export interface AdsenseReportOptions { dimensions: string[]; days: number; limit: number; domain?: string; includeToday: boolean }
 
@@ -40,13 +42,11 @@ export function adsenseReportOptions(input: string): AdsenseReportOptions | stri
   const by = options.get("by") ?? "date";
   const dimensions = mappedChoices(by === "none" ? [] : by.split(","), DIMENSIONS, 2);
   if (!dimensions) return `by is none or up to two of ${Object.keys(DIMENSIONS).join(", ")}`;
-  const days = Number(options.get("days") ?? "7");
-  const limit = Number(options.get("limit") ?? "50");
-  if (!Number.isSafeInteger(days) || days < 1 || days > MAX_DAYS) return `days is a whole number from 1 to ${MAX_DAYS}`;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ROWS) return `limit is a whole number from 1 to ${MAX_ROWS}`;
+  const bounds = reportWindowLimits(options, 7, MAX_DAYS, MAX_ROWS);
+  if (typeof bounds === "string") return bounds;
   const domain = options.get("domain")?.toLowerCase();
   if (domain !== undefined && !DOMAIN.test(domain)) return "domain is a host name such as example.com";
-  return { dimensions, days, limit, includeToday, ...(domain ? { domain } : {}) };
+  return { dimensions, days: bounds.days, limit: bounds.limit, includeToday, ...(domain ? { domain } : {}) };
 }
 
 export function adsenseReportUrl(account: string, options: AdsenseReportOptions, range: { start: string; end: string }): URL {
@@ -87,14 +87,14 @@ const ADSENSE_GATEWAY = createDeclarativeGatewayActions({
   ],
   routes: [
     { method: "GET", pattern: "/v2/accounts", effect: "read", summary: "List AdSense accounts" },
-    { method: "GET", pattern: "/v2/accounts/{account}", effect: "read", params: PUB_ID, summary: "Read one AdSense account" },
-    { method: "GET", pattern: "/v2/accounts/{account}/sites", effect: "read", params: PUB_ID, summary: "List sites and Auto ads status" },
-    { method: "GET", pattern: "/v2/accounts/{account}/adclients", effect: "read", params: PUB_ID, summary: "List ad clients (AFC)" },
-    { method: "GET", pattern: "/v2/accounts/{account}/adclients/{adclient}/adunits", effect: "read", params: PUB_ID, summary: "List ad units for an ad client" },
-    { method: "GET", pattern: "/v2/accounts/{account}/payments", effect: "read", params: PUB_ID, summary: "Read unpaid balance and past payments" },
-    { method: "GET", pattern: "/v2/accounts/{account}/alerts", effect: "read", params: PUB_ID, summary: "List active AdSense alerts" },
-    { method: "GET", pattern: "/v2/accounts/{account}/policyIssues", effect: "read", params: PUB_ID, summary: "List AdSense policy issues" },
-    { method: "GET", pattern: "/v2/accounts/{account}/reports:generate", effect: "read", params: PUB_ID, summary: "Generate custom AdSense report" },
+    { method: "GET", pattern: "/v2/accounts/{account}", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Read one AdSense account" },
+    { method: "GET", pattern: "/v2/accounts/{account}/sites", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List sites and Auto ads status" },
+    { method: "GET", pattern: "/v2/accounts/{account}/adclients", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List ad clients (AFC)" },
+    { method: "GET", pattern: "/v2/accounts/{account}/adclients/{adclient}/adunits", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List ad units for an ad client" },
+    { method: "GET", pattern: "/v2/accounts/{account}/payments", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Read unpaid balance and past payments" },
+    { method: "GET", pattern: "/v2/accounts/{account}/alerts", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List active AdSense alerts" },
+    { method: "GET", pattern: "/v2/accounts/{account}/policyIssues", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "List AdSense policy issues" },
+    { method: "GET", pattern: "/v2/accounts/{account}/reports:generate", effect: "read", params: PUB_ACCOUNT_PARAM, summary: "Generate custom AdSense report" },
   ],
 });
 
@@ -120,7 +120,7 @@ export const GOOGLE_ADSENSE_ACTIONS: Record<string, ConnectorAction> = {
   report: {
     effect: "read", requires: ["oauthToken"],
     parse(statement) {
-      const account = adsenseAccount(statement.target);
+      const account = publisherAccount(statement.target);
       if (!account) return "name an account: pub-1234567890123456";
       const options = adsenseReportOptions(statement.text);
       return typeof options === "string" ? options : { account, options: JSON.stringify(options) };
