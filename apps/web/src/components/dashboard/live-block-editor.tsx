@@ -402,7 +402,11 @@ export interface LiveBlockEditorProps {
    * Called for subsequent edits (`pause`, `keepup`, `blur`, `shortcut`, `navigate`)
    * on the same mounted editor after `onBindBlock` has bound its `blockId` in place.
    */
-  readonly onEditBoundBlock?: (blockId: string, body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
+  readonly onEditBoundBlock?: (
+    blockId: string,
+    body: string,
+    meta: LiveBlockCommitMeta,
+  ) => void | Promise<LiveBlockOpeningReceipt | void>;
   /**
    * Called when a mounted editor that was bound in place releases ownership of its
    * `blockId` (on explicit close, blur, navigation, or unmount) so the timeline row
@@ -1959,8 +1963,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           else if (deferEditNotify) scheduleEditNotifySettle();
           return undefined;
         };
+        const crdtRecoveryOpIds = tcbDomEnvelope?.collectActiveRecoveryOpIds() ?? [];
         if (attachments.length === 0 && !hasExplicitSelections) {
-          const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
+          const sent = crdtSession!.flush({
+            notifyAgents,
+            reason: flushReason,
+            ...(crdtRecoveryOpIds.length > 0 ? { recoveryOpIds: crdtRecoveryOpIds } : {}),
+          });
           if (sent) {
             recordCommandLanding(flushMd);
             landBaseline(flushMd);
@@ -2000,6 +2009,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   notifyAgents,
                   reason: flushReason,
                   ...(invocationSelections !== undefined ? { invocationSelections } : {}),
+                  ...(crdtRecoveryOpIds.length > 0 ? { recoveryOpIds: crdtRecoveryOpIds } : {}),
                 });
                 if (sent) {
                   await finalizeCrdtFlush(wireBody, meta);
@@ -2063,7 +2073,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       const activeBoundId = isBoundInsert ? boundBlockId : null;
       const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
-        ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then(() => activeBoundId)
+        ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
         : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
       if (shouldCloseAfter && activeBoundId) {
         releaseBoundOwnership();
@@ -3825,6 +3835,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 hasReceivedPostCommitSync = true;
               }
               scheduleCrdtAttach();
+            }
+            if (event.settledRecoveryOpIds && event.settledRecoveryOpIds.length > 0) {
+              tcbDomEnvelope?.confirmOrphanedPendingCommitted(event.settledRecoveryOpIds);
             }
             propsRef.current.crdtSession?.onCommitted?.(event.body, event.entityVersion);
             return;

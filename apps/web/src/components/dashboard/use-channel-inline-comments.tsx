@@ -55,7 +55,7 @@ export function useChannelInlineComments(options: {
     message: TimelineItem,
     nextBody: string,
     opts?: { readonly notifyAgents?: boolean; readonly baseBody?: string },
-  ) => void | Promise<void>;
+  ) => void | Promise<unknown>;
   readonly onUnsentAction?: (message: TimelineItem, action: "retry" | "discard") => void;
   readonly onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
   readonly onOpenInternalAppLink: (href: string) => boolean;
@@ -200,7 +200,7 @@ export function useChannelInlineComments(options: {
       instances: channel ? channelPresenceInstances(channel.presence) : [],
       targetMessage: messageById.get(thread.targetMessageId),
       editRoot: (root, nextBody, notifyAgents, baseBody) =>
-        onEdit(root, nextBody, { notifyAgents, baseBody: baseBody ?? root.body }),
+        Promise.resolve(onEdit(root, nextBody, { notifyAgents, baseBody: baseBody ?? root.body })).then(() => undefined),
       postReply: composeContext?.commitInlineBlock
         ? (placement, replyBody) => commitCommentPlacement(placement, replyBody)
         : undefined,
@@ -320,7 +320,8 @@ export function useChannelInlineComments(options: {
       onCommitComposerDraft: commitComposerDraft,
       onReplyToThread: commitCommentReply,
       onInitiateResolveThread: initiateCommentResolve,
-      onDismissThread: (root, nextBody) => onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body }),
+      onDismissThread: (root, nextBody) =>
+        Promise.resolve(onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body })).then(() => undefined),
       onPromoteThreadToChannel: onPromoteCommentToChannel ? promoteThreadToChannel : undefined,
       onUnsentAction,
       canReply: Boolean(composeContext?.commitInlineBlock),

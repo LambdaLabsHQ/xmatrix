@@ -6,6 +6,7 @@ import { registeredRunRows } from "../../db/test/registered-run.fixture.mjs";
 import {
   openPostgresMessageRequestScope,
   postgresMessageAppend,
+  postgresListSettledDocumentOpIds,
   postgresMessageAcknowledge,
   postgresMessageErrorResponse,
   postgresMessageHistory,
@@ -773,6 +774,35 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
   assert.equal(updates, 2);
 });
 
+function makeStoredEditCandidateRow({
+  messageId, sequence, entityVersion, sentAt, prepared, base64UrlEncodeBytes,
+}) {
+  return {
+    message_id: messageId, channel_id: "channel-1", timeline_sequence: sequence, entity_version: entityVersion,
+    author_kind: "user", author_id: "user-1", message_kind: "xmatrix.message.text",
+    content_hash: prepared.bodyHash, payload_kind: "inline", payload_ref: `inline:${entityVersion}`,
+    reactions_json: [], annotations_json: [], attachments_json: [],
+    sent_at: sentAt, edited_at: null, recalled_at: null, deleted_at: null,
+    updated_at: sentAt, search_rank_sequence: sequence,
+    codec_id: prepared.codecId, payload_schema_version: prepared.payloadSchemaVersion,
+    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+    body_hash: prepared.bodyHash, sender_snapshot_digest: prepared.senderSnapshotDigest,
+    record_digest: prepared.recordDigest, record_encoded_bytes: prepared.recordEncodedBytes,
+  };
+}
+
+function baseChannelAuthorityRows(query, entityVersion = 1) {
+  if (query.name === "channel_space_directory_resolve_v2") {
+    return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: entityVersion }];
+  }
+  if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+  if (query.name?.startsWith("channel_capability_message_")) {
+    return [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }];
+  }
+  return null;
+}
+
 test("single persistence boundary rejects retired imperative controls before DB write on both append and edit", async () => {
   const { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } = await import(
     "../src/relay-v2-message-record.ts"
@@ -819,36 +849,20 @@ test("single persistence boundary rejects retired imperative controls before DB 
     senderSnapshot: { identityId: "user:user-1", kind: "user", label: "Daniel", userId: "user-1" },
   });
   let editUpdates = 0;
-  const candidateRow = {
-    message_id: "msg-edit-1", channel_id: "channel-1", timeline_sequence: 2, entity_version: 1,
-    author_kind: "user", author_id: "user-1", message_kind: "xmatrix.message.text",
-    content_hash: prepared.bodyHash, payload_kind: "inline", payload_ref: "inline:1",
-    reactions_json: [], annotations_json: [], attachments_json: [],
-    sent_at: "2026-12-05T17:00:00.000Z", edited_at: null, recalled_at: null, deleted_at: null,
-    updated_at: "2026-12-05T17:00:00.000Z", search_rank_sequence: 2,
-    codec_id: prepared.codecId, payload_schema_version: prepared.payloadSchemaVersion,
-    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
-    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
-    body_hash: prepared.bodyHash, sender_snapshot_digest: prepared.senderSnapshotDigest,
-    record_digest: prepared.recordDigest, record_encoded_bytes: prepared.recordEncodedBytes,
-  };
+  const candidateRow = makeStoredEditCandidateRow({
+    messageId: "msg-edit-1", sequence: 2, entityVersion: 1, sentAt: "2026-12-05T17:00:00.000Z", prepared, base64UrlEncodeBytes,
+  });
   const editDb = sessionAuthorityDatabase((query) => {
-    switch (query.name) {
-      case "channel_space_directory_resolve_v2":
-        return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
-      case "space_placement_resolve_v1":
-        return [activePlacementRow()];
-      case "message_mutation_candidate_read_v1":
-      case "message_mutation_candidate_lock_v1":
-        return [candidateRow];
-      case "message_edit_update_v1":
-        editUpdates += 1;
-        return [{ message_id: "msg-edit-1" }];
-      default:
-        return query.name?.startsWith("channel_capability_message_")
-          ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
-          : [];
+    const base = baseChannelAuthorityRows(query, 1);
+    if (base) return base;
+    if (query.name === "message_mutation_candidate_read_v1" || query.name === "message_mutation_candidate_lock_v1") {
+      return [candidateRow];
     }
+    if (query.name === "message_edit_update_v1") {
+      editUpdates += 1;
+      return [{ message_id: "msg-edit-1" }];
+    }
+    return [];
   });
 
   await assert.rejects(
@@ -867,4 +881,109 @@ test("single persistence boundary rejects retired imperative controls before DB 
     (error) => error.code === "retired_control_syntax" && error.status === 400,
   );
   assert.equal(editUpdates, 0, "edit-message must reject retired control syntax before any UPDATE");
+});
+
+test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocumentOpIds queries them, and stale cross-actor conflict prefers committed ours", async () => {
+  const { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } = await import(
+    "../src/relay-v2-message-record.ts"
+  );
+  const { base64UrlEncodeBytes } = await import("../src/relay-v2-primitives.ts");
+
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId: "msg-p2-1",
+    channelId: "channel-1",
+    timelineSequence: 3,
+    senderKind: "user",
+    senderId: "user-1",
+    messageKind: "xmatrix.message.text",
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: 2,
+    sentAt: "2026-12-11T03:00:00.000Z",
+    body: "Committed human text",
+    senderSnapshot: { identityId: "user:user-1", kind: "user", label: "Daniel", userId: "user-1" },
+  });
+  const candidateRow = makeStoredEditCandidateRow({
+    messageId: "msg-p2-1", sequence: 3, entityVersion: 2, sentAt: "2026-12-11T03:00:00.000Z", prepared, base64UrlEncodeBytes,
+  });
+
+  const settledRows = new Set();
+  const db = sessionAuthorityDatabase((query) => {
+    const base = baseChannelAuthorityRows(query, 2);
+    if (base) return base;
+    if (
+      query.name === "message_mutation_candidate_read_v1"
+      || query.name === "message_mutation_candidate_lock_v1"
+      || query.name === "block_revision_message_read_v1"
+    ) {
+      return [candidateRow];
+    }
+    if (query.name === "message_edit_update_v1") return [{ message_id: "msg-p2-1" }];
+    if (query.name === "document_settled_ops_insert_v1") {
+      for (const opId of query.values[3]) settledRows.add(`${query.values[0]}:${query.values[1]}:${opId}`);
+      return [];
+    }
+    if (query.name === "document_settled_ops_query_v1") {
+      return query.values[2]
+        .filter((opId) => settledRows.has(`${query.values[0]}:${query.values[1]}:${opId}`))
+        .sort()
+        .map((op_id) => ({ op_id }));
+    }
+    if (query.name === "channel_content_revision_bump_v1") return [{ content_revision: 5 }];
+    return [];
+  });
+  const deps = { database: db, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } };
+
+  // 1) Stale cross-actor edit with conflicting baseBody must prefer committed ("ours") over stale incoming ("theirs"),
+  //    AND fail-closed: MUST NOT settle recoveryOpIds whose incoming text was dropped by the conflict merge!
+  const conflictReceipt = await postgresMessageMutation(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    "edit-message",
+    {
+      commandId: "cmd-p2-conflict-1",
+      channelId: "channel-1",
+      messageId: "msg-p2-1",
+      baseBody: "Original text",
+      body: "Stale conflicting overwrite",
+      recoveryOpIds: ["orph-dropped-by-conflict"],
+      principal: { kind: "user", id: "user-2" },
+    },
+    deps,
+  );
+  assert.equal(conflictReceipt.editedMessage.body, "Committed human text");
+  assert.equal(
+    conflictReceipt.settledRecoveryOpIds,
+    undefined,
+    "conflict merge that dropped incoming text must never falsely settle recoveryOpIds",
+  );
+
+  // 2) Clean recovery edit atomically inserts into document_settled_ops and returns settledRecoveryOpIds.
+  const cleanReceipt = await postgresMessageMutation(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    "edit-message",
+    {
+      commandId: "cmd-p2-clean-1",
+      channelId: "channel-1",
+      messageId: "msg-p2-1",
+      baseBody: "Committed human text",
+      body: "Committed human text 字",
+      recoveryOpIds: ["orph-p2-1", "orph-p2-2"],
+      principal: { kind: "user", id: "user-1" },
+    },
+    deps,
+  );
+  assert.equal(cleanReceipt.editedMessage.body, "Committed human text 字");
+  assert.deepEqual(cleanReceipt.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
+
+  // 3) Reopen query returns ONLY truly settled ops (never dropped-by-conflict or unseen ops).
+  const queried = await postgresListSettledDocumentOpIds(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    {
+      channelId: "channel-1",
+      blockId: "msg-p2-1",
+      principal: { kind: "user", id: "user-1" },
+      opIds: ["orph-p2-1", "orph-dropped-by-conflict", "orph-unseen", "orph-p2-2"],
+    },
+    deps,
+  );
+  assert.deepEqual(queried.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
 });

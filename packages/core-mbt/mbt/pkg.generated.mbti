@@ -30,15 +30,25 @@ pub fn block_resolve_one_level_parent(Bool, Bool) -> OneLevelPlacementPlan
 
 pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn block_session_alarm_action(Bool, Int32, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn block_session_crdt_reconnect_action(Bool, Bool, Bool) -> Int32
 
 pub fn block_session_disconnect_action(Int32, Bool, Bool) -> Int32
+
+pub fn block_session_disconnect_plan(Int32, Bool, Bool, Bool) -> Int32
+
+pub fn block_session_dormant_reload_action(Bool, Bool, Bool) -> Int32
 
 pub fn block_session_external_edit_plan(Bool, Int64, Int64, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_external_submit_prefer(Bool, Bool) -> Int32
 
+pub fn block_session_external_unnotified_after(Bool, Bool) -> Bool
+
 pub fn block_session_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn block_session_idle_settle_action(Bool, Int32, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_pg_merge_mode(Bool, Bool, Bool) -> Int32
 
@@ -47,6 +57,10 @@ pub fn block_session_post_commit_dirty(Bool, Bool, Bool, Bool) -> Bool
 pub fn block_session_post_commit_reconcile_action(Bool, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_should_refill_after_wait(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn block_session_stream_abort_rollback_mode(Bool, Bool, Bool) -> Int32
+
+pub fn block_session_stream_open_merge_mode(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_write_route(Bool, Bool, Bool, Bool) -> Int32
 
