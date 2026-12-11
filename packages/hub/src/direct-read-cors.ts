@@ -59,6 +59,7 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "
   { method: "GET", path: /^\/api\/channels\/[^/]+\/history$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/outline$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/revisions$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/settled-ops$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/connector-result$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/connector-results\/query$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/messages$/u },
