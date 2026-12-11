@@ -32,9 +32,32 @@ import {
 } from "./tcb-editor-pure-reducers";
 
 // Module-private capability seal: external React/completion/preview code CANNOT
-// forge this private Symbol token to pass `filterTransaction`.
+// forge this private Symbol token to pass `filterTransaction` or claim input application.
 const KERNEL_WRITE_PLAN_TOKEN = Symbol("xmatrix.tcb.kernelWritePlan");
 const kernelWritePlanMetaKey = new PluginKey<typeof KERNEL_WRITE_PLAN_TOKEN>("xmatrix.tcb.kernelWritePlan");
+
+export interface TcbInputIdentity {
+  readonly txToken?: number;
+  readonly imeSessionId?: number;
+  readonly imeUpdateSeq?: number;
+}
+
+interface TcbInputIdentityMeta extends TcbInputIdentity {
+  readonly seal: typeof KERNEL_WRITE_PLAN_TOKEN;
+}
+
+const tcbInputIdentityMetaKey = new PluginKey<TcbInputIdentityMeta>("xmatrix.tcb.inputIdentity");
+
+interface DomActiveInputTracker {
+  readonly getPendingInsertToken: () => number | null;
+  readonly getActiveImeSession: () => {
+    readonly sessionId: number;
+    readonly updateSeq: number;
+    readonly txToken: number | null;
+  } | null;
+}
+
+const domInputTrackers = new WeakMap<HTMLElement, DomActiveInputTracker>();
 
 export const tcbInputGuardPluginKey = new PluginKey("xmatrixTcbInputGuard");
 
@@ -368,6 +391,24 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           return true;
         }
         pendingTrusted = null;
+        const tracker = domInputTrackers.get(view.dom);
+        const resolveIdentity = (tr?: Transaction): TcbInputIdentity | undefined => {
+          if (!tracker) return undefined;
+          const isComp = tr?.getMeta("composition") !== undefined || trusted.inputType === "insertCompositionText";
+          if (isComp) {
+            const activeIme = tracker.getActiveImeSession();
+            if (activeIme) {
+              return {
+                imeSessionId: activeIme.sessionId,
+                imeUpdateSeq: activeIme.updateSeq,
+                ...(activeIme.txToken !== null ? { txToken: activeIme.txToken } : {}),
+              };
+            }
+            return undefined;
+          }
+          const pendingToken = tracker.getPendingInsertToken();
+          return pendingToken !== null ? { txToken: pendingToken } : undefined;
+        };
         // Verify DOMObserver text against the captured trusted `beforeinput` envelope
         // when `beforeinput` carried explicit `insertText` data: if rogue JS tampered with
         // the DOM during the real input turn, reject the tampered batch and apply ONLY
@@ -380,11 +421,15 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           callbacks.onTamperRejected?.({ expected: trusted.data, observed: text });
           const safeFrom = Math.max(0, Math.min(trusted.selFrom, view.state.doc.content.size));
           const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, view.state.doc.content.size));
-          const cleanTr = sealKernelTransaction(view.state.tr.insertText(trusted.data, safeFrom, safeTo));
+          const cleanTr = sealKernelTransaction(
+            view.state.tr.insertText(trusted.data, safeFrom, safeTo),
+            resolveIdentity(),
+          );
           view.dispatch(cleanTr);
           return true;
         }
-        view.dispatch(sealKernelTransaction(deflt()));
+        const defaultTr = deflt();
+        view.dispatch(sealKernelTransaction(defaultTr, resolveIdentity(defaultTr)));
         return true;
       },
     },
@@ -394,7 +439,19 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       if (tr.getMeta(kernelWritePlanMetaKey) === KERNEL_WRITE_PLAN_TOKEN) return true;
       // 2. Authorized Yjs CRDT synchronization or Yjs undo/redo via imported PluginKey objects
       const ySyncMeta = tr.getMeta(ySyncPluginKey);
-      if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) return true;
+      if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) {
+        if (pendingTrusted && tr.docs.length > 0) {
+          const nextSelFrom = tr.mapping.map(pendingTrusted.selFrom, 1);
+          const nextSelTo = Math.max(nextSelFrom, tr.mapping.map(pendingTrusted.selTo, -1));
+          pendingTrusted = {
+            ...pendingTrusted,
+            preEditText: tr.doc.textContent,
+            selFrom: nextSelFrom,
+            selTo: nextSelTo,
+          };
+        }
+        return true;
+      }
       const yUndoMeta = tr.getMeta(yUndoPluginKey);
       if (yUndoMeta !== undefined) return true;
       // 3. Real browser-native editing (Backspace/Delete/Paste/Cut/Drop/IME/DOMObserver flush)
@@ -403,6 +460,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       //    trusted browser event has `pendingTrusted === null` and is REJECTED!
       if (pendingTrusted !== null || trustedSyncEventDepth > 0) {
         const trusted = pendingTrusted;
+        const tracker = activeView ? domInputTrackers.get(activeView.dom) : undefined;
         // Guard against mid-input DOM tamper on non-handleTextInput DOMObserver flushes
         // (e.g., if rogue script replaced paragraph text during an insertText turn).
         if (trusted && trusted.inputType === "insertText" && trusted.data !== null && activeView && !activeView.isDestroyed) {
@@ -414,16 +472,52 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             + trusted.preEditText.slice(flatTo);
           if (tr.doc.textContent !== expected) {
             callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
+            const pendingToken = tracker?.getPendingInsertToken() ?? undefined;
             pendingTrusted = null;
             const viewRef = activeView;
             const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
             const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, viewRef.state.doc.content.size));
             queueMicrotask(() => {
               if (!viewRef.isDestroyed) {
-                viewRef.dispatch(sealKernelTransaction(viewRef.state.tr.insertText(trusted.data ?? "", safeFrom, safeTo)));
+                viewRef.dispatch(
+                  sealKernelTransaction(
+                    viewRef.state.tr.insertText(trusted.data ?? "", safeFrom, safeTo),
+                    pendingToken !== undefined ? { txToken: pendingToken } : undefined,
+                  ),
+                );
               }
             });
             return false;
+          }
+        }
+        // Tag this verified native browser transaction with the exact active input / IME
+        // session identity so `markTransactionApplied(tr)` NEVER mistakes unrelated
+        // transactions for confirmation of local input or IME candidates.
+        if (tracker) {
+          const isComp = tr.getMeta("composition") !== undefined || trusted?.inputType === "insertCompositionText";
+          if (isComp) {
+            const activeIme = tracker.getActiveImeSession();
+            if (activeIme) {
+              tr.setMeta(tcbInputIdentityMetaKey, {
+                seal: KERNEL_WRITE_PLAN_TOKEN,
+                imeSessionId: activeIme.sessionId,
+                imeUpdateSeq: activeIme.updateSeq,
+                ...(activeIme.txToken !== null ? { txToken: activeIme.txToken } : {}),
+              });
+            }
+          } else if (
+            trusted
+            && (trusted.inputType === "insertText"
+              || trusted.inputType === "insertReplacementText"
+              || trusted.inputType === "insertFromPaste")
+          ) {
+            const pendingToken = tracker.getPendingInsertToken();
+            if (pendingToken !== null) {
+              tr.setMeta(tcbInputIdentityMetaKey, {
+                seal: KERNEL_WRITE_PLAN_TOKEN,
+                txToken: pendingToken,
+              });
+            }
           }
         }
         pendingTrusted = null;
@@ -480,10 +574,18 @@ export function dispatchPinnedCompletion(
 
 /**
  * Seal a TCB-authorized ProseMirror transaction (e.g., trusted keyboard shortcut or
- * explicitly validated TCB operation). Never exported to non-TCB view/projection modules.
+ * explicitly validated TCB operation), optionally carrying an unforgeable local input
+ * or IME session identity. Never exported to non-TCB view/projection modules.
  */
-export function sealKernelTransaction(tr: Transaction): Transaction {
-  return tr.setMeta(kernelWritePlanMetaKey, KERNEL_WRITE_PLAN_TOKEN);
+export function sealKernelTransaction(tr: Transaction, identity?: TcbInputIdentity): Transaction {
+  tr.setMeta(kernelWritePlanMetaKey, KERNEL_WRITE_PLAN_TOKEN);
+  if (identity) {
+    tr.setMeta(tcbInputIdentityMetaKey, {
+      seal: KERNEL_WRITE_PLAN_TOKEN,
+      ...identity,
+    });
+  }
+  return tr;
 }
 
 // ============================================================================
@@ -510,7 +612,8 @@ export interface DomBridgeCallbacks {
 
 export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
-  readonly markTransactionApplied: (tr?: Transaction) => void;
+  readonly getPendingInputIdentity: () => TcbInputIdentity | null;
+  readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
     readonly accepted: boolean;
@@ -525,9 +628,10 @@ let nextDomTxToken = 1;
 /**
  * Thin imperative DOM adapter: captures browser events on `dom`, delegates EVERY
  * decision to the pure reducer `reduceImeEnvelope`, tracks exact transaction-level
- * application tokens (`txToken`) for idempotent dedup (never peeking at adjacent
- * characters), and detects mid-input DOM tampering so rogue DOM mutations never
- * enter `NativeInput` while real user keystrokes/IME text remain preserved.
+ * application tokens (`txToken`) and IME session update sequences (`imeSessionId`,
+ * `imeUpdateSeq`) for idempotent dedup (never peeking at adjacent characters), and
+ * detects mid-input DOM tampering so rogue DOM mutations never enter `NativeInput`
+ * while real user keystrokes/IME text remain preserved.
  */
 export function attachTcbDomInputEnvelope(
   dom: HTMLElement,
@@ -536,8 +640,9 @@ export function attachTcbDomInputEnvelope(
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
   let lastImeSessionTxToken: number | null = null;
+  let imeCandidateUpdateSeq = 0;
   const appliedTxTokens = new Set<number>();
-  const imeSessionsAppliedInDoc = new Set<number>();
+  const imeAppliedUpdateSeqBySession = new Map<number, number>();
 
   function recordAppliedToken(txToken: number) {
     appliedTxTokens.add(txToken);
@@ -553,15 +658,38 @@ export function attachTcbDomInputEnvelope(
     callbacks.applyTrustedInsert(from, to, text, txToken);
   }
 
+  function transitionImeState(nextState: ImeEnvelopeState) {
+    const prevSessionId = imeState.core.sessionId;
+    const prevCandidate = imeState.candidateText;
+    imeState = nextState;
+    if (imeState.core.phase === "idle") {
+      imeCandidateUpdateSeq = 0;
+      return;
+    }
+    if (imeState.core.sessionId !== prevSessionId) {
+      imeCandidateUpdateSeq = imeState.candidateText.length > 0 ? 1 : 0;
+      if (lastImeSessionTxToken === null) {
+        lastImeSessionTxToken = nextDomTxToken++;
+      }
+      return;
+    }
+    if (imeState.candidateText.length > 0 && imeState.candidateText !== prevCandidate) {
+      imeCandidateUpdateSeq += 1;
+    }
+  }
+
   function runEffects(effects: readonly ImeEffect[]) {
     for (const effect of effects) {
       if (effect.kind === "emit_authored_insert") {
         const txToken = lastImeSessionTxToken ?? nextDomTxToken++;
         lastImeSessionTxToken = null;
-        // If ProseMirror ALREADY applied this exact IME session's text into `EditorState`
-        // during composition (`markTransactionApplied(tr)`), do NOT insert a duplicate copy
-        // into `view.state.doc`; still deliver `onImeEffect` so persistence commits once!
-        if (!imeSessionsAppliedInDoc.has(effect.sessionId)) {
+        // Deduplicate ONLY when a real ProseMirror transaction carrying our unforgeable
+        // `(imeSessionId, imeUpdateSeq)` identity already wrote this exact candidate update
+        // into `EditorState` — NEVER by inspecting adjacent text characters!
+        const appliedSeq = imeAppliedUpdateSeqBySession.get(effect.sessionId);
+        const alreadyAppliedExactCandidate =
+          appliedSeq !== undefined && appliedSeq > 0 && appliedSeq === imeCandidateUpdateSeq;
+        if (!alreadyAppliedExactCandidate) {
           applyInsertOnce(effect.from, effect.to, effect.text, txToken);
         } else {
           recordAppliedToken(txToken);
@@ -572,6 +700,20 @@ export function attachTcbDomInputEnvelope(
       callbacks.onImeEffect?.(effect);
     }
   }
+
+  domInputTrackers.set(dom, {
+    getPendingInsertToken: () => (lastTrustedEnvelope ? lastTrustedEnvelope.txToken : null),
+    getActiveImeSession: () => {
+      if (imeState.core.phase !== "composing" && imeState.core.phase !== "uncertain_candidate") {
+        return null;
+      }
+      return {
+        sessionId: imeState.core.sessionId,
+        updateSeq: imeCandidateUpdateSeq,
+        txToken: lastImeSessionTxToken,
+      };
+    },
+  });
 
   function currentSelectionOffsets(): { from: number; to: number } {
     const text = callbacks.readAuthoritativeText();
@@ -603,7 +745,7 @@ export function attachTcbDomInputEnvelope(
       targetFrom: sel.from,
       targetTo: sel.to,
     });
-    imeState = res.next;
+    transitionImeState(res.next);
     runEffects(res.effects);
   };
 
@@ -619,7 +761,7 @@ export function attachTcbDomInputEnvelope(
       targetFrom: sel.from,
       targetTo: sel.to,
     });
-    imeState = res.next;
+    transitionImeState(res.next);
     runEffects(res.effects);
   };
 
@@ -627,6 +769,9 @@ export function attachTcbDomInputEnvelope(
     const sel = currentSelectionOffsets();
     const text = e.data ?? "";
     const kind = text.length === 0 ? "composition_cancel" : "composition_end";
+    if (kind === "composition_end" && text.length > 0 && text !== imeState.candidateText) {
+      imeCandidateUpdateSeq += 1;
+    }
     const res = reduceImeEnvelope(imeState, {
       kind,
       isTrusted: e.isTrusted,
@@ -635,8 +780,8 @@ export function attachTcbDomInputEnvelope(
       targetFrom: sel.from,
       targetTo: sel.to,
     });
-    imeState = res.next;
     runEffects(res.effects);
+    transitionImeState(res.next);
   };
 
   const onBeforeInput = (e: InputEvent) => {
@@ -662,8 +807,8 @@ export function attachTcbDomInputEnvelope(
         targetTo: 0,
         historyDirection: e.inputType === "historyUndo" ? "undo" : "redo",
       });
-      imeState = res.next;
       runEffects(res.effects);
+      transitionImeState(res.next);
       return;
     }
 
@@ -683,7 +828,7 @@ export function attachTcbDomInputEnvelope(
         targetFrom: sel.from,
         targetTo: sel.to,
       });
-      imeState = res.next;
+      transitionImeState(res.next);
       runEffects(res.effects);
       return;
     }
@@ -698,8 +843,8 @@ export function attachTcbDomInputEnvelope(
         targetFrom: sel.from,
         targetTo: sel.to,
       });
-      imeState = confirmRes.next;
       runEffects(confirmRes.effects);
+      transitionImeState(confirmRes.next);
     }
 
     if (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste") {
@@ -712,14 +857,6 @@ export function attachTcbDomInputEnvelope(
         selectionEnd: sel.to,
       };
       lastTrustedEnvelope = captured;
-      // Clear once the current browser input turn completes and ProseMirror absorbs it,
-      // so a later Undo/Backspace/unmount NEVER replays an already-consumed envelope.
-      Promise.resolve().then(() => {
-        if (lastTrustedEnvelope === captured && callbacks.readAuthoritativeText() !== captured.preEditText) {
-          recordAppliedToken(captured.txToken);
-          lastTrustedEnvelope = null;
-        }
-      });
     } else {
       // Non-insert native edits (deleteContentBackward, insertParagraph, etc.) supersede any prior insert envelope.
       lastTrustedEnvelope = null;
@@ -727,13 +864,10 @@ export function attachTcbDomInputEnvelope(
   };
 
   const onInputSettled = () => {
-    const captured = lastTrustedEnvelope;
-    if (!captured) return;
-    Promise.resolve().then(() => {
-      if (lastTrustedEnvelope === captured) {
-        lastTrustedEnvelope = null;
-      }
-    });
+    // Do NOT clear `lastTrustedEnvelope` merely because `input` fired or `readAuthoritativeText()`
+    // changed (a concurrent remote CRDT edit could change `readAuthoritativeText()` in the same
+    // tick!). Only a transaction carrying the matching `txToken` via `markTransactionApplied(tr)`
+    // (or a subsequent trusted user edit/shortcut) may consume `lastTrustedEnvelope`.
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -763,8 +897,8 @@ export function attachTcbDomInputEnvelope(
         targetFrom: sel.from,
         targetTo: sel.to,
       });
-      imeState = res.next;
       runEffects(res.effects);
+      transitionImeState(res.next);
     }
   };
 
@@ -794,8 +928,8 @@ export function attachTcbDomInputEnvelope(
       targetFrom: sel.from,
       targetTo: sel.to,
     });
-    imeState = res.next;
     runEffects(res.effects);
+    transitionImeState(res.next);
   };
 
   dom.addEventListener("compositionstart", onCompositionStart, true);
@@ -809,32 +943,68 @@ export function attachTcbDomInputEnvelope(
 
   return {
     getImeState: () => imeState,
-    markTransactionApplied(tr?: Transaction) {
-      if (lastTrustedEnvelope) {
-        recordAppliedToken(lastTrustedEnvelope.txToken);
-        lastTrustedEnvelope = null;
+    getPendingInputIdentity() {
+      if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
+        return {
+          imeSessionId: imeState.core.sessionId,
+          imeUpdateSeq: imeCandidateUpdateSeq,
+          ...(lastImeSessionTxToken !== null ? { txToken: lastImeSessionTxToken } : {}),
+        };
       }
-      // Track when ProseMirror itself applies the active IME session's composed text
-      // directly into `EditorState`, so confirming the UncertainCandidate later promotes
-      // persistence WITHOUT duplicating the characters in `EditorState`.
-      if (
-        (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate")
-        && imeState.candidateText.length > 0
-      ) {
-        const appliedDocText = tr ? tr.doc.textContent : callbacks.readAuthoritativeText();
-        const sliceAtTarget = appliedDocText.slice(
-          imeState.targetFrom,
-          imeState.targetFrom + imeState.candidateText.length,
-        );
-        if (sliceAtTarget === imeState.candidateText) {
-          imeSessionsAppliedInDoc.add(imeState.core.sessionId);
-          if (imeSessionsAppliedInDoc.size > 64) {
-            const oldest = imeSessionsAppliedInDoc.values().next().value;
-            if (oldest !== undefined) imeSessionsAppliedInDoc.delete(oldest);
+      if (lastTrustedEnvelope) {
+        return { txToken: lastTrustedEnvelope.txToken };
+      }
+      return null;
+    },
+    markTransactionApplied(tr: Transaction) {
+      const idMeta = tr.getMeta(tcbInputIdentityMetaKey) as TcbInputIdentityMeta | undefined;
+      if (!idMeta || idMeta.seal !== KERNEL_WRITE_PLAN_TOKEN) {
+        // Unrelated transaction (concurrent remote Yjs CRDT edit, another local edit,
+        // completion, undo, etc.): NEVER consume `lastTrustedEnvelope` or mark any IME
+        // candidate as applied! Instead, rebase any pending local offsets through `tr.mapping`.
+        if (tr.docChanged && tr.docs.length > 0) {
+          const prevDoc = tr.docs[0];
+          if (lastTrustedEnvelope) {
+            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, lastTrustedEnvelope.selectionStart);
+            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, lastTrustedEnvelope.selectionEnd);
+            const newPmFrom = tr.mapping.map(oldPmFrom, 1);
+            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, -1));
+            lastTrustedEnvelope = {
+              ...lastTrustedEnvelope,
+              preEditText: tr.doc.textContent,
+              selectionStart: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
+              selectionEnd: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
+            };
           }
-          if (lastImeSessionTxToken !== null) {
-            recordAppliedToken(lastImeSessionTxToken);
+          if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
+            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, imeState.targetFrom);
+            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, imeState.targetTo);
+            const newPmFrom = tr.mapping.map(oldPmFrom, 1);
+            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, -1));
+            imeState = {
+              ...imeState,
+              targetFrom: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
+              targetTo: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
+            };
           }
+        }
+        return;
+      }
+
+      if (idMeta.txToken !== undefined) {
+        recordAppliedToken(idMeta.txToken);
+        if (lastTrustedEnvelope && lastTrustedEnvelope.txToken === idMeta.txToken) {
+          lastTrustedEnvelope = null;
+        }
+      }
+      if (idMeta.imeSessionId !== undefined && idMeta.imeUpdateSeq !== undefined && idMeta.imeUpdateSeq > 0) {
+        const prevSeq = imeAppliedUpdateSeqBySession.get(idMeta.imeSessionId) ?? 0;
+        if (idMeta.imeUpdateSeq > prevSeq) {
+          imeAppliedUpdateSeqBySession.set(idMeta.imeSessionId, idMeta.imeUpdateSeq);
+        }
+        if (imeAppliedUpdateSeqBySession.size > 64) {
+          const oldest = imeAppliedUpdateSeqBySession.keys().next().value;
+          if (oldest !== undefined) imeAppliedUpdateSeqBySession.delete(oldest);
         }
       }
     },
@@ -877,6 +1047,7 @@ export function attachTcbDomInputEnvelope(
     },
     destroy() {
       lastTrustedEnvelope = null;
+      domInputTrackers.delete(dom);
       dom.removeEventListener("compositionstart", onCompositionStart, true);
       dom.removeEventListener("compositionupdate", onCompositionUpdate, true);
       dom.removeEventListener("compositionend", onCompositionEnd, true);

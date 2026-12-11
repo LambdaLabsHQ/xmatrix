@@ -1084,8 +1084,8 @@ test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while
   assert.equal(state.doc.textContent, "a字字z", "duplicate char '字' at a|字z must produce a字字z");
   assert.equal(applyCount, 1);
 
-  // Case B: Next '字' IS already applied by ProseMirror (`dispatchTransaction` calls `markTransactionApplied()`) ->
-  //         subsequent recovery call MUST NOT apply it a second time!
+  // Case B: Next '字' IS already applied by ProseMirror (`dispatchTransaction` calls `markTransactionApplied(tr)`
+  //         carrying the exact pending input identity) -> subsequent recovery call MUST NOT apply a second time!
   listeners.get("beforeinput")({
     isTrusted: true,
     isComposing: false,
@@ -1094,14 +1094,203 @@ test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while
     cancelable: true,
     preventDefault: () => {},
   });
-  state = state.apply(sealKernelTransaction(state.tr.insertText("字", 2, 2)));
+  const pendingId = ctrl.getPendingInputIdentity();
+  assert.ok(pendingId && pendingId.txToken !== undefined, "pending input must carry a concrete txToken");
+  const appliedTr = sealKernelTransaction(state.tr.insertText("字", 2, 2), pendingId);
+  state = state.apply(appliedTr);
   fakeDom.textContent = state.doc.textContent;
-  ctrl.markTransactionApplied();
+  ctrl.markTransactionApplied(appliedTr);
   const res2 = ctrl.verifyDomBatchOrRecover(fakeDom.textContent);
   assert.equal(res2.accepted, true);
   assert.equal(state.doc.textContent, "a字字字z", "already-applied transaction must apply exactly once");
   assert.equal(applyCount, 1, "already-applied transaction must not re-enter applyTrustedInsert");
   ctrl.destroy();
+});
+
+test("Concurrent unrelated ProseMirror / remote Yjs transactions NEVER falsely confirm local IME candidates or pending inputs (#74)", () => {
+  const {
+    attachTcbDomInputEnvelope,
+    flatTextOffsetOfProseMirrorPos,
+    proseMirrorPosOfFlatTextOffset,
+    sealKernelTransaction,
+  } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
+  const { EditorState, TextSelection } = require(
+    path.join(rootDir, "apps/web/node_modules/prosemirror-state"),
+  );
+  const { Schema } = require(
+    path.join(rootDir, "apps/web/node_modules/prosemirror-model"),
+  );
+  const { ySyncPluginKey } = require(
+    path.join(rootDir, "apps/web/node_modules/y-prosemirror"),
+  );
+
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "paragraph+" },
+      paragraph: { content: "text*", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
+      text: {},
+    },
+  });
+
+  function makeHarness(initialText, caretFlatOffset) {
+    const doc = schema.node("doc", null, [schema.node("paragraph", null, [schema.text(initialText)])]);
+    const caretPm = proseMirrorPosOfFlatTextOffset(doc, caretFlatOffset);
+    let state = EditorState.create({
+      schema,
+      doc,
+      selection: TextSelection.create(doc, caretPm),
+    });
+    const listeners = new Map();
+    const fakeDom = {
+      textContent: state.doc.textContent,
+      contains: () => true,
+      ownerDocument: {
+        defaultView: {
+          getSelection: () => ({
+            rangeCount: 1,
+            getRangeAt: () => ({
+              startContainer: fakeDom,
+              startOffset: flatTextOffsetOfProseMirrorPos(state.doc, state.selection.from),
+              endContainer: fakeDom,
+              endOffset: flatTextOffsetOfProseMirrorPos(state.doc, state.selection.to),
+            }),
+          }),
+        },
+        createRange: () => {
+          let endOff = 0;
+          return {
+            selectNodeContents: () => {},
+            setEnd: (_node, off) => {
+              endOff = off;
+            },
+            toString: () => state.doc.textContent.slice(0, endOff),
+          };
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      removeEventListener(type) {
+        listeners.delete(type);
+      },
+    };
+    const ctrl = attachTcbDomInputEnvelope(fakeDom, {
+      readAuthoritativeText: () => state.doc.textContent,
+      applyTrustedInsert(from, to, text, txToken) {
+        const pmFrom = proseMirrorPosOfFlatTextOffset(state.doc, from);
+        const pmTo = to === from ? pmFrom : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(state.doc, to));
+        const tr = sealKernelTransaction(state.tr.insertText(text, pmFrom, pmTo), { txToken });
+        state = state.apply(tr);
+        ctrl.markTransactionApplied(tr);
+        fakeDom.textContent = state.doc.textContent;
+      },
+      applyHistoryIntent: () => {},
+      reconcileDomFromAuthoritative(t) {
+        fakeDom.textContent = t;
+      },
+    });
+    return {
+      getState: () => state,
+      applyUnrelated: (tr) => {
+        state = state.apply(tr);
+        ctrl.markTransactionApplied(tr);
+        fakeDom.textContent = state.doc.textContent;
+      },
+      listeners,
+      fakeDom,
+      ctrl,
+    };
+  }
+
+  // Subcase A (#74 exact counterexample):
+  // Doc is `prefix｜字`. Local IME composes another `字` at caret (offset 6).
+  // Before ProseMirror applies composition, an unrelated transaction appends `.` at the end (`prefix字.`).
+  // Unrelated tx MUST NOT consume the IME candidate even though right-of-caret already has `字`.
+  // On confirm, doc MUST become `prefix字字.`!
+  {
+    const h = makeHarness("prefix字", 6);
+    h.listeners.get("compositionstart")({ isTrusted: true, data: "" });
+    h.listeners.get("beforeinput")({
+      isTrusted: true,
+      isComposing: true,
+      inputType: "insertCompositionText",
+      data: "字",
+      cancelable: false,
+      preventDefault: () => {},
+    });
+    const endPos = proseMirrorPosOfFlatTextOffset(h.getState().doc, h.getState().doc.textContent.length);
+    const unrelatedDotTr = sealKernelTransaction(h.getState().tr.insertText(".", endPos, endPos));
+    h.applyUnrelated(unrelatedDotTr);
+    assert.equal(h.getState().doc.textContent, "prefix字.");
+
+    h.listeners.get("compositionend")({ isTrusted: true, data: "字" });
+    assert.equal(
+      h.getState().doc.textContent,
+      "prefix字字.",
+      "unrelated trailing edit must NOT falsely mark local IME candidate as applied",
+    );
+    h.ctrl.destroy();
+  }
+
+  // Subcase B: Concurrent remote Yjs edit prepends `R` at start while IME composes `字` at `prefix｜字`.
+  // Confirm must rebase through `tr.mapping` and produce `Rprefix字字` (neither lost nor mispositioned).
+  {
+    const h = makeHarness("prefix字", 6);
+    h.listeners.get("compositionstart")({ isTrusted: true, data: "" });
+    h.listeners.get("beforeinput")({
+      isTrusted: true,
+      isComposing: true,
+      inputType: "insertCompositionText",
+      data: "字",
+      cancelable: false,
+      preventDefault: () => {},
+    });
+    const remoteTr = h.getState().tr
+      .insertText("R", 1, 1)
+      .setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: false });
+    h.applyUnrelated(remoteTr);
+    assert.equal(h.getState().doc.textContent, "Rprefix字");
+
+    h.listeners.get("compositionend")({ isTrusted: true, data: "字" });
+    assert.equal(
+      h.getState().doc.textContent,
+      "Rprefix字字",
+      "concurrent remote prepend must rebase pending IME offset without consuming it",
+    );
+    h.ctrl.destroy();
+  }
+
+  // Subcase C: Concurrent remote Yjs edit during pending trusted `beforeinput(insertText, "X")`
+  // MUST NOT consume `lastTrustedEnvelope` via text-diff or unrelated markTransactionApplied.
+  {
+    const h = makeHarness("prefix", 6);
+    h.listeners.get("beforeinput")({
+      isTrusted: true,
+      isComposing: false,
+      inputType: "insertText",
+      data: "X",
+      cancelable: true,
+      preventDefault: () => {},
+    });
+    const endPos = proseMirrorPosOfFlatTextOffset(h.getState().doc, 6);
+    const remoteDotTr = h.getState().tr
+      .insertText(".", endPos, endPos)
+      .setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: false });
+    h.applyUnrelated(remoteDotTr);
+    assert.equal(h.getState().doc.textContent, "prefix.");
+
+    // DOM now reflects both remote `.` and user's un-flushed `X`:
+    const res = h.ctrl.verifyDomBatchOrRecover("prefix.X");
+    assert.equal(res.accepted, true);
+    assert.equal(
+      h.getState().doc.textContent,
+      "prefix.X",
+      "pending local insert envelope must survive concurrent remote Yjs edit",
+    );
+    h.ctrl.destroy();
+  }
 });
 
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {

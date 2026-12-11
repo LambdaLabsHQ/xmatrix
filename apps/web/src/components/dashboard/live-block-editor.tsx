@@ -3636,7 +3636,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
-      applyTrustedInsert: (from, to, text) => {
+      applyTrustedInsert: (from, to, text, txToken) => {
         if (view.isDestroyed || text.length === 0) return;
         // Dedup is enforced by transaction identity (`txToken`) inside `attachTcbDomInputEnvelope`,
         // NEVER by peeking at adjacent characters (so inserting a duplicate "字" at `a|字z` produces `a字字z`).
@@ -3647,7 +3647,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const pmTo = to === from
           ? pmFrom
           : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to));
-        view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo)));
+        view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo), { txToken }));
       },
       applyHistoryIntent: (dir) => {
         if (dir === "undo") runUndo();
