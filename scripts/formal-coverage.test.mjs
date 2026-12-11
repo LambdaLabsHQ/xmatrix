@@ -10,7 +10,7 @@ import {
   parseMoonCoverageSummary,
 } from "./formal-coverage.mjs";
 import { generateMutantsForSource, selectStratifiedMutants } from "./formal-mutation-coverage.mjs";
-import { computeFileLineCoverage, computeSuperimposedCoverage } from "./dual-coverage.mjs";
+import { computeFileLineCoverage, computeSourceMappedLineCoverage, computeSuperimposedCoverage, decodeSourceMapSegments } from "./dual-coverage.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -55,6 +55,11 @@ test("parseMoonCoverageSummary extracts per-file and total witness branch covera
   assert.equal(parsed.totalBranches, 97);
   assert.equal(parsed.branchCoveragePct, 35.1);
   assert.deepEqual(parsed.zeroCoverageModules, ["eval_trace.mbt"]);
+
+  // Empty coverage report must fail closed as 0% (never 100%).
+  const empty = parseMoonCoverageSummary("");
+  assert.equal(empty.totalBranches, 0);
+  assert.equal(empty.branchCoveragePct, 0);
 });
 
 test("generateMutantsForSource mutates executable body tokens while skipping where specs and comments", () => {
@@ -120,11 +125,78 @@ test("computeFileLineCoverage punches uncalled inner-function holes inside V8 mo
   assert.equal(stats.coveredLines, 3);
 });
 
-test("computeSuperimposedCoverage forms exact non-double-counted F U U union and gates formal credit on proof hygiene", () => {
+test("computeSourceMappedLineCoverage is invariant to prepending 100 blank lines in transpiled TS (typescript-require counterexample)", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const { pathToFileURL } = await import("node:url");
+
+  const baseTs = [
+    "export function used(a: number, b: number): number {",
+    "  const sum: number = a + b;",
+    "  return sum * 2;",
+    "}",
+    "export function unused(x: number): number {",
+    "  const y: number = x - 1;",
+    "  return y * 3;",
+    "}",
+  ].join("\n");
+
+  function measureTs(tsSource) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-sm-inv-"));
+    const covDir = path.join(dir, "cov");
+    fs.mkdirSync(covDir);
+    const tsPath = path.join(dir, "sample.ts");
+    fs.writeFileSync(tsPath, tsSource, "utf8");
+    const tsReqPath = path.join(repoRoot, "apps/web/src/components/dashboard/typescript-require.cjs");
+    execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `require(${JSON.stringify(tsReqPath)}).installTypeScriptRequire(); const m = require(${JSON.stringify(tsPath)}); if (m.used(2, 3) !== 10) process.exit(2);`,
+      ],
+      { env: { ...process.env, NODE_V8_COVERAGE: covDir } },
+    );
+    const url = pathToFileURL(tsPath).href;
+    const dumps = [];
+    let sm = null;
+    for (const f of fs.readdirSync(covDir).filter((x) => x.endsWith(".json"))) {
+      const payload = JSON.parse(fs.readFileSync(path.join(covDir, f), "utf8"));
+      if (payload["source-map-cache"]?.[url]) sm = payload["source-map-cache"][url];
+      for (const r of payload.result || []) {
+        if (r.url === url) dumps.push(r.functions || []);
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.ok(sm && sm.data?.mappings && Array.isArray(sm.lineLengths), "expected V8 inline source map");
+    assert.ok(decodeSourceMapSegments(sm.data.mappings, sm.lineLengths).length > 0);
+    return computeSourceMappedLineCoverage(tsSource, dumps, {
+      mappings: sm.data.mappings,
+      lineLengths: sm.lineLengths,
+    });
+  }
+
+  const plain = measureTs(baseTs);
+  const padded = measureTs("\n".repeat(100) + baseTs);
+  assert.equal(plain.coveredLines, padded.coveredLines, "blank lines must never change covered line count");
+  assert.equal(plain.executableLines, padded.executableLines, "blank lines must never change executable line count");
+  assert.ok(plain.coveredLines > 0 && plain.coveredLines < plain.executableLines, "only used() must be covered");
+});
+
+test("computeSuperimposedCoverage forms exact non-double-counted F U U union and fails closed on any proof gap", () => {
   const cleanFormal = {
     hygieneViolations: [],
-    contracts: { tautologyEnsures: [] },
-    vacuity: { vacuousFunctions: [] },
+    contracts: { tautologyEnsures: [], unconstrainedStructFields: [] },
+    vacuity: {
+      z3Available: true,
+      constrainedFunctions: 10,
+      checkedFunctions: 10,
+      satFunctions: 10,
+      vacuousFunctions: [],
+      unknownFunctions: [],
+      skippedFunctions: [],
+    },
+    prove: { executed: true, passed: true, artifactsInSync: true, goalsProved: 10 },
     codebase: { formalSloc: 700, pureCandidateSloc: 300 },
   };
   const unit = { coveredSloc: 150, totalSloc: 300 };
@@ -137,26 +209,36 @@ test("computeSuperimposedCoverage forms exact non-double-counted F U U union and
   assert.equal(dual.superimposedCoveragePct, 85);
   assert.equal(dual.formalShareOfPureLogicPct, 70);
 
-  // If vacuity or tautology fails, formal SLOC receives zero credit (fail closed).
-  const vacuousFormal = {
-    ...cleanFormal,
-    vacuity: { vacuousFunctions: ["bad.mbt:f"] },
-  };
-  const failClosed = computeSuperimposedCoverage(vacuousFormal, unit);
-  assert.equal(failClosed.formalVerifiedGatePassed, false);
-  assert.equal(failClosed.formalVerifiedSloc, 0);
-  assert.equal(failClosed.superimposedCoveredSloc, 150);
+  // Fail closed when Z3 is missing, any precondition is UNSAT/unknown/skipped, or moon prove/artifacts fail.
+  const failCases = [
+    { ...cleanFormal, vacuity: { ...cleanFormal.vacuity, z3Available: false, satFunctions: 0, checkedFunctions: 0 } },
+    { ...cleanFormal, vacuity: { ...cleanFormal.vacuity, vacuousFunctions: ["bad.mbt:f"], satFunctions: 9 } },
+    { ...cleanFormal, vacuity: { ...cleanFormal.vacuity, unknownFunctions: ["bad.mbt:u"], satFunctions: 9 } },
+    { ...cleanFormal, vacuity: { ...cleanFormal.vacuity, skippedFunctions: ["bad.mbt:s"], satFunctions: 9 } },
+    { ...cleanFormal, prove: { executed: true, passed: false, artifactsInSync: true, goalsProved: 0 } },
+    { ...cleanFormal, prove: { executed: true, passed: true, artifactsInSync: false, goalsProved: 10 } },
+    { ...cleanFormal, prove: null },
+  ];
+  for (const broken of failCases) {
+    const failClosed = computeSuperimposedCoverage(broken, unit);
+    assert.equal(failClosed.formalVerifiedGatePassed, false);
+    assert.equal(failClosed.formalVerifiedSloc, 0);
+    assert.equal(failClosed.superimposedCoveredSloc, 150);
+  }
 });
 
-test("whole-repo formal verification coverage has zero tautologies, 100% struct COI, and zero Z3 UNSAT preconditions", () => {
+test("whole-repo formal verification coverage has zero tautologies, 100% struct COI, and 100% Z3 SAT preconditions (0 skipped)", () => {
   const report = collectFormalCoverageReport(repoRoot, { withWitness: false });
   assert.equal(report.hygieneViolations.length, 0);
   assert.equal(report.contracts.tautologyEnsures.length, 0);
   assert.equal(report.contracts.structFieldConstraintPct, 100);
   assert.equal(report.contracts.publicWitnessPct, 100);
+  assert.deepEqual(report.vacuity.skippedFunctions, []);
   if (report.vacuity.z3Available) {
     assert.deepEqual(report.vacuity.vacuousFunctions, []);
-    assert.ok(report.vacuity.checkedFunctions >= 170);
+    assert.deepEqual(report.vacuity.unknownFunctions, []);
+    assert.equal(report.vacuity.satFunctions, report.vacuity.constrainedFunctions);
+    assert.ok(report.vacuity.checkedFunctions >= 180);
   }
   const ratchetFailures = evaluateFormalRatchet(report, {
     formal: {
@@ -167,6 +249,6 @@ test("whole-repo formal verification coverage has zero tautologies, 100% struct 
       maxOrphanExports: 32,
       minWitnessBranchCoveragePct: 75,
     },
-  });
+  }, { requireZ3: report.vacuity.z3Available });
   assert.deepEqual(ratchetFailures, []);
 });

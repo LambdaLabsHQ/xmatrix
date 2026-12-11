@@ -115,10 +115,19 @@ export function scanMoonBitFormalHygiene(source, relPath = "module.mbt", structF
     }
 
     if (ensures.length > 0 && localStructs.has(returnType)) {
-      const allEnsureText = ensures.join("\n");
-      const missingFields = localStructs
-        .get(returnType)
-        .filter((fld) => !new RegExp(`\\.${fld}\\b`, "u").test(allEnsureText));
+      const boundFields = new Set();
+      for (const expr of ensures) {
+        const arrow = expr.match(/^([a-zA-Z0-9_]+)\s*=>\s*([\s\S]+)$/u);
+        if (!arrow) continue;
+        const param = arrow[1];
+        const pred = arrow[2];
+        for (const fld of localStructs.get(returnType)) {
+          if (new RegExp(`\\b${param}\\.${fld}\\b`, "u").test(pred)) {
+            boundFields.add(fld);
+          }
+        }
+      }
+      const missingFields = localStructs.get(returnType).filter((fld) => !boundFields.has(fld));
       if (missingFields.length > 0) {
         violations.push(
           `${relPath}:${fnName}: return struct \`${returnType}\` leaves field(s) [${missingFields.join(", ")}] completely unconstrained by proof_ensure (COI gap).`,
