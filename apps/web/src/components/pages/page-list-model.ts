@@ -1,4 +1,4 @@
-import type { PageAuthor, PageLatestResult, PageResultKind, PageSummary, PageTreeActivity } from "@xmatrix/protocol";
+import type { PageAuthor, PageSummary, PageTreeActivity } from "@xmatrix/protocol";
 import { formatRelativeAge } from "../dashboard/time-display";
 
 export type MemoryListMode = "recent" | "tree";
@@ -6,28 +6,12 @@ export type MemoryListMode = "recent" | "tree";
 export const DEFAULT_MEMORY_LIST_MODE: MemoryListMode = "recent";
 export const MEMORY_LIST_MODE_STORAGE_KEY = "xmatrix:memory-list-mode";
 
-export const PAGE_RESULT_KIND_LABEL: Readonly<Record<PageResultKind, string>> = {
-  shipped: "Shipped",
-  decided: "Decided",
-  problem: "Problem",
-  fixed: "Fixed",
-  number: "Metric",
-};
-
 export interface MemoryListActivities {
   readonly discussions: ReadonlyMap<string, PageTreeActivity["discussions"]>;
 }
 
 export type PageRowMetaDescriptor =
   | { readonly kind: "discussion"; readonly author: string; readonly preview: string }
-  | {
-    readonly kind: "result";
-    readonly resultKind: PageResultKind;
-    readonly label: string;
-    readonly text: string;
-    readonly section: string | null;
-    readonly author: string | null;
-  }
   | { readonly kind: "summary"; readonly text: string; readonly author: string | null }
   | { readonly kind: "edited"; readonly text: string }
   | { readonly kind: "parent"; readonly text: string };
@@ -139,16 +123,21 @@ export function formatPageAuthors(authors: readonly PageAuthor[] | undefined): s
   return unique.length > 2 ? `${unique.slice(0, 2).join(", ")} +${unique.length - 2}` : unique.join(", ");
 }
 
-function shouldShowLatestResult(
-  page: Pick<PageSummary, "headRevision" | "readRevision" | "summary" | "latestResult">,
-): page is Pick<PageSummary, "headRevision" | "readRevision" | "summary"> & { latestResult: PageLatestResult } {
-  const result = page.latestResult;
-  if (!result || !result.text.trim()) return false;
-  if (result.revision === page.headRevision) return true;
-  const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
-  if (unread > 0 && result.revision > (page.readRevision ?? 0)) return true;
-  const hasCurrentSummary = Boolean(page.summary?.text && page.summary.revision === page.headRevision);
-  return !hasCurrentSummary;
+function pickBestPageNote(
+  page: Pick<PageSummary, "headRevision" | "summary" | "latestResult">,
+): { text: string; isCurrent: boolean } | null {
+  const summaryText = page.summary?.text?.trim() ?? "";
+  const summaryRev = summaryText ? (page.summary?.revision ?? 0) : 0;
+  const resultText = page.latestResult?.text?.trim() ?? "";
+  const resultRev = resultText ? (page.latestResult?.revision ?? 0) : 0;
+
+  if (summaryText && (summaryRev === page.headRevision || summaryRev >= resultRev)) {
+    return { text: summaryText, isCurrent: summaryRev === page.headRevision };
+  }
+  if (resultText) {
+    return { text: resultText, isCurrent: resultRev === page.headRevision };
+  }
+  return null;
 }
 
 export function describePageRowMeta(
@@ -157,28 +146,17 @@ export function describePageRowMeta(
   options?: { parentTitle?: string | null; now?: number },
 ): PageRowMetaDescriptor {
   const now = options?.now ?? Date.now();
-  if (shouldShowLatestResult(page)) {
-    const result = page.latestResult;
-    return {
-      kind: "result",
-      resultKind: result.kind,
-      label: PAGE_RESULT_KIND_LABEL[result.kind],
-      text: result.text.trim(),
-      section: result.block?.title ?? null,
-      author: result.revision === page.headRevision ? formatPageAuthors(page.lastEditedBy) : null,
-    };
-  }
-
   const contentEditedAt = pageContentEditedAt(page);
   const contentEditedMs = Date.parse(contentEditedAt);
-  const hasCurrentSummary = Boolean(page.summary?.text && page.summary.revision === page.headRevision);
+  const note = pickBestPageNote(page);
+
   const latestDiscussion = discussions?.latest ?? null;
   if (latestDiscussion) {
     const discussionMs = Date.parse(latestDiscussion.sentAt);
     const hasUnreadReplies = (discussions?.unread ?? 0) > 0;
     const discussionIsFresh = Number.isFinite(discussionMs)
       && (!Number.isFinite(contentEditedMs) || discussionMs >= contentEditedMs);
-    if (hasUnreadReplies || discussionIsFresh || !hasCurrentSummary) {
+    if (hasUnreadReplies || discussionIsFresh || !note) {
       return {
         kind: "discussion",
         author: latestDiscussion.from.label,
@@ -187,11 +165,11 @@ export function describePageRowMeta(
     }
   }
 
-  if (page.summary?.text && page.summary.revision === page.headRevision) {
+  if (note) {
     return {
       kind: "summary",
-      text: page.summary.text,
-      author: formatPageAuthors(page.lastEditedBy),
+      text: note.text,
+      author: note.isCurrent ? formatPageAuthors(page.lastEditedBy) : null,
     };
   }
 

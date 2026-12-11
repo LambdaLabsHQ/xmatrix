@@ -92,7 +92,7 @@ test("orderRecentPages orders strictly by lastEditedAt or fresher discussion, ig
   assert.equal(pageActivityAt(movedOldDoc), minutesAgo(180));
 });
 
-test("describePageRowMeta prioritizes crystallized knowledge: latestResult > unread/fresh discussion > summary > parent > edited", () => {
+test("describePageRowMeta prioritizes unread/fresh discussion and free-form AI summary without template prefixes", () => {
   const base = makePage({
     headRevision: 5,
     readRevision: 4,
@@ -108,44 +108,52 @@ test("describePageRowMeta prioritizes crystallized knowledge: latestResult > unr
     summary: { revision: 5, at: minutesAgo(10), text: "Current mobile status summary" },
   });
 
-  // 1. Latest recorded outcome (latestResult) wins first, even when discussions exist (discussion count sits on the right).
+  // 1. Free-form AI summary wins over latestResult at headRevision, with no Shipped/Decided template prefix.
   assert.deepEqual(
     describePageRowMeta(
       base,
-      { open: 1, unread: 1, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Looks good", sentAt: minutesAgo(1) } },
+      { open: 1, unread: 0, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Old comment", sentAt: minutesAgo(120) } },
       { parentTitle: "xMatrix", now: NOW },
     ),
-    {
-      kind: "result",
-      resultKind: "shipped",
-      label: "Shipped",
-      text: "Mobile header paper unified",
-      section: "现状",
-      author: "codex",
-    },
+    { kind: "summary", text: "Current mobile status summary", author: "codex" },
   );
 
-  // 2. Without latestResult, unread or fresh discussion wins over summary.
+  // 2. Unread or fresher discussion wins over the page summary.
   assert.deepEqual(
     describePageRowMeta(
-      { ...base, latestResult: null },
+      base,
       { open: 1, unread: 1, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Looks good", sentAt: minutesAgo(120) } },
       { now: NOW },
     ),
     { kind: "discussion", author: "Daniel", preview: "Looks good" },
   );
 
-  // 3. Already-read older discussion yields to the current standing summary.
   assert.deepEqual(
     describePageRowMeta(
-      { ...base, latestResult: null },
-      { open: 1, unread: 0, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Old comment", sentAt: minutesAgo(120) } },
+      base,
+      { open: 1, unread: 0, latest: { from: { kind: "user", label: "Daniel" }, bodyPreview: "Fresh reply", sentAt: minutesAgo(2) } },
       { now: NOW },
     ),
-    { kind: "summary", text: "Current mobile status summary", author: "codex" },
+    { kind: "discussion", author: "Daniel", preview: "Fresh reply" },
   );
 
-  // 4. Without latestResult, discussion, or current summary, falls back to parent path, then editor/age.
+  // 3. When summary is absent, latestResult falls back as plain natural text (no Shipped/Decided label).
+  assert.deepEqual(
+    describePageRowMeta({ ...base, summary: null }, undefined, { now: NOW }),
+    { kind: "summary", text: "Mobile header paper unified", author: "codex" },
+  );
+
+  // 4. While a fresh edit's summary is still generating, keep showing the previous AI summary instead of dropping to Edited.
+  assert.deepEqual(
+    describePageRowMeta(
+      { ...base, headRevision: 6, latestResult: null, summary: { revision: 5, at: minutesAgo(30), text: "Previous free-form summary" } },
+      undefined,
+      { parentTitle: "xMatrix", now: NOW },
+    ),
+    { kind: "summary", text: "Previous free-form summary", author: null },
+  );
+
+  // 5. Without summary, latestResult, or discussion, falls back to parent path, then editor/age.
   assert.deepEqual(
     describePageRowMeta({ ...base, latestResult: null, summary: null }, undefined, { parentTitle: "增长与市场", now: NOW }),
     { kind: "parent", text: "增长与市场 · Edited 10m ago" },

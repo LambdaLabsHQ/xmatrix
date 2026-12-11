@@ -121,7 +121,8 @@ test("unified desktop Memory rows align left and right with Flow rows and omit a
   await expect(memoryPane.getByTestId("page-tree-agents")).toHaveCount(0);
   await expect(memoryPane).not.toContainText("editing");
   await expect(memoryPane).not.toContainText("reading");
-  await expect(specRow.locator(".app-list-row-meta")).toContainText("Decided · Align Flow and Memory columns on 38px axis");
+  await expect(specRow.locator(".app-list-row-meta")).toHaveText("Current design rules");
+  await expect(specRow.locator(".app-list-row-meta")).not.toContainText("Decided");
   await expect(discRow.locator(".app-list-row-meta")).toContainText("Daniel: Check right alignment");
 
   // Left and right pixel alignment across Flow rows, Memory Recent rows (with and without discussions), and header controls.
@@ -288,13 +289,13 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         "Lambda Labs",
       ]);
 
-      // Smart second line surfaces the recorded change outcomes.
+      // Second line surfaces natural AI text without rigid Shipped/Decided template prefixes.
       const freshMeta = container.locator(".app-page-row", { hasText: "Mobile UI" }).locator(".app-list-row-meta");
-      await expect(freshMeta).toContainText("Shipped");
-      await expect(freshMeta).toContainText("Unified header paper color");
+      await expect(freshMeta).toHaveText("Unified header paper color");
+      await expect(freshMeta).not.toContainText("Shipped");
       const pricingMeta = container.locator(".app-page-row", { hasText: "Pricing" }).locator(".app-list-row-meta");
-      await expect(pricingMeta).toContainText("Decided");
-      await expect(pricingMeta).toContainText("Keep annual tier at $24/mo");
+      await expect(pricingMeta).toHaveText("Keep annual tier at $24/mo");
+      await expect(pricingMeta).not.toContainText("Decided");
       await page.screenshot({ path: test.info().outputPath(`memory-${device}-recent.png`) });
 
       // Switching to Tree restores hierarchical order (root before children) and persists across reload.

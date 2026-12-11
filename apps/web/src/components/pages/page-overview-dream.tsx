@@ -242,7 +242,7 @@ export function OverviewDreamSection({
   const resolvedProposals = proposals.filter((p) => Boolean(activeDream?.proposalStates[p.id]));
 
   return (
-    <section className="mt-6 border-t border-foreground/10 pt-5" data-testid="overview-dream">
+    <section className="mt-6 pt-5 [border-top:1px_solid_color-mix(in_oklab,var(--foreground)_10%,transparent)]" data-testid="overview-dream">
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
