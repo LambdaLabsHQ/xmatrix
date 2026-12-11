@@ -167,29 +167,53 @@ export function commentAnchorKey(
   return JSON.stringify([blockId, anchor.quote, anchor.from ?? null, anchor.to ?? null]);
 }
 
+const MAX_UNSENT_COMMENT_STASHES = 64;
+
+/**
+ * Stashes an unsent inline comment draft by its exact `anchorKey` without clobbering
+ * drafts stashed on other passages. Maintains bounded LRU order (evicting oldest non-in-flight).
+ */
+export function stashUnsentComment(
+  stashes: Map<string, UnsentCommentStash>,
+  entry: UnsentCommentStash,
+  inFlightDraftIds?: ReadonlySet<number>,
+): void {
+  stashes.delete(entry.anchorKey);
+  stashes.set(entry.anchorKey, entry);
+  if (stashes.size <= MAX_UNSENT_COMMENT_STASHES) return;
+  for (const [key, item] of stashes) {
+    if (stashes.size <= MAX_UNSENT_COMMENT_STASHES) break;
+    if (key === entry.anchorKey) continue;
+    if (inFlightDraftIds?.has(item.draftId)) continue;
+    stashes.delete(key);
+  }
+}
+
 /**
  * Decides whether a confirmed comment submission receipt may close the currently open
- * inline comment box or clear the stashed `unsent` draft.
- * Only the exact `draftId` + `text` confirmed by the receipt may be closed or cleared;
- * any newer edits typed while the request was in flight or any draft on another passage
- * (even with identical quoted text and comment text) stay untouched.
+ * inline comment box or clear the stashed `unsent` draft for that exact passage.
+ * Only the exact `draftId` + `anchorKey` + `text` confirmed by the receipt may be closed
+ * or cleared; any newer edits typed while the request was in flight or any draft on another
+ * passage (even with identical quoted text and comment text) stay untouched.
  */
 export function reconcileCommentDraftAfterSend<T extends CommentDraftIdentity>(
   currentDraft: T | null,
   sentDraft: T,
-  unsent: UnsentCommentStash | null,
-): { readonly closeCurrentDraft: boolean; readonly clearUnsent: boolean } {
+  unsent: UnsentCommentStash | ReadonlyMap<string, UnsentCommentStash> | null,
+): { readonly closeCurrentDraft: boolean; readonly clearUnsent: boolean; readonly sentAnchorKey: string } {
   const sentId = sentDraft.draftId;
+  const sentAnchorKey = commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
+  const matchingStash = unsent instanceof Map ? (unsent.get(sentAnchorKey) ?? null) : (unsent as UnsentCommentStash | null);
   const closeCurrentDraft =
     currentDraft !== null
     && (sentId !== undefined ? currentDraft.draftId === sentId : currentDraft === sentDraft)
     && currentDraft.text === sentDraft.text
-    && commentAnchorKey(currentDraft.blockId, currentDraft.anchor) === commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
+    && commentAnchorKey(currentDraft.blockId, currentDraft.anchor) === sentAnchorKey;
   const clearUnsent =
-    unsent !== null
+    matchingStash !== null
     && sentId !== undefined
-    && unsent.draftId === sentId
-    && unsent.text === sentDraft.text
-    && unsent.anchorKey === commentAnchorKey(sentDraft.blockId, sentDraft.anchor);
-  return { closeCurrentDraft, clearUnsent };
+    && matchingStash.draftId === sentId
+    && matchingStash.text === sentDraft.text
+    && matchingStash.anchorKey === sentAnchorKey;
+  return { closeCurrentDraft, clearUnsent, sentAnchorKey };
 }

@@ -8,6 +8,7 @@ const {
   isPageSessionDrawn,
   projectPageViewport,
   reconcileCommentDraftAfterSend,
+  stashUnsentComment,
   stepPageSession,
 } = require("./page-session-state.ts");
 
@@ -137,35 +138,42 @@ test("Law 7: delayed comment send receipt only closes the exact confirmed draftI
   // 1. Unchanged confirmed draft still open -> closes cleanly.
   assert.deepEqual(
     reconcileCommentDraftAfterSend(sentDraft, sentDraft, null),
-    { closeCurrentDraft: true, clearUnsent: false },
+    { closeCurrentDraft: true, clearUnsent: false, sentAnchorKey: keyA },
   );
 
   // 2. User continued typing in the same comment box (allocated draftId 2) -> keep open!
   const editedDraft = { ...sentDraft, draftId: 2, text: "Same comment + extra follow-up" };
   assert.deepEqual(
     reconcileCommentDraftAfterSend(editedDraft, sentDraft, null),
-    { closeCurrentDraft: false, clearUnsent: false },
+    { closeCurrentDraft: false, clearUnsent: false, sentAnchorKey: keyA },
   );
 
-  // 3. User switched to Passage B with IDENTICAL quote & IDENTICAL text and stashed it -> Passage A's receipt MUST NOT clear B's unsent!
-  const stashB = { draftId: 3, anchorKey: keyB, quote: "Shared quote", text: "Same comment" };
-  assert.deepEqual(
-    reconcileCommentDraftAfterSend(null, sentDraft, stashB),
-    { closeCurrentDraft: false, clearUnsent: false },
-  );
+  // 3. Multi-passage stash map: stashing Passage B NEVER overwrites Passage A; A's receipt ONLY clears A!
+  const stashes = new Map();
+  stashUnsentComment(stashes, { draftId: 1, anchorKey: keyA, quote: "Shared quote", text: "Same comment" });
+  stashUnsentComment(stashes, { draftId: 3, anchorKey: keyB, quote: "Shared quote", text: "Same comment" });
+  assert.equal(stashes.size, 2, "stashing Passage B must preserve Passage A's stash independently");
+  assert.equal(stashes.get(keyA)?.draftId, 1);
+  assert.equal(stashes.get(keyB)?.draftId, 3);
 
-  // 4. User closed Passage A without editing (stashed draftId 1) -> Passage A's receipt clears its own stash.
-  const stashA = { draftId: 1, anchorKey: keyA, quote: "Shared quote", text: "Same comment" };
+  const receiptA = reconcileCommentDraftAfterSend(null, sentDraft, stashes);
+  assert.deepEqual(receiptA, { closeCurrentDraft: false, clearUnsent: true, sentAnchorKey: keyA });
+  if (receiptA.clearUnsent) stashes.delete(receiptA.sentAnchorKey);
+  assert.equal(stashes.has(keyA), false, "confirmed Passage A stash is cleared");
+  assert.equal(stashes.get(keyB)?.draftId, 3, "Passage B's identical-quote stash remains untouched");
+
+  // 4. Stashing B alone (without A in map): A's receipt MUST NOT clear B!
   assert.deepEqual(
-    reconcileCommentDraftAfterSend(null, sentDraft, stashA),
-    { closeCurrentDraft: false, clearUnsent: true },
+    reconcileCommentDraftAfterSend(null, sentDraft, stashes),
+    { closeCurrentDraft: false, clearUnsent: false, sentAnchorKey: keyA },
   );
 
   // 5. User closed & reopened Passage A without editing (new object instance, SAME restored draftId 1) ->
   // receipt still recognizes it as the confirmed draft and closes + clears stash cleanly.
+  const stashA = { draftId: 1, anchorKey: keyA, quote: "Shared quote", text: "Same comment" };
   const reopenedSameDraft = { draftId: 1, blockId: "blk-a", anchor: anchorA, text: "Same comment" };
   assert.deepEqual(
     reconcileCommentDraftAfterSend(reopenedSameDraft, sentDraft, stashA),
-    { closeCurrentDraft: true, clearUnsent: true },
+    { closeCurrentDraft: true, clearUnsent: true, sentAnchorKey: keyA },
   );
 });

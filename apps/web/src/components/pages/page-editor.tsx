@@ -92,6 +92,7 @@ import {
 import {
   commentAnchorKey,
   reconcileCommentDraftAfterSend,
+  stashUnsentComment,
   type UnsentCommentStash,
 } from "./page-session-state";
 
@@ -624,8 +625,13 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   const [commentDraft, setCommentDraftState] = useState<PageInlineCommentDraft | null>(null);
   const draftRef = useRef<PageInlineCommentDraft | null>(null);
   const nextDraftIdRef = useRef(0);
-  /** A comment closed before it was sent, keyed by its exact anchored passage and draftId. */
-  const unsent = useRef<UnsentCommentStash | null>(null);
+  /** Comments closed before being confirmed, keyed per anchored passage (`anchorKey`). */
+  const unsent = useRef<Map<string, UnsentCommentStash>>(new Map());
+  const sendingDraftIdsRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    unsent.current.clear();
+    sendingDraftIdsRef.current.clear();
+  }, [session]);
   const setCommentDraft = useCallback((next: PageInlineCommentDraft | null) => {
     draftRef.current = next;
     setCommentDraftState(next);
@@ -760,7 +766,24 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const from = selection.empty ? selection.$from.start() : selection.from;
     const blockId = pageDocBlockAt(current.state.doc, from);
     const anchorKey = commentAnchorKey(blockId, anchor);
-    const restored = unsent.current?.anchorKey === anchorKey ? unsent.current : null;
+    // If another passage's draft is currently open with text, stash it before switching passages.
+    const prevDraft = draftRef.current;
+    if (prevDraft && prevDraft.text.trim()) {
+      const prevKey = commentAnchorKey(prevDraft.blockId, prevDraft.anchor);
+      if (prevKey !== anchorKey) {
+        stashUnsentComment(
+          unsent.current,
+          {
+            draftId: prevDraft.draftId ?? ++nextDraftIdRef.current,
+            anchorKey: prevKey,
+            quote: prevDraft.anchor.quote,
+            text: prevDraft.text,
+          },
+          sendingDraftIdsRef.current,
+        );
+      }
+    }
+    const restored = unsent.current.get(anchorKey) ?? null;
     const draftId = restored ? restored.draftId : ++nextDraftIdRef.current;
     const text = restored ? restored.text : "";
     setCommentDraft({ draftId, blockId, anchor, text });
@@ -777,17 +800,21 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draftAnchorKey = commentAnchorKey(draft.blockId, draft.anchor);
     if (!collapse && draft.text.trim()) {
       const draftId = draft.draftId ?? ++nextDraftIdRef.current;
-      unsent.current = {
-        draftId,
-        anchorKey: draftAnchorKey,
-        quote: draft.anchor.quote,
-        text: draft.text,
-      };
-    } else if (
-      unsent.current
-      && (unsent.current.draftId === draft.draftId || unsent.current.anchorKey === draftAnchorKey)
-    ) {
-      unsent.current = null;
+      stashUnsentComment(
+        unsent.current,
+        {
+          draftId,
+          anchorKey: draftAnchorKey,
+          quote: draft.anchor.quote,
+          text: draft.text,
+        },
+        sendingDraftIdsRef.current,
+      );
+    } else {
+      const existing = unsent.current.get(draftAnchorKey);
+      if (existing && (!collapse || existing.draftId === draft.draftId)) {
+        unsent.current.delete(draftAnchorKey);
+      }
     }
     setCommentDraft(null);
     const current = view.current;
@@ -804,7 +831,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     if (text === draft.text) return;
     setCommentDraft({ ...draft, draftId: ++nextDraftIdRef.current, text });
   }, [setCommentDraft]);
-  const sendingDraftIdsRef = useRef<Set<number>>(new Set());
   const handleDraftSend = useCallback((comment: PageCommentText) => {
     const sentDraft = draftRef.current;
     if (!sentDraft) return;
@@ -819,7 +845,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         sendingDraftIdsRef.current.delete(sentId);
         const decision = reconcileCommentDraftAfterSend(draftRef.current, normalizedSentDraft, unsent.current);
         if (decision.clearUnsent) {
-          unsent.current = null;
+          unsent.current.delete(decision.sentAnchorKey);
         }
         if (decision.closeCurrentDraft) {
           closeComment({ collapse: true });
@@ -827,7 +853,21 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       },
       () => {
         sendingDraftIdsRef.current.delete(sentId);
-        // Keep the inline comment draft open with the user's text intact so they can retry.
+        // Keep the failed draft recoverable: if still open it stays open; if the user closed or
+        // switched away while in flight, ensure its stash entry remains available on reopen.
+        const sentKey = commentAnchorKey(normalizedSentDraft.blockId, normalizedSentDraft.anchor);
+        if (draftRef.current?.draftId !== sentId && !unsent.current.has(sentKey) && normalizedSentDraft.text.trim()) {
+          stashUnsentComment(
+            unsent.current,
+            {
+              draftId: sentId,
+              anchorKey: sentKey,
+              quote: normalizedSentDraft.anchor.quote,
+              text: normalizedSentDraft.text,
+            },
+            sendingDraftIdsRef.current,
+          );
+        }
       },
     );
   }, [closeComment]);
