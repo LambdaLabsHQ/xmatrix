@@ -7,6 +7,9 @@ const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-docume
 const { EditorState, TextSelection } = require("prosemirror-state");
 const {
   computeMergedBlockBody,
+  findAdjacentCoEditableRow,
+  findLastCoEditableRow,
+  isCoEditableFlowRow,
   isFullBlockSelected,
   serializeFlowBlocksForCopy,
 } = require("./document-flow-continuity.ts");
@@ -55,4 +58,22 @@ test("serializeFlowBlocksForCopy joins non-empty non-recalled blocks cleanly", (
     { body: "Second block\nwith line" },
   ]);
   assert.equal(text, "First block\n\nSecond block\nwith line");
+});
+
+test("co-editable navigation and tail focus skip blocks that are actively streaming in place", () => {
+  const rows = [
+    { id: "message:m-1", messageId: "m-1", body: "Human block", senderKind: "user", entityVersion: 1 },
+    { id: "message:m-2", messageId: "m-2", body: "AI block streaming edit:self", senderKind: "agent", entityVersion: 1 },
+    { id: "message:m-3", messageId: "m-3", body: "Idle AI block", senderKind: "agent", entityVersion: 1 },
+  ];
+  const streamingIds = new Set(["m-2"]);
+  const isStreaming = (item) => Boolean(item.messageId && streamingIds.has(item.messageId));
+
+  assert.equal(isCoEditableFlowRow(rows[1], isStreaming), false);
+  assert.equal(findAdjacentCoEditableRow(rows, "m-1", "down", isStreaming)?.messageId, "m-3");
+  assert.equal(findAdjacentCoEditableRow(rows, "m-3", "up", isStreaming)?.messageId, "m-1");
+
+  // When the tail block itself is actively streaming in place, ArrowUp/Backspace from tail skips it.
+  streamingIds.add("m-3");
+  assert.equal(findLastCoEditableRow(rows, isStreaming)?.messageId, "m-1");
 });

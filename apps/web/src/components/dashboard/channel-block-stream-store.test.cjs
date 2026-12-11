@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   createChannelBlockStreamStore,
+  resolveBlockStreamProjection,
   resolveBlockStreamView,
   resolveLocalBlockCommitBody,
 } = require("./channel-block-stream-store.ts");
@@ -322,4 +323,47 @@ test("channel-scoped localCommit overlay survives row unmount, rolls back by tok
     sequence: 2,
   });
   assert.equal(store.localCommit("m-2"), undefined);
+});
+
+test("resolveBlockStreamProjection and isStreaming track in-place streams and persisted handoffs unidirectionally", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+
+  // 1. Existing block streaming in-place (`entityVersion >= 1, status: "streaming"`).
+  store.receive(stateFrame("m-edit", 2, 1, "streaming", { body: "Live AI rewrite" }));
+  drain();
+  assert.equal(store.isStreaming("m-edit", 2), true);
+  assert.equal(store.isStreaming("m-edit", 3), false);
+  const streamingProj = resolveBlockStreamProjection(store.entry("m-edit"), { body: "Old v2", entityVersion: 2 });
+  assert.equal(streamingProj.streaming, true);
+  assert.equal(streamingProj.view?.text, "Live AI rewrite");
+  assert.equal(streamingProj.persistedOverlayBody, undefined);
+  assert.equal(streamingProj.authoritativeEntityVersion, 2);
+
+  // 2. Stream closes to persisted `(3, 0)` before `channel_message_updated` reaches historyBook.
+  store.receive(stateFrame("m-edit", 3, 0, "persisted", { body: "Final AI rewrite" }));
+  drain();
+  assert.equal(store.isStreaming("m-edit", 2), false);
+  const persistedProj = resolveBlockStreamProjection(store.entry("m-edit"), { body: "Old v2", entityVersion: 2 });
+  assert.equal(persistedProj.streaming, false);
+  assert.equal(persistedProj.persistedOverlayBody, "Final AI rewrite");
+  assert.equal(persistedProj.authoritativeEntityVersion, 3);
+
+  // 3. Brand-new block persisted `(1, 0)` while provisional history row still has `body: ""`.
+  store.receive(stateFrame("b-provisional", 0, 1, "streaming", { body: "Draft", from: agentFrom }));
+  store.receive(stateFrame("b-provisional", 1, 0, "persisted", { body: "Committed reply" }));
+  drain();
+  assert.equal(store.isStreaming("b-provisional"), false);
+  const handoffProj = resolveBlockStreamProjection(store.entry("b-provisional"), { body: "" });
+  assert.equal(handoffProj.streaming, false);
+  assert.equal(handoffProj.persistedOverlayBody, "Committed reply");
+  assert.equal(handoffProj.authoritativeEntityVersion, 1);
+
+  // 4. Aborted in-place rollback `(2, 2, "persisted")` clears streaming cleanly.
+  store.receive(stateFrame("m-abort", 2, 1, "streaming", { body: "Partial" }));
+  drain();
+  assert.equal(store.isStreaming("m-abort", 2), true);
+  store.receive(stateFrame("m-abort", 2, 2, "persisted", { body: "Old v2" }));
+  drain();
+  assert.equal(store.isStreaming("m-abort", 2), false);
 });
