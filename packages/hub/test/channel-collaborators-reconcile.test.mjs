@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  applyResolvedLaunchConditionsToBody,
   reconcileBirthplaceBlockDeleted,
   reconcileBirthplaceSummonEditDelta,
   reconcileChannelCollaboratorAction,
@@ -263,68 +262,19 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
   ]);
 });
 
-test("applyResolvedLaunchConditionsToBody materializes inferred launch parameters onto bare summons in place", () => {
-  // Bare @antigravity after Chinese prose gets inferred machine/model/effort/repo written into body.
-  const bare = "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity";
-  assert.equal(
-    applyResolvedLaunchConditionsToBody(bare, [
-      {
-        selectionIndex: 0,
-        agent: "antigravity",
-        machine: "MacBook",
-        model: "gemini-3-pro",
-        effort: "high",
-        repo: "LambdaLabsHQ/xmatrix",
-      },
-    ]),
-    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-3-pro effort:high repo:LambdaLabsHQ/xmatrix",
-  );
+test("Phase 2 (#110-4 + #115-4): Hub does NOT auto-rewrite user message bodies on launch backfill, Agent connect, or lifecycle API port", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const hubSrcDir = resolve(import.meta.dirname, "../src");
+  const channelMessagesSrc = readFileSync(resolve(hubSrcDir, "channel-messages.ts"), "utf8");
+  const postCommitSrc = readFileSync(resolve(hubSrcDir, "product-message-post-commit.ts"), "utf8");
+  const instancePortSrc = readFileSync(resolve(hubSrcDir, "runtime-transport/postgres-agent-instance-port.ts"), "utf8");
+  const reconcileSrc = readFileSync(resolve(hubSrcDir, "channel-collaborators-reconcile.ts"), "utf8");
 
-  // @auto materializes to the chosen harness + inferred parameters.
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@auto 修一下", [
-      {
-        selectionIndex: 0,
-        agent: "codex",
-        machine: "LinuxBox",
-        model: "gpt-5.4",
-      },
-    ]),
-    "@codex machine:LinuxBox model:gpt-5.4 修一下",
-  );
-
-  // Partial author conditions preserve author fields and backfill missing inferred parameters.
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@claude repo:LambdaLabsHQ/xmatrix 修一下", [
-      {
-        selectionIndex: 0,
-        agent: "claude",
-        machine: "srv-demo",
-        model: "opus",
-        effort: "high",
-      },
-    ]),
-    "@claude repo:LambdaLabsHQ/xmatrix machine:srv-demo model:opus effort:high 修一下",
-  );
-
-  // @auto with all conditions written still materializes the chosen harness.
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@auto repo:LambdaLabsHQ/xmatrix 修一下", [
-      {
-        selectionIndex: 0,
-        agent: "codex",
-      },
-    ]),
-    "@codex repo:LambdaLabsHQ/xmatrix 修一下",
-  );
-
-  // Already-materialized summon with no new inferred fields returns null (no-op).
-  assert.equal(
-    applyResolvedLaunchConditionsToBody("@antigravity machine:MacBook effort:high", [
-      { selectionIndex: 0, agent: "antigravity" },
-    ]),
-    null,
-  );
+  assert.equal(channelMessagesSrc.includes("backfillBirthplaceLaunchConditionsFromPrepared"), false);
+  assert.equal(postCommitSrc.includes("backfillBirthplaceLaunchConditionsFromPrepared"), false);
+  assert.equal(instancePortSrc.includes("bindBirthplaceInstanceOnConnect"), false);
+  assert.equal(reconcileSrc.includes("async syncBirthplace("), false);
 });
 
 test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, handoff, and reconfigure declaratively", async () => {
