@@ -364,17 +364,19 @@ export function useLiveInsertCommitOwner(resetKey: string | undefined) {
     setSuppressedIds((current) => (current.size > 0 ? new Set() : current));
   }, [resetKey]);
 
-  const runCommit = useCallback(async (
+  const runCommit = useCallback(async <Receipt,>(
     seamlessBind: boolean,
     dismissEditorNow: () => void,
-    send: (options: { clientMessageId?: string; silentPending: boolean }) => Promise<string | null | void>,
-  ): Promise<string | null> => {
-    const plan = liveInsertCommitStart(seamlessBind);
+    send: (options: { clientMessageId?: string; silentPending: boolean }) => Promise<Receipt | null | void>,
+    retryOpeningSend = false,
+  ): Promise<Receipt | null> => {
+    const openingClientId = retryOpeningSend ? activeClientIdRef.current : null;
+    const plan = liveInsertCommitStart(seamlessBind || openingClientId !== null);
     let clientMessageId: string | undefined;
     if (plan.dismissEditorNow) {
       dismissEditorNow();
     } else if (plan.suppressTimelineRow) {
-      clientMessageId = allocateLiveInsertClientId();
+      clientMessageId = openingClientId ?? allocateLiveInsertClientId();
       activeClientIdRef.current = clientMessageId;
       add(clientMessageId);
     }
@@ -383,10 +385,10 @@ export function useLiveInsertCommitOwner(resetKey: string | undefined) {
         ...(clientMessageId ? { clientMessageId } : {}),
         silentPending: plan.silentPending,
       })) ?? null;
-      if (!committedId && clientMessageId) release(clientMessageId);
+      if (!committedId && clientMessageId && !retryOpeningSend) release(clientMessageId);
       return committedId;
     } catch (error) {
-      if (clientMessageId) release(clientMessageId);
+      if (clientMessageId && !retryOpeningSend) release(clientMessageId);
       throw error;
     }
   }, [add, release]);

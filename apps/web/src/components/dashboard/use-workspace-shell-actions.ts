@@ -1653,6 +1653,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     await copyTextToClipboard(absoluteChannelUrl(channel, s.spacesRef.current));
   }, [s.spacesRef]);
 
+  // The same create intent is reused by the opening message if its receipt is lost.
+  const retryChannelCreateRef = useRef(new Map<string, (token: string) => Promise<ChannelSnapshot>>());
   // Tracks in-flight conversation creation keys for extension background outbox registration.
   const pendingEmbedChannelCreateRef = useRef<Map<string, EmbedOutboxChannelCreate>>(new Map());
   const isPermanentOutboxRefusal = (err: unknown): boolean => (
@@ -1665,8 +1667,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   /**
    * Shows a new conversation at once and creates it meanwhile, as a Google Docs
    * comment appears as it is clicked: its id is the one the Hub will give it.
-   * Its history, its focus and the messages sent to it wait for `created`; a
-   * create that fails takes it away again.
+   * Its history, its focus and the messages sent to it wait for `created`.
+   * A lost receipt leaves the draft and its create intent available for retry.
    */
   async function beginConversation(
     request: ConversationRequest,
@@ -1680,9 +1682,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channel = await plannedConversation({ ...request, userId, requestKey });
     // The store publishes synchronously, and channelsRef follows each publication.
     const show = (next: (current: ChannelSnapshot[]) => ChannelSnapshot[]) => setChannels(next);
-    const settled = () => {
-      s.channelCreationsRef.current.delete(channel.id);
-      pendingEmbedChannelCreateRef.current.delete(channel.id);
+    const releaseCreatingChannel = () => {
       s.setCreatingChannelIds((current) => {
         const next = new Set(current);
         next.delete(channel.id);
@@ -1700,40 +1700,62 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           : { body: request.body, ...(request.metadata ? { metadata: request.metadata } : {}) }),
       });
     }
-    show((current) => replaceChannel(current, channel));
-    s.broadcastChannelUpsert(channel);
-    const created = createConversation({ ...request, token, requestKey }).then((committed) => {
-      // Seed brand-new Channel caches locally before clearing `creatingChannelIds`
-      // so the newly created Channel transitions to open in 0 ms without firing
-      // redundant `/open`, `/evaluation-traces`, `/approvals`, or `/outline` reads.
-      if (!s.historyBook.has(committed.id)) {
-        s.historyBook.set(committed.id, [], false);
-      }
-      recordHistoryTailBase(committed.id);
-      s.noteAuthoritativeHistoryHead(committed.id, committed.historyHeadSequence ?? 0);
-      applyChannelOpenBundleToCaches(queryClient, userId, {
-        channelId: committed.id,
-        spaceId: committed.spaceId,
-        evaluationTraces: [],
-        pendingCrossSpaceReads: [],
-        connectorActionRequests: [],
-        outline: { entries: [] },
-      });
-      show((current) => replaceChannel(current, committed));
-      s.broadcastChannelUpsert(committed);
-      settled();
-      // The Hub's answer says it exists: the lists take it now, whatever the socket hears.
-      announceCatalogChange({ kind: "structure", spaceId: committed.spaceId });
-      return committed;
-    }, (error: unknown) => {
-      show((current) => current.filter((item) => item.id !== channel.id));
-      s.broadcastChannelDelete(channel.id);
-      if (s.selectedChannelIdRef.current === channel.id) setSelectedChannelId(null);
-      settled();
-      throw error;
-    });
-    s.channelCreationsRef.current.set(channel.id, created);
-    s.setCreatingChannelIds((current) => new Set(current).add(channel.id));
+    show((current) => current.some((item) => item.id === channel.id)
+      ? current
+      : replaceChannel(current, channel));
+    const createOrRecover = (attemptToken: string): Promise<ChannelSnapshot> => {
+      const active = s.channelCreationsRef.current.get(channel.id);
+      if (active) return active;
+      const created = createConversation({ ...request, token: attemptToken, requestKey }).catch(async (error: unknown) => {
+        const result = await fetchChannelCatalogResolve({
+          token: attemptToken,
+          spaceId: channel.spaceId,
+          channelIds: [channel.id],
+          includeParticipants: false,
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => null);
+        const confirmed = result?.channels.find((item) => item.id === channel.id);
+        if (confirmed) return confirmed;
+        if (result && isPermanentOutboxRefusal(error)) {
+          // The owning catalog also says the rejected create does not exist.
+          // Clear this tab's unconfirmed placeholder without emitting a deletion.
+          retryChannelCreateRef.current.delete(channel.id);
+          pendingEmbedChannelCreateRef.current.delete(channel.id);
+          show((current) => current.filter((item) => item.id !== channel.id));
+          if (s.selectedChannelIdRef.current === channel.id) setSelectedChannelId(null);
+          releaseCreatingChannel();
+        }
+        throw error;
+      }).then((committed) => {
+        // A create receipt confirms existence. History could already have arrived
+        // if the create was recovered, so only seed an actually empty Channel.
+        if (committed.historyHeadSequence === 0 && !s.historyBook.has(committed.id)) {
+          s.historyBook.set(committed.id, [], false);
+          recordHistoryTailBase(committed.id);
+          applyChannelOpenBundleToCaches(queryClient, userId, {
+            channelId: committed.id,
+            spaceId: committed.spaceId,
+            evaluationTraces: [],
+            pendingCrossSpaceReads: [],
+            connectorActionRequests: [],
+            outline: { entries: [] },
+          });
+        }
+        s.noteAuthoritativeHistoryHead(committed.id, committed.historyHeadSequence ?? 0);
+        show((current) => replaceChannel(current, committed));
+        s.broadcastChannelUpsert(committed);
+        retryChannelCreateRef.current.delete(channel.id);
+        pendingEmbedChannelCreateRef.current.delete(channel.id);
+        releaseCreatingChannel();
+        announceCatalogChange({ kind: "structure", spaceId: committed.spaceId });
+        return committed;
+      }).finally(() => s.channelCreationsRef.current.delete(channel.id));
+      s.channelCreationsRef.current.set(channel.id, created);
+      s.setCreatingChannelIds((current) => new Set(current).add(channel.id));
+      return created;
+    };
+    retryChannelCreateRef.current.set(channel.id, createOrRecover);
+    const created = createOrRecover(token);
     return { channel, created };
   }
 
@@ -2164,12 +2186,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       mode,
       ...(isExtensionCompanion() ? { metadata: { createdBy: "chrome-extension" } } : {}),
     });
-    created.catch((error: unknown) => failed?.(error));
+    created.catch((error: unknown) => {
+      if (!retryChannelCreateRef.current.has(channel.id)) failed?.(error);
+    });
     return channel;
   }
 
   function activateCreatedConversation(channel: ChannelSnapshot) {
-    setChannels((current) => replaceChannel(current, channel));
+    setChannels((current) => current.some((item) => item.id === channel.id)
+      ? current
+      : replaceChannel(current, channel));
     setComposingConversation(false);
     setPendingExplicitSpaceId(channel.spaceId);
     setWorkingSpaceId(channel.spaceId);
@@ -2193,7 +2219,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     options?: { clientMessageId?: string; deferChannelSwitch?: boolean; silentPending?: boolean },
   ) {
     if (!s.token) throw new UserFacingProblem("Sign in again to send");
-    setChannels((current) => replaceChannel(current, channel));
     if (!options?.deferChannelSwitch) {
       activateCreatedConversation(channel);
     }
@@ -3161,12 +3186,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     try {
       // Channel creation and in-flight uploads finish in parallel so Send never waits sequentially.
       const [, settledAttachments] = await Promise.all([
-        s.channelCreationsRef.current.get(channelId),
+        s.channelCreationsRef.current.get(channelId)
+          ?? retryChannelCreateRef.current.get(channelId)?.(token),
         uploads?.length ? settleSentUploads(attachments, uploads) : Promise.resolve(attachments),
       ]);
       // Gone while its files uploaded: nothing is left to send. A message
       // that waited on no uploads was added this turn, before the list the ref mirrors has rendered it.
-      if (uploads?.length &&
+      if (!options?.silentPending && uploads?.length &&
           !s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
       if (uploads?.length) {
         attachments = settledAttachments;
