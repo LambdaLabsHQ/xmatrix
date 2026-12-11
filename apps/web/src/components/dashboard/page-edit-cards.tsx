@@ -145,7 +145,8 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const latestRevision = useMemo(() => (revisions.length ? Math.max(...revisions) : 0), [revisions]);
   const read = useQueries({
     queries: revisions.map((revision) => ({
-      // Shared with the conversation's page cards: cache the complete document, and derive its body below.
+      // Caches the complete `PageDocument` for edit cards and Frame-0 page opening; kept distinct from
+      // `"page-document-revision-body"` which caches markdown `string` bodies only.
       queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-document-revision",
         [spaceId, edit.pageId, revision]),
       enabled: revision > 0, staleTime: Infinity, retry: false,

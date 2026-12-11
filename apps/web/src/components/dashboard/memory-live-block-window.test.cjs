@@ -248,3 +248,32 @@ test("createMemorySliceSaveQueue serializes concurrent saves, coalesces intermed
   assert.equal(maxConcurrent, 1, "saves must never overlap");
   assert.equal(queue.busy, false);
 });
+
+test("page revision React Query keys never collide between PageDocument objects and markdown string bodies (XMATRIX-WEB-1G)", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const webRoot = path.resolve(__dirname, "..", "..");
+
+  const bodyCallers = [
+    path.join(webRoot, "components/pages/page-recent-changes.tsx"),
+    path.join(webRoot, "components/pages/page-history.tsx"),
+    path.join(webRoot, "components/dashboard/memory-live-block-window.tsx"),
+  ];
+  for (const file of bodyCallers) {
+    const src = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      src,
+      /xmatrixQueryKeys\.domain\([^;]*["']page-document-revision["']/u,
+      `${path.relative(webRoot, file)} must not share the "page-document-revision" PageDocument key with string bodies`,
+    );
+  }
+
+  const recentChangesSrc = fs.readFileSync(path.join(webRoot, "components/pages/page-recent-changes.tsx"), "utf8");
+  const historySrc = fs.readFileSync(path.join(webRoot, "components/pages/page-history.tsx"), "utf8");
+  const windowSrc = fs.readFileSync(path.join(webRoot, "components/dashboard/memory-live-block-window.tsx"), "utf8");
+
+  assert.match(recentChangesSrc, /"page-document-revision-body"/u);
+  assert.match(historySrc, /"page-document-revision-body"/u);
+  assert.match(windowSrc, /pageRecentDiffBaselinePrefetchOptions\(/u);
+  assert.match(windowSrc, /typeof previousPageQuery\.data === "string"/u);
+});
