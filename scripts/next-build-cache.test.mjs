@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -75,6 +75,40 @@ test("the Next build cache is carried per runner only in CI", () => {
   assert.equal(nextBuildCacheDir({ RUNNER_NAME: "local-linux-x64-2" }, "/home/u"), null, "developers keep their own .next");
   assert.equal(nextBuildCacheDir({ CI: "true", RUNNER_NAME: "../escape" }, "/home/u"), null);
   assert.equal(nextBuildCacheDir({ XMATRIX_NEXT_CACHE_DIR: "/tmp/explicit" }, "/home/u"), "/tmp/explicit");
+  assert.equal(
+    nextBuildCacheDir({ XMATRIX_NEXT_CACHE_DIR: "~/.cache/xmatrix/next-cache/prod" }, "/home/u"),
+    "/home/u/.cache/xmatrix/next-cache/prod",
+  );
+  assert.throws(
+    () => nextBuildCacheDir({ XMATRIX_NEXT_CACHE_DIR: "/.cache/xmatrix/next-cache/prod" }, "/home/u"),
+    /Refusing root-relative XMATRIX_NEXT_CACHE_DIR/u,
+    "reject broken empty-env.HOME expansion to filesystem root",
+  );
+});
+
+test("GitHub workflows and actions never expand empty env.HOME inside ${{ ... }} expressions", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const files = [];
+  const workflowsDir = path.join(repoRoot, ".github", "workflows");
+  for (const name of readdirSync(workflowsDir)) {
+    if (name.endsWith(".yml") || name.endsWith(".yaml")) files.push(path.join(workflowsDir, name));
+  }
+  const actionsDir = path.join(repoRoot, ".github", "actions");
+  for (const entry of readdirSync(actionsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const actionFile = path.join(actionsDir, entry.name, "action.yml");
+    if (existsSync(actionFile)) files.push(actionFile);
+  }
+  assert.ok(files.length > 0, "must scan workflow/action files");
+  for (const file of files) {
+    const content = readFileSync(file, "utf8");
+    const matches = content.match(/\$\{\{[^}]*\benv\.HOME\b[^}]*\}\}/gu);
+    assert.equal(
+      matches,
+      null,
+      `${path.relative(repoRoot, file)} must not reference env.HOME inside GitHub Actions expressions (env.HOME is empty there; expand $HOME in bash instead)`,
+    );
+  }
 });
 
 test("the cache moves in before the build and back out after it, pass or fail", () => {

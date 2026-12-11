@@ -43,14 +43,23 @@ process.exit(Number(process.env.BUILD_STATUS));
 const device = (name, udid) => ({ name, udid, isAvailable: true });
 const compatible = { "com.apple.CoreSimulator.SimRuntime.iOS-26-4": [device("iPhone 16", "installed-iphone")] };
 
-test("release gate tests an installed iOS 26 iPhone even when the latest SDK has no runtime", (t) => {
-  const result = runGate(t, {
-    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [device("iPhone 18 Pro", "wrong-ios")],
+test("release gate selects the newest installed iOS 26+ iPhone and falls back across runtimes", (t) => {
+  const newest = runGate(t, {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [device("iPhone 18 Pro", "ios-27-iphone")],
     "com.apple.CoreSimulator.SimRuntime.iOS-26-6": [device("iPad Pro", "not-an-iphone")],
     ...compatible,
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.args, ["-project", "apps/ios/xMatrix.xcodeproj", "-scheme", "xMatrix",
+  assert.equal(newest.status, 0, newest.stderr);
+  assert.deepEqual(newest.args, ["-project", "apps/ios/xMatrix.xcodeproj", "-scheme", "xMatrix",
+    "-destination", "platform=iOS Simulator,id=ios-27-iphone", "CODE_SIGNING_ALLOWED=NO", "test"]);
+
+  const fallback = runGate(t, {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [device("iPad Air", "not-an-iphone")],
+    "com.apple.CoreSimulator.SimRuntime.iOS-26-6": [],
+    ...compatible,
+  });
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.deepEqual(fallback.args, ["-project", "apps/ios/xMatrix.xcodeproj", "-scheme", "xMatrix",
     "-destination", "platform=iOS Simulator,id=installed-iphone", "CODE_SIGNING_ALLOWED=NO", "test"]);
 });
 
@@ -58,7 +67,7 @@ test("release simulator gate fails closed without a compatible iPhone and propag
   const missing = runGate(t, { "com.apple.CoreSimulator.SimRuntime.iOS-25-0": [device("iPhone 16", "old-ios")] });
   assert.notEqual(missing.status, 0);
   assert.equal(missing.args, null);
-  assert.match(missing.stderr, /No iPhone simulator on an iOS 26 runtime/u);
+  assert.match(missing.stderr, /No iPhone simulator on an iOS 26\+ runtime/u);
   assert.equal(runGate(t, compatible, 65).status, 65);
 });
 

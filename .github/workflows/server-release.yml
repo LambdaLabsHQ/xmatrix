@@ -824,10 +824,14 @@ jobs:
       - name: Build production Web inline fallback
         if: steps.handoff.outputs.hit != 'true'
         env:
-          XMATRIX_NEXT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/.cache/xmatrix/next-cache/prod', env.HOME) || '' }}
           XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
           XMATRIX_NEXT_BUILD_SKIP_CHECKS: ${{ steps.inline-web-check-ledger.outputs.hit == 'true' && '1' || '' }}
-        run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            export XMATRIX_NEXT_CACHE_DIR="$HOME/.cache/xmatrix/next-cache/prod"
+          fi
+          node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
 
       - name: Upload browser source maps for inline fallback
         if: steps.handoff.outputs.hit != 'true'
@@ -1006,6 +1010,48 @@ jobs:
           persist-credentials: false
 
       - *clear_server_proxy
+
+      - name: Check prebuilt beta Web bundle in R2
+        id: web-prebuild
+        if: runner.environment == 'github-hosted' && contains(format(',{0},', inputs.release_scope), ',web,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.SENTRY_DSN_WEB }}
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          content_key="$(node scripts/web-release-handoff.mjs content-key beta HEAD)"
+          directory="$RUNNER_TEMP/server-beta-web-precheck"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/web-content/beta/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/web-release-handoff.mjs verify-content "$directory" beta "$content_key"; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "XMATRIX_SERVER_BETA_WEB_HANDOFF_DIR=$directory" >> "$GITHUB_ENV"
+            echo "::notice::Pre-fetched verified beta Web content bundle from R2 ($content_key)"
+          else
+            rm -rf "$directory"
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/prod" >> "$GITHUB_ENV"
+            echo "::notice::Prebuilt beta Web bundle not in R2 yet ($content_key); restoring Next.js cache for inline build"
+          fi
+
+      - name: Restore production Next.js build cache for inline fallback
+        if: >-
+          runner.environment == 'github-hosted' &&
+          contains(format(',{0},', inputs.release_scope), ',web,') &&
+          steps.web-prebuild.outputs.hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-beta-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            next-cache-prod-beta-${{ hashFiles('pnpm-lock.yaml') }}-
 
       - uses: ./.github/actions/setup-pnpm-node
         with:

@@ -200,7 +200,7 @@ jobs:
   ios:
     needs: plan
     if: contains(format(',{0},', needs.plan.outputs.scope), ',ios,')
-    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-macos-release"]') || 'macos-26' }}
+    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-macos-release"]') || (github.run_attempt > 1 && 'macos-26' || 'xcode-27') }}
     timeout-minutes: 30
     permissions:
       contents: read
