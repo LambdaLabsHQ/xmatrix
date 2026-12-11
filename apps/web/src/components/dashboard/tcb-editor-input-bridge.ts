@@ -797,6 +797,8 @@ export interface DomEnvelopeController {
   readonly confirmOrphanedPendingCommitted: (confirmedRecoveryOpIds: readonly string[]) => void;
   /** Reconcile hydrated unconfirmed entries against the server's authoritative settled `recoveryOpId` set. */
   readonly reconcileSettledRecoveryOpIds: (settledRecoveryOpIds: readonly string[]) => void;
+  /** Explicit user-initiated unlock when server opId verification is not yet connected (never called automatically). */
+  readonly unlockUnverifiedOrphanedPending: (txTokenOrEntryId: number | string) => boolean;
   readonly discardOrphanedPending: (txTokenOrEntryId: number | string) => boolean;
   readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
@@ -1438,6 +1440,15 @@ export function attachTcbDomInputEnvelope(
     },
     reconcileSettledRecoveryOpIds(settledRecoveryOpIds: readonly string[]) {
       reconcileSettledOpIdsInternal(settledRecoveryOpIds);
+    },
+    unlockUnverifiedOrphanedPending(txTokenOrEntryId: number | string): boolean {
+      const idx = findOrphanedIndex(txTokenOrEntryId);
+      if (idx === -1) return false;
+      const entry = orphanedPendingQueue[idx];
+      if (!entry || entry.state === "pending") return false;
+      liveReinsertSpans.delete(entry.recoveryOpId);
+      putDurableEntry({ ...entry, state: "pending" });
+      return true;
     },
     discardOrphanedPending(txTokenOrEntryId: number | string): boolean {
       const idx = findOrphanedIndex(txTokenOrEntryId);

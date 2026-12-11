@@ -2083,9 +2083,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(opening?.body ?? wireBody, opening?.attachments ?? attachments);
-          const confirmedOpIds = opening?.settledRecoveryOpIds ?? commitRecoveryOpIds;
-          if (confirmedOpIds.length > 0) {
-            tcbDomEnvelope?.confirmOrphanedPendingCommitted(confirmedOpIds);
+          // Fail-closed (#93): ONLY clear preserved conflict drafts when the server
+          // receipt explicitly returns authoritative `settledRecoveryOpIds` (NEVER
+          // substitute client-side `commitRecoveryOpIds` on a plain receipt!).
+          if (opening?.settledRecoveryOpIds && opening.settledRecoveryOpIds.length > 0) {
+            tcbDomEnvelope?.confirmOrphanedPendingCommitted(opening.settledRecoveryOpIds);
           }
           if (notifyAgents) {
             lastNotifiedServerBody = lastConfirmedServerBody;
@@ -3812,12 +3814,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               && baselineMarkdown.trim() === currentMd.trim();
             if (!isStaleCommitNotice) {
               lastConfirmedServerBody = event.body;
-              if (event.body.trim() === currentMd.trim()) {
-                const liveOpIds = tcbDomEnvelope?.collectActiveRecoveryOpIds() ?? [];
-                if (liveOpIds.length > 0) {
-                  tcbDomEnvelope?.confirmOrphanedPendingCommitted(liveOpIds);
-                }
-              }
               if (!hasUserDocChange) {
                 const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
                 const stalePauseAck = alreadyLandedAll && pendingBlockCommands(event.body, currentMd).length > 0;
@@ -4312,57 +4308,81 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               本地存储写入失败：以下文字尚未落盘，关闭页面将会丢失，请先复制或插入并等待保存确认。
             </div>
           )}
-          {orphanedPending.map((entry) => (
-            <div key={entry.entryId} className="flex flex-wrap items-center justify-between gap-2">
-              <span className="truncate">
-                {entry.state === "awaiting_server_verification"
-                  ? `已提交待核对服务端落盘状态（操作 ${entry.recoveryOpId.slice(0, 8)}）：「${entry.text}」`
-                  : entry.state === "inserting_unconfirmed"
-                    ? `已插入待服务端保存确认：「${entry.text}」`
-                    : entry.storageStatus === "unpersisted_storage_failed"
-                      ? `原选区已被修改（未写入本地存储）：「${entry.text}」`
-                      : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
-              </span>
-              <span className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  data-tcb-orphaned-action="insert"
-                  disabled={entry.state !== "pending"}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    const currentView = viewRef.current;
-                    if (!currentView || currentView.isDestroyed) return;
-                    const caretFlat = flatTextOffsetOfProseMirrorPos(
-                      currentView.state.doc,
-                      currentView.state.selection.from,
-                    );
-                    if (tcbDomEnvelopeRef.current?.resolveOrphanedPendingInsert(entry.entryId, caretFlat, caretFlat)) {
-                      scheduleAutoCommitRef.current?.();
-                      currentView.focus();
-                    }
-                  }}
-                  className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-50"
-                >
-                  {entry.state === "awaiting_server_verification"
-                    ? "等待服务端核对…"
-                    : entry.state === "inserting_unconfirmed"
-                      ? "等待保存确认…"
-                      : "插入到光标处"}
-                </button>
-                <button
-                  type="button"
-                  data-tcb-orphaned-action="discard"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    tcbDomEnvelopeRef.current?.discardOrphanedPending(entry.entryId);
-                  }}
-                  className="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                >
-                  放弃
-                </button>
-              </span>
-            </div>
-          ))}
+          {orphanedPending.map((entry) => {
+            const hasServerOpQuery = Boolean(props.querySettledRecoveryOpIds || props.settledRecoveryOpIds !== undefined);
+            const isUnconfirmed = entry.state !== "pending";
+            return (
+              <div key={entry.entryId} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="truncate">
+                  {isUnconfirmed && !hasServerOpQuery
+                    ? `已插入正文（操作 ${entry.recoveryOpId.slice(0, 8)}），当前服务端未返回逐条操作确认，原稿继续保留直至你确认：「${entry.text}」`
+                    : entry.state === "awaiting_server_verification"
+                      ? `已提交待核对服务端落盘状态（操作 ${entry.recoveryOpId.slice(0, 8)}）：「${entry.text}」`
+                      : entry.state === "inserting_unconfirmed"
+                        ? `已插入待服务端逐条确认（操作 ${entry.recoveryOpId.slice(0, 8)}）：「${entry.text}」`
+                        : entry.storageStatus === "unpersisted_storage_failed"
+                          ? `原选区已被修改（未写入本地存储）：「${entry.text}」`
+                          : `原选区已被协同修改，保留待放置输入：「${entry.text}」`}
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {entry.state === "pending" ? (
+                    <button
+                      type="button"
+                      data-tcb-orphaned-action="insert"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        const currentView = viewRef.current;
+                        if (!currentView || currentView.isDestroyed) return;
+                        const caretFlat = flatTextOffsetOfProseMirrorPos(
+                          currentView.state.doc,
+                          currentView.state.selection.from,
+                        );
+                        if (tcbDomEnvelopeRef.current?.resolveOrphanedPendingInsert(entry.entryId, caretFlat, caretFlat)) {
+                          scheduleAutoCommitRef.current?.();
+                          currentView.focus();
+                        }
+                      }}
+                      className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90"
+                    >
+                      插入到光标处
+                    </button>
+                  ) : !hasServerOpQuery ? (
+                    <button
+                      type="button"
+                      data-tcb-orphaned-action="unlock"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        tcbDomEnvelopeRef.current?.unlockUnverifiedOrphanedPending(entry.entryId);
+                      }}
+                      className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-muted/60"
+                    >
+                      确认未保存，解锁重插
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-tcb-orphaned-action="insert"
+                      disabled
+                      className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background opacity-50"
+                    >
+                      {entry.state === "awaiting_server_verification" ? "等待服务端核对…" : "等待保存确认…"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-tcb-orphaned-action="discard"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      tcbDomEnvelopeRef.current?.discardOrphanedPending(entry.entryId);
+                    }}
+                    className="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                  >
+                    {isUnconfirmed ? "确认已保存并移除" : "放弃"}
+                  </button>
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
       {commitError && (

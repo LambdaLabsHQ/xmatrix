@@ -1476,6 +1476,33 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(winUndo.ctrl.getOrphanedPending()[0].state, "pending");
     winUndo.ctrl.destroy();
 
+    // 3b. Explicit user unlock (#93): when server opId verification is not wired yet, entry stays
+    //     locked on reopen until user explicitly unlocks or confirms discard (never cleared on plain receipt!).
+    const liveEditorSrc = fs.readFileSync(
+      path.join(rootDir, "apps/web/src/components/dashboard/live-block-editor.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      !liveEditorSrc.includes("opening?.settledRecoveryOpIds ?? commitRecoveryOpIds"),
+      "plain HTTP receipt lacking server settledRecoveryOpIds must NEVER fall back to client commitRecoveryOpIds",
+    );
+    const manualScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-manual" };
+    const winManual1 = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(manualScope),
+    });
+    triggerConflict(winManual1, "手核稿");
+    const mEntry = winManual1.ctrl.getOrphanedPending()[0];
+    assert.equal(winManual1.ctrl.resolveOrphanedPendingInsert(mEntry.entryId, 2, 2), true);
+    winManual1.ctrl.destroy();
+    const winManual2 = createPmEnvelopeHarness("abef", 2, 2, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(manualScope),
+    });
+    assert.equal(winManual2.ctrl.getOrphanedPending()[0].state, "awaiting_server_verification");
+    assert.equal(winManual2.ctrl.resolveOrphanedPendingInsert(mEntry.entryId, 2, 2), false);
+    assert.equal(winManual2.ctrl.unlockUnverifiedOrphanedPending(mEntry.entryId), true);
+    assert.equal(winManual2.ctrl.getOrphanedPending()[0].state, "pending");
+    winManual2.ctrl.destroy();
+
     // 4. Injected localStorage write failure (#86-3): MUST surface failure to UI instead of claiming saved!
     failWrites = true;
     const storageErrors = [];
