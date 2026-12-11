@@ -34,6 +34,7 @@ const GOOGLE_GRANTS: Record<string, { scope: string; name: string }> = {
   google: { scope: "https://www.googleapis.com/auth/drive.file", name: "per-file" },
   googlesearchconsole: { scope: "https://www.googleapis.com/auth/webmasters", name: "Search Console" },
   googleadsense: { scope: "https://www.googleapis.com/auth/adsense.readonly", name: "AdSense" },
+  googleadmob: { scope: "https://www.googleapis.com/auth/admob.readonly", name: "AdMob" },
   googlecalendar: { scope: "https://www.googleapis.com/auth/calendar.events", name: "Google Calendar" },
   googleanalytics: { scope: "https://www.googleapis.com/auth/analytics.readonly", name: "Google Analytics" },
   googleads: { scope: "https://www.googleapis.com/auth/adwords", name: "Google Ads" },
@@ -54,7 +55,7 @@ export function grantFieldsForgottenOnDisconnect(providerId: string): Record<str
 }
 
 /* Providers that sign in with another provider's company OAuth client. */
-const SHARED_OAUTH_CLIENTS: Record<string, string> = { googlecalendar: "google", googlesearchconsole: "google", googleadsense: "google", googleanalytics: "google", googleads: "google", googlebusinessprofile: "google", gcp: "google", googleplay: "google" };
+const SHARED_OAUTH_CLIENTS: Record<string, string> = { googlecalendar: "google", googlesearchconsole: "google", googleadsense: "google", googleadmob: "google", googleanalytics: "google", googleads: "google", googlebusinessprofile: "google", gcp: "google", googleplay: "google" };
 
 /** Whether this Hub requests Google Play's Cloud Storage read scope (`devstorage.read_only`) on OAuth connect. */
 export function googlePlayStorageScopeEnabled(env?: Env): boolean {
