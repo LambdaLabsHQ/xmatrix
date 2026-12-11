@@ -5,12 +5,12 @@ import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
   formatChannelDocumentHash,
-  unifiedSharePath,
   type ChannelAttachment,
   type LiveChannel,
 } from "@xmatrix/protocol";
-import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
+import { appAddressOrigin } from "@/lib/app-address";
 import { UserFacingProblem } from "@/lib/user-facing-error";
+import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
@@ -216,11 +216,11 @@ export function useChannelInlineComments(options: {
 
   const promoteThreadToChannel = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
     if (!channel?.id || !onPromoteCommentToChannel) return;
-    const hash = formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId });
-    const sourceMessageUrl = channel.publicId
-      ? `${siteAddressOrigin()}${unifiedSharePath("channel", { publicId: channel.publicId, published: false })}${hash}`
+    const share = effectiveChannelShareState(channel);
+    const sourceMessageUrl = share.publicId
+      ? absoluteChannelDocumentUrl(channel, [], { kind: "block", blockId: thread.targetMessageId })
       : channel.spaceId
-        ? `${appAddressOrigin()}/app/${channel.spaceId}/channels/${channel.id}${hash}`
+        ? `${appAddressOrigin()}/app/${channel.spaceId}/channels/${channel.id}${formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId })}`
         : undefined;
     const openingBody = formatPromotedCommentOpeningMessage({
       quote: thread.quote,

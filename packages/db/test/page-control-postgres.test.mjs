@@ -2002,6 +2002,27 @@ integration("pages: bare-ID public_slug locking preserves CJK, cleared, and lega
     const treeBeforeRead = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
       .pages.find((p) => p.pageId === legacyUnopened.pageId);
     assert.ok(treeBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(treeBeforeRead.publicId));
+
+    // 8) Guest opening a shared parent before any member reads/lists still receives short IDs for legacy children.
+    const { page: guestParent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Guest Parent", body: "# Guest Parent\n\nRoot.\n",
+    });
+    const { page: guestLegacyChild } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: guestParent.pageId,
+      title: "Guest Legacy Child", body: "# Guest Legacy Child\n\nDetails.\n",
+    });
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, guestLegacyChild.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, guestLegacyChild.pageId]);
+    await pages.addGuests({
+      requestId: r(), spaceId: ids.space, pageId: guestParent.pageId, principal: owner, emails: ["first-guest@example.com"],
+    });
+    const guestView = await pages.sharedReadByPublicId({
+      requestId: r(), publicId: guestParent.publicId, userId: "guest-user-1", email: "first-guest@example.com",
+    });
+    const childEntry = guestView.page.children.find((item) => item.pageId === guestLegacyChild.pageId);
+    assert.ok(childEntry?.publicId && /^[a-z0-9]{12}$/u.test(childEntry.publicId));
   } finally {
     await cleanup(client, ids);
     await client.end();

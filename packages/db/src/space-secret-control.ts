@@ -10,6 +10,7 @@ import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
 import { inActiveSpace } from "./page-control.js";
 import { PostgresChannelSpaceDirectory } from "./placement.js";
+import { PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 import { decryptSpaceSecretValue, encryptSpaceSecretValue, secretHmac } from "./secret-value-control.js";
 
 const SECRET_READ_PAGE_ROWS = 128;
@@ -446,7 +447,7 @@ export class PostgresSpaceSecretRepository {
       }
       const canAdopt = SECRET_ADMINS.includes(memberRole);
       const rows = await tx.query({ name: "space_secret_admission_policy_read_v2", text: `SELECT sap.page_id,
-        p.public_id AS page_public_id, sap.library_name, sap.source_text, sap.source_sha256,
+        p.page_id AS existing_page_id, p.public_id AS page_public_id, sap.library_name, sap.source_text, sap.source_sha256,
         sap.adopted_by_user_id, sap.adopted_at
         FROM data.space_admission_policies sap
         LEFT JOIN data.pages p ON p.space_id=sap.space_id AND p.page_id=sap.page_id
@@ -454,7 +455,34 @@ export class PostgresSpaceSecretRepository {
       values: [input.spaceId], maxRows: 1 });
       if (!rows[0]) return { canAdopt };
       const policy = admissionPolicy(rows[0]);
-      return { policy: canAdopt ? policy : { ...policy, sourceText: "" }, canAdopt };
+      const needsPublicId = Boolean(rows[0].existing_page_id) && !policy.pagePublicId;
+      return { policy: canAdopt ? policy : { ...policy, sourceText: "" }, canAdopt, needsPublicId };
+    }).then(async (res) => {
+      if (!("needsPublicId" in res) || !res.needsPublicId || !res.policy || typeof this.database?.transaction !== "function") {
+        return { ...(res.policy ? { policy: res.policy } : {}), canAdopt: res.canAdopt };
+      }
+      try {
+        const requestId = crypto.randomUUID();
+        const routes = new PostgresPublicShareRouteDirectory(this.database);
+        const minted = await routes.ensureRoute(
+          { requestId, operation: "space-secret.admission-policy.page-public-id" },
+          { kind: "page", spaceId: input.spaceId, targetId: res.policy.pageId },
+        );
+        const persisted = await this.inSpace(input.spaceId, "space-secret.admission-policy.persist-public-id", async (tx) => {
+          const updated = await tx.query<QueryResultRow & { public_id: string | null }>({
+            name: "space_secret_admission_page_public_id_v1",
+            text: `UPDATE data.pages SET public_id = COALESCE(public_id, $3)
+              WHERE space_id = $1 AND page_id = $2
+              RETURNING public_id`,
+            values: [input.spaceId, res.policy!.pageId, minted],
+            maxRows: 1,
+          });
+          return updated[0]?.public_id ?? minted;
+        });
+        return { policy: { ...res.policy, pagePublicId: persisted }, canAdopt: res.canAdopt };
+      } catch {
+        return { policy: res.policy, canAdopt: res.canAdopt };
+      }
     });
   }
 

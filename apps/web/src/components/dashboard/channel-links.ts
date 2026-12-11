@@ -29,20 +29,56 @@ export function channelDocumentPath(
   return address ? `${base}${formatChannelDocumentHash(address)}` : base;
 }
 
+type ChannelShareOverlay = {
+  readonly publicId?: string | null;
+  readonly publicSlug?: string | null;
+  readonly published?: boolean;
+  readonly mode?: "open" | "closed";
+};
+
+const channelShareOverlay = new Map<string, ChannelShareOverlay>();
+
+/**
+ * Records fresh publication/slug/id state returned by `FlowShareDialog` so menu, outline,
+ * inline-comment, and cross-channel origin links immediately match the Share panel before the
+ * next channel catalog refresh arrives.
+ */
+export function syncChannelShareSnapshot(channelId: string, state: ChannelShareOverlay): void {
+  if (!channelId) return;
+  channelShareOverlay.set(channelId, state);
+}
+
+export function effectiveChannelShareState(channel: ChannelSnapshot): {
+  readonly publicId: string | null;
+  readonly publicSlug: string | null;
+  readonly published: boolean;
+} {
+  const overlay = channelShareOverlay.get(channel.id);
+  const publicId = overlay?.publicId ?? channel.publicId ?? null;
+  const publicSlug = overlay && overlay.publicSlug !== undefined
+    ? overlay.publicSlug
+    : (channel.publicSlug ?? null);
+  const mode = overlay?.mode ?? channel.mode;
+  const published = Boolean(overlay && overlay.published !== undefined ? overlay.published : channel.published)
+    && mode === "open";
+  return { publicId, publicSlug, published };
+}
+
 export function absoluteChannelDocumentUrl(
   channel: ChannelSnapshot,
   spaces: SerializedSpace[],
   address?: ChannelDocumentFragment,
   origin?: string,
 ): string {
-  if (channel.publicId) {
+  const share = effectiveChannelShareState(channel);
+  if (share.publicId) {
     const hash = address ? formatChannelDocumentHash(address) : "";
     return new URL(
       `${unifiedSharePath("channel", {
-        publicId: channel.publicId,
-        publicSlug: channel.publicSlug ?? null,
+        publicId: share.publicId,
+        publicSlug: share.publicSlug,
         title: channel.name,
-        published: Boolean(channel.published) && channel.mode === "open",
+        published: share.published,
       })}${hash}`,
       origin ?? siteAddressOrigin(),
     ).toString();
@@ -55,13 +91,14 @@ export function absoluteChannelUrl(
   spaces: SerializedSpace[],
   origin?: string,
 ): string {
-  if (channel.publicId) {
+  const share = effectiveChannelShareState(channel);
+  if (share.publicId) {
     return new URL(
       unifiedSharePath("channel", {
-        publicId: channel.publicId,
-        publicSlug: channel.publicSlug ?? null,
+        publicId: share.publicId,
+        publicSlug: share.publicSlug,
         title: channel.name,
-        published: Boolean(channel.published) && channel.mode === "open",
+        published: share.published,
       }),
       origin ?? siteAddressOrigin(),
     ).toString();

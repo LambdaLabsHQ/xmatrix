@@ -151,7 +151,15 @@ export async function publishPreReviewVerdict(env: Env, input: {
   const channel = await getChannel(env, { channelId: input.channelId, principal }).catch(() => {
     throw new PreReviewError("channel_not_found", 404, "This conversation was not found");
   });
-  const record = channel.channel as { spaceId?: string; metadata?: unknown; publicId?: string | null };
+  const record = channel.channel as {
+    spaceId?: string;
+    name?: string;
+    mode?: string;
+    metadata?: unknown;
+    publicId?: string | null;
+    publicSlug?: string | null;
+    published?: boolean;
+  };
   const pull = reviewedPullRequest(record.metadata);
   if (!pull || !record.spaceId) {
     throw new PreReviewError("not_a_review_conversation", 409, "This conversation is not a pull request's review");
@@ -167,7 +175,12 @@ export async function publishPreReviewVerdict(env: Env, input: {
       "the new head gets its own review");
   }
   const link = record.publicId
-    ? `${shareSiteOrigin(env)}${unifiedSharePath("channel", { publicId: record.publicId, published: false })}`
+    ? `${shareSiteOrigin(env)}${unifiedSharePath("channel", {
+        publicId: record.publicId,
+        publicSlug: record.publicSlug ?? null,
+        title: record.name ?? null,
+        published: Boolean(record.published) && record.mode === "open",
+      })}`
     : `${appOrigin(env)}/app?channel=${encodeURIComponent(input.channelId)}`;
   await publishGitHubCheckRun(env, connection, pull, {
     name: PRE_REVIEW_CHECK_NAME, headSha, detailsUrl: link,

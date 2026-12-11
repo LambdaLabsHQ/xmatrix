@@ -1829,6 +1829,7 @@ function PagesView({
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
                     publicId={resolvedPagePublicId} publicSlug={resolvedPagePublicSlug}
                     published={resolvedPagePublished}
+                    loadingPublicId={document.isPending && !resolvedPagePublicId}
                     onChanged={invalidateTree} />
                 )} />
               <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>

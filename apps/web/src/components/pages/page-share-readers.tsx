@@ -22,7 +22,7 @@ import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
  * or admin changes each audience in place; everyone else sees where the page stands and copies the link.
  */
 export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
-  publicId, publicSlug, published, onChanged }: {
+  publicId, publicSlug, published, loadingPublicId = false, onChanged }: {
   userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
   admin: boolean;
@@ -36,6 +36,8 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   /** Optional custom ASCII slug chosen by an admin (`""` locks bare `publicId`). */
   publicSlug?: string | null;
   published: boolean;
+  /** True while the page read is still loading a legacy page's lazily-minted `publicId`. */
+  loadingPublicId?: boolean;
   /** The page tree has changed (restricted, published): read it again. */
   onChanged: () => Promise<void>;
 }) {
@@ -62,16 +64,26 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         })}`
       : pageLink;
   const shareLink = buildPageShareLink(resolvedPublicId, resolvedPublicSlug, resolvedPublished);
-  const waitingForPublicId = admin && !resolvedPublicId && sharing.isPending;
-  const resolveCopyLink = admin && !resolvedPublicId
+  const waitingForPublicId = !resolvedPublicId && (admin ? sharing.isPending : loadingPublicId);
+  const resolveCopyLink = !resolvedPublicId
     ? async () => {
-        const result = await sharing.refetch();
-        if (result.isError) return null;
-        const fresh = result.data;
-        const freshId = fresh?.publicId ?? publicId ?? null;
-        const freshSlug = fresh?.publicSlug !== undefined ? fresh.publicSlug : (publicSlug ?? null);
-        const freshPublished = (fresh?.published ?? published) && !restricted;
-        return buildPageShareLink(freshId, freshSlug, freshPublished);
+        if (admin) {
+          const result = await sharing.refetch();
+          if (result.isError) return null;
+          const fresh = result.data;
+          const freshId = fresh?.publicId ?? publicId ?? null;
+          const freshSlug = fresh?.publicSlug !== undefined ? fresh.publicSlug : (publicSlug ?? null);
+          const freshPublished = (fresh?.published ?? published) && !restricted;
+          return buildPageShareLink(freshId, freshSlug, freshPublished);
+        }
+        try {
+          const { page: loaded } = await pageApi.read(spaceId, pageId, token);
+          if (!loaded.publicId) return null;
+          void onChanged();
+          return buildPageShareLink(loaded.publicId, loaded.publicSlug ?? null, Boolean(loaded.publishedAt));
+        } catch {
+          return null;
+        }
       }
     : undefined;
   const people = members.length;

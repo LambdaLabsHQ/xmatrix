@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Users } from "lucide-react";
 import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
@@ -8,7 +9,7 @@ import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-s
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { absoluteChannelUrl } from "./channel-links";
+import { absoluteChannelUrl, syncChannelShareSnapshot } from "./channel-links";
 
 export interface FlowShareDialogProps {
   readonly open: boolean;
@@ -47,8 +48,23 @@ export function FlowShareDialog({
     queryFn: ({ signal }) => pageApi.channelSharing(channel.id, token, signal).then((result) => result.sharing),
   });
   const state = sharing.data;
+  useEffect(() => {
+    if (!state) return;
+    syncChannelShareSnapshot(channel.id, {
+      publicId: state.publicId ?? null,
+      publicSlug: state.publicSlug ?? null,
+      published: Boolean(state.published),
+      mode: state.mode,
+    });
+  }, [channel.id, state]);
   const settle = (next: ChannelSharingState) => {
     queryClient.setQueryData(queryKey, next);
+    syncChannelShareSnapshot(channel.id, {
+      publicId: next.publicId ?? null,
+      publicSlug: next.publicSlug ?? null,
+      published: Boolean(next.published),
+      mode: next.mode,
+    });
   };
 
   const space = spaces.find((item) => item.id === channel.spaceId);

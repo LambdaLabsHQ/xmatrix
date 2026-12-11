@@ -50,7 +50,7 @@ import {
   type SpacePurgeStep,
 } from "./space-deletion.js";
 import { channelPresentation, channelIdentity, type ChannelPresentationRow } from "./channel-metadata.js";
-import { generatePublicShareId, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
+import { generatePublicShareId, hydrateMissingChannelPublicIds, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 
 const MAX_PAGE = 200;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -2856,43 +2856,14 @@ export class PostgresSpaceControlRepository {
         cursor: rows.length > limit ? page.at(-1)?.channel_id ?? null : null,
       };
     });
-    const missingChannelIds = listed.channels
-      .filter((ch) => !ch.publicId && typeof ch.id === "string")
-      .map((ch) => ch.id as string);
-    if (missingChannelIds.length > 0 && typeof this.database?.transaction === "function") {
-      try {
-        const ensured = await this.publicShareRoutes.ensureRoutes(
-          { requestId, operation: "channel.public_id.ensure_many" },
-          { kind: "channel", spaceId, targetIds: missingChannelIds },
-        );
-        const entries = [...ensured.entries()];
-        if (entries.length > 0) {
-          const persisted = await this.inSpace(requestId, "channel.public_id.persist_batch", spaceId, async (tx) => {
-            return tx.query<QueryResultRow & { channel_id: string; public_id: string | null }>({
-              name: "channel_public_id_persist_batch_v1",
-              text: `UPDATE data.channels AS c
-                SET public_id = COALESCE(c.public_id, v.public_id)
-                FROM unnest($2::text[], $3::text[]) AS v(channel_id, public_id)
-                WHERE c.space_id = $1 AND c.channel_id = v.channel_id
-                RETURNING c.channel_id, c.public_id`,
-              values: [spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
-              maxRows: entries.length,
-            });
-          });
-          const byId = new Map<string, string>(ensured);
-          for (const row of persisted) {
-            if (row.public_id) byId.set(row.channel_id, row.public_id);
-          }
-          for (const ch of listed.channels) {
-            if (!ch.publicId && typeof ch.id === "string") {
-              const assigned = byId.get(ch.id);
-              if (assigned) ch.publicId = assigned;
-            }
-          }
-        }
-      } catch {
-        // Non-fatal fallback when write is unavailable.
-      }
+    if (listed.channels.some((ch) => !ch.publicId) && typeof this.database?.transaction === "function") {
+      const placement = await this.placement(requestId, "channel.public_id.placement", spaceId);
+      await hydrateMissingChannelPublicIds(this.database, this.publicShareRoutes, {
+        requestId,
+        spaceId,
+        channels: listed.channels,
+        placement,
+      });
     }
     return listed;
   }

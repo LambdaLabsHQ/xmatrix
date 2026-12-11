@@ -3118,14 +3118,25 @@ export class PostgresPageRepository {
       };
     });
     const { page, version, childMeta } = snapshot;
-    if (!page.publicId) {
-      page.publicId = await this.ensurePagePublicId(requestId, spaceId, pageId);
-    }
-    const missingChildren = page.children.filter((child) => !child.publicId).slice(0, 20);
-    for (const child of missingChildren) {
-      child.publicId = await this.ensurePagePublicId(requestId, spaceId, child.pageId);
-      const meta = childMeta.find((entry) => entry.pageId === child.pageId);
-      if (meta) meta.publicId = child.publicId;
+    const missingPageIds = [
+      ...(!page.publicId ? [pageId] : []),
+      ...page.children.filter((child) => !child.publicId).map((child) => child.pageId),
+    ];
+    if (missingPageIds.length > 0) {
+      const minted = await this.ensurePagePublicIds(requestId, spaceId, missingPageIds);
+      if (!page.publicId) {
+        page.publicId = minted.get(pageId) ?? await this.ensurePagePublicId(requestId, spaceId, pageId);
+      }
+      for (const child of page.children) {
+        if (!child.publicId) {
+          const assigned = minted.get(child.pageId);
+          if (assigned) {
+            child.publicId = assigned;
+            const meta = childMeta.find((entry) => entry.pageId === child.pageId);
+            if (meta) meta.publicId = assigned;
+          }
+        }
+      }
     }
     const etag = await buildPublicPageEtag({
       publicId: page.publicId ?? null,
@@ -3239,11 +3250,12 @@ export class PostgresPageRepository {
     /** Whether a guest's read is recorded on the share: the page is, a file it shows is not. */
     record?: boolean }):
     Promise<{ page: PublicPage; audience: PageReaderAudience }> {
+    const requestId = bounded(input.requestId, "requestId");
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const userId = bounded(input.userId, "userId");
     const email = guestEmail(input.email);
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.shared.read", spaceId, async (tx) => {
+    const result = await this.inSpace(requestId, "page.shared.read", spaceId, async (tx) => {
       const rows = await readerTree(tx, spaceId);
       const member = (await tx.query<QueryResultRow & { role: Actor["role"] }>({
         name: "page_reader_member_v1",
@@ -3272,6 +3284,28 @@ export class PostgresPageRepository {
       }
       return { page: await readerPage(tx, spaceId, pageId, rows, visible), audience };
     });
+    const missingPageIds = [
+      ...(!result.page.publicId ? [pageId] : []),
+      ...result.page.children.filter((child) => !child.publicId).map((child) => child.pageId),
+    ];
+    if (missingPageIds.length > 0) {
+      try {
+        const minted = await this.ensurePagePublicIds(requestId, spaceId, missingPageIds);
+        if (!result.page.publicId) {
+          const assigned = minted.get(pageId);
+          if (assigned) result.page.publicId = assigned;
+        }
+        for (const child of result.page.children) {
+          if (!child.publicId) {
+            const assigned = minted.get(child.pageId);
+            if (assigned) child.publicId = assigned;
+          }
+        }
+      } catch {
+        // Non-fatal fallback when write is unavailable.
+      }
+    }
+    return result;
   }
 
   async sharedReadByPublicId(input: {

@@ -1,12 +1,10 @@
 import {
   crossChannelReplyRelay,
   formatChannelDocumentHash,
-  unifiedSharePath,
   type ChannelMessage,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
-import { siteAddressOrigin } from "../../lib/app-address";
-import { channelAppPath, channelTitle } from "./channel-links";
+import { absoluteChannelDocumentUrl, channelAppPath, channelTitle, effectiveChannelShareState } from "./channel-links";
 
 /**
  * Where a cross-Channel message came from (docs/design/evolving-system-zh.md §5).
@@ -56,15 +54,20 @@ export function messageLinkOrigin(
     ? channels.find((candidate) => candidate.id === origin.channelId)
     : channels.get(origin.channelId);
   if (!channel) return origin;
-  const base = channel.publicId
-    ? `${siteAddressOrigin()}${unifiedSharePath("channel", { publicId: channel.publicId, published: false })}`
-    : channelAppPath(channel, []);
+  const share = effectiveChannelShareState(channel);
+  const href = share.publicId
+    ? absoluteChannelDocumentUrl(
+        channel,
+        [],
+        origin.messageId ? { kind: "block", blockId: origin.messageId } : undefined,
+      )
+    : origin.messageId
+      ? `${channelAppPath(channel, [])}${formatChannelDocumentHash({ kind: "block", blockId: origin.messageId })}`
+      : channelAppPath(channel, []);
   return {
     ...origin,
     channelName: channelTitle(channel),
-    href: origin.messageId
-      ? `${base}${formatChannelDocumentHash({ kind: "block", blockId: origin.messageId })}`
-      : base,
+    href,
   };
 }
 

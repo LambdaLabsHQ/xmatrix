@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { PostgresChannelCatalogRepository } from "../dist/channel-catalog.js";
 import { PostgresChannelSharingRepository } from "../dist/channel-sharing-control.js";
 import { PostgresSpaceControlRepository } from "../dist/space-control.js";
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
@@ -72,8 +73,15 @@ integration("Flow sharing uses current Channel access and reserves suggest-only 
     // CJK first publish locks `public_slug = ""`; renaming to English keeps bare `<publicId>`.
     const pubZh = await repo.setPublication({ ...input("owner", "zh-flow"), published: true });
     assert.equal(pubZh.publicSlug, "");
-    await spaces.configureChannel({
-      requestId: crypto.randomUUID(), channelId: "zh-flow", actorUserId: "owner", name: "Launch Guide",
+    await spaces.mutateChannel({
+      kind: "channel_configure",
+      requestId: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
+      channelId: "zh-flow",
+      actorUserId: "owner",
+      expectedVersion: 2,
+      at: new Date().toISOString(),
+      name: "Launch Guide",
     });
     const zhHead = await repo.readPublicHeadByPublicId({ requestId: crypto.randomUUID(), publicId: pubZh.publicId });
     assert.equal(zhHead?.canonicalSegment, pubZh.publicId);
@@ -89,8 +97,15 @@ integration("Flow sharing uses current Channel access and reserves suggest-only 
     // Legacy published CJK row (`public_slug IS NULL`) renamed to English locks `""`.
     const pubLegacy = await repo.setPublication({ ...input("owner", "legacy-zh-flow"), published: true });
     await sql("UPDATE data.channels SET public_slug = NULL WHERE channel_id = 'legacy-zh-flow'");
-    await spaces.configureChannel({
-      requestId: crypto.randomUUID(), channelId: "legacy-zh-flow", actorUserId: "owner", name: "Renamed Flow",
+    await spaces.mutateChannel({
+      kind: "channel_configure",
+      requestId: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
+      channelId: "legacy-zh-flow",
+      actorUserId: "owner",
+      expectedVersion: 2,
+      at: new Date().toISOString(),
+      name: "Renamed Flow",
     });
     const legacyHead = await repo.readPublicHeadByPublicId({ requestId: crypto.randomUUID(), publicId: pubLegacy.publicId });
     assert.equal(legacyHead?.canonicalSegment, pubLegacy.publicId);
@@ -100,5 +115,26 @@ integration("Flow sharing uses current Channel access and reserves suggest-only 
       ...input("owner", "guest-flow"), emails: ["reader@example.com"],
     });
     assert.ok(invited.sharing.publicId && /^[a-z0-9]{12}$/u.test(invited.sharing.publicId));
+
+    // Web sidebar `PostgresChannelCatalogRepository.page` & `.resolve` mint `publicId` for legacy Flows before `listChannels`/`getChannel`.
+    const catalog = new PostgresChannelCatalogRepository(pg.session);
+    await sql(`INSERT INTO data.channels
+      (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      VALUES ('legacy-cat-page','sharing-test','Legacy Page Flow','legacy-cat-page','open','legacy-cat-page',1,'{}',now(),now()),
+             ('legacy-cat-resolve','sharing-test','Legacy Resolve Flow','legacy-cat-resolve','open','legacy-cat-resolve',1,'{}',now(),now())`);
+    const paged = await catalog.page({
+      requestId: crypto.randomUUID(), spaceId: "sharing-test",
+      principal: { kind: "user", id: "owner" }, view: "flat", filter: "all", limit: 50, includeCounts: false,
+    });
+    const pagedLegacy = paged.rows.find((row) => row.channel.id === "legacy-cat-page")?.channel;
+    assert.ok(pagedLegacy?.publicId && /^[a-z0-9]{12}$/u.test(pagedLegacy.publicId));
+    await sql("DELETE FROM control.public_share_routes WHERE kind='channel' AND space_id='sharing-test' AND target_id='legacy-cat-resolve'");
+    await sql("UPDATE data.channels SET public_id = NULL WHERE space_id='sharing-test' AND channel_id='legacy-cat-resolve'");
+    const resolved = await catalog.resolve({
+      requestId: crypto.randomUUID(), spaceId: "sharing-test",
+      principal: { kind: "user", id: "owner" }, channelIds: ["legacy-cat-resolve"],
+    });
+    const resolvedLegacy = resolved.channels.find((ch) => ch.id === "legacy-cat-resolve");
+    assert.ok(resolvedLegacy?.publicId && /^[a-z0-9]{12}$/u.test(resolvedLegacy.publicId));
   });
 });

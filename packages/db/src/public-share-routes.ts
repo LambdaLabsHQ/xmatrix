@@ -10,6 +10,7 @@ import {
 import type { AuthorityDatabase } from "./contracts.js";
 import { DatabaseContractError } from "./errors.js";
 import { boundedDatabaseIdentifier } from "./identifiers.js";
+import type { SpacePlacement } from "./placement.js";
 
 export interface PublicShareRoute {
   readonly publicId: string;
@@ -386,5 +387,60 @@ export class PostgresPublicShareRouteDirectory {
       }
     }
     throw new DatabaseContractError("Unable to mint unique public share ids");
+  }
+}
+
+/**
+ * Lazily batch-mints and persists `public_id` for legacy Channels whose `public_id` is still `NULL`,
+ * mutating each matching serialized channel record in place. No-op when every channel already has an id.
+ */
+export async function hydrateMissingChannelPublicIds(
+  database: AuthorityDatabase,
+  routes: PostgresPublicShareRouteDirectory,
+  input: {
+    requestId: string;
+    spaceId: string;
+    channels: readonly Record<string, unknown>[];
+    placement: Pick<SpacePlacement, "spaceId" | "shardId" | "placementEpoch">;
+  },
+): Promise<void> {
+  const missingIds = input.channels
+    .filter((ch) => !ch.publicId && typeof ch.id === "string")
+    .map((ch) => ch.id as string);
+  if (missingIds.length === 0 || typeof database?.transaction !== "function") return;
+  try {
+    const ensured = await routes.ensureRoutes(
+      { requestId: input.requestId, operation: "channel.public_id.ensure_many" },
+      { kind: "channel", spaceId: input.spaceId, targetIds: missingIds },
+    );
+    const entries = [...ensured.entries()];
+    if (entries.length === 0) return;
+    const persisted = await database.transaction({
+      isolation: "serializable",
+      requestId: boundedDatabaseIdentifier(input.requestId, "requestId"),
+      operation: "channel.public_id.persist_batch",
+      placement: input.placement,
+    }, (tx) => tx.query<QueryResultRow & { channel_id: string; public_id: string | null }>({
+      name: "channel_public_id_persist_batch_v1",
+      text: `UPDATE data.channels AS c
+        SET public_id = COALESCE(c.public_id, v.public_id)
+        FROM unnest($2::text[], $3::text[]) AS v(channel_id, public_id)
+        WHERE c.space_id = $1 AND c.channel_id = v.channel_id
+        RETURNING c.channel_id, c.public_id`,
+      values: [input.spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
+      maxRows: entries.length,
+    }));
+    const byId = new Map<string, string>(ensured);
+    for (const row of persisted) {
+      if (row.public_id) byId.set(row.channel_id, row.public_id);
+    }
+    for (const ch of input.channels) {
+      if (!ch.publicId && typeof ch.id === "string") {
+        const assigned = byId.get(ch.id);
+        if (assigned) ch.publicId = assigned;
+      }
+    }
+  } catch {
+    // Non-fatal fallback when write is unavailable (e.g. read-only replica or mock DB).
   }
 }
