@@ -89,7 +89,21 @@ export const pageSchema = new Schema({
       } }],
       toDOM: (node) => ["img", { src: node.attrs.src, alt: node.attrs.alt, title: node.attrs.title }],
     },
-    hard_break: { group: "inline", inline: true, selectable: false, parseDOM: [{ tag: "br" }], toDOM: () => ["br"] },
+    hard_break: {
+      group: "inline",
+      inline: true,
+      selectable: false,
+      parseDOM: [{
+        tag: "br",
+        // Ignore a lone browser-inserted trailing `<br>` at the very end of a
+        // textblock (e.g. Chromium `SelectAll + insertText` next to a
+        // `contentEditable=false` decoration widget). Genuine `Shift+Enter`
+        // hard breaks inside ProseMirror always precede text or
+        // `<br class="ProseMirror-trailingBreak">`.
+        getAttrs: (dom) => ((dom as HTMLElement).nextSibling ? null : false),
+      }],
+      toDOM: () => ["br"],
+    },
     /** Inline markdown the schema does not model (inline HTML, footnote references), kept verbatim. */
     markdown_inline: {
       group: "inline", inline: true, atom: true, attrs: { source: {} },
@@ -361,11 +375,15 @@ function inlineChildren(node: DocNode): MdNode[] {
  * the end of a paragraph is not part of what the page says.
  */
 function trimmed(children: MdNode[]): MdNode[] {
-  const first = children[0];
-  const last = children.at(-1);
+  const out = [...children];
+  // A trailing hard break at the end of a paragraph or heading has no following
+  // line in CommonMark and would serialize as a literal trailing backslash.
+  while (out.length > 0 && out.at(-1)?.type === "break") out.pop();
+  const first = out[0];
+  const last = out.at(-1);
   if (first?.type === "text") first.value = first.value!.replace(/^[ \t]+/u, "");
   if (last?.type === "text") last.value = trimAsciiSpacesEnd(last.value!);
-  return children.filter((child) => child.type !== "text" || child.value);
+  return out.filter((child) => child.type !== "text" || child.value);
 }
 
 function mdBlocks(node: DocNode): MdNode[] {

@@ -133,11 +133,15 @@ test.describe("Track B2 desktop borderless live editing", () => {
       && frame.draft?.body?.includes("（人已直接补充）")
     ))).toBe(true);
 
-    // Pause ~1.5s -> automatic PATCH with `notifyAgents: true` (no Save button clicked!).
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-agent-block")).length, {
-      timeout: 5_000,
-    }).toBeGreaterThanOrEqual(1);
-    const patchBody = (await fixtureRequestBodies(page, "track-b2-patch-agent-block"))[0] as Record<string, unknown>;
+    // Pause persists silently first (450ms), then settles with `notifyAgents: true` after the calm edit window (no Save button clicked!).
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>;
+      return patches.some((p) => p.notifyAgents === true && String(p.body).includes("（人已直接补充）"));
+    }, {
+      timeout: 8_000,
+    }).toBe(true);
+    const patchBody = (await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>)
+      .find((p) => p.notifyAgents === true)!;
     expect(patchBody.notifyAgents).toBe(true);
     expect(String(patchBody.body)).toContain("（人已直接补充）");
 
@@ -282,10 +286,14 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await page.keyboard.press("Backspace");
     await page.keyboard.press("End");
     await page.keyboard.type(" 首块不僵尸");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
-      timeout: 5_000,
-    }).toBe(1);
-    const firstPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[0] as Record<string, unknown>;
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>;
+      return patches.some((p) => p.notifyAgents === true && String(p.body).includes("首块不僵尸"));
+    }, {
+      timeout: 8_000,
+    }).toBe(true);
+    const firstPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
+      .find((p) => p.notifyAgents === true && String(p.body).includes("首块不僵尸"))!;
     expect(String(firstPatch.body)).toContain("首块不僵尸");
     expect(firstPatch.notifyAgents).toBe(true);
 
@@ -303,17 +311,22 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
       timeout: 5_000,
     }).toBe(1);
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>;
+      return patches.some((p) => String(p.body).includes("第二段可合并正文"));
+    }, {
       timeout: 5_000,
-    }).toBe(2);
-    const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[1] as Record<string, unknown>;
+    }).toBe(true);
+    const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
+      .find((p) => String(p.body).includes("第二段可合并正文"))!;
     expect(String(mergedPatch.body)).toContain("第二段可合并正文");
 
     // Newly focused first block editor must already hold the merged text (not stale pre-merge body) and keep saving edits!
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
     await expect(reopenedFirstEditor).toBeVisible();
     await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
-    for (let i = 0; i < 8; i += 1) {
+    await expect(reopenedFirstEditor).toBeFocused();
+    for (let i = 0; i < 12; i += 1) {
       await page.keyboard.press("ArrowRight");
     }
     await page.keyboard.type(" 继续写");
@@ -375,14 +388,21 @@ test.describe("Track B2 desktop borderless live editing", () => {
         };
         const mentionEl = root.querySelector<HTMLElement>(".app-mention-chip");
         if (!mentionEl) throw new Error(`missing .app-mention-chip in ${rootSel}`);
+        // In edit mode, the leading avatar widget (`.app-composer-chip-lead`) owns
+        // the pill's left cap (`border-top-left-radius` + `padding-left`) and joins
+        // seamlessly onto `.app-mention-chip` so the combined pill matches Read mode.
+        const leadEl = mentionEl.previousElementSibling?.classList.contains("app-composer-chip-lead")
+          ? (mentionEl.previousElementSibling as HTMLElement)
+          : null;
         const mentionStyle = getComputedStyle(mentionEl);
+        const leftCapStyle = leadEl ? getComputedStyle(leadEl) : mentionStyle;
         const mention = {
           color: mentionStyle.getPropertyValue("color"),
           "background-color": mentionStyle.getPropertyValue("background-color"),
           "font-weight": mentionStyle.getPropertyValue("font-weight"),
-          "border-top-left-radius": mentionStyle.getPropertyValue("border-top-left-radius"),
+          "border-top-left-radius": leftCapStyle.getPropertyValue("border-top-left-radius"),
           "border-top-right-radius": mentionStyle.getPropertyValue("border-top-right-radius"),
-          "padding-left": mentionStyle.getPropertyValue("padding-left"),
+          "padding-left": leftCapStyle.getPropertyValue("padding-left"),
           "padding-right": mentionStyle.getPropertyValue("padding-right"),
         };
         const codeContainerSel = root.querySelector(".message-code-block") ? ".message-code-block" : "pre";

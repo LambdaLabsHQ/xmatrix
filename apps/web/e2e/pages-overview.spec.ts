@@ -677,6 +677,7 @@ test.describe("on a phone", () => {
     await dreamEntry.tap();
 
     // Opens the Space's reusable Memory Dream Flow directly instead of a custom static card board.
+    await expect(browser.locator("[data-list-transition]")).toHaveCount(0);
     await expect(browser.locator(".app-mobile-channel-detail-bar .app-mobile-bar-title")).toHaveText("Memory Dream");
     await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
     const runBtn = browser.getByTestId("dream-flow-run-button");

@@ -924,7 +924,7 @@ export function PageTreePanel({
   );
 
   return layout === "phone" ? (
-    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list" data-memory-view={viewMode}>
+    <div className="app-mobile-chat-pane app-mobile-page-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="page-list" data-memory-view={viewMode}>
       <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <div className="app-material-scroll-content app-mobile-page-list min-h-full shrink-0 pb-1 text-base">{contents}</div>
       </div>

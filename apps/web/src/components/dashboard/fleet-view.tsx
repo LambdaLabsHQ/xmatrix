@@ -407,11 +407,11 @@ export function FleetView({
     ?? (thisMachine ? null : model.listed.find((machine) => machine.daemon?.userId === currentUserId));
   // With no machine either there is nothing to list: the Space reads how its first machine is connected.
   const setup = empty && newCandidates.length === 0 && !addsOnThisMachine && model.ordered.length === 0 && elsewhere.length === 0;
-  const bringIn = (
+  const bringIn = paneActive ? (
     <SetupCardShell>
       <BringAgentsIn spaceId={spaceId} token={token} userId={currentUserId} surface="agents" />
     </SetupCardShell>
-  );
+  ) : null;
   // No agent in the Space yet, though one is installed: where it is turned on.
   const turnOn = empty ? (
     <div className="space-y-3 text-sm text-muted-foreground" data-testid="fleet-empty">
@@ -428,7 +428,7 @@ export function FleetView({
     onAdd: (harness: string) => setAddedColumns((current) => current.includes(harness) ? current : [...current, harness]),
   };
   const addRowConfig = { open: addingMachine, onToggle: () => setAddingMachine(!addingMachine), content: addMachine };
-  const catalogError = catalog.isError && (
+  const catalogError = paneActive && catalog.isError && (
     <ErrorNotice error={catalog.error} action="Couldn't load the agent list" onRetry={() => void catalog.refetch()}
       className={statusInkClass("alert", "text-sm")} />
   );
