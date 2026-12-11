@@ -525,7 +525,7 @@ async function actionContext(providerId: string, input: ConnectorCommandInput, s
   const dingtalk = providerId === "dingtalk" && ["read", "send"].includes(actionId)
     ? await dingtalkActionCapability(input.env, spaceId, authorizeWrite) : undefined;
   const x = providerId === "x" ? xActionCapability(input.env, { spaceId, channelId: input.channelId,
-    actorUserId: input.actorUserId, action: actionId, billingKey, authorizeWrite }) : undefined;
+    actorUserId: input.actorUserId, action: actionId, authorizeWrite }) : undefined;
   const stripe = providerId === "stripe" ? stripeActionCapability(input.env, { spaceId, channelId: input.channelId,
     actorUserId: input.actorUserId }) : undefined;
   const xMedia = x && input.env.RELAY_PAYLOAD_BUCKET ? createXMediaCapability({ spaceId, channelId: input.channelId,

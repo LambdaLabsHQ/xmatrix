@@ -1,21 +1,17 @@
 import { ControlError } from "@xmatrix/db";
 import type { Env } from "../types";
+import { getAppConnection, upsertAppConnection } from "../apps";
 import { retryablePostgresFailure } from "../postgres-error-classification";
+import { upstreamMeter } from "../usage-cost-metering";
 import { parseAccountList, serializeAccountList, type AccountListField } from "./account-list";
 import { connectorCredentialRepository } from "./credentials";
 import { ProviderRequestError } from "./http";
+import { verifyXCredentials, type XOAuth1Credentials } from "./x-oauth1";
 
-/** Each account is a separate grant, inside the connection's existing encrypted envelope. */
+/** Each account holds its own BYO X Developer App OAuth 1.0a keys inside the encrypted envelope. */
 export interface XAccountView { id: string; username: string; generation: string }
-export interface XAccount extends XAccountView {
+export interface XAccount extends XAccountView, XOAuth1Credentials {
   ownerUserId: string;
-  clientId: string;
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
-  scopes: string;
-  refreshing?: string;
-  refreshStartedAt?: number;
   needsReconnect?: boolean;
 }
 export interface XActionCapability {
@@ -27,26 +23,68 @@ export interface XActionCapability {
 }
 
 const ID = /^[1-9][0-9]{0,19}$/u;
+const USERNAME = /^[A-Za-z0-9_]{1,15}$/u;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const OWNER = /^[A-Za-z0-9_.:-]{1,128}$/u;
+const KEY_TOKEN = /^[\x21-\x7e]{1,2048}$/u;
 const X_ACCOUNTS: AccountListField = { providerId: "x", field: "accounts",
-  invalid: { status: 409, message: "The X account list is invalid; reconnect X" } };
+  invalid: { status: 409, message: "The X account list is invalid; reconnect X with your OAuth 1.0a keys" } };
 
+type ParsedXEntry =
+  | { kind: "oauth1"; account: XAccount }
+  | { kind: "legacy_oauth2"; id: string };
+
+const isKeyToken = (v: unknown): v is string => typeof v === "string" && KEY_TOKEN.test(v);
+
+export function validateXOAuth1Credentials(raw: Record<string, unknown>): XOAuth1Credentials {
+  const apiKey = typeof raw.apiKey === "string" ? raw.apiKey.trim() : "";
+  const apiSecret = typeof raw.apiSecret === "string" ? raw.apiSecret.trim() : "";
+  const accessToken = typeof raw.accessToken === "string" ? raw.accessToken.trim() : "";
+  const accessTokenSecret = typeof raw.accessTokenSecret === "string" ? raw.accessTokenSecret.trim() : "";
+  if (!isKeyToken(apiKey) || !isKeyToken(apiSecret) || !isKeyToken(accessToken) || !isKeyToken(accessTokenSecret)) {
+    throw new ProviderRequestError(400, "Provide valid API Key, API Secret, Access Token, and Access Token Secret");
+  }
+  return { apiKey, apiSecret, accessToken, accessTokenSecret };
+}
+
+/**
+ * Parses stored BYO OAuth 1.0a accounts. Retired OAuth 2.0 grants from before
+ * the BYO cutover are ignored so admins can cleanly reconnect without hitting
+ * a 409; genuinely malformed JSON still fails closed.
+ */
 export function parseXAccounts(value: string | undefined): XAccount[] {
-  return parseAccountList(X_ACCOUNTS, value, (item) => {
-    const a = item as Partial<XAccount>;
-    const token = (v: unknown) => typeof v === "string" && /^[\x21-\x7e]{1,2048}$/u.test(v);
-    if (typeof a.id !== "string" || !ID.test(a.id) ||
-        typeof a.username !== "string" || !/^[A-Za-z0-9_]{1,15}$/u.test(a.username) ||
-        typeof a.generation !== "string" || !UUID.test(a.generation) ||
-        typeof a.ownerUserId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(a.ownerUserId) ||
-        !token(a.clientId) || !token(a.accessToken) || !token(a.refreshToken) ||
-        !Number.isSafeInteger(a.expiresAt) || a.expiresAt! <= 0 || typeof a.scopes !== "string" || a.scopes.length > 500 ||
-        (a.needsReconnect !== undefined && typeof a.needsReconnect !== "boolean") ||
-        (a.refreshing !== undefined && (!UUID.test(a.refreshing) || !Number.isSafeInteger(a.refreshStartedAt)))) {
+  const entries = parseAccountList<ParsedXEntry>(X_ACCOUNTS, value, (raw) => {
+    if (typeof raw.id !== "string" || !ID.test(raw.id) ||
+        typeof raw.username !== "string" || !USERNAME.test(raw.username) ||
+        typeof raw.generation !== "string" || !UUID.test(raw.generation) ||
+        typeof raw.ownerUserId !== "string" || !OWNER.test(raw.ownerUserId)) {
       return undefined;
     }
-    return a as XAccount;
-  }, (account) => account.id);
+    if (raw.apiKey === undefined && isKeyToken(raw.clientId) && isKeyToken(raw.refreshToken)) {
+      return { kind: "legacy_oauth2", id: raw.id };
+    }
+    if (!isKeyToken(raw.apiKey) || !isKeyToken(raw.apiSecret) ||
+        !isKeyToken(raw.accessToken) || !isKeyToken(raw.accessTokenSecret) ||
+        (raw.needsReconnect !== undefined && typeof raw.needsReconnect !== "boolean")) {
+      return undefined;
+    }
+    return {
+      kind: "oauth1",
+      account: {
+        id: raw.id,
+        username: raw.username,
+        generation: raw.generation,
+        ownerUserId: raw.ownerUserId,
+        apiKey: raw.apiKey,
+        apiSecret: raw.apiSecret,
+        accessToken: raw.accessToken,
+        accessTokenSecret: raw.accessTokenSecret,
+        ...(raw.needsReconnect !== undefined ? { needsReconnect: raw.needsReconnect } : {}),
+      },
+    };
+  }, (entry) => entry.kind === "oauth1" ? entry.account.id : entry.id);
+  return entries.filter((entry): entry is { kind: "oauth1"; account: XAccount } => entry.kind === "oauth1")
+    .map((entry) => entry.account);
 }
 
 export function xAccountFields(accounts: readonly XAccount[]): { accounts: string | null } {
@@ -55,7 +93,7 @@ export function xAccountFields(accounts: readonly XAccount[]): { accounts: strin
   return { accounts: value };
 }
 
-/** Retry local grant persistence only; provider token rotation must stay outside this boundary. */
+/** Retry local grant persistence only; upstream provider requests stay outside this boundary. */
 export async function retryXCredentialWrite<T>(operation: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -70,51 +108,63 @@ export async function retryXCredentialWrite<T>(operation: () => Promise<T>): Pro
   }
 }
 
-/** A callback may add an account; it cannot take another member's account over. */
-export async function connectXAccount(env: Env, input: { spaceId: string; actorUserId: string; fields: Record<string, string | null>;
-  snapshot: { connectionVersion: number; credentialVersion: number; connectionGeneration: string } }): Promise<void> {
+/**
+ * Verifies a Space admin's BYO OAuth 1.0a keys with X (`GET /2/users/me`) and
+ * adds or updates that account in the Space's encrypted credential envelope.
+ * Another member's account cannot be overwritten.
+ */
+export async function connectXAccount(env: Env, input: {
+  spaceId: string;
+  actorUserId: string;
+  credentials: XOAuth1Credentials;
+  expectedAccountId?: string;
+}): Promise<ReturnType<typeof listXAccounts>> {
   const repository = connectorCredentialRepository(env);
-  const grant = parseXAccounts(input.fields.accounts ?? undefined);
-  if (grant.length !== 1 || grant[0]!.ownerUserId !== input.actorUserId) throw new ProviderRequestError(400, "Restart X Connect");
-  const account = grant[0]!;
+  await repository.authorizeAdmin({ requestId: crypto.randomUUID(), spaceId: input.spaceId, actorUserId: input.actorUserId });
+  const meter = upstreamMeter(env, { spaceId: input.spaceId, connector: "x", action: "connect" });
+  const profile = await verifyXCredentials(input.credentials, input.expectedAccountId, meter);
+  const existing = await getAppConnection(env, { connectionId: `${input.spaceId}:x`, actorUserId: input.actorUserId })
+    .catch((error: unknown) => { if (error instanceof ControlError && error.status === 404) return null; throw error; });
+  if (!existing) {
+    await upsertAppConnection(env, {
+      commandId: `connector-x-init:${crypto.randomUUID()}`,
+      spaceId: input.spaceId,
+      providerId: "x",
+      actorUserId: input.actorUserId,
+      body: { status: "disconnected" },
+    });
+  }
+  const account: XAccount = {
+    id: profile.id,
+    username: profile.username,
+    generation: crypto.randomUUID(),
+    ownerUserId: input.actorUserId,
+    ...input.credentials,
+  };
   await retryXCredentialWrite(async () => {
     const stored = await repository.resolveForAdmin({ requestId: crypto.randomUUID(), spaceId: input.spaceId,
       providerId: "x", actorUserId: input.actorUserId });
     const latest = stored ? { connectionVersion: stored.connectionVersion, credentialVersion: stored.version,
       connectionGeneration: stored.connectionGeneration } : await repository.installationSnapshot({ requestId: crypto.randomUUID(),
       spaceId: input.spaceId, providerId: "x", actorUserId: input.actorUserId });
-    if (latest.connectionGeneration !== input.snapshot.connectionGeneration) {
-      throw new ProviderRequestError(409, "The X connection changed during authorization; restart Connect");
-    }
     const current = parseXAccounts(stored?.values.accounts);
-    // A callback COMMIT can succeed before its acknowledgement is lost. Its
-    // exact newly minted grant confirms that success without another write.
-    if (current.some(a => a.id === account.id && a.generation === account.generation &&
-        a.ownerUserId === account.ownerUserId && a.clientId === account.clientId && a.username === account.username &&
-        a.accessToken === account.accessToken && a.refreshToken === account.refreshToken &&
-        a.scopes === account.scopes && a.expiresAt === account.expiresAt)) return;
-    // Hub refreshes change only the encrypted envelope. Human edits still
-    // invalidate the signed Connect start when this grant has not committed.
-    if (latest.connectionVersion !== input.snapshot.connectionVersion) {
-      throw new ProviderRequestError(409, "The X connection changed during authorization; restart Connect");
-    }
     if (current.some(a => a.id === account.id && a.ownerUserId !== input.actorUserId)) {
       throw new ProviderRequestError(403, "This X account belongs to another Space member");
     }
     const kept = current.filter(a => a.id !== account.id);
     await repository.put({ requestId: crypto.randomUUID(), spaceId: input.spaceId, providerId: "x", actorUserId: input.actorUserId,
       fields: xAccountFields([...kept, account]), policy: { allowed: ["accounts"] }, at: new Date().toISOString(),
-      expectedGrant: { connectionVersion: input.snapshot.connectionVersion, version: latest.credentialVersion,
-        connectionGeneration: input.snapshot.connectionGeneration } });
+      expectedGrant: { connectionVersion: latest.connectionVersion, version: latest.credentialVersion,
+        connectionGeneration: latest.connectionGeneration } });
   });
+  return listXAccounts(env, { spaceId: input.spaceId, actorUserId: input.actorUserId });
 }
 
 export async function listXAccounts(env: Env, input: { spaceId: string; actorUserId: string }) {
   const stored = await connectorCredentialRepository(env).resolveForAdmin({ requestId: crypto.randomUUID(),
     ...input, providerId: "x" });
   return parseXAccounts(stored?.values.accounts).map(a => ({ id: a.id, username: a.username, generation: a.generation,
-    ownerUserId: a.ownerUserId, expiresAt: new Date(a.expiresAt).toISOString(),
-    needsReconnect: a.needsReconnect === true || !!a.refreshing && Date.now() - (a.refreshStartedAt ?? 0) > 30_000 }));
+    ownerUserId: a.ownerUserId, needsReconnect: a.needsReconnect === true }));
 }
 
 /** Forget exactly the inspected account generation; a late click cannot remove a new grant. */

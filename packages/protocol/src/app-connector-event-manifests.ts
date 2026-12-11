@@ -144,13 +144,10 @@ function googleActionConnector(input: Omit<ConnectorBase, "credentials" | "oauth
 export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
   actionConnector({
     id: "x", name: "X", kind: "chat",
-      defaultPermission: "ask",
-    description: "Connect company and personal X accounts separately. Every command names its account; publishing asks for approval by default. Only the connecting member and their Agents use that account. Results are visible in the calling Channel. API usage is billed by X; quote-posting requires Enterprise API access.",
-    oauth: { authorizeUrl: "https://x.com/i/oauth2/authorize", tokenUrl: "https://api.x.com/2/oauth2/token",
-      scopes: ["tweet.read", "users.read", "tweet.write", "media.write", "offline.access"],
-      tokenField: "accounts", clientAuth: "basic", pkce: "S256", stateLimit: 500 },
+    defaultPermission: "ask",
+    description: "Connect X accounts with each account's own X Developer App (OAuth 1.0a keys). Every command names its account; publishing asks for approval by default. Only the connecting member and their Agents use that account. API usage bills directly to your own X Developer account; quote-posting requires Enterprise API access.",
     credentials: [{ id: "accounts", label: "X accounts", managed: true,
-      description: "Connect adds an independent encrypted grant for each account. Never entered by hand." }],
+      description: "Encrypted OAuth 1.0a keys for each connected X account, managed in Apps → X → X accounts." }],
     actions: [
       readAction("accounts", "List connected accounts", "List only the X accounts this caller owns; no tokens are returned.", "*"),
       readAction("read_post", "Read post", "Read one post as an explicitly selected connected account.", "<account>/<post id>"),

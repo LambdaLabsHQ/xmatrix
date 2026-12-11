@@ -52,17 +52,18 @@ import { XAccounts } from "./x-accounts";
  * connected app that works shows no call to action.
  */
 
-type ConnectOptions = { mode?: "add" | "manage" | "install" | "account"; installationId?: string; xAccountId?: string };
+type ConnectOptions = { mode?: "add" | "manage" | "install" | "account"; installationId?: string };
 
 const NATIVE_CHATS = ["googlechat", "feishu", "telegram", "teams"] as const;
 type NativeChat = (typeof NATIVE_CHATS)[number];
 const isNativeChat = (id: string): id is NativeChat => (NATIVE_CHATS as readonly string[]).includes(id);
 
 /** How this app connects on this Hub. */
-type SetupKind = "github" | "chat" | "company" | "oauth" | "credentials" | "generated" | "unavailable";
+type SetupKind = "github" | "x" | "chat" | "company" | "oauth" | "credentials" | "generated" | "unavailable";
 
 function setupKind(connector: AppConnectorManifest, oauth: boolean, native: boolean): SetupKind {
   if (connector.id === "github") return "github";
+  if (connector.id === "x") return "x";
   if (native && isNativeChat(connector.id)) return "chat";
   if (native && (connector.id === "dingtalk" || connector.id === "wecom")) return "company";
   if (oauth) return "oauth";
@@ -77,6 +78,7 @@ function setupKind(connector: AppConnectorManifest, oauth: boolean, native: bool
 function connectorAuthorizationLabel(connector: AppConnectorManifest, connection: SerializedAppConnectorConnection,
   oauth: boolean, native: boolean): string | null {
   if (connector.id === "github") return "GitHub App";
+  if (connector.id === "x") return "OAuth 1.0a keys";
   if (native && isNativeChat(connector.id) && !connection.credentialFields?.length) {
     return connector.id === "googlechat" ? "Google Chat app" : `${connector.name} company app`;
   }
@@ -204,10 +206,10 @@ export function ConnectorDetailPage({
           <CloudflareLogins key={spaceId} spaceId={spaceId} token={token} userId={userId} members={members}
             adding={connecting} canAdd={oauth} onAdd={() => onConnect()} onChanged={refreshConnections} />
         ) : null}
-        {connector.id === "x" && hasConnection ? (
+        {connector.id === "x" ? (
           <XAccounts key={spaceId} spaceId={spaceId} token={token} userId={userId} members={members}
-            adding={connecting} canAdd={oauth} onAdd={() => onConnect()} onChanged={refreshConnections}
-            onReconnect={(accountId) => onConnect({ xAccountId: accountId })} />
+            lead={!configured} needsAttention={needsAttention} connectionError={connection?.error ?? null}
+            onChanged={refreshConnections} />
         ) : null}
         {/* A company app can be replaced by the Space's own app or webhook; said where that is set up. */}
         {(kind === "chat" || kind === "company") && available && connectorTakesCredentials(connector) ? (
@@ -357,7 +359,7 @@ function ConnectorLead({ connector, connection, kind, available, busy, connectin
 }) {
   const name = connector.name;
   if (!available) return <ConnectorSheet title={`${name} is coming soon`} body="It can't be connected yet." />;
-  if (connection?.status === "configured" || kind === "chat" || kind === "company") return null;
+  if (connection?.status === "configured" || kind === "x" || kind === "chat" || kind === "company") return null;
   const needsAttention = connection?.status === "error";
   const disconnected = Boolean(connection) && !needsAttention;
   const savedCredentials = kind === "credentials" && connectorReconnectsWithSavedCredentials(connector, connection);
