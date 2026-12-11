@@ -400,19 +400,23 @@ test("MessageNeedsYouBar Done button uses flat borderless paper style without gl
   );
 });
 
-test("Memory Dream Flow header controls use flat paper buttons with MoonStar icon and no native select", () => {
+test("Memory Dream Flow header controls and Rules popover use flat PaperPopover paper style with MoonStar icon and no native select", () => {
   /* Product owner ruling (2026-12-11): `Dream now` and `Rules` in the
      Memory Dream Flow header sit on the shared warm paper `.app-panel-header`
-     band alongside `Voice`, `History`, and `Share`. They must never use
-     `actionClass` raised-glass pills, bordered chrome, or `Sparkles`; every
-     Dream trigger uses the unified `MoonStar` icon, and the Rules popover uses
-     `GlassSelect` rather than native `<select>`. */
+     band alongside `Voice`, `History`, and `Share`. Every Dream trigger uses
+     the unified `MoonStar` icon, and the Rules popover renders as a pure flat
+     `PaperPopover` — never `LiquidGlassCard`, `app-dialog-panel`, nested
+     `<section>` glass cards, board `actionClass` pills, bordered chrome,
+     backdrop blur, drop shadows, or native `<select>`. */
   const dreamFiles = tree.files(/page-overview-dream\.tsx$/);
   assert.equal(dreamFiles.length, 1, "expected page-overview-dream.tsx");
   const dreamSrc = strippedOfComments(tree.read(dreamFiles[0]));
-  assert.doesNotMatch(dreamSrc, /\bactionClass\b/u, "Memory Dream header buttons must not opt into raised board actionClass pills");
+  assert.match(dreamSrc, /<PaperPopover\b/u, "DreamRulesDialog must compose PaperPopover");
+  assert.doesNotMatch(dreamSrc, /\bLiquidGlassCard\b/u, "DreamRulesDialog must not use LiquidGlassCard");
+  assert.doesNotMatch(dreamSrc, /\bapp-dialog-panel\b/u, "DreamRulesDialog must not use glass app-dialog-panel");
+  assert.doesNotMatch(dreamSrc, /\bactionClass\b/u, "Memory Dream controls must not opt into raised board actionClass pills");
   assert.doesNotMatch(dreamSrc, /\bSparkles\b/u, "Memory Dream must use MoonStar, not Sparkles");
-  assert.doesNotMatch(dreamSrc, /<select(?:\s|>|$)/mu, "DreamRulesDialog must use GlassSelect instead of native <select>");
+  assert.doesNotMatch(dreamSrc, /<select(?:\s|>|$)/mu, "DreamRulesDialog must not use native <select>");
   assert.match(dreamSrc, /<MoonStar\b/u, "Memory Dream buttons must render the MoonStar icon");
   const moonStarCount = (dreamSrc.match(/<MoonStar\b/gu) ?? []).length;
   assert.ok(
@@ -424,11 +428,13 @@ test("Memory Dream Flow header controls use flat paper buttons with MoonStar ico
     { name: "drop shadow utility", re: /\bshadow-(?:sm|md|lg|xl|2xl)\b/u },
     { name: "backdrop blur", re: /\bbackdrop-blur(?!-none\b)/u },
     { name: "bordered chrome triggering board glass", re: /\bborder-border\b/u },
+    { name: "nested <section> box", re: /<section(?:\s|>|$)/u },
+    { name: "bordered rounded box (triggers globals.css glass shadow)", re: /\brounded-(?:md|lg|xl)\b[^\n]*(?:^|[\s"'`])border(?=$|[\s"'`])/u },
   ]);
   assert.deepEqual(
     offenders,
     [],
-    "page-overview-dream.tsx must stay flat warm paper without glass fill, border chrome, blur, or drop shadow:\n" +
+    "page-overview-dream.tsx must stay pure flat warm paper without LiquidGlass, nested cards, border chrome, blur, or drop shadow:\n" +
       offenders.join("\n")
   );
 });
