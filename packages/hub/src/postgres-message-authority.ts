@@ -33,7 +33,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -540,6 +540,13 @@ export async function postgresMessageAppend(
   if (imported && (appAuthorId || xmatrixAuthor || command.agentRunProof || command.senderId !== undefined ||
       command.threadRootCopyAuthorKind || actor.kind !== "user")) {
     throw new MessageAuthorityError("invalid_command", 400, "Imported message author is invalid");
+  }
+  if (appAuthorId && !hasValidAppMessagePresentation(command.residual?.appMetadata)) {
+    throw new MessageAuthorityError(
+      "invalid_app_message_presentation",
+      400,
+      "App-authored messages must declare a structured presentation (xmatrixEventCard, fact block, private receipt, or system_fact)",
+    );
   }
   // App, xMatrix and imported messages present their own author; principal still authorizes them.
   const presentedAuthor = appAuthorId ? { kind: "app" as const, id: appAuthorId }
@@ -2608,16 +2615,24 @@ export async function postgresMessageUpdateAppFact<TMerge extends {
       if (outcome.unchanged) {
         return { unchanged: true, outcome };
       }
+      const nextAppMetadata = {
+        ...existingMetadata,
+        ...outcome.appMetadata,
+      };
+      if (!hasValidAppMessagePresentation(nextAppMetadata)) {
+        throw new MessageAuthorityError(
+          "invalid_app_message_presentation",
+          400,
+          "App-authored fact updates must preserve a structured presentation",
+        );
+      }
       return {
         unchanged: false,
         outcome,
         body: outcome.body,
         residual: {
           ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
-          appMetadata: {
-            ...existingMetadata,
-            ...outcome.appMetadata,
-          },
+          appMetadata: nextAppMetadata,
         },
         digestPayload: { body: outcome.body, appMetadata: outcome.appMetadata },
       };

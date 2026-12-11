@@ -3,8 +3,8 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf,
-  isRetiredPlanActivity, messageExternalAppSource, NORN_ASK_MESSAGE_PREFIX, parseConnectorInvocation, parseConnectorReceipt,
-  parseNornRequestCardMetadata,
+  isRetiredPlanActivity, legacyConnectorEventFactIdentity, messageExternalAppSource, NORN_ASK_MESSAGE_PREFIX,
+  parseConnectorInvocation, parseConnectorReceipt, parseNornRequestCardMetadata,
   type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
@@ -504,7 +504,8 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   flushConnectorCalls();
 
   if (pendingTraces.length === 0) {
-    return absorbEmbeddedRowsIntoProse(rows, timeline, commandsWithFix, drawnOnCommand);
+    const coalescedRows = coalesceContiguousAppFactRows(rows, timeline, drawnOnCommand);
+    return absorbEmbeddedRowsIntoProse(coalescedRows, timeline, commandsWithFix, drawnOnCommand);
   }
 
   // Pass 2: Attach buffered execution traces to their causal host block via the Z3-verified slot rule.
@@ -654,7 +655,116 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       });
     }
   }
-  return absorbEmbeddedRowsIntoProse(finalRows, timeline, commandsWithFix, drawnOnCommand);
+  const coalescedRows = coalesceContiguousAppFactRows(finalRows, timeline, drawnOnCommand);
+  return absorbEmbeddedRowsIntoProse(coalescedRows, timeline, commandsWithFix, drawnOnCommand);
+}
+
+function appEventFactIdentity(item: TimelineItem): { key: string; rank?: number } | undefined {
+  if (
+    item.senderKind !== "app"
+    || item.provenance === "system_fact"
+    || item.recalledAt
+    || item.isEvent
+    || item.githubSlip
+    || item.connectorCalls?.length
+    || !item.senderId
+  ) {
+    return undefined;
+  }
+  const meta = item.metadata as Record<string, unknown> | undefined;
+  const storedKey = typeof meta?.xmatrixFactKey === "string" && meta.xmatrixFactKey.trim()
+    ? meta.xmatrixFactKey.trim()
+    : undefined;
+  if (storedKey) {
+    const storedRank = typeof meta?.xmatrixFactRank === "number" && Number.isFinite(meta.xmatrixFactRank)
+      ? meta.xmatrixFactRank
+      : undefined;
+    return { key: `${item.senderId}\0${storedKey}`, ...(storedRank !== undefined ? { rank: storedRank } : {}) };
+  }
+  const legacy = legacyConnectorEventFactIdentity(item.senderId, item.body);
+  if (!legacy) return undefined;
+  return {
+    key: `${item.senderId}\0${legacy.factKey}`,
+    ...(legacy.factRank !== undefined ? { rank: legacy.factRank } : {}),
+  };
+}
+
+/**
+ * Provider-agnostic coalescing of contiguous historical inbound app events that
+ * refer to the same external entity (`xmatrixFactKey` or legacy fact identity,
+ * e.g. `created` + `prereleased` + `published` deliveries for one release).
+ * Keeps the highest-rank (or latest) state per entity in first-seen order while
+ * never dropping rows with direct replies/comments or reactions anchored on them.
+ */
+function coalesceContiguousAppFactRows(
+  rows: readonly TimelineItem[],
+  timeline: readonly TimelineItem[],
+  absorbedReceipts: ReadonlySet<TimelineItem>,
+): TimelineItem[] {
+  if (rows.length < 2) return [...rows];
+  const anchoredIds = collectAnchoredReplyTargets(timeline, absorbedReceipts);
+  const out: TimelineItem[] = [];
+  let run: Array<{ row: TimelineItem; key: string; rank?: number }> = [];
+
+  const flushRun = () => {
+    if (run.length === 0) return;
+    const byKey = new Map<string, Array<{ row: TimelineItem; rank?: number }>>();
+    const order: string[] = [];
+    for (const entry of run) {
+      let bucket = byKey.get(entry.key);
+      if (!bucket) {
+        bucket = [];
+        byKey.set(entry.key, bucket);
+        order.push(entry.key);
+      }
+      bucket.push({ row: entry.row, ...(entry.rank !== undefined ? { rank: entry.rank } : {}) });
+    }
+    for (const key of order) {
+      const bucket = byKey.get(key)!;
+      if (bucket.length === 1) {
+        out.push(bucket[0]!.row);
+        continue;
+      }
+      let winner = bucket[0]!;
+      for (let idx = 1; idx < bucket.length; idx += 1) {
+        const candidate = bucket[idx]!;
+        const winnerRank = winner.rank;
+        const candidateRank = candidate.rank;
+        if (winnerRank !== undefined && candidateRank !== undefined) {
+          if (candidateRank >= winnerRank) winner = candidate;
+        } else if (candidateRank !== undefined) {
+          winner = candidate;
+        } else if (winnerRank === undefined) {
+          winner = candidate;
+        }
+      }
+      const items = bucket.map((entry) => entry.row);
+      const first = items[0]!;
+      const sequence = maxFoldSequence(items);
+      out.push({
+        ...winner.row,
+        sentAt: first.sentAt,
+        ...(sequence !== undefined ? { sequence } : {}),
+        ...(first.continuation !== undefined ? { continuation: first.continuation } : {}),
+        folded: items,
+      });
+    }
+    run = [];
+  };
+
+  for (const row of rows) {
+    const identity = !row.reactions?.length && !(row.messageId && anchoredIds.has(row.messageId))
+      ? appEventFactIdentity(row)
+      : undefined;
+    if (identity) {
+      run.push({ row, key: identity.key, ...(identity.rank !== undefined ? { rank: identity.rank } : {}) });
+    } else {
+      flushRun();
+      out.push(row);
+    }
+  }
+  flushRun();
+  return out;
 }
 
 /**

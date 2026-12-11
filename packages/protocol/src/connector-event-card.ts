@@ -1,5 +1,8 @@
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
-import type { EventCard, EventCardWords } from "./event-card.js";
+import { channelActivityOf } from "./channel-activity.js";
+import { eventCardOf, type EventCard, type EventCardWords } from "./event-card.js";
+import { githubPullRequestFactOf } from "./github-pull-request-fact.js";
+import { githubWorkflowRunFactOf } from "./github-workflow-run-fact.js";
 
 /*
  * Unified connector EventCard builders and legacy text parser.
@@ -274,8 +277,8 @@ function inferTone(feature: string | undefined, title: string): EventCard["tone"
     if (BAD_FEATURES.has(feature)) return "bad";
   }
   const lower = title.toLowerCase();
-  if (/^(?:✅|resolved\b)/u.test(lower) || /\b(?:succeeded|passed|ready|deployed|merged|resolved|approved|complete)\b/u.test(lower)) {
-    if (!/\b(?:failed|error|rejected|unresolved|not ready)\b/u.test(lower)) return "good";
+  if (/^(?:✅|resolved\b)/u.test(lower) || /\b(?:succeeded|passed|ready|deployed|merged|resolved|approved|complete|published|released|fixed)\b/u.test(lower)) {
+    if (!/\b(?:failed|failure|error|rejected|unresolved|not ready|unpublished|prereleased|deleted|cancelled|canceled|unfixed)\b/u.test(lower)) return "good";
   }
   if (/^(?:🔴|❌|fired\b|firing\b|critical\b)/u.test(lower) || /\b(?:failed|failure|error|crashed|rejected|triggered|critical|alert)\b/u.test(lower)) {
     return "bad";
@@ -404,14 +407,214 @@ export function genericConnectorEventCard(input: GenericConnectorCardInput): Eve
 
 /* ── Legacy text-only event message fallback parser ─────────────────────── */
 
+const PROVIDER_ID_PATTERN = /^[a-z0-9-]{1,64}$/u;
 const LEGACY_EVENT_HEAD = /^\*\*([^*\n]{1,120})\*\*(?:\s+—\s+(\S[^\n\r\u2028\u2029]*))?$/u;
-const LEGACY_SKIP_PROVIDERS = new Set(["github", "stripe", "gmail"]);
 const ASC_VERSION_TITLE = /^Version state (?:([A-Z][A-Z0-9_]*) → )?([A-Z][A-Z0-9_]*)$/u;
 const ASC_BUILD_TITLE = /^Build upload ([A-Z][A-Z0-9_]*)$/u;
 const ASC_BETA_TITLE = /^TestFlight external build state (?:([A-Z][A-Z0-9_]*) → )?([A-Z][A-Z0-9_]*)$/u;
 const ASC_FEEDBACK_TITLE = /^TestFlight (crash|screenshot) feedback received$/u;
 const ASC_COMMERCE_TITLE = /^(subscription|inAppPurchase) review state ([A-Z][A-Z0-9_]*) → ([A-Z][A-Z0-9_]*)$/u;
 const ASC_PRODUCT_ID = /^Apple product id:\s*([A-Za-z0-9-]+)\./u;
+
+export const GITHUB_RELEASE_ACTION_RANKS: Readonly<Record<string, number>> = {
+  created: 10,
+  prereleased: 20,
+  published: 30,
+  released: 30,
+  edited: 35,
+  unpublished: 40,
+  deleted: 50,
+};
+
+interface ExtractedMarkdownLink {
+  readonly start: number;
+  readonly end: number;
+  readonly label: string;
+  readonly url: string;
+}
+
+/** Strictly linear-time O(n) scan for `[label](https://...)` Markdown links on one line. */
+function extractInlineMarkdownLinks(line: string): ExtractedMarkdownLink[] {
+  const links: ExtractedMarkdownLink[] = [];
+  let cursor = 0;
+  while (cursor < line.length && links.length < 16) {
+    const openBracket = line.indexOf("[", cursor);
+    if (openBracket === -1) break;
+    const closeBracket = line.indexOf("](", openBracket + 1);
+    if (closeBracket === -1) break;
+    const nestedOpen = line.indexOf("[", openBracket + 1);
+    if (nestedOpen !== -1 && nestedOpen < closeBracket) {
+      cursor = nestedOpen;
+      continue;
+    }
+    const closeParen = line.indexOf(")", closeBracket + 2);
+    if (closeParen === -1) break;
+    const label = line.slice(openBracket + 1, closeBracket).trim();
+    const rawUrl = line.slice(closeBracket + 2, closeParen).trim();
+    const url = safeHttpsUrl(rawUrl);
+    if (label && url) {
+      links.push({ start: openBracket, end: closeParen + 1, label, url });
+      cursor = closeParen + 1;
+    } else {
+      cursor = openBracket + 1;
+    }
+  }
+  return links;
+}
+
+function unwrapInlineMarkdownLinks(line: string): string {
+  const links = extractInlineMarkdownLinks(line);
+  if (links.length === 0) return line;
+  let out = "";
+  let pos = 0;
+  for (const link of links) {
+    out += line.slice(pos, link.start) + link.label;
+    pos = link.end;
+  }
+  return out + line.slice(pos);
+}
+
+function stripLeadingProviderPrefix(text: string, providerName: string): string {
+  if (!providerName) return text;
+  if (text.length > providerName.length + 1
+    && text.slice(0, providerName.length).toLowerCase() === providerName.toLowerCase()
+    && text[providerName.length] === " ") {
+    return text.slice(providerName.length + 1).trim();
+  }
+  return text;
+}
+
+interface ParsedLinkedEventLine {
+  readonly title: string;
+  readonly source?: string;
+  readonly url?: string;
+  readonly details?: readonly string[];
+  readonly factKey?: string;
+  readonly factRank?: number;
+}
+
+/**
+ * Provider-agnostic parser for link-bearing inbound app notifications that predate
+ * `xmatrixEventCard` metadata (e.g. `GitHub release v1 in [org/repo](url): published ([details](url)).`,
+ * `octocat pushed 3 commits to [main](url) in [org/repo](url)`, `octocat opened pull request [org/repo#1](url): Title`,
+ * or any other connector event line carrying Markdown `https://` links).
+ */
+function parseLinkedEventLine(
+  providerId: string,
+  firstLine: string,
+  restLines: readonly string[],
+): ParsedLinkedEventLine | undefined {
+  const links = extractInlineMarkdownLinks(firstLine);
+  if (links.length === 0) return undefined;
+
+  const providerName = PROVIDER_NAMES.get(providerId) ?? humanizeToken(providerId);
+  let working = firstLine.trim();
+  if (working.endsWith(".")) working = working.slice(0, -1).trimEnd();
+
+  // Pull a trailing `([details](url))` / `([view](url))` / `([open](url))` action link out of the title.
+  let primaryUrl: string | undefined;
+  let workingLinks = extractInlineMarkdownLinks(working);
+  const lastLink = workingLinks[workingLinks.length - 1];
+  if (
+    lastLink
+    && lastLink.end === working.length - 1
+    && working[working.length - 1] === ")"
+    && lastLink.start >= 2
+    && working[lastLink.start - 1] === "("
+    && working[lastLink.start - 2] === " "
+    && /^(?:details|view|open|link)$/iu.test(lastLink.label)
+  ) {
+    primaryUrl = lastLink.url;
+    working = working.slice(0, lastLink.start - 2).trimEnd();
+    workingLinks = extractInlineMarkdownLinks(working);
+  }
+
+  // Pull an `in [source](url)` clause out into card metadata so the title stays concise.
+  let source: string | undefined;
+  let sourceUrl: string | undefined;
+  for (let idx = workingLinks.length - 1; idx >= 0; idx -= 1) {
+    const candidate = workingLinks[idx]!;
+    if (candidate.start >= 4 && working.slice(candidate.start - 4, candidate.start) === " in ") {
+      const after = working.slice(candidate.end);
+      if (after === "" || after.startsWith(":") || after.startsWith(" ")) {
+        source = candidate.label;
+        sourceUrl = candidate.url;
+        working = `${working.slice(0, candidate.start - 4)}${after}`.trim();
+        break;
+      }
+    }
+  }
+
+  const remainingLinks = extractInlineMarkdownLinks(working);
+  const fallbackUrl = remainingLinks[0]?.url ?? sourceUrl;
+  const url = primaryUrl ?? fallbackUrl;
+  if (!source && remainingLinks.length === 1 && remainingLinks[0]!.label.includes("/")) {
+    source = remainingLinks[0]!.label;
+  }
+
+  let plain = stripLeadingProviderPrefix(unwrapInlineMarkdownLinks(working).trim(), providerName);
+  let factKey: string | undefined;
+  let factRank: number | undefined;
+
+  // Detect `subject: state` (e.g. `release xMatrix v5.0.5-beta.11: published`, `code scanning alert acme/app#97: created`).
+  const colonIdx = plain.indexOf(": ");
+  let title = plain;
+  const extraDetails: string[] = [];
+  if (colonIdx > 0) {
+    const left = plain.slice(0, colonIdx).trim();
+    const right = plain.slice(colonIdx + 2).trim();
+    const isShortState = right.length > 0 && right.length <= 32 && !right.includes(" ");
+    if (isShortState) {
+      const lowerLeft = left.toLowerCase();
+      if (source && lowerLeft.startsWith("release ") && left.length > 8) {
+        const releaseName = left.slice(8).trim();
+        if (releaseName) {
+          factKey = `release:${source.toLowerCase()}:${releaseName.toLowerCase()}`;
+          factRank = GITHUB_RELEASE_ACTION_RANKS[right.toLowerCase()];
+        }
+      }
+      title = `${left} · ${right.replace(/_/gu, " ")}`;
+    } else if (right.length > 0 && /\b(?:pull request|issue)\b/iu.test(left)) {
+      title = right;
+      extraDetails.push(left);
+    }
+  }
+
+  const cleanedRest = restLines.map((line) => unwrapInlineMarkdownLinks(line));
+  const { details, excerpt } = splitLegacyDetails(cleanedRest);
+  const combinedDetails = [...extraDetails, ...details, ...(excerpt ? [`\`\`\`\n${excerpt}\n\`\`\``] : [])];
+
+  return {
+    title,
+    ...(source ? { source } : {}),
+    ...(url ? { url } : {}),
+    ...(combinedDetails.length > 0 ? { details: combinedDetails } : {}),
+    ...(factKey ? { factKey } : {}),
+    ...(factRank !== undefined ? { factRank } : {}),
+  };
+}
+
+/**
+ * Extracts a stable entity identity (`factKey` + optional monotonic `factRank`) for
+ * historical inbound app messages posted before the Hub wrote `xmatrixFactKey`.
+ */
+export function legacyConnectorEventFactIdentity(
+  senderId: string | undefined,
+  body: string,
+): { factKey: string; factRank?: number } | undefined {
+  const providerId = senderId?.startsWith("app:") ? senderId.slice(4) : undefined;
+  if (!providerId || !PROVIDER_ID_PATTERN.test(providerId)) return undefined;
+  const normalized = body.replace(/\r\n/gu, "\n").trim();
+  if (!normalized) return undefined;
+  const firstLine = normalized.split("\n", 1)[0] ?? "";
+  if (firstLine.includes("\r") || firstLine.startsWith("**")) return undefined;
+  const parsed = parseLinkedEventLine(providerId, firstLine, []);
+  if (!parsed?.factKey) return undefined;
+  return {
+    factKey: parsed.factKey,
+    ...(parsed.factRank !== undefined ? { factRank: parsed.factRank } : {}),
+  };
+}
 
 function splitLegacyDetails(lines: readonly string[]): { details: string[]; excerpt?: string } {
   const details: string[] = [];
@@ -448,82 +651,123 @@ function splitLegacyDetails(lines: readonly string[]): { details: string[]; exce
 }
 
 /**
- * Parses a historical `eventMessage()` text body from an App sender (posted before
+ * Single source of truth for the closed set of valid structured presentations an
+ * `appAuthorId` message may carry at the Hub persistence boundary. Naked app
+ * messages without one of these presentations are rejected fail-closed so
+ * connector rendering bypasses cannot be written.
+ */
+export function hasValidAppMessagePresentation(metadata: unknown): boolean {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+  const record = metadata as Record<string, unknown>;
+  if (eventCardOf(record)) return true;
+  if (githubPullRequestFactOf(record)) return true;
+  if (githubWorkflowRunFactOf(record)) return true;
+  if (channelActivityOf(record)) return true;
+  if (record.xmatrixProvenance === "system_fact") return true;
+  if (typeof record.xmatrixPrivateConnectorResultOwner === "string"
+    && record.xmatrixPrivateConnectorResultOwner.trim().length > 0) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parses a historical inbound event text body from any App sender (posted before
  * `xmatrixEventCard` metadata existed) into the same unified `EventCard`.
- * Returns `undefined` for non-event prose or providers with their own dedicated cards.
+ * Provider-agnostic: handles both `**Provider** — Title` (`eventMessage()`) and
+ * link-bearing single/multi-line event notices (e.g. GitHub repository webhooks).
+ * Callers with richer dedicated cards (PR slips, private receipts, Stripe cards)
+ * check those before calling this fallback.
  */
 export function legacyConnectorEventCard(senderId: string | undefined, body: string): EventCard | undefined {
   const providerId = senderId?.startsWith("app:") ? senderId.slice(4) : undefined;
-  if (!providerId || LEGACY_SKIP_PROVIDERS.has(providerId)) return undefined;
+  if (!providerId || !PROVIDER_ID_PATTERN.test(providerId)) return undefined;
   const lines = body.replace(/\r\n/gu, "\n").trim().split("\n");
-  const head = LEGACY_EVENT_HEAD.exec(lines[0]?.trim() ?? "");
-  if (!head) return undefined;
-  const providerLabel = head[1]!.trim();
-  const title = head[2]?.trim() ?? "";
-  let index = 1;
-  let url: string | undefined;
-  if (lines[index] && safeHttpsUrl(lines[index])) {
-    url = lines[index]!.trim();
-    index += 1;
-  }
-  const { details, excerpt } = splitLegacyDetails(lines.slice(index));
+  const firstLine = lines[0]?.trim() ?? "";
+  if (!firstLine || firstLine.includes("\r")) return undefined;
 
-  if (providerId === "appstoreconnect") {
-    const app = providerLabel.split(" · ").slice(1).join(" · ").trim() || undefined;
-    const versionMatch = ASC_VERSION_TITLE.exec(title);
-    if (versionMatch) {
-      return appStoreConnectEventCard({
-        kind: "version",
-        ...(app ? { app } : {}),
-        ...(versionMatch[1] ? { previous: versionMatch[1] } : {}),
-        next: versionMatch[2]!,
-        ...(url ? { url } : {}),
-      });
+  if (firstLine.startsWith("**")) {
+    const head = LEGACY_EVENT_HEAD.exec(firstLine);
+    if (!head) return undefined;
+    const providerLabel = head[1]!.trim();
+    const title = head[2]?.trim() ?? "";
+    let index = 1;
+    let url: string | undefined;
+    if (lines[index] && safeHttpsUrl(lines[index])) {
+      url = lines[index]!.trim();
+      index += 1;
     }
-    const buildMatch = ASC_BUILD_TITLE.exec(title);
-    if (buildMatch) {
-      return appStoreConnectEventCard({ kind: "build", ...(app ? { app } : {}), next: buildMatch[1]!, ...(url ? { url } : {}) });
+    const { details, excerpt } = splitLegacyDetails(lines.slice(index));
+
+    if (providerId === "appstoreconnect") {
+      const app = providerLabel.split(" · ").slice(1).join(" · ").trim() || undefined;
+      const versionMatch = ASC_VERSION_TITLE.exec(title);
+      if (versionMatch) {
+        return appStoreConnectEventCard({
+          kind: "version",
+          ...(app ? { app } : {}),
+          ...(versionMatch[1] ? { previous: versionMatch[1] } : {}),
+          next: versionMatch[2]!,
+          ...(url ? { url } : {}),
+        });
+      }
+      const buildMatch = ASC_BUILD_TITLE.exec(title);
+      if (buildMatch) {
+        return appStoreConnectEventCard({ kind: "build", ...(app ? { app } : {}), next: buildMatch[1]!, ...(url ? { url } : {}) });
+      }
+      const betaMatch = ASC_BETA_TITLE.exec(title);
+      if (betaMatch) {
+        return appStoreConnectEventCard({
+          kind: "beta",
+          ...(app ? { app } : {}),
+          ...(betaMatch[1] ? { previous: betaMatch[1] } : {}),
+          next: betaMatch[2]!,
+          ...(url ? { url } : {}),
+        });
+      }
+      const feedbackMatch = ASC_FEEDBACK_TITLE.exec(title);
+      if (feedbackMatch) {
+        return appStoreConnectEventCard({
+          kind: "feedback",
+          ...(app ? { app } : {}),
+          feedbackKind: feedbackMatch[1] as "crash" | "screenshot",
+          ...(url ? { url } : {}),
+        });
+      }
+      const commerceMatch = ASC_COMMERCE_TITLE.exec(title);
+      if (commerceMatch) {
+        const productId = details.map((d) => ASC_PRODUCT_ID.exec(d)?.[1]).find(Boolean);
+        return appStoreConnectEventCard({
+          kind: "commerce",
+          ...(app ? { app } : {}),
+          productKind: commerceMatch[1] as "subscription" | "inAppPurchase",
+          previous: commerceMatch[2]!,
+          next: commerceMatch[3]!,
+          ...(productId ? { productId } : {}),
+          ...(url ? { url } : {}),
+        });
+      }
     }
-    const betaMatch = ASC_BETA_TITLE.exec(title);
-    if (betaMatch) {
-      return appStoreConnectEventCard({
-        kind: "beta",
-        ...(app ? { app } : {}),
-        ...(betaMatch[1] ? { previous: betaMatch[1] } : {}),
-        next: betaMatch[2]!,
-        ...(url ? { url } : {}),
-      });
-    }
-    const feedbackMatch = ASC_FEEDBACK_TITLE.exec(title);
-    if (feedbackMatch) {
-      return appStoreConnectEventCard({
-        kind: "feedback",
-        ...(app ? { app } : {}),
-        feedbackKind: feedbackMatch[1] as "crash" | "screenshot",
-        ...(url ? { url } : {}),
-      });
-    }
-    const commerceMatch = ASC_COMMERCE_TITLE.exec(title);
-    if (commerceMatch) {
-      const productId = details.map((d) => ASC_PRODUCT_ID.exec(d)?.[1]).find(Boolean);
-      return appStoreConnectEventCard({
-        kind: "commerce",
-        ...(app ? { app } : {}),
-        productKind: commerceMatch[1] as "subscription" | "inAppPurchase",
-        previous: commerceMatch[2]!,
-        next: commerceMatch[3]!,
-        ...(productId ? { productId } : {}),
-        ...(url ? { url } : {}),
-      });
-    }
+
+    return genericConnectorEventCard({
+      providerId,
+      providerLabel,
+      title,
+      ...(url ? { url } : {}),
+      details,
+      ...(excerpt ? { excerpt } : {}),
+    });
   }
 
+  const linked = parseLinkedEventLine(providerId, firstLine, lines.slice(1));
+  if (!linked) return undefined;
+  const providerName = PROVIDER_NAMES.get(providerId) ?? humanizeToken(providerId);
+  const providerLabel = linked.source ? `${providerName} · ${linked.source}` : providerName;
   return genericConnectorEventCard({
     providerId,
     providerLabel,
-    title,
-    ...(url ? { url } : {}),
-    details,
-    ...(excerpt ? { excerpt } : {}),
+    title: linked.title,
+    ...(linked.url ? { url: linked.url } : {}),
+    ...(linked.details ? { details: linked.details } : {}),
   });
 }

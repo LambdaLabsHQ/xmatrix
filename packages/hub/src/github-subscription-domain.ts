@@ -1,8 +1,11 @@
-import { plainRecord } from "@xmatrix/protocol";
 import {
+  genericConnectorEventCard,
   GITHUB_DEFAULT_REPOSITORY_FEATURES,
+  GITHUB_RELEASE_ACTION_RANKS,
   GITHUB_REPOSITORY_FEATURES,
   githubRequiredCapabilities,
+  plainRecord,
+  type EventCard,
   type GitHubRepositoryFeature,
 } from "@xmatrix/protocol";
 
@@ -305,12 +308,8 @@ function pushLine(payload: Record<string, unknown>, repository: {
   return lines.join("\n");
 }
 
-function operationalLine(
-  event: string,
-  payload: Record<string, unknown>,
-  repository: { owner: string; repo: string; url: string },
-): string {
-  const eventObject = record(
+function operationalEventObject(event: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return record(
     event === "check_run" ? payload.check_run
       : event === "check_suite" ? payload.check_suite
       : event === "workflow_run" ? payload.workflow_run
@@ -319,6 +318,14 @@ function operationalLine(
       : event === "release" ? payload.release
       : payload,
   );
+}
+
+function operationalLine(
+  event: string,
+  payload: Record<string, unknown>,
+  repository: { owner: string; repo: string; url: string },
+): string {
+  const eventObject = operationalEventObject(event, payload);
   const name = text(eventObject.name) || text(eventObject.context) || text(eventObject.tag_name) ||
     event.replace(/_/gu, " ");
   const state = text(eventObject.conclusion) || text(eventObject.state) || text(eventObject.status) ||
@@ -349,4 +356,182 @@ export function githubWebhookMessageBody(
     return issueLine(event, payload, repository);
   }
   return operationalLine(event, payload, repository);
+}
+
+const CODE_SCANNING_ACTION_RANKS: Readonly<Record<string, number>> = {
+  created: 10,
+  appeared_in_branch: 10,
+  reopened: 20,
+  reopened_by_user: 20,
+  fixed: 30,
+  closed_by_user: 30,
+};
+
+const OPERATIONAL_STATUS_RANKS: Readonly<Record<string, number>> = {
+  created: 10,
+  requested: 10,
+  rerequested: 10,
+  queued: 10,
+  pending: 10,
+  waiting: 10,
+  in_progress: 20,
+  completed: 30,
+  success: 30,
+  failure: 30,
+  error: 30,
+  cancelled: 30,
+  canceled: 30,
+  timed_out: 30,
+  skipped: 30,
+  neutral: 30,
+  inactive: 30,
+  action_required: 30,
+};
+
+export interface GitHubRepositoryWebhookEvent {
+  readonly body: string;
+  readonly card: EventCard;
+  readonly factKey?: string;
+  readonly factRank?: number;
+}
+
+/**
+ * Normalizes a repository-level GitHub webhook delivery into the same unified
+ * `EventCard` + optional entity `factKey`/`factRank` shape used by every other
+ * connector, while preserving `body` verbatim for Agents, search and notifications.
+ */
+export function githubRepositoryWebhookEvent(
+  event: string,
+  payload: Record<string, unknown>,
+  repository: { owner: string; repo: string; url: string },
+): GitHubRepositoryWebhookEvent | undefined {
+  const body = githubWebhookMessageBody(event, payload, repository);
+  if (!body) return undefined;
+  const repoFull = `${repository.owner}/${repository.repo}`;
+  const repoKey = repoFull.toLowerCase();
+  const providerLabel = `GitHub · ${repoFull}`;
+  const feature = githubFeatureForWebhookEvent(event, payload);
+
+  if (event === "code_scanning_alert") {
+    const number = Number(record(payload.alert).number);
+    const action = text(payload.action);
+    const url = `${repository.url}/security/code-scanning/${number}`;
+    const resolved = action === "fixed" || action === "closed_by_user";
+    return {
+      body,
+      factKey: `code_scanning_alert:${repoKey}:${number}`,
+      ...(CODE_SCANNING_ACTION_RANKS[action] !== undefined ? { factRank: CODE_SCANNING_ACTION_RANKS[action] } : {}),
+      card: genericConnectorEventCard({
+        providerId: "github",
+        providerLabel,
+        feature: resolved ? "resolved" : "alert",
+        title: `Code scanning alert #${number} · ${action.replace(/_/gu, " ")}`,
+        url,
+      }),
+    };
+  }
+
+  if (event === "release") {
+    const release = record(payload.release);
+    const releaseId = text(release.id);
+    const tag = text(release.tag_name);
+    const name = text(release.name) || tag || "release";
+    const action = text(payload.action) || "updated";
+    const url = text(release.html_url) || repository.url;
+    const stableId = releaseId || (tag && !tag.startsWith("untagged-") ? tag.toLowerCase() : name.toLowerCase());
+    const cleanTag = tag && !tag.startsWith("untagged-") && tag !== name ? `Tag: ${tag}` : undefined;
+    const factRank = GITHUB_RELEASE_ACTION_RANKS[action.toLowerCase()];
+    return {
+      body,
+      ...(stableId ? { factKey: `release:${repoKey}:${stableId}` } : {}),
+      ...(factRank !== undefined ? { factRank } : {}),
+      card: genericConnectorEventCard({
+        providerId: "github",
+        providerLabel,
+        feature,
+        title: `Release ${name} · ${action.replace(/_/gu, " ")}`,
+        url,
+        ...(cleanTag ? { details: [cleanTag] } : {}),
+      }),
+    };
+  }
+
+  if (event === "push") {
+    const sender = text(record(payload.pusher).name) || text(record(payload.sender).login) || repository.owner;
+    const ref = text(payload.ref).replace(/^refs\/(?:heads|tags)\//u, "") || "repository";
+    const commits = Array.isArray(payload.commits) ? payload.commits.slice(0, 8).map(record) : [];
+    const count = Number(payload.distinct_size ?? payload.size);
+    const total = Number.isSafeInteger(count) && count >= 0 ? count : commits.length;
+    const compare = text(payload.compare);
+    const commitDetails = commits.map((commit) => {
+      const id = text(commit.id) || text(commit.sha) || "unknown";
+      const message = (text(commit.message) || "Commit").split(/\r?\n/u, 1)[0]!.slice(0, 200);
+      return `- ${id.slice(0, 7)} ${message}`;
+    });
+    if (total > commits.length) commitDetails.push(`- ... ${total - commits.length} more commits omitted`);
+    return {
+      body,
+      card: genericConnectorEventCard({
+        providerId: "github",
+        providerLabel,
+        feature,
+        title: `${sender} pushed ${total} ${total === 1 ? "commit" : "commits"} to ${ref}`,
+        url: compare || repository.url,
+        ...(commitDetails.length > 0 ? { details: commitDetails } : {}),
+      }),
+    };
+  }
+
+  if (["issues", "pull_request", "issue_comment", "pull_request_review",
+    "pull_request_review_comment", "pull_request_review_thread"].includes(event)) {
+    const issue = record(payload.issue);
+    const pull = record(payload.pull_request);
+    const subject = Object.keys(pull).length > 0 ? pull : issue;
+    const number = text(subject.number);
+    const title = text(subject.title) || `${repoFull}${number ? `#${number}` : ""}`;
+    const url = text(subject.html_url) || repository.url;
+    const action = text(payload.action) || "updated";
+    const sender = text(record(payload.sender).login) || "GitHub";
+    const commentBody = text(record(payload.comment).body) || text(record(payload.review).body);
+    const kind = Object.keys(pull).length > 0 || event.startsWith("pull_request") ? "pull request" : "issue";
+    return {
+      body,
+      card: genericConnectorEventCard({
+        providerId: "github",
+        providerLabel: number ? `GitHub · ${repoFull}#${number}` : providerLabel,
+        feature,
+        title: `${sender} ${action} ${kind} — ${title}`,
+        url,
+        ...(commentBody ? { excerpt: commentBody.slice(0, 600) } : {}),
+      }),
+    };
+  }
+
+  const eventObject = operationalEventObject(event, payload);
+  const name = text(eventObject.name) || text(eventObject.context) || text(eventObject.tag_name)
+    || event.replace(/_/gu, " ");
+  const state = text(eventObject.conclusion) || text(eventObject.state) || text(eventObject.status)
+    || text(payload.action) || "updated";
+  const url = text(eventObject.html_url) || text(eventObject.target_url) || text(eventObject.environment_url) || repository.url;
+  const statefulId = event === "deployment_status"
+    ? text(record(payload.deployment).id) || text(eventObject.id)
+    : ["workflow_run", "check_run", "check_suite", "deployment"].includes(event)
+      ? text(eventObject.id)
+      : "";
+  const factEntity = event === "deployment_status" ? "deployment" : event;
+  const factKey = statefulId ? `${factEntity}:${repoKey}:${statefulId}` : undefined;
+  const factRank = factKey ? OPERATIONAL_STATUS_RANKS[state.toLowerCase()] : undefined;
+
+  return {
+    body,
+    ...(factKey ? { factKey } : {}),
+    ...(factRank !== undefined ? { factRank } : {}),
+    card: genericConnectorEventCard({
+      providerId: "github",
+      providerLabel,
+      feature,
+      title: `${event.replace(/_/gu, " ")} ${name} · ${state.replace(/_/gu, " ")}`,
+      url,
+    }),
+  };
 }
