@@ -735,7 +735,11 @@ export class RelayPageSession extends DurableObject<Env> {
       socket.close(1003, "Invalid page session frame");
       return;
     }
-    this.later(this.session.flushPersist());
+    this.later(
+      this.session.flushPersist().catch((error: unknown) => {
+        captureServerErrorDiagnostic("page.session.persist", error, { pageId: this.pageId ?? undefined });
+      }),
+    );
     if (this.session.hasPendingEdits) await this.scheduleAlarm(COMMIT_IDLE_MS);
   }
 

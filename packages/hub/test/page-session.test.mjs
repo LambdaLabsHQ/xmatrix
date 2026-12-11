@@ -1357,13 +1357,21 @@ test("coalesced persist serializes concurrent updates without losing dirty state
   insertAtEndOfNotes(" A");
   insertAtEndOfNotes(" B");
   insertAtEndOfNotes(" C");
+  // Even without another user edit, flushPersist() must retry the transient storage failure
+  // so restarting from the latest persisted snapshot never drops "none A B C".
   await h.session.flushPersist();
   assert.equal(maxConcurrent, 1, "concurrent doc updates must serialize DO storage writes");
+  assert.ok(persistedBodies.at(-1)?.includes("none A B C"), "flushPersist must retry transient failure and persist latest state");
 
-  // Trigger another update after the first transient failure and ensure latest state persists cleanly.
+  const reloaded = new PageSession(h.ports);
+  cleanups.push(() => reloaded.destroy());
+  await reloaded.ensureLoaded(human("ann"), h.persisted.at(-1));
+  assert.ok(reloaded.markdown().includes("none A B C"), "reloaded session after transient storage failure must retain user edits");
+
+  // Subsequent edits also continue persisting cleanly.
   insertAtEndOfNotes(" D");
   await h.session.flushPersist();
-  assert.ok(persistedBodies.at(-1)?.includes("none A B C D"), "latest state must persist after transient storage error");
+  assert.ok(persistedBodies.at(-1)?.includes("none A B C D"), "subsequent edits must continue persisting cleanly");
 });
 
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
@@ -2023,6 +2031,7 @@ test("a streamed Agent edit survives a restart before its first commit with its 
   const written = h.session.markdown();
   assert.match(written, /A durable first word\./u);
   assert.equal(h.commits.length, 0);
+  await h.session.flushPersist();
 
   const resumed = new PageSession(h.ports);
   cleanups.push(() => resumed.destroy());
@@ -2358,6 +2367,7 @@ test("reconnecting the same co-writer Run over an unchanged page does not start 
   h.session.disconnect("w-2");
 
   // Reconnect after a DO restart from persisted state: still no unsolicited turn.
+  await h.session.flushPersist();
   const restartedPorts = { ...h.ports };
   const restartedSession = new PageSession(restartedPorts);
   cleanups.push(() => restartedSession.destroy());

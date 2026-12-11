@@ -781,33 +781,32 @@ test("pre-#2920 duplicated live Y.Doc in DO storage self-heals on load and never
 });
 
 test("peekPersistDelta retains dirty shards on storage failure and applyExternalBlockEdit fails closed when shards drift", async () => {
-  let failOnce = false;
+  let remainingFailures = 0;
   const h = createShardedHarness({
     beforePersist: async () => {
-      if (failOnce) {
-        failOnce = false;
+      if (remainingFailures > 0) {
+        remainingFailures--;
         throw new Error("simulated shard storage write error");
       }
     },
   });
   const { session, client: alice } = await h.openEditor("alice");
 
-  // Human edits Block A while storage throws -> dirty shard must NOT be acked/cleared.
+  // Inject two consecutive storage failures so both doc.on("update") and flushPersist() retry fail:
+  // flushPersist() must reject (never return silently while unpersisted) and dirty shard must NOT be acked.
   h.persistEvents.length = 0;
-  failOnce = true;
+  remainingFailures = 2;
   alice.replaceMarkdown(INITIAL_BODY.replace("In progress", "Dirty shard edit"));
-  await session.flushPersist();
-  assert.equal(h.persistEvents.length, 0, "failed write must not record persisted shard event");
+  await assert.rejects(() => session.flushPersist(), /simulated shard storage write error/u);
+  assert.equal(h.persistEvents.length, 0, "failed writes must not record persisted shard event");
 
-  // Next persist (via another edit before commit) must STILL include blk-status-p as dirty!
-  alice.replaceMarkdown(INITIAL_BODY.replace("In progress", "Dirty shard edit").replace("Initial notes", "Notes edit"));
+  // Once storage recovers, flushPersist() (even without another edit!) must flush the retained dirty shard!
   await session.flushPersist();
   assert.equal(h.persistEvents.length, 1);
   assert.ok(
     h.persistEvents[0].dirtyIds.includes("blk-status-p"),
     "dirty shard from failed write must be retained and flushed on retry",
   );
-  assert.ok(h.persistEvents[0].dirtyIds.includes("blk-notes-p"));
 
   // Simulate live markdown that cannot round-trip cleanly into existing shards -> fail closed.
   const origSync = session.blockShards.syncFromWholeMarkdown.bind(session.blockShards);

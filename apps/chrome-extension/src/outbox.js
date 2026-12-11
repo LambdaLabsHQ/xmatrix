@@ -337,17 +337,17 @@ export function createOutbox({
       let merged = incoming;
       if (index >= 0) {
         const existing = entries[index];
-        // Phase 3: user-authored payload fields are immutable once registered for a clientMessageId.
-        // Re-registration may only enrich transport progress (channelId, spaceId, channelCreated,
-        // tabId, appMentions, metadata) without mutating body, selections, reply target, or origin.
+        // Phase 3: user-authored payload fields AND already-bound destination channel/space are
+        // immutable once registered for a clientMessageId. Re-registration may only bind a missing
+        // channelId/spaceId (e.g. after channelCreate completes) and enrich transport progress.
         merged = {
           ...existing,
           ...(incoming.tabId !== undefined ? { tabId: incoming.tabId } : {}),
           createdAt: existing.createdAt,
           notBeforeAt: Math.min(existing.notBeforeAt, incoming.notBeforeAt),
           attempts: existing.attempts,
-          channelId: incoming.channelId ?? existing.channelId,
-          spaceId: incoming.spaceId ?? existing.spaceId,
+          channelId: existing.channelId ?? incoming.channelId,
+          spaceId: existing.spaceId ?? incoming.spaceId,
           channelCreate: existing.channelCreate ?? incoming.channelCreate,
           ...(existing.channelCreated || incoming.channelCreated ? { channelCreated: true } : {}),
           ...(existing.appMentions?.length
@@ -356,7 +356,7 @@ export function createOutbox({
               ? { appMentions: incoming.appMentions }
               : {}),
           ...(existing.metadata
-            ? { metadata: incoming.metadata ? { ...existing.metadata, ...incoming.metadata } : existing.metadata }
+            ? { metadata: incoming.metadata ? { ...incoming.metadata, ...existing.metadata } : existing.metadata }
             : incoming.metadata
               ? { metadata: incoming.metadata }
               : {}),

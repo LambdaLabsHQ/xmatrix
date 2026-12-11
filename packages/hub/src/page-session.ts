@@ -848,10 +848,16 @@ export class PageSession {
     });
   }
 
-  /** Wait for any in-flight coalesced DO storage persistence to finish (Phase 3 durability). */
+  /**
+   * Wait for any in-flight coalesced DO storage persistence to finish, and retry once
+   * if an earlier fire-and-forget persist failed transiently leaving `persistPending` true.
+   */
   async flushPersist(): Promise<void> {
     while (this.persisting) {
       await this.persisting;
+    }
+    if (this.persistPending && this.base && !this.ended) {
+      await this.persist();
     }
   }
 

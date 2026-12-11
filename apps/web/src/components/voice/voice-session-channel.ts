@@ -275,6 +275,7 @@ export class VoiceSessionChannelBridge {
   private transcriptEntityVersion: number | null = null;
   private lastPostedTranscriptBody: string | null = null;
   private transcriptSegmentStartIndex = 0;
+  private persistedTranscriptTurnCount = 0;
   private readonly transcriptTurns: VoiceTranscriptTurn[] = [];
   private writeChain: Promise<void> = Promise.resolve();
 
@@ -375,6 +376,7 @@ export class VoiceSessionChannelBridge {
   private async postFreshTranscriptBlock(
     channelId: string,
     body: string,
+    persistedTurnCount: number,
   ): Promise<void> {
     const posted = await this.config.postMessage({
       channelId,
@@ -388,6 +390,7 @@ export class VoiceSessionChannelBridge {
           ? posted.entityVersion
           : 1;
       this.lastPostedTranscriptBody = body;
+      this.persistedTranscriptTurnCount = persistedTurnCount;
       this.ownMessageIds.add(posted.messageId);
     }
   }
@@ -396,11 +399,12 @@ export class VoiceSessionChannelBridge {
     if (!this.isOpenChannelWriteAllowed()) return null;
     const channel = await this.ensureChannelLocked(seedText);
     if (!channel || this.disposed) return null;
+    const turnCount = this.transcriptTurns.length;
     const body = formatVoiceTranscriptBlock(
-      this.transcriptTurns.slice(this.transcriptSegmentStartIndex),
+      this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
     );
     if (!this.transcriptMessageId) {
-      await this.postFreshTranscriptBlock(channel.id, body);
+      await this.postFreshTranscriptBlock(channel.id, body, turnCount);
       return channel;
     }
     try {
@@ -412,6 +416,7 @@ export class VoiceSessionChannelBridge {
         ...(this.transcriptEntityVersion !== null ? { expectedEntityVersion: this.transcriptEntityVersion } : {}),
       });
       this.lastPostedTranscriptBody = body;
+      this.persistedTranscriptTurnCount = turnCount;
       this.transcriptEntityVersion =
         patched && typeof patched.entityVersion === "number" && patched.entityVersion >= 1
           ? patched.entityVersion
@@ -421,15 +426,19 @@ export class VoiceSessionChannelBridge {
     } catch (error) {
       if (!this.isTranscriptPatchConflict(error)) throw error;
       // Phase 3 Voice Seal: a human edited the living transcript block. Seal it untouched
-      // and open a fresh continuation block carrying only the new turn(s).
+      // and open a fresh continuation block carrying EVERY turn not yet persisted to the server
+      // (including earlier turns whose PATCH failed transiently before this 409).
       this.transcriptMessageId = null;
       this.transcriptEntityVersion = null;
       this.lastPostedTranscriptBody = null;
-      this.transcriptSegmentStartIndex = Math.max(0, this.transcriptTurns.length - 1);
-      const continuationBody = formatVoiceTranscriptBlock(
-        this.transcriptTurns.slice(this.transcriptSegmentStartIndex),
+      this.transcriptSegmentStartIndex = Math.min(
+        this.persistedTranscriptTurnCount,
+        Math.max(0, turnCount - 1),
       );
-      await this.postFreshTranscriptBlock(channel.id, continuationBody);
+      const continuationBody = formatVoiceTranscriptBlock(
+        this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
+      );
+      await this.postFreshTranscriptBlock(channel.id, continuationBody, turnCount);
     }
     return channel;
   }

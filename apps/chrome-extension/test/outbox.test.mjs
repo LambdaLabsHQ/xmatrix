@@ -366,4 +366,19 @@ test("register keeps user-authored payload fields immutable on re-registration w
   assert.equal(entry.channelCreated, true);
   assert.equal(entry.tabId, 31);
   assert.deepEqual(entry.metadata, { route: "enriched" });
+
+  // Once channelId/spaceId is bound, a subsequent re-registration must NEVER retarget it to another Flow.
+  await outbox.register({
+    clientMessageId: "cm-immut-1",
+    tabId: 32,
+    channelId: "ch-other-hijack",
+    spaceId: "sp-other",
+    body: "Should not retarget",
+    metadata: { route: "overwritten", extra: "kept" },
+  });
+  const [stillBound] = await outbox.list();
+  assert.equal(stillBound.channelId, "ch-created-99", "bound channelId must be immutable on re-registration");
+  assert.equal(stillBound.spaceId, "sp-1", "bound spaceId must be immutable on re-registration");
+  assert.equal(stillBound.body, "User authored original text");
+  assert.deepEqual(stillBound.metadata, { route: "enriched", extra: "kept" });
 });
