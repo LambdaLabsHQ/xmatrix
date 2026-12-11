@@ -828,3 +828,134 @@ test("ChannelBlockYjsSession persistent listeners survive park() and deliver Hub
     serverDoc.destroy();
   }
 });
+
+test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/draining and encodes recoveryOpIds in FLUSH frames (#118-3b)", async () => {
+  const { ChannelBlockYjsPool } = require("./channel-block-yjs-pool.ts");
+  const { parseChannelBlockYjsFlushPayload } = require("@xmatrix/protocol");
+  const decoding = require("lib0/decoding");
+
+  // 1) encodeChannelBlockFlush preserves recoveryOpIds (including explicit empty [])
+  const encodedNonEmpty = encodeChannelBlockFlush({ notifyAgents: true, reason: "blur", recoveryOpIds: ["op-1"] });
+  const dec1 = decoding.createDecoder(encodedNonEmpty);
+  decoding.readVarUint(dec1);
+  assert.deepEqual(parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(dec1)))?.recoveryOpIds, ["op-1"]);
+
+  const encodedEmpty = encodeChannelBlockFlush({ notifyAgents: true, reason: "blur", recoveryOpIds: [] });
+  const dec2 = decoding.createDecoder(encodedEmpty);
+  decoding.readVarUint(dec2);
+  assert.deepEqual(parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(dec2)))?.recoveryOpIds, []);
+
+  // 2) Persistent pool listener receives late 409 error notice even after park() / destroy({ drainFlush: true })
+  const rejectedEvents = [];
+  let capturedSocket = null;
+  const serverDoc = new Y.Doc();
+  prosemirrorToYXmlFragment(markdownToPageDoc("ab字ef"), serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT));
+  const pool = new ChannelBlockYjsPool({
+    maxParked: 2,
+    idleTtlMs: 60_000,
+    onSessionRejected: (ev) => rejectedEvents.push(ev),
+    createSession: (input) => new ChannelBlockYjsSession({
+      ...input,
+      requestTicket: async () => ({
+        protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}t-409`,
+        socketPath: `/ws/channels/${input.channelId}/blocks/${input.blockId}/yjs`,
+        canEdit: true,
+        entityVersion: 2,
+        fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+        heartbeat: "ping",
+      }),
+      createSocket: () => {
+        capturedSocket = createFakeSocket();
+        return capturedSocket;
+      },
+    }),
+  });
+  let acquiredSession = null;
+  try {
+    const { session } = pool.acquire({
+      channelId: "ch-409",
+      blockId: "blk-409",
+      token: "tok",
+      user: { id: "u1", name: "Daniel", color: "#000" },
+    });
+    acquiredSession = session;
+    await flushMicrotasks();
+    capturedSocket.open();
+    capturedSocket.receiveBinary(encodeNotice({
+      type: "session",
+      channelId: "ch-409",
+      blockId: "blk-409",
+      canEdit: true,
+      entityVersion: 2,
+      crdtEpoch: "ep-1",
+    }));
+    exchangeServerSync(capturedSocket, serverDoc);
+    assert.equal(session.flush({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1"] }), true);
+    // Editor closes -> session parks & begins draining
+    pool.release("ch-409", "blk-409", "tok", session);
+    pool.destroyAll({ drainFlush: true });
+    capturedSocket.receiveBinary(encodeNotice({
+      type: "error",
+      code: "recovery_op_already_settled",
+      message: "Already settled",
+      settledRecoveryOpIds: ["orph-1"],
+      rejectedIncomingBody: "ab字ef新输入",
+      currentBody: "ab字ef",
+    }));
+    assert.equal(rejectedEvents.length, 1);
+    assert.equal(rejectedEvents[0].rejectedIncomingBody, "ab字ef新输入");
+    assert.equal(rejectedEvents[0].currentBody, "ab字ef");
+    assert.deepEqual(rejectedEvents[0].settledRecoveryOpIds, ["orph-1"]);
+  } finally {
+    acquiredSession?.destroy({ drainFlush: false });
+    pool.destroyAll({ drainFlush: false });
+    serverDoc.destroy();
+  }
+
+  // 3) #123-1 + #127-1: Multi-paragraph recordYjsRecoveryOp aligns 1:1 with ProseMirror flat offsets
+  //    AND removeYjsRecoveryOp writes a durable `{ revoked: true }` CRDT tombstone!
+  const { recordYjsRecoveryOp, removeYjsRecoveryOp } = require("./channel-block-yjs-client.ts");
+  const multiDoc = new Y.Doc();
+  try {
+    const frag = multiDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+    prosemirrorToYXmlFragment(markdownToPageDoc("abc\n\nx字yz"), frag);
+    // ProseMirror flat text is "abcx字yz": "字" sits at flat offset [4, 5), "x" at [3, 4).
+    assert.equal(recordYjsRecoveryOp(multiDoc, frag, "op-p2-zi", 4, 5, "字"), true);
+    const rec = multiDoc.getMap("xmatrix_recovery_ops").get("op-p2-zi");
+    const absStart = Y.createAbsolutePositionFromRelativePosition(
+      Y.decodeRelativePosition(Uint8Array.from(rec.startRel)),
+      multiDoc,
+    );
+    const absEnd = Y.createAbsolutePositionFromRelativePosition(
+      Y.decodeRelativePosition(Uint8Array.from(rec.endRel)),
+      multiDoc,
+    );
+    assert.equal(absStart.type, absEnd.type);
+    assert.equal(absStart.type.toString().slice(absStart.index, absEnd.index), "字", "second-paragraph anchor must point to '字', never 'x'");
+    removeYjsRecoveryOp(multiDoc, "op-p2-zi");
+    assert.deepEqual(
+      multiDoc.getMap("xmatrix_recovery_ops").get("op-p2-zi"),
+      { revoked: true },
+      "removeYjsRecoveryOp must write a durable revoked tombstone instead of deleting the key (#127-1)",
+    );
+    // #152: recordYjsRecoveryOp inside doc.transact captures exact deletedIds from tr.deleteSet
+    const replaceDoc = new Y.Doc();
+    try {
+      const rFrag = replaceDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+      prosemirrorToYXmlFragment(markdownToPageDoc("abcde"), rFrag);
+      replaceDoc.transact((tr) => {
+        const textNode = rFrag.get(0).get(0);
+        textNode.delete(1, 2); // delete "bc"
+        textNode.insert(1, "xy");
+        assert.equal(recordYjsRecoveryOp(replaceDoc, rFrag, "op-rep-bc", 1, 3, "xy", tr), true);
+      });
+      const repRec = replaceDoc.getMap("xmatrix_recovery_ops").get("op-rep-bc");
+      assert.ok(Array.isArray(repRec.deletedIds) && repRec.deletedIds.length === 1 && repRec.deletedIds[0][2] === 2, "must record exact deletedIds length=2 for 'bc'");
+      assert.ok(Array.isArray(repRec.createdRange) && repRec.createdRange[0] === replaceDoc.clientID && repRec.createdRange[2] >= 2, "must record exact createdRange covering items created by recovery transaction (#161)");
+    } finally {
+      replaceDoc.destroy();
+    }
+  } finally {
+    multiDoc.destroy();
+  }
+});

@@ -21,6 +21,7 @@ import {
   type LiveBlockCommitMeta,
   type LiveBlockCompletionContext,
 } from "./lazy-live-block-editor";
+import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
 import {
   DOCUMENT_COLUMN_CLASS_NAME,
@@ -61,7 +62,12 @@ export function NewConversation({
     snapshot: ComposerSendSnapshot,
     options?: { clientMessageId?: string; deferChannelSwitch?: boolean; silentPending?: boolean },
   ) => Promise<string | null | void>;
-  onEditBoundBlock?: (channel: ChannelSnapshot, blockId: string, body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
+  onEditBoundBlock?: (
+    channel: ChannelSnapshot,
+    blockId: string,
+    body: string,
+    meta: LiveBlockCommitMeta,
+  ) => void | Promise<LiveBlockOpeningReceipt | void>;
   onActivateCreatedChannel?: (channel: ChannelSnapshot) => void;
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
