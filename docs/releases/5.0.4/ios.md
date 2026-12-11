@@ -1,0 +1,2 @@
+- **Foreground resume crash fix under thermal and Low Power Mode changes.** Fixes a crash introduced in `5.0.2` when returning to the app after iOS delivers thermal-state or Low Power Mode notifications on a background queue while updating native dock and WebView state.
+- **Swift 6 strict concurrency hardening.** Upgrades the iOS app to Swift 6.0 strict concurrency checking and consolidates all system `NotificationCenter` observers onto main-actor-isolated handlers with automatic lifecycle cleanup, preventing cross-thread UIKit and WebView concurrency crashes.

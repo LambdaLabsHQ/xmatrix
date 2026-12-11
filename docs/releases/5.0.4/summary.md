@@ -1,0 +1,1 @@
+xMatrix 5.0.4 is an iOS stability release that fixes a foreground resume crash triggered by system thermal and Low Power Mode transitions on 5.0.2 and upgrades the iOS app to Swift 6 strict concurrency.
