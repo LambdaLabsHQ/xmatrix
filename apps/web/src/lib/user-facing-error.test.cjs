@@ -141,3 +141,20 @@ test("a specific headline is shown, and only its action from the closed set is r
   assert.equal(sent.length, 1);
   assert.equal(sent[0].action, "Couldn't connect the app");
 });
+
+test("XMATRIX-WEB-1F: dropped live editing connection is a retryable UserFacingProblem, not a browser defect", async (t) => {
+  const { UserFacingProblem } = require("./user-facing-error.ts");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const sent = capturedDiagnosticPosts(t);
+  const problem = new UserFacingProblem("The live editing connection dropped before saving. Try again.", true);
+  assert.deepEqual(describeError(problem, "That didn't work"), {
+    message: "That didn't work. The live editing connection dropped before saving. Try again.",
+    retryable: true,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent.length, 0, "dropped live editing connection must not report a browser defect");
+  const editorSrc = fs.readFileSync(path.resolve(__dirname, "../components/dashboard/live-block-editor.tsx"), "utf8");
+  assert.doesNotMatch(editorSrc, /throw new Error\("Live editing connection dropped before saving"\)/);
+  assert.match(editorSrc, /throw new UserFacingProblem\("The live editing connection dropped before saving\. Try again\.", true\)/);
+});
