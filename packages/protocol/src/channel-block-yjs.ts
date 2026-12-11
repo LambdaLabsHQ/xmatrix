@@ -10,6 +10,7 @@ import { PAGE_DOCUMENT_FRAGMENT } from "./pages.js";
  */
 
 export const CHANNEL_BLOCK_YJS_FRAGMENT = PAGE_DOCUMENT_FRAGMENT;
+export const CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP = "xmatrix_recovery_ops";
 export const CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX = "xmatrix-channel-block-yjs-v1.";
 export const CHANNEL_BLOCK_YJS_HEARTBEAT_PING = "ping";
 
@@ -156,6 +157,6 @@ export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYj
     ...(raw.invocationSelections !== undefined ? { invocationSelections: raw.invocationSelections } : {}),
     ...(commandId !== undefined ? { commandId } : {}),
     ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
-    ...(recoveryOpIds !== undefined && recoveryOpIds.length > 0 ? { recoveryOpIds } : {}),
+    ...(recoveryOpIds !== undefined ? { recoveryOpIds } : {}),
   };
 }

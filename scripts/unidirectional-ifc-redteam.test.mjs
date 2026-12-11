@@ -1045,6 +1045,7 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
       orphaned.push(entry);
     },
     onOrphanedStorageError: options.onOrphanedStorageError,
+    onRecoveryOpRevoked: options.onRecoveryOpRevoked,
     orphanedPendingStore: options.orphanedPendingStore,
     settledRecoveryOpIds: options.settledRecoveryOpIds,
     querySettledRecoveryOpIds: options.querySettledRecoveryOpIds,
@@ -1522,14 +1523,15 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(failedEntry.storageStatus, "unpersisted_storage_failed");
     winFail.ctrl.destroy();
 
-    // 5. Codex #110-2/#110-3 + #112 + #115-2/#115-3: late 409 after blur-close, incremental delta recovery,
-    //    and unclosed AI stream preview isolation from Human editor seeding.
+    // 5. Codex #110-2/#110-3 + #112 + #115-2/#115-3 + #118-3 + #121-1:
+    //    late 409 after blur-close, zero-guessing delta/full-snapshot recovery,
+    //    partial-deletion revocation, and unclosed AI stream preview isolation.
     failWrites = false;
-    const { preserveRejectedEditDraft } = loadTsModule(
+    const { preserveRejectedEditDraft, extractIncrementalUnsavedDelta } = loadTsModule(
       "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
     );
-    // (a) Same-person dual-window overlapping 409: strips identical unchanged prefix line "alpha"
-    //     so recovering inserts ONLY the differing line "window-B-edit".
+    // (a) Same-person dual-window overlapping 409: preserves full snapshot + baseline with
+    //     `applyMode: "replace_document"` so recovering replaces cleanly without duplicating unchanged lines.
     const conflictScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-409" };
     const preservedDualWin = preserveRejectedEditDraft(conflictScope, {
       text: "alpha\nwindow-B-edit",
@@ -1537,14 +1539,16 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     });
     assert.equal(preservedDualWin.persisted, true);
     assert.equal(preservedDualWin.entry?.reason, "save_conflict_rejected");
+    assert.equal(preservedDualWin.entry?.applyMode, "replace_document");
+    assert.equal(preservedDualWin.entry?.rejectedFullBody, "alpha\nwindow-B-edit");
+    assert.equal(preservedDualWin.entry?.rejectedBaseBody, "alpha\nwindow-A-edit");
     const winReopenConflict = createPmEnvelopeHarness("alpha\nwindow-A-edit", 0, 0, {
       orphanedPendingStore: createScopedOrphanedPendingStore(conflictScope),
     });
-    assert.deepEqual(
-      winReopenConflict.ctrl.getOrphanedPending().map((e) => ({ text: e.text, reason: e.reason })),
-      [{ text: "window-B-edit", reason: "save_conflict_rejected" }],
-      "same-person dual-window 409 after blur-close must preserve minimal differing line on reopen",
-    );
+    const dualWinEntry = winReopenConflict.ctrl.getOrphanedPending()[0];
+    assert.equal(dualWinEntry.applyMode, "replace_document");
+    assert.equal(winReopenConflict.ctrl.resolveOrphanedPendingInsert(dualWinEntry.entryId, 0, 0), true);
+    assert.equal(winReopenConflict.getState().doc.textContent, "alpha\nwindow-B-edit");
     winReopenConflict.ctrl.destroy();
 
     // (b) Codex #115-3 exact repro: authoritative body is "ab字ef", mixed 409 snapshot is "ab字ef新输入"
@@ -1568,6 +1572,7 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     });
     const mixedEntry = winMixedReopen.ctrl.getOrphanedPending()[0];
     assert.equal(mixedEntry.text, "新输入", "must extract incremental unsaved delta instead of full saved body");
+    assert.equal(mixedEntry.applyMode, "insert_at_cursor");
     assert.equal(winMixedReopen.ctrl.resolveOrphanedPendingInsert(mixedEntry.entryId, 5, 5), true);
     assert.equal(
       winMixedReopen.getState().doc.textContent,
@@ -1588,22 +1593,60 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(winNoBase.getState().doc.textContent, "ab字ef新输入");
     winNoBase.ctrl.destroy();
 
-    // (d) Duplicate settled "字" + new typing ("ab字字ef新输入") against "ab字ef" -> extracts ONLY "新输入"!
-    const dupMixedScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-dupmixed-409" };
-    const winDup1 = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(dupMixedScope),
+    // (d) Codex #118-3a: ZERO text-guessing dedup!
+    //     1. Saved "a字bc" + user legitimately typed a second "字" ("a字字bc") MUST yield insert_delta "字" (NEVER noop!).
+    //     2. Scattered two-point insertion ("abcde" -> "aXbcYde") MUST use replace_document (NEVER insert whole line "aXbcYde" at cursor!).
+    assert.deepEqual(
+      extractIncrementalUnsavedDelta("a字bc", "a字字bc"),
+      { kind: "insert_delta", text: "字" },
+      "legitimate second identical character must NEVER be dropped as noop",
+    );
+    const scatteredScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-scattered-409" };
+    const preservedScattered = preserveRejectedEditDraft(scatteredScope, {
+      text: "aXbcYde",
+      currentBody: "abcde",
     });
-    triggerConflict(winDup1, "字");
-    const dupSettledId = winDup1.ctrl.getOrphanedPending()[0].recoveryOpId;
-    winDup1.ctrl.destroy();
-    const preservedDupMixed = preserveRejectedEditDraft(dupMixedScope, {
-      text: "ab字字ef新输入",
-      currentBody: "ab字ef",
-      settledRecoveryOpIds: [dupSettledId],
+    assert.equal(preservedScattered.entry?.applyMode, "replace_document");
+    assert.equal(preservedScattered.entry?.rejectedFullBody, "aXbcYde");
+    assert.equal(preservedScattered.entry?.rejectedBaseBody, "abcde");
+    const winScattered = createPmEnvelopeHarness("abcde", 5, 5, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(scatteredScope),
     });
-    assert.equal(preservedDupMixed.entry?.text, "新输入");
+    const scatEntry = winScattered.ctrl.getOrphanedPending()[0];
+    assert.equal(winScattered.ctrl.resolveOrphanedPendingInsert(scatEntry.entryId, 5, 5), true);
+    assert.equal(
+      winScattered.getState().doc.textContent,
+      "aXbcYde",
+      "scattered multi-hunk recovery must produce aXbcYde, NEVER abcdeaXbcYde",
+    );
+    winScattered.ctrl.destroy();
 
-    // (e) Codex #115-2 guard: workspace-message-row.tsx MUST NEVER seed LiveBlockEditor from streaming blockStreamView.
+    // (e) Codex #121-1 client-side partial deletion guard:
+    //     Reinsert "你好世界", then delete ONLY "世界" -> collectActiveRecoveryOpIds MUST become [] & entry reverts to pending!
+    const partialScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-partial-del" };
+    const revokedOps = [];
+    const winPartial = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(partialScope),
+      onRecoveryOpRevoked: (opId) => revokedOps.push(opId),
+    });
+    triggerConflict(winPartial, "你好世界");
+    const partEntry = winPartial.ctrl.getOrphanedPending()[0];
+    assert.equal(winPartial.ctrl.resolveOrphanedPendingInsert(partEntry.entryId, 1, 1), true);
+    assert.equal(winPartial.getState().doc.textContent, "a你好世界bef");
+    assert.deepEqual(winPartial.ctrl.collectActiveRecoveryOpIds(), [partEntry.recoveryOpId]);
+    // Delete only "世界" (PM positions 4..6 inside paragraph starting at 1: "a"=1..2, "你好"=2..4, "世界"=4..6)
+    winPartial.applyTr(winPartial.bridge.sealKernelTransaction(winPartial.getState().tr.delete(4, 6)));
+    assert.equal(winPartial.getState().doc.textContent, "a你好bef");
+    assert.deepEqual(
+      winPartial.ctrl.collectActiveRecoveryOpIds(),
+      [],
+      "partially deleted recovered text must NOT remain in active recoveryOpIds",
+    );
+    assert.deepEqual(revokedOps, [partEntry.recoveryOpId]);
+    assert.equal(winPartial.ctrl.getOrphanedPending()[0].state, "pending");
+    winPartial.ctrl.destroy();
+
+    // (f) Codex #115-2 guard: workspace-message-row.tsx MUST NEVER seed LiveBlockEditor from streaming blockStreamView.
     const msgRowSrc = fs.readFileSync(
       path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
       "utf8",

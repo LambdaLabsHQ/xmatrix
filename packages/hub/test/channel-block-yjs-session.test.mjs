@@ -1793,6 +1793,22 @@ test("Phase 2 ChannelBlockDoHost self-reloads dormant dirty state on 0-socket on
   }
 });
 
+function createSettledOpRejectHandler(settledOps, getBody, setBody, onCall) {
+  return async (input) => {
+    onCall?.(input);
+    const dupes = (input.recoveryOpIds ?? []).filter((id) => settledOps.has(id));
+    if (dupes.length > 0) {
+      throw Object.assign(new Error("Recovery operation was already settled"), {
+        code: "recovery_op_already_settled",
+        status: 409,
+        details: { settledRecoveryOpIds: dupes, currentBody: getBody() },
+      });
+    }
+    setBody(input.body);
+    return { entityVersion: 3, editedAt: "2026-12-11T04:40:00.000Z", body: input.body };
+  };
+}
+
 test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnect never bypasses opId dedup, and transient failure preserves recoveryOpIds across alarm", async () => {
   // 1) Authoritative body is "a字bc"; client flushes "a字字bc" with settled recoveryOpId -> 409 -> immediate disconnect.
   const settledOps = new Set(["orph-1"]);
@@ -1801,19 +1817,12 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
   const h = createHarness({
     initialBody: authoritativeBody,
     initialVersion: 2,
-    onCommit: async (input) => {
-      commitAttempts += 1;
-      const dupes = (input.recoveryOpIds ?? []).filter((id) => settledOps.has(id));
-      if (dupes.length > 0) {
-        throw Object.assign(new Error("Recovery operation was already settled"), {
-          code: "recovery_op_already_settled",
-          status: 409,
-          details: { settledRecoveryOpIds: dupes, currentBody: authoritativeBody },
-        });
-      }
-      authoritativeBody = input.body;
-      return { entityVersion: 3, editedAt: "2026-12-11T04:25:00.000Z", body: input.body };
-    },
+    onCommit: createSettledOpRejectHandler(
+      settledOps,
+      () => authoritativeBody,
+      (next) => { authoritativeBody = next; },
+      () => { commitAttempts += 1; },
+    ),
   });
   const peer = makeYjsPeer("c-dup-disc", { id: "u-daniel", label: "Daniel" });
   await h.join(peer);
@@ -1861,7 +1870,10 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
     peer2.id,
     encodeFlushFrame({ notifyAgents: true, reason: "pause", recoveryOpIds: ["orph-1"] }),
   );
-  assert.deepEqual(hRetry.persisted?.pendingRecoveryOpIds, ["orph-1"]);
+  assert.deepEqual(hRetry.persisted?.pendingFlushRecoveryOps, {
+    body: "a字字bc",
+    opIds: ["orph-1"],
+  });
   // Simulate DO hibernation + reload + disconnect flush: recoveryOpIds MUST survive and still be sent!
   const snap = hRetry.persisted;
   hRetry.session.hibernate();
@@ -1870,5 +1882,135 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
   await hRetry.session.disconnect(peer2.id);
   peer2.destroy();
   assert.equal(retryInputs.length, 2);
-  assert.deepEqual(retryInputs[1].recoveryOpIds, ["orph-1"], "disconnect retry after hibernation must still carry pendingRecoveryOpIds");
+  assert.deepEqual(retryInputs[1].recoveryOpIds, ["orph-1"], "disconnect retry after hibernation must still carry pendingFlushRecoveryOps");
+});
+
+test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
+  // 1) #118-1: Disconnect BEFORE FLUSH arrives — Yjs SYNC frame atomically carried `xmatrix_recovery_ops["orph-1"]`.
+  let authBody1 = "a字bc";
+  const settled1 = new Set(["orph-1"]);
+  const commits1 = [];
+  const h1 = createHarness({
+    initialBody: authBody1,
+    initialVersion: 2,
+    onCommit: createSettledOpRejectHandler(
+      settled1,
+      () => authBody1,
+      (next) => { authBody1 = next; },
+      (input) => commits1.push(input),
+    ),
+  });
+  const peer1 = makeYjsPeer("c-preflush", { id: "u-daniel", label: "Daniel" });
+  await h1.join(peer1);
+  const atomicFrame = peer1.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(2, "字");
+    doc.getMap("xmatrix_recovery_ops").set("orph-1", {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 2, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 3, -1))),
+      text: "字",
+    });
+  });
+  await h1.session.receive(peer1.id, atomicFrame);
+  // Disconnect immediately WITHOUT ever sending a FLUSH frame!
+  await h1.session.disconnect(peer1.id);
+  peer1.destroy();
+  assert.equal(commits1.length, 1);
+  assert.deepEqual(commits1[0].recoveryOpIds, ["orph-1"], "disconnect before FLUSH must carry atomic Yjs recoveryOpId");
+  assert.equal(authBody1, "a字bc", "authoritative body must stay a字bc, never a字字bc");
+
+  // 2) #118-2: 503 failure on "a字bc" (with orph-2) -> Undo "字" + type "." -> FLUSH "abc." with recoveryOpIds: []
+  //    MUST NOT reuse stale "orph-2"!
+  const commits2 = [];
+  let attempt2 = 0;
+  const h2 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits2.push(input);
+      attempt2 += 1;
+      if (attempt2 === 1) {
+        throw Object.assign(new Error("transient_503"), { code: "postgres_unavailable", status: 503 });
+      }
+      return {
+        entityVersion: 2,
+        editedAt: "2026-12-11T04:41:00.000Z",
+        body: input.body,
+        ...(input.recoveryOpIds?.length ? { settledRecoveryOpIds: [...input.recoveryOpIds] } : {}),
+      };
+    },
+  });
+  const peer2 = makeYjsPeer("c-503-undo", { id: "u-daniel", label: "Daniel" });
+  await h2.join(peer2);
+  await h2.session.receive(peer2.id, replacePeerMarkdown(peer2, "a字bc"));
+  await h2.session.receive(peer2.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-2"] }));
+  // Undo "字" and type "." -> flush "abc." with explicit recoveryOpIds: []
+  await h2.session.receive(peer2.id, replacePeerMarkdown(peer2, "abc."));
+  await h2.session.receive(peer2.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: [] }));
+  await h2.session.disconnect(peer2.id);
+  peer2.destroy();
+  assert.equal(commits2.length, 2);
+  assert.deepEqual(commits2[0].recoveryOpIds, ["orph-2"]);
+  assert.equal(commits2[1].body, "abc.");
+  assert.equal(commits2[1].recoveryOpIds, undefined, "undone recovery op after 503 must NEVER be settled on later abc. commit");
+
+  // 3) #121-1: Partial deletion of recovered snippet ("你好世界" -> delete "世界" leaving "你好")
+  //    MUST NOT include "orph-part" even though the start anchor is still live!
+  const commits3 = [];
+  const h3 = createHarness({
+    initialBody: "ab",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      commits3.push(input);
+      return { entityVersion: 2, editedAt: "2026-12-11T04:42:00.000Z", body: input.body };
+    },
+  });
+  const peer3 = makeYjsPeer("c-partial-del", { id: "u-daniel", label: "Daniel" });
+  await h3.join(peer3);
+  const insertRec = peer3.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "你好世界");
+    doc.getMap("xmatrix_recovery_ops").set("orph-part", {
+      startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, 0))),
+      endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 5, -1))),
+      text: "你好世界",
+    });
+  });
+  await h3.session.receive(peer3.id, insertRec);
+  // Delete only "世界" (indices 3..5), leaving "a你好b"!
+  const partialDel = peer3.mutate((_doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.delete(3, 2);
+  });
+  await h3.session.receive(peer3.id, partialDel);
+  await h3.session.disconnect(peer3.id);
+  peer3.destroy();
+  assert.equal(commits3.length, 1);
+  assert.equal(commits3[0].body, "a你好b");
+  assert.equal(commits3[0].recoveryOpIds, undefined, "partially deleted recovery text must NOT settle original opId");
+
+  // 4) #121-2: Two windows open on same block; Window A triggers 409 -> ONLY Window A receives error notice!
+  const h4 = createHarness({
+    initialBody: "base",
+    initialVersion: 1,
+    onCommit: async () => {
+      throw Object.assign(new Error("conflict"), {
+        code: "edit_conflict_unmerged",
+        status: 409,
+        details: { currentBody: "base" },
+      });
+    },
+  });
+  const winA = makeYjsPeer("c-win-a", { id: "u-daniel", label: "Daniel" });
+  const winB = makeYjsPeer("c-win-b", { id: "u-daniel", label: "Daniel" });
+  await h4.join(winA);
+  await h4.join(winB);
+  await h4.session.receive(winA.id, replacePeerMarkdown(winA, "winA edit"));
+  await h4.session.receive(winA.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  assert.equal(winA.notices.filter((n) => n.type === "error").length, 1, "initiating Window A must receive 409 notice");
+  assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "sibling Window B must NOT receive Window A's 409 notice");
+  await h4.session.disconnect(winA.id);
+  await h4.session.disconnect(winB.id);
+  winA.destroy();
+  winB.destroy();
 });

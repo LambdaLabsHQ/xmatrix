@@ -636,6 +636,12 @@ export interface OrphanedPendingInput {
   readonly state: "pending" | "inserting_unconfirmed" | "awaiting_server_verification";
   readonly createdAt?: number;
   readonly storageStatus: "persisted" | "unpersisted_storage_failed";
+  /** Full rejected draft snapshot preserved verbatim when `reason === "save_conflict_rejected"`. */
+  readonly rejectedFullBody?: string;
+  /** Authoritative server baseline observed when the save was rejected. */
+  readonly rejectedBaseBody?: string;
+  /** `"insert_at_cursor"` for unambiguous single-span insertions; `"replace_document"` for scattered/overlapping drafts. */
+  readonly applyMode?: "insert_at_cursor" | "replace_document";
 }
 
 export interface OrphanedPendingStore {
@@ -691,6 +697,9 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     reason: OrphanedPendingInput["reason"];
     state?: unknown;
     createdAt?: unknown;
+    rejectedFullBody?: unknown;
+    rejectedBaseBody?: unknown;
+    applyMode?: unknown;
   };
   const entryId = typeof rec.entryId === "string" && rec.entryId.length > 0 ? rec.entryId : `legacy-${rec.txToken}`;
   const recoveryOpId =
@@ -699,6 +708,10 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     rec.state === "inserting_unconfirmed" || rec.state === "awaiting_server_verification"
       ? rec.state
       : "pending";
+  const applyMode: OrphanedPendingInput["applyMode"] | undefined =
+    rec.applyMode === "insert_at_cursor" || rec.applyMode === "replace_document"
+      ? rec.applyMode
+      : undefined;
   return {
     entryId,
     recoveryOpId,
@@ -708,6 +721,9 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     reason,
     state,
     ...(typeof rec.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
+    ...(typeof rec.rejectedFullBody === "string" ? { rejectedFullBody: rec.rejectedFullBody } : {}),
+    ...(typeof rec.rejectedBaseBody === "string" ? { rejectedBaseBody: rec.rejectedBaseBody } : {}),
+    ...(applyMode !== undefined ? { applyMode } : {}),
     storageStatus: "persisted",
   };
 }
@@ -789,39 +805,28 @@ export function extractRejectedEditDetails(error: unknown): {
 }
 
 /**
- * Pure delta extractor: compares a rejected full-document draft against the
- * current authoritative text (and optional already-settled recovery snippets)
- * so recovering via "insert at cursor" inserts ONLY the unsaved incremental
- * text (e.g. `ab字ef` + `ab字ef新输入` -> `新输入`), NEVER duplicating the
- * already-saved body (`ab字efab字ef新输入`).
+ * Pure, zero-guessing delta classifier: compares a rejected full-document draft
+ * against the authoritative baseline.
+ *
+ * - `"noop"` ONLY on exact string equality (NEVER guesses duplicate characters!).
+ * - `"insert_delta"` ONLY when the rejected draft is a mathematically unambiguous
+ *   single contiguous insertion over `authoritativeText` (e.g. `ab字ef` -> `ab字ef新输入`
+ *   yields `新输入`; `a字bc` -> `a字字bc` yields `字`).
+ * - `"replace_document"` for multi-hunk scattered insertions (e.g. `abcde` -> `aXbcYde`)
+ *   or overlapping edits (e.g. `alpha\nA` -> `alpha\nB`), preserving the full snapshot +
+ *   baseline so recovery replaces cleanly instead of duplicating the whole line at cursor.
  */
 export function extractIncrementalUnsavedDelta(
   authoritativeText: string,
   rejectedDraftText: string,
-  settledTexts: readonly string[] = [],
 ): {
-  readonly kind: "noop" | "insert_delta" | "overlapping_delta";
+  readonly kind: "noop" | "insert_delta" | "replace_document";
   readonly text: string;
 } {
   const auth = authoritativeText.replace(/\r\n?/gu, "\n");
-  let draft = rejectedDraftText.replace(/\r\n?/gu, "\n");
+  const draft = rejectedDraftText.replace(/\r\n?/gu, "\n");
   if (!draft.trim() || draft === auth) return { kind: "noop", text: "" };
   if (!auth) return { kind: "insert_delta", text: draft };
-
-  // Strip one duplicate occurrence of any settled recovery snippet if removing it
-  // brings the draft strictly closer to a pure superset of `auth` (e.g. `a字字bc新输入`
-  // with settled `字` against `a字bc` -> `a字bc新输入` -> pure delta `新输入`).
-  for (const snippet of settledTexts) {
-    if (!snippet) continue;
-    const dupIdx = draft.indexOf(snippet + snippet);
-    if (dupIdx !== -1) {
-      const candidate = draft.slice(0, dupIdx) + draft.slice(dupIdx + snippet.length);
-      if (candidate === auth) return { kind: "noop", text: "" };
-      if (candidate.includes(auth) || candidate.startsWith(auth) || candidate.endsWith(auth)) {
-        draft = candidate;
-      }
-    }
-  }
 
   let prefix = 0;
   const minLen = Math.min(auth.length, draft.length);
@@ -835,32 +840,12 @@ export function extractIncrementalUnsavedDelta(
   ) {
     suffix += 1;
   }
-  if (prefix + suffix === auth.length) {
+  if (prefix + suffix === auth.length && draft.length > auth.length) {
     const added = draft.slice(prefix, draft.length - suffix);
     return added.length > 0 ? { kind: "insert_delta", text: added } : { kind: "noop", text: "" };
   }
 
-  // Overlapping conflict: strip identical leading/trailing lines so the preserved
-  // snippet keeps only the differing line(s) instead of repeating unchanged paragraphs.
-  const authLines = auth.split("\n");
-  const draftLines = draft.split("\n");
-  let linePrefix = 0;
-  const minLines = Math.min(authLines.length, draftLines.length);
-  while (linePrefix < minLines && authLines[linePrefix] === draftLines[linePrefix]) {
-    linePrefix += 1;
-  }
-  let lineSuffix = 0;
-  while (
-    lineSuffix < minLines - linePrefix
-    && authLines[authLines.length - 1 - lineSuffix] === draftLines[draftLines.length - 1 - lineSuffix]
-  ) {
-    lineSuffix += 1;
-  }
-  const diffLines = draftLines.slice(linePrefix, draftLines.length - lineSuffix);
-  const diffText = diffLines.join("\n").trim();
-  return diffText.length > 0
-    ? { kind: "overlapping_delta", text: diffText }
-    : { kind: "overlapping_delta", text: draft };
+  return { kind: "replace_document", text: draft };
 }
 
 export function preserveRejectedEditDraft(
@@ -877,24 +862,30 @@ export function preserveRejectedEditDraft(
 ): { readonly persisted: boolean; readonly entry?: OrphanedPendingInput } {
   const store = createScopedOrphanedPendingStore(scope);
   const existing = store.load();
-  const settledTexts: string[] = [];
   if (input.settledRecoveryOpIds && input.settledRecoveryOpIds.length > 0) {
     const settledSet = new Set(input.settledRecoveryOpIds);
     for (const item of existing) {
       if (settledSet.has(item.recoveryOpId)) {
-        settledTexts.push(item.text);
         store.removeEntry?.(item.entryId);
       }
     }
   }
-  const preservedText = input.currentBody !== undefined
-    ? extractIncrementalUnsavedDelta(input.currentBody, input.text, settledTexts).text
-    : input.text;
+  const classified = input.currentBody !== undefined
+    ? extractIncrementalUnsavedDelta(input.currentBody, input.text)
+    : { kind: "replace_document" as const, text: input.text };
+  if (classified.kind === "noop") return { persisted: true };
+  const preservedText = classified.text;
+  const applyMode: OrphanedPendingInput["applyMode"] =
+    classified.kind === "insert_delta" ? "insert_at_cursor" : "replace_document";
   const trimmed = preservedText.trim();
   if (!trimmed) return { persisted: true };
   // Avoid duplicating an identical already-preserved rejected draft.
   const duplicate = existing.find(
-    (item) => item.reason === "save_conflict_rejected" && item.text.trim() === trimmed && item.state === "pending",
+    (item) =>
+      item.reason === "save_conflict_rejected"
+      && item.text.trim() === trimmed
+      && item.applyMode === applyMode
+      && item.state === "pending",
   );
   if (duplicate) return { persisted: true, entry: duplicate };
   const entryId = makeOrphanedEntryId(0);
@@ -902,6 +893,9 @@ export function preserveRejectedEditDraft(
     entryId,
     recoveryOpId: entryId,
     text: preservedText,
+    rejectedFullBody: input.text,
+    ...(input.currentBody !== undefined ? { rejectedBaseBody: input.currentBody } : {}),
+    applyMode,
     txToken: 0,
     reason: "save_conflict_rejected",
     state: "pending",
@@ -924,6 +918,14 @@ export interface DomBridgeCallbacks {
     txToken: number,
     recoveryOpId?: string,
   ) => void;
+  /** Optional whole-document replacement for multi-hunk/overlapping rejected drafts (falls back to `applyTrustedInsert(0, liveLen, ...)`). */
+  readonly applyTrustedReplace?: (
+    fullText: string,
+    txToken: number,
+    recoveryOpId?: string,
+  ) => void;
+  /** Called whenever a reinserted recovery op's text is undone or partially deleted in `EditorState`. */
+  readonly onRecoveryOpRevoked?: (recoveryOpId: string) => void;
   readonly applyHistoryIntent: (direction: "undo" | "redo") => void;
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
@@ -1070,8 +1072,8 @@ export function attachTcbDomInputEnvelope(
   // alive in `EditorState`. If the user undoes or deletes that reinserted text before saving,
   // `markTransactionApplied(tr)` removes it from this map and reverts the entry to `pending`
   // so a subsequent save of unrelated edits (`abc.`) NEVER clears the undone recovery entry!
-  const liveReinsertSpans = new Map<string, { readonly from: number; readonly to: number }>();
-  const pendingReinsertTargetByOpId = new Map<string, { readonly from: number; readonly to: number }>();
+  const liveReinsertSpans = new Map<string, { readonly from: number; readonly to: number; readonly text: string }>();
+  const pendingReinsertTargetByOpId = new Map<string, { readonly from: number; readonly to: number; readonly text: string }>();
 
   function finishOrphanedMutation(ok: boolean) {
     if (!ok) {
@@ -1561,25 +1563,68 @@ export function attachTcbDomInputEnvelope(
       const sel = currentSelectionOffsets();
       const targetFrom = from ?? sel.from;
       const targetTo = to ?? sel.to;
-      // Defense-in-depth (#115-3): if a preserved rejected full-document draft still
-      // contains the entire live authoritative body as a prefix/suffix, insert ONLY the
-      // unsaved delta (e.g. `ab字ef` + `ab字ef新输入` -> inserts `新输入`, never `ab字efab字ef新输入`).
+      const resolveToken = nextDomTxToken++;
+      const liveAuth = callbacks.readAuthoritativeText();
+
+      // For rejected multi-hunk or overlapping full drafts (`applyMode === "replace_document"`),
+      // check whether the live document still reduces to a single contiguous insertion; if not,
+      // apply the full preserved draft cleanly over the whole document instead of duplicating it at cursor!
+      let replaceWholeDoc = false;
       let textToInsert = entry.text;
       if (entry.reason === "save_conflict_rejected") {
-        const liveAuth = callbacks.readAuthoritativeText();
-        if (liveAuth.length > 0) {
-          const computed = extractIncrementalUnsavedDelta(liveAuth, entry.text);
-          if (computed.kind === "noop") {
-            removeDurableEntries(new Set([entry.entryId]));
-            return true;
-          }
-          if (computed.kind === "insert_delta") {
-            textToInsert = computed.text;
-          }
+        const candidateFull = entry.rejectedFullBody ?? entry.text;
+        const computed = liveAuth.length > 0
+          ? extractIncrementalUnsavedDelta(liveAuth, candidateFull)
+          : { kind: "insert_delta" as const, text: candidateFull };
+        if (computed.kind === "noop") {
+          removeDurableEntries(new Set([entry.entryId]));
+          return true;
+        }
+        if (computed.kind === "insert_delta") {
+          textToInsert = computed.text;
+          replaceWholeDoc = false;
+        } else if (entry.applyMode === "replace_document") {
+          textToInsert = candidateFull;
+          replaceWholeDoc = true;
         }
       }
-      const resolveToken = nextDomTxToken++;
-      pendingReinsertTargetByOpId.set(entry.recoveryOpId, { from: targetFrom, to: targetTo });
+
+      if (replaceWholeDoc) {
+        pendingReinsertTargetByOpId.set(entry.recoveryOpId, {
+          from: 0,
+          to: liveAuth.length,
+          text: textToInsert,
+        });
+        if (callbacks.applyTrustedReplace) {
+          const step = stepUnidirectionalKernel(kernelDocState, {
+            kind: "authored_op",
+            opBodyHash: BigInt(textToInsert.length + resolveToken * 31),
+            opCommitNow: true,
+          });
+          kernelDocState = step.next;
+          if (step.writePlanKind === "atomic_commit_plan") {
+            recordAppliedToken(resolveToken);
+            callbacks.applyTrustedReplace(textToInsert, resolveToken, entry.recoveryOpId);
+          }
+        } else {
+          applyInsertOnce(0, liveAuth.length, textToInsert, resolveToken, entry.recoveryOpId);
+        }
+        if (pendingReinsertTargetByOpId.has(entry.recoveryOpId)) {
+          pendingReinsertTargetByOpId.delete(entry.recoveryOpId);
+          liveReinsertSpans.set(entry.recoveryOpId, {
+            from: 0,
+            to: textToInsert.length,
+            text: textToInsert,
+          });
+        }
+        return true;
+      }
+
+      pendingReinsertTargetByOpId.set(entry.recoveryOpId, {
+        from: targetFrom,
+        to: targetTo,
+        text: textToInsert,
+      });
       applyInsertOnce(targetFrom, targetTo, textToInsert, resolveToken, entry.recoveryOpId);
       // If callback applied synchronously without calling `markTransactionApplied(tr)`,
       // register the live span directly as a fallback so `collectActiveRecoveryOpIds` tracks it.
@@ -1588,6 +1633,7 @@ export function attachTcbDomInputEnvelope(
         liveReinsertSpans.set(entry.recoveryOpId, {
           from: targetFrom,
           to: targetFrom + textToInsert.length,
+          text: textToInsert,
         });
       }
       return true;
@@ -1665,16 +1711,22 @@ export function attachTcbDomInputEnvelope(
           const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, span.to, false);
           const startRes = tr.mapping.mapResult(oldPmFrom, 1);
           const endRes = tr.mapping.mapResult(oldPmTo, -1);
-          if (startRes.deleted || endRes.deleted || startRes.pos >= endRes.pos) {
+          const liveSpanText = !startRes.deleted && !endRes.deleted && startRes.pos < endRes.pos
+            ? tr.doc.textBetween(startRes.pos, endRes.pos, "\n", "\n")
+            : "";
+          // Require FULL intact text equality (#121): deleting even part of a recovered
+          // snippet revokes its recoveryOpId so the partial save never clears the original entry!
+          if (startRes.deleted || endRes.deleted || startRes.pos >= endRes.pos || liveSpanText !== span.text) {
             undoneOpIds.push(opId);
           } else {
             const nextFrom = flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
             const nextTo = Math.max(nextFrom, flatTextOffsetOfProseMirrorPos(tr.doc, endRes.pos));
-            liveReinsertSpans.set(opId, { from: nextFrom, to: nextTo });
+            liveReinsertSpans.set(opId, { from: nextFrom, to: nextTo, text: span.text });
           }
         }
         for (const opId of undoneOpIds) {
           liveReinsertSpans.delete(opId);
+          callbacks.onRecoveryOpRevoked?.(opId);
           const entry = orphanedPendingQueue.find(
             (item) => item.recoveryOpId === opId && item.state === "inserting_unconfirmed",
           );
@@ -1696,6 +1748,7 @@ export function attachTcbDomInputEnvelope(
           liveReinsertSpans.set(appliedRecoveryOpId, {
             from: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
             to: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
+            text: pendingTarget.text,
           });
         }
       }

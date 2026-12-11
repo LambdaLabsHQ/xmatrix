@@ -1899,7 +1899,7 @@ export async function postgresMessageMutation(
               updateError.retryable,
               updateError.reason,
               {
-                ...(updateError.details ?? {}),
+                ...updateError.details,
                 currentBody: bundle.body,
                 rejectedIncomingBody: incomingBody,
               },

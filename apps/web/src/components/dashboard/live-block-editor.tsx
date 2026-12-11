@@ -118,6 +118,8 @@ import { referencesKey, type PageReferenceTargets } from "../pages/page-referenc
 import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
+  recordYjsRecoveryOp,
+  removeYjsRecoveryOp,
 } from "./channel-block-yjs-client";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
@@ -1970,7 +1972,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const sent = crdtSession!.flush({
             notifyAgents,
             reason: flushReason,
-            ...(crdtRecoveryOpIds.length > 0 ? { recoveryOpIds: crdtRecoveryOpIds } : {}),
+            recoveryOpIds: crdtRecoveryOpIds,
           });
           if (sent) {
             recordCommandLanding(flushMd);
@@ -2011,7 +2013,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   notifyAgents,
                   reason: flushReason,
                   ...(invocationSelections !== undefined ? { invocationSelections } : {}),
-                  ...(crdtRecoveryOpIds.length > 0 ? { recoveryOpIds: crdtRecoveryOpIds } : {}),
+                  recoveryOpIds: crdtRecoveryOpIds,
                 });
                 if (sent) {
                   await finalizeCrdtFlush(wireBody, meta);
@@ -3714,6 +3716,26 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       };
     }
 
+    function dispatchWithAtomicRecoveryOp(
+      dispatchFn: () => void,
+      recoveryOpId: string | undefined,
+      from: number,
+      to: number,
+      text: string,
+    ) {
+      const activeCrdt = crdtAttached ? crdtSession : null;
+      if (recoveryOpId && activeCrdt) {
+        // Embed recoveryOpId + Y.RelativePosition anchor atomically in the EXACT SAME
+        // Yjs transaction / SYNC frame as the inserted text (#118-1).
+        activeCrdt.doc.transact(() => {
+          dispatchFn();
+          recordYjsRecoveryOp(activeCrdt.doc, activeCrdt.fragment, recoveryOpId, from, to, text);
+        }, ySyncPluginKey);
+      } else {
+        dispatchFn();
+      }
+    }
+
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
     const orphanedPendingStore = createScopedOrphanedPendingStore(resolveOrphanedScope());
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
@@ -3729,12 +3751,43 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const pmTo = to === from
           ? pmFrom
           : Math.max(pmFrom, proseMirrorPosOfFlatTextOffset(view.state.doc, to, false));
-        view.dispatch(
-          sealKernelTransaction(
-            view.state.tr.insertText(text, pmFrom, pmTo),
-            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
-          ),
+        dispatchWithAtomicRecoveryOp(
+          () => {
+            view.dispatch(
+              sealKernelTransaction(
+                view.state.tr.insertText(text, pmFrom, pmTo),
+                { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+              ),
+            );
+          },
+          recoveryOpId,
+          from,
+          from + text.length,
+          text,
         );
+      },
+      applyTrustedReplace: (fullText, txToken, recoveryOpId) => {
+        if (view.isDestroyed) return;
+        const nextDoc = markdownToPageDoc(fullText);
+        dispatchWithAtomicRecoveryOp(
+          () => {
+            view.dispatch(
+              sealKernelTransaction(
+                view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content),
+                { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+              ),
+            );
+          },
+          recoveryOpId,
+          0,
+          fullText.length,
+          fullText,
+        );
+      },
+      onRecoveryOpRevoked: (opId) => {
+        if (crdtAttached && crdtSession) {
+          removeYjsRecoveryOp(crdtSession.doc, opId);
+        }
       },
       applyHistoryIntent: (dir) => {
         if (dir === "undo") runUndo();
@@ -4392,7 +4445,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                       }}
                       className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background hover:opacity-90"
                     >
-                      插入到光标处
+                      {entry.applyMode === "replace_document" ? "恢复保留稿" : "插入到光标处"}
                     </button>
                   ) : !hasServerOpQuery ? (
                     <button
