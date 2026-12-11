@@ -1020,6 +1020,37 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
       } finally {
         hDoc.destroy();
       }
+      // #179: Whole-doc replacement deleting a brand-new same-frame paragraph MUST capture `deletedChildren`!
+      const pDoc = new Y.Doc();
+      try {
+        const pFrag = pDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+        prosemirrorToYXmlFragment(markdownToPageDoc("abc"), pFrag);
+        pDoc.transact(() => {
+          const p2 = new Y.XmlElement("paragraph");
+          const t2 = new Y.XmlText();
+          t2.applyDelta([{ insert: "保留" }, { insert: "这一段", attributes: { strong: {} } }]);
+          p2.insert(0, [t2]);
+          pFrag.insert(1, [p2]);
+        });
+        pDoc.transact((tr) => {
+          pFrag.delete(0, pFrag.length);
+          const nextP = new Y.XmlElement("paragraph");
+          const nextT = new Y.XmlText();
+          nextT.insert(0, "xyz");
+          nextP.insert(0, [nextT]);
+          pFrag.insert(0, [nextP]);
+          assert.equal(recordYjsRecoveryOp(pDoc, pFrag, "op-whole-del-p2", 0, 3, "xyz", tr), true);
+        });
+        const delChildRec = pDoc.getMap("xmatrix_recovery_ops").get("op-whole-del-p2");
+        assert.ok(Array.isArray(delChildRec.deletedChildren) && delChildRec.deletedChildren.length >= 1, "must record deleted same-frame paragraph in deletedChildren (#179)");
+        const p2Entry = delChildRec.deletedChildren.find(
+          (entry) => entry[4]?.t === "el" && entry[4].name === "paragraph" && entry[4].children?.[0]?.runs?.some((r) => r[0] === "保留"),
+        );
+        assert.ok(p2Entry, "serialized deletedChildren must preserve '保留' and formatted '这一段'");
+        assert.deepEqual(p2Entry[4].children[0].runs, [["保留", null], ["这一段", { strong: {} }]]);
+      } finally {
+        pDoc.destroy();
+      }
     } finally {
       fmtDoc.destroy();
     }

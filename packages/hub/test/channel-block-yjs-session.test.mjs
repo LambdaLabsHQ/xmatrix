@@ -1886,7 +1886,19 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
 });
 
 test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive pre-FLUSH disconnect, drop on undo or partial delete, and unicast 409 to initiator only", async () => {
-  const setRecoveryAnchor = (doc, textNode, opId, start, end, snippet, tr, formatChanges, attrChanges, deletedTextSlices) => {
+  const setRecoveryAnchor = (
+    doc,
+    textNode,
+    opId,
+    start,
+    end,
+    snippet,
+    tr,
+    formatChanges,
+    attrChanges,
+    deletedTextSlices,
+    deletedChildren,
+  ) => {
     let deletedIds;
     let createdRange;
     if (tr) {
@@ -1911,6 +1923,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       ...(formatChanges !== undefined ? { formatChanges } : {}),
       ...(attrChanges !== undefined ? { attrChanges } : {}),
       ...(deletedTextSlices !== undefined ? { deletedTextSlices } : {}),
+      ...(deletedChildren !== undefined ? { deletedChildren } : {}),
     });
   };
   const replaceLeadingParagraphWith = (frag, deleteCount, text) => {
@@ -3240,4 +3253,63 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       peerConcB.destroy();
     }
   }
+  const replaceWholeWithDeletedChild = (doc, frag, opId, itemId, maxClock, runs) => {
+    doc.transact((tr) => {
+      const nextText = replaceLeadingParagraphWith(frag, frag.length, "xyz");
+      setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz", tr, undefined, undefined, undefined, [
+        [itemId.client, itemId.clock, doc.clientID, maxClock, { t: "el", name: "paragraph", attrs: null, children: [{ t: "text", runs }] }],
+      ]);
+    }, "local");
+  };
+  // #179: Brand-new paragraph added in tx 1 (`abc` -> `abc\n\n保留**这一段**`) then wiped out by
+  // revoked whole-doc replacement (`xyz`) in the SAME merged sync frame MUST be restored intact!
+  await runFormatOrParagraphRevocationCheck(
+    "prior-new-paragraph-deleted-by-revoked-whole-replace",
+    "abc",
+    "orph-prior-p2-rep",
+    (doc, frag, opId) => {
+      let p2ItemId;
+      let p2EndClock = 0;
+      doc.transact(() => {
+        const p2 = new Y.XmlElement("paragraph");
+        const t2 = new Y.XmlText();
+        t2.applyDelta([{ insert: "保留" }, { insert: "这一段", attributes: { strong: {} } }]);
+        p2.insert(0, [t2]);
+        frag.insert(1, [p2]);
+        p2ItemId = p2._item.id;
+        p2EndClock = (Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? 1) - 1;
+      }, "local");
+      replaceWholeWithDeletedChild(doc, frag, opId, p2ItemId, p2EndClock, [["保留", null], ["这一段", { strong: {} }]]);
+    },
+    (peer) => {
+      assert.equal(peer.fragment.length, 2, "same-frame new paragraph must be restored after whole-doc replacement revocation (#179)");
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc");
+      assert.equal(peer.fragment.get(1).get(0).toString(), "保留<strong>这一段</strong>");
+    },
+    "abc\n\n保留**这一段**",
+    1,
+  );
+  // Also verify: editing pre-existing paragraph 1 (`abc -> abc!`) in tx 1 before whole-doc replacement
+  // deletes paragraph 1 in tx 2 restores `abc!` (NOT stale pre-frame `abc`)!
+  await runFormatOrParagraphRevocationCheck(
+    "prior-para1-edit-deleted-by-revoked-whole-replace",
+    "abc",
+    "orph-prior-p1-edit-rep",
+    (doc, frag, opId) => {
+      const p1 = frag.get(0);
+      const p1Id = p1._item.id;
+      let bangClock = 0;
+      doc.transact((tr) => {
+        bangClock = tr.beforeState?.get(doc.clientID) ?? 0;
+        p1.get(0).insert(3, "!");
+      }, "local");
+      replaceWholeWithDeletedChild(doc, frag, opId, p1Id, bangClock, [["abc!", null]]);
+    },
+    (peer) => {
+      assert.equal(peer.fragment.length, 1);
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc!", "tx-1 edit inside pre-existing paragraph deleted by whole-doc replace must survive (#179)");
+    },
+    "abc!",
+    1,
+  );
 });

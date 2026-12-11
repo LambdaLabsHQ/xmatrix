@@ -145,6 +145,23 @@ export type YjsDeletedTextSliceTuple = readonly [
   attrs: Readonly<Record<string, unknown>> | null,
 ];
 
+export type YjsSerializedXmlNode =
+  | { readonly t: "text"; readonly runs: ReadonlyArray<readonly [string, Readonly<Record<string, unknown>> | null]> }
+  | {
+      readonly t: "el";
+      readonly name: string;
+      readonly attrs: Readonly<Record<string, unknown>> | null;
+      readonly children: readonly YjsSerializedXmlNode[];
+    };
+
+export type YjsDeletedChildTuple = readonly [
+  itemClient: number,
+  itemClock: number,
+  maxLocalClient: number,
+  maxLocalClock: number,
+  node: YjsSerializedXmlNode,
+];
+
 export interface ChannelBlockRecoveryAnchorMeta<TBytes> {
   readonly startBytes: TBytes | null;
   readonly endBytes: TBytes | null;
@@ -154,6 +171,7 @@ export interface ChannelBlockRecoveryAnchorMeta<TBytes> {
   readonly formatChanges?: readonly YjsFormatChangeTuple[];
   readonly attrChanges?: readonly YjsElementAttrChangeTuple[];
   readonly deletedTextSlices?: readonly YjsDeletedTextSliceTuple[];
+  readonly deletedChildren?: readonly YjsDeletedChildTuple[];
 }
 
 export interface ChannelBlockPersistedRevokedAnchorCandidate extends ChannelBlockRecoveryAnchorMeta<readonly number[]> {
@@ -562,6 +580,71 @@ function parseDeletedTextSliceTuples(raw: unknown): readonly YjsDeletedTextSlice
   });
 }
 
+function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode | undefined {
+  if (depth > 32 || !raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as { t?: unknown; runs?: unknown; name?: unknown; attrs?: unknown; children?: unknown };
+  if (obj.t === "text") {
+    if (!Array.isArray(obj.runs)) return undefined;
+    const runs: Array<readonly [string, Readonly<Record<string, unknown>> | null]> = [];
+    for (const r of obj.runs) {
+      if (!Array.isArray(r) || r.length !== 2 || typeof r[0] !== "string") return undefined;
+      const attrs = r[1] && typeof r[1] === "object" && !Array.isArray(r[1])
+        ? r[1] as Readonly<Record<string, unknown>>
+        : null;
+      runs.push([r[0], attrs]);
+    }
+    return { t: "text", runs };
+  }
+  if (obj.t === "el") {
+    if (typeof obj.name !== "string" || obj.name.length === 0 || !Array.isArray(obj.children)) return undefined;
+    const attrs = obj.attrs && typeof obj.attrs === "object" && !Array.isArray(obj.attrs)
+      ? obj.attrs as Readonly<Record<string, unknown>>
+      : null;
+    const children: YjsSerializedXmlNode[] = [];
+    for (const c of obj.children) {
+      const parsed = parseSerializedXmlNode(c, depth + 1);
+      if (!parsed) return undefined;
+      children.push(parsed);
+    }
+    return { t: "el", name: obj.name, attrs, children };
+  }
+  return undefined;
+}
+
+function parseDeletedChildTuples(raw: unknown): readonly YjsDeletedChildTuple[] | undefined {
+  return parseTypedTupleArray(raw, (e) => {
+    if (!Array.isArray(e) || e.length !== 5) return undefined;
+    const [ic, ik, lc, lk, rawNode] = e;
+    if (typeof ic !== "number" || typeof ik !== "number" || typeof lc !== "number" || typeof lk !== "number") {
+      return undefined;
+    }
+    const node = parseSerializedXmlNode(rawNode);
+    return node ? [ic, ik, lc, lk, node] as YjsDeletedChildTuple : undefined;
+  });
+}
+
+function materializeDeletedXmlNode(spec: YjsSerializedXmlNode): Y.XmlElement | Y.XmlText {
+  if (spec.t === "text") {
+    const text = new Y.XmlText();
+    if (spec.runs.length > 0) {
+      text.applyDelta(
+        spec.runs.map(([str, attrs]) => (attrs ? { insert: str, attributes: { ...attrs } } : { insert: str })),
+      );
+    }
+    return text;
+  }
+  const el = new Y.XmlElement(spec.name);
+  if (spec.attrs) {
+    for (const [k, v] of Object.entries(spec.attrs)) {
+      setXmlElementAttrRaw(el, k, v);
+    }
+  }
+  if (spec.children.length > 0) {
+    el.insert(0, spec.children.map((child) => materializeDeletedXmlNode(child)));
+  }
+  return el;
+}
+
 function decodeUpdateDeletedIds(rawUpdate: Uint8Array): readonly YjsDeletedIdTuple[] {
   if (rawUpdate.byteLength <= 2) return [];
   try {
@@ -622,6 +705,7 @@ function decodeRecoveryAnchorCandidates(
           formatChanges?: unknown;
           attrChanges?: unknown;
           deletedTextSlices?: unknown;
+          deletedChildren?: unknown;
         };
         if (rec.revoked === true) continue;
         const startBytes = toUint8Array(rec.startRel);
@@ -631,6 +715,7 @@ function decodeRecoveryAnchorCandidates(
         const formatChanges = parseFormatChangeTuples(rec.formatChanges);
         const attrChanges = parseElementAttrChangeTuples(rec.attrChanges);
         const deletedTextSlices = parseDeletedTextSliceTuples(rec.deletedTextSlices);
+        const deletedChildren = parseDeletedChildTuples(rec.deletedChildren);
         const text = typeof rec.text === "string" ? rec.text : "";
         const hasTextAnchor = text.length > 0 && startBytes !== null && endBytes !== null;
         const hasDeltaIdentity =
@@ -651,6 +736,7 @@ function decodeRecoveryAnchorCandidates(
           ...(formatChanges !== undefined ? { formatChanges } : {}),
           ...(attrChanges !== undefined ? { attrChanges } : {}),
           ...(deletedTextSlices !== undefined ? { deletedTextSlices } : {}),
+          ...(deletedChildren !== undefined ? { deletedChildren } : {}),
         });
       }
     }
@@ -683,6 +769,7 @@ function resolveIncomingRevokedAnchors(
           ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
           ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
           ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
+          ...(c.deletedChildren !== undefined ? { deletedChildren: c.deletedChildren } : {}),
         });
       }
     } else {
@@ -715,6 +802,7 @@ function resolveIncomingRevokedAnchors(
                 ...(found.formatChanges !== undefined ? { formatChanges: found.formatChanges } : {}),
                 ...(found.attrChanges !== undefined ? { attrChanges: found.attrChanges } : {}),
                 ...(found.deletedTextSlices !== undefined ? { deletedTextSlices: found.deletedTextSlices } : {}),
+                ...(found.deletedChildren !== undefined ? { deletedChildren: found.deletedChildren } : {}),
               });
               unresolvedById.delete(`${cur.id.client}:${cur.id.clock}`);
             }
@@ -952,6 +1040,8 @@ function collectLiveContainers(
 function restoreDroppedChildrenInContainer(
   container: Y.XmlFragment | Y.XmlElement,
   savedChildrenById: ReadonlyMap<string, Y.XmlElement | Y.XmlText>,
+  deletedChildrenById: ReadonlyMap<string, YjsDeletedChildTuple>,
+  beforeStateVector: ReadonlyMap<number, number> | null,
   explicitDeletedRanges: readonly YjsDeletedIdTuple[],
   excisedTextNodes: ReadonlySet<Y.XmlText>,
   createdIdentityRanges: ReadonlyArray<{ readonly client: number; readonly minClock: number; readonly maxClock: number }>,
@@ -1007,13 +1097,21 @@ function restoreDroppedChildrenInContainer(
   for (let i = 0; i < containerItems.length; i += 1) {
     const item = containerItems[i]!;
     if (!item.deleted) continue;
-    const saved = savedChildrenById.get(`${item.id.client}:${item.id.clock}`);
-    if (!saved) continue;
+    const key = `${item.id.client}:${item.id.clock}`;
+    const saved = savedChildrenById.get(key);
+    const recorded = deletedChildrenById.get(key);
+    const useRecorded = Boolean(
+      recorded
+      && (!saved || isMarkCreatedInCurrentFrame([recorded[2], recorded[3]], beforeStateVector)),
+    );
     const matchedExplicit = explicitDeletedRanges.length > 0
       && intersectDeletedSliceWithExplicitIds(item.id.client, item.id.clock, 1, explicitDeletedRanges).length > 0;
     const matchedLegacy = legacyContainerAdjacent[i] === 1;
     if (matchedExplicit || matchedLegacy) {
-      childInsertions.push({ index: liveIndices[i]!, clone: saved });
+      const clone = useRecorded ? materializeDeletedXmlNode(recorded![4]) : saved;
+      if (clone) {
+        childInsertions.push({ index: liveIndices[i]!, clone });
+      }
     }
   }
 
@@ -1124,6 +1222,7 @@ function restorePreExistingContentDeletedByRevokedOp(
   const frameDeletedIds = frameContext?.frameDeletedIds ?? [];
   const explicitDeletedRanges: YjsDeletedIdTuple[] = [];
   const explicitDeletedTextSlices: YjsDeletedTextSliceTuple[] = [];
+  const deletedChildrenById = new Map<string, YjsDeletedChildTuple>();
   const explicitFormatChanges: YjsFormatChangeTuple[] = [];
   const explicitAttrChanges: YjsElementAttrChangeTuple[] = [];
   const legacyIdentityRanges: Array<{ readonly client: number; readonly minClock: number; readonly maxClock: number }> = [];
@@ -1144,6 +1243,9 @@ function restorePreExistingContentDeletedByRevokedOp(
     }
     if (anchor.deletedTextSlices) {
       for (const sl of anchor.deletedTextSlices) explicitDeletedTextSlices.push(sl);
+    }
+    if (anchor.deletedChildren) {
+      for (const dc of anchor.deletedChildren) deletedChildrenById.set(`${dc[0]}:${dc[1]}`, dc);
     }
     if (anchor.createdRange) {
       const range = {
@@ -1223,14 +1325,19 @@ function restorePreExistingContentDeletedByRevokedOp(
   const liveContainers = new Set<Y.XmlFragment | Y.XmlElement>();
   collectLiveContainers(fragment, liveContainers);
   // Restore dropped structural children inside EVERY surviving container (root fragment,
-  // bullet_list, ordered_list, blockquote, etc., #158-2) while removing ONLY revoked-op
-  // nodes (`createdIdentityRanges`) and preserving user-inserted non-text leaves (#158-1, #161)!
-  for (const [container, savedChildren] of snapshot.childrenByContainer.entries()) {
-    if (!liveContainers.has(container)) continue;
+  // bullet_list, ordered_list, blockquote, etc., #158-2, #179) — including brand-new
+  // same-frame paragraphs/items captured in `deletedChildren` — while removing ONLY
+  // revoked-op nodes (`createdIdentityRanges`) and preserving user-inserted leaves!
+  const emptySavedChildren: ReadonlyMap<string, Y.XmlElement | Y.XmlText> = new Map();
+  for (const container of liveContainers) {
+    const savedChildren = snapshot.childrenByContainer.get(container) ?? emptySavedChildren;
+    if (savedChildren.size === 0 && deletedChildrenById.size === 0) continue;
     if (
       restoreDroppedChildrenInContainer(
         container,
         savedChildren,
+        deletedChildrenById,
+        beforeStateVector,
         explicitDeletedRanges,
         excisedTextNodes,
         createdIdentityRanges,
@@ -1892,6 +1999,7 @@ export class ChannelBlockSession {
                 const formatChanges = parseFormatChangeTuples(raw.formatChanges);
                 const attrChanges = parseElementAttrChangeTuples(raw.attrChanges);
                 const deletedTextSlices = parseDeletedTextSliceTuples(raw.deletedTextSlices);
+                const deletedChildren = parseDeletedChildTuples(raw.deletedChildren);
                 const hasDeltaIdentity =
                   (formatChanges !== undefined && formatChanges.length > 0)
                   || (attrChanges !== undefined && attrChanges.length > 0)
@@ -1910,6 +2018,7 @@ export class ChannelBlockSession {
                     ...(formatChanges !== undefined ? { formatChanges } : {}),
                     ...(attrChanges !== undefined ? { attrChanges } : {}),
                     ...(deletedTextSlices !== undefined ? { deletedTextSlices } : {}),
+                    ...(deletedChildren !== undefined ? { deletedChildren } : {}),
                   });
                 }
               }
@@ -3371,6 +3480,7 @@ export class ChannelBlockSession {
                   ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
                   ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
                   ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
+                  ...(c.deletedChildren !== undefined ? { deletedChildren: c.deletedChildren } : {}),
                 })),
               }
             : {}),
