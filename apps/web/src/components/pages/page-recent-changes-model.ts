@@ -1,4 +1,4 @@
-import type { PageEditGlimpse, PageRecentChangeEntry } from "@xmatrix/protocol";
+import type { PageAuthor, PageEditGlimpse, PageRecentChangeEntry, PageRevisionResult } from "@xmatrix/protocol";
 
 /** Initial changed lines shown per revision item before expanding inline. */
 export const INITIAL_VISIBLE_GLIMPSES_PER_ENTRY = 4;
@@ -16,6 +16,22 @@ export interface RecentChangeSectionGroup {
 export interface PartitionedRecentChanges {
   readonly unread: readonly PageRecentChangeEntry[];
   readonly earlier: readonly PageRecentChangeEntry[];
+}
+
+/** One navigable change stop inside a live document (newest revision first, section order within a revision). */
+export interface RecentChangeStop {
+  readonly id: string;
+  readonly revision: number;
+  readonly blockId: string;
+  readonly section: string;
+  readonly authors: readonly PageAuthor[];
+  readonly createdAt: string;
+  readonly addedLines: number;
+  readonly removedLines: number;
+  readonly result: PageRevisionResult | null;
+  readonly focusTexts: readonly string[];
+  readonly previewGlimpse: PageEditGlimpse | null;
+  readonly unread: boolean;
 }
 
 /**
@@ -132,11 +148,60 @@ export function partitionRecentChanges(
   return { unread, earlier };
 }
 
-/** Picks the primary jump target for clicking an entry header or empty-glimpse fallback. */
-export function primaryJumpTargetForEntry(
-  groups: readonly RecentChangeSectionGroup[],
-): { readonly blockId: string; readonly focusTexts: readonly string[] } {
-  const preferred = groups.find((group) => group.glimpses.some((g) => g.kind !== "removed")) ?? groups[0];
-  if (!preferred) return { blockId: "", focusTexts: [] };
-  return { blockId: preferred.blockId, focusTexts: preferred.focusTexts };
+/**
+ * Flattens recent revisions into an ordered list of in-document jump stops (newest revision first;
+ * within each revision, sections in page order) so `↑` / `↓` steps smoothly across every recent change
+ * inside the live document.
+ */
+export function flattenRecentChangeStops(
+  entries: readonly PageRecentChangeEntry[],
+  sinceRevision: number | null,
+): RecentChangeStop[] {
+  const stops: RecentChangeStop[] = [];
+  for (const entry of entries) {
+    const unread = sinceRevision !== null && entry.revision > sinceRevision;
+    const groups = groupRecentChangeSections(entry.glimpses);
+    if (groups.length === 0) {
+      stops.push({
+        id: `${entry.revision}:0`,
+        revision: entry.revision,
+        blockId: "",
+        section: "",
+        authors: entry.authors,
+        createdAt: entry.createdAt,
+        addedLines: entry.addedLines,
+        removedLines: entry.removedLines,
+        result: entry.result ?? null,
+        focusTexts: [],
+        previewGlimpse: null,
+        unread,
+      });
+      continue;
+    }
+    groups.forEach((group, index) => {
+      const previewGlimpse = group.glimpses.find((g) => g.kind !== "removed") ?? group.glimpses[0] ?? null;
+      stops.push({
+        id: `${entry.revision}:${index}`,
+        revision: entry.revision,
+        blockId: group.blockId,
+        section: group.section,
+        authors: entry.authors,
+        createdAt: entry.createdAt,
+        addedLines: entry.addedLines,
+        removedLines: entry.removedLines,
+        result: entry.result ?? null,
+        focusTexts: group.focusTexts,
+        previewGlimpse,
+        unread,
+      });
+    });
+  }
+  return stops;
+}
+
+/** Steps through in-document change stops with clean modulo wrap-around (matching `PageFind`). */
+export function stepRecentChangeIndex(current: number, delta: -1 | 1, total: number): number {
+  if (total <= 0) return 0;
+  const clamped = Number.isInteger(current) && current >= 0 && current < total ? current : 0;
+  return (clamped + delta + total) % total;
 }

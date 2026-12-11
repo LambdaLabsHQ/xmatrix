@@ -68,7 +68,8 @@ import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
 import { PageHistoryBar, PageHistoryDocument, PageHistoryRail, PageRewindColumn, PageRewindDock, usePageHistory } from "./page-history";
-import { PageRecentChangesView, type PageRecentChangeJumpTarget } from "./page-recent-changes";
+import { PageRecentChangesBar, PageRecentChangesRail, usePageRecentChangesFeed } from "./page-recent-changes";
+import { stepRecentChangeIndex, type RecentChangeStop } from "./page-recent-changes-model";
 import { PageReplayStage } from "./page-replay";
 import { usePageVisit } from "./page-visit";
 import type { SuggestionsReport } from "./page-suggestions";
@@ -317,13 +318,7 @@ function PagesView({
   const initialSectionTarget = initialSectionTargetRef.current;
 
   const waitingRefetch = useRef<() => void>(() => undefined);
-  const [mode, setMode] = useState<"page" | "changes" | "history">(() =>
-    initialSectionTarget?.opening?.initialMode === "changes" && initialSectionTarget.pageId === pageId
-      ? "changes"
-      : "page",
-  );
-  const [historyReturnMode, setHistoryReturnMode] = useState<"page" | "changes">("page");
-  const pendingInitialModeRef = useRef<{ pageId: string; mode: "page" | "changes" } | null>(null);
+  const [mode, setMode] = useState<"page" | "history">("page");
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(() =>
@@ -342,6 +337,26 @@ function PagesView({
       ? window.matchMedia("(min-width: 1280px)").matches
       : false,
   );
+  const isDesktopDetailsViewportRef = useRef(isDesktopDetailsViewport);
+  isDesktopDetailsViewportRef.current = isDesktopDetailsViewport;
+  const [recentNav, setRecentNav] = useState<{
+    readonly open: boolean;
+    readonly auto: boolean;
+    readonly listOpen: boolean;
+    readonly activeIndex: number;
+    readonly triggerSeq: number;
+  }>(() => {
+    const startRecent = initialSectionTarget?.opening?.initialMode === "changes" && initialSectionTarget.pageId === pageId;
+    return {
+      open: startRecent,
+      auto: startRecent,
+      listOpen: startRecent && !phone && isDesktopDetailsViewport,
+      activeIndex: 0,
+      triggerSeq: startRecent ? (initialSectionTarget?.seq ?? 1) : 0,
+    };
+  });
+  const pendingRecentNavRef = useRef<{ readonly pageId: string; readonly triggerSeq: number } | null>(null);
+  const autoJumpedRecentKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 1280px)");
@@ -456,20 +471,30 @@ function PagesView({
     if (typeof target.seq === "number" && lastDeliveredBridgeSeqRef.current === target.seq) return;
     if (typeof target.seq === "number") lastDeliveredBridgeSeqRef.current = target.seq;
     if (target.opening?.initialMode === "changes") {
-      pendingInitialModeRef.current = { pageId: target.pageId, mode: "changes" };
-      setMode("changes");
+      focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
+      const triggerSeq = focusSeqCounterRef.current;
+      pendingRecentNavRef.current = { pageId: target.pageId, triggerSeq };
+      setMode("page");
+      setRecentNav({
+        open: true,
+        auto: true,
+        listOpen: !phone && isDesktopDetailsViewportRef.current,
+        activeIndex: 0,
+        triggerSeq,
+      });
       activeFocusSeqRef.current = 0;
       setPendingFocus(null);
       return;
     }
-    pendingInitialModeRef.current = null;
+    pendingRecentNavRef.current = null;
     setMode("page");
+    setRecentNav((cur) => (cur.open ? { open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq } : cur));
     if (target.opening?.from) setCameFrom({ pageId: target.pageId, from: target.opening.from });
     focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
     const next = toFocusTarget(target, focusSeqCounterRef.current);
     activeFocusSeqRef.current = next?.seq ?? 0;
     setPendingFocus(next);
-  }), [onRegisterSectionTarget, toFocusTarget]);
+  }), [onRegisterSectionTarget, phone, toFocusTarget]);
   useEffect(() => {
     if (pendingFocus && pageId && pendingFocus.pageId !== pageId) {
       activeFocusSeqRef.current = 0;
@@ -478,7 +503,7 @@ function PagesView({
   }, [pageId, pendingFocus]);
 
   const visit = usePageVisit({
-    spaceId, pageId, token, headRevision: headRevision ?? page?.headRevision ?? null, onScreen: drawn || mode === "changes",
+    spaceId, pageId, token, headRevision: headRevision ?? page?.headRevision ?? null, onScreen: drawn,
     onRead: useCallback((read: string, revision: number) => {
       queryClient.setQueryData<PageSummary[]>(xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]),
         (cur) => cur?.map((item) => (item.pageId === read ? { ...item, readRevision: revision } : item)));
@@ -502,16 +527,24 @@ function PagesView({
   useEffect(() => {
     const switched = lastModePageIdRef.current !== pageId;
     lastModePageIdRef.current = pageId;
-    if (pendingInitialModeRef.current && pendingInitialModeRef.current.pageId === pageId) {
-      const nextMode = pendingInitialModeRef.current.mode;
-      pendingInitialModeRef.current = null;
-      setMode(nextMode);
+    if (pendingRecentNavRef.current && pendingRecentNavRef.current.pageId === pageId) {
+      const { triggerSeq } = pendingRecentNavRef.current;
+      pendingRecentNavRef.current = null;
+      setMode("page");
+      setRecentNav({
+        open: true,
+        auto: true,
+        listOpen: !phone && isDesktopDetailsViewportRef.current,
+        activeIndex: 0,
+        triggerSeq,
+      });
     } else if (switched) {
       setMode("page");
+      setRecentNav((cur) => (cur.open ? { open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq } : cur));
     }
     setDialog(null);
     setFocused(null);
-  }, [pageId]);
+  }, [pageId, phone]);
 
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -1036,6 +1069,37 @@ function PagesView({
     headRevision: headRevision ?? page?.headRevision ?? null, since: visit.since,
     onRestored: () => { setMode("page"); void invalidateTree(); },
   });
+  const recentFeed = usePageRecentChangesFeed({
+    enabled: recentNav.open && mode === "page" && Boolean(page),
+    spaceId,
+    pageId: page?.pageId ?? null,
+    token,
+    headRevision: headRevision ?? page?.headRevision ?? null,
+    sinceRevision: visit.since,
+  });
+  const focusRecentStop = useCallback((stop: RecentChangeStop, behavior: "instant" | "smooth") => {
+    if (!pageId) return;
+    const focusTexts = stop.focusTexts.filter((text) => text.trim().length > 0);
+    if (!stop.blockId && focusTexts.length === 0) return;
+    focusSeqCounterRef.current += 1;
+    const next: PageFocusTarget = {
+      pageId,
+      blockId: stop.blockId,
+      ...(focusTexts.length > 0 ? { focusTexts } : {}),
+      align: "center",
+      behavior,
+      seq: focusSeqCounterRef.current,
+    };
+    activeFocusSeqRef.current = next.seq;
+    setPendingFocus(next);
+  }, [pageId]);
+  useEffect(() => {
+    if (!recentNav.open || mode !== "page" || !pageId || recentFeed.stops.length === 0) return;
+    const key = `${pageId}:${recentNav.triggerSeq}`;
+    if (autoJumpedRecentKeyRef.current === key) return;
+    autoJumpedRecentKeyRef.current = key;
+    focusRecentStop(recentFeed.stops[0]!, "instant");
+  }, [focusRecentStop, mode, pageId, recentFeed.stops, recentNav.open, recentNav.triggerSeq]);
   useScopedEffect("visit", "page-history-escape", (scope) => {
     if (mode !== "history") return;
     scope.listen(window, "keydown", (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setMode("page"); });
@@ -1439,35 +1503,42 @@ function PagesView({
 
   const openHistory = () => {
     visit.looked();
-    setHistoryReturnMode(mode === "changes" ? "changes" : "page");
     setMode("history");
   };
   const openHistoryAt = (revision: number) => {
     visit.looked();
-    setHistoryReturnMode(mode === "changes" ? "changes" : "page");
     setMode("history");
     history.choose(revision);
   };
-  const jumpFromRecentChange = (target: PageRecentChangeJumpTarget) => {
-    if (!page) {
-      setMode("page");
-      return;
-    }
-    const focusTexts = target.focusTexts.filter((text) => text.trim().length > 0);
-    if (target.blockId || focusTexts.length > 0) {
+  const toggleRecentChangesNav = () => {
+    setRecentNav((cur) => {
+      if (cur.open) {
+        return { open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq };
+      }
+      visit.looked();
       focusSeqCounterRef.current += 1;
-      const next: PageFocusTarget = {
-        pageId: page.pageId,
-        blockId: target.blockId,
-        ...(focusTexts.length > 0 ? { focusTexts } : {}),
-        align: "center",
-        behavior: "instant",
-        seq: focusSeqCounterRef.current,
+      return {
+        open: true,
+        auto: false,
+        listOpen: !phone && isDesktopDetailsViewportRef.current,
+        activeIndex: 0,
+        triggerSeq: focusSeqCounterRef.current,
       };
-      activeFocusSeqRef.current = next.seq;
-      setPendingFocus(next);
-    }
-    setMode("page");
+    });
+  };
+  const stepRecentChange = (delta: -1 | 1) => {
+    const total = recentFeed.stops.length;
+    if (total === 0) return;
+    const nextIndex = stepRecentChangeIndex(recentNav.activeIndex, delta, total);
+    setRecentNav((cur) => ({ ...cur, activeIndex: nextIndex }));
+    const stop = recentFeed.stops[nextIndex];
+    if (stop) focusRecentStop(stop, "smooth");
+  };
+  const selectRecentStopById = (stopId: string) => {
+    const index = recentFeed.stops.findIndex((stop) => stop.id === stopId);
+    if (index < 0) return;
+    setRecentNav((cur) => ({ ...cur, activeIndex: index }));
+    focusRecentStop(recentFeed.stops[index]!, "smooth");
   };
   const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
@@ -1548,12 +1619,16 @@ function PagesView({
     await invalidateTree();
   };
 
-  const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode(historyReturnMode)} replayControls={!phone} backLabel={historyReturnMode === "changes" ? "Back to changes" : "Back to the page"} />;
+  const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const canDockPageDetails = !phone && mode === "page" && !docked && isDesktopDetailsViewport;
+  const showRecentBar = mode === "page" && Boolean(page) && recentNav.open && (!recentNav.auto || recentFeed.isLoading || recentFeed.stops.length > 0);
+  const showRecentRailDocked = showRecentBar && recentNav.listOpen && canDockPageDetails;
+  const showRecentRailOverlay = showRecentBar && recentNav.listOpen && !canDockPageDetails;
+  const activeRecentStopId = recentFeed.stops[Math.min(Math.max(recentNav.activeIndex, 0), Math.max(0, recentFeed.stops.length - 1))]?.id ?? null;
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
-  const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
-  const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
+  const showPageDetailsDrawer = Boolean(page) && !showRecentRailDocked && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
+  const pageDetailsExpanded = canDockPageDetails ? (desktopDetailsOpen && !showRecentRailDocked) : overlayDetailsOpen;
   const currentPageTitle = page ? (named || page.title || "Page") : "Page";
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
   const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
@@ -1598,10 +1673,8 @@ function PagesView({
             title={currentPageTitle}
             phone={phone}
             mode={mode}
-            onSelectMode={(nextMode) => {
-              if (nextMode === "changes") visit.looked();
-              setMode(nextMode);
-            }}
+            recentChangesOpen={showRecentBar}
+            onToggleRecentChanges={toggleRecentChangesNav}
             canEdit={canEdit}
             drawn={drawn}
             offline={offline}
@@ -1631,8 +1704,19 @@ function PagesView({
             }}
             onRequestDelete={() => setDialog("delete")}
             onToggleDetails={() => {
-              if (canDockPageDetails) toggleDesktopDetails();
-              else setOverlayDetailsOpen((open) => !open);
+              if (canDockPageDetails) {
+                if (showRecentRailDocked) {
+                  setRecentNav((cur) => ({ ...cur, listOpen: false }));
+                  if (!desktopDetailsOpen) {
+                    setDesktopDetailsOpen(true);
+                    writeStoredDesktopChannelDetailsOpen(true);
+                  }
+                  return;
+                }
+                toggleDesktopDetails();
+              } else {
+                setOverlayDetailsOpen((open) => !open);
+              }
             }}
           />
         </>
@@ -1675,6 +1759,26 @@ function PagesView({
               onForceResolveConversation={(linkId) => void forceResolveDiscussion(linkId)}
               overlayOpen={showPageDetailsOverlay}
               onCloseOverlay={() => setOverlayDetailsOpen(false)}
+            />
+          )}
+          {(showRecentRailDocked || showRecentRailOverlay) && page && (
+            <PageRecentChangesRail
+              pageTitle={currentPageTitle}
+              feed={recentFeed}
+              activeStopId={activeRecentStopId}
+              overlayOpen={showRecentRailOverlay}
+              onCloseOverlay={() => setRecentNav((cur) => ({ ...cur, listOpen: false }))}
+              onShowDetails={showRecentRailDocked ? () => {
+                setRecentNav((cur) => ({ ...cur, listOpen: false }));
+                if (!desktopDetailsOpen) {
+                  setDesktopDetailsOpen(true);
+                  writeStoredDesktopChannelDetailsOpen(true);
+                }
+              } : undefined}
+              conversationName={conversationName}
+              onSelectStop={selectRecentStopById}
+              onInspectRevision={openHistoryAt}
+              onOpenConversation={openConversation}
             />
           )}
         </>
@@ -1756,7 +1860,19 @@ function PagesView({
         </>
       }
     >
-        <div className="relative flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {showRecentBar && (
+            <PageRecentChangesBar
+              feed={recentFeed}
+              activeIndex={recentNav.activeIndex}
+              listOpen={recentNav.listOpen}
+              phone={phone}
+              onStep={stepRecentChange}
+              onToggleList={() => setRecentNav((cur) => ({ ...cur, listOpen: !cur.listOpen }))}
+              onClose={() => setRecentNav((cur) => ({ open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq }))}
+            />
+          )}
+          <div className="relative flex min-h-0 min-w-0 flex-1">
           <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
@@ -1783,20 +1899,6 @@ function PagesView({
                   {!roomy && history.replay && <PageRewindColumn history={history} compact />}
                   {phone && <PageRewindDock history={history} />}
                 </div>
-              ) : mode === "changes" && page && spaceId ? (
-                <PageRecentChangesView
-                  spaceId={spaceId}
-                  pageId={page.pageId}
-                  pageTitle={currentPageTitle}
-                  headRevision={headRevision ?? page.headRevision}
-                  token={token}
-                  sinceRevision={visit.since}
-                  conversationName={conversationName}
-                  onJumpToChange={jumpFromRecentChange}
-                  onOpenFullDocument={() => setMode("page")}
-                  onInspectRevision={openHistoryAt}
-                  onOpenConversation={openConversation}
-                />
               ) : (
                 <div ref={docColumn} className="relative min-w-0">
                   {suggestionMark && suggestedBy && (
@@ -1861,6 +1963,7 @@ function PagesView({
               )}
             </div>
           </article>
+          </div>
         </div>
     </DocumentSurface>
     </InvocationInspectorProvider>
