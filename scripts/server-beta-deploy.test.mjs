@@ -13,6 +13,7 @@ import {
   parseServerBetaScope,
   renderServerBetaConfigs,
   requiredLedgerJobsForScope,
+  resolveInlineWebSkipChecks,
   serverBetaTagMessage,
   verifyCiLedgerForScope,
 } from "./server-beta-deploy.mjs";
@@ -200,6 +201,37 @@ test("createSiblingReleaseCommit keeps beta tags off main's merged history and p
   }
 });
 
+test("resolveInlineWebSkipChecks enables skipping Next lint/tsc only when web-check or web ledger proof exists", () => {
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => new Map([[`refs/ci-ledger/web-check/${TREE}`, SHA]]),
+    }),
+    true,
+  );
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => new Map([[`refs/ci-ledger/web/${TREE}`, SHA]]),
+    }),
+    true,
+  );
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => new Map(),
+    }),
+    false,
+  );
+  assert.equal(
+    resolveInlineWebSkipChecks({
+      treeKey: TREE,
+      remoteCommitsImpl: () => { throw new Error("network"); },
+    }),
+    false,
+  );
+});
+
 test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) and share explicit Hub secrets", () => {
   const betaRaw = readFileSync(new URL("../.github/workflows/deploy-server-beta.yml", import.meta.url), "utf8");
   const serverRaw = readFileSync(new URL("../.github/workflows/server-release.yml", import.meta.url), "utf8");
@@ -211,4 +243,11 @@ test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) a
   const betaStepEnv = server.jobs["server-beta"].steps.find((s) => s.run?.includes("scripts/server-beta-deploy.mjs"))?.env;
   assert.ok(hubDeployEnv && betaStepEnv, "both Hub deploy steps must declare explicit secret maps");
   assert.deepEqual(Object.keys(betaStepEnv).sort(), Object.keys(hubDeployEnv).sort());
+
+  const precheckStep = server.jobs["server-beta"].steps.find((s) => s.id === "web-prebuild");
+  const cacheRestoreStep = server.jobs["server-beta"].steps.find((s) => s.uses === "actions/cache/restore@v6");
+  assert.ok(precheckStep, "server-beta must precheck R2 Web handoff before restoring Next cache");
+  assert.ok(cacheRestoreStep, "server-beta must restore production Next cache on R2 prebuild miss");
+  assert.match(cacheRestoreStep.if ?? "", /steps\.web-prebuild\.outputs\.hit != 'true'/u);
+  assert.equal(cacheRestoreStep.with?.path, "~/.cache/xmatrix/next-cache/prod");
 });

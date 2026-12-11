@@ -290,25 +290,26 @@ export function planTrain({ refs, trainSha, isAncestor, tagExists, productionSta
 
 /** Pure: `version` raised by a patch, minor or major bump. */
 /**
- * Pure: a beta train that ships the Hub ships fast server surfaces (`hub`, `web`)
- * ahead of slow client builds (`cli`, `desktop`, `android`, `ios`). A release
- * holds the Hub's place in line until its slowest component is published: the
- * Hub and Web build in parallel and finish in ~2 minutes, while native client
- * builds take much longer. Slow clients stay open under the same id for the
- * train this one wakes.
+ * Pure: a beta train that includes fast server surfaces (`hub`, `web`) ships
+ * them ahead of slow client builds (`cli`, `desktop`, `android`, `ios`). A
+ * release holds the train's place in line until its slowest component is
+ * published: Hub and Web build in parallel and finish in ~1–2 minutes, while
+ * native client builds and TestFlight uploads can take 10–20+ minutes. Slow
+ * clients stay open under the same id for the train this one wakes.
  */
-const FAST_HUB_RIDERS = new Set(["hub", "web"]);
+const FAST_SERVER_SURFACES = new Set(["hub", "web"]);
 
 export function shipHubAlone(eligible) {
   const selected = new Set(eligible.flatMap((intent) => intent.scope));
-  if (!selected.has("hub") || [...selected].every((component) => FAST_HUB_RIDERS.has(component))) {
+  const hasFastServer = [...selected].some((component) => FAST_SERVER_SURFACES.has(component));
+  if (!hasFastServer || [...selected].every((component) => FAST_SERVER_SURFACES.has(component))) {
     return { eligible, waiting: false };
   }
   const fast = [];
   for (const intent of eligible) {
-    const ride = intent.scope.filter((component) => FAST_HUB_RIDERS.has(component));
+    const ride = intent.scope.filter((component) => FAST_SERVER_SURFACES.has(component));
     if (!ride.length) continue;
-    const rest = intent.scope.filter((component) => !FAST_HUB_RIDERS.has(component));
+    const rest = intent.scope.filter((component) => !FAST_SERVER_SURFACES.has(component));
     fast.push(rest.length ? { ...intent, scope: ride, rest } : intent);
   }
   return { eligible: fast, waiting: true };

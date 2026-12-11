@@ -9,7 +9,9 @@ on:
       - "apps/web/e2e/visual-review.spec.ts"
       - "apps/web/e2e/working-agents-fixtures.ts"
       - "apps/web/e2e/workspace-fixtures.ts"
+      - "scripts/ensure-cjk-fonts.sh"
       - "scripts/ui-visual-review-comment.mjs"
+      - ".github/actions/setup-playwright-cjk/**"
       - ".github/workflows/ui-visual-review.yml"
   workflow_dispatch:
     inputs:
@@ -39,6 +41,8 @@ jobs:
 
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/web..."
 
       - name: Restore Next.js build cache
         uses: actions/cache/restore@v6
@@ -48,20 +52,7 @@ jobs:
           restore-keys: |
             next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      - name: Restore Playwright browsers and Linux libraries
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/xmatrix/playwright-linux-deps
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
-
-      - name: Ensure Playwright Chromium, Linux libraries, and CJK fonts are ready
-        run: |
-          set -euo pipefail
-          bash scripts/ensure-cjk-fonts.sh
-          pnpm --filter @xmatrix/web exec playwright install chromium
-          node scripts/playwright-linux-deps.mjs "$HOME/.cache/xmatrix/playwright-linux-deps"
+      - uses: ./.github/actions/setup-playwright-cjk
 
       - name: Build fixture web bundle
         env:
