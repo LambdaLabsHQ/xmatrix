@@ -68,6 +68,7 @@ import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
 import { PageHistoryBar, PageHistoryDocument, PageHistoryRail, PageRewindColumn, PageRewindDock, usePageHistory } from "./page-history";
+import { PageRecentChangesView, type PageRecentChangeJumpTarget } from "./page-recent-changes";
 import { PageReplayStage } from "./page-replay";
 import { usePageVisit } from "./page-visit";
 import type { SuggestionsReport } from "./page-suggestions";
@@ -120,7 +121,7 @@ export interface QueuedPageSectionTarget {
   readonly seq?: number;
 }
 
-const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness"];
+const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness", "page-recent-changes"];
 const REVISION_REFRESH_MS = 1_000;
 const CONNECTING_SAID_AFTER_MS = 2_000;
 const SUGGESTION_BOTTOM_ROOM_PHONE = 110;
@@ -317,8 +318,20 @@ function PagesView({
     scope.defer(() => setSlowToConnect(false));
   }, [connected]);
 
+  const initialSectionTargetRef = useRef<QueuedPageSectionTarget | null | undefined>(undefined);
+  if (initialSectionTargetRef.current === undefined) {
+    initialSectionTargetRef.current = peekSectionTarget?.() ?? null;
+  }
+  const initialSectionTarget = initialSectionTargetRef.current;
+
   const waitingRefetch = useRef<() => void>(() => undefined);
-  const [mode, setMode] = useState<"page" | "history">("page");
+  const [mode, setMode] = useState<"page" | "changes" | "history">(() =>
+    initialSectionTarget?.opening?.initialMode === "changes" && initialSectionTarget.pageId === pageId
+      ? "changes"
+      : "page",
+  );
+  const [historyReturnMode, setHistoryReturnMode] = useState<"page" | "changes">("page");
+  const pendingInitialModeRef = useRef<{ pageId: string; mode: "page" | "changes" } | null>(null);
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(() =>
@@ -435,11 +448,6 @@ function PagesView({
     };
   }, []);
 
-  const initialSectionTargetRef = useRef<QueuedPageSectionTarget | null | undefined>(undefined);
-  if (initialSectionTargetRef.current === undefined) {
-    initialSectionTargetRef.current = peekSectionTarget?.() ?? null;
-  }
-  const initialSectionTarget = initialSectionTargetRef.current;
   const focusSeqCounterRef = useRef(initialSectionTarget?.seq ?? 1);
   const lastDeliveredBridgeSeqRef = useRef<number | null>(initialSectionTarget?.seq ?? null);
 
@@ -456,6 +464,15 @@ function PagesView({
   useLayoutEffect(() => onRegisterSectionTarget?.((target) => {
     if (typeof target.seq === "number" && lastDeliveredBridgeSeqRef.current === target.seq) return;
     if (typeof target.seq === "number") lastDeliveredBridgeSeqRef.current = target.seq;
+    if (target.opening?.initialMode === "changes") {
+      pendingInitialModeRef.current = { pageId: target.pageId, mode: "changes" };
+      setMode("changes");
+      activeFocusSeqRef.current = 0;
+      setPendingFocus(null);
+      return;
+    }
+    pendingInitialModeRef.current = null;
+    setMode("page");
     if (target.opening?.from) setCameFrom({ pageId: target.pageId, from: target.opening.from });
     focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
     const next = toFocusTarget(target, focusSeqCounterRef.current);
@@ -470,7 +487,7 @@ function PagesView({
   }, [pageId, pendingFocus]);
 
   const visit = usePageVisit({
-    spaceId, pageId, token, headRevision, onScreen: drawn,
+    spaceId, pageId, token, headRevision: headRevision ?? page?.headRevision ?? null, onScreen: drawn || mode === "changes",
     onRead: useCallback((read: string, revision: number) => {
       queryClient.setQueryData<PageSummary[]>(xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]),
         (cur) => cur?.map((item) => (item.pageId === read ? { ...item, readRevision: revision } : item)));
@@ -491,9 +508,18 @@ function PagesView({
   useEffect(() => { if (pageId && pageId !== selectedPageId) onSelectPage(pageId); }, [onSelectPage, pageId, selectedPageId]);
 
   const madeHere = useRef<string | null>(null);
+  const lastModePageIdRef = useRef<string | null>(pageId);
   useEffect(() => {
     if (pageId !== null && pageId === madeHere.current) return;
-    setMode("page");
+    const switched = lastModePageIdRef.current !== pageId;
+    lastModePageIdRef.current = pageId;
+    if (pendingInitialModeRef.current && pendingInitialModeRef.current.pageId === pageId) {
+      const nextMode = pendingInitialModeRef.current.mode;
+      pendingInitialModeRef.current = null;
+      setMode(nextMode);
+    } else if (switched) {
+      setMode("page");
+    }
     setDialog(null);
     setFocused(null);
   }, [pageId]);
@@ -1454,7 +1480,38 @@ function PagesView({
   };
   callInstanceRef.current = callInstance;
 
-  const openHistory = () => { visit.looked(); setMode("history"); };
+  const openHistory = () => {
+    visit.looked();
+    setHistoryReturnMode(mode === "changes" ? "changes" : "page");
+    setMode("history");
+  };
+  const openHistoryAt = (revision: number) => {
+    visit.looked();
+    setHistoryReturnMode(mode === "changes" ? "changes" : "page");
+    setMode("history");
+    history.choose(revision);
+  };
+  const jumpFromRecentChange = (target: PageRecentChangeJumpTarget) => {
+    if (!page) {
+      setMode("page");
+      return;
+    }
+    const focusTexts = target.focusTexts.filter((text) => text.trim().length > 0);
+    if (target.blockId || focusTexts.length > 0) {
+      focusSeqCounterRef.current += 1;
+      const next: PageFocusTarget = {
+        pageId: page.pageId,
+        blockId: target.blockId,
+        ...(focusTexts.length > 0 ? { focusTexts } : {}),
+        align: "center",
+        behavior: "instant",
+        seq: focusSeqCounterRef.current,
+      };
+      activeFocusSeqRef.current = next.seq;
+      setPendingFocus(next);
+    }
+    setMode("page");
+  };
   const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
 
@@ -1534,7 +1591,7 @@ function PagesView({
     await invalidateTree();
   };
 
-  const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
+  const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode(historyReturnMode)} replayControls={!phone} backLabel={historyReturnMode === "changes" ? "Back to changes" : "Back to the page"} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const canDockPageDetails = !phone && mode === "page" && !docked && isDesktopDetailsViewport;
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
@@ -1585,6 +1642,10 @@ function PagesView({
             pending={pending}
             phone={phone}
             mode={mode}
+            onSelectMode={(nextMode) => {
+              if (nextMode === "changes") visit.looked();
+              setMode(nextMode);
+            }}
             canEdit={canEdit}
             drawn={drawn}
             offline={offline}
@@ -1766,6 +1827,20 @@ function PagesView({
                   {!roomy && history.replay && <PageRewindColumn history={history} compact />}
                   {phone && <PageRewindDock history={history} />}
                 </div>
+              ) : mode === "changes" && page && spaceId ? (
+                <PageRecentChangesView
+                  spaceId={spaceId}
+                  pageId={page.pageId}
+                  pageTitle={currentPageTitle}
+                  headRevision={headRevision ?? page.headRevision}
+                  token={token}
+                  sinceRevision={visit.since}
+                  conversationName={conversationName}
+                  onJumpToChange={jumpFromRecentChange}
+                  onOpenFullDocument={() => setMode("page")}
+                  onInspectRevision={openHistoryAt}
+                  onOpenConversation={openConversation}
+                />
               ) : (
                 <div ref={docColumn} className="relative min-w-0">
                   {suggestionMark && suggestedBy && (

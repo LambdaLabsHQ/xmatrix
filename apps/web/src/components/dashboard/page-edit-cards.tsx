@@ -25,10 +25,12 @@ import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-sli
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
-/** Where a page opened from a message's edit card: the message to go back to and optional focus snippets. */
+/** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
 export interface PageEditOpening {
   readonly from?: { readonly channelId: string; readonly messageId: string };
   readonly focusTexts?: readonly string[];
+  /** When opened from `Memory -> Recent`, land in the vertical recent-changes feed instead of the top of the full document. */
+  readonly initialMode?: "changes" | "page";
 }
 
 const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
