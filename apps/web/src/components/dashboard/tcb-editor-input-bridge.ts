@@ -293,9 +293,77 @@ export interface TcbGuardCallbacks {
 interface PendingTrustedNativeInput {
   readonly inputType: string;
   readonly data: string | null;
+  readonly isComposing: boolean;
   readonly preEditText: string;
   readonly selFrom: number;
   readonly selTo: number;
+}
+
+/**
+ * Resolve the ProseMirror `[from, to]` range targeted by a trusted `beforeinput`
+ * event. iOS/macOS Dictation, autocorrect, and predictive replacement commonly
+ * fire `inputType: "insertText"` with a collapsed `view.state.selection` while
+ * naming the real replaced span in `event.getTargetRanges()`.
+ */
+function resolveBeforeInputProseMirrorRange(
+  view: EditorView,
+  event: InputEvent,
+): { readonly from: number; readonly to: number } {
+  const fallbackFrom = view.state.selection.from;
+  const fallbackTo = view.state.selection.to;
+  if (typeof event.getTargetRanges === "function") {
+    try {
+      const ranges = event.getTargetRanges();
+      const first = ranges && ranges.length > 0 ? ranges[0] : null;
+      if (first && view.dom.contains(first.startContainer) && view.dom.contains(first.endContainer)) {
+        const startPos = view.posAtDOM(first.startContainer, first.startOffset);
+        const endPos = view.posAtDOM(first.endContainer, first.endOffset);
+        return { from: Math.min(startPos, endPos), to: Math.max(startPos, endPos) };
+      }
+    } catch {
+      // Fall back to EditorState selection if the StaticRange cannot be mapped cleanly.
+    }
+  }
+  return { from: fallbackFrom, to: fallbackTo };
+}
+
+/**
+ * Fallback recognition for iOS WebKit Dictation / predictive hypothesis updates
+ * that fire `beforeinput(inputType: "insertText")` with `isComposing: false` and
+ * an empty/collapsed `getTargetRanges()`, while legitimately replacing the
+ * preceding dictation phrase immediately before the caret with `data`.
+ *
+ * Returns the flat `replaceStart` offset when `observed` is strictly
+ * `preEditText.slice(0, replaceStart) + data + preEditText.slice(flatTo)` and
+ * the replaced span shares content with `data` (multi-character payloads only,
+ * so single-character typing tamper checks remain completely strict).
+ */
+function matchTrustedPrecedingReplacementStart(
+  preEditText: string,
+  flatFrom: number,
+  flatTo: number,
+  data: string,
+  observed: string,
+): number | null {
+  if (data.length <= 1) return null;
+  const tail = preEditText.slice(flatTo);
+  if (!observed.endsWith(tail)) return null;
+  const headObserved = observed.slice(0, observed.length - tail.length);
+  if (!headObserved.endsWith(data)) return null;
+  const replaceStart = headObserved.length - data.length;
+  if (replaceStart < 0 || replaceStart >= flatFrom) return null;
+  if (headObserved.slice(0, replaceStart) !== preEditText.slice(0, replaceStart)) return null;
+  const replacedLower = preEditText.slice(replaceStart, flatFrom).toLowerCase();
+  const dataLower = data.toLowerCase();
+  if (
+    replacedLower.length > 0
+    && (replacedLower[0] === dataLower[0]
+      || dataLower.includes(replacedLower)
+      || replacedLower.includes(dataLower))
+  ) {
+    return replaceStart;
+  }
+  return null;
 }
 
 /**
@@ -338,12 +406,15 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     beforeInputConsumedInTurn = false;
     const ie = event as InputEvent;
     const view = activeView;
+    const liveView = view && !view.isDestroyed ? view : null;
+    const range = liveView ? resolveBeforeInputProseMirrorRange(liveView, ie) : { from: 1, to: 1 };
     const captured: PendingTrustedNativeInput = {
       inputType: ie.inputType ?? "insertText",
       data: ie.data ?? null,
-      preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
-      selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
-      selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
+      isComposing: Boolean(ie.isComposing),
+      preEditText: liveView ? liveView.state.doc.textContent : "",
+      selFrom: range.from,
+      selTo: range.to,
     };
     pendingTrusted = captured;
     schedulePendingClear(captured);
@@ -365,6 +436,9 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         data: "data" in event && typeof (event as InputEvent).data === "string"
           ? (event as InputEvent).data
           : null,
+        isComposing: "isComposing" in event
+          ? Boolean((event as InputEvent).isComposing)
+          : event.type === "compositionupdate",
         preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
         selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
         selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
@@ -455,17 +529,21 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         const isInputRuleTr = state.plugins.some(
           (p) => Boolean((p.spec as { isInputRules?: boolean }).isInputRules) && tr.getMeta(p) !== undefined,
         );
-        // Guard against mid-input DOM tamper on single-line `insertText` DOMObserver flushes
-        // (e.g., if rogue script replaced paragraph text during an insertText turn), while
-        // permitting legitimate ProseMirror `inputRules` transforms triggered by real typing.
+        // Guard against mid-input DOM tamper on non-composing single-line `insertText`
+        // DOMObserver flushes (e.g., if rogue script replaced paragraph text during an
+        // insertText turn), while permitting ProseMirror `inputRules`, active composition /
+        // dictation updates, and iOS WebKit dictation target-range replacements.
         if (
           !isInputRuleTr
           && trusted
           && trusted.inputType === "insertText"
+          && !trusted.isComposing
           && trusted.data !== null
           && !/[\r\n]/u.test(trusted.data)
           && activeView
           && !activeView.isDestroyed
+          && !activeView.composing
+          && tr.getMeta("composition") === undefined
         ) {
           const flatFrom = flatTextOffsetOfProseMirrorPos(activeView.state.doc, trusted.selFrom);
           const flatTo = flatTextOffsetOfProseMirrorPos(activeView.state.doc, trusted.selTo);
@@ -473,7 +551,16 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             trusted.preEditText.slice(0, flatFrom)
             + trusted.data
             + trusted.preEditText.slice(flatTo);
-          if (tr.doc.textContent !== expected) {
+          if (
+            tr.doc.textContent !== expected
+            && matchTrustedPrecedingReplacementStart(
+              trusted.preEditText,
+              flatFrom,
+              flatTo,
+              trusted.data,
+              tr.doc.textContent,
+            ) === null
+          ) {
             callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
             const pendingToken = tracker?.getPendingInsertToken() ?? undefined;
             pendingTrusted = null;
@@ -1446,21 +1533,45 @@ export function attachTcbDomInputEnvelope(
     },
   });
 
+  function domRangeToFlatOffsets(
+    range: Pick<StaticRange, "startContainer" | "startOffset" | "endContainer" | "endOffset">,
+    textLength: number,
+  ): { from: number; to: number } | null {
+    if (!dom.ownerDocument || !dom.contains(range.startContainer) || !dom.contains(range.endContainer)) {
+      return null;
+    }
+    const pre = dom.ownerDocument.createRange();
+    pre.selectNodeContents(dom);
+    pre.setEnd(range.startContainer, range.startOffset);
+    const from = Math.min(pre.toString().length, textLength);
+    const preEnd = dom.ownerDocument.createRange();
+    preEnd.selectNodeContents(dom);
+    preEnd.setEnd(range.endContainer, range.endOffset);
+    const to = Math.min(preEnd.toString().length, textLength);
+    return { from: Math.min(from, to), to: Math.max(from, to) };
+  }
+
   function currentSelectionOffsets(): { from: number; to: number } {
     const text = callbacks.readAuthoritativeText();
     const sel = dom.ownerDocument?.defaultView?.getSelection?.();
     if (!sel || sel.rangeCount === 0) return { from: text.length, to: text.length };
-    const range = sel.getRangeAt(0);
-    if (!dom.contains(range.startContainer)) return { from: text.length, to: text.length };
-    const pre = dom.ownerDocument.createRange();
-    pre.selectNodeContents(dom);
-    pre.setEnd(range.startContainer, range.startOffset);
-    const from = Math.min(pre.toString().length, text.length);
-    const preEnd = dom.ownerDocument.createRange();
-    preEnd.selectNodeContents(dom);
-    preEnd.setEnd(range.endContainer, range.endOffset);
-    const to = Math.min(preEnd.toString().length, text.length);
-    return { from: Math.min(from, to), to: Math.max(from, to) };
+    return domRangeToFlatOffsets(sel.getRangeAt(0), text.length) ?? { from: text.length, to: text.length };
+  }
+
+  function beforeInputTargetOffsets(e: InputEvent): { from: number; to: number } {
+    const text = callbacks.readAuthoritativeText();
+    if (typeof e.getTargetRanges === "function") {
+      try {
+        const ranges = e.getTargetRanges();
+        if (ranges && ranges.length > 0) {
+          const resolved = domRangeToFlatOffsets(ranges[0], text.length);
+          if (resolved) return resolved;
+        }
+      } catch {
+        // Fall back to DOM Selection below.
+      }
+    }
+    return currentSelectionOffsets();
   }
 
   const onCompositionStart = (e: CompositionEvent) => {
@@ -1522,7 +1633,7 @@ export function attachTcbDomInputEnvelope(
     const authText = callbacks.readAuthoritativeText();
     // If DOM already drifted from authoritative text outside a trusted edit while idle,
     // purge the untrusted DOM tamper BEFORE recording the new user input.
-    if (imeState.core.phase === "idle" && (dom.textContent ?? "") !== authText) {
+    if (imeState.core.phase === "idle" && !e.isComposing && (dom.textContent ?? "") !== authText) {
       callbacks.onTamperRejected?.({ expected: authText, observed: dom.textContent ?? "" });
       callbacks.reconcileDomFromAuthoritative(authText);
     }
@@ -1546,7 +1657,7 @@ export function attachTcbDomInputEnvelope(
       return;
     }
 
-    const sel = currentSelectionOffsets();
+    const sel = beforeInputTargetOffsets(e);
     if (e.inputType === "insertCompositionText" || e.inputType === "deleteCompositionText") {
       lastTrustedEnvelope = null;
       const data = e.data ?? "";
@@ -1581,7 +1692,10 @@ export function attachTcbDomInputEnvelope(
       transitionImeState(confirmRes.next);
     }
 
-    if (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste") {
+    if (
+      !e.isComposing
+      && (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste")
+    ) {
       const captured: TrustedDomEnvelope = {
         txToken: nextDomTxToken++,
         inputType: e.inputType,
@@ -2098,6 +2212,20 @@ export function attachTcbDomInputEnvelope(
       if (observedDomText === expectedText) {
         applyInsertOnce(env.selectionStart, env.selectionEnd, insertStr, env.txToken);
         return { accepted: true, tampered: false, resultingText: expectedText };
+      }
+
+      if (env.inputType === "insertText" || env.inputType === "insertReplacementText") {
+        const replaceStart = matchTrustedPrecedingReplacementStart(
+          env.preEditText,
+          env.selectionStart,
+          env.selectionEnd,
+          insertStr,
+          observedDomText,
+        );
+        if (replaceStart !== null) {
+          applyInsertOnce(replaceStart, env.selectionEnd, insertStr, env.txToken);
+          return { accepted: true, tampered: false, resultingText: observedDomText };
+        }
       }
 
       // DOM batch was polluted during the real input turn (e.g., stale completion/script
