@@ -151,7 +151,24 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       const container = page.getByTestId(device === "mobile" ? "page-list" : "page-tree");
       if (device === "mobile") await page.getByRole("button", { name: "Memory", exact: true }).first().click();
       await expect(container).toHaveAttribute("data-memory-view", "recent");
-      await expect(container.getByTestId("memory-view-recent")).toHaveAttribute("aria-pressed", "true");
+      const toggle = container.getByTestId("memory-view-toggle");
+      await expect(toggle).toHaveText("");
+      await expect(toggle).toHaveAttribute("aria-label", "View as tree");
+      await expect(toggle).toHaveAttribute("title", "View as tree");
+      await expect(toggle).toHaveAttribute("data-next-mode", "tree");
+      await expect(toggle.locator("svg")).toHaveCount(1);
+      if (device === "desktop") {
+        await toggle.hover();
+        expect(await toggle.evaluate((element) => {
+          for (const animation of element.getAnimations()) animation.finish();
+          const style = getComputedStyle(element);
+          return {
+            borderWidth: style.borderTopWidth,
+            boxShadow: style.boxShadow,
+            backdropFilter: style.backdropFilter,
+          };
+        })).toEqual({ borderWidth: "0px", boxShadow: "none", backdropFilter: "none" });
+      }
 
       // Flat recent order: newest content change first (ignoring move-only updatedAt on Lambda Labs).
       await expect(container.locator(".app-page-row .app-page-row-title")).toHaveText([
@@ -170,8 +187,12 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       await page.screenshot({ path: test.info().outputPath(`memory-${device}-recent.png`) });
 
       // Switching to Tree restores hierarchical order (root before children) and persists across reload.
-      await container.getByTestId("memory-view-tree").click();
+      await toggle.click();
       await expect(container).toHaveAttribute("data-memory-view", "tree");
+      await expect(toggle).toHaveText("");
+      await expect(toggle).toHaveAttribute("aria-label", "View as recent list");
+      await expect(toggle).toHaveAttribute("title", "View as recent list");
+      await expect(toggle).toHaveAttribute("data-next-mode", "recent");
       await expect(container.locator(".app-page-row .app-page-row-title")).toHaveText([
         "Lambda Labs",
         "Pricing",
@@ -188,7 +209,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         await page.getByRole("button", { name: "Memory", exact: true }).first().click();
       }
       await expect(container).toHaveAttribute("data-memory-view", "tree");
-      await container.getByTestId("memory-view-recent").click();
+      await container.getByTestId("memory-view-toggle").click();
       await expect(container).toHaveAttribute("data-memory-view", "recent");
     });
   });
@@ -204,7 +225,7 @@ test("dragging a page onto the lower half of another places it immediately after
   }, { method: "PATCH" });
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.getByTestId("memory-view-tree").click();
+  await page.getByTestId("memory-view-toggle").click();
   await expect(page.getByTestId("page-tree")).toHaveAttribute("data-memory-view", "tree");
   const gamma = page.locator(".app-page-row", { hasText: "Gamma" }).getByRole("button", { name: "Gamma" });
   const alpha = page.locator(".app-page-row", { hasText: "Alpha" });
