@@ -44,7 +44,11 @@ import { NornTracedCodeBlock } from "./norn-traced-code-block";
 import { summarizeTraceHeader } from "@/lib/norn-trace-lines";
 import { attachmentPlaceFromSrc } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
+import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
+import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
+import { STREAM_CHUNK_CLASS, taskCheckboxClass } from "../document/task-card-classes";
+import type { TaskStepState } from "../document/task-list-model";
 
 export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 
@@ -53,6 +57,8 @@ export interface PageHastRenderOptions {
   readonly allowExternalMedia?: boolean;
   readonly renderCollaborativeCursor?: () => ReactNode;
   readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
+  /** UTF-16 offset floor above which emerging streaming text renders with progressive opacity fade. */
+  readonly streamFadeFloorOffset?: number;
 }
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
@@ -274,25 +280,117 @@ function collectSelectionSpanDomProps(
   return out;
 }
 
-function renderTextLeaf(node: SelectionHastNode, key: number, mentionsActive: boolean): ReactNode {
+function StreamingTextLeaf({
+  text,
+  localStart,
+  localEnd,
+  fadeFloorOffset,
+  mentionsActive,
+}: {
+  readonly text: string;
+  readonly localStart: number;
+  readonly localEnd: number | undefined;
+  readonly fadeFloorOffset: number;
+  readonly mentionsActive: boolean;
+}) {
+  const baseOffset = useMarkdownSourceBaseOffset();
+  const absStart = baseOffset + localStart;
+  if (mentionsActive && INTERACTIVE_TEXT_TRIGGER.test(text)) {
+    const sourcePosition = typeof localEnd === "number" ? { start: localStart, end: localEnd } : null;
+    const mention = <MentionRichText text={text} sourcePosition={sourcePosition} />;
+    return absStart + text.length > fadeFloorOffset
+      ? <span className={STREAM_CHUNK_CLASS}>{mention}</span>
+      : mention;
+  }
+  const { settledPrefix, fadingChunks } = partitionStreamingTextLeaf(text, absStart, fadeFloorOffset);
+  if (fadingChunks.length === 0) return <>{settledPrefix}</>;
+  return (
+    <>
+      {settledPrefix}
+      {fadingChunks.map((chunk) => (
+        <span key={chunk.start} className={STREAM_CHUNK_CLASS}>{chunk.text}</span>
+      ))}
+    </>
+  );
+}
+
+function renderTextLeaf(
+  node: SelectionHastNode,
+  key: number,
+  mentionsActive: boolean,
+  options: PageHastRenderOptions,
+): ReactNode {
   const text = node.value ?? "";
-  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
+  if (typeof options.streamFadeFloorOffset === "number" && typeof start === "number" && text) {
+    return (
+      <StreamingTextLeaf
+        key={key}
+        text={text}
+        localStart={start}
+        localEnd={end}
+        fadeFloorOffset={options.streamFadeFloorOffset}
+        mentionsActive={mentionsActive}
+      />
+    );
+  }
+  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
   const sourcePosition = typeof start === "number" && typeof end === "number" ? { start, end } : null;
   return <MentionRichText key={key} text={text} sourcePosition={sourcePosition} />;
+}
+
+function hastContainsCursor(node: SelectionHastNode): boolean {
+  if (node.type === "element" && node.tagName === PAGE_DOC_COLLABORATIVE_CURSOR_TAG) return true;
+  if (!node.children?.length) return false;
+  for (const child of node.children) {
+    if (hastContainsCursor(child)) return true;
+  }
+  return false;
+}
+
+function renderTaskListItem(
+  node: SelectionHastNode,
+  key: number,
+  options: PageHastRenderOptions,
+  checked: boolean,
+  stepState: TaskStepState,
+): ReactNode {
+  const dataChecked = checked ? "true" : "false";
+  return (
+    <CommentPassage
+      key={key}
+      as="li"
+      node={node}
+      className="page-task"
+      data-checked={dataChecked}
+      data-step-state={stepState}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        readOnly
+        tabIndex={-1}
+        className={taskCheckboxClass(stepState)}
+        data-task-checkbox={checked ? "checked" : "unchecked"}
+        data-step-state={stepState}
+      />
+      <div>{renderHastChildren(node.children, options, true, true)}</div>
+    </CommentPassage>
+  );
 }
 
 function renderHastChildren(
   children: readonly SelectionHastNode[] | undefined,
   options: PageHastRenderOptions,
   mentionsActive: boolean,
+  inListItem = false,
 ): ReactNode {
   if (!children || children.length === 0) return null;
   if (children.length === 1) {
-    return renderHastNode(children[0]!, 0, options, mentionsActive);
+    return renderHastNode(children[0]!, 0, options, mentionsActive, inListItem);
   }
-  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive));
+  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive, inListItem));
 }
 
 function renderHastNode(
@@ -300,12 +398,13 @@ function renderHastNode(
   key: number,
   options: PageHastRenderOptions,
   mentionsActive: boolean,
+  inListItem = false,
 ): ReactNode {
   if (node.type === "text") {
-    return renderTextLeaf(node, key, mentionsActive);
+    return renderTextLeaf(node, key, mentionsActive, options);
   }
   if (node.type === "root") {
-    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive)}</Fragment>;
+    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive, inListItem)}</Fragment>;
   }
   if (node.type !== "element") return null;
 
@@ -379,30 +478,42 @@ function renderHastNode(
           <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
         </blockquote>
       );
-    case "ul":
-      return <ul key={key}>{renderHastChildren(node.children, options, true)}</ul>;
+    case "ul": {
+      const directItems = (node.children ?? []).filter(
+        (child) => child.type === "element" && child.tagName === "li",
+      );
+      const isPureTaskList =
+        directItems.length > 0
+        && directItems.every(
+          (child) =>
+            child.properties?.dataChecked === "true" || child.properties?.dataChecked === "false",
+        );
+      if (isPureTaskList) {
+        const items: TaskPlanItemDescriptor[] = directItems.map((child, index) => {
+          const checked = child.properties?.dataChecked === "true";
+          const previewText = hastTextContent(child).replace(/\s+/gu, " ").trim().slice(0, 140);
+          return {
+            checked,
+            previewText,
+            hasActiveCursor: hastContainsCursor(child),
+            render: (stepState) => renderTaskListItem(child, index, options, checked, stepState),
+          };
+        });
+        return <TaskPlanCard key={key} nested={inListItem} items={items} />;
+      }
+      return <ul key={key}>{renderHastChildren(node.children, options, true, inListItem)}</ul>;
+    }
     case "ol": {
       const start = typeof props.start === "number" ? props.start : undefined;
-      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true)}</ol>;
+      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true, inListItem)}</ol>;
     }
     case "li": {
       const dataChecked = typeof props.dataChecked === "string" ? props.dataChecked : undefined;
-      const children = renderHastChildren(node.children, options, true);
       if (dataChecked === "true" || dataChecked === "false") {
         const checked = dataChecked === "true";
-        return (
-          <CommentPassage key={key} as="li" node={node} className="page-task" data-checked={dataChecked}>
-            <input
-              type="checkbox"
-              checked={checked}
-              readOnly
-              tabIndex={-1}
-              data-task-checkbox={checked ? "checked" : "unchecked"}
-            />
-            <div>{children}</div>
-          </CommentPassage>
-        );
+        return renderTaskListItem(node, key, options, checked, checked ? "done" : "pending");
       }
+      const children = renderHastChildren(node.children, options, true, true);
       return (
         <CommentPassage key={key} as="li" node={node}>
           <div>{children}</div>

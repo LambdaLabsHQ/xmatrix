@@ -10,10 +10,12 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { markdownToPageJson, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
+import { TaskPlanLiveProvider } from "../document/task-plan-card";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
 import { collapsedMessagePreview } from "./workspace-shell-formatters";
@@ -423,6 +425,10 @@ type RichMessageInput = {
   collapsed?: boolean;
   /** True while actively streaming a live reply: enables O(1) per-block incremental Markdown caching. */
   streaming?: boolean;
+  /** Velocity-coupled opacity fade duration (`ms`) for emerging streaming frontier segments. */
+  streamFadeDurationMs?: number;
+  /** UTF-16 offset floor above which emerging streaming segments animate in. */
+  streamFadeFloorOffset?: number;
   /** Intercepts internal app links (e.g. `/channels/...`, `/pages/...`) without full reload. */
   onOpenInternalAppLink?: (href: string) => boolean;
   /** False for private connector results so external images & MediaLink previews never fire network requests. */
@@ -576,6 +582,8 @@ export function prepareRichMessageContent({
   body,
   collapsed = false,
   streaming = false,
+  streamFadeDurationMs,
+  streamFadeFloorOffset,
   onOpenInternalAppLink,
   allowExternalMedia = true,
   connector,
@@ -620,11 +628,15 @@ export function prepareRichMessageContent({
   };
   const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
   const hasCommentAnchors = activeSelections.some((selection) => selection.kind === "anchor" && Boolean(selection.commentId));
-  const activeRenderOptions: PageHastRenderOptions = collaborativeCursor || hasCommentAnchors
+  const streamFadeActive = streaming
+    && typeof streamFadeFloorOffset === "number"
+    && activeSelections.length === 0;
+  const activeRenderOptions: PageHastRenderOptions = collaborativeCursor || hasCommentAnchors || streamFadeActive
     ? {
         ...baseRenderOptions,
         ...(collaborativeCursor ? { renderCollaborativeCursor: () => <CollaborativeCursorSlot /> } : {}),
         ...(hasCommentAnchors ? { renderInlineCommentSlot: (rawIds) => <InlineCommentSlot data-comment-ids={rawIds} /> } : {}),
+        ...(streamFadeActive ? { streamFadeFloorOffset } : {}),
       }
     : baseRenderOptions;
   // Use the exact same top-level block split during streaming AND after commit so
@@ -681,7 +693,7 @@ export function prepareRichMessageContent({
       }
       let tailNode: ReactNode = null;
       if (split.activeTail.trim()) {
-        if (!collaborativeCursor) {
+        if (!collaborativeCursor && !streamFadeActive) {
           const cachedTail = renderCachedStableBlock(
             split.activeTail,
             baseRenderOptions,
@@ -724,12 +736,21 @@ export function prepareRichMessageContent({
     }
   }
 
+  const liveAgentWorking = Boolean(
+    collaborativeCursor?.live && collaborativeCursor.actorKind === "agent",
+  );
+  const streamFadeStyle: CSSProperties | undefined =
+    streamFadeActive && typeof streamFadeDurationMs === "number"
+      ? ({ "--stream-fade-ms": `${streamFadeDurationMs}ms` } as CSSProperties)
+      : undefined;
+
   const content = (
     <div
       className={cn(
         RICH_MESSAGE_CLASS_NAME,
         collapsed && "rich-message-collapsed relative max-h-[54rem] overflow-hidden [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-8rem),transparent_calc(100%-3rem),transparent_100%)] [mask-image:linear-gradient(to_bottom,black_calc(100%-8rem),transparent_calc(100%-3rem),transparent_100%)]"
       )}
+      style={streamFadeStyle}
     >
       {command && invocation ? (
         <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
@@ -737,7 +758,9 @@ export function prepareRichMessageContent({
         </p>
       ) : null}
       <CollaborativeCursorContext.Provider value={collaborativeCursor}>
-        {prose}
+        <TaskPlanLiveProvider liveAgentWorking={liveAgentWorking}>
+          {prose}
+        </TaskPlanLiveProvider>
       </CollaborativeCursorContext.Provider>
     </div>
   );
