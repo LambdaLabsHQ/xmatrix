@@ -19,14 +19,14 @@ import {
   Lock,
   MoonStar,
   ScrollText,
-  Sparkles,
   Unlink2,
 } from "lucide-react";
 
+import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { channelHasActiveWorkingAgent } from "@/components/dashboard/flow-sidebar-model";
 import { useRealtimeChannelValue } from "@/components/dashboard/realtime-channels";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
-import { actionClass } from "@/components/ui/action-tone";
+import { GlassSelect } from "@/components/ui/glass-select";
 import { LiquidGlassCard } from "@/components/ui/material-surfaces";
 import { pageApi } from "@/lib/pages/page-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -145,13 +145,13 @@ export function DreamFlowRunButton({
           "app-mobile-dream-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:pointer-events-none md:hidden",
           running
             ? "[--mobile-bar-btn-bg:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,var(--app-panel-paper,oklch(0.976_0.005_85)))] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-foreground"
-            : "text-muted-foreground hover:bg-card/10 hover:text-foreground",
+            : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
         )}
       >
         {running ? (
           <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
         ) : (
-          <Sparkles className="size-4 shrink-0" aria-hidden="true" />
+          <MoonStar className="size-4 shrink-0" aria-hidden="true" />
         )}
       </button>
     );
@@ -167,14 +167,16 @@ export function DreamFlowRunButton({
       aria-label={label}
       onClick={onRun}
       className={cn(
-        actionClass({ variant: "primary", size: "sm" }),
-        "h-7.5 shrink-0 gap-1.5 px-2.5 text-[12.5px]",
+        "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border-0 px-2 text-xs font-medium whitespace-nowrap [box-shadow:none] [backdrop-filter:none] transition-colors",
+        running
+          ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-foreground disabled:pointer-events-none"
+          : "bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
       )}
     >
       {running ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
       ) : (
-        <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+        <MoonStar className="size-4 shrink-0" aria-hidden="true" />
       )}
       <span>{running ? "Dreaming…" : "Dream now"}</span>
     </button>
@@ -211,8 +213,10 @@ export function DreamFlowRulesButton({
           onToggle(event.currentTarget);
         }}
         className={cn(
-          "relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full transition-colors md:hidden",
-          open ? "bg-foreground/10 text-foreground" : "text-muted-foreground hover:bg-card/10 hover:text-foreground",
+          "app-mobile-dream-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full transition-colors md:hidden",
+          open
+            ? "[--mobile-bar-btn-bg:color-mix(in_oklch,var(--foreground)_10%,transparent)] bg-foreground/10 text-foreground"
+            : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
         )}
       >
         <ScrollText className="size-4 shrink-0" aria-hidden="true" />
@@ -229,13 +233,13 @@ export function DreamFlowRulesButton({
       aria-label={label}
       onClick={(event) => onToggle(event.currentTarget)}
       className={cn(
-        "inline-flex h-7.5 shrink-0 items-center gap-1.5 rounded-lg border border-border/60 px-2.5 text-[12.5px] font-medium transition-colors",
+        "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border-0 px-2 text-xs font-medium whitespace-nowrap [box-shadow:none] [backdrop-filter:none] transition-colors",
         open
           ? "bg-muted text-foreground"
           : "bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
       )}
     >
-      <ScrollText className="size-3.5 shrink-0" aria-hidden="true" />
+      <ScrollText className="size-4 shrink-0" aria-hidden="true" />
       <span>Rules</span>
     </button>
   );
@@ -428,16 +432,16 @@ export function DreamRulesDialog({
         </div>
 
         {/* Layer 1: Read-only Official Baseline */}
-        <section
+        <div
           data-testid="dream-baseline-section"
-          className="rounded-xl border border-border/60 bg-background/60 p-3"
+          className="rounded-lg bg-foreground/[0.035] p-3"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold">
               <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{isZh ? "官方基础提示词" : "Official baseline prompt"}</span>
             </div>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
               {isZh ? "不可修改 · 只读" : "Read-only"}
             </span>
           </div>
@@ -468,26 +472,26 @@ export function DreamRulesDialog({
               {baselineOpen && (
                 <pre
                   data-testid="dream-baseline-preview"
-                  className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/50 p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 select-text"
+                  className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-foreground/[0.04] p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 select-text"
                 >
                   {baselinePrompt}
                 </pre>
               )}
             </div>
           )}
-        </section>
+        </div>
 
         {/* Layer 2: Additive Space Custom Rules */}
-        <section
+        <div
           data-testid="dream-custom-rules-section"
-          className="mt-3 rounded-xl border border-border/60 bg-background/60 p-3"
+          className="mt-3 rounded-lg bg-foreground/[0.035] p-3"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold">
               <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{isZh ? "Space 自定义规则" : "Space custom rules"}</span>
             </div>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
               {isZh ? "追加生效" : "Layers on top"}
             </span>
           </div>
@@ -499,7 +503,7 @@ export function DreamRulesDialog({
 
           {rulesPageId ? (
             <div className="mt-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/40 px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-foreground/[0.04] px-2.5 py-2">
                 <span className="min-w-0 truncate text-[12.5px] font-medium">
                   {rulesPageTitle || (isZh ? "已关联规则页" : "Linked rules page")}
                 </span>
@@ -532,71 +536,49 @@ export function DreamRulesDialog({
                 </div>
               </div>
               {canManage && openPages.length > 1 && (
-                <label className="block">
-                  <span className="sr-only">{isZh ? "切换关联的开放页面" : "Switch linked open page"}</span>
-                  <select
-                    aria-label={isZh ? "切换关联的开放页面" : "Switch linked open page"}
-                    disabled={saving}
-                    value={rulesPageId}
-                    onChange={(event) => {
-                      const nextId = event.target.value;
-                      if (nextId && nextId !== rulesPageId) void bindRulesPage(nextId);
-                    }}
-                    className="h-8 w-full rounded-lg border border-border/60 bg-background px-2 text-[12px] text-foreground disabled:opacity-50"
-                  >
-                    {openPages.map((page) => (
-                      <option key={page.pageId} value={page.pageId}>
-                        {page.title || "Untitled"}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <GlassSelect
+                  aria-label={isZh ? "切换关联的开放页面" : "Switch linked open page"}
+                  disabled={saving}
+                  value={rulesPageId}
+                  options={openPages.map((page) => ({
+                    value: page.pageId,
+                    label: page.title || "Untitled",
+                  }))}
+                  onChange={(nextId) => {
+                    if (nextId && nextId !== rulesPageId) void bindRulesPage(nextId);
+                  }}
+                />
               )}
             </div>
           ) : (
             <div className="mt-2.5 space-y-2">
               {canManage ? (
                 <>
-                  <button
-                    type="button"
+                  <DialogButton
+                    tone="primary"
+                    busy={saving}
+                    icon={FilePlus2}
                     data-testid="dream-rules-create-page"
                     disabled={saving}
                     onClick={() => void createAndBindRulesPage()}
-                    className={cn(
-                      actionClass({ variant: "primary", size: "sm" }),
-                      "h-8 w-full justify-center gap-1.5 text-[12.5px]",
-                    )}
+                    className="h-8 w-full text-[12.5px]"
                   >
-                    {saving ? (
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <FilePlus2 className="size-3.5" aria-hidden="true" />
-                    )}
                     <span>{isZh ? "创建并关联 Dream 规则页" : "Create & link Dream rules page"}</span>
-                  </button>
+                  </DialogButton>
                   {openPages.length > 0 && (
-                    <label className="block">
-                      <span className="sr-only">{isZh ? "或关联已有开放页面" : "Or link an existing open page"}</span>
-                      <select
-                        aria-label={isZh ? "或关联已有开放页面" : "Or link an existing open page"}
-                        disabled={saving}
-                        defaultValue=""
-                        onChange={(event) => {
-                          const nextId = event.target.value;
-                          if (nextId) void bindRulesPage(nextId);
-                        }}
-                        className="h-8 w-full rounded-lg border border-border/60 bg-background px-2 text-[12px] text-foreground disabled:opacity-50"
-                      >
-                        <option value="">
-                          {isZh ? "或关联一篇已有开放页面…" : "Or link an existing open page…"}
-                        </option>
-                        {openPages.map((page) => (
-                          <option key={page.pageId} value={page.pageId}>
-                            {page.title || "Untitled"}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <GlassSelect
+                      aria-label={isZh ? "或关联已有开放页面" : "Or link an existing open page"}
+                      disabled={saving}
+                      value=""
+                      placeholder={isZh ? "或关联一篇已有开放页面…" : "Or link an existing open page…"}
+                      options={openPages.map((page) => ({
+                        value: page.pageId,
+                        label: page.title || "Untitled",
+                      }))}
+                      onChange={(nextId) => {
+                        if (nextId) void bindRulesPage(nextId);
+                      }}
+                    />
                   )}
                 </>
               ) : (
@@ -608,7 +590,7 @@ export function DreamRulesDialog({
               )}
             </div>
           )}
-        </section>
+        </div>
 
         {error && (
           <p role="alert" className="mt-2.5 rounded-lg bg-destructive/10 px-2.5 py-1.5 text-[12px] text-destructive">
