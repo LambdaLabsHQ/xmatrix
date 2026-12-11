@@ -4,6 +4,7 @@ import { stripMarkdownImages } from "./conversation-name.js";
 import { trimEnd } from "./field-validation.js";
 import { stripHtmlTags } from "./html-text.js";
 import { extensionForMediaType, PAGE_MEDIA_TYPES } from "./media-types.js";
+import { extractShareShortIds } from "./public-share-url.js";
 
 /**
  * Markdown helpers shared by the page live session, the Web editor and the
@@ -981,6 +982,14 @@ const PAGE_REFERENCE_SPAN = new RegExp(
 /** Page ids a message refers to: page links (`…/pages?page=<id>`) or `page:<id>` references. */
 export function pageReferencesIn(body: string): string[] {
   return [...new Set([...body.matchAll(PAGE_REFERENCE)].map((match) => match[1]!.toLowerCase()))].slice(0, 10);
+}
+
+/** Short opaque 12-char page `publicId`s referenced via single-segment `/p/<seg>` URLs in a message. */
+export function pageShortIdReferencesIn(
+  body: string,
+  options?: { allowedOrigins?: readonly string[] },
+): string[] {
+  return extractShareShortIds(body, "page", options).slice(0, 10);
 }
 
 /** The text a message carries to refer to a page, or to one of its sections. */

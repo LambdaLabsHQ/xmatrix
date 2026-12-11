@@ -30,3 +30,24 @@ export function appAddressHref(): string {
   const { pathname, search, hash } = window.location;
   return `${appAddressOrigin()}${pathname}${search}${hash}`;
 }
+
+/**
+ * Origins recognized as internal xMatrix share links (`/p/<seg>`, `/f/<seg>`).
+ * Includes the current runtime origin, configured app/site origins, and the canonical
+ * share site origin so clicks inside Beta Web / native shells stay in the current environment.
+ */
+export function allowedInternalShareOrigins(currentOrigin?: string): string[] {
+  const base = currentOrigin || appAddressOrigin();
+  const origins = [
+    base,
+    siteAddressOrigin(),
+    appUrl.origin,
+    siteUrl.origin,
+    shareSiteUrl.origin,
+  ];
+  if (base === "https://beta.xmatrix.sh") origins.push("https://beta.xmatrix.page");
+  else if (base === "https://beta.xmatrix.page") origins.push("https://beta.xmatrix.sh");
+  else if (base === "https://xmatrix.sh") origins.push("https://xmatrix.page");
+  else if (base === "https://xmatrix.page") origins.push("https://xmatrix.sh");
+  return Array.from(new Set(origins.filter(Boolean)));
+}

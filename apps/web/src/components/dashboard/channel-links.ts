@@ -2,15 +2,18 @@ import { trimOuterChar } from "@xmatrix/core-mbt";
 import {
   formatChannelDocumentHash,
   parseChannelDocumentHash,
+  parseShareShortLink,
   type ChannelDocumentFragment,
   type ChannelSnapshot,
   type SerializedSpace,
 } from "@xmatrix/protocol";
-import { appAddressOrigin } from "../../lib/app-address";
+import { allowedInternalShareOrigins, appAddressOrigin } from "../../lib/app-address";
 
 export type InternalChannelLink = {
   spaceKey: string | null;
   channelKey: string;
+  /** Opaque 12-char `publicId` when parsed from a unified `/f/<seg>` short link. */
+  publicId?: string;
   /** Canonical document address parsed from `#section:…`, `#doc:…`, or legacy `#message:…`. */
   documentAddress?: ChannelDocumentFragment;
   messageId?: string;
@@ -127,7 +130,8 @@ export function channelTitle(channel: ChannelSnapshot): string {
 
 export function parseInternalChannelLink(
   href: string,
-  currentHref: string
+  currentHref: string,
+  allowedOrigins?: readonly string[],
 ): InternalChannelLink | null {
   let url: URL;
   let currentUrl: URL;
@@ -136,6 +140,19 @@ export function parseInternalChannelLink(
     url = new URL(href, currentUrl);
   } catch {
     return null;
+  }
+
+  const shareOrigins = allowedOrigins ?? allowedInternalShareOrigins(currentUrl.origin);
+  const shortChannel = parseShareShortLink(href, { base: currentHref, allowedOrigins: shareOrigins });
+  if (shortChannel?.kind === "channel") {
+    const documentAddress = appLinkDocumentAddressFromHash(shortChannel.hash);
+    return {
+      spaceKey: null,
+      channelKey: "",
+      publicId: shortChannel.publicId,
+      ...(documentAddress ? { documentAddress } : {}),
+      messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
+    };
   }
 
   if (url.origin !== currentUrl.origin) return null;
@@ -196,7 +213,10 @@ export function resolveChannelRouteKey(
     : channels;
   const normalizedKey = normalizeRouteKey(key);
   const direct = scopedChannels.find(
-    (channel) => channel.id === key || normalizeRouteKey(channel.id) === normalizedKey
+    (channel) =>
+      channel.id === key
+      || normalizeRouteKey(channel.id) === normalizedKey
+      || (channel.publicId && normalizeRouteKey(channel.publicId) === normalizedKey)
   );
   if (direct) return direct;
 

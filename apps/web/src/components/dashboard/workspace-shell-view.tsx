@@ -3242,6 +3242,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onOpenAgentTrace={openAgentTraceStable}
       onInterruptAgentInstance={interruptDockInstance}
       onHandoffAgentInstance={handoffCursorInstance}
+      onOpenInternalLink={handleTimelineOpenInternalAppLink}
       activeConversationId={selectedPageId ? selectedChannelId : null}
       {...(selectedChannel && selectedPageId ? { renderConversation: () =>
         renderConversationSurface("beside-page") } : {})}

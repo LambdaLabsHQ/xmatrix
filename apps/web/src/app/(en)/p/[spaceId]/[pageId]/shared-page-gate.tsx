@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { BrandMark } from "@/components/shared/brand-mark";
@@ -22,37 +23,84 @@ import {
 /** How often a page shared with its reader is read again while it stays open, as a public page is. */
 const REFRESH_MS = 15_000;
 
+type SharedPageGateProps =
+  | {
+      spaceId: string;
+      pageId: string;
+      publicId?: undefined;
+      rawSegment?: undefined;
+      kind?: "page" | "channel";
+    }
+  | {
+      publicId: string;
+      rawSegment: string;
+      spaceId?: undefined;
+      pageId?: undefined;
+      kind?: "page" | "channel";
+    };
+
 /**
- * A page at its reader address that is not public: drawn for its signed-in reader when the page is shared
- * with their address or they read it as a member (pages-and-conversations.md §5.5). Anyone else is asked to
- * sign in with the address it was shared with, or told, by the address they are signed in with, that it is
- * not shared with them. Which of these a page is never shows before then.
+ * A page or flow at its reader address that is not public:
+ * - Signed-in Space members are routed straight into the workspace (preserving `#hash` anchors)
+ *   unless `?preview=1` is requested.
+ * - Invited external email guests read it in place as a live read-only document.
+ * - Anyone else is asked to sign in (preserving `#hash` through `/login?next=...`) or told
+ *   their signed-in address has no access, without revealing whether the target exists.
  */
-export function SharedPageGate({ spaceId, pageId, kind = "page" }: {
-  spaceId: string;
-  pageId: string;
-  kind?: "page" | "channel";
-}) {
+export function SharedPageGate(props: SharedPageGateProps) {
+  const kind = props.kind ?? "page";
   const { loading, session, user, logout } = useAuth();
   const token = session?.access_token ?? null;
   const noun = kind === "channel" ? "flow" : "page";
   const prefix = kind === "channel" ? "/f" : "/p";
-  const here = `${prefix}/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
-  const signIn = `/login?next=${encodeURIComponent(here)}`;
+  const isShort = "publicId" in props && typeof props.publicId === "string" && props.publicId.length > 0;
+  const shortPublicId = isShort ? props.publicId : null;
+  const shortRawSegment = isShort ? props.rawSegment : null;
+  const legacySpaceId = !isShort ? props.spaceId : null;
+  const legacyPageId = !isShort ? props.pageId : null;
+  const here = shortRawSegment
+    ? `${prefix}/${encodeURIComponent(shortRawSegment)}`
+    : `${prefix}/${encodeURIComponent(legacySpaceId!)}/${encodeURIComponent(legacyPageId!)}`;
+  const hash = typeof window !== "undefined" ? window.location.hash : "";
+  const preview = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "1";
+  const nextWithHash = `${here}${hash}`;
+  const signIn = `/login?next=${encodeURIComponent(nextWithHash)}`;
+  const queryScope = shortPublicId ? ["short", shortPublicId] : [legacySpaceId!, legacyPageId!];
   const read = useQuery({
-    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, `${kind}-reader`, [spaceId, pageId]),
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, `${kind}-reader`, queryScope),
     enabled: Boolean(token),
     refetchInterval: REFRESH_MS,
     retry: (count, error) => !(error instanceof XMatrixApiError && error.status === 404) && count < 2,
-    queryFn: ({ signal }) => kind === "channel"
-      ? pageApi.channelReader(spaceId, pageId, token!, signal)
-      : pageApi.reader(spaceId, pageId, token!, signal),
+    queryFn: ({ signal }) => {
+      if (shortPublicId) {
+        return kind === "channel"
+          ? pageApi.channelReaderByPublicId(shortPublicId, token!, signal)
+          : pageApi.readerByPublicId(shortPublicId, token!, signal);
+      }
+      return kind === "channel"
+        ? pageApi.channelReader(legacySpaceId!, legacyPageId!, token!, signal)
+        : pageApi.reader(legacySpaceId!, legacyPageId!, token!, signal);
+    },
   });
-  if (read.data) {
+
+  const redirectToWorkspace = Boolean(shortPublicId && !preview && read.data?.audience === "member");
+  const workspaceTarget = redirectToWorkspace && read.data
+    ? (kind === "channel"
+        ? `/app/${encodeURIComponent(read.data.page.spaceId)}/channels/${encodeURIComponent(read.data.page.pageId)}${hash}`
+        : `/app/${encodeURIComponent(read.data.page.spaceId)}/pages?page=${encodeURIComponent(read.data.page.pageId)}${hash}`)
+    : null;
+
+  useEffect(() => {
+    if (workspaceTarget && typeof window !== "undefined") {
+      window.location.replace(workspaceTarget);
+    }
+  }, [workspaceTarget]);
+
+  if (read.data && !redirectToWorkspace) {
     return <PublicPageDocument page={read.data.page} present={read.data.present} live={null} signedIn />;
   }
   const notShared = read.error instanceof XMatrixApiError && read.error.status === 404;
-  const waiting = loading || (Boolean(token) && read.isPending);
+  const waiting = loading || redirectToWorkspace || (Boolean(token) && read.isPending);
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="shared-page-gate">
       <header className={PUBLIC_PAGE_BAR_CLASS}>
@@ -79,7 +127,7 @@ export function SharedPageGate({ spaceId, pageId, kind = "page" }: {
               link to share it with this address, or sign in with the one they shared it with.
             </p>
             <Button className="mt-6 rounded-full px-5" variant="outline"
-              onClick={() => void logout({ redirectTo: `/login?next=${encodeURIComponent(here)}` })}>
+              onClick={() => void logout({ redirectTo: `/login?next=${encodeURIComponent(nextWithHash)}` })}>
               Use another address
             </Button>
           </section>

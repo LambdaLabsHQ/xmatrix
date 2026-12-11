@@ -18,7 +18,7 @@ import {
 } from "@/lib/pages/public-page";
 import { appHref, publicSiteUrl } from "@/lib/site-url";
 import { PublicPageFaces } from "./public-page-live";
-import { PublicPageOutline } from "./public-page-outline";
+import { OpenInAppLink, PublicPageOutline } from "./public-page-outline";
 
 export { publicPageSummary };
 
@@ -124,7 +124,7 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd, publicEtag, canonicalSegment }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd, publicEtag, canonicalSegment, openInAppHref }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
@@ -134,6 +134,8 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
   publicEtag?: string;
   /** Canonical share URL segment paired with `publicEtag`. */
   canonicalSegment?: string;
+  /** App workspace URL for Space members viewing a public page on a split site origin. */
+  openInAppHref?: string;
 }) {
   const { spaceId } = page;
   const language = publicPageLanguage(page);
@@ -167,8 +169,16 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
           <span aria-hidden className="public-page-crumb-gap opacity-50 max-md:hidden">/</span>
           <span className="public-page-crumb truncate font-[550] text-foreground" aria-current="page">{page.title}</span>
         </nav>
-        <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
-          iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
+        <div className="flex shrink-0 items-center gap-3">
+          {!signedIn && openInAppHref && (
+            <OpenInAppLink
+              href={openInAppHref}
+              className="rounded-full px-2.5 py-1 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+            />
+          )}
+          <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
+            iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
+        </div>
       </header>
       <main className={PUBLIC_PAGE_SHEET_CLASS} lang={language}>
         {above.trim() && <div className={documentClass}>{text(above)}</div>}
