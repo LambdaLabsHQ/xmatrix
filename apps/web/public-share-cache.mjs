@@ -108,9 +108,15 @@ export function matchPublicShareCacheTarget(request, url, env) {
   if (!hubOrigin) return null;
 
   // When split app/site origins are configured, only cache on the canonical site origin;
-  // app-origin hits (`xmatrix.sh/p/...`) redirect to `siteOrigin` via OpenNext.
+  // app-origin and legacy-origin hits (`xmatrix.sh/p/...`) redirect to the canonical origin via OpenNext.
   const siteOrigin = normalizedOrigin(env?.XMATRIX_SITE_ORIGIN);
   const appOrigin = normalizedOrigin(env?.XMATRIX_APP_ORIGIN);
+  const legacyOrigins = typeof env?.XMATRIX_LEGACY_ORIGINS === "string"
+    ? env.XMATRIX_LEGACY_ORIGINS.split(",").map((entry) => normalizedOrigin(entry)).filter(Boolean)
+    : [];
+  if (legacyOrigins.includes(url.origin)) {
+    return null;
+  }
   if (siteOrigin && appOrigin && siteOrigin !== appOrigin && url.origin !== siteOrigin) {
     return null;
   }

@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   walkthrough:
-    name: Real Browser Walkthrough (beta.xmatrix.sh)
+    name: Real Browser Walkthrough (beta Web)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     if: >-
@@ -69,18 +69,18 @@ jobs:
       - uses: ./.github/actions/setup-playwright-cjk
         if: steps.gate.outputs.should_run == 'true'
 
-      - name: Run real browser walkthrough against beta.xmatrix.sh
+      - name: Run real browser walkthrough against beta Web
         id: walk
         if: steps.gate.outputs.should_run == 'true'
         env:
           BETA_QA_EMAIL: ${{ secrets.BETA_QA_EMAIL }}
           BETA_QA_PASSWORD: ${{ secrets.BETA_QA_PASSWORD }}
           BETA_QA_CHANNEL_ID: ${{ secrets.BETA_QA_CHANNEL_ID }}
-          BETA_WEB_ORIGIN: https://beta.xmatrix.sh
           BETA_WALKTHROUGH_OUTPUT_DIR: ${{ github.workspace }}/beta-walkthrough-artifacts
           RELEASE_LABEL: ${{ inputs.release_label || github.event.workflow_run.display_title || 'manual' }}
         run: |
           set -euo pipefail
+          export BETA_WEB_ORIGIN="$(node scripts/deploy-config.mjs origin production web-beta)"
           LD_PATH="$(node --input-type=module -e 'import { playwrightLinuxLibraryPath } from "./scripts/playwright-linux-deps.mjs"; console.log(playwrightLinuxLibraryPath(process.argv[1], process.env.LD_LIBRARY_PATH || ""));' "$HOME/.cache/xmatrix/playwright-linux-deps")"
           export LD_LIBRARY_PATH="$LD_PATH"
           node scripts/beta-ui-walkthrough.mjs run

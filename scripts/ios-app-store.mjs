@@ -8,8 +8,11 @@ export const IOS_RELEASE_TYPES = Object.freeze(["AFTER_APPROVAL", "MANUAL"]);
 const query = (values) => new URLSearchParams(values).toString();
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const PRODUCTION_WEB_PROFILE = JSON.parse(
+  readFileSync(new URL("../deploy/profiles/production.json", import.meta.url), "utf8"),
+).web;
 const PRODUCTION_SITE_ORIGIN = new URL(
-  JSON.parse(readFileSync(new URL("../deploy/profiles/production.json", import.meta.url), "utf8")).web.siteOrigin,
+  PRODUCTION_WEB_PROFILE.siteOrigin ?? PRODUCTION_WEB_PROFILE.origin,
 );
 
 export const REQUIRED_DESCRIPTION_LINKS = Object.freeze([

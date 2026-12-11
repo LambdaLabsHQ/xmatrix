@@ -425,7 +425,9 @@ async function runDeployCli(argv) {
 
   // 3. Render Hub and Beta Web configs with runtime release identity.
   const hubOrigin = profile.hub.origin;
+  const authOrigin = profile.hub.auth?.origin ?? hubOrigin;
   const webOrigin = profile.web.beta.origin;
+  const betaLegacyOrigins = (profile.web.beta.legacyOrigins ?? []).map((entry) => entry.origin);
   const webWorkerName = profile.web.beta.workerName;
   const { hubConfigPath, webConfigPath } = await renderServerBetaConfigs({
     scope, profile, deploySha, tag, version, env,
@@ -540,7 +542,11 @@ async function runDeployCli(argv) {
         runAsync(process.execPath, ["scripts/mcp-edge-policy.mjs"], {
           env: { ...env, XMATRIX_HUB_ORIGIN: hubOrigin, XMATRIX_APP_ORIGIN: profile.web.origin },
         }),
-        runAsync(process.execPath, ["scripts/https-postdeploy-smoke.mjs", hubOrigin]),
+        runAsync(process.execPath, [
+          "scripts/https-postdeploy-smoke.mjs",
+          hubOrigin,
+          ...(authOrigin !== hubOrigin ? [authOrigin] : []),
+        ]),
       ]);
       rmSync(hubBundleDir, { recursive: true, force: true });
       return { workerName: profile.hub.workerName, prebuiltHit: hubPrep.prebuiltHit };
@@ -673,10 +679,16 @@ async function runDeployCli(argv) {
         fetchJsonWithRetry(`${webOrigin}/api/web-build`, (payload) => payload?.buildId === deploySha, {
           attempts: 20, delayMs: 1000, label: `${webOrigin}/api/web-build`,
         }),
-        fetch(`${hubOrigin}/api/auth/get-session`, { signal: AbortSignal.timeout(15_000) }).then((res) => {
+        fetch(`${authOrigin}/api/auth/get-session`, { signal: AbortSignal.timeout(15_000) }).then((res) => {
           if (!res.ok) throw new Error(`Login preflight failed with HTTP ${res.status}`);
         }),
-        runAsync(process.execPath, ["scripts/https-postdeploy-smoke.mjs", webOrigin, hubOrigin]),
+        runAsync(process.execPath, [
+          "scripts/https-postdeploy-smoke.mjs",
+          webOrigin,
+          ...betaLegacyOrigins,
+          ...(authOrigin !== hubOrigin ? [authOrigin] : []),
+          hubOrigin,
+        ]),
       ]);
       return { workerName: webWorkerName, versionId: staged?.versionId ?? null };
     },

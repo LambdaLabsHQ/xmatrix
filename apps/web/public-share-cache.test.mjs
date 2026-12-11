@@ -96,6 +96,20 @@ test("matchPublicShareCacheTarget accepts canonical site HTML navigations and re
     ),
     null,
   );
+  // After cutover to xmatrix.page, legacy xmatrix.sh hits still bypass edge cache so OpenNext serves 308.
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.sh/p/1s84ff2bfjfv"),
+      new URL("https://xmatrix.sh/p/1s84ff2bfjfv"),
+      {
+        XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+        XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
+        XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+        XMATRIX_WEB_BUILD_ID: "a".repeat(40),
+      },
+    ),
+    null,
+  );
 
   // Query-parameter requests (such as `?preview=1`) and signed-in cookie sessions bypass edge HTML cache.
   assert.equal(

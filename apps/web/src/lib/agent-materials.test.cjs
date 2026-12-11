@@ -130,8 +130,11 @@ test("skill installation includes every distributed file and resolves workflow l
 
 const { agentDocFiles, aiAskLinks } = require("./agent-docs.ts");
 
+const productionWebProfile = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "..", "..", "..", "..", "deploy", "profiles", "production.json"), "utf8"),
+).web;
 const productionSiteOrigin = new URL(
-  JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "..", "deploy", "profiles", "production.json"), "utf8")).web.siteOrigin,
+  productionWebProfile.siteOrigin ?? productionWebProfile.origin,
 ).origin;
 const escapedSiteOrigin = productionSiteOrigin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
