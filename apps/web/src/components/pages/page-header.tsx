@@ -170,7 +170,7 @@ export function PageHeader(props: PageHeaderProps) {
 
   const showInsertMedia = Boolean(canEdit && drawn && onInsertMedia);
   const showChanges = Boolean(drawn && changeCount > 0);
-  const modeSwitch = !pending && page && onSelectMode && (page.headRevision > 1 || mode === "changes") ? (
+  const modeSwitch = page && onSelectMode && (page.headRevision > 1 || mode === "changes") ? (
     <div
       role="group"
       aria-label="Page view"

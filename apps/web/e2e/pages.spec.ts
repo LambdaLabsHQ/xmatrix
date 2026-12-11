@@ -10,7 +10,7 @@ import {
   CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelId, fixtureFaces, fixtureJson, fixtureRequestBodies,
   fixtureRequestRecords, fixtureRule, releaseFixture,
 } from "./in-page-api-fixtures";
-import { editPageMarkdown, pageDocument, pageMarkdown } from "./page-document-fixture";
+import { editPageMarkdown, pageDocument, pageMarkdown, sendInitialLivePageSync } from "./page-document-fixture";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, harnessRegistrations, installWorkspaceStubs,
 } from "./workspace-fixtures";
@@ -2426,13 +2426,7 @@ test("a title typed through an IME hides \"Untitled\" while the text is composed
   });
   await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
   await browser.routeWebSocket(/\/ws\/pages\//u, (socket) => {
-    const serverDoc = pageDocument("# \n");
-    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc))));
-    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, serverDoc))));
-    const notice = encoding.createEncoder();
-    encoding.writeVarUint(notice, 2);
-    encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision: 1, canEdit: true }));
-    socket.send(Buffer.from(encoding.toUint8Array(notice)));
+    sendInitialLivePageSync(socket, "# \n", 1);
   });
   await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-untitled`, { waitUntil: "domcontentloaded" });
   const title = browser.getByTestId("page-title");

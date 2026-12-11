@@ -1,9 +1,6 @@
 import type { Page } from "@playwright/test";
-import * as encoding from "lib0/encoding";
-import * as syncProtocol from "y-protocols/sync";
 
-import { encodePageSync } from "../src/lib/pages/page-sync-codec";
-import { pageDocument } from "./page-document-fixture";
+import { sendInitialLivePageSync } from "./page-document-fixture";
 import { paintedMainTop } from "./painted-timeline-frames";
 
 import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, E2E_SPACE, installWorkspaceStubs } from "./workspace-fixtures";
@@ -37,13 +34,7 @@ async function stubLiveMobilePage(page: Page, doc: ReturnType<typeof summary>, b
   });
   await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
   await page.routeWebSocket(/\/ws\/pages\//u, (socket) => {
-    const serverDoc = pageDocument(body);
-    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc))));
-    socket.send(Buffer.from(encodePageSync((encoder) => syncProtocol.writeSyncStep2(encoder, serverDoc))));
-    const notice = encoding.createEncoder();
-    encoding.writeVarUint(notice, 2);
-    encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision: doc.headRevision, canEdit: true }));
-    socket.send(Buffer.from(encoding.toUint8Array(notice)));
+    sendInitialLivePageSync(socket, body, doc.headRevision);
   });
 }
 

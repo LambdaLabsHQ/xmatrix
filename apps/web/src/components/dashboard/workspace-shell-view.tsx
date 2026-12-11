@@ -983,7 +983,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const openPageFromMemoryList = useStableCallback(
     (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => {
-      if (pageId === OVERVIEW_PAGE_ID || pageId === NEW_PAGE_ID) {
+      if (pageId === OVERVIEW_PAGE_ID) {
         openPage(pageId);
         return;
       }
