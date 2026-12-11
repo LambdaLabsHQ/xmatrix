@@ -3320,7 +3320,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   const runDualWindowReplacedParaCase = async (cfg) => {
     const commits = [];
     const h = createHarness({
-      initialBody: "abc",
+      initialBody: cfg.initialBody ?? "abc",
       initialVersion: 1,
       onCommit: async (input) => {
         commits.push(input);
@@ -3527,4 +3527,69 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       peerC.destroy();
     }
   }
+  // #189: Concurrent formatting range over sibling-inserted characters MUST evaluate ContentFormat
+  // items linearly across the YATA-merged sequence identically to native `Y.XmlText.toDelta()`:
+  //  - `abc` -> A inserts `X` between `b` and `c` (`abXc`); offline B bolds `bc` then replaces -> `a**bXc**`
+  //  - Reverse: `abc` -> A bolds `bc` (`a**bc**`); offline B inserts `X` between `b` and `c` then replaces -> `a**bXc**`
+  //  - Unbold: `a**bc**` -> A inserts `X` between `b` and `c` (`a**bXc**`); offline B unbolds `bc` then replaces -> `abXc`
+  const serializeXmlTextRunsWithFormat = (ytext) => {
+    const out = [];
+    let cur = ytext._start;
+    while (cur) {
+      const orig = cur.origin ? [cur.origin.client, cur.origin.clock] : null;
+      const rOrig = cur.rightOrigin ? [cur.rightOrigin.client, cur.rightOrigin.clock] : null;
+      if (!cur.deleted && !cur.countable && typeof cur.content?.key === "string") {
+        out.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig, [cur.content.key, cur.content.value]]);
+      } else if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
+        out.push([cur.content.str, null, cur.id.client, cur.id.clock, null, null, orig, rOrig]);
+      } else if (cur.length > 0) {
+        out.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
+      }
+      cur = cur.right;
+    }
+    return out;
+  };
+  await runDualWindowReplacedParaCase({
+    label: "189-a-insert-x-b-bold-bc",
+    opId: "orph-189-bold",
+    mutateA: (_doc, frag) => frag.get(0).get(0).insert(2, "X"),
+    mutateB: (doc, frag, opId) => {
+      const p1 = frag.get(0);
+      const t1 = p1.get(0);
+      doc.transact(() => t1.format(1, 2, { strong: {} }), "local");
+      const maxCk = (doc.store.clients.get(doc.clientID)?.slice(-1)[0]?.id.clock ?? 0);
+      replaceWithHeadingAndRecord(doc, frag, opId, buildParaDeletedChild(p1, doc, maxCk, serializeXmlTextRunsWithFormat(t1)));
+    },
+    expectedAfterA: "abXc",
+    expectedFinal: "a**bXc**",
+    expectedXml: "a<strong>bXc</strong>",
+  });
+  await runDualWindowReplacedParaCase({
+    label: "189-a-bold-bc-b-insert-x",
+    opId: "orph-189-rev",
+    mutateA: (_doc, frag) => frag.get(0).get(0).format(1, 2, { strong: {} }),
+    mutateB: (doc, frag, opId) => {
+      const p1 = frag.get(0);
+      const t1 = p1.get(0);
+      doc.transact(() => t1.insert(2, "X"), "local");
+      const maxCk = (doc.store.clients.get(doc.clientID)?.slice(-1)[0]?.id.clock ?? 0);
+      replaceWithHeadingAndRecord(doc, frag, opId, buildParaDeletedChild(p1, doc, maxCk, serializeXmlTextRunsWithFormat(t1)));
+    },
+    expectedAfterA: "a**bc**",
+    expectedFinal: "a**bXc**",
+    expectedXml: "a<strong>bXc</strong>",
+  });
+  await runDualWindowReplacedParaCase({
+    label: "189-a-insert-x-b-unbold-bc",
+    initialBody: "a**bc**",
+    opId: "orph-189-unbold",
+    mutateA: (_doc, frag) => frag.get(0).get(0).insert(2, "X"),
+    mutateB: (doc, frag, opId) => {
+      doc.transact(() => frag.get(0).get(0).format(1, 2, { strong: null }), "local");
+      replaceWithHeadingAndRecord(doc, frag, opId, undefined);
+    },
+    expectedAfterA: "a**bXc**",
+    expectedFinal: "abXc",
+    expectedXml: "abXc",
+  });
 });

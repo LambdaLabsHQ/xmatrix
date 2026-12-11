@@ -1047,7 +1047,13 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
           (entry) => entry[4]?.t === "el" && entry[4].name === "paragraph" && entry[4].children?.[0]?.runs?.some((r) => r[0] === "保留"),
         );
         assert.ok(p2Entry, "serialized deletedChildren must preserve '保留' and formatted '这一段'");
-        const runs = p2Entry[4].children[0].runs.filter((r) => r[0].length > 0);
+        const p2Runs = p2Entry[4].children[0].runs;
+        const fmtRuns = p2Runs.filter((r) => r.length === 9 && Array.isArray(r[8]));
+        assert.ok(
+          fmtRuns.some((r) => r[8][0] === "strong" && r[8][1] && typeof r[8][1] === "object"),
+          "must preserve live ContentFormat [key, value] payload on deletedChildren (#189)",
+        );
+        const runs = p2Runs.filter((r) => r[0].length > 0);
         assert.equal(runs.length, 2);
         assert.equal(runs[0][0], "保留");
         assert.equal(runs[0][1], null);

@@ -161,6 +161,7 @@ type YjsSerializedTextRun = readonly [
   number | null,
   YjsMarkIdTuple | null,
   YjsMarkIdTuple | null,
+  (readonly [string, unknown])?,
 ];
 type YjsSerializedXmlNode =
   | {
@@ -287,7 +288,17 @@ function collectTransactionRecoveryDeltas(
                   attrs[cur.content.key] = cur.content.value;
                   attrMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
                 }
-                runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
+                runs.push([
+                  "",
+                  null,
+                  cur.id.client,
+                  cur.id.clock,
+                  null,
+                  cur.length,
+                  orig,
+                  rOrig,
+                  [cur.content.key, cur.content.value],
+                ]);
               } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
                 trackLocal(cur.id, cur.length);
                 const keys = Object.keys(attrs);

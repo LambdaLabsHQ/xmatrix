@@ -154,6 +154,7 @@ export type YjsSerializedTextRun = readonly [
   tombstoneLen?: number | null,
   origin?: YjsMarkIdTuple | null,
   rightOrigin?: YjsMarkIdTuple | null,
+  formatOp?: readonly [key: string, value: unknown] | null,
 ];
 
 export type YjsSerializedXmlNode =
@@ -648,14 +649,26 @@ function parseSerializedXmlNode(raw: unknown, depth = 0): YjsSerializedXmlNode |
     if (!Array.isArray(obj.runs)) return undefined;
     const runs: YjsSerializedTextRun[] = [];
     for (const r of obj.runs) {
-      if (!Array.isArray(r) || (r.length !== 2 && r.length !== 5 && r.length !== 6 && r.length !== 8) || typeof r[0] !== "string") return undefined;
+      if (!Array.isArray(r) || (r.length !== 2 && r.length !== 5 && r.length !== 6 && r.length !== 8 && r.length !== 9) || typeof r[0] !== "string") return undefined;
       const attrs = r[1] && typeof r[1] === "object" && !Array.isArray(r[1])
         ? r[1] as Readonly<Record<string, unknown>>
         : null;
       if (r.length >= 5 && typeof r[2] === "number" && typeof r[3] === "number") {
         const markIds = parseAttrMarkIdMap(r[4]);
         const tombLen = r.length >= 6 && typeof r[5] === "number" && r[5] > 0 ? r[5] : null;
-        if (r.length === 8) {
+        if (r.length === 9 && Array.isArray(r[8]) && r[8].length === 2 && typeof r[8][0] === "string" && r[8][0].length > 0) {
+          runs.push([
+            r[0],
+            attrs,
+            r[2],
+            r[3],
+            markIds,
+            tombLen,
+            parseMarkIdTuple(r[6]),
+            parseMarkIdTuple(r[7]),
+            [r[8][0], r[8][1]],
+          ]);
+        } else if (r.length >= 8) {
           runs.push([r[0], attrs, r[2], r[3], markIds, tombLen, parseMarkIdTuple(r[6]), parseMarkIdTuple(r[7])]);
         } else if (tombLen !== null) {
           runs.push([r[0], attrs, r[2], r[3], markIds, tombLen]);
@@ -970,7 +983,17 @@ function serializeLiveXmlNodeForPreSync(
           activeAttrs[cur.content.key] = cur.content.value;
           activeMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
         }
-        runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
+        runs.push([
+          "",
+          null,
+          cur.id.client,
+          cur.id.clock,
+          null,
+          cur.length,
+          orig,
+          rOrig,
+          [cur.content.key, cur.content.value],
+        ]);
       } else if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
         const hasAttrs = Object.keys(activeAttrs).length > 0;
         runs.push([
@@ -1080,6 +1103,50 @@ function integrateYataEntry<T>(
   merged.splice(insertAt, 0, item);
 }
 
+function integratePendingYataEntries<T>(
+  merged: T[],
+  pendingInput: readonly T[],
+  existingKeys: Set<string>,
+  getKey: (entry: T) => string | null,
+  getClient: (entry: T) => number | null,
+  getClock: (entry: T) => number,
+  getOriginKey: (entry: T) => string | null,
+  getRightOriginKey: (entry: T) => string | null,
+): void {
+  const pending = [...pendingInput].sort(
+    (a, b) => (getClient(a) ?? 0) - (getClient(b) ?? 0) || getClock(a) - getClock(b),
+  );
+  const pendingKeys = new Set<string>(
+    pending.map((p) => getKey(p)).filter((k): k is string => k !== null),
+  );
+  while (pending.length > 0) {
+    let idx = pending.findIndex((p) => {
+      const orig = getOriginKey(p);
+      const rOrig = getRightOriginKey(p);
+      return (!orig || !pendingKeys.has(orig)) && (!rOrig || !pendingKeys.has(rOrig));
+    });
+    if (idx === -1) idx = 0;
+    const [entry] = pending.splice(idx, 1);
+    const key = getKey(entry!);
+    if (key) pendingKeys.delete(key);
+    if (key && existingKeys.has(key)) continue;
+    const client = getClient(entry!);
+    if (client === null) continue;
+    integrateYataEntry(
+      merged,
+      entry!,
+      client,
+      getOriginKey(entry!),
+      getRightOriginKey(entry!),
+      getKey,
+      getClient,
+      getOriginKey,
+      getRightOriginKey,
+    );
+    if (key) existingKeys.add(key);
+  }
+}
+
 function mergeSavedWithRecordedXmlNode(
   saved: YjsSerializedXmlNode,
   recorded: YjsSerializedXmlNode | null,
@@ -1102,6 +1169,7 @@ function mergeSavedWithRecordedXmlNode(
       readonly clock: number;
       readonly ch: string;
       readonly deleted: boolean;
+      readonly fmt: readonly [string, unknown] | null;
       readonly attrs: Record<string, unknown>;
       readonly attrMarkIds: Record<string, YjsMarkIdTuple>;
       readonly isNew: boolean;
@@ -1112,11 +1180,28 @@ function mergeSavedWithRecordedXmlNode(
     const expandRuns = (runs: readonly YjsSerializedTextRun[], markTx1Deleted: boolean): CharEntry[] => {
       const chars: CharEntry[] = [];
       for (const run of runs) {
-        const [str, attrs, client, clock, attrMarkIds, tombstoneLen, origin, rightOrigin] = run;
+        const [str, attrs, client, clock, attrMarkIds, tombstoneLen, origin, rightOrigin, formatOp] = run;
         if (typeof client !== "number" || typeof clock !== "number") continue;
         const hasExplicitOrigins = run.length >= 8;
         const runOriginKey = markTupleKey(origin);
         const runRightOriginKey = markTupleKey(rightOrigin);
+        if (str.length === 0 && formatOp) {
+          chars.push({
+            key: `${client}:${clock}`,
+            client,
+            clock,
+            ch: "",
+            deleted: markTx1Deleted && deletedByTx1(client, clock),
+            fmt: formatOp,
+            attrs: {},
+            attrMarkIds: {},
+            isNew: isMarkCreatedInCurrentFrame([client, clock], beforeStateVector),
+            hasExplicitOrigins,
+            originKey: runOriginKey,
+            rightOriginKey: runRightOriginKey,
+          });
+          continue;
+        }
         if (str.length === 0 && typeof tombstoneLen === "number" && tombstoneLen > 0) {
           for (let i = 0; i < tombstoneLen; i += 1) {
             const chClock = clock + i;
@@ -1126,6 +1211,7 @@ function mergeSavedWithRecordedXmlNode(
               clock: chClock,
               ch: "",
               deleted: true,
+              fmt: null,
               attrs: {},
               attrMarkIds: {},
               isNew: isMarkCreatedInCurrentFrame([client, chClock], beforeStateVector),
@@ -1155,6 +1241,7 @@ function mergeSavedWithRecordedXmlNode(
             clock: chClock,
             ch: str[i]!,
             deleted: isDeleted,
+            fmt: null,
             attrs: nextAttrs,
             attrMarkIds: nextMarkIds,
             isNew: isMarkCreatedInCurrentFrame([client, chClock], beforeStateVector),
@@ -1166,28 +1253,33 @@ function mergeSavedWithRecordedXmlNode(
       }
       return chars;
     };
+    const useFormatStream =
+      saved.runs.every((r) => r.length >= 8)
+      && (!recorded || recorded.runs.every((r) => r.length >= 8));
     const mergedChars = expandRuns(saved.runs, true);
     if (recorded) {
       const recordedChars = expandRuns(recorded.runs, false);
-      const recordedPreMap = new Map<string, CharEntry>();
-      for (const rc of recordedChars) {
-        if (!rc.isNew && !rc.deleted) recordedPreMap.set(rc.key, rc);
-      }
-      for (const mc of mergedChars) {
-        if (mc.deleted) continue;
-        const rec = recordedPreMap.get(mc.key);
-        if (!rec) continue;
-        for (const [k, markId] of Object.entries(mc.attrMarkIds)) {
-          if (!(k in rec.attrs) && deletedByTx1(markId[0], markId[1])) {
-            delete mc.attrs[k];
-            delete mc.attrMarkIds[k];
-          }
+      if (!useFormatStream) {
+        const recordedPreMap = new Map<string, CharEntry>();
+        for (const rc of recordedChars) {
+          if (!rc.isNew && !rc.deleted) recordedPreMap.set(rc.key, rc);
         }
-        for (const [k, v] of Object.entries(rec.attrs)) {
-          const recMark = rec.attrMarkIds[k];
-          if (isMarkCreatedInCurrentFrame(recMark, beforeStateVector)) {
-            mc.attrs[k] = v;
-            if (recMark) mc.attrMarkIds[k] = recMark;
+        for (const mc of mergedChars) {
+          if (mc.deleted) continue;
+          const rec = recordedPreMap.get(mc.key);
+          if (!rec) continue;
+          for (const [k, markId] of Object.entries(mc.attrMarkIds)) {
+            if (!(k in rec.attrs) && deletedByTx1(markId[0], markId[1])) {
+              delete mc.attrs[k];
+              delete mc.attrMarkIds[k];
+            }
+          }
+          for (const [k, v] of Object.entries(rec.attrs)) {
+            const recMark = rec.attrMarkIds[k];
+            if (isMarkCreatedInCurrentFrame(recMark, beforeStateVector)) {
+              mc.attrs[k] = v;
+              if (recMark) mc.attrMarkIds[k] = recMark;
+            }
           }
         }
       }
@@ -1214,28 +1306,32 @@ function mergeSavedWithRecordedXmlNode(
           newWithOrigins.push({ ...rc, originKey: prevKey, rightOriginKey: nextKey });
         }
       }
-      newWithOrigins.sort((a, b) => a.client - b.client || a.clock - b.clock);
-      for (const entry of newWithOrigins) {
-        if (existingKeys.has(entry.key)) continue;
-        integrateYataEntry(
-          mergedChars,
-          entry,
-          entry.client,
-          entry.originKey,
-          entry.rightOriginKey,
-          (c) => c.key,
-          (c) => c.client,
-          (c) => c.originKey,
-          (c) => c.rightOriginKey,
-        );
-        existingKeys.add(entry.key);
-      }
+      integratePendingYataEntries(
+        mergedChars,
+        newWithOrigins,
+        existingKeys,
+        (c) => c.key,
+        (c) => c.client,
+        (c) => c.clock,
+        (c) => c.originKey,
+        (c) => c.rightOriginKey,
+      );
     }
     const mergedRuns: YjsSerializedTextRun[] = [];
+    const activeAttrs: Record<string, unknown> = {};
     for (const mc of mergedChars) {
-      if (mc.deleted || mc.ch.length === 0) continue;
-      const attrKeys = Object.keys(mc.attrs);
-      const attrs = attrKeys.length > 0 ? mc.attrs : null;
+      if (mc.deleted) continue;
+      if (useFormatStream && mc.fmt) {
+        if (mc.fmt[1] === null) delete activeAttrs[mc.fmt[0]];
+        else activeAttrs[mc.fmt[0]] = mc.fmt[1];
+        continue;
+      }
+      if (mc.ch.length === 0) continue;
+      const rawAttrs = useFormatStream ? activeAttrs : mc.attrs;
+      const attrKeys = Object.keys(rawAttrs).sort();
+      const attrs = attrKeys.length > 0
+        ? Object.fromEntries(attrKeys.map((k) => [k, rawAttrs[k]]))
+        : null;
       const last = mergedRuns[mergedRuns.length - 1];
       if (last && JSON.stringify(last[1]) === JSON.stringify(attrs)) {
         mergedRuns[mergedRuns.length - 1] = [last[0] + mc.ch, last[1]];
@@ -1301,44 +1397,38 @@ function mergeSavedWithRecordedXmlNode(
     if (recorded) {
       const childKey = (n: YjsSerializedXmlNode): string | null => (n.id ? `${n.id[0]}:${n.id[1]}` : null);
       const existingChildKeys = new Set<string>(mergedChildren.map((m) => childKey(m)).filter((k): k is string => k !== null));
-      const newChildren: Array<{ readonly node: YjsSerializedXmlNode; readonly client: number; readonly clock: number; readonly originKey: string | null; readonly rightOriginKey: string | null }> = [];
+      const newChildren: YjsSerializedXmlNode[] = [];
       for (let i = 0; i < recorded.children.length; i += 1) {
         const rc = recorded.children[i]!;
         if (!rc.id || !isMarkCreatedInCurrentFrame(rc.id, beforeStateVector)) continue;
         const rcKey = `${rc.id[0]}:${rc.id[1]}`;
         if (existingChildKeys.has(rcKey)) continue;
         const hasExp = rc.origin !== undefined || rc.rightOrigin !== undefined;
-        let originKey = hasExp ? markTupleKey(rc.origin) : null;
-        let rightOriginKey = hasExp ? markTupleKey(rc.rightOrigin) : null;
-        if (!hasExp) {
-          if (i > 0) originKey = childKey(recorded.children[i - 1]!);
+        if (hasExp) {
+          newChildren.push(rc);
+        } else {
+          const prevId = i > 0 ? (recorded.children[i - 1]!.id ?? null) : null;
+          let nextId: YjsMarkIdTuple | null = null;
           for (let f = i + 1; f < recorded.children.length; f += 1) {
             const nxt = recorded.children[f]!;
             if (nxt.id && !isMarkCreatedInCurrentFrame(nxt.id, beforeStateVector)) {
-              rightOriginKey = childKey(nxt);
+              nextId = nxt.id;
               break;
             }
           }
+          newChildren.push({ ...rc, origin: prevId, rightOrigin: nextId } as YjsSerializedXmlNode);
         }
-        newChildren.push({ node: rc, client: rc.id[0], clock: rc.id[1], originKey, rightOriginKey });
       }
-      newChildren.sort((a, b) => a.client - b.client || a.clock - b.clock);
-      for (const item of newChildren) {
-        const k = childKey(item.node);
-        if (k && existingChildKeys.has(k)) continue;
-        integrateYataEntry(
-          mergedChildren,
-          item.node,
-          item.client,
-          item.originKey,
-          item.rightOriginKey,
-          childKey,
-          (n) => (n.id ? n.id[0] : null),
-          (n) => markTupleKey(n.origin),
-          (n) => markTupleKey(n.rightOrigin),
-        );
-        if (k) existingChildKeys.add(k);
-      }
+      integratePendingYataEntries(
+        mergedChildren,
+        newChildren,
+        existingChildKeys,
+        childKey,
+        (n) => (n.id ? n.id[0] : null),
+        (n) => (n.id ? n.id[1] : 0),
+        (n) => markTupleKey(n.origin),
+        (n) => markTupleKey(n.rightOrigin),
+      );
     }
     return {
       t: "el",
