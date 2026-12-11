@@ -348,7 +348,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const richBody = [
       "## 实时共编对齐方案",
       "",
-      "为什么 **PR CI** 没拦住：`tier == 'fast'` 与 [查看详情](https://example.com/pr/2524) 以及 @agent0:1 都应保持一致。",
+      "为什么 **PR CI** 没拦住：`tier == 'fast'` 与 [查看详情](https://example.com/pr/2524) 以及 @agent0:1 在读写切换时都应保持一致。",
       "",
       "- 无序列表第一条",
       "- 无序列表第二条",
