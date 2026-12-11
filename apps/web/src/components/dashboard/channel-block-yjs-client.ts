@@ -6,6 +6,7 @@ import {
   CHANNEL_BLOCK_YJS_MSG_FLUSH,
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
+  CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   DEFAULT_HUB_URL,
   HUB_ROUTES,
@@ -80,9 +81,323 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
       ...(payload.expectedEntityVersion !== undefined
         ? { expectedEntityVersion: payload.expectedEntityVersion }
         : {}),
+      ...(payload.recoveryOpIds !== undefined
+        ? { recoveryOpIds: payload.recoveryOpIds }
+        : {}),
     }),
   );
   return encoding.toUint8Array(encoder);
+}
+
+function locateXmlTextOffset(
+  fragment: Y.XmlFragment,
+  flatOffset: number,
+  preferNextAtBoundary: boolean,
+): { readonly node: Y.XmlText; readonly index: number } | null {
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [];
+  for (let i = fragment.length - 1; i >= 0; i -= 1) {
+    const child = fragment.get(i);
+    if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+  }
+  let cursor = 0;
+  let lastText: Y.XmlText | null = null;
+  while (stack.length > 0) {
+    const next = stack.pop()!;
+    if (next instanceof Y.XmlText) {
+      lastText = next;
+      const len = next.length;
+      // ProseMirror's flat text offset (`doc.textContent`) concatenates text nodes with NO extra
+      // separator between paragraphs (#123-1), so advance `cursor` by exact `len` (never `len + 1`).
+      const inRange = preferNextAtBoundary
+        ? flatOffset < cursor + len
+        : flatOffset <= cursor + len;
+      if (inRange) {
+        return { node: next, index: Math.max(0, flatOffset - cursor) };
+      }
+      cursor += len;
+    } else if (next instanceof Y.XmlElement) {
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        const child = next.get(i);
+        if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+      }
+    }
+  }
+  return lastText ? { node: lastText, index: lastText.length } : null;
+}
+
+type YjsMarkIdTuple = readonly [number, number];
+type YjsFormatChangeTuple = readonly [
+  number,
+  number,
+  number,
+  string,
+  unknown,
+  unknown,
+  YjsMarkIdTuple | null,
+];
+type YjsElementAttrChangeTuple = readonly [
+  number,
+  number,
+  string,
+  boolean,
+  unknown,
+  boolean,
+  unknown,
+  YjsMarkIdTuple | null,
+];
+type YjsDeletedTextSliceTuple = readonly [
+  number,
+  number,
+  number,
+  string,
+  Record<string, unknown> | null,
+];
+
+/**
+ * Computes exact per-character formatting deltas (`formatChanges`), per-`Y.XmlElement`
+ * attribute deltas (`attrChanges`, e.g. `heading.level`), AND same-client deleted text
+ * slices (`deletedTextSlices`) produced by the active Yjs transaction BEFORE Yjs
+ * garbage-collects deleted items at transaction end (#173, #175, #177).
+ * Recording exact pre-transaction values + mark IDs preserves prior edits made in an
+ * earlier transaction of the same merged sync frame (e.g. `## abc` -> user `#### abc`
+ * -> revoked recovery `### abc` reverts cleanly to `#### abc`, not pre-frame `## abc`).
+ */
+function collectTransactionRecoveryDeltas(
+  docClientId: number,
+  fragment: Y.XmlFragment,
+  createdRange: readonly [number, number, number] | undefined,
+  deletedIds: ReadonlyArray<readonly [number, number, number]>,
+): {
+  readonly formatChanges: YjsFormatChangeTuple[];
+  readonly attrChanges: YjsElementAttrChangeTuple[];
+  readonly deletedTextSlices: YjsDeletedTextSliceTuple[];
+} {
+  const formatChanges: YjsFormatChangeTuple[] = [];
+  const attrChanges: YjsElementAttrChangeTuple[] = [];
+  const deletedTextSlices: YjsDeletedTextSliceTuple[] = [];
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [fragment];
+  const createdEnd = createdRange ? createdRange[1] + createdRange[2] : 0;
+  const isItemCreated = (id: { readonly client: number; readonly clock: number }): boolean =>
+    createdRange !== undefined
+    && id.client === createdRange[0]
+    && id.clock >= createdRange[1]
+    && id.clock < createdEnd;
+  const isItemDeletedInTx = (
+    deleted: boolean,
+    id: { readonly client: number; readonly clock: number },
+  ): boolean =>
+    deleted
+    && deletedIds.some(([dc, dk, dl]) => dc === id.client && id.clock >= dk && id.clock < dk + dl);
+
+  while (stack.length > 0) {
+    const next = stack.pop()!;
+    if (next instanceof Y.XmlText) {
+      const beforeAttrs: Record<string, unknown> = {};
+      const beforeAttrMarkIds: Record<string, YjsMarkIdTuple> = {};
+      const afterAttrs: Record<string, unknown> = {};
+      let cur = (next as unknown as {
+        _start: {
+          readonly id: { readonly client: number; readonly clock: number };
+          readonly length: number;
+          readonly deleted: boolean;
+          readonly countable: boolean;
+          readonly content?: { readonly str?: string; readonly key?: string; readonly value?: unknown };
+          readonly right: unknown;
+        } | null;
+      })._start;
+      while (cur) {
+        const item = cur;
+        const isCreated = isItemCreated(item.id);
+        const isDeletedInTx = isItemDeletedInTx(item.deleted, item.id);
+        if (!item.countable && typeof item.content?.key === "string") {
+          const key = item.content.key;
+          const val = item.content.value;
+          if (!isCreated && (!item.deleted || isDeletedInTx)) {
+            if (val === null) {
+              delete beforeAttrs[key];
+              delete beforeAttrMarkIds[key];
+            } else {
+              beforeAttrs[key] = val;
+              beforeAttrMarkIds[key] = [item.id.client, item.id.clock];
+            }
+          }
+          if (!item.deleted) {
+            if (val === null) delete afterAttrs[key];
+            else afterAttrs[key] = val;
+          }
+        } else if (item.countable && !isCreated && item.length > 0) {
+          if (!item.deleted) {
+            const keys = new Set<string>([...Object.keys(beforeAttrs), ...Object.keys(afterAttrs)]);
+            for (const key of keys) {
+              const bVal = key in beforeAttrs ? beforeAttrs[key] : null;
+              const aVal = key in afterAttrs ? afterAttrs[key] : null;
+              if (JSON.stringify(bVal) !== JSON.stringify(aVal)) {
+                formatChanges.push([
+                  item.id.client,
+                  item.id.clock,
+                  item.length,
+                  key,
+                  aVal,
+                  bVal,
+                  beforeAttrMarkIds[key] ?? null,
+                ]);
+              }
+            }
+          } else if (isDeletedInTx && item.id.client === docClientId && typeof item.content?.str === "string" && item.content.str.length > 0) {
+            const attrKeys = Object.keys(beforeAttrs);
+            deletedTextSlices.push([
+              item.id.client,
+              item.id.clock,
+              item.length,
+              item.content.str,
+              attrKeys.length > 0 ? { ...beforeAttrs } : null,
+            ]);
+          }
+        }
+        cur = item.right as typeof cur;
+      }
+    } else {
+      if (next instanceof Y.XmlElement) {
+        const elRaw = next as unknown as {
+          _item?: { readonly id: { readonly client: number; readonly clock: number }; readonly deleted: boolean } | null;
+          _map?: Map<string, {
+            readonly id: { readonly client: number; readonly clock: number };
+            readonly deleted: boolean;
+            readonly content?: { readonly arr?: readonly unknown[] };
+            readonly left?: unknown;
+          }>;
+        };
+        const elItem = elRaw._item;
+        if (elItem && !elItem.deleted && !isItemCreated(elItem.id) && elRaw._map) {
+          for (const [key, head] of elRaw._map.entries()) {
+            const afterPresent = !head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0;
+            const afterVal = afterPresent ? head.content!.arr![head.content!.arr!.length - 1] : null;
+            let beforePresent = false;
+            let beforeVal: unknown = null;
+            let beforeMarkId: YjsMarkIdTuple | null = null;
+            let cur: typeof head | null = head;
+            while (cur) {
+              if (!isItemCreated(cur.id) && (!cur.deleted || isItemDeletedInTx(cur.deleted, cur.id))) {
+                if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
+                  beforePresent = true;
+                  beforeVal = cur.content.arr[cur.content.arr.length - 1];
+                  beforeMarkId = [cur.id.client, cur.id.clock];
+                }
+                break;
+              }
+              cur = (cur.left as typeof head | null) ?? null;
+            }
+            if (beforePresent !== afterPresent || JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+              attrChanges.push([
+                elItem.id.client,
+                elItem.id.clock,
+                key,
+                afterPresent,
+                afterVal,
+                beforePresent,
+                beforeVal,
+                beforeMarkId,
+              ]);
+            }
+          }
+        }
+      }
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        const child = next.get(i);
+        if (child instanceof Y.XmlText || child instanceof Y.XmlElement) {
+          stack.push(child);
+        }
+      }
+    }
+  }
+  return { formatChanges, attrChanges, deletedTextSlices };
+}
+
+/**
+ * Records a recovery operation's exact `Y.RelativePosition` anchor bounds,
+ * inserted text, exact deleted CRDT item ranges (`tr.deleteSet`), per-character
+ * format deltas (`formatChanges`), and `Y.XmlElement` attribute deltas (`attrChanges`)
+ * inside the SAME `Y.Doc` (`Y.Map("xmatrix_recovery_ops")`). Call inside the same
+ * `doc.transact((tr) => ...)` as the edit so all changes and `recoveryOpId` travel
+ * atomically in ONE single Yjs `SYNC` frame (#118-1, #152, #173, #175, #177)!
+ */
+export function recordYjsRecoveryOp(
+  doc: Y.Doc,
+  fragment: Y.XmlFragment,
+  opId: string,
+  fromOffset: number,
+  toOffset: number,
+  text: string,
+  transaction?: Y.Transaction | null,
+): boolean {
+  if (!opId) return false;
+  const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
+  const deletedIds: Array<[number, number, number]> = [];
+  let createdRange: [number, number, number] | undefined;
+  let formatChanges: YjsFormatChangeTuple[] = [];
+  let attrChanges: YjsElementAttrChangeTuple[] = [];
+  let deletedTextSlices: YjsDeletedTextSliceTuple[] = [];
+  if (activeTx) {
+    if (activeTx.deleteSet?.clients) {
+      activeTx.deleteSet.clients.forEach((items, client) => {
+        for (const item of items) {
+          if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
+        }
+      });
+    }
+    const startClock = activeTx.beforeState?.get(doc.clientID) ?? 0;
+    const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
+    if (endClock > startClock) {
+      createdRange = [doc.clientID, startClock, endClock - startClock];
+    }
+    const deltas = collectTransactionRecoveryDeltas(doc.clientID, fragment, createdRange, deletedIds);
+    formatChanges = deltas.formatChanges;
+    attrChanges = deltas.attrChanges;
+    deletedTextSlices = deltas.deletedTextSlices;
+  }
+  const hasTextSpan = text.length > 0 && toOffset > fromOffset;
+  if (!hasTextSpan) {
+    // Structural-only, pure format-removal, or element-attribute-only recovery (#163, #173, #175):
+    if (!createdRange && formatChanges.length === 0 && attrChanges.length === 0) return false;
+    doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+      text: "",
+      deletedIds,
+      ...(createdRange ? { createdRange } : {}),
+      ...(formatChanges.length > 0 ? { formatChanges } : {}),
+      ...(attrChanges.length > 0 ? { attrChanges } : {}),
+      ...(deletedTextSlices.length > 0 ? { deletedTextSlices } : {}),
+    });
+    return true;
+  }
+  const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
+  const endLoc = locateXmlTextOffset(fragment, toOffset, false);
+  if (!startLoc || !endLoc) return false;
+  const startRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
+  );
+  const endRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
+  );
+  doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+    startRel: Array.from(startRel),
+    endRel: Array.from(endRel),
+    text,
+    deletedIds,
+    ...(createdRange ? { createdRange } : {}),
+    ...(formatChanges.length > 0 ? { formatChanges } : {}),
+    ...(attrChanges.length > 0 ? { attrChanges } : {}),
+    ...(deletedTextSlices.length > 0 ? { deletedTextSlices } : {}),
+  });
+  return true;
+}
+
+/** Marks a revoked/undone recovery operation with a durable CRDT tombstone in `Y.Doc` so neither Yjs nor a late FLUSH can resurrect it (#127-1). */
+export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
+  const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+  if (!map.has(opId)) return;
+  doc.transact(() => {
+    map.set(opId, { revoked: true });
+  }, ySyncPluginKey);
 }
 
 /** Decodes a `CHANNEL_BLOCK_YJS_MSG_NOTICE` (2) binary frame, returning null for other/malformed frames. */
@@ -618,6 +933,7 @@ export class ChannelBlockYjsSession {
           this.settlePendingTombstones({ ok: true });
           this.closeNow();
         } else if (notice.type === "error") {
+          for (const listener of this.persistentListeners) listener(notice);
           this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
           this.closeNow();
         } else if (notice.type === "committed") {
