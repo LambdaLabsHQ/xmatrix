@@ -6,6 +6,7 @@ import {
   CHANNEL_BLOCK_YJS_MSG_FLUSH,
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
+  CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   DEFAULT_HUB_URL,
   HUB_ROUTES,
@@ -80,9 +81,83 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
       ...(payload.expectedEntityVersion !== undefined
         ? { expectedEntityVersion: payload.expectedEntityVersion }
         : {}),
+      ...(payload.recoveryOpIds !== undefined
+        ? { recoveryOpIds: payload.recoveryOpIds }
+        : {}),
     }),
   );
   return encoding.toUint8Array(encoder);
+}
+
+function locateXmlTextOffset(
+  fragment: Y.XmlFragment,
+  flatOffset: number,
+): { readonly node: Y.XmlText; readonly index: number } | null {
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [];
+  for (let i = fragment.length - 1; i >= 0; i -= 1) {
+    const child = fragment.get(i);
+    if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+  }
+  let cursor = 0;
+  let lastText: Y.XmlText | null = null;
+  while (stack.length > 0) {
+    const next = stack.pop()!;
+    if (next instanceof Y.XmlText) {
+      lastText = next;
+      const len = next.length;
+      if (flatOffset <= cursor + len) {
+        return { node: next, index: Math.max(0, flatOffset - cursor) };
+      }
+      cursor += len + 1;
+    } else if (next instanceof Y.XmlElement) {
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        const child = next.get(i);
+        if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+      }
+    }
+  }
+  return lastText ? { node: lastText, index: lastText.length } : null;
+}
+
+/**
+ * Records a recovery operation's exact `Y.RelativePosition` anchor bounds and
+ * inserted text inside the SAME `Y.Doc` (`Y.Map("xmatrix_recovery_ops")`).
+ * Call inside the same `doc.transact(...)` as the text insertion so the text
+ * and its `recoveryOpId` travel atomically in ONE single Yjs `SYNC` frame!
+ */
+export function recordYjsRecoveryOp(
+  doc: Y.Doc,
+  fragment: Y.XmlFragment,
+  opId: string,
+  fromOffset: number,
+  toOffset: number,
+  text: string,
+): boolean {
+  if (!opId || !text || toOffset <= fromOffset) return false;
+  const startLoc = locateXmlTextOffset(fragment, fromOffset);
+  const endLoc = locateXmlTextOffset(fragment, toOffset);
+  if (!startLoc || !endLoc) return false;
+  const startRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
+  );
+  const endRel = Y.encodeRelativePosition(
+    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
+  );
+  doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
+    startRel: Array.from(startRel),
+    endRel: Array.from(endRel),
+    text,
+  });
+  return true;
+}
+
+/** Removes a revoked/undone recovery operation from `Y.Doc` so it is never settled. */
+export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
+  const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+  if (!map.has(opId)) return;
+  doc.transact(() => {
+    map.delete(opId);
+  }, ySyncPluginKey);
 }
 
 /** Decodes a `CHANNEL_BLOCK_YJS_MSG_NOTICE` (2) binary frame, returning null for other/malformed frames. */
@@ -618,6 +693,7 @@ export class ChannelBlockYjsSession {
           this.settlePendingTombstones({ ok: true });
           this.closeNow();
         } else if (notice.type === "error") {
+          for (const listener of this.persistentListeners) listener(notice);
           this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
           this.closeNow();
         } else if (notice.type === "committed") {

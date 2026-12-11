@@ -10,6 +10,7 @@ import { PAGE_DOCUMENT_FRAGMENT } from "./pages.js";
  */
 
 export const CHANNEL_BLOCK_YJS_FRAGMENT = PAGE_DOCUMENT_FRAGMENT;
+export const CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP = "xmatrix_recovery_ops";
 export const CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX = "xmatrix-channel-block-yjs-v1.";
 export const CHANNEL_BLOCK_YJS_HEARTBEAT_PING = "ping";
 
@@ -40,6 +41,7 @@ export interface ChannelBlockYjsFlushPayload {
   readonly invocationSelections?: unknown;
   readonly commandId?: string;
   readonly expectedEntityVersion?: number;
+  readonly recoveryOpIds?: readonly string[];
 }
 
 export interface ChannelBlockYjsTicketResponse {
@@ -68,6 +70,7 @@ export type ChannelBlockYjsNotice =
       readonly editedAt: string;
       readonly editedBy?: Record<string, unknown>;
       readonly wokenInstanceIds?: readonly string[];
+      readonly settledRecoveryOpIds?: readonly string[];
     }
   | {
       readonly type: "external_sync";
@@ -84,6 +87,9 @@ export type ChannelBlockYjsNotice =
       readonly type: "error";
       readonly code: string;
       readonly message: string;
+      readonly settledRecoveryOpIds?: readonly string[];
+      readonly rejectedIncomingBody?: string;
+      readonly currentBody?: string;
     };
 
 export function channelBlockYjsSocketPath(channelId: string, blockId: string): string {
@@ -127,11 +133,30 @@ export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYj
     }
     expectedEntityVersion = raw.expectedEntityVersion;
   }
+  let recoveryOpIds: string[] | undefined;
+  if (raw.recoveryOpIds !== undefined) {
+    if (!Array.isArray(raw.recoveryOpIds) || raw.recoveryOpIds.length > 64) {
+      return undefined;
+    }
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const item of raw.recoveryOpIds) {
+      if (typeof item !== "string") return undefined;
+      const trimmed = item.trim();
+      if (!trimmed || trimmed.length > 200) return undefined;
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        normalized.push(trimmed);
+      }
+    }
+    recoveryOpIds = normalized;
+  }
   return {
     notifyAgents: raw.notifyAgents === true,
     ...(reason ? { reason } : {}),
     ...(raw.invocationSelections !== undefined ? { invocationSelections: raw.invocationSelections } : {}),
     ...(commandId !== undefined ? { commandId } : {}),
     ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+    ...(recoveryOpIds !== undefined ? { recoveryOpIds } : {}),
   };
 }

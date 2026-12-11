@@ -4,11 +4,13 @@ import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
 import { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { preloadLiveBlockEditor } from "./lazy-live-block-editor";
+import { preserveRejectedEditDraft } from "./tcb-editor-input-bridge";
 import { ChannelBlockStreamContext } from "./use-channel-live";
 
 const HOVER_PREWARM_DEBOUNCE_MS = 120;
 
 export interface UseChannelBlockYjsPoolInput {
+  readonly spaceId?: string | null;
   readonly channelId: string | null | undefined;
   readonly token: string | null | undefined;
   readonly viewerUserId: string | null | undefined;
@@ -29,6 +31,8 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   const blockStreamStore = useContext(ChannelBlockStreamContext);
   const blockStreamStoreRef = useRef(blockStreamStore);
   blockStreamStoreRef.current = blockStreamStore;
+  const latestRef = useRef(input);
+  latestRef.current = input;
   const [pool] = useState(
     () =>
       new ChannelBlockYjsPool({
@@ -41,10 +45,23 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
             entityVersion,
           });
         },
+        onSessionRejected: ({ channelId, blockId, rejectedIncomingBody, currentBody, settledRecoveryOpIds }) => {
+          const cur = latestRef.current;
+          preserveRejectedEditDraft(
+            {
+              userId: cur.viewerUserId || "me",
+              spaceId: cur.spaceId ?? "default",
+              blockKey: `${channelId}:${blockId}`,
+            },
+            {
+              text: rejectedIncomingBody ?? "",
+              ...(currentBody !== undefined ? { currentBody } : {}),
+              ...(settledRecoveryOpIds?.length ? { settledRecoveryOpIds } : {}),
+            },
+          );
+        },
       }),
   );
-  const latestRef = useRef(input);
-  latestRef.current = input;
 
   useEffect(() => {
     pool.setScope(input.channelId ?? null, input.token ?? null);
