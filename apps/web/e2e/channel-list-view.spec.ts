@@ -456,6 +456,99 @@ test("clicking inline Done on a waiting message in the conversation clears Needs
   await expect(sidebar.getByText("Needs you", { exact: true })).toHaveCount(0);
 });
 
+for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2E_MOBILE_CONTEXT]] as const) {
+  test.describe(`Inline Done paper style on ${device}`, () => {
+    test.use(context);
+    test("renders Done as a flat borderless paper button without glass pill or drop shadow", async ({ page }) => {
+      const waiting = {
+        ...E2E_CHANNEL,
+        id: "channel-norn-stopped-paper",
+        name: "ops · stability",
+        mode: "open",
+        joined: true,
+        updatedAt: "2026-04-01T10:00:00.000Z",
+        messageCount: 1,
+        historyHeadSequence: 1,
+        readSequence: 1,
+        attention: {
+          channelId: "channel-norn-stopped-paper",
+          unreadAttentionCount: 1,
+          lastMessageId: "norn-end:norn-page:run-3",
+          lastMessageSequence: 1,
+          primaryTriggerKind: "mention",
+          triggerKinds: ["mention"],
+          updatedAt: "2026-04-01T10:00:00.000Z",
+          lastMessage: {
+            messageId: "norn-end:norn-page:run-3",
+            from: { kind: "system", label: "xMatrix" },
+            bodyPreview: "@Daniel This stopped before it was finished",
+            sentAt: "2026-04-01T10:00:00.000Z",
+          },
+        },
+      };
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [waiting],
+      });
+      // Keep passive read-sync from clearing Needs you while we inspect the button's rest and hover styles.
+      await fixtureJson(page, "passive-read", `**/api/xmatrix/channels/${waiting.id}/read`, {
+        ok: true,
+        readSequence: 1,
+        attention: waiting.attention,
+      });
+      await fixtureJson(page, "norn-stopped-paper-history", `**/api/xmatrix/channels/${waiting.id}/history**`, {
+        messages: [
+          {
+            messageId: "norn-end:norn-page:run-3",
+            channelId: waiting.id,
+            sequence: 1,
+            body: "**状态（2026-12-10T00:32Z）**：今日建议已交；选择卡拍板（原生发 / 审批卡 / 换角度 / 跳过）。",
+            sentAt: "2026-04-01T10:00:00.000Z",
+            from: { kind: "system", label: "xMatrix", userId: "xmatrix", email: "" },
+          },
+        ],
+        hasMore: false,
+      });
+      await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels/${encodeURIComponent(`${waiting.name}--${waiting.id}`)}`,
+        { waitUntil: "domcontentloaded" });
+      const inlineBar = page.getByTestId("message-needs-you-bar");
+      await expect(inlineBar).toBeVisible();
+      const doneButton = inlineBar.getByRole("button", { name: "Mark done" });
+      const restStyle = await doneButton.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return {
+          boxShadow: s.boxShadow,
+          backdropFilter: s.backdropFilter,
+          borderTopLeftRadius: parseFloat(s.borderTopLeftRadius),
+          borderTopWidth: parseFloat(s.borderTopWidth),
+          backgroundColor: s.backgroundColor,
+        };
+      });
+      expect(restStyle.boxShadow).toBe("none");
+      expect(restStyle.backdropFilter).toBe("none");
+      expect(restStyle.borderTopLeftRadius).toBeLessThanOrEqual(8);
+      expect(restStyle.borderTopWidth).toBe(0);
+      expect(restStyle.backgroundColor).not.toMatch(/rgba?\(255,\s*255,\s*255/u);
+      if (device === "desktop") {
+        await doneButton.hover();
+        await expect.poll(async () => doneButton.evaluate((el) => getComputedStyle(el).backgroundColor))
+          .not.toBe(restStyle.backgroundColor);
+        const hoverStyle = await doneButton.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return {
+            boxShadow: s.boxShadow,
+            backdropFilter: s.backdropFilter,
+            transform: s.transform,
+          };
+        });
+        expect(hoverStyle.boxShadow).toBe("none");
+        expect(hoverStyle.backdropFilter).toBe("none");
+        expect(hoverStyle.transform).toBe("none");
+      }
+    });
+  });
+}
+
 /* Mark all done asks with its own second tap, not window.confirm: the iOS
    shell's web view answered that with false and showed nothing, so on a phone
    the action never ran. The page here answers window.confirm the same way. */

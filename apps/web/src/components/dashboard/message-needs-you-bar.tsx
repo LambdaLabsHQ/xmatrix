@@ -2,7 +2,9 @@
 
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { Check } from "lucide-react";
-import { actionClass } from "@/components/ui/action-tone";
+
+const PAPER_DONE_BUTTON_CLASS =
+  "inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] px-2.5 text-xs leading-none font-medium whitespace-nowrap text-[var(--app-panel-ink,var(--foreground))] [box-shadow:none] [backdrop-filter:none] transition-colors hover:bg-[color-mix(in_oklch,var(--foreground)_10%,transparent)] active:bg-[color-mix(in_oklch,var(--foreground)_14%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:h-6 md:px-2";
 
 /** The message id currently waiting on the reader in `channel`, if any. */
 export function channelWaitingMessageId(channel: ChannelSnapshot | null | undefined): string | null {
@@ -15,6 +17,9 @@ export function channelWaitingMessageId(channel: ChannelSnapshot | null | undefi
  * Inline Needs-you bar for non-card waiting messages (such as `norn-end:`
  * system notices and Agent `--wait` messages) so the reader can mark them Done
  * directly where their attention lands inside the conversation.
+ *
+ * Rendered directly on the warm paper document ground, so the Done control uses
+ * xMatrix's flat borderless paper wash — never the raised liquid-glass pill.
  */
 export function MessageNeedsYouBar({ onDone }: { onDone: () => void }) {
   return (
@@ -30,9 +35,9 @@ export function MessageNeedsYouBar({ onDone }: { onDone: () => void }) {
         type="button"
         onClick={onDone}
         aria-label="Mark done"
-        className={actionClass({ variant: "secondary", size: "sm" })}
+        className={PAPER_DONE_BUTTON_CLASS}
       >
-        <Check className="size-3.5 shrink-0" aria-hidden="true" />
+        <Check className="size-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
         <span>Done</span>
       </button>
     </div>

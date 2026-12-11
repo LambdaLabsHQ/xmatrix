@@ -851,7 +851,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
               {open_(older)} asked more than a week ago
             </button>
           )}
-          {showOlder && older.length > 0 && <div className="mt-1 rounded-2xl bg-foreground/[0.04] p-1.5">{older.map(needRow)}</div>}
+          {showOlder && older.length > 0 && <div className="app-paper-card mt-1 rounded-[10px] bg-foreground/[0.04] p-1.5">{older.map(needRow)}</div>}
         </section>
       )}
       {problems.rows.length > 0 && (
@@ -934,7 +934,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   );
 
   return (
-    <div className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", phone && "pb-[env(safe-area-inset-bottom)]")}
+    <div className={cn("app-page-overview relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", phone && "pb-[env(safe-area-inset-bottom)]")}
       data-testid="pages-overview">
       {!phone && (
         <div className="app-page-band shrink-0 px-6 lg:px-12">
