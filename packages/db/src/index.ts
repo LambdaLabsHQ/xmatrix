@@ -131,6 +131,10 @@ export {
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
 export {
+  PostgresDocumentSettledOpsRepository,
+  normalizeDocumentRecoveryOpIds,
+} from "./document-settled-ops.js";
+export {
   PostgresBlockEvaluationTraceRepository,
   mergeEvaluationTraceTurns,
   settleEvaluationTraceTurns,
