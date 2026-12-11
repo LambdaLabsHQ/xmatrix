@@ -2447,4 +2447,77 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     win12A.destroy();
     win12B.destroy();
   }
+
+  // 13) #149: Revoked whole-doc replacement ("abc" -> "xyz") MUST reject BOTH the insertion of
+  //     "xyz" AND the deletion of "abc" — covering (a) in-place Y.XmlText delete+insert,
+  //     (b) y-prosemirror paragraph-level replaceWith, and (c) whole-doc replace + legitimate "!"!
+  //     Neither window sees blank "", blur triggers ZERO tombstones, and legitimate "!" survives!
+  const runWholeReplaceRevocationCheck = async (label, mutateWinB, expectedBody, expectedCommits) => {
+    const commits13 = [];
+    let tombstones13 = 0;
+    const h13 = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: echoCommitReceipt(commits13, 2, "2026-12-11T05:45:00.000Z"),
+      onTombstone: async () => {
+        tombstones13 += 1;
+      },
+    });
+    const win13A = makeYjsPeer(`c-wr-a-${label}`, { id: "u-daniel", label: "Daniel" });
+    const win13B = makeYjsPeer(`c-wr-b-${label}`, { id: "u-daniel", label: "Daniel" });
+    try {
+      await h13.join(win13A);
+      await h13.join(win13B);
+      const opId = `orph-wr-${label}`;
+      const staleWholeReplace = win13B.mutate((doc, frag) => mutateWinB(doc, frag, opId));
+      // Window A revokes the whole-doc recovery op first:
+      await h13.session.receive(win13A.id, win13A.mutate((doc) => {
+        doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
+      }));
+      const win13AFrames = observePeerSyncFrames(win13A);
+      await h13.session.receive(win13B.id, staleWholeReplace);
+      assert.equal(h13.session.currentMarkdown(), expectedBody, `${label}: server must restore 'abc' without 'xyz' (#149)`);
+      assert.ok(
+        win13AFrames.every((text) => text.trim().length > 0 && !text.includes("xyz")),
+        `${label}: sibling Window A must NEVER see blank or 'xyz', saw ${JSON.stringify(win13AFrames)}`,
+      );
+      assert.equal(win13B.fragment.get(0).get(0).toString(), expectedBody, `${label}: initiating Window B must converge to '${expectedBody}'`);
+      // Blur flush MUST NEVER trigger tombstoneBlock!
+      await h13.session.receive(win13B.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+      await h13.session.disconnect(win13A.id);
+      await h13.session.disconnect(win13B.id);
+      assert.equal(tombstones13, 0, `${label}: revoked whole-doc replace must NEVER tombstone the block (#149)`);
+      assert.equal(commits13.length, expectedCommits, `${label}: commit count mismatch`);
+      if (expectedCommits > 0) {
+        assert.equal(commits13[0].body, expectedBody);
+        assert.equal(commits13[0].recoveryOpIds, undefined);
+      }
+    } finally {
+      win13A.destroy();
+      win13B.destroy();
+    }
+  };
+  const replaceInlineTextWithRecovery = (doc, frag, opId, trailingText = "") => {
+    const text = frag.get(0).get(0);
+    text.delete(0, text.length);
+    text.insert(0, "xyz");
+    setRecoveryAnchor(doc, text, opId, 0, 3, "xyz");
+    if (trailingText) text.insert(3, trailingText);
+  };
+  await runWholeReplaceRevocationCheck("inline-text", (doc, frag, opId) => replaceInlineTextWithRecovery(doc, frag, opId), "abc", 0);
+  await runWholeReplaceRevocationCheck(
+    "paragraph-replace",
+    (doc, frag, opId) => {
+      frag.delete(0, frag.length);
+      const nextP = new Y.XmlElement("paragraph");
+      const nextText = new Y.XmlText();
+      nextText.insert(0, "xyz");
+      nextP.insert(0, [nextText]);
+      frag.insert(0, [nextP]);
+      setRecoveryAnchor(doc, nextText, opId, 0, 3, "xyz");
+    },
+    "abc",
+    0,
+  );
+  await runWholeReplaceRevocationCheck("replace-plus-legit", (doc, frag, opId) => replaceInlineTextWithRecovery(doc, frag, opId, "!"), "abc!", 1);
 });

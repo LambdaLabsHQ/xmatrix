@@ -317,6 +317,19 @@ function deleteYjsRange(
  * Any user typing inserted *inside* the revoked recovery span (e.g. `"复原"` + `"!"` -> `"复!原"`)
  * carries a distinct CRDT `(client, clock)` identity and is preserved intact (`"a!bc"`, #146)!
  */
+interface YjsTextItemNode {
+  readonly id: { readonly client: number; readonly clock: number };
+  readonly length: number;
+  readonly deleted: boolean;
+  readonly countable: boolean;
+  readonly content?: { readonly str?: unknown };
+  readonly right: YjsTextItemNode | null;
+}
+
+function firstYjsTextItem(node: Y.XmlText): YjsTextItemNode | null {
+  return (node as unknown as { _start?: YjsTextItemNode | null })._start ?? null;
+}
+
 function exciseYjsItemsByRelativeIdentity(
   fragment: Y.XmlFragment,
   startRel: Y.RelativePosition,
@@ -335,15 +348,7 @@ function exciseYjsItemsByRelativeIdentity(
   let excisedCount = 0;
   for (const node of nodes) {
     const spans: Array<{ readonly offset: number; readonly length: number }> = [];
-    let cur = (node as unknown as {
-      _start?: {
-        id: { client: number; clock: number };
-        length: number;
-        deleted: boolean;
-        countable: boolean;
-        right: unknown;
-      } | null;
-    })._start ?? null;
+    let cur = firstYjsTextItem(node);
     let offset = 0;
     while (cur) {
       if (!cur.deleted && cur.countable) {
@@ -361,7 +366,7 @@ function exciseYjsItemsByRelativeIdentity(
         }
         offset += cur.length;
       }
-      cur = (cur.right as typeof cur) ?? null;
+      cur = cur.right;
     }
     for (let i = spans.length - 1; i >= 0; i -= 1) {
       const span = spans[i]!;
@@ -491,6 +496,113 @@ function resolveIncomingRevokedAnchors(
     }
   }
   return matches;
+}
+
+interface SavedPreSyncTextRange {
+  readonly client: number;
+  readonly startClock: number;
+  readonly endClock: number;
+  readonly str: string;
+}
+
+interface PreSyncFragmentSnapshot {
+  readonly markdown: string;
+  readonly nodes: readonly Y.XmlText[];
+  readonly rangesByNode: ReadonlyMap<Y.XmlText, readonly SavedPreSyncTextRange[]>;
+}
+
+function capturePreSyncFragmentSnapshot(fragment: Y.XmlFragment): PreSyncFragmentSnapshot {
+  const nodes: Y.XmlText[] = [];
+  collectYjsXmlTextNodes(fragment, nodes);
+  const rangesByNode = new Map<Y.XmlText, SavedPreSyncTextRange[]>();
+  for (const node of nodes) {
+    const ranges: SavedPreSyncTextRange[] = [];
+    let cur = firstYjsTextItem(node);
+    while (cur) {
+      if (!cur.deleted && cur.countable && typeof cur.content?.str === "string" && cur.length > 0) {
+        ranges.push({
+          client: cur.id.client,
+          startClock: cur.id.clock,
+          endClock: cur.id.clock + cur.length - 1,
+          str: cur.content.str,
+        });
+      }
+      cur = cur.right;
+    }
+    rangesByNode.set(node, ranges);
+  }
+  return {
+    markdown: readShardFragment(fragment),
+    nodes,
+    rangesByNode,
+  };
+}
+
+function lookupSavedDeletedSlice(
+  ranges: readonly SavedPreSyncTextRange[],
+  client: number,
+  clock: number,
+  length: number,
+): string | null {
+  for (const r of ranges) {
+    if (r.client !== client) continue;
+    if (clock >= r.startClock && clock + length - 1 <= r.endClock) {
+      return r.str.slice(clock - r.startClock, clock - r.startClock + length);
+    }
+  }
+  return null;
+}
+
+/**
+ * Restores any pre-existing content deleted by a revoked recovery replacement (both
+ * in-place `Y.XmlText` delete+insert AND `y-prosemirror` paragraph-level `replaceWith`!)
+ * while preserving any legitimate concurrent edits that arrived in the same batch (#149).
+ */
+function restorePreExistingContentDeletedByRevokedOp(
+  fragment: Y.XmlFragment,
+  snapshot: PreSyncFragmentSnapshot,
+): boolean {
+  const liveNodesAfter: Y.XmlText[] = [];
+  collectYjsXmlTextNodes(fragment, liveNodesAfter);
+  const liveNodeSet = new Set<Y.XmlText>(liveNodesAfter);
+  const droppedWholeNodes = snapshot.nodes.some((n) => !liveNodeSet.has(n));
+  if (droppedWholeNodes) {
+    if (snapshot.markdown.length === 0) return false;
+    const afterExciseMd = readShardFragment(fragment);
+    if (afterExciseMd === snapshot.markdown) return false;
+    const restoredMd = afterExciseMd.trim().length === 0
+      ? snapshot.markdown
+      : `${snapshot.markdown}${afterExciseMd}`;
+    // Caller is already inside `doc.transact(..., ORIGIN_EXTERNAL)`, so rebuild fragment in place.
+    writeShardFragment(fragment, restoredMd, ORIGIN_EXTERNAL);
+    return true;
+  }
+
+  let restoredAny = false;
+  for (const node of snapshot.nodes) {
+    const savedRanges = snapshot.rangesByNode.get(node);
+    if (!savedRanges || savedRanges.length === 0) continue;
+    const insertions: Array<{ readonly offset: number; readonly str: string }> = [];
+    let cur = firstYjsTextItem(node);
+    let offset = 0;
+    while (cur) {
+      if (cur.deleted) {
+        const deletedStr = lookupSavedDeletedSlice(savedRanges, cur.id.client, cur.id.clock, cur.length);
+        if (deletedStr && deletedStr.length > 0) {
+          insertions.push({ offset, str: deletedStr });
+        }
+      } else if (cur.countable) {
+        offset += cur.length;
+      }
+      cur = cur.right;
+    }
+    for (let i = insertions.length - 1; i >= 0; i -= 1) {
+      const ins = insertions[i]!;
+      node.insert(ins.offset, ins.str);
+      restoredAny = true;
+    }
+  }
+  return restoredAny;
 }
 
 function toUint8Array(raw: unknown): Uint8Array | null {
@@ -1373,6 +1485,10 @@ export class ChannelBlockSession {
     const bufferForRevocationFilter =
       isWriteUpdate
       && (this.revokedYjsRecoveryOpIds.size > 0 || this.pendingRevokedAnchorCandidates.size > 0);
+    const preSyncSnapshot =
+      bufferForRevocationFilter && this.fragment
+        ? capturePreSyncFragmentSnapshot(this.fragment)
+        : null;
     const capturedUpdates: Array<{ readonly update: Uint8Array; readonly origin: unknown }> = [];
     if (bufferForRevocationFilter) {
       this.bufferedBroadcastUpdates = capturedUpdates;
@@ -1384,9 +1500,10 @@ export class ChannelBlockSession {
         this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
       }
 
-      // #134-1 + #137 + #143: Inspect ALL candidates that actually became integrated into `doc`
-      // during this step (whether from this frame OR unlocked out-of-order from `pendingStructs`),
-      // and excise any revoked recovery-op text BEFORE broadcasting to sibling windows!
+      // #134-1 + #137 + #143 + #146 + #149: Inspect ALL candidates that actually became integrated
+      // into `doc` during this step (whether from this frame OR unlocked out-of-order from
+      // `pendingStructs`), excise revoked recovery-op characters by CRDT identity, AND restore any
+      // pre-existing text deleted by a revoked whole-doc/selection replacement BEFORE broadcasting!
       if (this.pendingRevokedAnchorCandidates.size > 0 && this.fragment) {
         const svAfter = Y.decodeStateVector(Y.encodeStateVector(doc));
         const newlyIntegrated: DecodedRecoveryAnchorCandidate[] = [];
@@ -1427,6 +1544,9 @@ export class ChannelBlockSession {
                 // Invalid relative anchor — still reinforce tombstone below.
               }
               map.set(anchor.opId, { revoked: true });
+            }
+            if (preSyncSnapshot) {
+              restorePreExistingContentDeletedByRevokedOp(frag, preSyncSnapshot);
             }
           }, ORIGIN_EXTERNAL);
         }
