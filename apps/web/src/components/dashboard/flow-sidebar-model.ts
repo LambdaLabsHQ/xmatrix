@@ -24,6 +24,12 @@ export interface UnifiedDesktopFlowOrderInput {
 export interface UnifiedDesktopFlowOrderResult {
   readonly orderedChannels: readonly ChannelSnapshot[];
   readonly waitingChannels: readonly ChannelSnapshot[];
+  /**
+   * Channel ID of the last pinned Flow in the pinned band when unpinned Flows
+   * follow below it, so the unified list can draw an inset hairline boundary
+   * between pinned Flows and the recency stream without extra virtual items.
+   */
+  readonly lastPinnedBoundaryChannelId: string | null;
 }
 
 export interface FlowSidebarPartitionInput {
@@ -92,7 +98,7 @@ export function orderUnifiedDesktopFlowChannels(
   } = input;
 
   if (channels.length === 0) {
-    return { orderedChannels: [], waitingChannels: [] };
+    return { orderedChannels: [], waitingChannels: [], lastPinnedBoundaryChannelId: null };
   }
 
   const byRecency = channels
@@ -128,9 +134,15 @@ export function orderUnifiedDesktopFlowChannels(
     rest.push(channel);
   }
 
+  const lastPinnedBoundaryChannelId =
+    pinned.length > 0 && rest.length > 0
+      ? pinned[pinned.length - 1]!.id
+      : null;
+
   return {
     orderedChannels: [...topNeedsYou, ...pinned, ...rest],
     waitingChannels,
+    lastPinnedBoundaryChannelId,
   };
 }
 

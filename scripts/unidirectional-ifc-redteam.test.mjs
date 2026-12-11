@@ -2075,13 +2075,15 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     runFormattedRecovery("ch1:blk-fmt-untouched", "**abc**de", "**abc**de", "**aXbc**Yde", "**aXbc**Yde");
     runFormattedRecovery("ch1:blk-fmt-concurrent", "**abc**de", "**abc**deZ", "**aXbc**Yde", "**aXbc**YdeZ");
 
-    // (f) Codex #115-2 guard: workspace-message-row.tsx MUST NEVER seed LiveBlockEditor from streaming blockStreamView.
+    // (f) Codex #115-2 / #3097 guard: workspace-message-row.tsx MUST NEVER open or seed
+    // LiveBlockEditor from an actively streaming AI block preview.
     const msgRowSrc = fs.readFileSync(
       path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
       "utf8",
     );
     assert.ok(
-      msgRowSrc.includes("const persistedStreamView = blockStreamView && !blockStreamView.streaming ? blockStreamView : undefined;"),
+      msgRowSrc.includes("if (!message.messageId || isActivelyStreaming) return;")
+        && msgRowSrc.includes("const authoritativePersistedBody = persistedStreamOverlayBody;"),
       "workspace-message-row edit entrypoints must exclude unclosed streaming AI previews",
     );
   } finally {
