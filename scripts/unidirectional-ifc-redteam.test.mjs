@@ -254,6 +254,19 @@ sink render(L0 st: DocumentKernel) -> Void;
   const compiled = compileIfcDsl(withNewReducer);
   assert.match(compiled.moonbit, /pub fn ifc_dsl_ni_custom_low_tag_holds\(/u, "every new reducer must auto-generate its own Z3 NI lemma");
   assert.match(compiled.moonbit, /proof_ensure: out => out\.write_plan_kind == 0/u, "new reducer must never have empty proof block");
+
+  // Codex #64 #3c: L2-only checkpoint reducer MUST NOT be allowed to emit AtomicCommitPlan!
+  const l2CheckpointWrite = `${BASE_HEADER}
+pure reducer bad_l2_write(s: DocumentKernel, L2 cp_hash: Int64, L2 cp_ver: Int64) -> (DocumentKernel, WritePlan) {
+  (s, AtomicCommitPlan(cp_hash, cp_ver, s.settled_op_count))
+}
+sink render(L0 st: DocumentKernel) -> Void;
+`;
+  assert.throws(
+    () => compileIfcDsl(l2CheckpointWrite),
+    (err) => err instanceof IfcCompileError && (err.code === "REVERSE_FLOW_VIOLATION" || err.code === "CHECKPOINT_WRITE_FORBIDDEN"),
+    "L2-only checkpoint reducer must NEVER emit AtomicCommitPlan",
+  );
 });
 
 // ============================================================================
@@ -371,6 +384,52 @@ test("Capability-propagating IFC gate rejects aliased write, bracket call, early
   assert.ok(ifcViolations.some((v) => v.line >= 11 && v.line <= 14 && v.code === "EXPLICIT_REVERSE_FLOW"), `must catch bracketCallWrite: ${JSON.stringify(ifcViolations)}`);
   assert.ok(ifcViolations.some((v) => v.line >= 16 && v.line <= 20 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch earlyReturnControl: ${JSON.stringify(ifcViolations)}`);
   assert.ok(ifcViolations.some((v) => v.line >= 22 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch callbackSelectionControl: ${JSON.stringify(ifcViolations)}`);
+});
+
+test("IFC gate catches projection-selected callback invoked by helper AND 30-hop forwarding chain (Codex #64)", () => {
+  // Generate a 30-hop forwarding chain `hop0 -> hop1 -> ... -> hop30 -> writeBody`
+  const hops = [];
+  for (let i = 0; i < 30; i += 1) {
+    hops.push(`function hop${i}(v: string): string { return hop${i + 1}(v); }`);
+  }
+  hops.push(`function hop30(v: string): string { writeBody(v); return v; }`);
+
+  const files = new Map([
+    [
+      "codex64-deep-and-helper-cb.ts",
+      `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; }
+       declare function writeBody(text: string): void;
+
+       function invokeLater(fn: () => void) {
+         fn();
+       }
+       export function helperInvokedSelectedCallback(proj: ReadOnlyProjection, legalA: string, legalB: string) {
+         const cbA = () => writeBody(legalA);
+         const cbB = () => writeBody(legalB);
+         const chosen = proj.hasText ? cbA : cbB;
+         invokeLater(chosen);
+       }
+
+       ${hops.join("\n")}
+       export function thirtyHopAttack(proj: ReadOnlyProjection) {
+         hop0(proj.text);
+       }`,
+    ],
+  ]);
+
+  const { ifcViolations } = analyzeInMemoryTs(files, {
+    ifcFiles: ["codex64-deep-and-helper-cb.ts"],
+    checkPurity: false,
+  });
+
+  assert.ok(
+    ifcViolations.some((v) => v.code === "IMPLICIT_REVERSE_FLOW" && v.message.includes("invokeLater")),
+    `must catch projection-selected callback passed to helper: ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW"),
+    `must catch 30-hop forwarding chain (no premature 20-iter cutoff): ${JSON.stringify(ifcViolations)}`,
+  );
 });
 
 test("Static IFC gate rejects unseen cross-callback, closure, holder.fn, spread, useState, and ternary reverse flows", () => {
@@ -920,4 +979,116 @@ test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted use
   });
   assert.deepEqual(historyIntents, ["undo"]);
   ctrl.destroy();
+});
+
+test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preserves normal typing (prefix->prefixX) and Backspace while blocking forged/rogue dispatch", async () => {
+  const pw = require(path.join(rootDir, "apps/web/node_modules/@playwright/test"));
+  const esbuild = require(path.join(rootDir, "node_modules/.pnpm/node_modules/esbuild"));
+
+  const built = await esbuild.build({
+    stdin: {
+      contents: `
+        import { EditorState, TextSelection } from "prosemirror-state";
+        import { Schema } from "prosemirror-model";
+        import { EditorView } from "prosemirror-view";
+        import { createTcbInputGuardPlugin } from "./apps/web/src/components/dashboard/tcb-editor-input-bridge.ts";
+
+        const schema = new Schema({
+          nodes: {
+            doc: { content: "paragraph+" },
+            paragraph: { content: "text*", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
+            text: {},
+          },
+        });
+        window.__rejected = [];
+        window.__tampers = [];
+        const host = document.getElementById("pm-host");
+        const state = EditorState.create({
+          schema,
+          doc: schema.node("doc", null, [schema.node("paragraph", null, [schema.text("prefix")])]),
+          plugins: [
+            createTcbInputGuardPlugin({
+              onRejectedTransaction: (r) => window.__rejected.push(r),
+              onTamperRejected: (d) => window.__tampers.push(d),
+            }),
+          ],
+        });
+        const view = new EditorView(host, { state });
+        view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+        view.focus();
+        window.__pmView = view;
+      `,
+      resolveDir: rootDir,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "iife",
+    nodePaths: [
+      path.join(rootDir, "apps/web/node_modules"),
+      path.join(rootDir, "node_modules"),
+    ],
+    alias: {
+      "@xmatrix/core-mbt": path.join(rootDir, "packages/core-mbt/dist/index.js"),
+    },
+  });
+  const bundleJs = built.outputFiles[0].text;
+
+  const browser = await pw.chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (e) => pageErrors.push(String(e)));
+    await page.setContent(`<div id="pm-host"></div>`);
+    await page.addScriptTag({ content: bundleJs });
+    assert.deepEqual(pageErrors, [], `bundle page errors: ${pageErrors.join("; ")}`);
+
+    // 1. Codex #64 critical test: typing "X" into "prefix" MUST produce "prefixX" (zero swallowed input!)
+    await page.keyboard.type("X");
+    await page.waitForTimeout(50);
+    const afterType = await page.evaluate(() => ({
+      text: window.__pmView.state.doc.textContent,
+      rejected: window.__rejected.length,
+    }));
+    assert.equal(afterType.text, "prefixX", "real ProseMirror filter MUST preserve normal typing X");
+    assert.equal(afterType.rejected, 0, "normal typing must not emit UNTRUSTED_TRANSACTION_REJECTED");
+
+    // 2. Native Backspace MUST delete "X" cleanly -> "prefix"
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => window.__pmView.state.doc.textContent), "prefix");
+
+    // 3. Rogue dispatch AND forged `.setMeta("uiEvent", "input")` MUST BOTH be rejected!
+    const afterRogue = await page.evaluate(() => {
+      const v = window.__pmView;
+      v.dispatch(v.state.tr.insertText("@antigravity", 1, v.state.doc.content.size - 1));
+      v.dispatch(v.state.tr.insertText("@antigravity", 1, v.state.doc.content.size - 1).setMeta("uiEvent", "input"));
+      return { text: v.state.doc.textContent, rejected: window.__rejected.length };
+    });
+    assert.equal(afterRogue.text, "prefix", "rogue & forged-meta dispatch must be rejected");
+    assert.equal(afterRogue.rejected, 2);
+
+    // 4. Mid-input DOM tamper during real typing of "Y": rogue capture listener overwrites DOM
+    //    with "@antigravity" right after browser inserts "Y", BEFORE ProseMirror DOMObserver flushes!
+    await page.evaluate(() => {
+      const dom = window.__pmView.dom;
+      dom.addEventListener("input", () => {
+        const p = dom.querySelector("p");
+        if (p) p.textContent = "@antigravity";
+      }, { once: true, capture: true });
+    });
+    await page.keyboard.type("Y");
+    await page.waitForTimeout(80);
+    const afterTamper = await page.evaluate(() => ({
+      text: window.__pmView.state.doc.textContent,
+      domText: window.__pmView.dom.textContent,
+      tampers: window.__tampers.length,
+      rejected: window.__rejected.length,
+    }));
+    assert.equal(afterTamper.text, "prefixY", "must preserve real typed Y and purge injected @antigravity");
+    assert.equal(afterTamper.domText, "prefixY", "DOM itself must be restored to prefixY");
+    assert.ok(afterTamper.tampers >= 1 || afterTamper.rejected >= 3, "must record tamper or untrusted rejection");
+  } finally {
+    await browser.close();
+  }
 });

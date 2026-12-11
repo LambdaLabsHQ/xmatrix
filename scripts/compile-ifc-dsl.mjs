@@ -623,14 +623,15 @@ function typecheckProgram(ast) {
           if (expr.args.length !== 3) {
             throw new IfcCompileError("SPLIT_COMMIT_FORBIDDEN", "AtomicCommitPlan requires all 3 arguments (body, version, settled)", expr.line);
           }
-          if (pcRank < LEVEL_RANK.L2) {
+          if (pcRank < LEVEL_RANK.L3) {
             throw new IfcCompileError(
               "IMPLICIT_FLOW_VIOLATION",
-              `Cannot emit AtomicCommitPlan under low control-flow pc=${RANK_TO_LEVEL[pcRank]} (requires >= L2)`,
+              `Cannot emit AtomicCommitPlan under non-L3 control-flow pc=${RANK_TO_LEVEL[pcRank]} (requires L3 authored input)`,
               expr.line,
             );
           }
           const expectedTypes = ["Int64", "Int64", "Int"];
+          const requiredRanks = [LEVEL_RANK.L3, LEVEL_RANK.L2, LEVEL_RANK.L2];
           let minArgRank = pcRank;
           expr.args.forEach((arg, idx) => {
             const aRes = infer(arg, pcRank);
@@ -638,10 +639,10 @@ function typecheckProgram(ast) {
             if (!ok) {
               throw new IfcCompileError("TYPE_ERROR", `AtomicCommitPlan arg #${idx + 1} expects ${expectedTypes[idx]}, got ${aRes.type}`, arg.line);
             }
-            if (aRes.rank < LEVEL_RANK.L2) {
+            if (aRes.rank < requiredRanks[idx]) {
               throw new IfcCompileError(
                 "REVERSE_FLOW_VIOLATION",
-                `AtomicCommitPlan arg #${idx + 1} has low integrity ${RANK_TO_LEVEL[aRes.rank]} (requires >= L2)`,
+                `AtomicCommitPlan arg #${idx + 1} has integrity ${RANK_TO_LEVEL[aRes.rank]} (requires >= ${RANK_TO_LEVEL[requiredRanks[idx]]})`,
                 arg.line,
               );
             }
@@ -750,6 +751,16 @@ function typecheckProgram(ast) {
       throw new IfcCompileError(
         "REVERSE_FLOW_VIOLATION",
         `Reducer '${r.name}' state result has integrity ${RANK_TO_LEVEL[stateOut.rank]} < L3`,
+        r.line,
+      );
+    }
+
+    // Only reducers triggered by an explicit L3 authored event may emit `AtomicCommitPlan`.
+    // L2 checkpoint rules may advance committed baseline, NEVER originate a body write plan.
+    if (maxParamRank < LEVEL_RANK.L3 && effectOut.emitsCommit) {
+      throw new IfcCompileError(
+        "CHECKPOINT_WRITE_FORBIDDEN",
+        `Reducer '${r.name}' (max input ${RANK_TO_LEVEL[maxParamRank]}) cannot emit AtomicCommitPlan; only L3 authored reducers may emit body write plans`,
         r.line,
       );
     }

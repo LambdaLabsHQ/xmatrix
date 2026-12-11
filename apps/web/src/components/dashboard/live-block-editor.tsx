@@ -3542,14 +3542,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       get value() {
         return view.isDestroyed ? "" : editableMarkdownOf(view.state.doc);
       },
-      set value(next: string) {
-        if (view.isDestroyed) return;
-        const cur = editableMarkdownOf(view.state.doc);
-        if (cur === next) return;
-        const doc = buildInitialDoc(next);
-        const tr = sealKernelTransaction(view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content));
-        tr.setMeta("liveBlockExternal", true);
-        view.dispatch(tr);
+      set value(_next: string) {
+        // Unidirectional TCB boundary: whole-body string assignment via `ComposerField.value = ...`
+        // is fail-closed and never dispatches an unverified ProseMirror overwrite.
       },
       get selectionStart() {
         if (view.isDestroyed) return 0;
@@ -3637,13 +3632,26 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
-      readAuthoritativeText: () => (view.isDestroyed ? "" : view.dom.textContent ?? ""),
-      applyTrustedInsert: () => {},
+      readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
+      applyTrustedInsert: (from, to, text) => {
+        if (view.isDestroyed || text.length === 0) return;
+        // Only apply if ProseMirror has not already absorbed the exact edit from native input.
+        const docText = view.state.doc.textContent;
+        const expectedSlice = docText.slice(from, from + text.length);
+        if (expectedSlice === text) return;
+        const pmFrom = Math.max(1, Math.min(from + 1, view.state.doc.content.size));
+        const pmTo = Math.max(pmFrom, Math.min(to + 1, view.state.doc.content.size));
+        view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, pmFrom, pmTo)));
+      },
       applyHistoryIntent: (dir) => {
         if (dir === "undo") runUndo();
         else runRedo();
       },
-      reconcileDomFromAuthoritative: () => {},
+      reconcileDomFromAuthoritative: () => {
+        if (view.isDestroyed) return;
+        // Force ProseMirror to re-sync DOM from authoritative `view.state.doc` without altering doc state.
+        view.updateState(view.state);
+      },
       onImeEffect: (effect) => {
         if (effect.kind === "emit_authored_insert" && !view.isDestroyed) {
           scheduleAutoCommit();
@@ -3828,9 +3836,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         !blurredBeforeUnmount
         && (imeGuard.isComposing() || (!view.isDestroyed && view.composing));
       if (!view.isDestroyed && !activeImeComposing) {
-        // Synchronously read any pending ProseMirror `DOMObserver` mutations (e.g.
-        // voice-dictation / `compositionend` text written before the 20ms settle timer)
-        // so `currentMarkdown()` and `ySyncPlugin` capture the finalized text before destroy.
+        // Verify pending DOM batch against the captured trusted `beforeinput` envelope
+        // before reading `DOMObserver`, purging any untrusted DOM tamper while preserving
+        // finalized trusted user edits.
+        tcbDomEnvelope?.verifyDomBatchOrRecover(view.dom.textContent ?? "");
         flushViewDomObserver(view);
       }
       const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();

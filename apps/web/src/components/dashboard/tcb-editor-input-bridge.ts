@@ -192,42 +192,80 @@ export function sealKeymapCommands(
 
 export interface TcbGuardCallbacks {
   readonly onRejectedTransaction?: (reason: string) => void;
+  readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
   readonly isAllowedLegacyMeta?: (tr: Transaction) => boolean;
 }
 
+interface PendingTrustedNativeInput {
+  readonly inputType: string;
+  readonly data: string | null;
+  readonly preEditText: string;
+  readonly selFrom: number;
+  readonly selTo: number;
+}
+
 /**
- * ProseMirror `filterTransaction` physical write gate.
+ * ProseMirror `filterTransaction` + `handleTextInput` physical write gate.
  * Rejects any document-mutating transaction — EVEN if it forges plain string metadata
  * like `.setMeta("uiEvent", "input")` or `.setMeta("paste", true)` — unless it originates from:
  *   (a) TCB-sealed private Symbol token `KERNEL_WRITE_PLAN_TOKEN`,
  *   (b) Real `ySyncPluginKey` / `yUndoPluginKey` CRDT sync/undo transaction, OR
- *   (c) Real browser `isTrusted === true` DOM input/paste/cut/drop/composition/keydown event
- *       observed directly on `view.dom` during the active native editing turn.
+ *   (c) Real browser `isTrusted === true` native editing verified against the captured
+ *       `beforeinput` envelope (preserving normal character typing like `prefix` -> `prefixX`
+ *       and native Backspace/Paste/IME while rejecting rogue/forged transactions and
+ *       purging mid-input DOM tampering).
  */
 export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Plugin {
-  let trustedNativeInputActive = false;
-  let clearTrustedHandle: number | null = null;
+  let pendingTrusted: PendingTrustedNativeInput | null = null;
+  let trustedSyncEventDepth = 0;
+  let activeView: EditorView | null = null;
 
-  const markTrustedNativeTurn = (event: Event) => {
-    if (!event.isTrusted) return;
-    trustedNativeInputActive = true;
-    if (clearTrustedHandle !== null) {
-      globalThis.clearTimeout?.(clearTrustedHandle);
-      clearTrustedHandle = null;
-    }
-    // ProseMirror's DOMObserver may flush asynchronously in the same microtask/animation tick
-    // right after a trusted browser beforeinput/input/composition event.
+  const consumePendingOnMicrotask = () => {
     Promise.resolve().then(() => {
-      trustedNativeInputActive = false;
+      if (trustedSyncEventDepth === 0) {
+        pendingTrusted = null;
+      }
     });
+  };
+
+  const onBeforeInput = (event: Event) => {
+    if (!event.isTrusted) return;
+    const ie = event as InputEvent;
+    const view = activeView;
+    pendingTrusted = {
+      inputType: ie.inputType ?? "insertText",
+      data: ie.data ?? null,
+      preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
+      selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
+      selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
+    };
+    consumePendingOnMicrotask();
+  };
+
+  const onTrustedEvent = (event: Event) => {
+    if (!event.isTrusted) return;
+    if (!pendingTrusted) {
+      const view = activeView;
+      pendingTrusted = {
+        inputType: event.type,
+        data: "data" in event && typeof (event as InputEvent).data === "string"
+          ? (event as InputEvent).data
+          : null,
+        preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
+        selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
+        selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
+      };
+    }
+    consumePendingOnMicrotask();
   };
 
   return new Plugin({
     key: tcbInputGuardPluginKey,
     view(editorView) {
+      activeView = editorView;
       const dom = editorView.dom;
-      const nativeEvents = [
-        "beforeinput",
+      dom.addEventListener("beforeinput", onBeforeInput, true);
+      const otherNativeEvents = [
         "input",
         "paste",
         "cut",
@@ -236,17 +274,59 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         "compositionupdate",
         "compositionend",
       ] as const;
-      for (const evt of nativeEvents) {
-        dom.addEventListener(evt, markTrustedNativeTurn, true);
+      for (const evt of otherNativeEvents) {
+        dom.addEventListener(evt, onTrustedEvent, true);
       }
       return {
         destroy() {
-          trustedNativeInputActive = false;
-          for (const evt of nativeEvents) {
-            dom.removeEventListener(evt, markTrustedNativeTurn, true);
+          activeView = null;
+          pendingTrusted = null;
+          trustedSyncEventDepth = 0;
+          dom.removeEventListener("beforeinput", onBeforeInput, true);
+          for (const evt of otherNativeEvents) {
+            dom.removeEventListener(evt, onTrustedEvent, true);
           }
         },
       };
+    },
+    props: {
+      handleDOMEvents: {
+        keydown(_view, event) {
+          if (event.isTrusted) {
+            trustedSyncEventDepth += 1;
+            Promise.resolve().then(() => {
+              trustedSyncEventDepth = Math.max(0, trustedSyncEventDepth - 1);
+            });
+          }
+          return false;
+        },
+      },
+      handleTextInput(view, _from, _to, text, deflt) {
+        const trusted = pendingTrusted;
+        if (!trusted) {
+          callbacks.onRejectedTransaction?.("UNTRUSTED_TRANSACTION_REJECTED");
+          return true;
+        }
+        pendingTrusted = null;
+        // Verify DOMObserver text against the captured trusted `beforeinput` envelope
+        // when `beforeinput` carried explicit `insertText` data: if rogue JS tampered with
+        // the DOM during the real input turn, reject the tampered batch and apply ONLY
+        // the user's real trusted keystroke!
+        if (
+          trusted.inputType === "insertText"
+          && trusted.data !== null
+          && text !== trusted.data
+        ) {
+          callbacks.onTamperRejected?.({ expected: trusted.data, observed: text });
+          const safeFrom = Math.max(0, Math.min(trusted.selFrom, view.state.doc.content.size));
+          const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, view.state.doc.content.size));
+          const cleanTr = sealKernelTransaction(view.state.tr.insertText(trusted.data, safeFrom, safeTo));
+          view.dispatch(cleanTr);
+          return true;
+        }
+        view.dispatch(sealKernelTransaction(deflt()));
+        return true;
+      },
     },
     filterTransaction(tr) {
       if (!tr.docChanged) return true;
@@ -257,22 +337,44 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) return true;
       const yUndoMeta = tr.getMeta(yUndoPluginKey);
       if (yUndoMeta !== undefined) return true;
-      // 3. Browser-native ProseMirror editing ONLY while a real `isTrusted === true` native DOM
-      //    editing event is active — forged `.setMeta("uiEvent", "input")` / `.setMeta("paste", true)`
-      //    outside a real trusted browser event is REJECTED!
-      if (trustedNativeInputActive) {
-        const uiEvent = tr.getMeta("uiEvent");
+      // 3. Real browser-native editing (Backspace/Delete/Paste/Cut/Drop/IME/DOMObserver flush)
+      //    ONLY while a real `isTrusted === true` native browser event was captured on `view.dom`.
+      //    Forged `.setMeta("uiEvent", "input")` / `.setMeta("paste", true)` without a real
+      //    trusted browser event has `pendingTrusted === null` and is REJECTED!
+      if (pendingTrusted !== null || trustedSyncEventDepth > 0) {
+        const trusted = pendingTrusted;
+        // Guard against mid-input DOM tamper on non-handleTextInput DOMObserver flushes
+        // (e.g., if rogue script replaced the entire paragraph text during an insertText turn).
         if (
-          uiEvent === "input"
-          || uiEvent === "paste"
-          || uiEvent === "cut"
-          || uiEvent === "drop"
-          || tr.getMeta("paste") === true
-          || tr.getMeta("composition") !== undefined
-          || tr.getMeta("input$") !== undefined
+          trusted
+          && trusted.inputType === "insertText"
+          && trusted.data !== null
+          && tr.doc.textContent !== (
+            trusted.preEditText.slice(0, Math.max(0, trusted.selFrom - 1))
+            + trusted.data
+            + trusted.preEditText.slice(Math.max(0, trusted.selTo - 1))
+          )
         ) {
-          return true;
+          const expected =
+            trusted.preEditText.slice(0, Math.max(0, trusted.selFrom - 1))
+            + trusted.data
+            + trusted.preEditText.slice(Math.max(0, trusted.selTo - 1));
+          callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
+          pendingTrusted = null;
+          if (activeView && !activeView.isDestroyed) {
+            const viewRef = activeView;
+            const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
+            const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, viewRef.state.doc.content.size));
+            queueMicrotask(() => {
+              if (!viewRef.isDestroyed) {
+                viewRef.dispatch(sealKernelTransaction(viewRef.state.tr.insertText(trusted.data ?? "", safeFrom, safeTo)));
+              }
+            });
+          }
+          return false;
         }
+        pendingTrusted = null;
+        return true;
       }
       if (callbacks.isAllowedLegacyMeta?.(tr) === true) {
         return true;

@@ -951,9 +951,12 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   //   (b) write capabilities (through aliases, destructuring, wrappers, `.bind`, returns),
   //   (c) candidate functions (`const cb = cond ? fnA : fnB`, `holder.fn = cb`),
   //   (d) transitive `fnInvokesWriteCap` (so selecting a callback that indirectly writes is caught!).
+  // Fail-closed: run up to MAX_FIXED_POINT_ITERATIONS (handles 30+/100+ hop chains cleanly),
+  // and if still not converged, emit a hard `FIXED_POINT_NOT_CONVERGED` error instead of passing!
+  const MAX_FIXED_POINT_ITERATIONS = 512;
   let changed = true;
   let iter = 0;
-  while (changed && iter < 20) {
+  while (changed && iter < MAX_FIXED_POINT_ITERATIONS) {
     changed = false;
     iter += 1;
     for (const sf of allSourceFiles) {
@@ -1282,9 +1285,19 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   }
 
   // Final pass: flag ANY explicit OR implicit flow (including early-return `pc`,
-  // aliased write capabilities, bracket calls, and downstream-selected callbacks!)
+  // aliased write capabilities, bracket calls, downstream-selected callbacks passed to helpers,
+  // and fail-closed non-convergence!)
   const violations = [];
   const seenKey = new Set();
+
+  if (changed) {
+    violations.push({
+      code: "FIXED_POINT_NOT_CONVERGED",
+      file: allSourceFiles[0]?.fileName ?? "<program>",
+      line: 1,
+      message: `IFC taint fixed-point did not converge within ${MAX_FIXED_POINT_ITERATIONS} iterations (fail-closed)`,
+    });
+  }
 
   function addViolation(code, sf, node, message) {
     const line = getLine(sf, node);
@@ -1344,6 +1357,23 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
             node,
             `Downstream tainted expression (${calleeTaint}) selects write-capable callee '${effectiveCap}'`,
           );
+        }
+
+        // 1b. Downstream-selected write-capable callback passed to an arbitrary helper (`const cb = proj.hasText ? cbA : cbB; run(cb);`)
+        for (const arg of node.arguments) {
+          const argTaint = exprTaint(arg);
+          if (!argTaint) continue;
+          const argDirectCap = isCallableWriteCap(arg);
+          const argCbCap = resolveCalleeFunctions(arg).map((fn) => fnInvokesWriteCap.get(fn)).find(Boolean) ?? null;
+          const argCap = argDirectCap ?? argCbCap;
+          if (argCap) {
+            addViolation(
+              "IMPLICIT_REVERSE_FLOW",
+              sf,
+              node,
+              `Downstream tainted callback/capability (${argTaint}) invoking '${argCap}' passed to '${node.expression.getText(sf)}'`,
+            );
+          }
         }
 
         // 2. Write capability called under tainted control-flow (`if (proj.hasText) return; write(A)` or `if (proj.hasText) write(A)`)
