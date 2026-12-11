@@ -182,7 +182,15 @@ successful build it prunes webpack `*.pack.old` backups, then LRU-trims numbered
 saw warm jobs nuclear-drop the cache and leave every later PR on a stale
 `next-cache-*` seed); only a tree that still cannot fit is dropped.
 `ci-cache-warm.yml` fails the product warm when that directory is missing so an
-empty Actions save cannot silently abandon the last good seed. `apps/web/next.config.ts`
+empty Actions save cannot silently abandon the last good seed, and both
+`ci.yml` and `ci-cache-warm.yml` share `.github/actions/next-build-cache-save`
+(`scripts/next-build-cache.mjs check-save` via `XMATRIX_NEXT_CACHE_REPORT_PATH`):
+`main` skips redundant uploads on `FULL TURBO` hits where webpack packs did not
+change, while pull requests save their incremental `next-cache-<lockfile>-<sha>`
+only when a dirty compile crosses the wall-time threshold (38s), so multi-push
+PRs that touch shared packages or heavy components reuse their own warm webpack
+packs instead of recompiling the entire PR diff against `main` while small leaf
+PRs skip the upload. `apps/web/next.config.ts`
 explicitly enables `experimental.webpackBuildWorker`, `parallelServerCompiles`,
 and `parallelServerBuildTraces` (Next 15 otherwise disables build workers when a
 custom `webpack()` hook is present) and bounds Webpack filesystem cache

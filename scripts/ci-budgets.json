@@ -16,7 +16,7 @@
   "hubShardSkewSec": 25,
   "queueP90NoticeSec": 180,
   "fastTier": {
-    "withoutHubActiveP50Sec": 110,
+    "withoutHubActiveP50Sec": 100,
     "withHubActiveP50Sec": 125,
     "jobsP50Sec": {
       "node-tests": 70,

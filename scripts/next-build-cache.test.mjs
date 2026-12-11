@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
+  DEFAULT_PR_SAVE_MIN_ELAPSED_MS,
   discardIncompatibleNextBuildCache,
   lockfileFingerprint,
   nextBuildCacheDir,
+  nextBuildCacheFingerprint,
   runWithNextBuildCache,
+  shouldSaveNextBuildCache,
   trimNextBuildCacheToBudget,
   writeNextBuildCacheLockfileMarker,
 } from "./next-build-cache.mjs";
+
+const NEXT_BUILD_CACHE_SCRIPT = fileURLToPath(new URL("./next-build-cache.mjs", import.meta.url));
 
 function layout() {
   const root = mkdtempSync(path.join(os.tmpdir(), "xmatrix-next-cache-"));
@@ -219,4 +226,157 @@ test("a successful save stamps the current lockfile fingerprint onto the carried
     discardIncompatibleNextBuildCache(cacheDir, { expectedFingerprint: fingerprint }),
     false,
   );
+});
+
+test("nextBuildCacheFingerprint ignores the lockfile stamp and detects pack mutations", () => {
+  const { cacheDir } = layout();
+  assert.equal(nextBuildCacheFingerprint(cacheDir), "empty");
+  seedClientPacks(cacheDir, { "index.pack": "v1" });
+  const initial = nextBuildCacheFingerprint(cacheDir);
+  assert.notEqual(initial, "empty");
+  writeNextBuildCacheLockfileMarker(cacheDir, { fingerprint: "lock-a" });
+  assert.equal(nextBuildCacheFingerprint(cacheDir), initial, "lockfile marker must not look dirty");
+  seedClientPacks(cacheDir, { "0.pack": "delta-pack" });
+  assert.notEqual(nextBuildCacheFingerprint(cacheDir), initial);
+});
+
+test("shouldSaveNextBuildCache skips Turbo hits and fast PR builds while saving divergent PR compiles", () => {
+  assert.equal(
+    shouldSaveNextBuildCache({ isMain: true, cacheHit: true, cacheExists: true, dirty: true }).shouldSave,
+    false,
+  );
+  assert.equal(
+    shouldSaveNextBuildCache({ isMain: true, cacheHit: false, cacheExists: false, dirty: true }).shouldSave,
+    false,
+  );
+  assert.equal(
+    shouldSaveNextBuildCache({
+      isMain: false,
+      matchedSameLockfile: false,
+      cacheExists: true,
+      dirty: false,
+      elapsedMs: 1_000,
+    }).shouldSave,
+    true,
+    "missing lockfile seed must still be written",
+  );
+  assert.equal(
+    shouldSaveNextBuildCache({
+      isMain: true,
+      matchedSameLockfile: true,
+      cacheExists: true,
+      dirty: false,
+      elapsedMs: 200,
+    }).shouldSave,
+    false,
+    "main FULL TURBO hit must skip redundant upload",
+  );
+  assert.equal(
+    shouldSaveNextBuildCache({
+      isMain: true,
+      matchedSameLockfile: true,
+      cacheExists: true,
+      dirty: true,
+      elapsedMs: 22_000,
+    }).shouldSave,
+    true,
+    "main dirty build refreshes seed regardless of duration",
+  );
+  assert.equal(
+    shouldSaveNextBuildCache({
+      isMain: false,
+      matchedSameLockfile: true,
+      cacheExists: true,
+      dirty: true,
+      elapsedMs: DEFAULT_PR_SAVE_MIN_ELAPSED_MS - 1_000,
+    }).shouldSave,
+    false,
+    "fast PR compile skips 346 MiB upload",
+  );
+  assert.equal(
+    shouldSaveNextBuildCache({
+      isMain: false,
+      matchedSameLockfile: true,
+      cacheExists: true,
+      dirty: true,
+      elapsedMs: DEFAULT_PR_SAVE_MIN_ELAPSED_MS,
+    }).shouldSave,
+    true,
+    "divergent PR compile saves warm PR seed for subsequent pushes",
+  );
+});
+
+test("runWithNextBuildCache records dirty/elapsed report and check-save CLI writes GITHUB_OUTPUT", () => {
+  const { cacheDir, appCacheDir } = layout();
+  const reportPath = path.join(path.dirname(cacheDir), "report.json");
+  const githubOutput = path.join(path.dirname(cacheDir), "github-output.txt");
+  seedClientPacks(cacheDir, { "index.pack": "seed" });
+
+  // 1. Simulated Turbo hit: cache moved in and out untouched -> dirty=false.
+  let clock = 10_000;
+  assert.equal(
+    runWithNextBuildCache("build", [], {
+      cacheDir,
+      appCacheDir,
+      reportPath,
+      now: () => {
+        clock += 200;
+        return clock;
+      },
+      run: () => ({ status: 0 }),
+    }),
+    0,
+  );
+  const cleanReport = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(cleanReport.dirty, false);
+  assert.equal(cleanReport.cacheExists, true);
+
+  // 2. Simulated divergent PR compile: new pack written and elapsed >= threshold -> should_save=true.
+  const times = [50_000, 102_000];
+  assert.equal(
+    runWithNextBuildCache("build", [], {
+      cacheDir,
+      appCacheDir,
+      reportPath,
+      now: () => times.shift() ?? 102_000,
+      run: () => {
+        seedClientPacks(appCacheDir, { "1.pack": "new-divergent-pack" });
+        return { status: 0 };
+      },
+    }),
+    0,
+  );
+  const dirtyReport = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(dirtyReport.dirty, true);
+  assert.equal(dirtyReport.elapsedMs, 52_000);
+
+  const cli = spawnSync(
+    process.execPath,
+    [
+      NEXT_BUILD_CACHE_SCRIPT,
+      "check-save",
+      "--cache-dir",
+      cacheDir,
+      "--report",
+      reportPath,
+      "--is-main",
+      "false",
+      "--cache-hit",
+      "false",
+      "--matched-key",
+      "next-cache-abc-123",
+      "--lockfile-prefix",
+      "next-cache-abc-",
+      "--github-output",
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_OUTPUT: githubOutput },
+    },
+  );
+  assert.equal(cli.status, 0, cli.stderr);
+  const outputText = readFileSync(githubOutput, "utf8");
+  assert.match(outputText, /^should_save=true$/mu);
+  assert.match(outputText, /^dirty=true$/mu);
+  assert.match(outputText, /^elapsed_sec=52$/mu);
 });
