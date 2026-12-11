@@ -1859,3 +1859,151 @@ integration("pageRecentChanges returns paginated newest-first diff glimpses with
     await client.end();
   }
 });
+
+integration("pages: bare-ID public_slug locking preserves CJK, cleared, and legacy NULL URLs across renames", async () => {
+  const { client, ids, pages, owner } = await pageTest("bare-slug-lock");
+  try {
+    const r = () => crypto.randomUUID();
+
+    // 1) CJK page first published locks `public_slug = ""`; renaming to English keeps bare `/p/<id>`.
+    const { page: zhPage } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "手册", body: "# 手册\n\n初始正文。\n",
+    });
+    const pubZh = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: zhPage.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubZh.page.publicSlug, "");
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: zhPage.pageId, principal: owner, baseRevision: 1,
+      body: "# Guide\n\nRenamed to English.\n",
+    });
+    const zhHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubZh.page.publicId });
+    assert.equal(zhHead.canonicalSegment, pubZh.page.publicId);
+
+    // 2) Clearing a custom slug persists `""` so an English title does not re-derive a slug.
+    const { page: enPage } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Roadmap", body: "# Roadmap\n\nPlan.\n",
+    });
+    const pubEn = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubEn.page.publicSlug, "roadmap");
+    const cleared = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, publicSlug: null,
+    });
+    assert.equal(cleared.page.publicSlug, "");
+    const enHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubEn.page.publicId });
+    assert.equal(enHead.canonicalSegment, pubEn.page.publicId);
+
+    // 3) Legacy published CJK row (`public_slug IS NULL`) edited to English locks `""` and keeps bare ID.
+    const { page: legacyZh } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "旧手册", body: "# 旧手册\n\nLegacy.\n",
+    });
+    const pubLegacyZh = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: legacyZh.pageId, principal: owner, published: true,
+    });
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, legacyZh.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyZh.pageId, principal: owner, baseRevision: 1,
+      body: "# Legacy Guide\n\nRenamed.\n",
+    });
+    const legacyZhHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubLegacyZh.page.publicId });
+    assert.equal(legacyZhHead.canonicalSegment, pubLegacyZh.page.publicId);
+
+    // 4) Legacy published English row (`public_slug IS NULL`) edited to new title locks original derived slug.
+    const { page: legacyEn } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Alpha Spec", body: "# Alpha Spec\n\nV1.\n",
+    });
+    const pubLegacyEn = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner, published: true,
+    });
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, legacyEn.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner, baseRevision: 1,
+      body: "# Beta Spec\n\nV2.\n",
+    });
+    const legacyEnHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubLegacyEn.page.publicId });
+    assert.equal(legacyEnHead.canonicalSegment, `alpha-spec-${pubLegacyEn.page.publicId}`);
+
+    // 5) `addGuests` guarantees `publicId` is minted even on rows lacking one, and `pullRequestPage` exposes share metadata.
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, enPage.pageId]);
+    const guestAdded = await pages.addGuests({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, emails: ["guest@example.com"],
+    });
+    assert.ok(guestAdded.sharing.publicId && /^[a-z0-9]{12}$/u.test(guestAdded.sharing.publicId));
+    const prMeta = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId });
+    assert.equal(prMeta?.publicId, pubLegacyEn.page.publicId);
+    assert.equal(prMeta?.publicSlug, "alpha-spec");
+    assert.equal(prMeta?.published, true);
+
+    // 6) Restricting a parent hides effective publication on published children across read/tree/search/sharing/pullRequestPage
+    //    without erasing stored published_at or public_slug; lifting the restriction restores both.
+    const { page: parent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Parent Folder", body: "# Parent Folder\n\nRoot.\n",
+    });
+    const { page: child } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: parent.pageId,
+      title: "Orchid Budget", body: "# Orchid Budget\n\nUnique orchid token.\n",
+    });
+    const pubChild = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubChild.page.publicSlug, "orchid-budget");
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: parent.pageId, principal: owner, accessMode: "restricted",
+    });
+    const childReadRestricted = await pages.read({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner });
+    const childTreeRestricted = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === child.pageId);
+    const childSearchRestricted = (await pages.search({ requestId: r(), spaceId: ids.space, principal: owner, query: "orchid token" }))
+      .results.find((hit) => hit.pageId === child.pageId);
+    const childSharingRestricted = (await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner })).sharing;
+    const childPrRestricted = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: child.pageId });
+    assert.equal(childReadRestricted.page.publishedAt, null);
+    assert.equal(childTreeRestricted?.publishedAt, null);
+    assert.equal(Boolean(childSearchRestricted?.published), false);
+    assert.equal(childSharingRestricted.published, false);
+    assert.equal(childPrRestricted?.published, false);
+    assert.equal(childSharingRestricted.publicSlug, "orchid-budget");
+    // Unrestrict parent -> original published state and slug immediately return.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: parent.pageId, principal: owner, accessMode: "open",
+    });
+    const childReadOpen = await pages.read({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner });
+    const childTreeOpen = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === child.pageId);
+    const childSearchOpen = (await pages.search({ requestId: r(), spaceId: ids.space, principal: owner, query: "orchid token" }))
+      .results.find((hit) => hit.pageId === child.pageId);
+    const childSharingOpen = (await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: child.pageId, principal: owner })).sharing;
+    const childPrOpen = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: child.pageId });
+    assert.notEqual(childReadOpen.page.publishedAt, null);
+    assert.notEqual(childTreeOpen?.publishedAt, null);
+    assert.equal(childSearchOpen?.published, true);
+    assert.equal(childSharingOpen.published, true);
+    assert.equal(childPrOpen?.published, true);
+    assert.equal(childSharingOpen.publicSlug, "orchid-budget");
+
+    // 7) Legacy pages without `public_id` receive short IDs on first `tree()` or `search()` before any `read()`.
+    const { page: legacyUnopened } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Unopened Legacy", body: "# Unopened Legacy\n\nUnique zenith keyword.\n",
+    });
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    const searchBeforeRead = (await pages.search({
+      requestId: r(), spaceId: ids.space, principal: owner, query: "zenith keyword",
+    })).results.find((hit) => hit.pageId === legacyUnopened.pageId);
+    assert.ok(searchBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(searchBeforeRead.publicId));
+    await client.query("DELETE FROM control.public_share_routes WHERE kind='page' AND space_id=$1 AND target_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2",
+      [ids.space, legacyUnopened.pageId]);
+    const treeBeforeRead = (await pages.tree({ requestId: r(), spaceId: ids.space, principal: owner }))
+      .pages.find((p) => p.pageId === legacyUnopened.pageId);
+    assert.ok(treeBeforeRead?.publicId && /^[a-z0-9]{12}$/u.test(treeBeforeRead.publicId));
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});

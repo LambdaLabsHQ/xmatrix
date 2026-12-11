@@ -1,9 +1,11 @@
 import {
   crossChannelReplyRelay,
   formatChannelDocumentHash,
+  unifiedSharePath,
   type ChannelMessage,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
+import { siteAddressOrigin } from "../../lib/app-address";
 import { channelAppPath, channelTitle } from "./channel-links";
 
 /**
@@ -54,13 +56,15 @@ export function messageLinkOrigin(
     ? channels.find((candidate) => candidate.id === origin.channelId)
     : channels.get(origin.channelId);
   if (!channel) return origin;
-  const path = channelAppPath(channel, []);
+  const base = channel.publicId
+    ? `${siteAddressOrigin()}${unifiedSharePath("channel", { publicId: channel.publicId, published: false })}`
+    : channelAppPath(channel, []);
   return {
     ...origin,
     channelName: channelTitle(channel),
     href: origin.messageId
-      ? `${path}${formatChannelDocumentHash({ kind: "block", blockId: origin.messageId })}`
-      : path,
+      ? `${base}${formatChannelDocumentHash({ kind: "block", blockId: origin.messageId })}`
+      : base,
   };
 }
 

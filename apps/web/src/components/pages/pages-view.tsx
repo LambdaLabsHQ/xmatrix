@@ -3,7 +3,7 @@
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
   pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
-  resolveChannelSectionAddress, sanitizePageTitle, WEB_PROXY_ROUTES,
+  resolveChannelSectionAddress, sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -992,15 +992,34 @@ function PagesView({
       followBlock(entry.blockId, "start");
     }
   }, [drawn, notifyPageOutlineJump]);
+  const resolvedPageRestricted = page ? effectivelyRestricted(page.pageId, pages) : false;
+  // Prefer the live page tree for mutable publication/slug state (the document query may serve
+  // an IndexedDB copy cached under an unchanged headRevision); fall back to document only for
+  // an immutable `publicId` lazily minted on read.
+  const resolvedPagePublicId = page?.publicId ?? document.data?.publicId ?? null;
+  const resolvedPagePublicSlug = page
+    ? (page.publicSlug ?? null)
+    : (document.data?.publicSlug ?? null);
+  const resolvedPagePublished = Boolean(page ? page.publishedAt : document.data?.publishedAt) && !resolvedPageRestricted;
   const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
-    if (!entry.sectionSlug || typeof window === "undefined") return null;
-    const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    if (!entry.sectionSlug) return null;
+    const base = resolvedPagePublicId
+      ? `${siteAddressOrigin()}${unifiedSharePath("page", {
+          publicId: resolvedPagePublicId,
+          publicSlug: resolvedPagePublicSlug,
+          title: page?.title ?? document.data?.title ?? null,
+          published: resolvedPagePublished,
+        })}`
+      : spaceId
+        ? `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`
+        : null;
+    if (!base) return null;
     return `${base}${formatChannelDocumentHash({
       kind: "section",
       slug: entry.sectionSlug,
       occurrence: entry.sectionOccurrence ?? 0,
     })}`;
-  }, []);
+  }, [document.data?.title, page?.pageId, page?.title, resolvedPagePublicId, resolvedPagePublicSlug, resolvedPagePublished, spaceId]);
   useEffect(() => {
     if (!pageId || typeof window === "undefined") return;
     const rawHash = window.location.hash;
@@ -1044,7 +1063,6 @@ function PagesView({
 
   const toggleRulesPage = async () => { if (spaceId && page) { await pageApi.setGovernance(spaceId, token, { governancePageId: page.governance ? null : page.pageId }); await invalidateTree(); } };
   const toggleSuggestOnly = async () => { if (spaceId && page) { await pageApi.update(spaceId, page.pageId, token, { agentSuggestOnly: !page.agentSuggestOnly }); await invalidateTree(); } };
-  const publicUrl = spaceId && page ? `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(page.pageId)}` : null;
 
   const writeOn = 0;
   const named = documentTitle(blocks, document.data?.body);
@@ -1200,7 +1218,17 @@ function PagesView({
   }
 
   const restricted = page ? effectivelyRestricted(page.pageId, pages) : false;
-  const pageLink = () => `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
+  const pageLink = () => {
+    if (resolvedPagePublicId) {
+      return `${siteAddressOrigin()}${unifiedSharePath("page", {
+        publicId: resolvedPagePublicId,
+        publicSlug: resolvedPagePublicSlug,
+        title: page?.title ?? document.data?.title ?? null,
+        published: resolvedPagePublished,
+      })}`;
+    }
+    return `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
+  };
   const blockLink = (blockId: string) => `${pageLink()}#${blockId}`;
   const takerOf = (blockId: string) => commentTaker(liveOnPage, blockId, (id) => Boolean(conversation(id)));
 
@@ -1795,14 +1823,12 @@ function PagesView({
               <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
                 canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
                 onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
-                readers={spaceId && publicUrl && (
+                readers={spaceId && (
                   <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId}
                     pageTitle={page.title} token={token}
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
-                    guestLink={`${appAddressOrigin()}${publicUrl}`}
-                    publicLink={`${siteAddressOrigin()}${publicUrl}`}
-                    publicId={page.publicId} publicSlug={page.publicSlug}
-                    published={Boolean(page.publishedAt)}
+                    publicId={resolvedPagePublicId} publicSlug={resolvedPagePublicSlug}
+                    published={resolvedPagePublished}
                     onChanged={invalidateTree} />
                 )} />
               <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>

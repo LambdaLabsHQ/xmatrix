@@ -2,8 +2,8 @@
 
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
-import { publicSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
+import { ExternalLink, Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
+import { unifiedSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { actionClass } from "@/components/ui/action-tone";
@@ -17,28 +17,23 @@ import { cn } from "@/lib/utils";
 import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
 
 /**
- * Who reads a page (pages-and-conversations.md §5.5), as Share shows it. Three audiences, each with its own
- * link beside it: the Space (everyone, or only the members given access), addresses outside the Space it is
- * shared with, and anyone with the public link. A Space owner or admin changes each in place; everyone else
- * sees where the page stands.
+ * Who reads a page (pages-and-conversations.md §5.5), as Share shows it. One link opens the page for
+ * everyone with access (Space members, invited email guests, and anyone once published). A Space owner
+ * or admin changes each audience in place; everyone else sees where the page stands and copies the link.
  */
 export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
-  guestLink, publicLink, publicId, publicSlug, published, onChanged }: {
+  publicId, publicSlug, published, onChanged }: {
   userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
   admin: boolean;
   /** Whether it or a page above it is restricted. */
   restricted: boolean;
   members: readonly SpaceMember[];
-  /** The page in the app, for the people in the Space. */
+  /** Fallback link before `publicId` is minted. */
   pageLink: string;
-  /** Its signed-in reader address on the app origin, for invited email guests (avoids a site→app redirect). */
-  guestLink: string;
-  /** Fallback public reader address on the site origin before `publicId` is minted. */
-  publicLink: string;
-  /** Immutable 12-char short id when published. */
+  /** Immutable 12-char short id. */
   publicId?: string | null;
-  /** Optional custom ASCII slug chosen by an admin. */
+  /** Optional custom ASCII slug chosen by an admin (`""` locks bare `publicId`). */
   publicSlug?: string | null;
   published: boolean;
   /** The page tree has changed (restricted, published): read it again. */
@@ -53,27 +48,49 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
     else await queryClient.invalidateQueries({ queryKey: key });
     await onChanged();
   };
+  const state = sharing.data;
+  const resolvedPublished = (state?.published ?? published) && !restricted;
+  const resolvedPublicId = state?.publicId ?? publicId ?? null;
+  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
+  const buildPageShareLink = (id: string | null, slug: string | null, pub: boolean) =>
+    id
+      ? `${siteAddressOrigin()}${unifiedSharePath("page", {
+          publicId: id,
+          publicSlug: slug,
+          title: pageTitle,
+          published: pub && !restricted,
+        })}`
+      : pageLink;
+  const shareLink = buildPageShareLink(resolvedPublicId, resolvedPublicSlug, resolvedPublished);
+  const waitingForPublicId = admin && !resolvedPublicId && sharing.isPending;
+  const resolveCopyLink = admin && !resolvedPublicId
+    ? async () => {
+        const result = await sharing.refetch();
+        if (result.isError) return null;
+        const fresh = result.data;
+        const freshId = fresh?.publicId ?? publicId ?? null;
+        const freshSlug = fresh?.publicSlug !== undefined ? fresh.publicSlug : (publicSlug ?? null);
+        const freshPublished = (fresh?.published ?? published) && !restricted;
+        return buildPageShareLink(freshId, freshSlug, freshPublished);
+      }
+    : undefined;
   const people = members.length;
   const space = (
     <ShareRow icon={restricted ? Lock : Users} title={restricted ? "Only people given access" : "Everyone in this Space"}
       detail={restricted ? "Owners, admins and the members named below."
         : `${people === 1 ? "1 person" : `${people} people`} and their Agents`}>
-      <CopyButton text={pageLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />
+      <CopyButton
+        text={shareLink}
+        label="Copy link"
+        busy={waitingForPublicId}
+        disabled={waitingForPublicId}
+        onResolveText={resolveCopyLink}
+        className="h-8 min-w-0 px-3 text-[13px]"
+      />
     </ShareRow>
   );
   if (!admin) return space;
-  const state = sharing.data;
   const ownRestriction = state?.accessMode === "restricted";
-  const resolvedPublished = state?.published ?? published;
-  const resolvedPublicId = state?.publicId ?? publicId ?? null;
-  const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
-  const canonicalPublicLink = resolvedPublicId
-    ? `${siteAddressOrigin()}${publicSharePath("page", {
-        publicId: resolvedPublicId,
-        publicSlug: resolvedPublicSlug,
-        title: pageTitle,
-      })}`
-    : publicLink;
   const setAccess = (access: PageSharing["people"]) =>
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());
@@ -106,7 +123,6 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       <ShareGuestSection
         guests={state?.guests ?? []}
         ready={Boolean(state)}
-        publicLink={guestLink}
         onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
           await settle(result.sharing);
           return result;
@@ -121,10 +137,10 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         restrictedDetail="A restricted page stays in the Space."
         toggleLabel="Anyone with the link can read this page"
         failureAction="Couldn't change who can read this page"
-        publicLink={canonicalPublicLink}
+        publicLink={shareLink}
         publicId={resolvedPublicId}
         publicSlug={resolvedPublicSlug}
-        openTitle="Open the public page"
+        openTitle="Preview the public page"
         warningText="Public: anyone with the link sees this page and every change to it."
         onToggle={() => pageApi.publish(spaceId, pageId, token, !resolvedPublished).then((result) => settlePublication(result.page))}
         onSaveSlug={(slug) => pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(result.page))}
@@ -217,7 +233,6 @@ const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-menisc
 export function ShareGuestSection({
   guests,
   ready,
-  publicLink,
   onAdd,
   onRemove,
   addErrorAction,
@@ -225,7 +240,6 @@ export function ShareGuestSection({
 }: {
   readonly guests: readonly { readonly email: string; readonly openedAt: string | null }[];
   readonly ready: boolean;
-  readonly publicLink: string;
   readonly onAdd: (emails: string[]) => Promise<{ failed?: ReadonlyArray<{ email: string }> }>;
   readonly onRemove: (email: string) => Promise<void>;
   readonly addErrorAction: Parameters<typeof userErrorMessage>[1];
@@ -274,8 +288,7 @@ export function ShareGuestSection({
         </form>
         {failed.length > 0 && (
           <p role="status" className={cn(NOTE, statusInkClass("alert"))}>
-            Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out. Send them the link:
-            {" "}<CopyButton text={publicLink} label="Copy link" className="h-6 min-w-0 px-2 text-[12px]" />
+            Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out. Use Copy link above to send it directly.
           </p>
         )}
         {error && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{error}</p>}
@@ -337,13 +350,19 @@ export function SharePublicSection({
       </ShareRow>
       {published && (
         <ShareBody>
-          <div className={cn(FIELD, "page-share-link bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pr-1")}>
-            <a href={publicLink} target="_blank" rel="noreferrer" title={openTitle}
-              className="min-w-0 flex-1 truncate text-muted-foreground hover:text-foreground hover:underline">
-              {publicLink.replace(/^https?:\/\//u, "")}
-            </a>
-            <CopyButton text={publicLink} label="Copy" className="h-6 min-w-0 px-2.5 text-[12px]" />
-          </div>
+          <a
+            href={`${publicLink}?preview=1`}
+            target="_blank"
+            rel="noreferrer"
+            title={openTitle}
+            className={cn(
+              FIELD,
+              "page-share-link bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span className="min-w-0 flex-1 truncate">{publicLink.replace(/^https?:\/\//u, "")}</span>
+            <ExternalLink className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+          </a>
           {publicId && onSaveSlug && (
             <form className="flex items-center gap-2" onSubmit={submitSlug}>
               <Input
@@ -356,7 +375,10 @@ export function SharePublicSection({
                 className={FIELD}
                 style={FLAT_FIELD}
                 disabled={saveSlug.isPending}
-                onChange={(event) => setSlugDraft(event.target.value)}
+                onChange={(event) => {
+                  if (saveSlug.isError) saveSlug.reset();
+                  setSlugDraft(event.target.value);
+                }}
               />
               <DialogButton
                 type="submit"

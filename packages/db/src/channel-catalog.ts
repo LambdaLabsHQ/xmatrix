@@ -401,7 +401,7 @@ const AUTHORIZED_CHANNELS_FOR_COUNTS_CTE = `authorized_channels AS (
  * unmaterialized lets PostgreSQL reach those rows by the Channel primary key.
  */
 const RESOLVE_AUTHORIZED_CHANNELS_CTE = `authorized_channels AS NOT MATERIALIZED (
-  SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,
+  SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,c.published_at,
     c.metadata_json,c.version,c.created_at,c.updated_at,LOWER(c.name) AS name_key_search,
     GREATEST(c.updated_at,COALESCE(c.activity_at,c.updated_at)) AS activity_at,
     s.owner_user_id AS created_by_fallback
@@ -722,7 +722,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v23`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v24`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -741,7 +741,7 @@ export class PostgresChannelCatalogRepository {
           LIMIT (SELECT page_limit FROM catalog_input)
         ), ${targetAttentionCte("selected_ids")}, page_rows AS (
           SELECT channel.channel_id,channel.space_id,
-            channel.name,channel.mode,channel.public_id,channel.public_slug,channel.metadata_json,
+            channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
             channel.version,channel.created_at,channel.updated_at,
             LOWER(channel.name) AS name_key_search,s.owner_user_id AS created_by_fallback,
             GREATEST(selected.activity_at,COALESCE(head.sent_at,selected.activity_at)) AS activity_at,
@@ -951,7 +951,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v22",
+        name: "channel_catalog_resolve_v23",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
@@ -981,7 +981,7 @@ export class PostgresChannelCatalogRepository {
             JOIN authorized_channels channel ON channel.channel_id=route_target.channel_id
           ), ${targetAttentionCte("requested_targets")}, resolved AS (
             SELECT channel.channel_id,channel.space_id,
-              channel.name,channel.mode,channel.metadata_json,
+              channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
               channel.version,channel.created_at,channel.updated_at,
               channel.name_key_search,channel.created_by_fallback,
               GREATEST(channel.activity_at,COALESCE(head.sent_at,channel.activity_at)) AS activity_at,

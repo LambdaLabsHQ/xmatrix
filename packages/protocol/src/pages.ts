@@ -468,6 +468,12 @@ export interface PageSearchHit {
   blockTitle: string;
   field: "title" | "body";
   snippet: string;
+  /** Short opaque 12-char base36 id when minted on the page. */
+  publicId?: string | null;
+  /** Optional custom ASCII slug (`""` locks bare `<publicId>`). */
+  publicSlug?: string | null;
+  /** Whether the page is currently published to anyone with the link. */
+  published?: boolean;
 }
 
 /** A published page as anyone reads it, signed in or not, at /p/<space>/<page>. */

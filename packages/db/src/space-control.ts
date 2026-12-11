@@ -1869,6 +1869,11 @@ export class PostgresSpaceControlRepository {
     const channelId = bounded(input.channelId, "channelId");
     const operation = input.operation ?? "channel.get";
     const placement = await this.placement(requestId, operation, spaceId);
+    let result: {
+      channel: Record<string, unknown>;
+      canWrite: boolean;
+      openChannelHumanMemberIdsBySpace: Record<string, string[]>;
+    };
     const session = this.database.openSession();
     try {
       // Like the catalog, this is a sequence of lock-free reads. Each statement
@@ -1877,8 +1882,8 @@ export class PostgresSpaceControlRepository {
       // The shared predicate checks current Space membership and Channel grants
       // in the same statement as the row, without a list cursor or catalog head.
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_get_v6",
-        text: `SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,
+        name: "channel_get_v7",
+        text: `SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,c.published_at,
             c.metadata_json,c.version,c.created_at,c.updated_at,
             s.owner_user_id AS created_by_fallback,
             COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
@@ -1898,16 +1903,40 @@ export class PostgresSpaceControlRepository {
       const channel = withChannelInstanceRecords(serializeChannel(row,
         row.mode === "closed" ? await this.visibleHumanIds(transaction, row) : [],
         instances.memberPresence.get(channelId)), instances, channelId);
-      return {
+      const openChannelHumanMemberIdsBySpaceResult = await openChannelHumanMemberIdsBySpace(
+        transaction, spaceId, [row], "open_channel_space_members_v1",
+      );
+      result = {
         channel,
         canWrite: row.can_write === true,
-        openChannelHumanMemberIdsBySpace: await openChannelHumanMemberIdsBySpace(
-          transaction, spaceId, [row], "open_channel_space_members_v1",
-        ),
+        openChannelHumanMemberIdsBySpace: openChannelHumanMemberIdsBySpaceResult,
       };
     } finally {
       await session.close();
     }
+    if (!result.channel.publicId && typeof this.database?.transaction === "function") {
+      try {
+        const minted = await this.publicShareRoutes.ensureRoute(
+          { requestId, operation: "channel.public_id.ensure" },
+          { kind: "channel", spaceId, targetId: channelId },
+        );
+        const persisted = await this.inSpace(requestId, "channel.public_id.persist", spaceId, async (tx) => {
+          const updated = await tx.query<QueryResultRow & { public_id: string | null }>({
+            name: "channel_public_id_persist_v1",
+            text: `UPDATE data.channels SET public_id = COALESCE(public_id, $3)
+              WHERE space_id = $1 AND channel_id = $2
+              RETURNING public_id`,
+            values: [spaceId, channelId, minted],
+            maxRows: 1,
+          });
+          return updated[0]?.public_id ?? minted;
+        });
+        result.channel.publicId = persisted;
+      } catch {
+        // Non-fatal: legacy app fallback remains valid if write unavailable.
+      }
+    }
+    return result;
   }
 
   async metadataHistory(input: { requestId: string; spaceId: string; channelId: string;
@@ -2736,12 +2765,12 @@ export class PostgresSpaceControlRepository {
       ? bounded(input.familyOfChannelId, "familyOfChannelId") : null;
     const words = (input.find ?? []).map((word) => bounded(word, "find", 200).toLowerCase());
     if (words.length > 20) throw new SpaceControlError("invalid_request", 400, "find holds too many words");
-    return this.inSpace(requestId, "channel.list", spaceId, async (transaction) => {
+    const listed = await this.inSpace(requestId, "channel.list", spaceId, async (transaction) => {
       const role = await requireSpacePrincipal(transaction, "channel_list", spaceId, input.principal.kind,
         principalId);
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_list_v12",
-        text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.public_id, c.public_slug,
+        name: "channel_list_v13",
+        text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.public_id, c.public_slug, c.published_at,
             c.metadata_json, c.version, c.created_at, c.updated_at,
             $3::text AS creator_role, s.owner_user_id AS created_by_fallback,
             EXISTS (SELECT 1 FROM data.channel_access a
@@ -2827,6 +2856,45 @@ export class PostgresSpaceControlRepository {
         cursor: rows.length > limit ? page.at(-1)?.channel_id ?? null : null,
       };
     });
+    const missingChannelIds = listed.channels
+      .filter((ch) => !ch.publicId && typeof ch.id === "string")
+      .map((ch) => ch.id as string);
+    if (missingChannelIds.length > 0 && typeof this.database?.transaction === "function") {
+      try {
+        const ensured = await this.publicShareRoutes.ensureRoutes(
+          { requestId, operation: "channel.public_id.ensure_many" },
+          { kind: "channel", spaceId, targetIds: missingChannelIds },
+        );
+        const entries = [...ensured.entries()];
+        if (entries.length > 0) {
+          const persisted = await this.inSpace(requestId, "channel.public_id.persist_batch", spaceId, async (tx) => {
+            return tx.query<QueryResultRow & { channel_id: string; public_id: string | null }>({
+              name: "channel_public_id_persist_batch_v1",
+              text: `UPDATE data.channels AS c
+                SET public_id = COALESCE(c.public_id, v.public_id)
+                FROM unnest($2::text[], $3::text[]) AS v(channel_id, public_id)
+                WHERE c.space_id = $1 AND c.channel_id = v.channel_id
+                RETURNING c.channel_id, c.public_id`,
+              values: [spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
+              maxRows: entries.length,
+            });
+          });
+          const byId = new Map<string, string>(ensured);
+          for (const row of persisted) {
+            if (row.public_id) byId.set(row.channel_id, row.public_id);
+          }
+          for (const ch of listed.channels) {
+            if (!ch.publicId && typeof ch.id === "string") {
+              const assigned = byId.get(ch.id);
+              if (assigned) ch.publicId = assigned;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal fallback when write is unavailable.
+      }
+    }
+    return listed;
   }
 
   async getChannelCatalogRevision(input: {
@@ -3360,15 +3428,15 @@ export class PostgresSpaceControlRepository {
             { ...root, name: nextName, metadata_json: nextMetadata }, input);
         }
         entityVersion += 1;
-        const legacyLockedSlug = derivePublicSlugFromTitle(root.name);
+        const legacyLockedSlug = derivePublicSlugFromTitle(root.name) ?? "";
         const updated = await transaction.query<ChannelRow>({
-          name: "channel_configure_v5",
+          name: "channel_configure_v6",
           text: `UPDATE data.channels SET name = $2, name_key = $3, mode = $4, metadata_json = $5::jsonb,
               public_slug = CASE WHEN $9::text IS NOT NULL AND published_at IS NOT NULL AND public_slug IS NULL AND name <> $2 THEN $9 ELSE public_slug END,
               version = $6, updated_at = $7,
               activity_at=GREATEST(COALESCE(activity_at,updated_at),$7::timestamptz)
             WHERE channel_id = $1 AND version = $8
-            RETURNING channel_id, space_id, name, mode, public_id, public_slug,
+            RETURNING channel_id, space_id, name, mode, public_id, public_slug, published_at,
               metadata_json, version, search_rank_sequence, created_at, updated_at`,
           values: [channelId, nextName, channelNameStorageKey(nextName, channelId), nextMode,
             JSON.stringify(nextMetadata), entityVersion, at, expectedVersion, legacyLockedSlug],
