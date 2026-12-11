@@ -352,14 +352,18 @@ export class PostgresChannelSharingRepository {
         values: [spaceId, channelId, minted],
         maxRows: 1,
       });
-      return row?.public_id ?? minted;
+      return row?.public_id ?? null;
     });
-    if (saved !== minted) {
-      return this.publicShareRoutes.ensureRoute(
-        { requestId, operation: "channel-sharing.public_route.sync" },
-        { kind: "channel", spaceId, targetId: channelId, preferredPublicId: saved },
-      );
-    }
+    await this.publicShareRoutes.reconcilePersistedRoutes(
+      { requestId, operation: "channel-sharing.public_route" },
+      {
+        kind: "channel",
+        spaceId,
+        minted: new Map([[channelId, minted]]),
+        persisted: saved ? new Map([[channelId, saved]]) : new Map(),
+      },
+    );
+    if (!saved) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
     return saved;
   }
 
@@ -470,12 +474,15 @@ export class PostgresChannelSharingRepository {
       if (nextPublished && row.mode !== "open") {
         throw new SpaceControlError("channel_restricted", 409, "A private channel cannot be published to anyone with the link");
       }
-      // Lock non-empty Latin title slugs on first publication so later title edits keep the URL
-      // stable. Empty-string (`""`) bare-ID locking activates in Phase 2 once Stable Web understands `""`.
+      // Lock the initial slug on first publication so later title edits keep the URL stable:
+      // Latin titles lock their derived ASCII slug; non-Latin titles lock `""` (bare `<publicId>`).
       const lockInitialSlug = row.published_at === null && nextPublished && !hasSlugUpdate && row.public_slug === null;
-      const derivedSlug = lockInitialSlug ? derivePublicSlugFromTitle(row.name) : null;
-      const writeSlug = hasSlugUpdate || derivedSlug !== null;
-      const effectiveSlug = hasSlugUpdate ? nextSlug : derivedSlug;
+      const writeSlug = hasSlugUpdate || lockInitialSlug;
+      const effectiveSlug = hasSlugUpdate
+        ? nextSlug
+        : lockInitialSlug
+          ? (derivePublicSlugFromTitle(row.name) ?? "")
+          : null;
       const [updated] = await tx.query<ChannelShareRow>({
         name: "channel_sharing_set_publication_v2",
         text: `UPDATE data.channels
@@ -550,7 +557,7 @@ export class PostgresChannelSharingRepository {
     if (normalized.length === 0) {
       throw new SpaceControlError("invalid_email", 400, "Provide at least one valid email address");
     }
-    return this.run(input.requestId, "channel-sharing.add-guests", input.spaceId, async (tx) => {
+    const result = await this.run(input.requestId, "channel-sharing.add-guests", input.spaceId, async (tx) => {
       await requireSharingAdmin(tx, input.spaceId, input.actorUserId);
       const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
       const existing = await listGuests(tx, input.spaceId, input.channelId);
@@ -591,6 +598,8 @@ export class PostgresChannelSharingRepository {
         title: row.name,
       };
     });
+    const sharing = await this.withEnsuredPublicId(input.requestId, result.sharing);
+    return { ...result, sharing };
   }
 
   async removeGuest(input: {

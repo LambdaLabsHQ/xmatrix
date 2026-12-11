@@ -7,11 +7,12 @@ import {
 import {
   CHANNEL_DOCUMENT_SEPARATOR,
   parseSupersededBlock,
+  unifiedSharePath,
   type PublicPage,
   type SharedPageRead,
 } from "@xmatrix/protocol";
 import { isVisibleDocumentChunk } from "./channel-document-adapter";
-import { appOrigin, appOrigins } from "./deployment-origins";
+import { appOrigin, shareSiteOrigin } from "./deployment-origins";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { sendPageShareEmails } from "./page-share-email";
@@ -173,10 +174,14 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
       const shared = await repo.addGuests({
         requestId, spaceId, channelId, actorUserId: authUser.id, emails,
       });
-      const origin = typeof body.origin === "string" && appOrigins(c.env).includes(body.origin)
-        ? body.origin
-        : appOrigin(c.env);
-      const url = `${origin}/f/${encodeURIComponent(spaceId)}/${encodeURIComponent(channelId)}`;
+      const url = shared.sharing.publicId
+        ? `${shareSiteOrigin(c.env)}${unifiedSharePath("channel", {
+            publicId: shared.sharing.publicId,
+            publicSlug: shared.sharing.publicSlug,
+            title: shared.title,
+            published: shared.sharing.published,
+          })}`
+        : `${appOrigin(c.env)}/f/${encodeURIComponent(spaceId)}/${encodeURIComponent(channelId)}`;
       const told = shared.added.length > 0
         ? await sendPageShareEmails(c.env, [...shared.added], {
             sharedBy: authUser.name?.trim() || authUser.email,
