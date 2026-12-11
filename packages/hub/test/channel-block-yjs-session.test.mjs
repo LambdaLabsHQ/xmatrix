@@ -2268,4 +2268,54 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     unblockFirstCommit?.();
     peer9.destroy();
   }
+
+  // 10) #137: Out-of-order Yjs delivery — Window B generates Update 1 (normal "!") then Update 2
+  //     (revoked recovery "字" with "orph-ooo"). Server receives revocation (with higher clientID so
+  //     Yjs LWW GCs Update 2's map content!), then Update 2 FIRST (queued in pendingStructs), then
+  //     Update 1 (unlocking BOTH!). Revoked "字" MUST be excised while normal "!" is preserved -> "abc!"!
+  const commits10 = [];
+  const h10 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits10, 2, "2026-12-11T05:29:00.000Z"),
+  });
+  const win10A = makeYjsPeer("c-ooo-a", { id: "u-daniel", label: "Daniel" });
+  const win10B = makeYjsPeer("c-ooo-b", { id: "u-daniel", label: "Daniel" });
+  // Force win10A.clientID > win10B.clientID so win10A wins LWW and Yjs GCs win10B's map item on integration:
+  win10A.doc.clientID = win10B.doc.clientID + 100;
+  try {
+    await h10.join(win10A);
+    await h10.join(win10B);
+    // Window B generates Update 1 (normal "!") followed by Update 2 (recovery "字" for "orph-ooo"):
+    const oooNormalFrame = win10B.mutate((_doc, frag) => {
+      frag.get(0).get(0).insert(3, "!");
+    });
+    const oooRevokedRecoveryFrame = win10B.mutate((doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(1, "字");
+      setRecoveryAnchor(doc, text, "orph-ooo", 1, 2, "字");
+    });
+    // Server receives revocation from Window A first:
+    await h10.session.receive(win10A.id, win10A.mutate((doc) => {
+      doc.getMap("xmatrix_recovery_ops").set("orph-ooo", { revoked: true });
+    }));
+    // Out-of-order delivery: Update 2 arrives BEFORE Update 1 (queued in Yjs pendingStructs):
+    await h10.session.receive(win10B.id, oooRevokedRecoveryFrame);
+    // Now Update 1 arrives, unlocking BOTH updates at once:
+    await h10.session.receive(win10B.id, oooNormalFrame);
+    assert.equal(
+      h10.session.currentMarkdown(),
+      "abc!",
+      "out-of-order unlocked recovery op MUST excise revoked '字' while keeping normal '!' (#137)",
+    );
+    await h10.session.flush({ notifyAgents: true, reason: "idle" });
+    await h10.session.disconnect(win10A.id);
+    await h10.session.disconnect(win10B.id);
+    assert.equal(commits10.length, 1);
+    assert.equal(commits10[0].body, "abc!", "authoritative commit must be 'abc!' without revoked '字'");
+    assert.equal(commits10[0].recoveryOpIds, undefined, "revoked opId must never be settled");
+  } finally {
+    win10A.destroy();
+    win10B.destroy();
+  }
 });

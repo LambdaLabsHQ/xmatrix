@@ -309,6 +309,8 @@ interface IncomingRevokedRecoveryAnchor {
 
 interface DecodedRecoveryAnchorCandidate {
   readonly idKey: string;
+  readonly client: number;
+  readonly clock: number;
   readonly directOpId: string | null;
   readonly startBytes: Uint8Array;
   readonly endBytes: Uint8Array;
@@ -356,6 +358,8 @@ function decodeRecoveryAnchorCandidates(
         if (!startBytes || !endBytes) continue;
         out.push({
           idKey: `${item.id.client}:${item.id.clock}`,
+          client: item.id.client,
+          clock: item.id.clock,
           directOpId,
           startBytes,
           endBytes,
@@ -510,6 +514,8 @@ export class ChannelBlockSession {
   private lastEditorConnectionId: string | undefined;
   private pendingFlushRecoveryOps: ChannelBlockPendingFlushRecoveryOps | null = null;
   private readonly revokedYjsRecoveryOpIds = new Set<string>();
+  /** Un-integrated recovery-op anchor candidates buffered while their Yjs frame waits in `pendingStructs` (#137). */
+  private readonly pendingRevokedAnchorCandidates = new Map<string, DecodedRecoveryAnchorCandidate>();
   private loading: Promise<void> | null = null;
   private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
   private persisting: Promise<void> | null = null;
@@ -649,6 +655,7 @@ export class ChannelBlockSession {
           this.lastEditor = undefined;
           this.pendingFlushRecoveryOps = null;
           this.revokedYjsRecoveryOpIds.clear();
+          this.pendingRevokedAnchorCandidates.clear();
         }
 
         this.attachDocListeners(doc);
@@ -690,6 +697,7 @@ export class ChannelBlockSession {
     this.unnotifiedCommit = false;
     this.lastEditor = undefined;
     this.revokedYjsRecoveryOpIds.clear();
+    this.pendingRevokedAnchorCandidates.clear();
     this.attachDocListeners(doc);
     this.doc = doc;
     this.fragment = fragment;
@@ -1234,51 +1242,66 @@ export class ChannelBlockSession {
     encoding.writeVarUint(replyEncoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
     const beforeState = isWriteUpdate ? Y.encodeStateVector(doc) : null;
     const revokedSizeBefore = this.revokedYjsRecoveryOpIds.size;
-    const incomingCandidates =
-      isWriteUpdate && this.revokedYjsRecoveryOpIds.size > 0
-        ? (() => {
-            const rawUpdate = peekSyncFrameRawUpdate(decoder);
-            return rawUpdate ? decodeRecoveryAnchorCandidates(rawUpdate) : [];
-          })()
-        : [];
+    // Decode any recovery-op anchors BEFORE `readSyncMessage` integrates/GCs LWW losers,
+    // and buffer un-integrated out-of-order candidates until their prerequisite frames arrive (#137).
+    const frameCandidates = isWriteUpdate
+      ? (() => {
+          const rawUpdate = peekSyncFrameRawUpdate(decoder);
+          return rawUpdate ? decodeRecoveryAnchorCandidates(rawUpdate) : [];
+        })()
+      : [];
+    for (const candidate of frameCandidates) {
+      this.pendingRevokedAnchorCandidates.set(candidate.idKey, candidate);
+    }
     syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
     if (encoding.length(replyEncoder) > 1) {
       this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
     }
 
-    // #134-1: If a stale sibling window's Yjs update re-injected a recovery op that was
-    // ALREADY revoked, atomically excise its exact anchored text and reinforce the tombstone
-    // so neither the revoked opId NOR its undone text can ever land in the document!
-    const incomingRevokedAnchors = incomingCandidates.length > 0
-      ? resolveIncomingRevokedAnchors(doc, incomingCandidates, this.revokedYjsRecoveryOpIds)
-      : [];
-    if (incomingRevokedAnchors.length > 0 && this.fragment) {
-      const frag = this.fragment;
-      doc.transact(() => {
-        const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
-        for (const anchor of incomingRevokedAnchors) {
-          try {
-            const absStart = Y.createAbsolutePositionFromRelativePosition(
-              Y.decodeRelativePosition(anchor.startBytes),
-              doc,
-            );
-            const absEnd = Y.createAbsolutePositionFromRelativePosition(
-              Y.decodeRelativePosition(anchor.endBytes),
-              doc,
-            );
-            if (
-              absStart
-              && absEnd
-              && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
-            ) {
-              deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
-            }
-          } catch {
-            // Invalid relative anchor — still reinforce tombstone below.
-          }
-          map.set(anchor.opId, { revoked: true });
+    // #134-1 + #137: Inspect ALL candidates that actually became integrated into `doc`
+    // during this step (whether from this frame OR unlocked out-of-order from `pendingStructs`).
+    // Any un-integrated candidate stays queued until its prerequisite arrives.
+    if (this.pendingRevokedAnchorCandidates.size > 0 && this.fragment) {
+      const svAfter = Y.decodeStateVector(Y.encodeStateVector(doc));
+      const newlyIntegrated: DecodedRecoveryAnchorCandidate[] = [];
+      for (const [idKey, candidate] of this.pendingRevokedAnchorCandidates.entries()) {
+        if ((svAfter.get(candidate.client) ?? 0) > candidate.clock) {
+          newlyIntegrated.push(candidate);
+          this.pendingRevokedAnchorCandidates.delete(idKey);
         }
-      }, ORIGIN_EXTERNAL);
+      }
+      const incomingRevokedAnchors =
+        newlyIntegrated.length > 0 && this.revokedYjsRecoveryOpIds.size > 0
+          ? resolveIncomingRevokedAnchors(doc, newlyIntegrated, this.revokedYjsRecoveryOpIds)
+          : [];
+      if (incomingRevokedAnchors.length > 0) {
+        const frag = this.fragment;
+        doc.transact(() => {
+          const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+          for (const anchor of incomingRevokedAnchors) {
+            try {
+              const absStart = Y.createAbsolutePositionFromRelativePosition(
+                Y.decodeRelativePosition(anchor.startBytes),
+                doc,
+              );
+              const absEnd = Y.createAbsolutePositionFromRelativePosition(
+                Y.decodeRelativePosition(anchor.endBytes),
+                doc,
+              );
+              if (
+                absStart
+                && absEnd
+                && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
+              ) {
+                deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+              }
+            } catch {
+              // Invalid relative anchor — still reinforce tombstone below.
+            }
+            map.set(anchor.opId, { revoked: true });
+          }
+        }, ORIGIN_EXTERNAL);
+      }
     }
 
     if (isWriteUpdate && beforeState) {
@@ -1926,6 +1949,7 @@ export class ChannelBlockSession {
     this.lastEditorConnectionId = undefined;
     this.pendingFlushRecoveryOps = null;
     this.revokedYjsRecoveryOpIds.clear();
+    this.pendingRevokedAnchorCandidates.clear();
     this.loading = null;
   }
 
