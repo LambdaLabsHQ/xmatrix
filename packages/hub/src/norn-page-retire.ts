@@ -67,9 +67,11 @@ export async function retireCompletedPageNornPrograms(env: Env): Promise<void> {
       errors.push(error);
     }
   }
-  if (errors.length > 0) {
-    throw new AggregateError(errors, "Completed page Norn retirement did not finish");
-  }
+  if (!errors.length) return;
+  throw new AggregateError(
+    errors,
+    `Completed page Norn retirement failed (${errors.length} batch error${errors.length === 1 ? "" : "s"})`,
+  );
 }
 
 async function retirePageGroup(

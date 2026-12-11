@@ -153,7 +153,7 @@ export class PageSessionBloatGrowthError extends Error {
 /** Agents and Layer-2 Memory Organizer (which may commit as `kind: "user"`) hit the write budget. */
 function principalSubjectToWriteBudget(principal: PageSessionPrincipal): boolean {
   if (principal.kind === "agent") return true;
-  return principal.label.startsWith("Memory Organizer");
+  return typeof principal.label === "string" && principal.label.startsWith("Memory Organizer");
 }
 
 /** An editor whose edits are not committed yet, with the sequence of their latest edit. */
