@@ -1,18 +1,19 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ListChecks } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   TASK_CARD_CLASS,
   TASK_COUNTER_CLASS,
+  TASK_HEADER_ACTIVE_DOT_CLASS,
   TASK_HEADER_CLASS,
   TASK_HEADER_ICON_CLASS,
+  TASK_HEADER_IDLE_DOT_CLASS,
   TASK_HEADER_LABEL_CLASS,
   TASK_HEADER_MAIN_CLASS,
   TASK_HEADER_META_CLASS,
   TASK_HEADER_PREVIEW_CLASS,
-  TASK_HEADER_SPINNER_CLASS,
   TASK_LIST_CLASS,
   TASK_LIST_HAS_ACTIVE_CLASS,
   TASK_PROGRESS_FILL_CLASS,
@@ -124,16 +125,23 @@ export function TaskPlanCard({
           <div className={TASK_HEADER_MAIN_CLASS}>
             <span className={TASK_HEADER_ICON_CLASS} data-state={tone} aria-hidden="true">
               {tone === "done" ? (
-                <Check className="size-3 stroke-[2.5]" />
+                <Check className="size-3 stroke-[2.25]" />
               ) : tone === "active" ? (
-                <span className={TASK_HEADER_SPINNER_CLASS} />
+                <span className={TASK_HEADER_ACTIVE_DOT_CLASS} />
               ) : (
-                <ListChecks className="size-3.5" />
+                <span className={TASK_HEADER_IDLE_DOT_CLASS} />
               )}
             </span>
-            <span className={TASK_HEADER_LABEL_CLASS}>{formatTaskHeaderLabel(summary)}</span>
+            <span className={TASK_HEADER_LABEL_CLASS} data-state={tone}>
+              {formatTaskHeaderLabel(summary)}
+            </span>
             {collapsed && activePreview ? (
-              <span className={TASK_HEADER_PREVIEW_CLASS}>{activePreview}</span>
+              <>
+                <span aria-hidden="true" className="text-[var(--app-panel-ink-faint,var(--muted-foreground))] opacity-60">
+                  ·
+                </span>
+                <span className={TASK_HEADER_PREVIEW_CLASS}>{activePreview}</span>
+              </>
             ) : null}
           </div>
           <div className={TASK_HEADER_META_CLASS}>

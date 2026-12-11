@@ -26,7 +26,6 @@
   font-size: 0.86em;
   border-radius: 4px;
   background: color-mix(in oklch, var(--foreground) 5.5%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 7%, transparent);
   padding: 0.06em 0.35em;
 }
 .page-document pre {
@@ -178,33 +177,33 @@
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > input {
   appearance: none;
   flex: none;
-  margin-top: 0.25em;
-  width: 1.12em;
-  height: 1.12em;
-  border: 1.5px solid color-mix(in oklch, var(--foreground) 28%, transparent);
+  margin-top: 0.28em;
+  width: 1.05em;
+  height: 1.05em;
+  border: 1.25px solid color-mix(in oklch, var(--foreground) 24%, transparent);
   border-radius: 9999px;
-  background: var(--app-panel-paper, var(--background)) center / 62% no-repeat;
+  background: transparent center / 68% no-repeat;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 160ms ease, transform 140ms ease;
+  transition: border-color 140ms ease, background-color 160ms ease;
 }
-/* A done task is ticked in calm sage ink and its words step back; they stay legible, with their chips, rather than struck. */
+/* A done task is ticked in quiet sage ink on soft paper wash and its words step back; they stay legible, with their chips, rather than struck. */
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > input:checked {
-  border-color: var(--task-done-ink);
-  background-color: var(--task-done-ink);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  border-color: color-mix(in oklch, var(--task-done-ink) 24%, transparent);
+  background-color: color-mix(in oklch, var(--task-done-ink) 12%, transparent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6.2l2.2 2.2 4.6-4.8' fill='none' stroke='%233d6b4f' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 /* The app's field and background resets reach every input with !important (globals.css); a task's box outranks
-   them so it keeps its own circular paper ring and sage tick. */
+   them so it keeps its own circular hairline paper ring and calm sage-ink tick. */
 html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-document-prose.app-document-prose, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input {
   border-radius: 9999px !important;
-  border-color: color-mix(in oklch, var(--foreground) 28%, transparent) !important;
-  background-color: var(--app-panel-paper, var(--background)) !important;
+  border-color: color-mix(in oklch, var(--foreground) 24%, transparent) !important;
+  background-color: transparent !important;
   background-image: none !important;
 }
 html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-document-prose.app-document-prose, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input:checked {
-  border-color: var(--task-done-ink) !important;
-  background-color: var(--task-done-ink) !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  border-color: color-mix(in oklch, var(--task-done-ink) 24%, transparent) !important;
+  background-color: color-mix(in oklch, var(--task-done-ink) 12%, transparent) !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6.2l2.2 2.2 4.6-4.8' fill='none' stroke='%233d6b4f' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
 }
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > div { flex: 1; min-width: 0; }
 :is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task[data-checked="true"] > div { color: var(--muted-foreground); }

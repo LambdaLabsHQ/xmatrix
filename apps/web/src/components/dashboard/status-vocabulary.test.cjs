@@ -432,3 +432,42 @@ test("Memory Dream Flow header controls use flat paper buttons with MoonStar ico
       offenders.join("\n")
   );
 });
+
+test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderless warm-paper slips without outer borders, shadows, divider grids, or left rails", () => {
+  /* Product owner ruling (2026-12-11): live-document task plans, GFM callouts,
+     and code blocks share xMatrix's flat 10px borderless warm-paper slip
+     language (aligned with AskCard, ProblemCard, PullRequestSlip, and
+     blockquote) — never bordered table grids, shaded header bands, drop
+     shadows, 1px inset outlines, or nested card-in-card receipts. */
+  const taskClassesFile = tree.files(/task-card-classes\.ts$/);
+  const calloutModelFile = tree.files(/callout-model\.ts$/);
+  const rendererFile = tree.files(/page-doc-react-renderer\.tsx$/);
+  assert.equal(taskClassesFile.length, 1, "expected task-card-classes.ts");
+  assert.equal(calloutModelFile.length, 1, "expected callout-model.ts");
+  assert.equal(rendererFile.length, 1, "expected page-doc-react-renderer.tsx");
+
+  const taskSrc = strippedOfComments(tree.read(taskClassesFile[0]));
+  assert.match(taskSrc, /\brounded-\[10px\]/u, "TaskPlanCard must use xMatrix's 10px warm-paper slip radius");
+  assert.match(taskSrc, /\bborder-0\b/u, "TaskPlanCard must remain borderless");
+  assert.match(taskSrc, /\bshadow-none\b/u, "TaskPlanCard must remain shadowless");
+  assert.match(taskSrc, /\[&_div\.app-connector-receipt\]:bg-transparent/u, "nested PullRequestSlip inside TaskPlanCard must fuse transparently without card-in-card shading");
+  assert.doesNotMatch(taskSrc, /\[border:1px_solid_/u, "TaskPlanCard must not draw a 1px outer perimeter border");
+  assert.doesNotMatch(taskSrc, /\[box-shadow:0_1px_/u, "TaskPlanCard must not cast a drop shadow");
+  assert.doesNotMatch(taskSrc, /inset_0_1px_0/u, "TaskPlanCard must not draw horizontal row-divider grids");
+  assert.doesNotMatch(taskSrc, /inset_0_-1px_0/u, "TaskPlanCard header must not draw a bottom divider band");
+  assert.doesNotMatch(taskSrc, /inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "TaskPlanCard must not draw a left vertical highlight rail");
+  assert.doesNotMatch(taskSrc, /\bdark:/u, "TaskPlanCard must stay single-theme Wood light without dead dark: overrides");
+
+  const calloutSrc = strippedOfComments(tree.read(calloutModelFile[0]));
+  assert.match(calloutSrc, /\brounded-\[10px\]/u, "DocumentCalloutCard must use 10px warm-paper slip corners");
+  assert.doesNotMatch(calloutSrc, /inset_0_0_0_1px/u, "DocumentCalloutCard must stay borderless without 1px inset outlines");
+  assert.doesNotMatch(calloutSrc, /\bdark:/u, "DocumentCalloutCard must stay single-theme Wood light");
+
+  const rendererSrc = strippedOfComments(tree.read(rendererFile[0]));
+  const codeBlockLines = rendererSrc.split(/\r?\n/u).filter((line) => line.includes("message-code-block"));
+  assert.ok(codeBlockLines.length > 0, "expected message-code-block container in page-doc-react-renderer.tsx");
+  for (const line of codeBlockLines) {
+    assert.doesNotMatch(line, /\[border:1px_solid_/u, "MarkdownCodeBlock must stay borderless warm paper");
+    assert.doesNotMatch(line, /\[box-shadow:0_1px_/u, "MarkdownCodeBlock must stay shadowless warm paper");
+  }
+});

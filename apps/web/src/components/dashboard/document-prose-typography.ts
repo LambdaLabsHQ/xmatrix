@@ -23,7 +23,7 @@ export const DOCUMENT_PROSE_ELEMENT_CLASS = {
   a: "[&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2",
   del: "[&_s]:text-muted-foreground [&_s]:line-through [&_del]:text-muted-foreground [&_del]:line-through",
   inlineCode:
-    "[&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:border-0! [&_:not(pre)>code]:bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] [&_:not(pre)>code]:[box-shadow:inset_0_0_0_1px_color-mix(in_oklch,var(--foreground)_7%,transparent)] [&_:not(pre)>code]:px-[0.35em] [&_:not(pre)>code]:py-[0.06em] [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.86em] [&_:not(pre)>code]:[overflow-wrap:anywhere]",
+    "[&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:border-0! [&_:not(pre)>code]:bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] [&_:not(pre)>code]:px-[0.35em] [&_:not(pre)>code]:py-[0.06em] [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.86em] [&_:not(pre)>code]:[overflow-wrap:anywhere]",
   th: "[&_th]:min-w-0 [&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
   td: "[&_td]:min-w-0 [&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
 } as const;
