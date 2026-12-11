@@ -206,7 +206,7 @@ pub fn table_cell_is_short_codes(
   max_width : Int,
 ) -> Bool where {
   proof_require: max_width >= 0,
-  proof_ensure: res => res || !res,
+  proof_ensure: res => if codes.length() == 0 { res } else { true },
 } {
   let len = codes.length()
   let span_start = for i = 0; i < len; i = i + 1 {
@@ -256,7 +256,7 @@ pub fn table_cell_is_short_codes(
     true
   } where {
     proof_invariant: idx >= span_start && idx <= span_end && width >= 0 && width <= max_width,
-    proof_yield: r => r || !r,
+    proof_yield: r => if span_start == span_end { r } else { true },
   }
 }
 

@@ -61,7 +61,8 @@ pub struct MarkdownBracketSpan {
 
 ///|
 fn is_horizontal_ws_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res || c >= 0x0009,
+  proof_ensure: res => !(c == 0x0009 || c == 0x0020) || res,
 } {
   c == 0x0009 ||
   c == 0x0020 ||
@@ -75,7 +76,7 @@ fn is_horizontal_ws_code(c : Int) -> Bool where {
 
 ///|
 fn is_js_ws_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res || c != 0,
 } {
   is_horizontal_ws_code(c) ||
   c == 0x000A ||
@@ -104,7 +105,14 @@ fn is_norn_answer_delim(
   allow_newline : Bool,
   allow_ideographic_comma : Bool,
 ) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => res == (
+    c == 0x002C ||
+    c == 0xFF0C ||
+    c == 0x003B ||
+    c == 0xFF1B ||
+    (allow_newline && c == 0x000A) ||
+    (allow_ideographic_comma && c == 0x3001)
+  ),
 } {
   c == 0x002C ||
   c == 0xFF0C ||
@@ -117,7 +125,11 @@ fn is_norn_answer_delim(
 ///|
 fn is_recommended_ascii_at(codes : FixedArray[Int], start : Int) -> Bool where {
   proof_require: start >= 0 && start + 11 <= codes.length(),
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res ||
+    (
+      (codes[start] == 0x72 || codes[start] == 0x52) &&
+      (codes[start + 10] == 0x64 || codes[start + 10] == 0x44)
+    ),
 } {
   ascii_lower_code(codes[start]) == 0x72 &&
   ascii_lower_code(codes[start + 1]) == 0x65 &&
@@ -525,14 +537,21 @@ pub fn norn_split_next_token(
 
 ///|
 fn is_ascii_letter_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => res == ((c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)),
 } {
   (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
 }
 
 ///|
 fn is_field_word_tail_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => res == (
+    (c >= 0x41 && c <= 0x5A) ||
+    (c >= 0x61 && c <= 0x7A) ||
+    (c >= 0x30 && c <= 0x39) ||
+    c == 0x5F ||
+    c == 0x2E ||
+    c == 0x2D
+  ),
 } {
   is_ascii_letter_code(c) ||
   (c >= 0x30 && c <= 0x39) ||
@@ -543,14 +562,14 @@ fn is_field_word_tail_code(c : Int) -> Bool where {
 
 ///|
 fn is_at_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => res == (c == 0x40 || c == 0xFF20),
 } {
   c == 0x40 || c == 0xFF20
 }
 
 ///|
 fn is_open_bracket_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => res == (c == 0x28 || c == 0x5B || c == 0x7B),
 } {
   c == 0x28 || c == 0x5B || c == 0x7B
 }
@@ -558,7 +577,7 @@ fn is_open_bracket_code(c : Int) -> Bool where {
 ///|
 fn is_handoff_literal_at(codes : FixedArray[Int], start : Int) -> Bool where {
   proof_require: start >= 0 && start + 9 <= codes.length(),
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res || (codes[start] == 0x3A && codes[start + 8] == 0x3A),
 } {
   codes[start] == 0x3A && // :
   codes[start + 1] == 0x68 && // h
@@ -577,7 +596,7 @@ fn match_handoff_suffix_from_colon(
   colon_idx : Int,
 ) -> Bool where {
   proof_require: colon_idx >= 0 && colon_idx < codes.length(),
-  proof_ensure: res => res || !res,
+  proof_ensure: res => if colon_idx + 1 >= codes.length() { !res } else { true },
 } {
   let len = codes.length()
   if colon_idx + 1 >= len {
@@ -656,7 +675,7 @@ pub fn scan_trailing_field_prefix_word(codes : FixedArray[Int]) -> SpanBounds wh
 /// Single-pass O(n) matcher for `(?:^|[\s([{])[@＠][^\s:]+:[1-9]\d*:handoff:(?:[@＠][^\s]*)?$` (#135).
 #export_name("has_trailing_handoff_incomplete")
 pub fn has_trailing_handoff_incomplete(codes : FixedArray[Int]) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => if codes.length() == 0 { !res } else { true },
 } {
   let len = codes.length()
   if len == 0 {
@@ -772,7 +791,11 @@ pub fn find_trailing_condition_summon_field(
 ///|
 fn is_stopped_ascii_at(codes : FixedArray[Int], start : Int) -> Bool where {
   proof_require: start >= 0 && start + 7 <= codes.length(),
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res ||
+    (
+      (codes[start] == 0x73 || codes[start] == 0x53) &&
+      (codes[start + 6] == 0x64 || codes[start + 6] == 0x44)
+    ),
 } {
   ascii_lower_code(codes[start]) == 0x73 && // s
   ascii_lower_code(codes[start + 1]) == 0x74 && // t
@@ -861,7 +884,7 @@ pub fn parse_stopped_collaborator_comment(
 
 ///|
 fn is_ascii_word_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res || c != 0,
 } {
   is_ascii_letter_code(c) || (c >= 0x30 && c <= 0x39) || c == 0x5F
 }
@@ -1012,10 +1035,10 @@ pub fn markdown_next_bracket_target(
 /// Single-pass O(n) replacement for `/\bnorn\b[^\n]*\brun\b/u` in `isAutoSummonCandidateBody`.
 #export_name("has_norn_run_line")
 pub fn has_norn_run_line(codes : FixedArray[Int]) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => if codes.length() < 4 { !res } else { true },
 } {
   let len = codes.length()
-  for i = 0, seen_norn = false; i < len; {
+  let found = for i = 0, seen_norn = false; i < len; {
     let c = codes[i]
     if c == 0x0A {
       continue i + 1, false
@@ -1047,11 +1070,13 @@ pub fn has_norn_run_line(codes : FixedArray[Int]) -> Bool where {
     proof_invariant: i >= 0 && i <= len,
     proof_yield: b => b || !b,
   }
+  len >= 4 && found
 }
 
 ///|
 fn is_hash_block_prev_code(c : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res || c != 0,
+  proof_ensure: res => !(c == 0x23 || c == 0x26 || c == 0x2F || c == 0x3A) || res,
 } {
   is_ascii_word_code(c) ||
   c == 0x26 || // &
@@ -1069,7 +1094,7 @@ fn is_hash_block_prev_code(c : Int) -> Bool where {
 /// - `(?:^|\n)[ \t]*\/$`
 #export_name("has_trailing_incomplete_trigger")
 pub fn has_trailing_incomplete_trigger(codes : FixedArray[Int]) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => if codes.length() == 0 { !res } else { true },
 } {
   let len = codes.length()
   if len == 0 {
@@ -1137,7 +1162,14 @@ pub fn has_trailing_incomplete_trigger(codes : FixedArray[Int]) -> Bool where {
 
 ///|
 fn matches_trailing_class(c : Int, mode : Int) -> Bool where {
-  proof_ensure: res => res || !res,
+  proof_ensure: res => !res || c != 0,
+  proof_ensure: res => if mode == 1 {
+    res == (c == 0x0020 || c == 0x0009)
+  } else if mode == 2 {
+    res == (c == 0x000A)
+  } else {
+    true
+  },
 } {
   if mode == 1 {
     c == 0x0020 || c == 0x0009

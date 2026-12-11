@@ -13,6 +13,14 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import {
+  analyzeContractCompleteness,
+  buildProverEnv,
+  checkPreconditionVacuity,
+  parseMoonBitPackage,
+  parseMoonCoverageSummary,
+} from "./formal-coverage.mjs";
+
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const mbtDir = path.join(rootDir, "packages/core-mbt/mbt");
 const generatedDir = path.join(rootDir, "packages/core-mbt/generated");
@@ -24,23 +32,10 @@ const ARTIFACTS = [
   ["moonbit.d.ts", "moonbit.d.ts"],
 ];
 
-function moonEnv() {
-  const home = process.env.HOME || "";
-  const extraPaths = [
-    path.join(home, ".moon/bin"),
-    path.join(home, ".local/bin"),
-  ].filter(Boolean);
-  const currentPath = process.env.PATH || "";
-  return {
-    ...process.env,
-    PATH: [...extraPaths, currentPath].join(path.delimiter),
-  };
-}
-
 function runMoon(args) {
   execFileSync("moon", args, {
     cwd: mbtDir,
-    env: moonEnv(),
+    env: buildProverEnv(),
     stdio: "inherit",
   });
 }
@@ -54,8 +49,50 @@ function main() {
   const checkMode = process.argv.includes("--check") || !writeMode;
 
   runMoon(["check", "--deny-warn"]);
-  runMoon(["test"]);
+  runMoon(["test", "--enable-coverage"]);
+  const covSummaryRaw = execFileSync("moon", ["coverage", "report", "-f", "summary"], {
+    cwd: mbtDir,
+    env: buildProverEnv(),
+    encoding: "utf8",
+  });
+  const witness = parseMoonCoverageSummary(covSummaryRaw);
   runMoon(["prove", "--deny-warn"]);
+
+  // Verify formal coverage invariants (non-vacuity via Z3, struct field COI, witness ratchet).
+  const parsedPkg = parseMoonBitPackage(mbtDir);
+  const testSrc = fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8");
+  const contracts = analyzeContractCompleteness(parsedPkg, testSrc);
+  const vacuity = checkPreconditionVacuity(parsedPkg, { env: buildProverEnv() });
+  const ratchetPath = path.join(rootDir, "scripts", "coverage-ratchet.json");
+  if (fs.existsSync(ratchetPath)) {
+    const ratchet = JSON.parse(fs.readFileSync(ratchetPath, "utf8"));
+    const f = ratchet.formal;
+    const errs = [];
+    if (contracts.tautologyEnsures.length > f.maxTautologyEnsures) {
+      errs.push(`tautology postconditions=${contracts.tautologyEnsures.length} > max ${f.maxTautologyEnsures}`);
+    }
+    if (contracts.structFieldConstraintPct < f.minStructFieldConstraintPct) {
+      errs.push(`struct COI=${contracts.structFieldConstraintPct}% < min ${f.minStructFieldConstraintPct}%`);
+    }
+    if (contracts.publicWitnessPct < f.minPublicWitnessPct) {
+      errs.push(`public witness=${contracts.publicWitnessPct}% < min ${f.minPublicWitnessPct}%`);
+    }
+    if (vacuity.z3Available && vacuity.vacuousFunctions.length > 0) {
+      errs.push(`vacuous preconditions (Z3 UNSAT): ${vacuity.vacuousFunctions.join(", ")}`);
+    }
+    if (witness.branchCoveragePct < f.minWitnessBranchCoveragePct) {
+      errs.push(`witness branch coverage=${witness.branchCoveragePct}% < min ${f.minWitnessBranchCoveragePct}%`);
+    }
+    if (errs.length > 0) {
+      console.error("Formal verification coverage ratchet failed inside moon:check:");
+      for (const e of errs) console.error(`  - ${e}`);
+      process.exit(1);
+    }
+  }
+  console.log(
+    `Formal coverage: contracts=${contracts.functionalContractPct}% | struct-COI=${contracts.structFieldConstraintPct}% | vacuity=${vacuity.satFunctions}/${vacuity.checkedFunctions} SAT | witness=${witness.coveredBranches}/${witness.totalBranches} (${witness.branchCoveragePct}%)`,
+  );
+
   runMoon(["build", "--target", "js", "--release"]);
 
   fs.mkdirSync(generatedDir, { recursive: true });
