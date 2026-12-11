@@ -907,31 +907,106 @@ fn acp_recovery_policy_enforces_bounds_and_safety_guards() {
 
 #[test]
 fn acp_non_final_continuation_policy_enforces_bounds_and_safety_guards() {
+    let no_progress = Some(crate::runtime_live_output::PendingNonFinalContinuation {
+        made_tool_progress: false,
+        last_channel_say_at: None,
+    });
+    let with_progress = Some(crate::runtime_live_output::PendingNonFinalContinuation {
+        made_tool_progress: true,
+        last_channel_say_at: None,
+    });
+
+    // Consecutive no-progress turns stop after 2 attempts to prevent ping-pong loops.
+    let mut budget = crate::runtime_marked_reply::NonFinalContinuationBudget::default();
     assert!(super::should_continue_non_final_acp_turn(
-        true, 0, false, false, false
-    ));
-    assert!(super::should_continue_non_final_acp_turn(
-        true, 1, false, false, false
-    ));
-    assert!(!super::should_continue_non_final_acp_turn(
-        true,
-        super::ACP_MAX_NON_FINAL_CONTINUATIONS,
+        no_progress,
+        budget,
         false,
         false,
         false
     ));
+    budget.record_continuation(no_progress.unwrap());
+    assert_eq!(budget.total_continuations, 1);
+    assert_eq!(budget.consecutive_no_progress, 1);
+    assert!(super::should_continue_non_final_acp_turn(
+        no_progress,
+        budget,
+        false,
+        false,
+        false
+    ));
+    budget.record_continuation(no_progress.unwrap());
+    assert_eq!(budget.total_continuations, 2);
+    assert_eq!(
+        budget.consecutive_no_progress,
+        super::ACP_MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS
+    );
+    assert!(!super::should_continue_non_final_acp_turn(
+        no_progress,
+        budget,
+        false,
+        false,
+        false
+    ));
+
+    // Real tool progress resets the consecutive no-progress counter so long
+    // multi-update tasks continue seamlessly beyond 2 progress updates.
+    assert!(super::should_continue_non_final_acp_turn(
+        with_progress,
+        budget,
+        false,
+        false,
+        false
+    ));
+    budget.record_continuation(with_progress.unwrap());
+    assert_eq!(budget.total_continuations, 3);
+    assert_eq!(budget.consecutive_no_progress, 0);
+    assert!(super::should_continue_non_final_acp_turn(
+        no_progress,
+        budget,
+        false,
+        false,
+        false
+    ));
+
+    // Total ceiling still bounds even with tool progress.
+    let exhausted = crate::runtime_marked_reply::NonFinalContinuationBudget {
+        total_continuations: super::ACP_MAX_NON_FINAL_CONTINUATIONS,
+        consecutive_no_progress: 0,
+    };
+    assert!(!super::should_continue_non_final_acp_turn(
+        with_progress,
+        exhausted,
+        false,
+        false,
+        false
+    ));
+
     // Missing flag, active background work, queued user delivery, and Page co-writes never auto-continue.
+    let fresh = crate::runtime_marked_reply::NonFinalContinuationBudget::default();
     assert!(!super::should_continue_non_final_acp_turn(
-        false, 0, false, false, false
+        None, fresh, false, false, false
     ));
     assert!(!super::should_continue_non_final_acp_turn(
-        true, 0, true, false, false
+        with_progress,
+        fresh,
+        true,
+        false,
+        false
     ));
     assert!(!super::should_continue_non_final_acp_turn(
-        true, 0, false, true, false
+        with_progress,
+        fresh,
+        false,
+        true,
+        false
     ));
     assert!(!super::should_continue_non_final_acp_turn(
-        true, 0, false, false, true
+        with_progress,
+        fresh,
+        false,
+        false,
+        true
     ));
 }
 
