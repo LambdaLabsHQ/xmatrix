@@ -55,7 +55,7 @@ import { useChannelAgentLaunches } from "./timeline-view-model";
 import { useInstanceLiveProgress } from "./use-channel-live";
 import { useInvocationInspector } from "./invocation-inspector-context";
 import { buildLaunchInspectorEntry } from "./mention-invocation-chip";
-import { formatInstanceLiveProgress } from "./instance-live-state";
+import { formatInstanceLiveProgress, resolveLivePhaseSince } from "./instance-live-state";
 import { useWorkingCursorForAgent, useWorkingCursors } from "./use-working-cursor";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { WorkingCursorRow } from "./working-cursor-row";
@@ -707,7 +707,8 @@ const RailAgentRow = memo(function RailAgentRow({
   };
 
   const liveStep = formatInstanceLiveProgress(liveProgress);
-  const liveElapsed = liveProgress ? workElapsed(liveNow - liveProgress.since) : "";
+  const livePhaseSince = resolveLivePhaseSince(liveProgress, workingCursor);
+  const liveElapsed = livePhaseSince !== undefined ? workElapsed(liveNow - livePhaseSince) : "";
 
   const waitingSubject = waiting ? agentWaitingSubject(waiting) : undefined;
   const waitingElapsed = waiting ? Math.max(0, now - waiting.sinceMillis) : 0;

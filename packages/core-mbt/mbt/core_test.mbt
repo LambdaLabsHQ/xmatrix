@@ -1,9 +1,38 @@
 ///|
-test "attention: soft_read never downgrades busy same-block locus and cross-container switches evict" {
+test "attention: soft_read never downgrades busy same-block locus and phase transitions reset since" {
   let d = @core.attention_decide_focus(
-    true, true, true, 4, 100L, 1, true, true, false, 0L, 200L,
+    true, true, true, 4, 100L, 1, false, true, true, false, 0L, 200L,
   )
   assert_eq(d.action, 1)
+  // reading -> thinking resets since to now_ms (delivery/startup never bleeds into Thinking)
+  let read_to_think = @core.attention_decide_focus(
+    true, true, true, 1, 100L, 2, false, false, true, false, 0L, 500L,
+  )
+  assert_eq(read_to_think.action, 3)
+  assert_eq(read_to_think.since, 500L)
+  // tool -> thinking resets since to now_ms
+  let tool_to_think = @core.attention_decide_focus(
+    true, true, true, 3, 100L, 2, false, false, true, false, 0L, 900L,
+  )
+  assert_eq(tool_to_think.since, 900L)
+  // same tool enrichment preserves prev_since; switching tools resets to now_ms
+  assert_eq(
+    @core.attention_resolve_phase_since(false, 0L, true, true, 3, 3, true, 100L, 400L),
+    100L,
+  )
+  assert_eq(
+    @core.attention_resolve_phase_since(false, 0L, true, true, 3, 3, false, 100L, 400L),
+    400L,
+  )
+  // explicit_since is clamped to [0, now_ms] and floored at reading prev_since
+  assert_eq(
+    @core.attention_resolve_phase_since(true, 9999L, false, false, 0, 2, false, 0L, 500L),
+    500L,
+  )
+  assert_eq(
+    @core.attention_resolve_phase_since(true, 50L, true, true, 1, 2, false, 300L, 500L),
+    300L,
+  )
   assert_eq(@core.attention_classify_locus_diff(true, true, false), 2)
   assert_eq(@core.attention_classify_locus_diff(true, true, true), 3)
   assert_eq(@core.attention_classify_locus_diff(true, false, false), 1)

@@ -1,4 +1,4 @@
-import { blockStreamMergeAction } from "@xmatrix/core-mbt";
+import { attentionResolvePhaseSince, blockStreamMergeAction } from "@xmatrix/core-mbt";
 import {
   createAgentAttentionStream,
   HUMAN_WORKING_PRESENCE_TTL_MS,
@@ -304,21 +304,24 @@ export interface ChannelLiveOutputPorts {
   };
 }
 
-/** Preserves stretch start time across continuous active work; resets on entering or leaving `waiting` or `idle`. */
+/** Resolves per-phase start time via the Z3-proved attention clock law. */
 function resolveWorkingSince(
   previous: WorkingPresenceRecord | undefined,
   nextVerb: string,
+  nextObject: string | undefined,
   explicitSince: number | undefined,
   now: number,
 ): number {
-  if (explicitSince !== undefined) return explicitSince;
-  if (!previous || !isActiveWorkingPresenceVerb(previous.verb) || !isActiveWorkingPresenceVerb(nextVerb)) {
-    return now;
-  }
-  if ((previous.verb === "waiting") !== (nextVerb === "waiting")) {
-    return now;
-  }
-  return previous.since;
+  return attentionResolvePhaseSince({
+    hasPrev: previous !== undefined,
+    sameContainer: previous !== undefined,
+    prevVerb: previous?.verb ?? "idle",
+    nextVerb,
+    sameObject: previous !== undefined && previous.object === nextObject,
+    prevSince: previous?.since ?? 0,
+    ...(explicitSince !== undefined ? { explicitSince } : {}),
+    at: now,
+  });
 }
 
 /** One cell's live output: watches, per-Instance attention streams, Human presence, and forwarded frames. */
@@ -582,8 +585,18 @@ export class ChannelLiveOutput {
     const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
     const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? source.activeMessageId;
+    const prevSameChannel = prevLocus != null
+      && prevLocus.container.kind === "channel"
+      && prevLocus.container.id === source.channelId;
+    // Never trust legacy `workingPresence.since` (older CLIs populated it with whole-turn
+    // stretch start). Only accept explicit `frame.phaseSince` when entering active work from
+    // idle/reading/unwatched state; once Hub witnesses an active phase, Hub's clock owns transitions.
+    const explicitPhaseSince = frame.phaseSince !== undefined
+      && (!prevSameChannel || prevLocus!.verb === "idle" || prevLocus!.verb === "reading")
+      ? frame.phaseSince
+      : undefined;
     this.agentHostChannels.set(source.instanceId, source.channelId);
-    this.pushAgentAttention(
+    const { current } = this.pushAgentAttention(
       source.instanceId,
       {
         kind: "focus",
@@ -596,18 +609,20 @@ export class ChannelLiveOutput {
         verb: derived.verb,
         ...(derived.object ? { object: derived.object } : {}),
         ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
-        ...(frame.workingPresence?.since !== undefined ? { explicitSince: frame.workingPresence.since } : {}),
+        ...(explicitPhaseSince !== undefined ? { explicitSince: explicitPhaseSince } : {}),
         at: now,
       },
     );
 
     const watchers = this.watches.watchers(source.channelId, now);
     if (watchers.length === 0) return;
+    const authoritativePhaseSince = current && isActiveWorkingPresenceVerb(current.verb) ? current.since : undefined;
     const message: HumanInstanceLiveMessage = {
       type: "instance_live",
       ...effectiveFrame,
       instanceId: source.instanceId,
       ...(source.actorName ? { actorName: source.actorName } : {}),
+      ...(authoritativePhaseSince !== undefined ? { phaseSince: authoritativePhaseSince } : {}),
     };
     this.broadcastToWatchers(watchers, message);
   }
@@ -930,7 +945,7 @@ export class ChannelLiveOutput {
     const record: WorkingPresenceRecord = {
       actor,
       verb: input.verb,
-      since: resolveWorkingSince(previous, input.verb, input.since, now),
+      since: resolveWorkingSince(previous, input.verb, active ? input.object : undefined, input.since, now),
       ...(active && input.blockId ? { blockId: input.blockId } : {}),
       ...(active && input.object ? { object: input.object } : {}),
       ...(active && input.verb === "waiting" && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
@@ -1190,11 +1205,11 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
   const { channelId, seq, segmentId, state } = value;
   // A runtime may write an absent field as null.
   const [
-    append, toolName, toolDetail, toolDiff, workMessageId, anchorMessageId,
+    append, toolName, toolDetail, toolDiff, workMessageId, anchorMessageId, phaseSince,
     replyMessageId, replyToMessageId, replyAfterMessageId, replyUnderMessageId,
     editMessageId, editMode, replyAbandoned, rawWorkingPresence,
   ] = [
-    value.append, value.toolName, value.toolDetail, value.toolDiff, value.workMessageId, value.anchorMessageId,
+    value.append, value.toolName, value.toolDetail, value.toolDiff, value.workMessageId, value.anchorMessageId, value.phaseSince,
     value.replyMessageId, value.replyToMessageId, value.replyAfterMessageId, value.replyUnderMessageId,
     value.editMessageId, value.editMode, value.replyAbandoned, value.workingPresence,
   ].map((field) => field ?? undefined);
@@ -1211,6 +1226,7 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
         toolName, workMessageId, anchorMessageId, replyMessageId, replyToMessageId,
         replyAfterMessageId, replyUnderMessageId, editMessageId,
       ].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
+      !(phaseSince === undefined || (typeof phaseSince === "number" && Number.isSafeInteger(phaseSince) && phaseSince >= 0)) ||
       (replyAfterMessageId !== undefined && replyUnderMessageId !== undefined) ||
       !(editMode === undefined || (editMessageId !== undefined && (editMode === "replace" || editMode === "append"))) ||
       !(toolDetail === undefined || (state === "tool" && boundedSingleLine(toolDetail, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS))) ||
@@ -1227,6 +1243,7 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
     ...(toolDiff !== undefined ? { toolDiff: toolDiff as string } : {}),
     ...(workMessageId !== undefined ? { workMessageId: workMessageId as string } : {}),
     ...(anchorMessageId !== undefined ? { anchorMessageId: anchorMessageId as string } : {}),
+    ...(phaseSince !== undefined ? { phaseSince: phaseSince as number } : {}),
     ...(replyMessageId !== undefined ? { replyMessageId: replyMessageId as string } : {}),
     ...(replyToMessageId !== undefined ? { replyToMessageId: replyToMessageId as string } : {}),
     ...(replyAfterMessageId !== undefined ? { replyAfterMessageId: replyAfterMessageId as string } : {}),

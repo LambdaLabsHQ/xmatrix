@@ -33,9 +33,10 @@ import {
   type PublicShareRoute,
 } from "./public-share-routes.js";
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
+import { baseRevisionForChange, buildPageRecentChangeEntries, clampRecentChangesLimit } from "./page-recent-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
-  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLatestResult, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
+  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLatestResult, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageRecentChangesFeed, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
   PageGuest, PageReaderAudience, PageSharing,
   SpaceDreamMetrics, SpaceDreamProposalResolution, SpaceDreamRecord, SpaceDreamReport,
 } from "@xmatrix/protocol";
@@ -1754,6 +1755,104 @@ export class PostgresPageRepository {
       });
       return { revisions: rows.map(revisionOf) };
     });
+  }
+
+  /**
+   * Paginated vertical recent-changes feed for a page (newest revision first), with
+   * line-level diff glimpses computed outside the DB checkout (XMATRIX-HUB-82).
+   */
+  async pageRecentChanges(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
+    before?: number; limit?: number }): Promise<PageRecentChangesFeed> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const limit = clampRecentChangesLimit(input.limit);
+    const before = typeof input.before === "number" && Number.isSafeInteger(input.before) && input.before > 0
+      ? input.before : null;
+    const { headRevision, revisions, bodyByRevision, hasMore } = await this.readInSpace(
+      bounded(input.requestId, "requestId"),
+      "page.recent-changes",
+      spaceId,
+      async (tx) => {
+        const actor = await pageActor(tx, spaceId, input.principal, false);
+        const pageRow = await this.page(tx, spaceId, actor, pageId, "read");
+        const head = Number(pageRow.head_revision);
+        const rows = await tx.query<RevisionRow & { body: string | null }>({
+          name: "page_recent_changes_v1",
+          text: `SELECT r.revision, r.kind, r.authors_json, r.conversation_ids, r.based_on_revision, r.created_at, r.body,
+              res.kind AS result_kind, res.text AS result_text
+            FROM data.page_revisions r
+            LEFT JOIN LATERAL (
+              SELECT kind, text
+                FROM data.page_results
+               WHERE space_id = r.space_id AND page_id = r.page_id AND revision = r.revision
+               ORDER BY created_at DESC
+               LIMIT 1
+            ) res ON true
+            WHERE r.space_id = $1 AND r.page_id = $2
+              AND r.revision <= $3
+              AND r.kind NOT IN ('suggestion', 'purge')
+              AND ($4::bigint IS NULL OR r.revision < $4)
+            ORDER BY r.revision DESC
+            LIMIT $5`,
+          values: [spaceId, pageId, head, before, limit + 1],
+          maxRows: limit + 1,
+        });
+        const more = rows.length > limit;
+        const pageRows = more ? rows.slice(0, limit) : rows;
+        const mapped = pageRows.map(revisionOf);
+        const bodies = new Map<number, string>();
+        for (const row of pageRows) {
+          const rev = Number(row.revision);
+          if (typeof row.body === "string" && (row.body.length > 0 || pageRow.storage_mode !== "blocks")) {
+            bodies.set(rev, row.body);
+          }
+        }
+        const neededBases = new Set<number>();
+        for (const rev of mapped) {
+          const base = baseRevisionForChange(rev);
+          if (base !== null && !bodies.has(base)) neededBases.add(base);
+        }
+        if (neededBases.size > 0) {
+          const baseRows = await tx.query<QueryResultRow & { revision: string | number; body: string | null }>({
+            name: "page_recent_changes_bases_v1",
+            text: `SELECT revision, body FROM data.page_revisions
+              WHERE space_id = $1 AND page_id = $2 AND revision = ANY($3::bigint[])`,
+            values: [spaceId, pageId, [...neededBases]],
+            maxRows: neededBases.size,
+          });
+          for (const row of baseRows) {
+            const rev = Number(row.revision);
+            if (typeof row.body === "string" && (row.body.length > 0 || pageRow.storage_mode !== "blocks")) {
+              bodies.set(rev, row.body);
+            }
+          }
+        }
+        if (pageRow.storage_mode === "blocks") {
+          const missing = new Set<number>();
+          for (const rev of mapped) {
+            if (!bodies.has(rev.revision)) missing.add(rev.revision);
+            const base = baseRevisionForChange(rev);
+            if (base !== null && !bodies.has(base)) missing.add(base);
+          }
+          for (const rev of missing) {
+            const assembled = rev === head
+              ? await assemblePageHeadBody(tx, spaceId, pageId)
+              : await assemblePageRevisionBody(tx, spaceId, pageId, rev);
+            bodies.set(rev, assembled ?? "");
+          }
+        }
+        return { headRevision: head, revisions: mapped, bodyByRevision: bodies, hasMore: more };
+      },
+    );
+    const entries = buildPageRecentChangeEntries(revisions, bodyByRevision);
+    const oldest = revisions.at(-1)?.revision ?? null;
+    return {
+      pageId,
+      headRevision,
+      entries,
+      hasMore,
+      nextBeforeRevision: hasMore ? oldest : null,
+    };
   }
 
   /**

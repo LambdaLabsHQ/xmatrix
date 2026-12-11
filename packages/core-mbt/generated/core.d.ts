@@ -66,20 +66,25 @@ export function attention_decide_focus(has_prev: MoonBit.Bool,
                                        prev_verb: MoonBit.Int,
                                        prev_since: MoonBit.Int64,
                                        next_verb: MoonBit.Int,
+                                       same_object: MoonBit.Bool,
                                        soft_read: MoonBit.Bool,
                                        has_resolved_block: MoonBit.Bool,
                                        has_explicit_since: MoonBit.Bool,
                                        explicit_since: MoonBit.Int64,
                                        now_ms: MoonBit.Int64): any;
 
-export function attention_resolve_continuous_since(has_explicit_since: MoonBit.Bool,
-                                                   explicit_since: MoonBit.Int64,
-                                                   has_prev: MoonBit.Bool,
-                                                   same_container: MoonBit.Bool,
-                                                   prev_verb: MoonBit.Int,
-                                                   next_verb: MoonBit.Int,
-                                                   prev_since: MoonBit.Int64,
-                                                   now_ms: MoonBit.Int64): MoonBit.Int64;
+export function attention_resolve_phase_since(has_explicit_since: MoonBit.Bool,
+                                              explicit_since: MoonBit.Int64,
+                                              has_prev: MoonBit.Bool,
+                                              same_container: MoonBit.Bool,
+                                              prev_verb: MoonBit.Int,
+                                              next_verb: MoonBit.Int,
+                                              same_object: MoonBit.Bool,
+                                              prev_since: MoonBit.Int64,
+                                              now_ms: MoonBit.Int64): MoonBit.Int64;
+
+export function attention_clamp_since(raw_since: MoonBit.Int64,
+                                      now_ms: MoonBit.Int64): MoonBit.Int64;
 
 export function attention_is_busy_verb(verb: MoonBit.Int): MoonBit.Bool;
 

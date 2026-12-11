@@ -1333,3 +1333,75 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
     'claude-opus-5-5-high',
   );
 });
+
+test('scoped-only quota pace uses target model windows and fit exposes observed/configured models with symmetric instructions', async () => {
+  const { environmentQuotaPace, HARNESS_FIT_LEVELS } = await import('../src/registration-launch-choice.ts');
+  const now = Date.parse('2026-12-11T00:44:00Z');
+  const at = hours => new Date(now + hours * 3_600_000).toISOString();
+  const makeScoped = (base, harness, extra, quota) => ({
+    ...base,
+    key: { ...base.key, harness, machineId: 'linux-box' },
+    machineName: 'linux-box',
+    description: '',
+    models: [],
+    supportsNativeModel: true,
+    ...extra,
+    observations: {
+      evaluatedAt: new Date(now).toISOString(),
+      outstandingMachineAllocations: 0,
+      outstandingRegistrationAllocations: 0,
+      machineResources: { observedAt: new Date(now).toISOString(), cpuLogicalCount: 8, cpuUsagePercent: 30, memoryTotalBytes: 100, memoryAvailableBytes: 70 },
+      quota: { assumed: false, ...quota },
+    },
+  });
+  const antigravity = makeScoped(
+    candidates[0],
+    'antigravity',
+    {
+      catalogModels: ['gemini-4-neon'],
+      modelCatalog: [
+        { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
+      ],
+    },
+    {
+      remainingPercent: 30.7,
+      windows: [
+        { label: '5h', usedPercent: 8.8, resetAt: at(3), scope: 'Gemini' },
+        { label: '1w', usedPercent: 69.3, resetAt: at(45), scope: 'Gemini' },
+      ],
+    },
+  );
+  const cursor = makeScoped(
+    candidates[1],
+    'cursor',
+    {
+      modelCatalog: [
+        { model: 'default', description: 'Auto', efforts: [], names: ['Auto'], isDefault: true, quotaScopes: ['Auto'] },
+      ],
+    },
+    {
+      remainingPercent: 96.7,
+      windows: [{ label: '1mo', usedPercent: 3.3, resetAt: at(130), scope: 'Auto' }],
+    },
+  );
+
+  // 30.7% of a 1w Gemini window with 45h left is ahead of schedule (pace ~1.146 >= 1),
+  // so headroom must reflect CPU/memory (0.7) rather than raw remainingPercent (0.307).
+  assert.equal(Math.round(environmentQuotaPace(antigravity, now) * 1000) / 1000, 1.146);
+  assert.equal(Math.round(environmentHeadroom(antigravity, now) * 1000) / 1000, 0.7);
+
+  // Jev fit questions include symmetric baseline guidance and non-empty models for native-catalog harnesses.
+  const calls = [];
+  await registrationLaunchChooser(async input => { calls.push(input); return answer(input); })({
+    message: 'fix the button layout',
+    tags: {},
+    automaticHarness: true,
+    managedWorkspace: true,
+    candidates: [antigravity, cursor],
+  });
+  assert.match(HARNESS_FIT_LEVELS[0], /unfamiliar/i);
+  assert.match(calls[0].questions.fit_0.instructions, /above or below capable/i);
+  const payloadOf = key => JSON.parse(calls[0].questions[key].instructions.slice(calls[0].questions[key].instructions.indexOf('{')));
+  assert.deepEqual(payloadOf('fit_0'), { harness: 'antigravity', descriptions: [], models: ['gemini-4-neon'] });
+  assert.deepEqual(payloadOf('fit_1'), { harness: 'cursor', descriptions: [], models: ['Auto'] });
+});

@@ -552,6 +552,8 @@ export const WEB_PROXY_ROUTES = {
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}`,
   space_page_history: (spaceId: string, pageId: string) =>
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/history`,
+  space_page_recent_changes: (spaceId: string, pageId: string) =>
+    `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/recent-changes`,
   space_page_read: (spaceId: string, pageId: string) =>
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/read`,
   space_page_live: (spaceId: string, pageId: string) =>

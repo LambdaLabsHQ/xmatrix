@@ -40,6 +40,9 @@ async function stubPages(browser: Page, pages: ReturnType<typeof page>[], channe
   await fixtureJson(browser, "page-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/read$/u, { revision: 3 });
   await fixtureJson(browser, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u,
     { comments: [] }, { method: "GET" });
+  await fixtureJson(browser, "page-recent-changes", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/recent-changes(?:\?.*)?$/u, {
+    pageId: pages[0]?.pageId ?? "p-relay", headRevision: 3, entries: [], hasMore: false, nextBeforeRevision: null,
+  });
   // Each page's document as read over HTTP, before its live session syncs.
   for (const item of pages) {
     await fixtureJson(browser, `page-document-${item.pageId}`,
@@ -140,13 +143,18 @@ async function openFirstPage(browser: Page) {
     await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     return;
   }
-  await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
+  const tree = browser.getByTestId("page-tree");
+  if ((await tree.getAttribute("data-memory-view")) === "recent") {
+    await tree.getByTestId("memory-view-toggle").click();
+  }
+  await tree.locator(".app-page-row-title").first().click();
 }
 
 async function openRelayOnPhone(browser: Page, session: Y.Doc, on: Parameters<typeof servePageSession>[2] = {}) {
   await servePageSession(browser, session, on);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
   await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+  await browser.getByTestId("page-list").getByTestId("memory-view-toggle").click();
   await browser.getByRole("button", { name: /^Relay/u }).click();
   return browser.getByTestId("page-editor");
 }
@@ -279,6 +287,7 @@ test("a page is co-edited live and shows an Agent working on a section", async (
   await expect(tree).toContainText("Company");
   await expect(tree).toContainText("Relay");
   // Open Company first so switching to live-edited Relay below establishes its fresh live session.
+  await tree.getByTestId("memory-view-toggle").click();
   await tree.getByRole("button", { name: /^Company/u }).click();
   // A page's row counts its open discussions, in the count chip while one has replies not yet read;
   // in the compact desktop Memory outline, live editing shows as a quiet brass dot instead of avatar/preview rows.
@@ -569,7 +578,8 @@ test.describe("on a phone", () => {
 
   test("History on a phone is the page with what changed since the last visit, its versions folded to a line above it", async ({ page: browser }) => {
     const editor = await openChangedPage(browser);
-    // A phone opens on the list of pages.
+    // A phone opens on the list of pages; switch to Tree to enter the full document directly.
+    await browser.getByTestId("page-list").getByTestId("memory-view-toggle").click();
     await browser.getByRole("button", { name: /^Relay/u }).click();
     // The page opens as it is, with nothing marked in it; History's button says it changed.
     await expect(editor).toContainText("Shipped this week");
@@ -596,6 +606,7 @@ test.describe("on a phone", () => {
 
   test("Replay on a phone keeps its controls at the bottom and its timeline as a rail at the edge", async ({ page: browser }) => {
     const editor = await openChangedPage(browser);
+    await browser.getByTestId("page-list").getByTestId("memory-view-toggle").click();
     await browser.getByRole("button", { name: /^Relay/u }).click();
     await expect(editor).toContainText("Shipped this week");
     await browser.getByTestId("page-more-menu").click();
@@ -1674,9 +1685,11 @@ test("unified desktop sidebar shows Flow above Memory simultaneously with all lo
   await expect(browser.getByTestId("flow-earlier-collapse")).toHaveCount(0);
   await expect(browser.locator(`[data-channel-row-id="${extraFlows[6]!.id}"]`)).toBeVisible();
 
-  // Clicking a Memory node directly from Flow opens the Memory page while keeping Flow visible above it.
+  // Clicking a Memory node from Recent opens its recent changes feed; switching to Document enters the live editor while keeping Flow visible above it.
   await memoryTree.getByRole("button", { name: /^Relay/u }).click();
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
+  await expect(browser.getByTestId("page-recent-changes")).toBeVisible();
+  await browser.getByTestId("page-view-mode-document").click();
   await expect(browser.getByTestId("page-editor")).toContainText("In progress");
   await expect(browser.getByTestId("flow-section-header")).toBeVisible();
 
@@ -2392,6 +2405,7 @@ test("a page's code blocks take syntax inks by their fence's language, and a tab
   new awarenessProtocol.Awareness(server).setLocalState(null);
   await servePageSession(browser, server);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
+  await browser.getByTestId("page-tree").getByTestId("memory-view-toggle").click();
   await browser.getByTestId("page-tree").getByRole("button", { name: "Relay" }).click();
   const blocks = browser.locator(".ProseMirror.page-document[contenteditable] pre");
   await expect(blocks.first().locator(".hljs-keyword")).toHaveText("const");
