@@ -625,7 +625,7 @@ export interface OrphanedPendingInput {
   readonly text: string;
   readonly txToken: number;
   readonly sessionId?: number;
-  readonly reason: "anchor_deleted";
+  readonly reason: "anchor_deleted" | "save_conflict_rejected";
   /**
    * Three-phase recovery state:
    *   - "pending": awaiting user decision to place or discard
@@ -670,12 +670,15 @@ function mergeOrphanedEntriesById(
 }
 
 function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
+  const rawReason = item && typeof item === "object" ? (item as { reason?: unknown }).reason : undefined;
+  const reason: OrphanedPendingInput["reason"] | null =
+    rawReason === "anchor_deleted" || rawReason === "save_conflict_rejected" ? rawReason : null;
   if (
     !item
     || typeof item !== "object"
     || typeof (item as { text?: unknown }).text !== "string"
     || typeof (item as { txToken?: unknown }).txToken !== "number"
-    || (item as { reason?: unknown }).reason !== "anchor_deleted"
+    || reason === null
   ) {
     return null;
   }
@@ -685,7 +688,7 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     text: string;
     txToken: number;
     sessionId?: unknown;
-    reason: "anchor_deleted";
+    reason: OrphanedPendingInput["reason"];
     state?: unknown;
     createdAt?: unknown;
   };
@@ -702,7 +705,7 @@ function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
     text: rec.text,
     txToken: rec.txToken,
     ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
-    reason: "anchor_deleted",
+    reason,
     state,
     ...(typeof rec.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
     storageStatus: "persisted",
@@ -753,6 +756,76 @@ export function createScopedOrphanedPendingStore(scope: {
     removeEntry(entryId) {
       return tryRemoveScopedStorage(entryKeyOf(entryId));
     },
+  };
+}
+
+/**
+ * Durably preserves unsaved text from a rejected HTTP save (e.g. `409 edit_conflict_unmerged`
+ * or `409 recovery_op_already_settled` arriving after blur-close) while removing any
+ * server-confirmed settled `recoveryOpId`s so neither new typing nor overlapping edits are lost.
+ */
+export function extractRejectedEditDetails(error: unknown): {
+  readonly settledRecoveryOpIds: readonly string[];
+  readonly rejectedIncomingBody?: string;
+} {
+  const errDetails = error && typeof error === "object" && "details" in error
+    ? (error as { details?: Record<string, unknown> }).details
+    : undefined;
+  const settledRecoveryOpIds = Array.isArray(errDetails?.settledRecoveryOpIds)
+    ? errDetails.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
+    : [];
+  const rejectedIncomingBody = typeof errDetails?.rejectedIncomingBody === "string"
+    ? errDetails.rejectedIncomingBody
+    : undefined;
+  return {
+    settledRecoveryOpIds,
+    ...(rejectedIncomingBody !== undefined ? { rejectedIncomingBody } : {}),
+  };
+}
+
+export function preserveRejectedEditDraft(
+  scope: {
+    readonly userId: string | null | undefined;
+    readonly spaceId: string | null | undefined;
+    readonly blockKey: string;
+  },
+  input: {
+    readonly text: string;
+    readonly settledRecoveryOpIds?: readonly string[];
+  },
+): { readonly persisted: boolean; readonly entry?: OrphanedPendingInput } {
+  const store = createScopedOrphanedPendingStore(scope);
+  const existing = store.load();
+  if (input.settledRecoveryOpIds && input.settledRecoveryOpIds.length > 0) {
+    const settledSet = new Set(input.settledRecoveryOpIds);
+    for (const item of existing) {
+      if (settledSet.has(item.recoveryOpId)) {
+        store.removeEntry?.(item.entryId);
+      }
+    }
+  }
+  const trimmed = input.text.trim();
+  if (!trimmed) return { persisted: true };
+  // Avoid duplicating an identical already-preserved rejected draft.
+  const duplicate = existing.find(
+    (item) => item.reason === "save_conflict_rejected" && item.text.trim() === trimmed && item.state === "pending",
+  );
+  if (duplicate) return { persisted: true, entry: duplicate };
+  const entryId = makeOrphanedEntryId(0);
+  const entry: OrphanedPendingInput = {
+    entryId,
+    recoveryOpId: entryId,
+    text: input.text,
+    txToken: 0,
+    reason: "save_conflict_rejected",
+    state: "pending",
+    createdAt: Date.now(),
+    storageStatus: "persisted",
+  };
+  const ok = store.putEntry ? store.putEntry(entry) : false;
+  return {
+    persisted: ok,
+    entry: { ...entry, storageStatus: ok ? "persisted" : "unpersisted_storage_failed" },
   };
 }
 

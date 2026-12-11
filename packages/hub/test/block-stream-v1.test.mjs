@@ -151,7 +151,7 @@ test("Option A unpersisted new block abort emits dominating (0, k+1) abandoned f
   h.replicaDoc.destroy();
 });
 
-test("Existing block stream updates live Human Yjs editor in real time and reverts cleanly on commit error", async () => {
+test("Existing block stream isolates ephemeral AI preview from Human Yjs fragment and rolls back stateFrame on commit error", async () => {
   const h = createStreamSession({ initialBody: "Draft v1", initialVersion: 3 });
   await h.session.ensureLoaded({ id: "user-1", label: "Daniel" });
   h.attachReplica();
@@ -166,11 +166,13 @@ test("Existing block stream updates live Human Yjs editor in real time and rever
   assert.equal(opened.ok, true);
   assert.equal(opened.stateFrame?.entityVersion, 3);
   assert.equal(opened.stateFrame?.liveRev, 1);
-  assert.equal(h.replicaMarkdown(), "Streaming");
+  assert.equal(opened.stateFrame?.body, "Streaming ");
+  assert.equal(h.replicaMarkdown(), "Draft v1", "unclosed AI stream must never pollute Human Y.XmlFragment");
 
   const d1 = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: "update" });
   assert.equal(d1.ok, true);
-  assert.equal(h.replicaMarkdown(), "Streaming update");
+  assert.equal(d1.stateFrame?.append, "update");
+  assert.equal(h.replicaMarkdown(), "Draft v1", "AI stream delta must stay isolated from Human Y.XmlFragment");
 
   const failed = await h.session.closeAgentStream({
     ownerId: "chan-stream:1",
@@ -378,4 +380,115 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
   );
   assert.equal(published.at(-1)?.blockId, "b-orphan");
   assert.equal(published.at(-1)?.status, "abandoned");
+});
+
+async function syncReplicaInsert(h, offset, text) {
+  h.replicaDoc.transact(() => {
+    const frag = h.replicaDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+    frag.get(0).get(0).insert(offset, text);
+  });
+  const syncEnc = encoding.createEncoder();
+  encoding.writeVarUint(syncEnc, CHANNEL_BLOCK_YJS_MSG_SYNC);
+  syncProtocol.writeUpdate(syncEnc, Y.encodeStateAsUpdate(h.replicaDoc));
+  await h.session.receive("viewer-1", encoding.toUint8Array(syncEnc));
+}
+
+test("Phase 2 openAgentStream/abortAgentStream/closeAgentStream preserve dirty Human edits without wipes or baked stream residue", async () => {
+  const h = createStreamSession({ initialBody: "Line 1\n\nLine 2", initialVersion: 2 });
+  await h.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  h.attachReplica();
+
+  // Human edits Line 1 locally (dirty, uncommitted).
+  await syncReplicaInsert(h, 6, " [human]");
+  assert.equal(h.session.currentMarkdown(), "Line 1 [human]\n\nLine 2");
+
+  // 1) Agent opens replace stream with empty initialText -> MUST NOT wipe Human's dirty edits!
+  const opened = h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "codex:1",
+    mode: "replace",
+    baseBody: "Line 1\n\nLine 2",
+    initialText: "",
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(h.session.currentMarkdown(), "Line 1 [human]\n\nLine 2");
+
+  // 2) Agent streams delta onto Line 2, then ABORTS -> exact Human pre-stream text is restored (zero AI residue)!
+  const delta = h.session.applyAgentStreamDelta({
+    ownerId: "chan-stream:1",
+    seq: 1,
+    append: "Line 1\n\nLine 2 (AI draft)",
+  });
+  assert.equal(delta.ok, true);
+  const aborted = h.session.abortAgentStream({ ownerId: "chan-stream:1" });
+  assert.equal(aborted.ok, true);
+  assert.equal(h.session.currentMarkdown(), "Line 1 [human]\n\nLine 2");
+  assert.equal(h.session.hasPendingEdits, true);
+
+  // 3) Agent reopens, edits Line 2, and CLOSES -> converged commit preserves Human's Line 1 AND Agent's Line 2!
+  h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "codex:1",
+    mode: "replace",
+    baseBody: "Line 1\n\nLine 2",
+    initialText: "Line 1\n\nLine 2 finalized",
+  });
+  let committedBody = "";
+  const closed = await h.session.closeAgentStream({
+    ownerId: "chan-stream:1",
+    finalBody: "Line 1\n\nLine 2 finalized",
+    commitStream: async ({ convergedBody }) => {
+      committedBody = convergedBody;
+      return { entityVersion: 3, body: convergedBody };
+    },
+  });
+  assert.equal(closed.ok, true);
+  assert.equal(committedBody, "Line 1 [human]\n\nLine 2 finalized");
+  h.replicaDoc.destroy();
+});
+
+test("Phase 2 (#110-1): Human blur flush during open Agent append stream NEVER persists unclosed AI draft", async () => {
+  const committedBodies = [];
+  const h = createStreamSession({ initialBody: "User body", initialVersion: 1 });
+  const origCommit = h.session["ports"].commitBlock;
+  h.session["ports"].commitBlock = async (input) => {
+    committedBodies.push(input.body);
+    return origCommit(input);
+  };
+  await h.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  h.attachReplica();
+
+  // Agent opens append stream with unclosed draft.
+  const opened = h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "codex:1",
+    mode: "append",
+    initialText: "UNCLOSED_AI_DRAFT",
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(h.session.currentMarkdown(), "User body");
+
+  // Human did NOT edit and triggers blur flush -> 0 commits, ZERO AI draft written!
+  const noopFlush = await h.session.flush({
+    principal: { id: "user-1", label: "Daniel" },
+    notifyAgents: true,
+    reason: "blur",
+  });
+  assert.equal(noopFlush, null);
+  assert.deepEqual(committedBodies, [], "Human blur flush must NEVER commit unclosed AI draft");
+
+  // Even when Human edits their own text and blurs, ONLY Human text commits (0 bytes of AI draft).
+  await syncReplicaInsert(h, 9, " + human edit");
+  await h.session.flush({
+    principal: { id: "user-1", label: "Daniel" },
+    notifyAgents: true,
+    reason: "blur",
+  });
+  assert.deepEqual(committedBodies, ["User body + human edit"]);
+
+  // Agent aborts stream -> Human edit stays persisted cleanly and zero AI residue exists.
+  const aborted = h.session.abortAgentStream({ ownerId: "chan-stream:1" });
+  assert.equal(aborted.ok, true);
+  assert.equal(h.session.currentMarkdown(), "User body + human edit");
+  h.replicaDoc.destroy();
 });

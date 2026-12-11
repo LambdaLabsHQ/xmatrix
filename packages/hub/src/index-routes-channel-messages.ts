@@ -35,7 +35,8 @@ import { messageMutationActor } from "./agent-run-channel-delegation";
 import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "./questionnaire-answer";
 import { containsRawSayMarker } from "./raw-say-marker";
 import { channelBlockSessionStub } from "./channel-block-session-sync";
-import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
+import { normalizeDocumentRecoveryOpIds } from "@xmatrix/db";
+import { postgresListSettledDocumentOpIds, postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import {
   requireAuth,
   requireAgentRunPermission,
@@ -702,12 +703,32 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       body?: string;
       baseBody?: unknown;
       diffPreviousBody?: unknown;
+      expectedEntityVersion?: unknown;
       sourceExecutionId?: string;
       notifyAgents?: unknown;
       invocationSelections?: unknown;
+      recoveryOpIds?: unknown;
     };
     if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
       return c.json({ error: "notifyAgents must be a boolean" }, 400);
+    }
+    const expectedEntityVersion =
+      typeof body.expectedEntityVersion === "number"
+      && Number.isInteger(body.expectedEntityVersion)
+      && body.expectedEntityVersion >= 1
+        ? body.expectedEntityVersion
+        : undefined;
+    if (body.expectedEntityVersion !== undefined && expectedEntityVersion === undefined) {
+      return c.json({ error: "expectedEntityVersion must be a positive integer" }, 400);
+    }
+    let recoveryOpIds: readonly string[] = [];
+    if (body.recoveryOpIds !== undefined) {
+      try {
+        recoveryOpIds = normalizeDocumentRecoveryOpIds(body.recoveryOpIds);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "recoveryOpIds is invalid";
+        return c.json({ error: message }, 400);
+      }
     }
     if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
       return c.json(
@@ -728,12 +749,14 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       body: body.body,
       ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
       ...(typeof body.diffPreviousBody === "string" ? { diffPreviousBody: body.diffPreviousBody } : {}),
+      ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
       ...(body.notifyAgents === true && (principal.kind === "user" || principal.kind === "agent")
         ? { notifyAgents: true } : {}),
       ...(body.notifyAgents === true && principal.kind === "user" && body.invocationSelections !== undefined
         ? { invocationSelections: body.invocationSelections } : {}),
+      ...(recoveryOpIds.length > 0 ? { recoveryOpIds } : {}),
       principal,
     };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));
@@ -752,6 +775,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       ...(Array.isArray(result.payload.attachments) ? { attachments: result.payload.attachments } : {}),
       ...(Array.isArray(result.payload.wokenInstanceIds)
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
+      ...(Array.isArray(result.payload.settledRecoveryOpIds)
+        ? { settledRecoveryOpIds: result.payload.settledRecoveryOpIds } : {}),
       body: typeof result.payload.body === "string"
         ? result.payload.body
         : typeof body.body === "string"
@@ -760,6 +785,33 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       sentAt: typeof result.payload.sentAt === "string" ? result.payload.sentAt : result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });
+  }));
+  app.get("/api/channels/:channelId/messages/:messageId/settled-ops", (c) => jsonErrors(c, async () => {
+    const mutation = await messageMutationContext(c);
+    if (mutation instanceof Response) return mutation;
+    const { channelId, messageId, principal } = mutation;
+    const rawParams = c.req.queries("opIds") ?? [];
+    const expanded = rawParams
+      .flatMap((chunk) => chunk.split(","))
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    let opIds: readonly string[];
+    try {
+      opIds = normalizeDocumentRecoveryOpIds(expanded);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "opIds is invalid";
+      return c.json({ error: message }, 400);
+    }
+    const result = await channelMessageResult(() =>
+      postgresListSettledDocumentOpIds(c.env, {
+        channelId,
+        blockId: messageId,
+        principal,
+        opIds,
+      }),
+    );
+    if (!result.ok) return result.response;
+    return c.json(result.payload, 200, { "cache-control": "private, no-store" });
   }));
   app.post("/api/channels/:channelId/blocks/:blockId/yjs", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);

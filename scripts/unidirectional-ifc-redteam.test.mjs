@@ -1521,6 +1521,53 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
     assert.equal(failedEntry.text, "未落盘稿");
     assert.equal(failedEntry.storageStatus, "unpersisted_storage_failed");
     winFail.ctrl.destroy();
+
+    // 5. Codex #110-2/#110-3 + #112: late 409 after blur-close & mixed settled recoveryOpId + new typing:
+    //    (a) 409 edit_conflict_unmerged (same-person dual-window): blur-close unmounted editor before HTTP returned ->
+    //        preserveRejectedEditDraft stores the rejected body durably so reopening shows it cleanly.
+    //    (b) 409 recovery_op_already_settled with mixed new typing ("ab字ef新输入"): clears the already-settled
+    //        recoveryOpId while durably preserving the rejected unsaved text ("ab字ef新输入") without losing "新输入"!
+    failWrites = false;
+    const { preserveRejectedEditDraft } = loadTsModule(
+      "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+    );
+    const conflictScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-409" };
+    const preservedDualWin = preserveRejectedEditDraft(conflictScope, {
+      text: "alpha\nwindow-B-edit",
+    });
+    assert.equal(preservedDualWin.persisted, true);
+    assert.equal(preservedDualWin.entry?.reason, "save_conflict_rejected");
+    const winReopenConflict = createPmEnvelopeHarness("alpha\nwindow-A-edit", 0, 0, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(conflictScope),
+    });
+    assert.deepEqual(
+      winReopenConflict.ctrl.getOrphanedPending().map((e) => ({ text: e.text, reason: e.reason })),
+      [{ text: "alpha\nwindow-B-edit", reason: "save_conflict_rejected" }],
+      "same-person dual-window 409 after blur-close must preserve rejected draft on reopen",
+    );
+    winReopenConflict.ctrl.destroy();
+
+    const mixedScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-mixed-409" };
+    const winMixed1 = createPmEnvelopeHarness("abcdef", 2, 4, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
+    });
+    triggerConflict(winMixed1, "字");
+    const settledOpId = winMixed1.ctrl.getOrphanedPending()[0].recoveryOpId;
+    winMixed1.ctrl.destroy();
+    const preservedMixed = preserveRejectedEditDraft(mixedScope, {
+      text: "ab字ef新输入",
+      settledRecoveryOpIds: [settledOpId],
+    });
+    assert.equal(preservedMixed.persisted, true);
+    const winMixedReopen = createPmEnvelopeHarness("ab字ef", 0, 0, {
+      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
+    });
+    assert.deepEqual(
+      winMixedReopen.ctrl.getOrphanedPending().map((e) => ({ text: e.text, reason: e.reason })),
+      [{ text: "ab字ef新输入", reason: "save_conflict_rejected" }],
+      "409 recovery_op_already_settled must clear settled recoveryOpId while preserving mixed new typing",
+    );
+    winMixedReopen.ctrl.destroy();
   } finally {
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;

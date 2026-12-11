@@ -1152,17 +1152,26 @@ export function createChannelCollaboratorReconcilePort(input: {
           return { sourceMessageId: birthplace.sourceMessageId, updated: false };
         }
         // Never auto-delete the host document block: surgically remove only the declaration span in place.
-        await channelMessageCommand(env, channelId, "edit-message", {
-          commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-          messageId: birthplace.sourceMessageId,
-          channelId,
-          body: stopPlan.body,
-          baseBody: block.body,
-          notifyAgents: false,
-          skipLaunchDispatch: true,
-          principal,
-        });
-        return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+        // Fail closed on version conflict so concurrent Human edits are never overwritten by a server rewrite.
+        try {
+          await channelMessageCommand(env, channelId, "edit-message", {
+            commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
+            messageId: birthplace.sourceMessageId,
+            channelId,
+            body: stopPlan.body,
+            baseBody: block.body,
+            expectedEntityVersion: block.entityVersion,
+            notifyAgents: false,
+            skipLaunchDispatch: true,
+            principal,
+          });
+          return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+        } catch (error: unknown) {
+          if (error && typeof error === "object" && "status" in error && (error as { status?: unknown }).status === 409) {
+            return { sourceMessageId: birthplace.sourceMessageId, updated: false };
+          }
+          throw error;
+        }
       }
       const nextBody = rewriteBirthplaceSummonExpression(block.body, {
         ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
@@ -1173,17 +1182,25 @@ export function createChannelCollaboratorReconcilePort(input: {
       if (nextBody === null) {
         return { sourceMessageId: birthplace.sourceMessageId, updated: false };
       }
-      await channelMessageCommand(env, channelId, "edit-message", {
-        commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-        messageId: birthplace.sourceMessageId,
-        channelId,
-        body: nextBody,
-        baseBody: block.body,
-        notifyAgents: false,
-        skipLaunchDispatch: true,
-        principal,
-      });
-      return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+      try {
+        await channelMessageCommand(env, channelId, "edit-message", {
+          commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
+          messageId: birthplace.sourceMessageId,
+          channelId,
+          body: nextBody,
+          baseBody: block.body,
+          expectedEntityVersion: block.entityVersion,
+          notifyAgents: false,
+          skipLaunchDispatch: true,
+          principal,
+        });
+        return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+      } catch (error: unknown) {
+        if (error && typeof error === "object" && "status" in error && (error as { status?: unknown }).status === 409) {
+          return { sourceMessageId: birthplace.sourceMessageId, updated: false };
+        }
+        throw error;
+      }
     },
 
     async listBirthplaceInstances(birthplaceMessageId) {
@@ -1195,48 +1212,3 @@ export function createChannelCollaboratorReconcilePort(input: {
     },
   };
 }
-
-/**
- * Materializes `:N` (`@agent:N`) onto the instance's birthplace declaration
- * once the Agent Instance connects and becomes live (`Runtime -> Doc`).
- * Idempotent on reconnects and loop-free (`notifyAgents: false`, `skipLaunchDispatch: true`).
- */
-export async function bindBirthplaceInstanceOnConnect(input: {
-  readonly env: Env;
-  readonly channelId: string;
-  readonly instanceId: string;
-  readonly ordinal: number;
-  readonly actorUserId: string;
-  readonly agentName?: string;
-  readonly requestId?: string;
-}): Promise<{ sourceMessageId: string; updated: boolean } | null> {
-  if (!input.channelId || !input.instanceId || !input.actorUserId) {
-    return null;
-  }
-  const port = createChannelCollaboratorReconcilePort({
-    env: input.env,
-    channelId: input.channelId,
-    actorUserId: input.actorUserId,
-    requestId: input.requestId ?? `bind:${input.instanceId}:${input.ordinal}`,
-  });
-  const plan = collaboratorBirthplaceSyncPlan({
-    origin: "reconcile_api",
-    actionKind: "bind_ordinal",
-    actionSucceeded: Number.isInteger(input.ordinal) && input.ordinal >= 1,
-    hasBirthplace: typeof port.syncBirthplace === "function",
-  });
-  if (plan.rewriteMode !== "bind") return null;
-  const agent = input.agentName?.trim().replace(/:[1-9]\d*$/u, "") || undefined;
-  return await port.syncBirthplace?.({
-    instanceId: input.instanceId,
-    target: agent ? `${agent}:${input.ordinal}` : `agent:${input.ordinal}`,
-    ordinal: input.ordinal,
-    mode: {
-      kind: "bind",
-      ...(agent ? { agent } : {}),
-      ordinal: input.ordinal,
-    },
-  }) ?? null;
-}
-
-export { applyResolvedLaunchConditionsToBody } from "./channel-messages";

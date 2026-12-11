@@ -7,9 +7,11 @@ import {
   ContentControlError,
   MessageAuthorityError,
   PostgresBlockEvaluationTraceRepository,
+  PostgresDocumentSettledOpsRepository,
   type UpsertBlockEvaluationTraceResult,
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
+  normalizeDocumentRecoveryOpIds,
   readBatchChannelHistoryTails,
   SpaceControlError,
   type AuthorityDatabase,
@@ -467,9 +469,18 @@ export function postgresMessageFailure(error: unknown): {
   // retryable 503 of its own.
   if (error instanceof MessageAuthorityError || error instanceof ContentControlError ||
       (error instanceof SpaceControlError && (error.status < 500 || error.retryable))) {
-    return { status: error.status, body: { error: error.message, code: error.code, retryable: error.retryable },
-      outage: error.retryable && error.status === 503, reported: false,
-      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}) };
+    return {
+      status: error.status,
+      body: {
+        error: error.message,
+        code: error.code,
+        retryable: error.retryable,
+        ...(error instanceof MessageAuthorityError && error.details !== undefined ? { details: error.details } : {}),
+      },
+      outage: error.retryable && error.status === 503,
+      reported: false,
+      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}),
+    };
   }
   if (postgresTransactionConflict(error)) {
     reportPostgresConflict(error);
@@ -1603,6 +1614,7 @@ async function prepareEditedCandidate(
   editedAt: string;
   stored: ReturnType<typeof postgresPreparedMessage>;
   recordBlockRevision: boolean;
+  mergeDroppedIncoming: boolean;
 }> {
   const { spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family, actorSnapshot } = input;
   const bundle = decodeLocalPayloadBundle(candidate);
@@ -1635,6 +1647,7 @@ async function prepareEditedCandidate(
   let body = family === "edit-message"
     ? canonicalizeAttachmentRefsByList(incomingBody, candidateAttachments)
     : incomingBody;
+  let mergeDroppedIncoming = false;
   if (family === "edit-message") {
     if (input.baseBody !== undefined) {
       const normalizedBase = canonicalizeAttachmentRefsByList(
@@ -1669,26 +1682,42 @@ async function prepareEditedCandidate(
         normalizedIncoming === normalizedCurrent,
         sameLastWriter,
       );
-      if (mergeMode === "same_actor_word_merge_or_incoming") {
-        const wordMerge = mergePageWords(
-          `${normalizedBase}\n`,
-          `${normalizedCurrent}\n`,
-          `${normalizedIncoming}\n`,
-        );
-        body = wordMerge.ok
-          ? normalizeMessageBodyForMerge(wordMerge.text)
-          : body;
-        if (utf8ByteLength(body) > 64 * 1024) {
-          throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
+      if (mergeMode === "same_actor_word_merge_or_incoming" || mergeMode === "cross_actor_converge_prefer_incoming") {
+        // Monotonic prefix continuation by the same last writer never drops any committed characters.
+        if (mergeMode === "same_actor_word_merge_or_incoming" && normalizedIncoming.startsWith(normalizedCurrent)) {
+          body = normalizedIncoming;
+        } else {
+          const wordMerge = mergeMode === "same_actor_word_merge_or_incoming"
+            ? mergePageWords(`${normalizedBase}\n`, `${normalizedCurrent}\n`, `${normalizedIncoming}\n`)
+            : null;
+          if (wordMerge?.ok) {
+            body = normalizeMessageBodyForMerge(wordMerge.text);
+          } else {
+            const merged = mergePageConverging(
+              `${normalizedBase}\n`,
+              `${normalizedCurrent}\n`,
+              `${normalizedIncoming}\n`,
+              "ours",
+            );
+            if (merged.overlaps > 0) {
+              // Fail closed on overlapping conflicts (both cross-actor and same-person dual-window)
+              // so neither committed text nor unsaved incoming edits are ever silently dropped!
+              throw new MessageAuthorityError(
+                "edit_conflict_unmerged",
+                409,
+                "Concurrent edit conflicted with your unsaved changes; your text was kept in the editor",
+                false,
+                "edit_conflict_unmerged",
+                {
+                  currentBody: normalizedCurrent,
+                  rejectedIncomingBody: normalizedIncoming,
+                  overlaps: merged.overlaps,
+                },
+              );
+            }
+            body = normalizeMessageBodyForMerge(merged.text);
+          }
         }
-      } else if (mergeMode === "cross_actor_converge_prefer_incoming") {
-        const merged = mergePageConverging(
-          `${normalizedBase}\n`,
-          `${normalizedCurrent}\n`,
-          `${normalizedIncoming}\n`,
-          "theirs",
-        );
-        body = normalizeMessageBodyForMerge(merged.text);
         if (utf8ByteLength(body) > 64 * 1024) {
           throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
         }
@@ -1749,7 +1778,7 @@ async function prepareEditedCandidate(
   const stored = postgresPreparedMessage(prepared);
   const recordBlockRevision = family === "edit-message" &&
     (isBlockRevisionsEnabled(env, spaceId) || !isOriginalAuthor);
-  return { bundle, body, incomingBody, editedAt, stored, recordBlockRevision };
+  return { bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming };
 }
 
 export async function postgresMessageMutation(
@@ -1834,12 +1863,16 @@ export async function postgresMessageMutation(
           ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
         });
         if (attempt === 0) initialCandidateBody = preparedEdit.bundle.body;
-        const { bundle, body, incomingBody, editedAt, stored, recordBlockRevision } = preparedEdit;
+        const { bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming } = preparedEdit;
         const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
           ? input.sourceExecutionId.trim().slice(0, 300)
           : undefined;
         const launchOnEdit = family === "edit-message" && actor.kind === "user" && input.notifyAgents === true;
         const selectionMatchesBody = body === incomingBody;
+        const recoveryOpIds = family === "edit-message" && input.recoveryOpIds !== undefined
+          ? normalizeDocumentRecoveryOpIds(input.recoveryOpIds)
+          : [];
+        const settleRecoveryOpIds = !mergeDroppedIncoming && body !== bundle.body;
         const result = await messages.updatePrepared({
           ...base,
           family,
@@ -1853,6 +1886,7 @@ export async function postgresMessageMutation(
           ...(launchOnEdit ? { launch: true } : {}),
           ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
             ? { invocationSelections: input.invocationSelections } : {}),
+          ...(recoveryOpIds.length > 0 ? { recoveryOpIds, settleRecoveryOpIds } : {}),
         });
         if (family !== "edit-message") return result;
         const { liveRouting, ...editResult } = result;
@@ -3037,6 +3071,40 @@ export async function postgresBlockHistory(
     blockId: bounded(input.blockId, "blockId"),
     principal: actor,
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
+  });
+}
+
+/**
+ * Authoritatively queries PostgreSQL (`data.document_settled_ops`) for which
+ * client recovery operation IDs have already been atomically settled on this
+ * Channel block.
+ */
+export async function postgresListSettledDocumentOpIds(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+    opIds: readonly string[];
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<{
+  blockId: string;
+  channelId: string;
+  currentVersion: number;
+  settledRecoveryOpIds: string[];
+}> {
+  const db = dependencies.database ?? database(env);
+  const { actor, requestId, channelId, spaceId } =
+    await postgresMessageQueryContextFromDependencies(env, input, "settled-ops", dependencies);
+  const settledOps = new PostgresDocumentSettledOpsRepository(db);
+  return settledOps.listSettledDocumentOpIds({
+    requestId,
+    spaceId,
+    channelId,
+    blockId: bounded(input.blockId, "blockId"),
+    principal: actor,
+    opIds: normalizeDocumentRecoveryOpIds(input.opIds),
   });
 }
 

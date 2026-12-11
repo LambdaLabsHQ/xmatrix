@@ -79,6 +79,9 @@ import { AttachmentLightbox,ImageGalleryLightbox,LIGHTBOX_BUTTON_CLASS,type Gall
 import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME,BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
+import { fetchChannelMessageSettledOps } from "./workspace-admin-views";
+import type { LiveBlockOpeningReceipt } from "./live-block-editor";
+import { extractRejectedEditDetails, preserveRejectedEditDraft } from "./tcb-editor-input-bridge";
 import { MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -1979,9 +1982,19 @@ export const MessageRow = memo(function MessageRow({
                     ...(typeof message.entityVersion === "number" ? { expectedEntityVersion: message.entityVersion } : {}),
                     onAttachAttachments: (attachments) => Promise.resolve(
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
-                    ),
+                    ).then(() => undefined),
                   }
                 : undefined}
+              querySettledRecoveryOpIds={
+                token && (channel?.id ?? message.channelId) && message.messageId
+                  ? (opIds) => fetchChannelMessageSettledOps(
+                      token,
+                      (channel?.id ?? message.channelId)!,
+                      message.messageId!,
+                      opIds,
+                    )
+                  : undefined
+              }
               readGitHubFile={readGitHubFile}
               programs={editPrograms}
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
@@ -1989,9 +2002,12 @@ export const MessageRow = memo(function MessageRow({
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
                 const hasEditSelections = Boolean(meta.selections?.length);
+                const hasRecoveryOpIds = Boolean(meta.recoveryOpIds?.length);
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
-                let pending: void | Promise<void> = undefined;
+                let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
+                const shouldCloseEditor =
+                  meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
                   if (trimmed && targetChannelId && message.messageId) {
                     blockStreamStore?.recordLocalCommit({
@@ -2006,6 +2022,7 @@ export const MessageRow = memo(function MessageRow({
                     || meta.notifyAgents === true
                     || hasEditAttachments
                     || hasEditSelections
+                    || hasRecoveryOpIds
                   )
                 ) {
                   const commitToken = effectiveBody.trim() && targetChannelId && message.messageId
@@ -2025,11 +2042,30 @@ export const MessageRow = memo(function MessageRow({
                     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
+                    ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
-                  if (editResult && typeof (editResult as Promise<void>).then === "function") {
-                    pending = (editResult as Promise<void>).catch((err) => {
+                  if (editResult && typeof (editResult as Promise<LiveBlockOpeningReceipt | void>).then === "function") {
+                    pending = (editResult as Promise<LiveBlockOpeningReceipt | void>).catch((err) => {
                       if (commitToken && message.messageId) {
                         blockStreamStore?.clearLocalCommit(message.messageId, commitToken);
+                      }
+                      // If blur/close already unmounted the editor before a 409 conflict or save
+                      // failure returned, durably preserve the rejected draft and reopen the editor
+                      // so unsaved text (including new typing mixed with settled recoveryOpIds) is never lost.
+                      if (shouldCloseEditor && message.messageId) {
+                        const { settledRecoveryOpIds: settledIds, rejectedIncomingBody } = extractRejectedEditDetails(err);
+                        preserveRejectedEditDraft(
+                          {
+                            userId: viewerUserId || "me",
+                            spaceId: channel?.spaceId ?? "default",
+                            blockKey: `${targetChannelId ?? "draft"}:${message.messageId}`,
+                          },
+                          {
+                            text: rejectedIncomingBody ?? effectiveBody,
+                            ...(settledIds.length > 0 ? { settledRecoveryOpIds: settledIds } : {}),
+                          },
+                        );
+                        requestEdit();
                       }
                       throw err;
                     });
@@ -2037,7 +2073,7 @@ export const MessageRow = memo(function MessageRow({
                     pending = editResult;
                   }
                 }
-                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
+                if (shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;
