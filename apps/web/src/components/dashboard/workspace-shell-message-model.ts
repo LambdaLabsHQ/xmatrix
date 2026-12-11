@@ -394,6 +394,8 @@ export type ChannelNavItemProps = {
   readCountsBaselineReady?: boolean;
   hasUnreadMention?: boolean;
   isPinnedRoot: boolean;
+  /** True on the last pinned row in unified desktop when unpinned Flows follow it. */
+  pinnedSectionEnd?: boolean;
   /* The row passes its own Channel, so one stable handler serves every row. */
   onSelect: (channel: ChannelSnapshot) => void;
   onTogglePinned: (channel: ChannelSnapshot) => void;
