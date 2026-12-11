@@ -3453,6 +3453,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
+          tcbDomEnvelope?.markTransactionApplied();
           notifyCommentDocChangedRef.current(this);
           const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
             | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }

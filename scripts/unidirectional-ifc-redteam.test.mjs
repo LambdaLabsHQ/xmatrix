@@ -432,6 +432,55 @@ test("IFC gate catches projection-selected callback invoked by helper AND 30-hop
   );
 });
 
+test("IFC gate catches loop control dependencies: while, do-while, for, for-of, for-in, and ?? (Codex #66)", () => {
+  const files = new Map([
+    [
+      "codex66-loop-control.ts",
+      `export interface ReadOnlyProjection {
+         readonly hasText: boolean;
+         readonly items: readonly string[];
+         readonly maybe?: string | null;
+       }
+       declare function writeBody(text: string): void;
+
+       export function whileLoopAttack(proj: ReadOnlyProjection, legal: string) {
+         let once = true;
+         while (proj.hasText && once) {
+           once = false;
+           writeBody(legal);
+         }
+       }
+
+       export function forOfLoopAttack(proj: ReadOnlyProjection, legal: string) {
+         for (const _item of proj.items) {
+           writeBody(legal);
+           break;
+         }
+       }
+
+       export function forCountLoopAttack(proj: ReadOnlyProjection, legal: string) {
+         for (let i = 0; i < proj.items.length; i += 1) {
+           writeBody(legal);
+           break;
+         }
+       }
+
+       export function nullishCoalesceAttack(proj: ReadOnlyProjection, legal: string) {
+         return proj.maybe ?? writeBody(legal);
+       }`,
+    ],
+  ]);
+
+  const { ifcViolations } = analyzeInMemoryTs(files, {
+    ifcFiles: ["codex66-loop-control.ts"],
+    checkPurity: false,
+  });
+  assert.ok(ifcViolations.some((v) => v.line >= 8 && v.line <= 14 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch whileLoopAttack: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.line >= 16 && v.line <= 21 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch forOfLoopAttack: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.line >= 23 && v.line <= 28 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch forCountLoopAttack: ${JSON.stringify(ifcViolations)}`);
+  assert.ok(ifcViolations.some((v) => v.line >= 30 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch nullishCoalesceAttack: ${JSON.stringify(ifcViolations)}`);
+});
+
 test("Static IFC gate rejects unseen cross-callback, closure, holder.fn, spread, useState, and ternary reverse flows", () => {
   const files = new Map([
     [
@@ -991,7 +1040,11 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         import { EditorState, TextSelection } from "prosemirror-state";
         import { Schema } from "prosemirror-model";
         import { EditorView } from "prosemirror-view";
-        import { createTcbInputGuardPlugin } from "./apps/web/src/components/dashboard/tcb-editor-input-bridge.ts";
+        import {
+          attachTcbDomInputEnvelope,
+          createTcbInputGuardPlugin,
+          sealKernelTransaction,
+        } from "./apps/web/src/components/dashboard/tcb-editor-input-bridge.ts";
 
         const schema = new Schema({
           nodes: {
@@ -1016,7 +1069,28 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
         const view = new EditorView(host, { state });
         view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
         view.focus();
+        const envelope = attachTcbDomInputEnvelope(view.dom, {
+          readAuthoritativeText: () => view.state.doc.textContent,
+          applyTrustedInsert: (from, to, text) => {
+            if (!text) return;
+            const cur = view.state.doc.textContent;
+            if (cur.slice(from, from + text.length) === text) return;
+            view.dispatch(sealKernelTransaction(view.state.tr.insertText(text, from + 1, to + 1)));
+          },
+          applyHistoryIntent: () => {
+            // Simulate undo back to "prefix"
+            view.dispatch(sealKernelTransaction(view.state.tr.replaceWith(1, view.state.doc.content.size - 1, schema.text("prefix"))));
+          },
+          reconcileDomFromAuthoritative: () => {
+            view.updateState(view.state);
+          },
+          onTamperRejected: (d) => window.__tampers.push(d),
+        });
         window.__pmView = view;
+        window.__tcbEnvelope = envelope;
+        window.__sealUndoToPrefix = () => {
+          view.dispatch(sealKernelTransaction(view.state.tr.replaceWith(1, view.state.doc.content.size - 1, schema.text("prefix"))));
+        };
       `,
       resolveDir: rootDir,
       loader: "ts",
@@ -1053,7 +1127,25 @@ test("Real Chromium ProseMirror EditorView with createTcbInputGuardPlugin preser
     assert.equal(afterType.text, "prefixX", "real ProseMirror filter MUST preserve normal typing X");
     assert.equal(afterType.rejected, 0, "normal typing must not emit UNTRUSTED_TRANSACTION_REJECTED");
 
-    // 2. Native Backspace MUST delete "X" cleanly -> "prefix"
+    // 2. Codex #66 regression: `prefix -> prefixX -> Undo back to prefix -> close/unmount verifyDomBatchOrRecover`
+    //    MUST stay "prefix" and NEVER resurrect the undone "X"!
+    await page.evaluate(() => {
+      window.__sealUndoToPrefix();
+    });
+    await page.waitForTimeout(30);
+    assert.equal(await page.evaluate(() => window.__pmView.state.doc.textContent), "prefix");
+    const onUnmountAfterUndo = await page.evaluate(() => {
+      const res = window.__tcbEnvelope.verifyDomBatchOrRecover(window.__pmView.dom.textContent ?? "");
+      return { res, doc: window.__pmView.state.doc.textContent, dom: window.__pmView.dom.textContent };
+    });
+    assert.equal(onUnmountAfterUndo.doc, "prefix", "unmount recovery after Undo must NEVER resurrect undone 'X'");
+    assert.equal(onUnmountAfterUndo.dom, "prefix");
+    assert.equal(onUnmountAfterUndo.res.tampered, false);
+
+    // 2b. Type "Z" then native Backspace -> "prefix", unmount verify also stays "prefix"
+    await page.keyboard.type("Z");
+    await page.waitForTimeout(30);
+    assert.equal(await page.evaluate(() => window.__pmView.state.doc.textContent), "prefixZ");
     await page.keyboard.press("Backspace");
     await page.waitForTimeout(50);
     assert.equal(await page.evaluate(() => window.__pmView.state.doc.textContent), "prefix");

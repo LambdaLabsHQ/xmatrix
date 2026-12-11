@@ -456,6 +456,7 @@ export interface DomBridgeCallbacks {
 
 export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
+  readonly markTransactionApplied: () => void;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
     readonly accepted: boolean;
     readonly tampered: boolean;
@@ -563,6 +564,7 @@ export function attachTcbDomInputEnvelope(
     if (!e.isTrusted) return;
 
     if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
+      lastTrustedEnvelope = null;
       if (e.cancelable) e.preventDefault();
       const res = reduceImeEnvelope(imeState, {
         kind: "history_intent",
@@ -580,6 +582,7 @@ export function attachTcbDomInputEnvelope(
 
     const sel = currentSelectionOffsets();
     if (e.inputType === "insertCompositionText" || e.inputType === "deleteCompositionText") {
+      lastTrustedEnvelope = null;
       const data = e.data ?? "";
       const kind =
         e.inputType === "deleteCompositionText" || data.length === 0
@@ -612,17 +615,44 @@ export function attachTcbDomInputEnvelope(
       runEffects(confirmRes.effects);
     }
 
-    lastTrustedEnvelope = {
-      inputType: e.inputType,
-      data: e.data,
-      preEditText: callbacks.readAuthoritativeText(),
-      selectionStart: sel.from,
-      selectionEnd: sel.to,
-    };
+    if (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste") {
+      const captured: TrustedDomEnvelope = {
+        inputType: e.inputType,
+        data: e.data,
+        preEditText: callbacks.readAuthoritativeText(),
+        selectionStart: sel.from,
+        selectionEnd: sel.to,
+      };
+      lastTrustedEnvelope = captured;
+      // Clear once the current browser input turn completes and ProseMirror absorbs it,
+      // so a later Undo/Backspace/unmount NEVER replays an already-consumed envelope.
+      Promise.resolve().then(() => {
+        if (lastTrustedEnvelope === captured && callbacks.readAuthoritativeText() !== captured.preEditText) {
+          lastTrustedEnvelope = null;
+        }
+      });
+    } else {
+      // Non-insert native edits (deleteContentBackward, insertParagraph, etc.) supersede any prior insert envelope.
+      lastTrustedEnvelope = null;
+    }
+  };
+
+  const onInputSettled = () => {
+    const captured = lastTrustedEnvelope;
+    if (!captured) return;
+    Promise.resolve().then(() => {
+      if (lastTrustedEnvelope === captured) {
+        lastTrustedEnvelope = null;
+      }
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (!e.isTrusted) return;
+    // Any trusted shortcut (e.g. Mod-z Undo, Mod-Shift-z Redo, Backspace, Delete) invalidates any stale insert envelope.
+    if (e.metaKey || e.ctrlKey || e.key === "Backspace" || e.key === "Delete" || e.key === "Escape") {
+      lastTrustedEnvelope = null;
+    }
     if (e.key === "Tab") {
       const g = reduceImeEnvelope(imeState, {
         kind: "user_focus_leave_gesture",
@@ -683,24 +713,31 @@ export function attachTcbDomInputEnvelope(
   dom.addEventListener("compositionupdate", onCompositionUpdate, true);
   dom.addEventListener("compositionend", onCompositionEnd, true);
   dom.addEventListener("beforeinput", onBeforeInput, true);
+  dom.addEventListener("input", onInputSettled, false);
   dom.addEventListener("keydown", onKeyDown, true);
   dom.addEventListener("blur", onBlur, true);
   dom.ownerDocument?.addEventListener("pointerdown", onDocumentPointerDown, true);
 
   return {
     getImeState: () => imeState,
+    markTransactionApplied() {
+      lastTrustedEnvelope = null;
+    },
     verifyDomBatchOrRecover(observedDomText: string) {
       const env = lastTrustedEnvelope;
       lastTrustedEnvelope = null;
       const authText = callbacks.readAuthoritativeText();
 
-      if (!env) {
-        if (observedDomText !== authText) {
-          callbacks.onTamperRejected?.({ expected: authText, observed: observedDomText });
-          callbacks.reconcileDomFromAuthoritative(authText);
-          return { accepted: false, tampered: true, resultingText: authText };
-        }
+      // If DOM already equals the authoritative editor document (e.g. after Undo/Backspace/normal
+      // ProseMirror flush), there is zero DOM tamper and zero un-flushed text to replay!
+      if (observedDomText === authText) {
         return { accepted: true, tampered: false, resultingText: authText };
+      }
+
+      if (!env) {
+        callbacks.onTamperRejected?.({ expected: authText, observed: observedDomText });
+        callbacks.reconcileDomFromAuthoritative(authText);
+        return { accepted: false, tampered: true, resultingText: authText };
       }
 
       const insertStr = env.data ?? "";
@@ -723,10 +760,12 @@ export function attachTcbDomInputEnvelope(
       return { accepted: false, tampered: true, resultingText: expectedText };
     },
     destroy() {
+      lastTrustedEnvelope = null;
       dom.removeEventListener("compositionstart", onCompositionStart, true);
       dom.removeEventListener("compositionupdate", onCompositionUpdate, true);
       dom.removeEventListener("compositionend", onCompositionEnd, true);
       dom.removeEventListener("beforeinput", onBeforeInput, true);
+      dom.removeEventListener("input", onInputSettled, false);
       dom.removeEventListener("keydown", onKeyDown, true);
       dom.removeEventListener("blur", onBlur, true);
       dom.ownerDocument?.removeEventListener("pointerdown", onDocumentPointerDown, true);

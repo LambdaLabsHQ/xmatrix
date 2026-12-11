@@ -1270,7 +1270,48 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
           propagate(node.caseBlock, condTaint);
           return;
         }
-        if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+        if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+          const condTaint = pcTaint ?? exprTaint(node.expression);
+          propagate(node.expression, pcTaint);
+          propagate(node.statement, condTaint);
+          return;
+        }
+        if (ts.isForStatement(node)) {
+          if (node.initializer) propagate(node.initializer, pcTaint);
+          const condTaint = pcTaint ?? (node.condition ? exprTaint(node.condition) : null);
+          if (node.condition) propagate(node.condition, pcTaint);
+          if (node.incrementor) propagate(node.incrementor, condTaint);
+          propagate(node.statement, condTaint);
+          return;
+        }
+        if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+          const iterTaint = pcTaint ?? exprTaint(node.expression);
+          propagate(node.expression, pcTaint);
+          if (iterTaint) {
+            if (ts.isVariableDeclarationList(node.initializer)) {
+              for (const d of node.initializer.declarations) {
+                const syms = [];
+                collectBindingSymbols(checker, d.name, syms);
+                for (const sym of syms) {
+                  if (markSymbol(sym, `${iterTaint} -> loop item`)) changed = true;
+                }
+              }
+            } else if (ts.isIdentifier(node.initializer)) {
+              const sym = resolveSymbol(checker, node.initializer);
+              if (sym && markSymbol(sym, `${iterTaint} -> loop item`)) changed = true;
+            }
+          }
+          propagate(node.statement, iterTaint);
+          return;
+        }
+        if (
+          ts.isBinaryExpression(node)
+          && (
+            node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+            || node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+            || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+          )
+        ) {
           const leftTaint = pcTaint ?? exprTaint(node.left);
           propagate(node.left, pcTaint);
           propagate(node.right, leftTaint);
@@ -1440,7 +1481,34 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
         checkSinks(node.caseBlock, condTaint);
         return;
       }
-      if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+        const condTaint = pcTaint ?? exprTaint(node.expression);
+        checkSinks(node.expression, pcTaint);
+        checkSinks(node.statement, condTaint);
+        return;
+      }
+      if (ts.isForStatement(node)) {
+        if (node.initializer) checkSinks(node.initializer, pcTaint);
+        const condTaint = pcTaint ?? (node.condition ? exprTaint(node.condition) : null);
+        if (node.condition) checkSinks(node.condition, pcTaint);
+        if (node.incrementor) checkSinks(node.incrementor, condTaint);
+        checkSinks(node.statement, condTaint);
+        return;
+      }
+      if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+        const iterTaint = pcTaint ?? exprTaint(node.expression);
+        checkSinks(node.expression, pcTaint);
+        checkSinks(node.statement, iterTaint);
+        return;
+      }
+      if (
+        ts.isBinaryExpression(node)
+        && (
+          node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          || node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+          || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+        )
+      ) {
         const leftTaint = pcTaint ?? exprTaint(node.left);
         checkSinks(node.left, pcTaint);
         checkSinks(node.right, leftTaint);
