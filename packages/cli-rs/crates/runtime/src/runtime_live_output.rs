@@ -948,6 +948,19 @@ impl Reporter {
         frames
     }
 
+    /// Rolls back stream progress when a `BlockStreamOpen` frame could not be transmitted
+    /// over a transiently disconnected WS, allowing the next tick to retry opening cleanly.
+    pub(crate) fn block_stream_open_dropped(&mut self, block_id: &str) {
+        if let Some(draft) = self.draft.as_mut()
+            && let Some(bs) = draft.block_stream.as_mut()
+            && bs.block_id == block_id
+        {
+            bs.opened = false;
+            bs.sent_bytes = 0;
+            bs.seq = 0;
+        }
+    }
+
     /// Whether a frame is or may become due without anything new reported.
     pub(crate) fn active(&self) -> bool {
         self.state != LiveOutputState::Idle
@@ -2137,7 +2150,16 @@ fn report<T>(
         (changed, committed, immediate_block_stream_frames)
     };
     for frame in immediate_block_stream_frames {
-        relay.send_block_stream_frame(frame);
+        let open_block_id = match &frame {
+            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => Some(block_id.clone()),
+            _ => None,
+        };
+        if !relay.send_block_stream_frame(frame)
+            && let Some(block_id) = open_block_id
+            && let Some(live) = locked(&LIVE).get_mut(channel_id)
+        {
+            live.reporter.block_stream_open_dropped(&block_id);
+        }
     }
     for work in committed {
         publish_work_activity(relay, channel_id, work.message_id, work.activity);
@@ -2189,7 +2211,18 @@ async fn drive(
             (checkpoint, block_stream_frames, more_block_stream, stop)
         };
         for frame in block_stream_frames {
-            relay.send_block_stream_frame(frame);
+            let open_block_id = match &frame {
+                AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
+                    Some(block_id.clone())
+                }
+                _ => None,
+            };
+            if !relay.send_block_stream_frame(frame)
+                && let Some(block_id) = open_block_id
+                && let Some(live) = locked(&LIVE).get_mut(&channel_id)
+            {
+                live.reporter.block_stream_open_dropped(&block_id);
+            }
         }
         if let Some(work) = checkpoint {
             publish_work_activity(&relay, &channel_id, work.message_id, work.activity);
