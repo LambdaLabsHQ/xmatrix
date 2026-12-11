@@ -83,12 +83,14 @@ export interface VoiceSessionChannelBridgeConfig {
     channelId: string;
     body: string;
     launch: boolean;
-  }) => Promise<{ messageId?: string }>;
+  }) => Promise<{ messageId?: string; entityVersion?: number }>;
   patchMessage: (input: {
     channelId: string;
     messageId: string;
     body: string;
-  }) => Promise<void>;
+    baseBody?: string;
+    expectedEntityVersion?: number;
+  }) => Promise<{ entityVersion?: number } | void>;
   fetchHistory: (
     channelId: string,
     limit: number,
@@ -270,6 +272,9 @@ export class VoiceSessionChannelBridge {
   private ensureChannelPromise: Promise<VoiceSessionChannelInfo | null> | null = null;
   private readonly createRequestKey: string;
   private transcriptMessageId: string | null = null;
+  private transcriptEntityVersion: number | null = null;
+  private lastPostedTranscriptBody: string | null = null;
+  private transcriptSegmentStartIndex = 0;
   private readonly transcriptTurns: VoiceTranscriptTurn[] = [];
   private writeChain: Promise<void> = Promise.resolve();
 
@@ -357,28 +362,75 @@ export class VoiceSessionChannelBridge {
     return this.ensureChannelPromise;
   }
 
+  private isTranscriptPatchConflict(error: unknown): boolean {
+    if (!error || typeof error !== "object") return false;
+    const candidate = error as { status?: unknown; code?: unknown };
+    return (
+      candidate.status === 409
+      || candidate.code === "message_version_conflict"
+      || candidate.code === "message_edit_conflict"
+    );
+  }
+
+  private async postFreshTranscriptBlock(
+    channelId: string,
+    body: string,
+  ): Promise<void> {
+    const posted = await this.config.postMessage({
+      channelId,
+      body,
+      launch: false,
+    });
+    if (posted.messageId) {
+      this.transcriptMessageId = posted.messageId;
+      this.transcriptEntityVersion =
+        typeof posted.entityVersion === "number" && posted.entityVersion >= 1
+          ? posted.entityVersion
+          : 1;
+      this.lastPostedTranscriptBody = body;
+      this.ownMessageIds.add(posted.messageId);
+    }
+  }
+
   private async flushTranscriptLocked(seedText: string): Promise<VoiceSessionChannelInfo | null> {
     if (!this.isOpenChannelWriteAllowed()) return null;
     const channel = await this.ensureChannelLocked(seedText);
     if (!channel || this.disposed) return null;
-    const body = formatVoiceTranscriptBlock(this.transcriptTurns);
+    const body = formatVoiceTranscriptBlock(
+      this.transcriptTurns.slice(this.transcriptSegmentStartIndex),
+    );
     if (!this.transcriptMessageId) {
-      const posted = await this.config.postMessage({
-        channelId: channel.id,
-        body,
-        launch: false,
-      });
-      if (posted.messageId) {
-        this.transcriptMessageId = posted.messageId;
-        this.ownMessageIds.add(posted.messageId);
-      }
+      await this.postFreshTranscriptBlock(channel.id, body);
       return channel;
     }
-    await this.config.patchMessage({
-      channelId: channel.id,
-      messageId: this.transcriptMessageId,
-      body,
-    });
+    try {
+      const patched = await this.config.patchMessage({
+        channelId: channel.id,
+        messageId: this.transcriptMessageId,
+        body,
+        ...(this.lastPostedTranscriptBody !== null ? { baseBody: this.lastPostedTranscriptBody } : {}),
+        ...(this.transcriptEntityVersion !== null ? { expectedEntityVersion: this.transcriptEntityVersion } : {}),
+      });
+      this.lastPostedTranscriptBody = body;
+      this.transcriptEntityVersion =
+        patched && typeof patched.entityVersion === "number" && patched.entityVersion >= 1
+          ? patched.entityVersion
+          : this.transcriptEntityVersion !== null
+            ? this.transcriptEntityVersion + 1
+            : null;
+    } catch (error) {
+      if (!this.isTranscriptPatchConflict(error)) throw error;
+      // Phase 3 Voice Seal: a human edited the living transcript block. Seal it untouched
+      // and open a fresh continuation block carrying only the new turn(s).
+      this.transcriptMessageId = null;
+      this.transcriptEntityVersion = null;
+      this.lastPostedTranscriptBody = null;
+      this.transcriptSegmentStartIndex = Math.max(0, this.transcriptTurns.length - 1);
+      const continuationBody = formatVoiceTranscriptBlock(
+        this.transcriptTurns.slice(this.transcriptSegmentStartIndex),
+      );
+      await this.postFreshTranscriptBlock(channel.id, continuationBody);
+    }
     return channel;
   }
 

@@ -300,3 +300,58 @@ test("shared fail-closed open audience predicates exclude closed channels, restr
   assert.equal(isOpenVoicePage({ accessMode: "restricted" }), false);
   assert.equal(isOpenVoicePage({}), false);
 });
+
+test("Voice transcript PATCH passes baseBody + expectedEntityVersion and seals on 409 conflict into a fresh continuation block", async () => {
+  let failConflictOnce = false;
+  const { bridge, posted, patched } = createBridgeHarness({
+    postMessage: async (input) => {
+      const messageId = `msg-${posted.length + 1}`;
+      posted.push({ ...input, messageId });
+      return { messageId, entityVersion: 1 };
+    },
+    patchMessage: async (input) => {
+      patched.push(input);
+      if (failConflictOnce) {
+        failConflictOnce = false;
+        const err = new Error("Message was edited by another participant");
+        err.status = 409;
+        err.code = "message_version_conflict";
+        throw err;
+      }
+      return { entityVersion: (input.expectedEntityVersion ?? 1) + 1 };
+    },
+  });
+
+  try {
+    await bridge.recordTranscript("user", "First spoken line");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].messageId, "msg-1");
+    assert.match(posted[0].body, /First spoken line/u);
+
+    await bridge.recordTranscript("assistant", "First reply");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, "msg-1");
+    assert.equal(patched[0].expectedEntityVersion, 1);
+    assert.equal(patched[0].baseBody, posted[0].body);
+
+    // Human edits msg-1 in the live Flow -> next PATCH gets 409 conflict.
+    failConflictOnce = true;
+    await bridge.recordTranscript("user", "Second spoken line after human edit");
+    assert.equal(patched.length, 2);
+    assert.equal(patched[1].expectedEntityVersion, 2);
+    assert.equal(posted.length, 2, "409 conflict must seal msg-1 and post a fresh continuation block");
+    assert.equal(posted[1].messageId, "msg-2");
+    assert.match(posted[1].body, /Second spoken line after human edit/u);
+    assert.doesNotMatch(posted[1].body, /First spoken line/u, "continuation block must not duplicate sealed turns");
+
+    // Subsequent turns continue patching the new msg-2 cleanly with its own version counter.
+    await bridge.recordTranscript("assistant", "Second reply");
+    assert.equal(patched.length, 3);
+    assert.equal(patched[2].messageId, "msg-2");
+    assert.equal(patched[2].expectedEntityVersion, 1);
+    assert.match(patched[2].body, /Second spoken line after human edit/u);
+    assert.match(patched[2].body, /Second reply/u);
+  } finally {
+    bridge.dispose();
+  }
+});

@@ -105,7 +105,7 @@ export interface PageSectionActions {
   /** A conversation about the section; from a selection, anchored to that text. */
   discuss?: (blockId: string, anchor?: PassageAnchor) => void;
   /** An in-place comment anchored directly on a Page passage. */
-  comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void;
+  comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void | Promise<void>;
   /** What the inline `@` composer completes from. */
   commentComposer?: PageCommentComposerContext;
 }
@@ -778,11 +778,23 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draft = draftRef.current;
     if (draft) setCommentDraft({ ...draft, text });
   }, [setCommentDraft]);
+  const sendingCommentRef = useRef(false);
   const handleDraftSend = useCallback((comment: PageCommentText) => {
     const draft = draftRef.current;
-    if (!draft) return;
-    passageActions.current?.comment?.(draft.blockId, draft.anchor, comment);
-    closeComment({ collapse: true });
+    if (!draft || sendingCommentRef.current) return;
+    const submit = passageActions.current?.comment;
+    if (!submit) return;
+    sendingCommentRef.current = true;
+    void Promise.resolve(submit(draft.blockId, draft.anchor, comment)).then(
+      () => {
+        sendingCommentRef.current = false;
+        closeComment({ collapse: true });
+      },
+      () => {
+        sendingCommentRef.current = false;
+        // Keep the inline comment draft open with the user's text intact so they can retry.
+      },
+    );
   }, [closeComment]);
   const handleDraftClose = useCallback((away?: boolean) => {
     closeComment({ away });

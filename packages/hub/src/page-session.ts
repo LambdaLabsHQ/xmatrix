@@ -468,7 +468,10 @@ export class PageSession {
   private ended = false;
   private readonly blockShards = new PageBlockShardStore();
   private shardingActive = false;
+  private shardsInSync = true;
   private staleShardIdsToClean: string[] = [];
+  private persisting: Promise<void> | null = null;
+  private persistPending = false;
 
   constructor(private readonly ports: PageSessionPorts) {
     // Awareness expires stale states on a 3 s interval, and a pending timer
@@ -480,7 +483,8 @@ export class PageSession {
       this.version++;
       if (origin === "load") return;
       if (origin !== "external-block" && this.shardingActive) {
-        this.blockShards.syncFromWholeMarkdown(this.markdown(), origin);
+        const synced = this.blockShards.syncFromWholeMarkdown(this.markdown(), origin);
+        this.shardsInSync = synced !== null;
       }
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
@@ -494,7 +498,13 @@ export class PageSession {
       const human = typeof origin === "string" && this.connections.get(origin)?.principal.kind === "user";
       for (const [id, writer] of this.coWriters) if (origin !== id) writer.othersEdited(human);
       if (human) this.ports.wakeCoWriters?.();
-      if (origin !== "external-block") void this.persist();
+      if (origin !== "external-block") {
+        void this.persist().catch((error: unknown) => {
+          console.warn("page session persist failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     });
     this.awareness.on("update", ({ added, updated, removed }: {
       added: number[]; updated: number[]; removed: number[];
@@ -629,12 +639,15 @@ export class PageSession {
       }
       const live = this.markdown();
       if (live !== this.blockShards.reassembleMarkdown()) {
-        this.blockShards.syncFromWholeMarkdown(live, "post-commit");
+        this.shardsInSync = this.blockShards.syncFromWholeMarkdown(live, "post-commit") !== null;
+      } else {
+        this.shardsInSync = true;
       }
     } else if (storageMode === "legacy" && this.shardingActive) {
       this.staleShardIdsToClean.push(...this.blockShards.blockOrder);
       this.blockShards.destroy();
       this.shardingActive = false;
+      this.shardsInSync = true;
     }
   }
   /** The live document, as markdown. */
@@ -835,7 +848,45 @@ export class PageSession {
     });
   }
 
+  /** Wait for any in-flight coalesced DO storage persistence to finish (Phase 3 durability). */
+  async flushPersist(): Promise<void> {
+    while (this.persisting) {
+      await this.persisting;
+    }
+  }
+
+  private async drainPersist(): Promise<void> {
+    while (this.persistPending && this.base && !this.ended) {
+      this.persistPending = false;
+      try {
+        await this.persistOnce();
+      } catch (error) {
+        this.persistPending = true;
+        throw error;
+      }
+    }
+  }
+
   private async persist(): Promise<void> {
+    if (!this.base || this.ended) return;
+    this.persistPending = true;
+    while (this.persisting) {
+      await this.persisting;
+      if (!this.persistPending || !this.base || this.ended) return;
+    }
+    const active = this.drainPersist();
+    const settled = active.catch(() => undefined);
+    this.persisting = settled;
+    try {
+      await active;
+    } finally {
+      if (this.persisting === settled) {
+        this.persisting = null;
+      }
+    }
+  }
+
+  private async persistOnce(): Promise<void> {
     if (!this.base || this.ended) return;
     const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
     const baseBodyBytes = new TextEncoder().encode(this.base.body);
@@ -868,7 +919,7 @@ export class PageSession {
       ...(baseBodyChunks ? { baseBodyChunkCount: baseBodyChunks.length } : {}),
     };
     if (this.shardingActive) {
-      const shardDelta = this.blockShards.takePersistDelta();
+      const shardSnapshot = this.blockShards.peekPersistDelta();
       await this.ports.persist(
         {
           base: baseSummary,
@@ -881,19 +932,23 @@ export class PageSession {
           outputs: this.outputReceipts.snapshot(),
           coWriters: [...this.seenCoWriters.values()],
           shardMode: "blocks",
-          blockManifest: shardDelta.manifest,
+          blockManifest: shardSnapshot.delta.manifest,
         },
-        shardDelta,
+        shardSnapshot.delta,
         docChunks,
         baseBodyChunks,
       );
+      this.blockShards.ackPersistDelta(shardSnapshot);
       return;
     }
-    const cleanupDelta: BlockShardPersistDelta | undefined = this.staleShardIdsToClean.length > 0
+    const pendingCleanupIds = this.staleShardIdsToClean.length > 0
+      ? [...this.staleShardIdsToClean]
+      : [];
+    const cleanupDelta: BlockShardPersistDelta | undefined = pendingCleanupIds.length > 0
       ? {
           manifest: { order: [], meta: {} },
           dirtyShards: [],
-          removedBlockIds: this.staleShardIdsToClean.splice(0),
+          removedBlockIds: pendingCleanupIds,
         }
       : undefined;
     await this.ports.persist(
@@ -912,6 +967,10 @@ export class PageSession {
       docChunks,
       baseBodyChunks,
     );
+    if (pendingCleanupIds.length > 0) {
+      const cleaned = new Set(pendingCleanupIds);
+      this.staleShardIdsToClean = this.staleShardIdsToClean.filter((id) => !cleaned.has(id));
+    }
   }
 
   private noteCoWriterRead(principal: PageSessionPrincipal, markdown: string, shouldPersist = true): void {
@@ -928,7 +987,13 @@ export class PageSession {
       if (oldest === undefined) break;
       this.seenCoWriters.delete(oldest);
     }
-    if (shouldPersist) void this.persist();
+    if (shouldPersist) {
+      void this.persist().catch((error: unknown) => {
+        console.warn("page session co-writer persist failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   }
 
   private hasHumanConnections(): boolean {
@@ -1230,8 +1295,10 @@ export class PageSession {
         this.ports.broadcast(encodeNotice({ type: "error", code: "page_body_too_large" }));
         return null;
       }
-      this.setHead(head);
+      // Phase 3: Only advance `this.base` AFTER retry commit succeeds so a transient commit failure
+      // never leaves `this.base` ahead of `this.fragment` (which would wipe external edits on retry!).
       result = await this.ports.commit(author, input(head, committedBody));
+      this.setHead(head);
       this.adopt(snapshot, committedBody, "server");
     }
     this.setHead({
@@ -1449,7 +1516,9 @@ export class PageSession {
         const head = this.canonical(loaded);
         const live = this.markdown();
         const merged = mergePageText(this.base.body, live, head.body);
-        this.adopt(live, merged.ok ? canonicalPageMarkdown(merged.text) : head.body, "server");
+        // Phase 3: Never wipe uncommitted live human edits with `head.body` on overlap; keep `live`
+        // when merge fails and pass `this.base.body` as `from` so concurrent typing is preserved!
+        this.adopt(this.base.body, merged.ok ? canonicalPageMarkdown(merged.text) : live, "server");
         this.setHead(head);
       }
       if (this.healDuplicatedLiveDoc("submit_edit")) {
@@ -1542,6 +1611,14 @@ export class PageSession {
   applyExternalBlockEdit(input: ExternalBlockEditInput): Promise<ExternalBlockEditOutcome> {
     return this.serial(async () => {
       if (!this.base || !this.shardingActive) return { applied: false, reason: "unknown_block" };
+      if (!this.shardsInSync) {
+        const resynced = this.blockShards.syncFromWholeMarkdown(this.markdown(), "external-block-sync");
+        if (resynced === null) {
+          // Fail closed (Phase 3): never project stale shard reassembly over live un-roundtrippable edits!
+          return { applied: false, reason: "shards_out_of_sync" };
+        }
+        this.shardsInSync = true;
+      }
       const hadPendingEdits = this.hasPendingEdits;
       const outcome = this.blockShards.applyExternalBlockEdit(input);
       if (!outcome.applied || outcome.wholeMarkdown === undefined) return outcome;
