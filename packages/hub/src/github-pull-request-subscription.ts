@@ -253,7 +253,7 @@ export function githubPullRequestEventMessage(input: {
   repository: { owner: string; repo: string; url: string };
   number: number;
   verdict?: GitHubCommitCheckVerdict;
-}): { body: string; fact?: GitHubPullRequestFact } | undefined {
+}): { body: string; fact: GitHubPullRequestFact } | undefined {
   const { event, payload, repository, number } = input;
   const subject = record(event.startsWith("pull_request") ? payload.pull_request : payload.issue);
   const author = login(subject.user);

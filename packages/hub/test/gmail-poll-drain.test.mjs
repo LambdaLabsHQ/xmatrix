@@ -8,6 +8,7 @@ import { parseMailboxes } from "../src/connectors/gmail-mailboxes.ts";
 import { ProviderRequestError } from "../src/connectors/http.ts";
 import { extractGmailEventData } from "../src/norn-libraries.ts";
 import { appStream, eventsStream } from "../src/norn-host.ts";
+import { genericConnectorEventCard } from "@xmatrix/protocol";
 
 const load=await compileCommonJsSourceModule(new URL("../src/connectors/gmail-notification-drain.ts",import.meta.url));
 const env={CONNECTOR_GOOGLE_CLIENT_ID:"fixture-google",CONNECTOR_GOOGLE_CLIENT_SECRET:"fixture-secret",
@@ -29,7 +30,7 @@ async function drainer() {
     pending:async()=>pending,stage:async(_job,ids,historyId,pageToken)=>{calls.stage.push({ids,historyId,pageToken});pending=[...ids];},
     delivered:async(_job,id)=>{pending=pending.filter(item=>item!==id);},searched:async()=>{calls.searched++;},
     cachePollToken:async(_job,token)=>{calls.cached.push(token);},finish:async(_job,outcome)=>{calls.finish.push(outcome);}};
-  const imports={"./credentials":{gmailRoutingRepository:()=>repository,
+  const imports={"@xmatrix/protocol":{genericConnectorEventCard},"./credentials":{gmailRoutingRepository:()=>repository,
     connectorAppRepository:()=>({connectorEventRoutes:async({sourceRef})=>routes[sourceRef] ?? []}),
     connectorCredentialRepository:()=>({resolve:async()=>({
     version:1,connectionGeneration:"generation",values:{mailboxes:JSON.stringify([job.selection])}})})},
@@ -42,7 +43,7 @@ async function drainer() {
     "./private-result-content":{writeConnectorPrivateResult:async(_env,input)=>{calls.stored.push(input);}},
     "./event-ingress":{connectorEventMessageId:(provider,eventId,channelId)=>`app:${provider}:${eventId}:${channelId}`,
       appendToRoutes:async(_env,append,provider,event,targets,appMetadata)=>{
-      for(const route of targets)await append(_env,route.channelId,{channelId:route.channelId,body:event.body,
+      for(const route of targets)await append(_env,route.channelId,{channelId:route.channelId,body:event.body,card:event.card,
         messageId:`app:${provider}:${event.eventId}:${route.channelId}`,appMetadata,stored:calls.stored.length});}},
     "../product-message-append":{dispatchProductMessageAppend:async(_env,_channel,message)=>{calls.append.push(message);return new Response();}},
     "../norn-events":{hasWaitingNornProgram:async()=>state.nornListening},
@@ -121,6 +122,8 @@ test("a notification reaches only the Channels its owner subscribed to the mailb
   for(const message of due.calls.append) {
     assert.deepEqual(message.appMetadata,{xmatrixPrivateConnectorResultOwner:"owner"});
     assert.equal(message.body,"A new Gmail message is available in me@example.com. Read it with @gmail:read:abcdef1234567890.");
+    assert.equal(message.card?.provider,"gmail");
+    assert.equal(message.card?.title?.en,"New message");
   }
   assert.doesNotMatch(JSON.stringify([due.calls.append,due.calls.automation]),/private body/u);
 });

@@ -654,6 +654,32 @@ test("xMatrix's own message is committed as system:xmatrix, authorized by the Hu
   await assert.rejects(append({ senderId: "someone" }), error => error.code === "invalid_command");
 });
 
+test("app-authored messages without structured presentation metadata are rejected fail-closed at the persistence boundary", async () => {
+  const { EVENT_CARD_METADATA_KEY, genericConnectorEventCard } = await import("@xmatrix/protocol");
+  const database = agentAppendDatabase({ sequenceChannelId: "channel-1", rows: openAppendRows("channel-1") });
+  const appendApp = (extra = {}) => postgresMessageAppend({}, "channel-1", {
+    commandId: `cmd-app-${crypto.randomUUID()}`,
+    messageId: `app:github:${crypto.randomUUID()}:channel-1`,
+    channelId: "channel-1",
+    body: "GitHub release xMatrix v5.0.5-beta.18 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published.",
+    principal: { kind: "user", id: "author" },
+    appAuthorId: "github",
+    ...extra,
+  }, { database, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } });
+
+  await assert.rejects(appendApp(), (error) => error.code === "invalid_app_message_presentation");
+  await assert.rejects(appendApp({ residual: { appMetadata: {} } }), (error) => error.code === "invalid_app_message_presentation");
+
+  const card = genericConnectorEventCard({
+    providerId: "github",
+    providerLabel: "GitHub · LambdaLabsHQ/xmatrix",
+    title: "Release xMatrix v5.0.5-beta.18 · published",
+    url: "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18",
+  });
+  const committed = await appendApp({ residual: { appMetadata: { [EVENT_CARD_METADATA_KEY]: card } } });
+  assert.partialDeepStrictEqual(committed.senderSnapshot, { identityId: "app:github", kind: "app", label: "GitHub" });
+});
+
 test("an imported message keeps its Slack author and time, and mentions nobody", async () => {
   const calls = [];
   const database = agentAppendDatabase({ calls, sequenceChannelId: "channel-1", rows: openAppendRows("channel-1") });

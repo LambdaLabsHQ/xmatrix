@@ -664,3 +664,52 @@ test("declarative inline absorption folds referenced GitHub workflow-run/PR fact
   assert.equal(rowsWithReply.length, 3, "replied-to GitHub fact stays standalone");
   assert.equal(rowsWithReply[0].ownedGitHubSlips, undefined);
 });
+
+test("contiguous duplicate app fact events coalesce by entity key keeping highest monotonic rank", () => {
+  const rel11Pre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-11)).",
+    1,
+    { messageId: "app:github:d11-pre:c-1", sequence: 11 },
+  );
+  const rel11Cre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-11)).",
+    2,
+    { messageId: "app:github:d11-cre:c-1", sequence: 12 },
+  );
+  const rel11Pub = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.11)).",
+    3,
+    { messageId: "app:github:d11-pub:c-1", sequence: 13 },
+  );
+  // Out-of-order beta.13: created -> published -> prereleased. Published must still win!
+  const rel13Cre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-13)).",
+    4,
+    { messageId: "app:github:d13-cre:c-1", sequence: 14 },
+  );
+  const rel13Pub = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.13)).",
+    5,
+    { messageId: "app:github:d13-pub:c-1", sequence: 15 },
+  );
+  const rel13Pre = said(
+    github,
+    "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-13)).",
+    6,
+    { messageId: "app:github:d13-pre:c-1", sequence: 16 },
+  );
+
+  const rows = buildConversationRows([rel11Pre, rel11Cre, rel11Pub, rel13Cre, rel13Pub, rel13Pre]);
+  assert.equal(rows.length, 2, "6 release transition deliveries collapse into 2 release rows");
+  assert.equal(rows[0].messageId, "app:github:d11-pub:c-1");
+  assert.equal(rows[0].sequence, 13);
+  assert.equal(rows[0].folded?.length, 3);
+  assert.equal(rows[1].messageId, "app:github:d13-pub:c-1", "out-of-order prereleased never overrides published");
+  assert.equal(rows[1].sequence, 16);
+  assert.equal(rows[1].folded?.length, 3);
+});

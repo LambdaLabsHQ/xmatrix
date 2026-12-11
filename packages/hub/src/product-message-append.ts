@@ -90,7 +90,12 @@ export async function dispatchProductMessageAppend(
         merge: (existingMetadata) => {
           const prevEventId = typeof existingMetadata?.xmatrixFactEventId === "string" ? existingMetadata.xmatrixFactEventId : undefined;
           const nextEventId = typeof appMetadata.xmatrixFactEventId === "string" ? appMetadata.xmatrixFactEventId : undefined;
-          const unchanged = Boolean(prevEventId && nextEventId && prevEventId === nextEventId);
+          const prevRank = typeof existingMetadata?.xmatrixFactRank === "number" && Number.isFinite(existingMetadata.xmatrixFactRank)
+            ? existingMetadata.xmatrixFactRank : undefined;
+          const nextRank = typeof appMetadata.xmatrixFactRank === "number" && Number.isFinite(appMetadata.xmatrixFactRank)
+            ? appMetadata.xmatrixFactRank : undefined;
+          const regressed = prevRank !== undefined && nextRank !== undefined && nextRank < prevRank;
+          const unchanged = regressed || Boolean(prevEventId && nextEventId && prevEventId === nextEventId);
           return { body, appMetadata, terminal: true, unchanged };
         },
       }),

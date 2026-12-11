@@ -89,6 +89,16 @@ const USER = {
   userId: "e2e-user", email: "e2e@xmatrix.test",
 };
 
+async function openEventMessages(
+  page: Parameters<typeof openGeneralChannelWithHistory>[0],
+  messages: Parameters<typeof openGeneralChannelWithHistory>[2],
+) {
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length,
+    historyHeadSequence: messages.length, updatedAt: E2E_NOW,
+  }, messages);
+}
+
 // All connector inbound events (App Store Connect, Vercel, GCP, …) render as unified EventCards
 // — including historical text-only deliveries — and connector commands keep their app icon and clean preview.
 test("App Store Connect and other connector events and commands render uniformly", async ({ page }) => {
@@ -128,10 +138,7 @@ test("App Store Connect and other connector events and commands render uniformly
       body: "@appstoreconnect:status:sh.xmatrix.app",
     },
   ];
-  await openGeneralChannelWithHistory(page, {
-    ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length,
-    historyHeadSequence: messages.length, updatedAt: E2E_NOW,
-  }, messages);
+  await openEventMessages(page, messages);
 
   const cards = page.getByTestId("event-card");
   await expect(cards).toHaveCount(5, { timeout: 20_000 });
@@ -160,4 +167,55 @@ test("App Store Connect and other connector events and commands render uniformly
   await expect(statusChip.locator(".app-mention-chip-avatar")).toHaveCount(1);
 
   await page.screenshot({ path: test.info().outputPath("unified-connector-rendering-desktop.png") });
+});
+
+const GITHUB = {
+  identityId: "app:github", kind: "app", label: "GitHub", name: "GitHub",
+  userId: "", email: "", avatarUrl: "/app-connectors/github.svg",
+};
+
+test("historical GitHub repository release storms coalesce into one unified EventCard per release", async ({ page }) => {
+  const messages = [
+    {
+      messageId: "gh-rel-11-pre", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: GITHUB,
+      body: "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-11)).",
+    },
+    {
+      messageId: "gh-rel-11-cre", channelId: E2E_CHANNEL.id, sequence: 2, sentAt: E2E_NOW, from: GITHUB,
+      body: "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-11)).",
+    },
+    {
+      messageId: "gh-rel-11-pub", channelId: E2E_CHANNEL.id, sequence: 3, sentAt: E2E_NOW, from: GITHUB,
+      body: "GitHub release xMatrix v5.0.5-beta.11 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.11)).",
+    },
+    {
+      messageId: "gh-rel-13-cre", channelId: E2E_CHANNEL.id, sequence: 4, sentAt: E2E_NOW, from: GITHUB,
+      body: "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-13)).",
+    },
+    {
+      messageId: "gh-rel-13-pub", channelId: E2E_CHANNEL.id, sequence: 5, sentAt: E2E_NOW, from: GITHUB,
+      body: "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.13)).",
+    },
+    {
+      messageId: "gh-rel-13-pre", channelId: E2E_CHANNEL.id, sequence: 6, sentAt: E2E_NOW, from: GITHUB,
+      body: "GitHub release xMatrix v5.0.5-beta.13 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-13)).",
+    },
+  ];
+  await openEventMessages(page, messages);
+
+  const cards = page.getByTestId("event-card");
+  await expect(cards).toHaveCount(2, { timeout: 20_000 });
+  await expect(cards.nth(0)).toHaveAttribute("data-event-card", "good");
+  await expect(cards.nth(0)).toHaveAttribute("data-event-provider", "github");
+  await expect(cards.nth(0)).toContainText("Release xMatrix v5.0.5-beta.11 · published");
+  await expect(cards.nth(0).getByRole("link", { name: "Open in GitHub" })).toHaveAttribute(
+    "href",
+    "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.11",
+  );
+  await expect(cards.nth(1)).toHaveAttribute("data-event-card", "good");
+  await expect(cards.nth(1)).toContainText("Release xMatrix v5.0.5-beta.13 · published");
+  await expect(cards.nth(1).getByRole("link", { name: "Open in GitHub" })).toHaveAttribute(
+    "href",
+    "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.13",
+  );
 });

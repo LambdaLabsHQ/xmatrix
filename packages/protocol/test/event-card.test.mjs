@@ -144,10 +144,60 @@ test("genericConnectorEventCard and legacyConnectorEventCard unify all connector
   assert.equal(gcpLegacy?.excerpt, "CPU above 95% for 5m");
   assert.equal(gcpLegacy?.link?.label.en, "Open in Google Cloud");
 
-  // Providers with dedicated cards and plain prose are never hijacked.
-  assert.equal(legacyConnectorEventCard("app:github", "**GitHub** — PR #1 opened"), undefined);
-  assert.equal(legacyConnectorEventCard("app:stripe", "**Stripe** — Payment succeeded"), undefined);
-  assert.equal(legacyConnectorEventCard("app:gmail", "**Gmail** — New message"), undefined);
+  // Provider-agnostic fallback parses all providers (including GitHub repository events) while ignoring linkless plain prose.
+  const ghLegacyHeader = legacyConnectorEventCard("app:github", "**GitHub** — PR #1 opened");
+  assert.equal(ghLegacyHeader?.provider, "github");
+  assert.equal(ghLegacyHeader?.title.en, "PR #1 opened");
+
+  const ghReleasePublished = legacyConnectorEventCard(
+    "app:github",
+    "GitHub release xMatrix v5.0.5-beta.18 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18)).",
+  );
+  assert.equal(ghReleasePublished?.provider, "github");
+  assert.equal(ghReleasePublished?.tone, "good");
+  assert.equal(ghReleasePublished?.title.en, "Release xMatrix v5.0.5-beta.18 · published");
+  assert.deepEqual(ghReleasePublished?.meta, [{ en: "LambdaLabsHQ/xmatrix", zh: "LambdaLabsHQ/xmatrix" }]);
+  assert.deepEqual(ghReleasePublished?.link, {
+    url: "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18",
+    label: { en: "Open in GitHub", zh: "在 GitHub 中查看" },
+  });
+
+  const ghReleasePrereleased = legacyConnectorEventCard(
+    "app:github",
+    "GitHub release xMatrix v5.0.5-beta.18 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): prereleased ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-6f3d351d)).",
+  );
+  assert.equal(ghReleasePrereleased?.tone, "plain");
+  assert.equal(ghReleasePrereleased?.title.en, "Release xMatrix v5.0.5-beta.18 · prereleased");
+
+  const ghPush = legacyConnectorEventCard(
+    "app:github",
+    [
+      "octocat pushed 2 commits to [main](https://github.com/acme/app/compare/a...b) in [acme/app](https://github.com/acme/app)",
+      "- [abcdef1](https://github.com/acme/app/commit/abcdef1) Fix bug",
+    ].join("\n"),
+  );
+  assert.equal(ghPush?.provider, "github");
+  assert.equal(ghPush?.title.en, "Octocat pushed 2 commits to main");
+  assert.deepEqual(ghPush?.meta, [{ en: "acme/app", zh: "acme/app" }]);
+  assert.equal(ghPush?.excerpt, "- abcdef1 Fix bug");
+  assert.equal(ghPush?.link?.url, "https://github.com/acme/app/compare/a...b");
+
+  const { legacyConnectorEventFactIdentity } = await import("../dist/index.js");
+  assert.deepEqual(
+    legacyConnectorEventFactIdentity(
+      "app:github",
+      "GitHub release xMatrix v5.0.5-beta.18 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): created ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/untagged-1)).",
+    ),
+    { factKey: "release:lambdalabshq/xmatrix:xmatrix v5.0.5-beta.18", factRank: 10 },
+  );
+  assert.deepEqual(
+    legacyConnectorEventFactIdentity(
+      "app:github",
+      "GitHub release xMatrix v5.0.5-beta.18 in [LambdaLabsHQ/xmatrix](https://github.com/LambdaLabsHQ/xmatrix): published ([details](https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18)).",
+    ),
+    { factKey: "release:lambdalabshq/xmatrix:xmatrix v5.0.5-beta.18", factRank: 30 },
+  );
+
   assert.equal(legacyConnectorEventCard("app:vercel", "Plain message without header"), undefined);
 
   // Inline facts (key-value, code, transition, attribution) populate meta while long adversarial details stay linear.
