@@ -48,9 +48,22 @@ const WORK_CHECKPOINT_FIRST_DELAY: Duration = Duration::from_millis(800);
 /// refresh/crash recovery and should not amplify PostgreSQL edits and egress.
 const WORK_CHECKPOINT_EVERY: Duration = Duration::from_secs(10);
 const TOOL_NAME_MAX_CHARS: usize = 80;
+/// Upper bound on concurrently tracked active tool calls per Channel turn.
+const ACTIVE_TOOLS_MAX: usize = 64;
 /// Claude's text and tool starts are reported from its stream as they come
 /// (`runtime_claude_stream_io`), ahead of the traces that gather them.
 const CLAUDE_SOURCE: &str = "claude_code";
+
+/// One currently executing tool call tracked by optional provider call id so
+/// parallel tool completions never flip the cursor prematurely to `Thinking`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveTool {
+    call_id: Option<String>,
+    name: Option<String>,
+    detail: Option<String>,
+    diff: Option<String>,
+    started_at_ms: u64,
+}
 
 /// A reply as watchers know it: what a later frame about it must name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,8 +260,11 @@ pub(crate) struct Reporter {
     /// Optimistic id of the living block created during this turn so a second
     /// `edit:self` before the first POST settles still streams in place.
     pending_own_block_id: Option<String>,
-    /// Epoch ms when the current continuous active work stretch began (preserved across tool switches).
-    stretch_since_ms: Option<u64>,
+    /// Epoch ms when the current live phase (`Thinking`, `Writing`, or current `Tool`) began.
+    phase_since_ms: Option<u64>,
+    /// Ordered set of currently running tool calls so parallel fast tool completions
+    /// keep displaying any remaining long-running tool instead of falsely reporting `Thinking`.
+    active_tools: Vec<ActiveTool>,
     work: Option<WorkSpan>,
     /// Stable logical `evaluationId` per `subjectBlockId` so multi-turn edits to
     /// the same block fold via Monoid upsert into ONE block-level proof record.
@@ -291,7 +307,8 @@ impl Reporter {
             trigger_message_id: trigger_message_for_channel(channel_id),
             default_reply_placement: default_reply_placement_for_channel(channel_id),
             pending_own_block_id: None,
-            stretch_since_ms: None,
+            phase_since_ms: None,
+            active_tools: Vec::new(),
             work: None,
             evaluation_ids_by_subject: HashMap::new(),
             committed_work: Vec::new(),
@@ -365,6 +382,7 @@ impl Reporter {
 
     pub(crate) fn thinking(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_message_boundary();
+        self.active_tools.retain(|entry| entry.call_id.is_some());
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
         ends
@@ -402,12 +420,27 @@ impl Reporter {
         detail: Option<&str>,
         diff: Option<&str>,
     ) -> Vec<ReplyEnd> {
+        self.tool_with_id(None, name, detail, diff, false)
+    }
+
+    pub(crate) fn tool_with_id(
+        &mut self,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        detail: Option<&str>,
+        diff: Option<&str>,
+        already_finished: bool,
+    ) -> Vec<ReplyEnd> {
         // End any in-flight assistant message (unclosed `⟦status⟧`, malformed
         // `InvalidDoc`, or a steer-interrupted `⟦doc …⟧` draft) and reset
         // code-quoting state so nothing before this tool call can swallow or
         // corrupt subsequent `⟦doc …⟧` blocks.
         let ends = self.finish_message_boundary();
         self.live_sync.on_tool();
+        let call_id = call_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
         let name = name
             .map(|name| {
                 name.chars()
@@ -460,14 +493,116 @@ impl Reporter {
                 work.mark_dirty(std::time::Instant::now());
             }
         }
-        self.set_state(LiveOutputState::Tool, name, live_detail, live_diff);
+        if already_finished {
+            self.remove_active_tool(call_id.as_deref());
+            self.sync_active_tool_or_thinking();
+            return ends;
+        }
+        let started_at_ms = self.upsert_active_tool(
+            call_id,
+            name.clone(),
+            live_detail.clone(),
+            live_diff.clone(),
+        );
+        self.set_state_at(
+            LiveOutputState::Tool,
+            name,
+            live_detail,
+            live_diff,
+            Some(started_at_ms),
+        );
+        ends
+    }
+
+    fn upsert_active_tool(
+        &mut self,
+        call_id: Option<String>,
+        name: Option<String>,
+        detail: Option<String>,
+        diff: Option<String>,
+    ) -> u64 {
+        if let Some(ref id) = call_id {
+            if let Some(existing) = self
+                .active_tools
+                .iter_mut()
+                .find(|entry| entry.call_id.as_deref() == Some(id.as_str()))
+            {
+                if name.is_some() {
+                    existing.name = name;
+                }
+                if detail.is_some() {
+                    existing.detail = detail;
+                }
+                if diff.is_some() {
+                    existing.diff = diff;
+                }
+                return existing.started_at_ms;
+            }
+        } else {
+            // Anonymous tool calls without a provider call id cannot be distinguished
+            // concurrently; replace any prior anonymous entry so stale ones never stack.
+            self.active_tools.retain(|entry| entry.call_id.is_some());
+        }
+        let started_at_ms = now_unix_ms();
+        if self.active_tools.len() >= ACTIVE_TOOLS_MAX {
+            self.active_tools.remove(0);
+        }
+        self.active_tools.push(ActiveTool {
+            call_id,
+            name,
+            detail,
+            diff,
+            started_at_ms,
+        });
+        started_at_ms
+    }
+
+    fn remove_active_tool(&mut self, call_id: Option<&str>) {
+        if let Some(id) = call_id.map(str::trim).filter(|id| !id.is_empty()) {
+            if let Some(pos) = self
+                .active_tools
+                .iter()
+                .rposition(|entry| entry.call_id.as_deref() == Some(id))
+            {
+                self.active_tools.remove(pos);
+            }
+            return;
+        }
+        let before = self.active_tools.len();
+        self.active_tools.retain(|entry| entry.call_id.is_some());
+        if self.active_tools.len() == before {
+            self.active_tools.pop();
+        }
+    }
+
+    fn sync_active_tool_or_thinking(&mut self) {
+        if let Some(remaining) = self.active_tools.last().cloned() {
+            self.set_state_at(
+                LiveOutputState::Tool,
+                remaining.name,
+                remaining.detail,
+                remaining.diff,
+                Some(remaining.started_at_ms),
+            );
+        } else {
+            self.set_state(LiveOutputState::Thinking, None, None, None);
+        }
+    }
+
+    /// Marks one active tool call finished (e.g. Claude `tool_result`). Keeps
+    /// showing any remaining concurrent tool instead of falsely flipping to `Thinking`.
+    pub(crate) fn tool_finished(&mut self, call_id: Option<&str>) -> Vec<ReplyEnd> {
+        let ends = self.finish_message_boundary();
+        self.ensure_work_span();
+        self.remove_active_tool(call_id);
+        self.sync_active_tool_or_thinking();
         ends
     }
 
     /// Enriches the active tool step with late-arriving detail/diff (such as
     /// ACP `tool_call_update` or Codex `fileChange` `patchUpdated`/`completed`).
     /// When `finish_after` is true, queues the enriched tool frame for synced
-    /// watchers before transitioning back to `Thinking`.
+    /// watchers before transitioning back to any remaining active tool or `Thinking`.
     pub(crate) fn enrich_tool(
         &mut self,
         name: Option<&str>,
@@ -475,24 +610,42 @@ impl Reporter {
         diff: Option<&str>,
         finish_after: bool,
     ) -> Vec<ReplyEnd> {
+        self.enrich_tool_with_id(None, name, detail, diff, finish_after)
+    }
+
+    pub(crate) fn enrich_tool_with_id(
+        &mut self,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        detail: Option<&str>,
+        diff: Option<&str>,
+        finish_after: bool,
+    ) -> Vec<ReplyEnd> {
         let mut ends = Vec::new();
+        let clean_call_id = call_id.map(str::trim).filter(|id| !id.is_empty());
         let detail = detail.and_then(sanitize_tool_detail);
         let diff = diff.and_then(|raw| sanitize_tool_diff(raw, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS));
         if detail.is_some() || diff.is_some() {
             if self.work.as_ref().is_none_or(|work| work.steps.is_empty()) {
-                ends.extend(self.tool(name, detail.as_deref(), diff.as_deref()));
+                ends.extend(self.tool_with_id(
+                    clean_call_id,
+                    name,
+                    detail.as_deref(),
+                    diff.as_deref(),
+                    false,
+                ));
             } else if let Some(work) = self.work.as_mut() {
                 let fitted_diff = work.fit_last_diff(diff);
                 let mut enriched_frame_data = None;
                 if let Some(last) = work.steps.last_mut() {
                     let mut updated = false;
-                    if let Some(detail) = detail
+                    if let Some(detail) = detail.clone()
                         && last.detail.as_deref() != Some(detail.as_str())
                     {
                         last.detail = Some(detail);
                         updated = true;
                     }
-                    if let Some(fitted) = fitted_diff
+                    if let Some(fitted) = fitted_diff.clone()
                         && last.diff.as_deref() != Some(fitted.as_str())
                     {
                         last.diff = Some(fitted);
@@ -506,6 +659,19 @@ impl Reporter {
                         ));
                     }
                 }
+                if let Some(id) = clean_call_id
+                    && let Some(active) = self
+                        .active_tools
+                        .iter_mut()
+                        .find(|entry| entry.call_id.as_deref() == Some(id))
+                {
+                    if let Some(d) = detail.clone() {
+                        active.detail = Some(d);
+                    }
+                    if let Some(df) = fitted_diff.clone() {
+                        active.diff = Some(df);
+                    }
+                }
                 if let Some((tool_name, step_detail, step_diff)) = enriched_frame_data {
                     work.mark_dirty(std::time::Instant::now());
                     self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
@@ -517,7 +683,28 @@ impl Reporter {
             }
         }
         if finish_after {
-            ends.extend(self.thinking());
+            let boundary_ends = self.finish_message_boundary();
+            ends.extend(boundary_ends);
+            self.ensure_work_span();
+            self.remove_active_tool(clean_call_id);
+            self.sync_active_tool_or_thinking();
+        } else if self.state != LiveOutputState::Tool
+            && let Some(active) = clean_call_id
+                .and_then(|id| {
+                    self.active_tools
+                        .iter()
+                        .find(|entry| entry.call_id.as_deref() == Some(id))
+                        .cloned()
+                })
+                .or_else(|| self.active_tools.last().cloned())
+        {
+            self.set_state_at(
+                LiveOutputState::Tool,
+                active.name,
+                active.detail,
+                active.diff,
+                Some(active.started_at_ms),
+            );
         }
         ends
     }
@@ -535,6 +722,7 @@ impl Reporter {
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.active_message_id = None;
+        self.active_tools.clear();
         self.finish_work_span();
         self.pending_own_block_id = None;
         self.live_sync.on_turn_started(std::time::Instant::now());
@@ -545,7 +733,7 @@ impl Reporter {
             self.default_reply_placement = Some(placement);
         }
         self.ensure_work_span();
-        self.set_state(LiveOutputState::Thinking, None, None, None);
+        self.set_state_at(LiveOutputState::Thinking, None, None, None, Some(now_unix_ms()));
         ends
     }
 
@@ -558,6 +746,7 @@ impl Reporter {
     pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
         let ends = self.finish_text();
         self.active_message_id = None;
+        self.active_tools.clear();
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
@@ -842,21 +1031,43 @@ impl Reporter {
         tool_detail: Option<String>,
         tool_diff: Option<String>,
     ) {
+        self.set_state_at(state, tool_name, tool_detail, tool_diff, None);
+    }
+
+    fn set_state_at(
+        &mut self,
+        state: LiveOutputState,
+        tool_name: Option<String>,
+        tool_detail: Option<String>,
+        tool_diff: Option<String>,
+        explicit_phase_since: Option<u64>,
+    ) {
         let (tool_detail, tool_diff) = if state == LiveOutputState::Tool {
             (tool_detail, tool_diff)
         } else {
             (None, None)
         };
+        let same_phase = self.state == state
+            && (state != LiveOutputState::Tool
+                || (self.tool_name == tool_name
+                    && (self.tool_detail == tool_detail
+                        || (self.tool_detail.is_none() && tool_detail.is_some()))));
+        let next_phase_since = if state == LiveOutputState::Idle {
+            None
+        } else if let Some(ts) = explicit_phase_since {
+            Some(ts)
+        } else if same_phase && self.phase_since_ms.is_some() {
+            self.phase_since_ms
+        } else {
+            Some(now_unix_ms())
+        };
         if self.state != state
             || self.tool_name != tool_name
             || self.tool_detail != tool_detail
             || self.tool_diff != tool_diff
+            || self.phase_since_ms != next_phase_since
         {
-            if state == LiveOutputState::Idle {
-                self.stretch_since_ms = None;
-            } else if self.state == LiveOutputState::Idle || self.stretch_since_ms.is_none() {
-                self.stretch_since_ms = Some(now_unix_ms());
-            }
+            self.phase_since_ms = next_phase_since;
             self.state = state;
             self.tool_name = tool_name;
             self.tool_detail = tool_detail;
@@ -1381,12 +1592,13 @@ impl Reporter {
         } else {
             None
         };
+        let phase_since = if is_idle { None } else { self.phase_since_ms };
         let working_presence = Some(WorkingPresenceInput {
             block_id,
             verb: verb.to_string(),
             object,
             waiting_on: None,
-            since: if is_idle { None } else { self.stretch_since_ms },
+            since: phase_since,
         });
         LiveOutputFrame {
             channel_id: self.channel_id.clone(),
@@ -1406,6 +1618,7 @@ impl Reporter {
             },
             work_message_id,
             anchor_message_id,
+            phase_since,
             working_presence,
             reply_message_id,
             reply_to_message_id,
@@ -2035,6 +2248,16 @@ pub(crate) fn thinking(
     crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
 }
 
+fn report_non_final(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    change: impl FnOnce(&mut Reporter) -> Vec<ReplyEnd>,
+) {
+    let ends = report(relay, channel_id, change);
+    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
+}
+
 /// The harness started a tool with an optional sanitized target detail and file diff.
 pub(crate) fn tool(
     relay: &Arc<AgentInstanceConnectionClient>,
@@ -2044,23 +2267,48 @@ pub(crate) fn tool(
     detail: Option<&str>,
     diff: Option<&str>,
 ) {
-    let ends = report(relay, channel_id, |reporter| reporter.tool(name, detail, diff));
-    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
+    report_non_final(relay, agent, channel_id, |r| {
+        r.tool_with_id(None, name, detail, diff, false)
+    });
+}
+
+struct ToolEvent<'a> {
+    call_id: Option<&'a str>,
+    name: Option<&'a str>,
+    detail: Option<&'a str>,
+    diff: Option<&'a str>,
+    finished: bool,
+}
+
+fn tool_with_id(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    event: ToolEvent<'_>,
+) {
+    report_non_final(relay, agent, channel_id, |r| {
+        r.tool_with_id(event.call_id, event.name, event.detail, event.diff, event.finished)
+    });
+}
+
+fn tool_finished(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    call_id: Option<&str>,
+) {
+    report_non_final(relay, agent, channel_id, |r| r.tool_finished(call_id));
 }
 
 fn enrich_tool(
     relay: &Arc<AgentInstanceConnectionClient>,
     agent: &SerializedAgent,
     channel_id: &str,
-    name: Option<&str>,
-    detail: Option<&str>,
-    diff: Option<&str>,
-    finish_after: bool,
+    event: ToolEvent<'_>,
 ) {
-    let ends = report(relay, channel_id, |reporter| {
-        reporter.enrich_tool(name, detail, diff, finish_after)
+    report_non_final(relay, agent, channel_id, |r| {
+        r.enrich_tool_with_id(event.call_id, event.name, event.detail, event.diff, event.finished)
     });
-    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
 }
 
 /// Returns a mid-turn live-sync nudge when `channel_id`'s active turn has gone
@@ -2137,39 +2385,44 @@ pub(crate) fn observe_trace(
             }
         }
         "tool_call_started" => {
+            let call_id = field("/item/id");
             let tool_name = field("/item/name");
             let input = payload
                 .pointer("/item/input")
                 .or_else(|| payload.pointer("/item/arguments"));
             let detail = extract_tool_detail_from_input(input);
             let diff = extract_tool_diff_from_input(tool_name, input);
-            tool(
-                relay,
-                agent,
-                channel_id,
-                tool_name,
-                detail.as_deref(),
-                diff.as_deref(),
-            );
+            tool_with_id(relay, agent, channel_id, ToolEvent {
+                call_id,
+                name: tool_name,
+                detail: detail.as_deref(),
+                diff: diff.as_deref(),
+                finished: false,
+            });
         }
         // An ACP tool call names its kind (read, edit, execute); its title can
         // quote raw input, so detail and diff are taken only from allowlisted
         // locations, diff content blocks, and rawInput fields.
         "tool_call" => {
             let update = payload.get("update");
+            let call_id = field("/update/toolCallId");
             let detail = extract_acp_tool_detail(update);
             let diff = extract_acp_tool_diff(update);
-            tool(
-                relay,
-                agent,
-                channel_id,
-                field("/update/kind"),
-                detail.as_deref(),
-                diff.as_deref(),
+            let finished = matches!(
+                field("/update/status"),
+                Some("completed" | "failed" | "cancelled" | "canceled" | "error")
             );
+            tool_with_id(relay, agent, channel_id, ToolEvent {
+                call_id,
+                name: field("/update/kind"),
+                detail: detail.as_deref(),
+                diff: diff.as_deref(),
+                finished,
+            });
         }
         "tool_call_update" => {
             let update = payload.get("update");
+            let call_id = field("/update/toolCallId");
             let detail = extract_acp_tool_detail(update);
             let diff = extract_acp_tool_diff(update);
             let status = field("/update/status");
@@ -2178,43 +2431,54 @@ pub(crate) fn observe_trace(
                 Some("completed" | "failed" | "cancelled" | "canceled" | "error")
             );
             if detail.is_some() || diff.is_some() || finished {
-                enrich_tool(
-                    relay,
-                    agent,
-                    channel_id,
-                    field("/update/kind"),
-                    detail.as_deref(),
-                    diff.as_deref(),
+                enrich_tool(relay, agent, channel_id, ToolEvent {
+                    call_id,
+                    name: field("/update/kind"),
+                    detail: detail.as_deref(),
+                    diff: diff.as_deref(),
                     finished,
-                );
+                });
             }
         }
-        "tool_result" => thinking(relay, agent, channel_id),
+        "tool_result" => {
+            let call_id = field("/item/tool_use_id").or_else(|| field("/item/id"));
+            tool_finished(relay, agent, channel_id, call_id);
+        }
         "runtime_event" => match (field("/category"), field("/status")) {
             (Some("reasoning"), _) => thinking(relay, agent, channel_id),
             (Some("tool"), Some("started")) => {
+                let call_id = field("/itemId")
+                    .or_else(|| field("/details/itemId"))
+                    .or_else(|| field("/details/callId"));
                 let name = field("/toolName").or_else(|| field("/itemType"));
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
-                tool(relay, agent, channel_id, name, detail.as_deref(), diff.as_deref());
+                tool_with_id(relay, agent, channel_id, ToolEvent {
+                    call_id,
+                    name,
+                    detail: detail.as_deref(),
+                    diff: diff.as_deref(),
+                    finished: false,
+                });
             }
             (Some("tool"), Some(status @ ("delta" | "completed"))) => {
-                let finish = status == "completed";
+                let call_id = field("/itemId")
+                    .or_else(|| field("/details/itemId"))
+                    .or_else(|| field("/details/callId"));
+                let finished = status == "completed";
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
                 if detail.is_some() || diff.is_some() {
                     let name = field("/toolName").or_else(|| field("/itemType"));
-                    enrich_tool(
-                        relay,
-                        agent,
-                        channel_id,
+                    enrich_tool(relay, agent, channel_id, ToolEvent {
+                        call_id,
                         name,
-                        detail.as_deref(),
-                        diff.as_deref(),
-                        finish,
-                    );
-                } else if finish {
-                    thinking(relay, agent, channel_id);
+                        detail: detail.as_deref(),
+                        diff: diff.as_deref(),
+                        finished,
+                    });
+                } else if finished {
+                    tool_finished(relay, agent, channel_id, call_id);
                 }
             }
             _ => {}
@@ -3163,33 +3427,37 @@ mod tests {
     }
 
     #[test]
-    fn working_presence_tracks_block_priority_sanitized_object_and_continuous_since() {
+    fn working_presence_tracks_block_priority_sanitized_object_and_phase_since() {
         let mut reporter = reporter();
         reporter.set_trigger_message_id(Some("trigger-1".into()));
         reporter.turn_started();
         let thinking = frames(&mut reporter);
-        let think_wp = thinking
-            .last()
-            .and_then(|f| f.working_presence.as_ref())
+        let think_frame = thinking.last().expect("thinking frame");
+        let think_wp = think_frame
+            .working_presence
+            .as_ref()
             .expect("thinking working_presence");
         assert_eq!(think_wp.verb, "thinking");
         // WorkSpan is active during turn_started, so work_message_id takes priority over trigger_message_id.
         assert_eq!(
             think_wp.block_id.as_deref(),
-            thinking.last().and_then(|f| f.work_message_id.as_deref())
+            think_frame.work_message_id.as_deref()
         );
-        let start_since = think_wp.since.expect("continuous stretch since");
+        let think_since = think_wp.since.expect("phase since");
+        assert_eq!(think_frame.phase_since, Some(think_since));
 
         reporter.tool(Some("Bash"), Some("pnpm test"), None);
         let tool_frames = frames(&mut reporter);
-        let tool_wp = tool_frames
-            .last()
-            .and_then(|f| f.working_presence.as_ref())
+        let tool_frame = tool_frames.last().expect("tool frame");
+        let tool_wp = tool_frame
+            .working_presence
+            .as_ref()
             .expect("tool working_presence");
         assert_eq!(tool_wp.verb, "tool");
         assert_eq!(tool_wp.object.as_deref(), Some("Bash · pnpm test"));
-        // Switching tools preserves the continuous stretch start timestamp.
-        assert_eq!(tool_wp.since, Some(start_since));
+        let tool_since = tool_wp.since.expect("tool phase since");
+        assert!(tool_since >= think_since);
+        assert_eq!(tool_frame.phase_since, Some(tool_since));
 
         // Streaming a new reply switches blockId to reply_message_id and verb to writing.
         assert!(reporter.text("⟦say⟧Hello world").is_empty());
@@ -3201,7 +3469,39 @@ mod tests {
             .expect("reply working_presence");
         assert_eq!(reply_wp.verb, "writing");
         assert_eq!(reply_wp.block_id, reply_frame.reply_message_id);
-        assert_eq!(reply_wp.since, Some(start_since));
+        let reply_since = reply_wp.since.expect("writing phase since");
+        assert!(reply_since >= tool_since);
+        assert_eq!(reply_frame.phase_since, Some(reply_since));
+    }
+
+    #[test]
+    fn parallel_tools_keep_running_tool_active_until_all_finish() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        frames(&mut reporter);
+
+        // Start a long-running Bash tool and a fast concurrent Read tool.
+        reporter.tool_with_id(Some("call-bash"), Some("Bash"), Some("cargo test"), None, false);
+        let bash_started = frames(&mut reporter).last().unwrap().phase_since.unwrap();
+
+        reporter.tool_with_id(Some("call-read"), Some("Read"), Some("src/lib.rs"), None, false);
+        let read_frame = frames(&mut reporter).pop().unwrap();
+        assert_eq!(read_frame.state, LiveOutputState::Tool);
+        assert_eq!(read_frame.tool_name.as_deref(), Some("Read"));
+
+        // When the fast Read finishes while Bash is still running, stay in Tool(Bash) — NEVER flip to Thinking!
+        reporter.enrich_tool_with_id(Some("call-read"), Some("Read"), None, None, true);
+        let after_read = frames(&mut reporter).pop().unwrap();
+        assert_eq!(after_read.state, LiveOutputState::Tool);
+        assert_eq!(after_read.tool_name.as_deref(), Some("Bash"));
+        assert_eq!(after_read.tool_detail.as_deref(), Some("cargo test"));
+        assert_eq!(after_read.phase_since, Some(bash_started));
+
+        // Only when the last active tool finishes do we transition to Thinking.
+        reporter.enrich_tool_with_id(Some("call-bash"), Some("Bash"), None, None, true);
+        let after_bash = frames(&mut reporter).pop().unwrap();
+        assert_eq!(after_bash.state, LiveOutputState::Thinking);
+        assert!(after_bash.phase_since.unwrap() >= bash_started);
     }
 
     #[test]

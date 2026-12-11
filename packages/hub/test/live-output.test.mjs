@@ -150,7 +150,11 @@ test("a watch granted in the watcher's cell reaches the owner's cell, and the In
   await owner.write(reporting, { seq: 1, append: "Hel", instanceId: "instance-forged", toolInput: { secret: true } });
   await owner.write(reporting, { seq: 2, append: "lo" });
   await hub.settled();
-  assert.deepEqual(of(screen, "instance_live"), [
+  const relayedLive = of(screen, "instance_live");
+  assert.equal(relayedLive.length, 2);
+  assert.equal(typeof relayedLive[0].phaseSince, "number");
+  assert.equal(relayedLive[1].phaseSince, relayedLive[0].phaseSince, "same writing phase preserves Hub-stamped phaseSince");
+  assert.deepEqual(relayedLive.map(({ phaseSince: _phaseSince, ...rest }) => rest), [
     { type: "instance_live", channelId: "channel-1", seq: 1, segmentId: "segment-1", state: "writing", append: "Hel", instanceId: "instance-1", actorName: "Agent:1" },
     { type: "instance_live", channelId: "channel-1", seq: 2, segmentId: "segment-1", state: "writing", append: "lo", instanceId: "instance-1", actorName: "Agent:1" },
   ], "the Instance is the session's, and a field the protocol does not name goes no further");
@@ -483,7 +487,7 @@ test("ChannelLiveOutput replays active working-presence snapshot to late joiners
   const { delivered, live } = createLocalLiveOutput();
   const watch = (userId) => ({ channelId: "channel-1", spaceId: "space-1", userId });
 
-  // Agent starts working at t=1_000 and switches tools at t=5_000 (since stays 1_000).
+  // Agent starts working at t=1_000 and switches tools at t=5_000 (phase clock resets to 5_000).
   live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "claude:7" }, {
     channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "tool", toolName: "Read", toolDetail: "foo.ts", workMessageId: "work-1",
   }, 1_000);
@@ -504,7 +508,7 @@ test("ChannelLiveOutput replays active working-presence snapshot to late joiners
       blockId: "work-1",
       verb: "tool",
       object: "Bash · pnpm test",
-      since: 1_000,
+      since: 5_000,
     },
   };
 
@@ -546,6 +550,46 @@ test("ChannelLiveOutput replays active working-presence snapshot to late joiners
   assert.deepEqual(live.activeWorkingPresence("channel-1", 1_202_000), []);
 });
 
+test("ChannelLiveOutput stamps authoritative per-phase since on both working_presence and instance_live, ignoring legacy stretch since", () => {
+  const { delivered, live } = createLocalLiveOutput();
+  live.grant({ channelId: "channel-1", spaceId: "space-1", userId: "viewer-1" }, 1_000);
+  // Message delivery starts a `reading` cursor at t=1_000 (simulating startup/queue time).
+  live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" },
+    { blockId: "msg-1", verb: "reading", source: "work_delivery" },
+    1_000,
+  );
+  delivered.length = 0;
+
+  // Legacy CLI enters Thinking at t=10_000 carrying an old workingPresence.since=1_000 (startup/stretch).
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" }, {
+    channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "thinking",
+    workingPresence: { blockId: "msg-1", verb: "thinking", since: 1_000 },
+  }, 10_000);
+  // Same-phase tool runs starting at t=15_000, then returns to Thinking at t=45_000
+  // while still carrying legacy workingPresence.since=10_000.
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" }, {
+    channelId: "channel-1", seq: 2, segmentId: "seg-1", state: "tool", toolName: "Bash", toolDetail: "cargo test",
+    workingPresence: { blockId: "msg-1", verb: "tool", object: "Bash · cargo test", since: 10_000 },
+  }, 15_000);
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "antigravity:2" }, {
+    channelId: "channel-1", seq: 3, segmentId: "seg-1", state: "thinking",
+    workingPresence: { blockId: "msg-1", verb: "thinking", since: 10_000 },
+  }, 45_000);
+
+  const flat = delivered.flatMap(([, frames]) => frames);
+  const presenceFrames = flat.filter((f) => f.type === "working_presence");
+  const liveFrames = flat.filter((f) => f.type === "instance_live");
+  assert.deepEqual(
+    presenceFrames.map((f) => [f.record.verb, f.record.since]),
+    [["thinking", 10_000], ["tool", 15_000], ["thinking", 45_000]],
+  );
+  assert.deepEqual(
+    liveFrames.map((f) => [f.state, f.phaseSince]),
+    [["thinking", 10_000], ["tool", 15_000], ["thinking", 45_000]],
+  );
+});
+
 test("late-joining cross-cell watcher receives active Agent working_presence snapshot, and human updates bind authenticated actor", async () => {
   const hub = runtime({ owners: ["owner-1"], readers: ["viewer-1", "owner-1"] });
   const reporting = instanceSocket("owner-1", "instance-1");
@@ -557,6 +601,7 @@ test("late-joining cross-cell watcher receives active Agent working_presence sna
     seq: 1,
     state: "writing",
     anchorMessageId: "old-block-7",
+    phaseSince: 10_000,
     workingPresence: { blockId: "old-block-7", verb: "editing", since: 10_000 },
   });
 

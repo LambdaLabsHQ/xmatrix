@@ -104,5 +104,26 @@ test("Independent pipes never interfere and pure pipe helpers preserve identity/
     { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-7", verb: "reading", at: 10 },
     { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Bash", fallbackBlockId: "b-old", at: 20 },
   ]);
-  assert.deepEqual([current?.blockId, current?.since], ["b-7", 10]);
+  assert.deepEqual([current?.blockId, current?.since], ["b-7", 20]);
+
+  // Phase clock resets on verb change and tool switch, preserves on same-tool enrichment, and clamps skew.
+  const phaseFlow = collectStreamEvents([
+    { kind: "focus", actor: ACTOR, container: CH_A, blockId: "b-1", verb: "reading", at: 100 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "thinking", at: 1_000 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Read", at: 2_000 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Read · a.ts", at: 2_500 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "tool", object: "Bash · pnpm test", at: 3_000 },
+    { kind: "focus", actor: ACTOR, container: CH_A, verb: "thinking", at: 9_000 },
+  ]);
+  assert.deepEqual(
+    phaseFlow.events.map((e) => [e.record.verb, e.record.object ?? null, e.record.since]),
+    [
+      ["reading", null, 100],
+      ["thinking", null, 1_000],
+      ["tool", "Read", 2_000],
+      ["tool", "Read · a.ts", 2_000],
+      ["tool", "Bash · pnpm test", 3_000],
+      ["thinking", null, 9_000],
+    ],
+  );
 });

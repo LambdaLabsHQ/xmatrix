@@ -744,7 +744,6 @@ export function MemoryLiveBlockWindow({
                 statusText={cursor.verbText}
                 face={cursor.face}
                 liveInstanceId={cursor.liveInstanceId}
-                persistedWorkStartedAt={cursor.persistedWorkStartedAt}
                 live
               />
             ))}

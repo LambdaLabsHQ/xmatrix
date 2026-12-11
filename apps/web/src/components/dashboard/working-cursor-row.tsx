@@ -262,7 +262,6 @@ function OffscreenEdgeActorPill({
           <LiveAgentCursorStatus
             instanceId={item.liveInstanceId}
             fallback={item.action || undefined}
-            persistedStartedAt={item.persistedWorkStartedAt}
             preferFallback={item.preferActionFallback}
             announceStatus={false}
             className={statusClassName}
@@ -533,7 +532,6 @@ export interface BlockAttachedCursorItem {
   readonly showCaret: boolean;
   readonly face?: FaceOf;
   readonly liveInstanceId?: string;
-  readonly persistedWorkStartedAt?: string;
 }
 
 /**
@@ -597,7 +595,6 @@ export const BlockAttachedCursors = memo(function BlockAttachedCursors({
             statusText={cursor.verbText || undefined}
             face={cursor.face}
             liveInstanceId={cursor.showCaret ? cursor.liveInstanceId : undefined}
-            persistedWorkStartedAt={cursor.showCaret ? cursor.persistedWorkStartedAt : undefined}
             live={cursor.showCaret}
             parked={!cursor.showCaret}
             className="ml-0!"

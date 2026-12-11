@@ -1050,7 +1050,6 @@ export const MessageRow = memo(function MessageRow({
       verbText: cursor.verbText,
       face: cursor.face,
       liveInstanceId: cursor.liveInstanceId,
-      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: cursor.showCaret,
       onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
     }));
@@ -1073,7 +1072,6 @@ export const MessageRow = memo(function MessageRow({
                 showCaret: cursor.live,
                 face: cursor.face,
                 liveInstanceId: cursor.liveInstanceId,
-                persistedWorkStartedAt: cursor.persistedWorkStartedAt,
               }))}
               onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
             />
@@ -1311,7 +1309,6 @@ export const MessageRow = memo(function MessageRow({
     readonly label: string;
     readonly statusText?: string;
     readonly liveInstanceId?: string;
-    readonly persistedWorkStartedAt?: string;
     readonly face?: FaceOf;
     readonly caretOffset?: number;
     readonly selectionStart?: number;
@@ -1343,7 +1340,6 @@ export const MessageRow = memo(function MessageRow({
         label: workingCursor.label,
         statusText: workingCursor.verbText,
         liveInstanceId: workingCursor.liveInstanceId,
-        persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
         ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
         ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
@@ -1515,7 +1511,6 @@ export const MessageRow = memo(function MessageRow({
       statusText: cursor.verbText,
       face: cursor.face,
       liveInstanceId: cursor.liveInstanceId,
-      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: true,
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
@@ -1576,7 +1571,6 @@ export const MessageRow = memo(function MessageRow({
         statusText: activeInlineCursor.statusText,
         face: activeInlineCursor.face,
         liveInstanceId: activeInlineCursor.liveInstanceId,
-        persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
         typing: unifiedStream.advancing,
         ...(typeof activeInlineCursor.caretOffset === "number"

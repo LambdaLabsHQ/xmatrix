@@ -427,8 +427,6 @@ export interface OffscreenActivityItem {
   readonly actorId: string;
   /** Live Agent instance id so off-viewport pills reuse the exact same `LiveAgentCursorStatus` as in-document cursors. */
   readonly liveInstanceId?: string;
-  /** Optional persisted work start ISO timestamp matching the in-document cursor. */
-  readonly persistedWorkStartedAt?: string;
   /** Keep structured `action` (e.g. waiting states) ahead of live progress. */
   readonly preferActionFallback?: boolean;
   readonly name: string;
@@ -639,7 +637,6 @@ export function buildOffscreenActivityItems(params: {
   readonly viewerUserId?: string | null;
   readonly actorColors?: ReadonlyMap<string, string>;
   readonly anchorXByActor?: ReadonlyMap<string, number>;
-  readonly persistedWorkStartedAtByInstance?: ReadonlyMap<string, string>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
 }): readonly OffscreenActivityItem[] {
   const {
@@ -649,7 +646,6 @@ export function buildOffscreenActivityItems(params: {
     viewerUserId,
     actorColors,
     anchorXByActor,
-    persistedWorkStartedAtByInstance,
     resolveActor,
   } = params;
   const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
@@ -663,9 +659,6 @@ export function buildOffscreenActivityItems(params: {
     const waitingOnViewer = isWorkingCursorWaitingOnViewer(record, viewerUserId);
     const liveInstanceId = record.actor.kind === "agent" ? record.actor.id : undefined;
     const action = formatWorkingCursorAction(record, viewerUserId);
-    const persistedWorkStartedAt = liveInstanceId
-      ? persistedWorkStartedAtByInstance?.get(liveInstanceId)
-      : undefined;
     const preferActionFallback = record.verb === "waiting";
     const color = resolveWorkingCursorColor(
       { kind: record.actor.kind, id: record.actor.id, name: displayName },
@@ -679,7 +672,6 @@ export function buildOffscreenActivityItems(params: {
         actorKind: record.actor.kind,
         actorId: record.actor.id,
         ...(liveInstanceId ? { liveInstanceId } : {}),
-        ...(persistedWorkStartedAt ? { persistedWorkStartedAt } : {}),
         ...(preferActionFallback ? { preferActionFallback: true } : {}),
         name: displayName,
         face: resolved.face,
