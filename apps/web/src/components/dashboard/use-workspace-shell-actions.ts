@@ -2229,7 +2229,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function sendNewConversationMessage(
     channel: ChannelSnapshot,
     snapshot: ComposerSendSnapshot,
-    options?: { clientMessageId?: string; deferChannelSwitch?: boolean; silentPending?: boolean },
+    options?: {
+      clientMessageId?: string;
+      deferChannelSwitch?: boolean;
+      silentPending?: boolean;
+      onFailure?: (message: string | undefined, error: unknown) => void;
+    },
   ) {
     if (!s.token) throw new UserFacingProblem("Sign in again to send");
     if (!options?.deferChannelSwitch) {
@@ -2245,6 +2250,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }, undefined, {
       ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       ...(options?.silentPending ? { silentPending: true } : {}),
+      ...(options?.onFailure ? { onFailure: options.onFailure } : {}),
     });
   }
 
@@ -3105,7 +3111,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     { body, invocationSelections, launch, attachments, uploads, replyToMessageId, replyTo, afterMessageId, underMessageId, appMentions }:
       Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "afterMessageId" | "underMessageId" | "appMentions">,
     rawComposerBody?: string,
-    options?: { clientMessageId?: string; silentPending?: boolean },
+    options?: {
+      clientMessageId?: string;
+      silentPending?: boolean;
+      onFailure?: (message: string | undefined, error: unknown) => void;
+    },
   ): Promise<string | null> {
     if (!s.token) return null;
     const channelId = channel.id;
@@ -3179,7 +3189,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       setOutgoingMessages((current) => [...current, outgoing]);
       s.broadcastOutgoingUpsert(outgoing);
     }
-    return attemptOutgoingSend(s.token, channel, outgoing, options?.silentPending ? { silentPending: true } : undefined);
+    return attemptOutgoingSend(
+      s.token,
+      channel,
+      outgoing,
+      options?.silentPending || options?.onFailure
+        ? {
+            ...(options?.silentPending ? { silentPending: true } : {}),
+            ...(options?.onFailure ? { onFailure: options.onFailure } : {}),
+          }
+        : undefined,
+    );
   }
 
   /**
@@ -3190,7 +3210,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     token: string,
     channel: ChannelSnapshot,
     outgoing: OutgoingMessage,
-    options?: { silentPending?: boolean },
+    options?: { silentPending?: boolean; onFailure?: (message: string | undefined, error: unknown) => void },
   ): Promise<string | null> {
     const { clientMessageId, replyToMessageId, afterMessageId, underMessageId, sentAt, uploads, metadata } = outgoing;
     const { body, invocationSelections, launch, appMentions } = outgoing;
@@ -3342,6 +3362,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           announceEmbedClearPageThread({ draft: rawDraft });
         }
       }
+      options?.onFailure?.(message, err);
       return null;
     }
   }

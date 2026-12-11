@@ -59,10 +59,12 @@ import { RichMessageContent } from "./workspace-shell-rich-message";
 import {
   advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
+  createMemorySliceSaveQueue,
   extractMemorySectionSlice,
   formatMemorySectionForSave,
   stripRedundantLeadingHeading,
   type MemorySectionSlice,
+  type MemorySliceSaveQueue,
 } from "./memory-slice-model";
 
 export {
@@ -138,6 +140,14 @@ interface ActiveEditDocSession {
   slice: MemorySectionSlice;
 }
 
+interface FrozenEditSnapshot {
+  readonly editKey: string;
+  readonly draftId: string;
+  readonly initialBody: string;
+  readonly slice: MemorySectionSlice;
+  readonly headingStrippedForDisplay: boolean;
+}
+
 /**
  * Interactive, strictly scoped WYSIWYG Live Transclusion paper slip for a Memory section inside a Flow:
  * - Enforces Z3-proved Depth = 1 truncation, no self-reference, and NO whole-page fallback
@@ -199,6 +209,8 @@ export function MemoryLiveBlockWindow({
   }), [documentSessionPool, pageId, warmFullPage]);
 
   const [editing, setEditing] = useState(false);
+  const [activeEditSnapshot, setActiveEditSnapshot] = useState<FrozenEditSnapshot | null>(null);
+  const activeEditSnapshotRef = useRef<FrozenEditSnapshot | null>(null);
   const [editCaret, setEditCaret] = useState<LiveBlockCaretTarget | undefined>(undefined);
   const [editSeed, setEditSeed] = useState(0);
   const [diffOverride, setDiffOverride] = useState<boolean | null>(null);
@@ -386,16 +398,34 @@ export function MemoryLiveBlockWindow({
     }, 2500);
   }, []);
 
-  const restoreHeadingIfStripped = useCallback((visibleText: string, activeSlice: MemorySectionSlice): string => {
+  const restoreHeadingIfStripped = useCallback((
+    visibleText: string,
+    activeSlice: MemorySectionSlice,
+    strippedOverride?: boolean,
+  ): string => {
     const normalized = visibleText.replace(/\r\n?/gu, "\n").trimEnd();
-    if (!headingStrippedForDisplay || !activeSlice.headingLine) return normalized;
+    const isStripped = strippedOverride ?? activeEditSnapshotRef.current?.headingStrippedForDisplay ?? headingStrippedForDisplay;
+    if (!isStripped || !activeSlice.headingLine) return normalized;
     return formatMemorySectionForSave(activeSlice.headingLine, normalized).trimEnd();
   }, [headingStrippedForDisplay]);
 
+  const saveGenerationRef = useRef(0);
+  const saveMutationRef = useRef<((draft: string) => Promise<void>) | null>(null);
+  const saveQueueRef = useRef<MemorySliceSaveQueue | null>(null);
+  if (!saveQueueRef.current) {
+    saveQueueRef.current = createMemorySliceSaveQueue(async (draft) => {
+      if (saveMutationRef.current) {
+        await saveMutationRef.current(draft);
+      }
+    });
+  }
+
   const saveMutation = useMutation({
-    mutationFn: async (nextVisibleDraft: string) => {
+    mutationFn: async (input: { readonly draft: string; readonly gen: number }) => {
+      const nextVisibleDraft = input.draft;
+      const frozenSlice = activeEditSnapshotRef.current?.slice ?? slice;
       if (placedBlock) {
-        const fullDraft = slice ? restoreHeadingIfStripped(nextVisibleDraft, slice) : nextVisibleDraft;
+        const fullDraft = frozenSlice ? restoreHeadingIfStripped(nextVisibleDraft, frozenSlice) : nextVisibleDraft;
         const expectedVersion = placedVersionRef.current;
         const result = await blockPlacementsApi.edit(spaceId, hostContainerId, placedBlock.blockId, token, {
           body: fullDraft,
@@ -405,12 +435,12 @@ export function MemoryLiveBlockWindow({
         if (typeof result.entityVersion === "number") {
           placedVersionRef.current = result.entityVersion;
         }
-        return { kind: "placed" as const, nextVisibleDraft, fullDraft, result };
+        return { kind: "placed" as const, gen: input.gen, nextVisibleDraft, fullDraft, result };
       }
 
       const activeSession = sessionDocRef.current ?? (
-        pageQuery.data && slice
-          ? { body: pageQuery.data.body, headRevision: pageQuery.data.headRevision, slice }
+        pageQuery.data && frozenSlice
+          ? { body: pageQuery.data.body, headRevision: pageQuery.data.headRevision, slice: frozenSlice }
           : null
       );
       if (!activeSession) throw new Error("Memory slice is not loaded yet");
@@ -438,7 +468,7 @@ export function MemoryLiveBlockWindow({
           slice: nextSlice,
         };
       }
-      return { kind: "page" as const, nextVisibleDraft, fullDraft, result, updatedBody, nextRevision };
+      return { kind: "page" as const, gen: input.gen, nextVisibleDraft, fullDraft, result, updatedBody, nextRevision };
     },
     onSuccess: async (outcome) => {
       lastCommittedVisibleRef.current = outcome.nextVisibleDraft;
@@ -459,14 +489,21 @@ export function MemoryLiveBlockWindow({
         queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain(identity, "page-tree", [spaceId]) }),
         queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain(identity, "container-blocks", [spaceId, hostContainerId]) }),
       ]);
-      // Clear overlay after server cache refresh settles so server-side markdown
-      // normalization never pins a stale optimistic string permanently.
-      setOptimisticOverlay((current) => (current?.key === targetKey ? null : current));
+      // Clear overlay only if no newer save has been queued since this save started.
+      if (saveGenerationRef.current === outcome.gen && !saveQueueRef.current?.hasPending) {
+        setOptimisticOverlay((current) => (current?.key === targetKey ? null : current));
+      }
     },
-    onError: () => {
-      setOptimisticOverlay((current) => (current?.key === targetKey ? null : current));
+    onError: (_error, variables) => {
+      if (saveGenerationRef.current === variables.gen && !saveQueueRef.current?.hasPending) {
+        setOptimisticOverlay((current) => (current?.key === targetKey ? null : current));
+      }
     },
   });
+  saveMutationRef.current = async (draft: string) => {
+    const gen = ++saveGenerationRef.current;
+    await saveMutation.mutateAsync({ draft, gen });
+  };
 
   const unplaceMutation = useMutation({
     mutationFn: async () => {
@@ -542,10 +579,20 @@ export function MemoryLiveBlockWindow({
     } else {
       sessionDocRef.current = null;
     }
+    const nextSeed = editSeed + 1;
+    const frozen: FrozenEditSnapshot = {
+      editKey: `memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${nextSeed}`,
+      draftId: `memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`,
+      initialBody: displayMarkdown,
+      slice,
+      headingStrippedForDisplay,
+    };
+    activeEditSnapshotRef.current = frozen;
+    setActiveEditSnapshot(frozen);
     setEditCaret(caret);
-    setEditSeed((n) => n + 1);
+    setEditSeed(nextSeed);
     setEditing(true);
-  }, [displayMarkdown, editAuthority, pageQuery.data, placedBlock, saveMutation, slice]);
+  }, [displayMarkdown, editAuthority, editSeed, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, saveMutation, slice]);
 
   const handleBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -567,7 +614,7 @@ export function MemoryLiveBlockWindow({
             };
           }
           setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(nextVisible, slice) });
-          saveMutation.mutate(nextVisible);
+          void saveQueueRef.current?.enqueue(nextVisible).catch(() => undefined);
           return;
         }
       }
@@ -580,7 +627,7 @@ export function MemoryLiveBlockWindow({
 
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     openInlineEdit({ kind: "coords", left: event.clientX, top: event.clientY });
-  }, [displayMarkdown, editAuthority, editing, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, saveMutation, slice, targetKey]);
+  }, [displayMarkdown, editAuthority, editing, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
 
   const handleLiveCommit = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     // Skip mid-sentence keepup ticks so Memory history only records coherent pause/blur/shortcut edits
@@ -595,21 +642,27 @@ export function MemoryLiveBlockWindow({
       !meta.keepOpen;
 
     if (normalized !== prevNormalized) {
-      if (slice) {
-        setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(normalized, slice) });
+      const frozenSlice = activeEditSnapshotRef.current?.slice ?? slice;
+      if (frozenSlice) {
+        setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(normalized, frozenSlice) });
       }
+      // Serialized through the coalescing FIFO queue so pause + blur saves never race.
       // On failure the rejected promise keeps the editor open and onError clears the overlay.
-      await saveMutation.mutateAsync(normalized);
+      await saveQueueRef.current?.enqueue(normalized);
     }
 
     if (shouldExit) {
       sessionDocRef.current = null;
+      activeEditSnapshotRef.current = null;
+      setActiveEditSnapshot(null);
       setEditing(false);
     }
-  }, [restoreHeadingIfStripped, saveMutation, slice, targetKey]);
+  }, [restoreHeadingIfStripped, slice, targetKey]);
 
   const handleLiveCancel = useCallback(() => {
     sessionDocRef.current = null;
+    activeEditSnapshotRef.current = null;
+    setActiveEditSnapshot(null);
     setEditing(false);
   }, []);
 
@@ -669,7 +722,7 @@ export function MemoryLiveBlockWindow({
 
   const isFocusedExcerpt = Boolean(slice && (slice.omittedBefore > 0 || slice.omittedAfter > 0));
   const showFooter = Boolean(slice && !diffOpen && (isFocusedExcerpt || slice.isPartialPage));
-  const showLiveEditor = editing && editorChunkReady && Boolean(slice);
+  const showLiveEditor = editing && editorChunkReady && Boolean(activeEditSnapshot);
   const iconButtonClass =
     "inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 
@@ -905,19 +958,19 @@ export function MemoryLiveBlockWindow({
                   </span>
                 </p>
               )}
-              {showLiveEditor ? (
+              {showLiveEditor && activeEditSnapshot ? (
                 <div
                   data-testid="memory-live-window-editor"
                   className={cn(
                     "overflow-x-clip overflow-y-visible pt-2.5",
-                    slice.omittedBefore > 0 && "pt-1",
+                    activeEditSnapshot.slice.omittedBefore > 0 && "pt-1",
                   )}
                 >
                   <LazyLiveBlockEditor
-                    key={`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${editSeed}`}
-                    draftId={`memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`}
+                    key={activeEditSnapshot.editKey}
+                    draftId={activeEditSnapshot.draftId}
                     mode="edit"
-                    initialBody={displayMarkdown}
+                    initialBody={activeEditSnapshot.initialBody}
                     initialCaret={editCaret}
                     initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
                     onCaptureTableScrollOffsets={(offsets) => {

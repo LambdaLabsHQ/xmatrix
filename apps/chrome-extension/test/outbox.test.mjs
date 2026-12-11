@@ -319,3 +319,66 @@ test("default fallback waits 20s to avoid racing slow live sends, and records fa
   assert.equal(failures[0].clientMessageId, "cm-exhaust-1");
   assert.equal(failures[0].preview, "Offline question");
 });
+
+test("register keeps user-authored payload fields immutable on re-registration while enriching transport progress", async () => {
+  const { outbox } = makeTestOutbox({ fallbackDelayMs: 20_000 });
+
+  await outbox.register({
+    clientMessageId: "cm-immut-1",
+    userId: "u1",
+    tabId: 30,
+    source: "inline",
+    channelCreate: { requestKey: "rk-immut-1", spaceId: "sp-1", name: "Original page" },
+    body: "User authored original text",
+    invocationSelections: { mode: "focused" },
+    replyToMessageId: "msg-orig",
+    title: "Original title",
+    href: "https://example.com/orig",
+  });
+
+  // Re-registering with the same clientMessageId may enrich channelId/spaceId/channelCreated,
+  // but must NEVER mutate user-authored body, invocationSelections, replyToMessageId, title, or href.
+  await outbox.register({
+    clientMessageId: "cm-immut-1",
+    userId: "u2",
+    tabId: 31,
+    source: "sidepanel",
+    channelId: "ch-created-99",
+    spaceId: "sp-1",
+    channelCreated: true,
+    body: "Stale overwritten body",
+    invocationSelections: { mode: "clobbered" },
+    replyToMessageId: "msg-other",
+    title: "Other title",
+    href: "https://example.com/other",
+    metadata: { route: "enriched" },
+  });
+
+  const [entry] = await outbox.list();
+  assert.equal(entry.body, "User authored original text");
+  assert.deepEqual(entry.invocationSelections, { mode: "focused" });
+  assert.equal(entry.replyToMessageId, "msg-orig");
+  assert.equal(entry.userId, "u1");
+  assert.equal(entry.source, "inline");
+  assert.equal(entry.title, "Original title");
+  assert.equal(entry.href, "https://example.com/orig");
+  assert.equal(entry.channelId, "ch-created-99");
+  assert.equal(entry.channelCreated, true);
+  assert.equal(entry.tabId, 31);
+  assert.deepEqual(entry.metadata, { route: "enriched" });
+
+  // Once channelId/spaceId is bound, a subsequent re-registration must NEVER retarget it to another Flow.
+  await outbox.register({
+    clientMessageId: "cm-immut-1",
+    tabId: 32,
+    channelId: "ch-other-hijack",
+    spaceId: "sp-other",
+    body: "Should not retarget",
+    metadata: { route: "overwritten", extra: "kept" },
+  });
+  const [stillBound] = await outbox.list();
+  assert.equal(stillBound.channelId, "ch-created-99", "bound channelId must be immutable on re-registration");
+  assert.equal(stillBound.spaceId, "sp-1", "bound spaceId must be immutable on re-registration");
+  assert.equal(stillBound.body, "User authored original text");
+  assert.deepEqual(stillBound.metadata, { route: "enriched", extra: "kept" });
+});

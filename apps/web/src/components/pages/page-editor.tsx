@@ -89,6 +89,7 @@ import {
   pageRecentDiff, recentDiffKey, showRecentDiff, stepRecentDiff,
   type RecentDiffControl, type RecentDiffReport,
 } from "./page-recent-diff";
+import { reconcileCommentDraftAfterSend } from "./page-session-state";
 
 /** The page's own controls over the suggestions laid over it. */
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
@@ -105,7 +106,7 @@ export interface PageSectionActions {
   /** A conversation about the section; from a selection, anchored to that text. */
   discuss?: (blockId: string, anchor?: PassageAnchor) => void;
   /** An in-place comment anchored directly on a Page passage. */
-  comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void;
+  comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void | Promise<void>;
   /** What the inline `@` composer completes from. */
   commentComposer?: PageCommentComposerContext;
 }
@@ -778,11 +779,29 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draft = draftRef.current;
     if (draft) setCommentDraft({ ...draft, text });
   }, [setCommentDraft]);
+  const sendingDraftsRef = useRef<WeakSet<PageInlineCommentDraft>>(new WeakSet());
   const handleDraftSend = useCallback((comment: PageCommentText) => {
-    const draft = draftRef.current;
-    if (!draft) return;
-    passageActions.current?.comment?.(draft.blockId, draft.anchor, comment);
-    closeComment({ collapse: true });
+    const sentDraft = draftRef.current;
+    if (!sentDraft || sendingDraftsRef.current.has(sentDraft)) return;
+    const submit = passageActions.current?.comment;
+    if (!submit) return;
+    sendingDraftsRef.current.add(sentDraft);
+    void Promise.resolve(submit(sentDraft.blockId, sentDraft.anchor, comment)).then(
+      () => {
+        sendingDraftsRef.current.delete(sentDraft);
+        const decision = reconcileCommentDraftAfterSend(draftRef.current, sentDraft, unsent.current);
+        if (decision.clearUnsent) {
+          unsent.current = null;
+        }
+        if (decision.closeCurrentDraft) {
+          closeComment({ collapse: true });
+        }
+      },
+      () => {
+        sendingDraftsRef.current.delete(sentDraft);
+        // Keep the inline comment draft open with the user's text intact so they can retry.
+      },
+    );
   }, [closeComment]);
   const handleDraftClose = useCallback((away?: boolean) => {
     closeComment({ away });
