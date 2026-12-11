@@ -11,6 +11,7 @@ import type {
   LiveBlockCompletionContext,
   LiveBlockCrdtSessionConfig,
   LiveBlockEditorProps,
+  LiveBlockUploadHandle,
 } from "./live-block-editor";
 
 export type {
@@ -19,6 +20,7 @@ export type {
   LiveBlockCompletionContext,
   LiveBlockCrdtSessionConfig,
   LiveBlockEditorProps,
+  LiveBlockUploadHandle,
 };
 
 type LiveBlockEditorModule = typeof import("./live-block-editor");

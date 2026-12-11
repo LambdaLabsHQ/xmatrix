@@ -4,8 +4,13 @@ import { pageSchema } from "@xmatrix/protocol/page-document";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { sha256BlobWithPartStates, type PreparedBlobHash } from "@/lib/relay-v2/message-attachment-upload-client";
 import { releaseMediaElement } from "../dashboard/live-block-node-views";
+import {
+  readNativeClipboardImageFiles,
+  shouldQueryNativeClipboardImages,
+} from "../dashboard/native-clipboard-images";
 import {
   buildPageMediaInsertTransaction, dropOwnedMedia, pageMediaOwnKey, pageMediaOwnSpec, releasePageMedia, rememberOwnedImages,
   retainPageMedia, type LocalMedia,
@@ -286,8 +291,34 @@ export function pageMediaPaste(input: {
     state: pageMediaOwnSpec(),
     props: {
       handlePaste(view, event) {
+        if (!view.editable || view.state.selection.$from.parent.type.spec.code) return false;
         const files = mediaFiles(event.clipboardData);
-        if (!files.length || !view.editable || view.state.selection.$from.parent.type.spec.code) return false;
+        if (!files.length) {
+          const bridge = getDesktopBridge();
+          if (!bridge?.getClipboardImages || !shouldQueryNativeClipboardImages(event.clipboardData)) {
+            return false;
+          }
+          const fallbackPlainText = event.clipboardData
+            ? (event.clipboardData.getData("text/plain") || event.clipboardData.getData("text"))
+            : "";
+          event.preventDefault();
+          void readNativeClipboardImageFiles(bridge).then(({ files: nativeFiles, error }) => {
+            if (view.isDestroyed) return;
+            if (nativeFiles.length > 0) {
+              insertPageMediaFiles(view, nativeFiles, null, input).catch(unread);
+              return;
+            }
+            if (error) {
+              input.onFailure(error);
+              return;
+            }
+            if (fallbackPlainText) {
+              const { from, to } = view.state.selection;
+              view.dispatch(view.state.tr.insertText(fallbackPlainText, from, to));
+            }
+          });
+          return true;
+        }
         // Copying files can also copy their names as text; any other text is what is pasted.
         const text = event.clipboardData?.getData("text/plain").trim() ?? "";
         const names = new Set(files.map((file) => file.name));
