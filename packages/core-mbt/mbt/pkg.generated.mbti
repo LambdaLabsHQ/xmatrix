@@ -244,6 +244,42 @@ pub fn history_resolve_has_older(Bool, Bool, Bool, Bool, Bool, Int32) -> Bool
 
 pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
 
+pub fn ifc_dsl_apply_authored_op(IfcDocState, Int64, Bool) -> IfcStepOutcome
+
+pub fn ifc_dsl_apply_verified_checkpoint(IfcDocState, Int64, Int64, Int32) -> IfcStepOutcome
+
+pub fn ifc_dsl_ingest_history_warmup(IfcDocState, Int64, Int64) -> IfcStepOutcome
+
+pub fn ifc_dsl_ingest_persistence_ack(IfcDocState, Int64) -> IfcStepOutcome
+
+pub fn ifc_dsl_ingest_runtime_projection(IfcDocState, Int32, Bool, Int64) -> IfcStepOutcome
+
+pub fn ifc_dsl_ni_apply_authored_op_holds(IfcDocState, IfcDocState, Int64, Bool) -> Bool
+
+pub fn ifc_dsl_ni_apply_verified_checkpoint_holds(IfcDocState, IfcDocState, Int64, Int64, Int32) -> Bool
+
+pub fn ifc_dsl_ni_ingest_history_warmup_holds(IfcDocState, IfcDocState, Int64, Int64, Int64, Int64) -> Bool
+
+pub fn ifc_dsl_ni_ingest_persistence_ack_holds(IfcDocState, IfcDocState, Int64, Int64) -> Bool
+
+pub fn ifc_dsl_ni_ingest_runtime_projection_holds(IfcDocState, IfcDocState, Int32, Bool, Int64, Int32, Bool, Int64) -> Bool
+
+pub fn ifc_history_row_merge_decision(Bool, Bool, Int64, Int64, Int64, Int64) -> Int32
+
+pub fn ifc_ime_reduce(Int32, Int32, Bool, Bool, Int32, Bool, Bool, Bool, Bool) -> IfcImeStep
+
+pub fn ifc_op_fifo_can_commit(Bool, Int32) -> Bool
+
+pub fn ifc_op_ledger_replay_decision(Int32, Bool, Bool) -> Int32
+
+pub fn ifc_rebase_insert_pos(Int32, Int32, Int32) -> Int32
+
+pub fn ifc_resolve_anchor_decision(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn ifc_stream_persisted_merge_decision(Bool, Int64, Int64, Bool, Int64, Bool) -> Int32
+
+pub fn ifc_validate_live_token_pin(Bool, Int32, Int32, Bool, Bool) -> Int32
+
 pub fn instance_deletion_fence(Bool, Bool) -> InstanceDeletionFence
 
 pub fn ios_hub_mobile_fanout_policy(Bool, Bool, Bool, Bool, Bool) -> HubMobileFanoutPlan
@@ -760,6 +796,37 @@ pub(all) struct HubMobileFanoutPlan {
   deliver_message_update : Bool
   deliver_observable_event : Bool
   digest_interval_ms : Int32
+}
+
+pub(all) struct IfcDocState {
+  authored_body_hash : Int64
+  pending_op_count : Int32
+  active_ticket_id : Int64
+  committed_body_hash : Int64
+  committed_version : Int64
+  settled_op_count : Int32
+  preview_body_hash : Int64
+  warmup_version : Int64
+  acked_hint_seq : Int64
+  runtime_chip_tag : Int32
+  low_branch_flag : Bool
+  ime_candidate_hash : Int64
+}
+
+pub(all) struct IfcImeStep {
+  next_phase : Int32
+  next_session_id : Int32
+  next_session_committed : Bool
+  next_has_candidate : Bool
+  emit_write : Bool
+}
+
+pub(all) struct IfcStepOutcome {
+  next : IfcDocState
+  write_plan_kind : Int32
+  plan_body_hash : Int64
+  plan_version : Int64
+  plan_settled_count : Int32
 }
 
 pub(all) struct InkSpan {
