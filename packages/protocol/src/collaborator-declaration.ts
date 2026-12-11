@@ -153,6 +153,7 @@ export interface CollaboratorReconcileActionResult {
   readonly target: string;
   readonly status: "applied" | "queued" | "skipped" | "error";
   readonly detail?: string;
+  readonly code?: string;
   readonly instanceId?: string;
 }
 

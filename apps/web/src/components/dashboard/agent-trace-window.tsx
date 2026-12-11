@@ -31,6 +31,7 @@ import {
 import {
   agentModelEntry,
   channelPresenceInstances,
+  type AgentRegistrationSummary,
   type ChannelMessage,
   type ChannelSnapshot,
   type FaceOf,
@@ -54,6 +55,7 @@ import {
 import { visibleAgentTraceReplicasForHistoryReads, type AgentTraceReplica } from "./agent-trace-replica";
 import { agentTraceHistoryStatusCopy, type AgentTraceHistoryReadState } from "./agent-trace-on-demand";
 import { AgentInstanceActionButtons, type AgentInstanceControlsProps } from "./agent-instance-controls";
+import { buildHandoffSuccessorOptions, type HandoffActionResult } from "./handoff-candidates";
 import { useOwnerHarnessAccount } from "./use-owner-harness-account";
 import { agentWorkCanReborn } from "./agent-work-view";
 import { CenteredDialogShell, DialogButton } from "./centered-dialog-shell";
@@ -94,6 +96,7 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
   onStopAgentInstance,
   onRebornAgentInstance,
   onHandoffAgentInstance,
+  registrations,
   onLoadOlder,
   onClose,
 }: {
@@ -107,7 +110,13 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
   reborningAgentInstanceIds?: ReadonlySet<string>;
   onStopAgentInstance?: (agentId: string, instance: SerializedAgentInstance, label: string) => void;
   onRebornAgentInstance?: (agentId: string, instance: SerializedAgentInstance, label: string) => void;
-  onHandoffAgentInstance?: (agentId: string, instance: SerializedAgentInstance, label: string) => void;
+  onHandoffAgentInstance?: (
+    agentId: string,
+    instance: SerializedAgentInstance,
+    label: string,
+    successorAgent?: string,
+  ) => Promise<HandoffActionResult> | HandoffActionResult | void;
+  registrations?: readonly AgentRegistrationSummary[];
   onLoadOlder: (state: AgentTraceHistoryPanelState | null) => void;
   onClose: () => void;
 }) {
@@ -154,11 +163,17 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
       onStop: () => onStopAgentInstance(match.id, instance, agentName),
       onReborn: () => onRebornAgentInstance(match.id, instance, agentName),
       onHandoff: onHandoffAgentInstance
-        ? () => {
-          onClose();
-          onHandoffAgentInstance(match.id, instance, agentName);
+        ? async (successorAgent) => {
+          const result = await onHandoffAgentInstance(match.id, instance, agentName, successorAgent);
+          if (!result || result.ok) onClose();
+          return result ?? { ok: true };
         }
         : undefined,
+      handoffOptions: buildHandoffSuccessorOptions(registrations, {
+        harness: presence.registration?.harness,
+        machineId: match.machineId ?? presence.registration?.machineId,
+        ownerUserId: presence.registration?.ownerUserId,
+      }),
       compact: true,
     };
   }, [
@@ -169,6 +184,7 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
     onStopAgentInstance,
     onRebornAgentInstance,
     onHandoffAgentInstance,
+    registrations,
     onClose,
   ]);
   // A burst of live pages may land while someone scrolls or types elsewhere;

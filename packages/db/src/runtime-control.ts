@@ -1675,34 +1675,50 @@ export class PostgresRuntimeRepository {
   }
 
   async getChannelAgentRebornTarget(input: { requestId: string; channelId: string;
-    agentName: string; channelInstanceId: number; actorUserId: string }) {
+    agentName: string; channelInstanceId: number; actorUserId: string; instanceId?: string }) {
     const requestId = text(input.requestId, "requestId", 200);
     const channelId = text(input.channelId, "channelId", 300);
-    const agentName = text(input.agentName, "agentName", 128);
+    const instanceId = input.instanceId !== undefined ? text(input.instanceId, "instanceId", 300) : undefined;
+    const agentName = instanceId ? (input.agentName?.trim().slice(0, 128) ?? "") : text(input.agentName, "agentName", 128);
     const channelInstanceId = integer(input.channelInstanceId, "channelInstanceId", 1);
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
     const placement = await this.channelPlacement(requestId, channelId,
       "runtime.reborn-target.locate", "runtime.reborn-target.placement");
     return this.spaces.transaction(requestId, "runtime.reborn-target", placement, async (tx) => {
       await runtimeChannelCapability(tx, channelId, actorUserId, "runtime_new_work");
-      // An Instance is found by its Space registration's display name or
-      // harness at its Channel slot.
-      const rows = await tx.query<QueryResultRow>({ name: "runtime_reborn_target_v5", text: `SELECT
-          i.instance_id,i.status AS instance_status,i.channel_instance_id,
-          r.run_id,r.owner_user_id,r.workspace_machine_id,
-          r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
-          sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
-        FROM data.instances i
-        JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-        JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
-        JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
-          AND sr.machine_id=b.machine_id AND sr.harness=b.harness
-        LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
-        LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id
-        WHERE i.channel_id=$1 AND i.channel_instance_id=$3
-          AND (lower(sr.display_name)=$4 OR sr.harness=$4)
-        LIMIT 2`, values: [channelId, placement.spaceId,
-        channelInstanceId, normalizedAgentName(agentName)], maxRows: 2 });
+      // An Instance is found by its exact instanceId when provided, or by its
+      // Space registration's display name / harness at its Channel slot.
+      const rows = instanceId
+        ? await tx.query<QueryResultRow>({ name: "runtime_reborn_target_by_id_v1", text: `SELECT
+            i.instance_id,i.status AS instance_status,i.channel_instance_id,
+            r.run_id,r.owner_user_id,r.workspace_machine_id,
+            r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
+            sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
+          FROM data.instances i
+          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+          JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
+          JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
+            AND sr.machine_id=b.machine_id AND sr.harness=b.harness
+          LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
+          LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id
+          WHERE i.channel_id=$1 AND i.instance_id=$3
+          LIMIT 2`, values: [channelId, placement.spaceId, instanceId], maxRows: 2 })
+        : await tx.query<QueryResultRow>({ name: "runtime_reborn_target_v5", text: `SELECT
+            i.instance_id,i.status AS instance_status,i.channel_instance_id,
+            r.run_id,r.owner_user_id,r.workspace_machine_id,
+            r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
+            sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
+          FROM data.instances i
+          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+          JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
+          JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
+            AND sr.machine_id=b.machine_id AND sr.harness=b.harness
+          LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
+          LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id
+          WHERE i.channel_id=$1 AND i.channel_instance_id=$3
+            AND (lower(sr.display_name)=$4 OR sr.harness=$4)
+          LIMIT 2`, values: [channelId, placement.spaceId,
+          channelInstanceId, normalizedAgentName(agentName)], maxRows: 2 });
       if (rows.length > 1) throw new RuntimeControlError(
         "ambiguous_agent_name", 409, "Select an Agent by owner and machine to identify this Instance");
       const row = rows[0];

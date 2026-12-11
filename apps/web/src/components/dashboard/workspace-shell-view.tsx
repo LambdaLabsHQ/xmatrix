@@ -95,7 +95,8 @@ import {
 } from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
-import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import type { HandoffActionResult } from "./handoff-candidates";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
 import { createChannelReferenceResolver } from "./channel-reference-resolver";
@@ -1669,28 +1670,67 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       usage: instance.usage,
     });
   });
+  const spaceRegistrations = registrationCatalog.data?.registrations;
   const liveWorkControls = useMemo<LiveWorkControls>(
-    () => ({ stop: stopLiveWorkInstance, stopping: stoppingAgentInstanceIds, openTrace: openLiveWorkTrace }),
-    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace]);
+    () => ({
+      stop: stopLiveWorkInstance,
+      stopping: stoppingAgentInstanceIds,
+      openTrace: openLiveWorkTrace,
+      registrations: spaceRegistrations,
+    }),
+    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace, spaceRegistrations]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
   const interruptDockInstance = useStableCallback((target: string, instanceId?: string, ordinal?: number) =>
     void interruptAgentInstance(target, instanceId, ordinal));
-  const handoffDockInstance = useStableCallback((
+  const handoffDockInstance = useStableCallback(async (
     agentId: string,
     instance: SerializedAgentInstance,
     agentLabel: string,
-  ) => {
-    closeAgentTraceStable();
-    handoffAgentInstance(agentId, instance, agentLabel);
+    successorAgent?: string,
+  ): Promise<HandoffActionResult> => {
+    const result = await handoffAgentInstance(
+      agentId,
+      instance,
+      agentLabel,
+      successorAgent ? { successorAgent } : undefined,
+    );
+    if (result.ok) closeAgentTraceStable();
+    return result;
   });
-  const handoffCursorInstance = useStableCallback((instanceId: string, name: string) => {
-    const inst = selectedChannel
-      ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
+  const handoffCursorInstance = useStableCallback(async (
+    instanceId: string,
+    name: string,
+    channelId?: string,
+    successorAgent?: string,
+  ): Promise<HandoffActionResult> => {
+    const parsedNatural = parseNaturalInstanceId(instanceId);
+    const targetChannelId = channelId?.trim() || parsedNatural?.channelId || selectedChannel?.id;
+    const inst = targetChannelId
+      ? model.realtimeChannels.get(targetChannelId)?.presence?.instances.get(presenceInstanceId(instanceId))
       : undefined;
-    if (inst) {
-      handoffAgentInstance(inst.id, inst as unknown as SerializedAgentInstance, inst.agentName || name);
+    const effectiveInstance: SerializedAgentInstance | null = inst
+      ? (inst as unknown as SerializedAgentInstance)
+      : parsedNatural
+        ? ({
+            id: instanceId,
+            channelId: parsedNatural.channelId,
+            channelInstanceId: parsedNatural.channelInstanceId,
+            status: "offline",
+          } as unknown as SerializedAgentInstance)
+        : null;
+    if (!effectiveInstance) {
+      return { ok: false, error: "This instance cannot be handed off from the cursor menu." };
     }
+    return handoffAgentInstance(
+      inst?.id ?? instanceId,
+      effectiveInstance,
+      inst?.agentName || name,
+      {
+        ...(successorAgent ? { successorAgent } : {}),
+        ...(targetChannelId ? { channelId: targetChannelId } : {}),
+      },
+    );
   });
   const [tailDraftState, setTailDraftState] = useState<{
     readonly channelId: string;
@@ -3683,6 +3723,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onStopAgentInstance={stopDockInstance}
           onRebornAgentInstance={rebornDockInstance}
           onHandoffAgentInstance={handoffDockInstance}
+          registrations={spaceRegistrations}
           onLoadOlder={loadOlderAgentTrace}
           onClose={closeAgentTraceStable}
         />

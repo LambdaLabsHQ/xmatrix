@@ -5,6 +5,8 @@ import {
 } from "@xmatrix/core-mbt";
 import type { InstanceBirthplace } from "@xmatrix/db";
 import {
+  agentPresetById,
+  agentPresetForLauncher,
   collaboratorFactsFromPresence,
   diffBirthplaceSummonDelta,
   diffCollaboratorDeclarations,
@@ -52,6 +54,7 @@ export interface ChannelCollaboratorReconcilePort {
   handoff(input: {
     target: string;
     ordinal: number;
+    instanceId?: string;
     to: CollaboratorFact;
   }): Promise<CollaboratorReconcileActionResult>;
   stop(input: {
@@ -132,6 +135,7 @@ async function executeCollaboratorActions(
         const result = await port.handoff({
           target: action.target,
           ordinal: action.ordinal,
+          ...(action.instanceId ? { instanceId: action.instanceId } : {}),
           to: action.to,
         });
         applied.push(result);
@@ -588,15 +592,23 @@ export async function reconcileChannelCollaboratorAction(input: {
 
   let reconcileAction: CollaboratorReconcileAction;
   switch (action.kind) {
-    case "handoff":
+    case "handoff": {
+      const toSpec = action.to && typeof action.to === "object"
+        ? {
+            ...action.to,
+            agent: typeof action.to.agent === "string" && action.to.agent.trim() ? action.to.agent.trim() : "auto",
+            ordinal: action.to.ordinal ?? effectiveOrdinal,
+          }
+        : { agent: "auto", ordinal: effectiveOrdinal };
       reconcileAction = {
         kind: "handoff",
         target: effectiveTarget,
         ordinal: effectiveOrdinal,
         ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
-        to: action.to,
+        to: toSpec,
       };
       break;
+    }
     case "reconfigure":
       reconcileAction = {
         kind: "reconfigure",
@@ -697,6 +709,18 @@ function launchTagsFromFact(spec: CollaboratorFact): AutoLaunchTags {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message.trim() : fallback;
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code.trim() ? code.trim() : undefined;
+}
+
+export function resolveHandoffHarness(agent: string): string | undefined {
+  const trimmed = agent.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return undefined;
+  return agentPresetById(trimmed.toLowerCase())?.id ?? agentPresetForLauncher(trimmed)?.id ?? trimmed;
 }
 
 /** Hub Authority adapter wiring pure collaborator diffs to existing Runtime primitives. */
@@ -841,7 +865,7 @@ export function createChannelCollaboratorReconcilePort(input: {
       }
     },
 
-    async handoff({ target, ordinal, to }) {
+    async handoff({ target, ordinal, instanceId, to }) {
       try {
         const agentName = target.replace(/:[1-9]\d*$/u, "");
         const mentionPort = createProductAgentMentionAuthorityPort({
@@ -853,12 +877,20 @@ export function createChannelCollaboratorReconcilePort(input: {
           channelId,
           agentName,
           channelInstanceId: ordinal,
+          ...(instanceId ? { instanceId } : {}),
         });
         if (!source) {
-          return { kind: "handoff", target, status: "error", detail: `No handoff source found for @${target}` };
+          return {
+            kind: "handoff",
+            target,
+            status: "error",
+            code: "lifecycle_source_not_found",
+            detail: `No handoff source found for @${target}`,
+          };
         }
         const tags = launchTagsFromFact(to);
         delete tags.harness;
+        const successorHarness = resolveHandoffHarness(to.agent);
         const metaStr = (key: string) =>
           typeof source.metadata[key] === "string" && (source.metadata[key] as string).trim()
             ? (source.metadata[key] as string).trim()
@@ -880,8 +912,8 @@ export function createChannelCollaboratorReconcilePort(input: {
           sourceMessageId: handoffSourceMessageId,
           sourceRunId: source.runId,
           sourceInstanceId: source.instanceId,
-          sourceAddress: `@${target}`,
-          ...(to.agent.toLowerCase() !== "auto" ? { harness: to.agent } : {}),
+          sourceAddress: `@${source.agentName}:${ordinal}`,
+          ...(successorHarness ? { harness: successorHarness } : {}),
           request: to.goal ? `/goal ${to.goal}` : "",
           ...(repository ? { repository } : directory ? { directory } : {}),
           ...(source.launchMachineId ? { preferredMachine: source.launchMachineId } : {}),
@@ -895,10 +927,12 @@ export function createChannelCollaboratorReconcilePort(input: {
           detail: result.agentName,
         };
       } catch (error) {
+        const code = errorCodeOf(error);
         return {
           kind: "handoff",
           target,
           status: "error",
+          ...(code ? { code } : {}),
           detail: errorMessage(error, `Failed to hand off @${target}`),
         };
       }

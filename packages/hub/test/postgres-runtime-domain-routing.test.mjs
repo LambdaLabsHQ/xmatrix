@@ -46,7 +46,7 @@ function runtimeDatabase(queries) {
             metadata_json: { machineId: "machine-1", hostId: "host-1",
               executionKey: "execution-1" },
           }];
-          if (query.name === "runtime_reborn_target_v5") return [{
+          if (query.name === "runtime_reborn_target_v5" || query.name === "runtime_reborn_target_by_id_v1") return [{
             instance_id: "instance-1", instance_status: "online", channel_instance_id: 1,
             run_id: "run-1", owner_user_id: "user-1",
             workspace_machine_id: "machine-1", workspace_canonical_cwd: "/srv/repo",
@@ -105,6 +105,11 @@ test("Channel Agent control targets are registered Runs' Instances", async () =>
   const rebornTargetQuery = queries.find((query) => query.name === "runtime_reborn_target_v5");
   assert.match(rebornTargetQuery?.text ?? "", /JOIN data\.run_agent_registrations b/u);
   assert.doesNotMatch(rebornTargetQuery?.text ?? "", /agent_profiles/u);
+
+  const byId = await runtime(queries).getChannelAgentRebornTarget({ requestId: "reborn-by-id",
+    channelId: "channel-1", agentName: "renamed-alias", channelInstanceId: 1, instanceId: "instance-1", actorUserId: "user-1" });
+  assert.equal(byId.target.instanceId, "instance-1");
+  assert.ok(queries.some((query) => query.name === "runtime_reborn_target_by_id_v1"));
 });
 
 test("a malformed kill-target cursor is rejected", async () => {

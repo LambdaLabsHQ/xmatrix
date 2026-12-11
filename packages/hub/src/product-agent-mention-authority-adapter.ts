@@ -168,11 +168,12 @@ export function createProductAgentMentionAuthorityPort(input: {
       return launchHandoffSuccessor(input.env as Env, handoff);
     },
 
-    async getRebornTarget({ channelId, agentName, channelInstanceId }) {
+    async getRebornTarget({ channelId, agentName, channelInstanceId, instanceId }) {
       let payload: { target?: unknown };
       try {
         payload = await runtimeRepository(input.env).getChannelAgentRebornTarget({ requestId: crypto.randomUUID(),
-          channelId, agentName, channelInstanceId, actorUserId: input.actorUserId });
+          channelId, agentName, channelInstanceId, actorUserId: input.actorUserId,
+          ...(instanceId ? { instanceId } : {}) });
       } catch (error) {
         if (error instanceof ControlError && error.status === 404) return null;
         console.error("Product agent mention reborn target read failed", { channelId,
