@@ -27,15 +27,27 @@ const ADMISSION_LIBRARY_NAME = /^[A-Z][A-Za-z0-9_]{0,39}$/u;
 
 /** The policy a Space adopted, as its admins read it (docs/design/admission-policy.md). */
 export interface SpaceAdmissionPolicy {
-  pageId: string; libraryName: string; sourceText: string; sourceSha256: string; adoptedByUserId: string; adoptedAt: string;
+  pageId: string;
+  pagePublicId?: string | null;
+  libraryName: string;
+  sourceText: string;
+  sourceSha256: string;
+  adoptedByUserId: string;
+  adoptedAt: string;
 }
 /** The Page program whose open request a Run is working on: `<page id>/<block name>` and the digest of its text. */
 export interface AdmissionWork { program: string; digest: string }
 
 function admissionPolicy(row: QueryResultRow): SpaceAdmissionPolicy {
-  return { pageId: String(row.page_id), libraryName: String(row.library_name), sourceText: String(row.source_text),
-    sourceSha256: String(row.source_sha256), adoptedByUserId: String(row.adopted_by_user_id),
-    adoptedAt: new Date(row.adopted_at as string).toISOString() };
+  return {
+    pageId: String(row.page_id),
+    ...(typeof row.page_public_id === "string" && row.page_public_id ? { pagePublicId: row.page_public_id } : {}),
+    libraryName: String(row.library_name),
+    sourceText: String(row.source_text),
+    sourceSha256: String(row.source_sha256),
+    adoptedByUserId: String(row.adopted_by_user_id),
+    adoptedAt: new Date(row.adopted_at as string).toISOString(),
+  };
 }
 
 /**
@@ -433,8 +445,12 @@ export class PostgresSpaceSecretRepository {
         throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its admission policy");
       }
       const canAdopt = SECRET_ADMINS.includes(memberRole);
-      const rows = await tx.query({ name: "space_secret_admission_policy_read_v1", text: `SELECT page_id,library_name,
-        source_text,source_sha256,adopted_by_user_id,adopted_at FROM data.space_admission_policies WHERE space_id=$1`,
+      const rows = await tx.query({ name: "space_secret_admission_policy_read_v2", text: `SELECT sap.page_id,
+        p.public_id AS page_public_id, sap.library_name, sap.source_text, sap.source_sha256,
+        sap.adopted_by_user_id, sap.adopted_at
+        FROM data.space_admission_policies sap
+        LEFT JOIN data.pages p ON p.space_id=sap.space_id AND p.page_id=sap.page_id
+        WHERE sap.space_id=$1`,
       values: [input.spaceId], maxRows: 1 });
       if (!rows[0]) return { canAdopt };
       const policy = admissionPolicy(rows[0]);

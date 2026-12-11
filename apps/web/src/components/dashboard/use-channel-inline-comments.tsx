@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useMemo, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
-import { channelPresenceInstances, formatChannelDocumentHash, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
+import {
+  channelPresenceInstances,
+  formatChannelDocumentHash,
+  unifiedSharePath,
+  type ChannelAttachment,
+  type LiveChannel,
+} from "@xmatrix/protocol";
+import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
@@ -209,10 +216,12 @@ export function useChannelInlineComments(options: {
 
   const promoteThreadToChannel = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
     if (!channel?.id || !onPromoteCommentToChannel) return;
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://xmatrix.sh";
-    const sourceMessageUrl = channel.spaceId
-      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}${formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId })}`
-      : undefined;
+    const hash = formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId });
+    const sourceMessageUrl = channel.publicId
+      ? `${siteAddressOrigin()}${unifiedSharePath("channel", { publicId: channel.publicId, published: false })}${hash}`
+      : channel.spaceId
+        ? `${appAddressOrigin()}/app/${channel.spaceId}/channels/${channel.id}${hash}`
+        : undefined;
     const openingBody = formatPromotedCommentOpeningMessage({
       quote: thread.quote,
       sourceChannelId: channel.id,

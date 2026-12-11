@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 import { PostgresChannelSharingRepository } from "../dist/channel-sharing-control.js";
+import { PostgresSpaceControlRepository } from "../dist/space-control.js";
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
 integration("Flow sharing uses current Channel access and reserves suggest-only changes for contributors", async (t) => {
@@ -50,5 +51,51 @@ integration("Flow sharing uses current Channel access and reserves suggest-only 
       (space_id,channel_id,subject_kind,subject_id,grant_version,created_at,updated_at)
       VALUES ('sharing-test','private','user','member',1,now(),now())`);
     assert.equal((await set("member", "private", false)).agentSuggestOnly, false);
+  });
+
+  await t.test("bare-ID public_slug locking preserves CJK, cleared, and legacy NULL Flow URLs across renames and guest invites", async () => {
+    const spaces = new PostgresSpaceControlRepository(pg.session);
+    await sql(`INSERT INTO data.channels
+      (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      VALUES ('zh-flow','sharing-test','发布计划','zh-flow','open','zh-flow',1,'{}',now(),now()),
+             ('legacy-zh-flow','sharing-test','旧计划','legacy-zh-flow','open','legacy-zh-flow',1,'{}',now(),now()),
+             ('guest-flow','sharing-test','Guest Flow','guest-flow','open','guest-flow',1,'{}',now(),now())`);
+    await sql(`INSERT INTO control.channel_space_directory (channel_id,space_id,updated_at)
+      VALUES ('zh-flow','sharing-test',now()),
+             ('legacy-zh-flow','sharing-test',now()),
+             ('guest-flow','sharing-test',now())
+      ON CONFLICT (channel_id) DO NOTHING`);
+
+    // CJK first publish locks `public_slug = ""`; renaming to English keeps bare `<publicId>`.
+    const pubZh = await repo.setPublication({ ...input("owner", "zh-flow"), published: true });
+    assert.equal(pubZh.publicSlug, "");
+    await spaces.configureChannel({
+      requestId: crypto.randomUUID(), channelId: "zh-flow", actorUserId: "owner", name: "Launch Guide",
+    });
+    const zhHead = await repo.readPublicHeadByPublicId({ requestId: crypto.randomUUID(), publicId: pubZh.publicId });
+    assert.equal(zhHead?.canonicalSegment, pubZh.publicId);
+
+    // Setting a custom slug then clearing it persists `""`.
+    const slugged = await repo.setPublication({ ...input("owner", "zh-flow"), publicSlug: "launch-2026" });
+    assert.equal(slugged.publicSlug, "launch-2026");
+    const cleared = await repo.setPublication({ ...input("owner", "zh-flow"), publicSlug: null });
+    assert.equal(cleared.publicSlug, "");
+    const clearedHead = await repo.readPublicHeadByPublicId({ requestId: crypto.randomUUID(), publicId: pubZh.publicId });
+    assert.equal(clearedHead?.canonicalSegment, pubZh.publicId);
+
+    // Legacy published CJK row (`public_slug IS NULL`) renamed to English locks `""`.
+    const pubLegacy = await repo.setPublication({ ...input("owner", "legacy-zh-flow"), published: true });
+    await sql("UPDATE data.channels SET public_slug = NULL WHERE channel_id = 'legacy-zh-flow'");
+    await spaces.configureChannel({
+      requestId: crypto.randomUUID(), channelId: "legacy-zh-flow", actorUserId: "owner", name: "Renamed Flow",
+    });
+    const legacyHead = await repo.readPublicHeadByPublicId({ requestId: crypto.randomUUID(), publicId: pubLegacy.publicId });
+    assert.equal(legacyHead?.canonicalSegment, pubLegacy.publicId);
+
+    // `addGuests` mints `publicId` when absent.
+    const invited = await repo.addGuests({
+      ...input("owner", "guest-flow"), emails: ["reader@example.com"],
+    });
+    assert.ok(invited.sharing.publicId && /^[a-z0-9]{12}$/u.test(invited.sharing.publicId));
   });
 });

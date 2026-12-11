@@ -3,11 +3,12 @@ import {
   formatChannelDocumentHash,
   parseChannelDocumentHash,
   parseShareShortLink,
+  unifiedSharePath,
   type ChannelDocumentFragment,
   type ChannelSnapshot,
   type SerializedSpace,
 } from "@xmatrix/protocol";
-import { allowedInternalShareOrigins, appAddressOrigin } from "../../lib/app-address";
+import { allowedInternalShareOrigins, appAddressOrigin, siteAddressOrigin } from "../../lib/app-address";
 
 export type InternalChannelLink = {
   spaceKey: string | null;
@@ -32,17 +33,30 @@ export function absoluteChannelDocumentUrl(
   channel: ChannelSnapshot,
   spaces: SerializedSpace[],
   address?: ChannelDocumentFragment,
-  origin = appAddressOrigin(),
+  origin?: string,
 ): string {
-  return new URL(channelDocumentPath(channel, spaces, address), origin).toString();
+  if (channel.publicId) {
+    const hash = address ? formatChannelDocumentHash(address) : "";
+    return new URL(
+      `${unifiedSharePath("channel", { publicId: channel.publicId, published: false })}${hash}`,
+      origin ?? siteAddressOrigin(),
+    ).toString();
+  }
+  return new URL(channelDocumentPath(channel, spaces, address), origin ?? appAddressOrigin()).toString();
 }
 
 export function absoluteChannelUrl(
   channel: ChannelSnapshot,
   spaces: SerializedSpace[],
-  origin = appAddressOrigin()
+  origin?: string,
 ): string {
-  return new URL(channelAppPath(channel, spaces), origin).toString();
+  if (channel.publicId) {
+    return new URL(
+      unifiedSharePath("channel", { publicId: channel.publicId, published: false }),
+      origin ?? siteAddressOrigin(),
+    ).toString();
+  }
+  return new URL(channelAppPath(channel, spaces), origin ?? appAddressOrigin()).toString();
 }
 
 export function channelAppPath(channel: ChannelSnapshot, spaces: SerializedSpace[]): string {

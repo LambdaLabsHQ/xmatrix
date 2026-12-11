@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  publicSharePath, sanitizePageTitle, WEB_PROXY_ROUTES, type PublicPage,
+  sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES, type PublicPage,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
@@ -197,8 +197,13 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
         {page.children.length > 0 && (
           <nav className="public-page-children mt-10 flex flex-col gap-[6px] text-[15px] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-[2px]" aria-label="Pages below">
             {page.children.map((child) => {
-              const childHref = !signedIn && child.publicId
-                ? publicSharePath("page", { publicId: child.publicId, publicSlug: child.publicSlug, title: child.title })
+              const childHref = child.publicId
+                ? unifiedSharePath("page", {
+                    publicId: child.publicId,
+                    publicSlug: child.publicSlug,
+                    title: child.title,
+                    published: !signedIn,
+                  })
                 : `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`;
               return (
                 <Link key={child.pageId} href={childHref}>

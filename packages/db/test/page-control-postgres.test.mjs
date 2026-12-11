@@ -1859,3 +1859,84 @@ integration("pageRecentChanges returns paginated newest-first diff glimpses with
     await client.end();
   }
 });
+
+integration("pages: bare-ID public_slug locking preserves CJK, cleared, and legacy NULL URLs across renames", async () => {
+  const { client, ids, pages, owner } = await pageTest("bare-slug-lock");
+  try {
+    const r = () => crypto.randomUUID();
+
+    // 1) CJK page first published locks `public_slug = ""`; renaming to English keeps bare `/p/<id>`.
+    const { page: zhPage } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "手册", body: "# 手册\n\n初始正文。\n",
+    });
+    const pubZh = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: zhPage.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubZh.page.publicSlug, "");
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: zhPage.pageId, principal: owner, baseRevision: 1,
+      body: "# Guide\n\nRenamed to English.\n",
+    });
+    const zhHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubZh.page.publicId });
+    assert.equal(zhHead.canonicalSegment, pubZh.page.publicId);
+
+    // 2) Clearing a custom slug persists `""` so an English title does not re-derive a slug.
+    const { page: enPage } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Roadmap", body: "# Roadmap\n\nPlan.\n",
+    });
+    const pubEn = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, published: true,
+    });
+    assert.equal(pubEn.page.publicSlug, "roadmap");
+    const cleared = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, publicSlug: null,
+    });
+    assert.equal(cleared.page.publicSlug, "");
+    const enHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubEn.page.publicId });
+    assert.equal(enHead.canonicalSegment, pubEn.page.publicId);
+
+    // 3) Legacy published CJK row (`public_slug IS NULL`) edited to English locks `""` and keeps bare ID.
+    const { page: legacyZh } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "旧手册", body: "# 旧手册\n\nLegacy.\n",
+    });
+    const pubLegacyZh = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: legacyZh.pageId, principal: owner, published: true,
+    });
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, legacyZh.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyZh.pageId, principal: owner, baseRevision: 1,
+      body: "# Legacy Guide\n\nRenamed.\n",
+    });
+    const legacyZhHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubLegacyZh.page.publicId });
+    assert.equal(legacyZhHead.canonicalSegment, pubLegacyZh.page.publicId);
+
+    // 4) Legacy published English row (`public_slug IS NULL`) edited to new title locks original derived slug.
+    const { page: legacyEn } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Alpha Spec", body: "# Alpha Spec\n\nV1.\n",
+    });
+    const pubLegacyEn = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner, published: true,
+    });
+    await client.query("UPDATE data.pages SET public_slug = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, legacyEn.pageId]);
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId, principal: owner, baseRevision: 1,
+      body: "# Beta Spec\n\nV2.\n",
+    });
+    const legacyEnHead = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubLegacyEn.page.publicId });
+    assert.equal(legacyEnHead.canonicalSegment, `alpha-spec-${pubLegacyEn.page.publicId}`);
+
+    // 5) `addGuests` guarantees `publicId` is minted even on rows lacking one, and `pullRequestPage` exposes share metadata.
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, enPage.pageId]);
+    const guestAdded = await pages.addGuests({
+      requestId: r(), spaceId: ids.space, pageId: enPage.pageId, principal: owner, emails: ["guest@example.com"],
+    });
+    assert.ok(guestAdded.sharing.publicId && /^[a-z0-9]{12}$/u.test(guestAdded.sharing.publicId));
+    const prMeta = await pages.pullRequestPage({ requestId: r(), spaceId: ids.space, pageId: legacyEn.pageId });
+    assert.equal(prMeta?.publicId, pubLegacyEn.page.publicId);
+    assert.equal(prMeta?.publicSlug, "alpha-spec");
+    assert.equal(prMeta?.published, true);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});

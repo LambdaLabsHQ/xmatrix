@@ -1084,12 +1084,23 @@ export class PostgresPageRepository {
         values: [spaceId, tree.map((row) => row.page_id), query, terms],
         maxRows: PAGE_SEARCH_RESULT_LIMIT,
       });
+      const byId = new Map(tree.map((row) => [row.page_id, row]));
+      const attachShareMeta = (hit: PageSearchHit): PageSearchHit => {
+        const meta = byId.get(hit.pageId);
+        if (!meta) return hit;
+        return {
+          ...hit,
+          ...(meta.public_id ? { publicId: meta.public_id } : {}),
+          ...(meta.public_slug !== undefined ? { publicSlug: meta.public_slug } : {}),
+          ...(meta.published_at ? { published: true } : {}),
+        };
+      };
       const matchedIds = new Set(rows.map((row) => row.page_id));
       const unmirroredBlockPages = tree.filter(
         (row) => row.storage_mode === "blocks" && !row.has_mirrored_body && !matchedIds.has(row.page_id),
       );
       if (unmirroredBlockPages.length === 0) {
-        return { results: rows.map((row) => pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query)) };
+        return { results: rows.map((row) => attachShareMeta(pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query))) };
       }
       const blockBodies = await assemblePageHeadBodies(tx, spaceId, unmirroredBlockPages.map((row) => row.page_id));
       const lowerQuery = query.toLowerCase();
@@ -1107,7 +1118,6 @@ export class PostgresPageRepository {
           });
         }
       }
-      const byId = new Map(tree.map((row) => [row.page_id, row]));
       const combined = [
         ...rows.map((row) => ({
           ...row,
@@ -1118,7 +1128,7 @@ export class PostgresPageRepository {
       ]
         .sort((a, b) => Number(b.phrase) - Number(a.phrase) || b.updatedAt - a.updatedAt)
         .slice(0, PAGE_SEARCH_RESULT_LIMIT);
-      return { results: combined.map((row) => pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query)) };
+      return { results: combined.map((row) => attachShareMeta(pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query))) };
     });
   }
 
@@ -1277,11 +1287,18 @@ export class PostgresPageRepository {
     // The conversation link is one idempotent row. A lost response before
     // COMMIT cannot have committed it, so that attempt runs once more. A read
     // with no link takes no lock and must not open a transaction.
-    if (input.conversationId) {
-      return retryTransactionBeforeCommit(this.database, await activeSpaceContext(this.database,
-        { requestId, operation: "page.read", spaceId }, PageControlError), load);
+    const result = input.conversationId
+      ? await retryTransactionBeforeCommit(this.database, await activeSpaceContext(this.database,
+          { requestId, operation: "page.read", spaceId }, PageControlError), load)
+      : await this.readInSpace(requestId, "page.read", spaceId, load);
+    if (!result.page.publicId && typeof this.database?.transaction === "function") {
+      try {
+        result.page.publicId = await this.ensurePagePublicId(requestId, spaceId, pageId);
+      } catch {
+        // Non-fatal: fallback app URL stays valid if read-only replica or mock DB forbids writes.
+      }
     }
-    return this.readInSpace(requestId, "page.read", spaceId, load);
+    return result;
   }
 
   async create(input: { requestId: string; spaceId: string; principal: PagePrincipal;
@@ -1543,10 +1560,11 @@ export class PostgresPageRepository {
     await this.insertRevision(tx, spaceId, pageId, revision, revisionBody, authors, conversationIds,
       suggestion ? "suggestion" : input.kind, input.baseRevision, now, changedBlocks);
     if (!suggestion) {
-      // Preserve canonical URLs for legacy published Latin-titled pages (`public_slug IS NULL`)
-      // before a body edit changes their `# H1` title. Bare-ID locking (`""`) activates in Phase 2
-      // once Stable Web understands `public_slug = ""`.
-      const legacyLockedSlug = derivePublicSlugFromTitle(resolvedPageTitle(row.title));
+      // Preserve canonical URLs for legacy published pages (`public_slug IS NULL`) before a body
+      // edit changes their `# H1` title: Latin titles lock their derived slug, while non-Latin
+      // titles lock bare-ID (`""`) so renaming later never changes their public URL.
+      const previousTitle = (headBody ? pageTitleLine(headBody)?.title : null) ?? resolvedPageTitle(row.title);
+      const legacyLockedSlug = derivePublicSlugFromTitle(previousTitle) ?? "";
       await tx.query({
         name: "page_head_advance_v3",
         text: `UPDATE data.pages SET head_revision=$3, storage_mode=$5,
@@ -2194,12 +2212,15 @@ export class PostgresPageRepository {
         throw new PageControlError("page_not_publishable", 409,
           "Only a page every member may read can be public; it or a page above it is restricted");
       }
-      // Lock non-empty Latin title slugs on first publication so later title edits keep the URL
-      // stable. Empty-string (`""`) bare-ID locking activates in Phase 2 once Stable Web understands `""`.
+      // Lock the initial slug on first publication so later title edits keep the URL stable:
+      // Latin titles lock their derived ASCII slug; non-Latin titles lock `""` (bare `<publicId>`).
       const lockInitialSlug = row !== undefined && row.published_at === null && nextPublished && !hasSlugUpdate && row.public_slug === null;
-      const derivedSlug = lockInitialSlug ? derivePublicSlugFromTitle(resolvedPageTitle(row.title)) : null;
-      const writeSlug = hasSlugUpdate || derivedSlug !== null;
-      const effectiveSlug = hasSlugUpdate ? nextSlug : derivedSlug;
+      const writeSlug = hasSlugUpdate || lockInitialSlug;
+      const effectiveSlug = hasSlugUpdate
+        ? nextSlug
+        : lockInitialSlug
+          ? (derivePublicSlugFromTitle(resolvedPageTitle(row.title)) ?? "")
+          : null;
       await tx.query({
         name: "page_publish_v2",
         text: `UPDATE data.pages SET published_at=CASE WHEN $3 THEN COALESCE(published_at, now()) END,
@@ -2824,23 +2845,38 @@ export class PostgresPageRepository {
    * owner, whose GitHub connection publishes the review. Null when the Space is gone.
    */
   async pullRequestPage(input: { requestId: string; spaceId: string; pageId: string; blockId?: string }):
-    Promise<{ spaceOwnerUserId: string; pageTitle: string | null; restricted: boolean; blockId?: string } | null> {
+    Promise<{
+      spaceOwnerUserId: string;
+      pageTitle: string | null;
+      restricted: boolean;
+      publicId: string | null;
+      publicSlug: string | null;
+      published: boolean;
+      blockId?: string;
+    } | null> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.pull_request", spaceId, async (tx) => {
+    const requestId = bounded(input.requestId, "requestId");
+    const result = await this.inSpace(requestId, "page.pull_request", spaceId, async (tx) => {
       const space = await tx.query<QueryResultRow & { owner_user_id: string }>({
         name: "page_pull_request_space_v1", text: "SELECT owner_user_id FROM data.spaces WHERE space_id=$1",
         values: [spaceId], maxRows: 1 });
       if (!space[0]) return null;
-      const pages = await tx.query<QueryResultRow & Pick<PageRow, "page_id" | "parent_page_id" | "access_mode" | "title" | "storage_mode">>({
-        name: "page_pull_request_tree_v3",
-        text: `SELECT p.page_id,p.parent_page_id,p.access_mode,p.storage_mode,data.page_title(r.body) AS title
+      const pages = await tx.query<QueryResultRow & Pick<PageRow, "page_id" | "parent_page_id" | "access_mode" | "title" | "storage_mode" | "public_id" | "public_slug" | "published_at">>({
+        name: "page_pull_request_tree_v4",
+        text: `SELECT p.page_id,p.parent_page_id,p.access_mode,p.storage_mode,p.public_id,p.public_slug,p.published_at,data.page_title(r.body) AS title
           FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1
           ORDER BY p.page_id LIMIT ${MAX_PAGES + 1}`, values: [spaceId], maxRows: MAX_PAGES + 1 });
       const page = pages.find((row) => row.page_id === pageId);
       let resolvedBlockId = input.blockId;
-      if (page && resolvedBlockId && resolvedBlockId.startsWith("section:")) {
-        let body: string | null = null;
+      let body: string | null = null;
+      const needsBody = Boolean(
+        page && (
+          (resolvedBlockId && resolvedBlockId.startsWith("section:"))
+          || (!page.title && page.storage_mode === "blocks")
+        ),
+      );
+      if (page && needsBody) {
         if (page.storage_mode === "blocks") {
           body = await assemblePageHeadBody(tx, spaceId, pageId);
         } else {
@@ -2852,17 +2888,31 @@ export class PostgresPageRepository {
           });
           body = rev?.body ?? null;
         }
-        if (body !== null) {
+        if (body !== null && resolvedBlockId && resolvedBlockId.startsWith("section:")) {
           resolvedBlockId = resolvePageBlockIdForHash(body, resolvedBlockId);
         }
       }
+      const pageTitle = page
+        ? resolvedPageTitle((body ? pageTitleLine(body)?.title : null) ?? page.title)
+        : null;
       return {
         spaceOwnerUserId: space[0].owner_user_id,
-        pageTitle: page ? resolvedPageTitle(page.title) : null,
+        pageTitle,
         restricted: !openToEveryMember(pages, pageId),
+        publicId: page?.public_id ?? null,
+        publicSlug: page?.public_slug ?? null,
+        published: page?.published_at !== null && page?.published_at !== undefined,
         ...(resolvedBlockId !== undefined ? { blockId: resolvedBlockId } : {}),
       };
     });
+    if (result && result.pageTitle !== null && !result.publicId && typeof this.database?.transaction === "function") {
+      try {
+        result.publicId = await this.ensurePagePublicId(requestId, spaceId, pageId);
+      } catch {
+        // Non-fatal fallback to app URL when write unavailable.
+      }
+    }
+    return result;
   }
 
   /**
@@ -3372,7 +3422,8 @@ export class PostgresPageRepository {
       if (!email) throw new PageControlError("invalid_guest_email", 400, `${String(value).slice(0, 320)} is not an email address`);
       return email;
     }))];
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.guests.add", spaceId, async (tx) => {
+    const requestId = bounded(input.requestId, "requestId");
+    const result = await this.inSpace(requestId, "page.guests.add", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       requireSharer(actor);
       const row = await this.page(tx, spaceId, actor, pageId, "read");
@@ -3398,6 +3449,10 @@ export class PostgresPageRepository {
       return { sharing: await this.sharingOf(tx, spaceId, actor, pageId), added: added.map((item) => item.email),
         title: row.title ?? UNNAMED_PAGE, spaceName: space[0]?.name ?? "" };
     });
+    if (!result.sharing.publicId) {
+      result.sharing.publicId = await this.ensurePagePublicId(requestId, spaceId, pageId);
+    }
+    return result;
   }
 
   /** Stops sharing a page with an address: its reader is turned away on their next read. */

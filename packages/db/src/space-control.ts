@@ -1869,6 +1869,11 @@ export class PostgresSpaceControlRepository {
     const channelId = bounded(input.channelId, "channelId");
     const operation = input.operation ?? "channel.get";
     const placement = await this.placement(requestId, operation, spaceId);
+    let result: {
+      channel: Record<string, unknown>;
+      canWrite: boolean;
+      openChannelHumanMemberIdsBySpace: Record<string, string[]>;
+    };
     const session = this.database.openSession();
     try {
       // Like the catalog, this is a sequence of lock-free reads. Each statement
@@ -1898,16 +1903,40 @@ export class PostgresSpaceControlRepository {
       const channel = withChannelInstanceRecords(serializeChannel(row,
         row.mode === "closed" ? await this.visibleHumanIds(transaction, row) : [],
         instances.memberPresence.get(channelId)), instances, channelId);
-      return {
+      const openChannelHumanMemberIdsBySpaceResult = await openChannelHumanMemberIdsBySpace(
+        transaction, spaceId, [row], "open_channel_space_members_v1",
+      );
+      result = {
         channel,
         canWrite: row.can_write === true,
-        openChannelHumanMemberIdsBySpace: await openChannelHumanMemberIdsBySpace(
-          transaction, spaceId, [row], "open_channel_space_members_v1",
-        ),
+        openChannelHumanMemberIdsBySpace: openChannelHumanMemberIdsBySpaceResult,
       };
     } finally {
       await session.close();
     }
+    if (!result.channel.publicId && typeof this.database?.transaction === "function") {
+      try {
+        const minted = await this.publicShareRoutes.ensureRoute(
+          { requestId, operation: "channel.public_id.ensure" },
+          { kind: "channel", spaceId, targetId: channelId },
+        );
+        const persisted = await this.inSpace(requestId, "channel.public_id.persist", spaceId, async (tx) => {
+          const updated = await tx.query<QueryResultRow & { public_id: string | null }>({
+            name: "channel_public_id_persist_v1",
+            text: `UPDATE data.channels SET public_id = COALESCE(public_id, $3)
+              WHERE space_id = $1 AND channel_id = $2
+              RETURNING public_id`,
+            values: [spaceId, channelId, minted],
+            maxRows: 1,
+          });
+          return updated[0]?.public_id ?? minted;
+        });
+        result.channel.publicId = persisted;
+      } catch {
+        // Non-fatal: legacy app fallback remains valid if write unavailable.
+      }
+    }
+    return result;
   }
 
   async metadataHistory(input: { requestId: string; spaceId: string; channelId: string;
@@ -3360,7 +3389,7 @@ export class PostgresSpaceControlRepository {
             { ...root, name: nextName, metadata_json: nextMetadata }, input);
         }
         entityVersion += 1;
-        const legacyLockedSlug = derivePublicSlugFromTitle(root.name);
+        const legacyLockedSlug = derivePublicSlugFromTitle(root.name) ?? "";
         const updated = await transaction.query<ChannelRow>({
           name: "channel_configure_v5",
           text: `UPDATE data.channels SET name = $2, name_key = $3, mode = $4, metadata_json = $5::jsonb,
