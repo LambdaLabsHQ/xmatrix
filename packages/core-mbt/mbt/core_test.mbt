@@ -1005,6 +1005,20 @@ test "channel_edit_layout: zero-collapse surface, chrome conservation, tail pres
   assert_eq(@core.channel_edit_surface_mode(false, false), 0)
   assert_eq(@core.channel_edit_surface_mode(true, false), 0)
   assert_eq(@core.channel_edit_surface_mode(true, true), 1)
+  // Active streaming (new, in-place, or smooth-draining) locks surface in Read unless already editing.
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, true, false, false, true), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, false, true, false), 0)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, true, false, true), 1)
+  assert_eq(@core.channel_edit_stream_surface_mode(true, true, false, false, false, false), 1)
+  // Edit-entry seed plan refuses active streams and seeds persisted overlays cleanly.
+  assert_eq(@core.channel_edit_seed_plan(true, false, false, true, false, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, true, false, false, true, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, false, true, true, false, true), 0)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, true, false, true), 2)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, false, true, true), 3)
+  assert_eq(@core.channel_edit_seed_plan(false, false, false, true, false, false), 1)
 
   // Every row sibling slot has identical visibility across read and edit modes.
   assert_eq(@core.channel_edit_row_slot_visible(0, true, false, true), true)
