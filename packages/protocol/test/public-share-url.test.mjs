@@ -188,3 +188,15 @@ test("resolvePageBlockIdForHash maps #section fragments to exact pageBlocks IDs 
   assert.equal(resolvePageBlockIdForHash(doc, "section:指南"), "指南");
   assert.equal(resolvePageBlockIdForHash(doc, "section:指南-https-example-org-zh"), "指南httpsexampleorgzh");
 });
+
+test("extractShareShortLinkMatches strips trailing prose punctuation linearly on 25k-punctuation inputs", () => {
+  const dots = ".".repeat(25_000);
+  const start = performance.now();
+  const absMatches = extractShareShortLinkMatches(`https://xmatrix.page/p/abc123def456${dots}x`, "page");
+  const relMatches = extractShareShortLinkMatches(`/p/abc123def456?q=${dots}x`, "page");
+  const elapsedMs = performance.now() - start;
+  assert.equal(absMatches.length, 0);
+  assert.equal(relMatches.length, 1);
+  assert.equal(relMatches[0]?.publicId, "abc123def456");
+  assert.ok(elapsedMs < 300, `expected linear share link extraction, took ${elapsedMs.toFixed(1)}ms`);
+});
