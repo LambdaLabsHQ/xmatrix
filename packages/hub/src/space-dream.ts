@@ -39,6 +39,7 @@ import {
   evaluateSpaceDreamSchedule,
   formatDreamRunMessage,
   isTrulyEmptyPageBody,
+  mapDreamRegistrationError,
   mergeDeterministicDreamProposals,
   parseSpaceDreamAnswer,
   SPACE_DREAM_MIN_INTERVAL_MS,
@@ -390,11 +391,7 @@ export async function triggerSpaceDream(
   } catch (error) {
     if (error instanceof RegistrationAccessError) {
       if (input.triggerKind === "manual") {
-        throw new PageControlError(
-          "dream_no_machine_available",
-          503,
-          error.message || "No online Agent Machine is available in this Space to run Memory Dream.",
-        );
+        throw mapDreamRegistrationError(error);
       }
       return {
         started: false,
@@ -483,11 +480,7 @@ export async function triggerSpaceDream(
       errorText: error instanceof Error ? sliceCodeUnitsSafe(error.message, 400) : "dream_dispatch_failed",
     }).catch(() => undefined);
     if (error instanceof RegistrationAccessError && input.triggerKind === "manual") {
-      throw new PageControlError(
-        "dream_no_machine_available",
-        503,
-        error.message || "No online Agent Machine is available in this Space to run Memory Dream.",
-      );
+      throw mapDreamRegistrationError(error);
     }
     throw error;
   }
