@@ -2120,4 +2120,80 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     ["orph-rev-retry2"],
     "revoked old opId stays permanently blocked while fresh re-recovery opId settles cleanly (#129)",
   );
+
+  // 7) #131-1: Undo back to committedBody ("abc" -> "a字bc" -> undo to "abc") + immediate DO restart
+  //    MUST persist clean snapshot ("abc", dirty=false, revokedRecoveryOpIds) so restart idle flush commits NOTHING!
+  const commits7 = [];
+  const h7 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits7, 2, "2026-12-11T05:15:00.000Z"),
+  });
+  const peer7 = makeYjsPeer("c-undo-restart", { id: "u-daniel", label: "Daniel" });
+  await h7.join(peer7);
+  await h7.session.receive(peer7.id, peer7.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "字");
+    setRecoveryAnchor(doc, text, "orph-undo-restart", 1, 2, "字");
+  }));
+  assert.equal(h7.session.hasPendingEdits, true);
+  // Undo "字" back to "abc" AND revoke opId:
+  await h7.session.receive(peer7.id, peer7.mutate((doc, frag) => {
+    frag.get(0).get(0).delete(1, 1);
+    doc.getMap("xmatrix_recovery_ops").set("orph-undo-restart", { revoked: true });
+  }));
+  assert.equal(h7.session.hasPendingEdits, false, "undoing back to committedBody must clear dirty");
+  const snap7 = h7.persisted;
+  assert.ok(snap7, "undo back to committedBody must persist clean snapshot");
+  assert.equal(snap7.dirty, false, "persisted snapshot after undo must have dirty=false");
+  assert.ok(snap7.revokedRecoveryOpIds?.includes("orph-undo-restart"), "persisted snapshot must retain revoked opId");
+  // Simulate immediate crash/restart (hibernate without disconnect flush) + reload + idle flush:
+  h7.session.hibernate();
+  peer7.destroy();
+  const h7Restarted = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits7, 2, "2026-12-11T05:15:01.000Z"),
+  });
+  await h7Restarted.session.ensureLoaded({ id: "u-daniel", label: "Daniel" }, snap7);
+  assert.equal(h7Restarted.session.currentMarkdown(), "abc", "restarted DO must NOT resurrect undone a字bc");
+  assert.equal(h7Restarted.session.hasPendingEdits, false);
+  await h7Restarted.session.flush({ notifyAgents: true, reason: "idle" });
+  assert.equal(commits7.length, 0, "idle flush after undo+restart must NOT commit undone text");
+
+  // 8) #131-2: Sibling Window B's late Yjs update carrying already-revoked opId MUST NOT re-inject it via liveYjsOpIds!
+  const commits8 = [];
+  const h8 = createHarness({
+    initialBody: "abc",
+    initialVersion: 1,
+    onCommit: echoCommitReceipt(commits8, 2, "2026-12-11T05:16:00.000Z"),
+  });
+  const win8A = makeYjsPeer("c-rev-win-a", { id: "u-daniel", label: "Daniel" });
+  const win8B = makeYjsPeer("c-rev-win-b", { id: "u-daniel", label: "Daniel" });
+  await h8.join(win8A);
+  await h8.join(win8B);
+  // Window B creates a recovery op update BEFORE knowing Window A revoked it:
+  const lateUpdateFromB = win8B.mutate((doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(1, "字");
+    setRecoveryAnchor(doc, text, "orph-cross-win", 1, 2, "字");
+  });
+  // Window A revokes "orph-cross-win" first on the server:
+  await h8.session.receive(win8A.id, win8A.mutate((doc) => {
+    doc.getMap("xmatrix_recovery_ops").set("orph-cross-win", { revoked: true });
+  }));
+  // Now Window B's stale Yjs SYNC frame arrives (inserting "字" + live Y.Map anchor for "orph-cross-win"):
+  await h8.session.receive(win8B.id, lateUpdateFromB);
+  await h8.session.flush({ notifyAgents: true, reason: "idle" });
+  await h8.session.disconnect(win8A.id);
+  await h8.session.disconnect(win8B.id);
+  win8A.destroy();
+  win8B.destroy();
+  assert.equal(commits8.length, 1);
+  assert.equal(commits8[0].body, "a字bc");
+  assert.equal(
+    commits8[0].recoveryOpIds,
+    undefined,
+    "late Yjs anchor from sibling window must NEVER bypass revokedYjsRecoveryOpIds (#131-2)",
+  );
 });

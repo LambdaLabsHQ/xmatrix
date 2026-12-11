@@ -1086,6 +1086,7 @@ export class ChannelBlockSession {
     const replyEncoder = encoding.createEncoder();
     encoding.writeVarUint(replyEncoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
     const beforeState = isWriteUpdate ? Y.encodeStateVector(doc) : null;
+    const revokedSizeBefore = this.revokedYjsRecoveryOpIds.size;
     syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
     if (encoding.length(replyEncoder) > 1) {
       this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
@@ -1093,13 +1094,28 @@ export class ChannelBlockSession {
 
     if (isWriteUpdate && beforeState) {
       const diff = Y.encodeStateAsUpdate(doc, beforeState);
-      // Yjs empty update is 2 bytes ([0, 0]); only mark dirty when markdown content actually diverged.
-      if (diff.byteLength > 2 && this.fragment && readShardFragment(this.fragment) !== this.committedBody) {
-        this.dirty = true;
-        this.editEpoch += 1;
-        this.lastEditor = client.principal;
-        this.lastEditorConnectionId = client.id;
-        return this.persistSnapshot();
+      if (diff.byteLength > 2 && this.fragment) {
+        const currentMd = readShardFragment(this.fragment);
+        if (this.pendingFlushRecoveryOps && this.pendingFlushRecoveryOps.body !== currentMd) {
+          this.pendingFlushRecoveryOps = null;
+        }
+        if (currentMd !== this.committedBody) {
+          this.dirty = true;
+          this.editEpoch += 1;
+          this.lastEditor = client.principal;
+          this.lastEditorConnectionId = client.id;
+          return this.persistSnapshot();
+        }
+        // User undid back to committedBody OR revoked a recovery op (#131-1):
+        // persist the clean Y.Doc + `dirty: false` + `revokedRecoveryOpIds` so a DO
+        // restart never resurrects pre-undo text or drops the revocation tombstone!
+        if (this.dirty || this.revokedYjsRecoveryOpIds.size > revokedSizeBefore) {
+          this.dirty = false;
+          this.editEpoch += 1;
+          this.lastEditor = client.principal;
+          this.lastEditorConnectionId = client.id;
+          return this.persistSnapshot();
+        }
       }
     }
   }
@@ -1258,13 +1274,19 @@ export class ChannelBlockSession {
 
     // Combine live atomic Yjs-embedded recovery ops (which survive disconnect before FLUSH
     // and automatically drop on undo OR partial deletion!) with body-bound FLUSH recoveryOpIds,
-    // strictly blocking any opId that was invalidated OR revoked/deleted in `Y.Map` (#123-2, #127-1).
+    // strictly filtering ALL sources (including live Yjs anchors re-injected by a sibling
+    // window's stale SYNC frame, #131-2) through `blockedOpIds` (#123-2, #127-1, #131-2).
     const { live: liveYjsOpIds, invalidated: invalidatedYjsOpIds } = classifyYjsRecoveryOps(this.doc, this.fragment);
     const blockedOpIds = new Set<string>(invalidatedYjsOpIds);
     for (const revokedId of this.revokedYjsRecoveryOpIds) {
       blockedOpIds.add(revokedId);
     }
-    const mergedOpSet = new Set<string>(liveYjsOpIds);
+    const mergedOpSet = new Set<string>();
+    for (const liveId of liveYjsOpIds) {
+      if (!blockedOpIds.has(liveId)) {
+        mergedOpSet.add(liveId);
+      }
+    }
     if (options.recoveryOpIds !== undefined) {
       const normalizedFlushOps: string[] = [];
       for (const id of options.recoveryOpIds) {
