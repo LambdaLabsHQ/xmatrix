@@ -31,6 +31,7 @@ import type { InlineRowCursorDescriptor } from "./channel-attention-projection";
 import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
+import { pageRecentDiffBaselinePrefetchOptions } from "@/components/pages/page-recent-changes";
 import {
   LazyLiveBlockEditor,
   preloadLiveBlockEditor,
@@ -275,8 +276,8 @@ export function MemoryLiveBlockWindow({
     hostContainerId,
   );
   const wantsAutoDiffFetch = activity === "updated" || justSavedLocally || latestRevisionInHostFlow;
-  const previousPageQuery = useQuery<PageDocument>({
-    queryKey: xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, previousRevision ?? 0]),
+  const previousPageQuery = useQuery({
+    ...pageRecentDiffBaselinePrefetchOptions(user?.id ?? null, spaceId, pageId, token, previousRevision ?? 0),
     enabled: Boolean(
       previousRevision &&
       spaceId &&
@@ -286,9 +287,6 @@ export function MemoryLiveBlockWindow({
       !editing &&
       (diffOverride === true || (diffOverride === null && wantsAutoDiffFetch)),
     ),
-    staleTime: Infinity,
-    retry: false,
-    queryFn: ({ signal }) => pageApi.read(spaceId, pageId, token, previousRevision!, signal).then((result) => result.page),
   });
 
   const isSameContainer = hostContainerId === pageId;
@@ -518,17 +516,19 @@ export function MemoryLiveBlockWindow({
     },
   });
 
+  const previousBody = typeof previousPageQuery.data === "string" ? previousPageQuery.data : null;
+  const currentBody = typeof pageQuery.data?.body === "string" ? pageQuery.data.body : null;
   const latestDiff = useMemo<{ glimpses: readonly PageEditGlimpse[]; scopedToSection: boolean } | null>(() => {
-    if (!pageQuery.data || !previousPageQuery.data) return null;
-    const all = pageEditGlimpses(previousPageQuery.data.body, pageQuery.data.body);
+    if (currentBody === null || previousBody === null) return null;
+    const all = pageEditGlimpses(previousBody, currentBody);
     if (slice?.sectionId) {
       const inSection = all.filter((glimpse) => glimpse.blockId === slice.sectionId);
       if (inSection.length > 0) return { glimpses: inSection, scopedToSection: true };
     }
     return { glimpses: all, scopedToSection: false };
-  }, [pageQuery.data, previousPageQuery.data, slice?.sectionId]);
+  }, [currentBody, previousBody, slice?.sectionId]);
 
-  const sectionDiffState: "unknown" | "scoped" | "unscoped" = !previousPageQuery.data
+  const sectionDiffState: "unknown" | "scoped" | "unscoped" = previousBody === null
     ? "unknown"
     : !slice?.sectionId || latestDiff?.scopedToSection
       ? "scoped"
@@ -544,7 +544,7 @@ export function MemoryLiveBlockWindow({
     sectionDiffState,
   });
 
-  const diffLoadedEmpty = Boolean(previousPageQuery.data && (!latestDiff || latestDiff.glimpses.length === 0));
+  const diffLoadedEmpty = Boolean(previousBody !== null && (!latestDiff || latestDiff.glimpses.length === 0));
   const diffOpen = resolveMemoryWindowDefaultDiff({
     embeddedInEditCard,
     placedBlock: Boolean(placedBlock),

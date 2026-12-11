@@ -11,14 +11,18 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
 import type { RecentDiffReport } from "./page-recent-diff";
 
-/** Shared query key for immutable page revision bodies (shared with `PageHistory`). */
+/**
+ * Shared query key for immutable page revision markdown bodies (shared across
+ * `PageHistory`, `PageRecentChanges`, and `MemoryLiveBlockWindow`). Kept distinct
+ * from `"page-document-revision"` which stores full `PageDocument` objects.
+ */
 export function pageRevisionBodyQueryKey(
   userId: string | null,
   spaceId: string,
   pageId: string,
   revision: number,
 ) {
-  return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document-revision", [
+  return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document-revision-body", [
     spaceId,
     pageId,
     revision,
