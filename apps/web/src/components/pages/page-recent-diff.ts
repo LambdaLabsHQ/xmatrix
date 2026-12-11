@@ -14,7 +14,7 @@ export interface RecentDiffReport {
   readonly ready: boolean;
 }
 
-/** Imperative navigation handle exposed by `PageEditor` for the top-right diff stepper. */
+/** Imperative navigation handle exposed by `PageEditor` / `PageDocumentStatic` for the top-right diff stepper. */
 export interface RecentDiffControl {
   step(by: -1 | 0 | 1): void;
 }
@@ -29,9 +29,14 @@ interface RecentDiffState {
 }
 
 type Meta =
-  | { readonly baseline: string | null }
+  | {
+      readonly baseline: string | null;
+      readonly initialCurrent?: number;
+      readonly skipInitialScroll?: boolean;
+    }
   | { readonly hunks: readonly PageDocHunk[]; readonly ready: boolean }
-  | { readonly step: -1 | 0 | 1 };
+  | { readonly step: -1 | 0 | 1 }
+  | { readonly setCurrent: number };
 
 export const recentDiffKey = new PluginKey<RecentDiffState>("page-recent-diff");
 
@@ -68,13 +73,19 @@ const DIFF_CHANGED_BLOCK_BASE =
 const DIFF_CHANGED_BLOCK_CURRENT =
   `${DIFF_BLOCK_BAR_BASE} page-diff-changed-block is-current rounded-[4px] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_7%,transparent)] after:w-[4px] after:bg-[var(--m-ink-attention,var(--accent))]`;
 
+const DIFF_ADDED_BLOCK_BASE_TOKENS = DIFF_ADDED_BLOCK_BASE.split(" ");
+const DIFF_ADDED_BLOCK_CURRENT_TOKENS = DIFF_ADDED_BLOCK_CURRENT.split(" ");
+const DIFF_CHANGED_BLOCK_BASE_TOKENS = DIFF_CHANGED_BLOCK_BASE.split(" ");
+const DIFF_CHANGED_BLOCK_CURRENT_TOKENS = DIFF_CHANGED_BLOCK_CURRENT.split(" ");
+
 function createRemovedDiffElement(
+  domDocument: Document,
   tag: "div" | "span",
   block: boolean,
   current: boolean,
   index: number,
 ): HTMLElement {
-  const el = document.createElement(tag);
+  const el = domDocument.createElement(tag);
   el.className = block
     ? current ? DIFF_REMOVED_BLOCK_CURRENT : DIFF_REMOVED_BLOCK_BASE
     : current ? DIFF_REMOVED_INLINE_CURRENT : DIFF_REMOVED_INLINE_BASE;
@@ -85,15 +96,26 @@ function createRemovedDiffElement(
   return el;
 }
 
-function removedBlocksWidget(hunk: PageDocHunk, current: boolean, index: number): HTMLElement {
-  const el = createRemovedDiffElement("div", true, current, index);
+function removedBlocksWidget(
+  hunk: PageDocHunk,
+  current: boolean,
+  index: number,
+  domDocument: Document = document,
+): HTMLElement {
+  const el = createRemovedDiffElement(domDocument, "div", true, current, index);
   el.setAttribute("aria-label", "Removed content");
-  el.append(domSerializer.serializeFragment(hunk.content));
+  el.append(domSerializer.serializeFragment(hunk.content, { document: domDocument }));
   return el;
 }
 
-function removedInlineWidget(text: string, block: boolean, current: boolean, index: number): HTMLElement {
-  const el = createRemovedDiffElement(block ? "div" : "span", block, current, index);
+function removedInlineWidget(
+  text: string,
+  block: boolean,
+  current: boolean,
+  index: number,
+  domDocument: Document = document,
+): HTMLElement {
+  const el = createRemovedDiffElement(domDocument, block ? "div" : "span", block, current, index);
   el.textContent = text;
   return el;
 }
@@ -108,31 +130,78 @@ function resolveTextblockStart(doc: DocNode, pos: number): number | null {
   return null;
 }
 
-function decorateRecentDiff(
-  doc: DocNode,
-  hunks: readonly PageDocHunk[],
-  current: number,
-): DecorationSet {
-  if (hunks.length === 0) return DecorationSet.empty;
-  const decorations: Decoration[] = [];
+/**
+ * Scrolls the active inline diff hunk (`[data-diff-current="true"]`) into the vertical center of
+ * the reading viewport. Uses synchronous `scrollTop` assignment when `smooth === false` so calling
+ * inside `useLayoutEffect` paints Frame 1 already positioned on the diff with zero flash.
+ */
+export function scrollRecentDiffTargetIntoView(root: HTMLElement, smooth: boolean): boolean {
+  const target =
+    root.querySelector<HTMLElement>('[data-diff-current="true"]:not(.page-diff-changed-block)') ??
+    root.querySelector<HTMLElement>('[data-diff-current="true"]');
+  if (!target) return false;
+  const scrollContainer = root.closest<HTMLElement>(".app-page-article, .app-mobile-page-article");
+  if (scrollContainer && !smooth) {
+    const containerBox = scrollContainer.getBoundingClientRect();
+    const targetBox = target.getBoundingClientRect();
+    if (containerBox.height > 0 && (targetBox.height > 0 || targetBox.width > 0)) {
+      const desiredTop = containerBox.top + Math.max(24, (containerBox.height - targetBox.height) / 2);
+      const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+      const nextScrollTop = Math.max(0, Math.min(maxScroll, scrollContainer.scrollTop + (targetBox.top - desiredTop)));
+      if (Math.abs(nextScrollTop - scrollContainer.scrollTop) >= 0.5) {
+        scrollContainer.scrollTop = nextScrollTop;
+      }
+      return true;
+    }
+  }
+  target.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+  return true;
+}
+
+interface StaticBlockDiffEntry {
+  readonly kind: "added" | "changed";
+  readonly index: number;
+}
+
+interface StaticInlineAddedEntry {
+  readonly from: number;
+  readonly to: number;
+  readonly index: number;
+}
+
+interface StaticRemovedEntry {
+  readonly at: number;
+  readonly text: string;
+  readonly block: boolean;
+  readonly index: number;
+}
+
+interface StaticDiffPlan {
+  readonly topRemovedBlocks: Map<number, Array<{ readonly hunk: PageDocHunk; readonly index: number }>>;
+  readonly blockDiffs: Map<number, StaticBlockDiffEntry>;
+  readonly blockRemovedWidgets: Map<number, StaticRemovedEntry[]>;
+  readonly inlineAddedByBlock: Map<number, StaticInlineAddedEntry[]>;
+  readonly inlineRemovedByBlock: Map<number, StaticRemovedEntry[]>;
+  readonly activeRanges: Array<{ readonly from: number; readonly to: number }>;
+}
+
+function buildStaticDiffPlan(doc: DocNode, hunks: readonly PageDocHunk[]): StaticDiffPlan {
+  const topRemovedBlocks = new Map<number, Array<{ readonly hunk: PageDocHunk; readonly index: number }>>();
+  const blockDiffs = new Map<number, StaticBlockDiffEntry>();
+  const blockRemovedWidgets = new Map<number, StaticRemovedEntry[]>();
+  const inlineAddedByBlock = new Map<number, StaticInlineAddedEntry[]>();
+  const inlineRemovedByBlock = new Map<number, StaticRemovedEntry[]>();
+  const activeRanges: Array<{ readonly from: number; readonly to: number }> = [];
 
   hunks.forEach((hunk, index) => {
-    const isCurrent = index === current;
-    const currentAttrs = isCurrent ? { "data-diff-current": "true" } : {};
-
-    // Whole block(s) removed from the live document: show struck-through widget at `hunk.from`.
     if (hunk.from === hunk.to) {
-      const key = `recent-diff-del-block:${index}:${String(isCurrent)}:${JSON.stringify(hunk.content.toJSON())}`;
-      decorations.push(
-        Decoration.widget(hunk.from, () => removedBlocksWidget(hunk, isCurrent, index), {
-          side: -1,
-          ignoreSelection: true,
-          key,
-        }),
-      );
+      const list = topRemovedBlocks.get(hunk.from) ?? [];
+      list.push({ hunk, index });
+      topRemovedBlocks.set(hunk.from, list);
       return;
     }
 
+    activeRanges.push({ from: hunk.from, to: hunk.to });
     const wholeAddedBlocks = new Set<number>();
     const modifiedTextblocks = new Set<number>();
 
@@ -142,81 +211,358 @@ function decorateRecentDiff(
           const node = doc.nodeAt(change.from);
           if (node && !node.isText) {
             wholeAddedBlocks.add(change.from);
-            decorations.push(
-              Decoration.node(change.from, change.from + node.nodeSize, {
-                class: isCurrent ? DIFF_ADDED_BLOCK_CURRENT : DIFF_ADDED_BLOCK_BASE,
-                "data-diff-index": String(index),
-                "data-diff-kind": "added",
-                ...currentAttrs,
-              }),
-            );
+            blockDiffs.set(change.from, { kind: "added", index });
           }
         } else if (change.from < change.to) {
-          decorations.push(
-            Decoration.inline(change.from, change.to, {
-              class: isCurrent ? DIFF_ADDED_INLINE_CURRENT : DIFF_ADDED_INLINE_BASE,
-              "data-diff-index": String(index),
-              "data-diff-kind": "added",
-              ...currentAttrs,
-            }),
-          );
           const blockStart = resolveTextblockStart(doc, change.from);
-          if (blockStart !== null) modifiedTextblocks.add(blockStart);
+          if (blockStart !== null) {
+            modifiedTextblocks.add(blockStart);
+            const list = inlineAddedByBlock.get(blockStart) ?? [];
+            list.push({ from: change.from, to: change.to, index });
+            inlineAddedByBlock.set(blockStart, list);
+          }
         }
+      } else if (change.block) {
+        const list = blockRemovedWidgets.get(change.at) ?? [];
+        list.push({ at: change.at, text: change.text, block: true, index });
+        blockRemovedWidgets.set(change.at, list);
       } else {
-        const key = `recent-diff-del:${index}:${change.at}:${String(change.block)}:${String(isCurrent)}:${change.text}`;
-        decorations.push(
-          Decoration.widget(change.at, () => removedInlineWidget(change.text, change.block, isCurrent, index), {
-            side: -1,
-            ignoreSelection: true,
-            marks: [],
-            key,
-          }),
-        );
-        if (!change.block) {
-          const blockStart = resolveTextblockStart(doc, change.at);
-          if (blockStart !== null) modifiedTextblocks.add(blockStart);
+        const blockStart = resolveTextblockStart(doc, change.at);
+        if (blockStart !== null) {
+          modifiedTextblocks.add(blockStart);
+          const list = inlineRemovedByBlock.get(blockStart) ?? [];
+          list.push({ at: change.at, text: change.text, block: false, index });
+          inlineRemovedByBlock.set(blockStart, list);
+        } else {
+          const list = blockRemovedWidgets.get(change.at) ?? [];
+          list.push({ at: change.at, text: change.text, block: false, index });
+          blockRemovedWidgets.set(change.at, list);
         }
       }
     }
 
-    // Add a left margin bar on modified textblocks (excluding blocks already marked whole-added).
     for (const blockStart of modifiedTextblocks) {
       if (wholeAddedBlocks.has(blockStart)) continue;
       const node = doc.nodeAt(blockStart);
       if (node && !node.isText) {
-        decorations.push(
-          Decoration.node(blockStart, blockStart + node.nodeSize, {
-            class: isCurrent ? DIFF_CHANGED_BLOCK_CURRENT : DIFF_CHANGED_BLOCK_BASE,
-            "data-diff-index": String(index),
-            "data-diff-kind": "changed",
-            ...currentAttrs,
-          }),
-        );
+        blockDiffs.set(blockStart, { kind: "changed", index });
       }
     }
 
-    // Structural-only change (e.g. paragraph converted to bullet) with no word-level diff tokens.
     if (hunk.changes.length === 0) {
       let cursor = hunk.from;
       while (cursor < hunk.to) {
         const node = doc.nodeAt(cursor);
         if (!node) break;
         const end = cursor + node.nodeSize;
-        if (end <= hunk.to) {
-          decorations.push(
-            Decoration.node(cursor, end, {
-              class: isCurrent ? DIFF_CHANGED_BLOCK_CURRENT : DIFF_CHANGED_BLOCK_BASE,
-              "data-diff-index": String(index),
-              "data-diff-kind": "changed",
-              ...currentAttrs,
-            }),
-          );
-        }
+        if (end <= hunk.to) blockDiffs.set(cursor, { kind: "changed", index });
         cursor = end;
       }
     }
   });
+
+  return {
+    topRemovedBlocks,
+    blockDiffs,
+    blockRemovedWidgets,
+    inlineAddedByBlock,
+    inlineRemovedByBlock,
+    activeRanges,
+  };
+}
+
+function overlapsActiveRange(
+  ranges: ReadonlyArray<{ readonly from: number; readonly to: number }>,
+  from: number,
+  to: number,
+): boolean {
+  for (const range of ranges) {
+    if (range.from < to && range.to > from) return true;
+  }
+  return false;
+}
+
+function appendInlineSlice(
+  target: HTMLElement,
+  textblock: DocNode,
+  contentStart: number,
+  segStart: number,
+  segEnd: number,
+  baseSerializer: DOMSerializer,
+  domDocument: Document,
+): void {
+  let cursor = contentStart;
+  for (let i = 0; i < textblock.childCount; i += 1) {
+    const child = textblock.child(i);
+    const childEnd = cursor + child.nodeSize;
+    if (childEnd <= segStart) {
+      cursor = childEnd;
+      continue;
+    }
+    if (cursor >= segEnd) break;
+    if (child.isText && child.text) {
+      const fromOffset = Math.max(0, segStart - cursor);
+      const toOffset = Math.min(child.text.length, segEnd - cursor);
+      if (toOffset > fromOffset) {
+        const sliceNode = pageSchema.text(child.text.slice(fromOffset, toOffset), child.marks);
+        target.append(baseSerializer.serializeNode(sliceNode, { document: domDocument }));
+      }
+    } else if (cursor >= segStart && cursor < segEnd) {
+      target.append(baseSerializer.serializeNode(child, { document: domDocument }));
+    }
+    cursor = childEnd;
+  }
+}
+
+function applyBlockDiffAttributes(
+  el: HTMLElement,
+  entry: StaticBlockDiffEntry,
+  isCurrent: boolean,
+): void {
+  const tokens = entry.kind === "added"
+    ? isCurrent ? DIFF_ADDED_BLOCK_CURRENT_TOKENS : DIFF_ADDED_BLOCK_BASE_TOKENS
+    : isCurrent ? DIFF_CHANGED_BLOCK_CURRENT_TOKENS : DIFF_CHANGED_BLOCK_BASE_TOKENS;
+  el.classList.add(...tokens);
+  el.dataset.diffIndex = String(entry.index);
+  el.dataset.diffKind = entry.kind;
+  if (isCurrent) el.dataset.diffCurrent = "true";
+}
+
+/**
+ * Serializes `doc` into a `DocumentFragment` with the exact same inline red/green recent-change diff
+ * elements and classes as the live ProseMirror plugin, so `PageDocumentStatic` renders inline diffs
+ * and scrolls directly to hunk `current` on Frame 1 before the Yjs WebSocket finishes syncing.
+ */
+export function serializeRecentDiffDocument(
+  doc: DocNode,
+  hunks: readonly PageDocHunk[],
+  current: number,
+  baseSerializer: DOMSerializer,
+  domDocument: Document,
+): HTMLElement | DocumentFragment {
+  if (hunks.length === 0) {
+    return baseSerializer.serializeFragment(doc.content, { document: domDocument });
+  }
+  const plan = buildStaticDiffPlan(doc, hunks);
+
+  const emitBlockRemovedAt = (container: HTMLElement | DocumentFragment, pos: number) => {
+    const removed = plan.blockRemovedWidgets.get(pos);
+    if (!removed) return;
+    for (const item of removed) {
+      container.append(removedInlineWidget(item.text, item.block, item.index === current, item.index, domDocument));
+    }
+  };
+
+  const renderNode = (node: DocNode, pos: number): Node => {
+    const blockDiff = plan.blockDiffs.get(pos);
+    const nodeEnd = pos + node.nodeSize;
+    const isActive = overlapsActiveRange(plan.activeRanges, pos, nodeEnd);
+
+    if (!isActive && !blockDiff) {
+      return baseSerializer.serializeNode(node, { document: domDocument });
+    }
+
+    const toDOM = baseSerializer.nodes[node.type.name];
+    if (!toDOM) {
+      return baseSerializer.serializeNode(node, { document: domDocument });
+    }
+    const { dom, contentDOM } = DOMSerializer.renderSpec(domDocument, toDOM(node));
+    if (blockDiff && dom instanceof HTMLElement) {
+      applyBlockDiffAttributes(dom, blockDiff, blockDiff.index === current);
+    }
+    if (!contentDOM || node.isLeaf) return dom;
+
+    if (node.isTextblock) {
+      const added = plan.inlineAddedByBlock.get(pos);
+      const removed = plan.inlineRemovedByBlock.get(pos);
+      if (!added?.length && !removed?.length) {
+        contentDOM.append(baseSerializer.serializeFragment(node.content, { document: domDocument }));
+        return dom;
+      }
+      const contentStart = pos + 1;
+      const contentEnd = nodeEnd - 1;
+      const points = new Set<number>([contentStart, contentEnd]);
+      if (added) {
+        for (const item of added) {
+          points.add(Math.max(contentStart, Math.min(contentEnd, item.from)));
+          points.add(Math.max(contentStart, Math.min(contentEnd, item.to)));
+        }
+      }
+      const removedByPos = new Map<number, StaticRemovedEntry[]>();
+      if (removed) {
+        for (const item of removed) {
+          const clamped = Math.max(contentStart, Math.min(contentEnd, item.at));
+          points.add(clamped);
+          const list = removedByPos.get(clamped) ?? [];
+          list.push(item);
+          removedByPos.set(clamped, list);
+        }
+      }
+      const sorted = [...points].sort((a, b) => a - b);
+      const emitRemovedHere = (at: number) => {
+        const list = removedByPos.get(at);
+        if (!list) return;
+        for (const item of list) {
+          contentDOM.append(removedInlineWidget(item.text, item.block, item.index === current, item.index, domDocument));
+        }
+      };
+      for (let i = 0; i < sorted.length; i += 1) {
+        const start = sorted[i]!;
+        emitRemovedHere(start);
+        const end = sorted[i + 1];
+        if (end === undefined || end <= start) continue;
+        const addedHit = added?.find((item) => item.from <= start && item.to >= end);
+        if (addedHit) {
+          const isCurrent = addedHit.index === current;
+          const span = domDocument.createElement("span");
+          span.className = isCurrent ? DIFF_ADDED_INLINE_CURRENT : DIFF_ADDED_INLINE_BASE;
+          span.dataset.diffIndex = String(addedHit.index);
+          span.dataset.diffKind = "added";
+          if (isCurrent) span.dataset.diffCurrent = "true";
+          appendInlineSlice(span, node, contentStart, start, end, baseSerializer, domDocument);
+          contentDOM.append(span);
+        } else {
+          appendInlineSlice(contentDOM, node, contentStart, start, end, baseSerializer, domDocument);
+        }
+      }
+      return dom;
+    }
+
+    let childPos = pos + 1;
+    for (let i = 0; i < node.childCount; i += 1) {
+      const child = node.child(i);
+      emitBlockRemovedAt(contentDOM, childPos);
+      contentDOM.append(renderNode(child, childPos));
+      childPos += child.nodeSize;
+    }
+    emitBlockRemovedAt(contentDOM, childPos);
+    return dom;
+  };
+
+  const fragment = domDocument.createDocumentFragment();
+  let topPos = 0;
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const topRemoved = plan.topRemovedBlocks.get(topPos);
+    if (topRemoved) {
+      for (const item of topRemoved) {
+        fragment.append(removedBlocksWidget(item.hunk, item.index === current, item.index, domDocument));
+      }
+    }
+    emitBlockRemovedAt(fragment, topPos);
+    const child = doc.child(i);
+    fragment.append(renderNode(child, topPos));
+    topPos += child.nodeSize;
+  }
+  const trailingTopRemoved = plan.topRemovedBlocks.get(topPos);
+  if (trailingTopRemoved) {
+    for (const item of trailingTopRemoved) {
+      fragment.append(removedBlocksWidget(item.hunk, item.index === current, item.index, domDocument));
+    }
+  }
+  emitBlockRemovedAt(fragment, topPos);
+  return fragment;
+}
+
+/** Updates active hunk classes in place inside `PageDocumentStatic` without re-serializing the DOM. */
+export function updateStaticRecentDiffCurrent(root: HTMLElement, prevIndex: number, nextIndex: number): void {
+  if (prevIndex === nextIndex) return;
+  const setCurrent = (index: number, isCurrent: boolean) => {
+    for (const el of root.querySelectorAll<HTMLElement>(`[data-diff-index="${index}"]`)) {
+      const kind = el.dataset.diffKind;
+      const isBlock = el.classList.contains("is-block");
+      if (isCurrent) el.dataset.diffCurrent = "true";
+      else delete el.dataset.diffCurrent;
+      if (kind === "removed") {
+        el.className = isBlock
+          ? isCurrent ? DIFF_REMOVED_BLOCK_CURRENT : DIFF_REMOVED_BLOCK_BASE
+          : isCurrent ? DIFF_REMOVED_INLINE_CURRENT : DIFF_REMOVED_INLINE_BASE;
+      } else if (kind === "added" && !isBlock) {
+        el.className = isCurrent ? DIFF_ADDED_INLINE_CURRENT : DIFF_ADDED_INLINE_BASE;
+      } else if (kind === "added" && isBlock) {
+        el.classList.remove(...(isCurrent ? DIFF_ADDED_BLOCK_BASE_TOKENS : DIFF_ADDED_BLOCK_CURRENT_TOKENS));
+        el.classList.add(...(isCurrent ? DIFF_ADDED_BLOCK_CURRENT_TOKENS : DIFF_ADDED_BLOCK_BASE_TOKENS));
+      } else if (kind === "changed") {
+        el.classList.remove(...(isCurrent ? DIFF_CHANGED_BLOCK_BASE_TOKENS : DIFF_CHANGED_BLOCK_CURRENT_TOKENS));
+        el.classList.add(...(isCurrent ? DIFF_CHANGED_BLOCK_CURRENT_TOKENS : DIFF_CHANGED_BLOCK_BASE_TOKENS));
+      }
+    }
+  };
+  setCurrent(prevIndex, false);
+  setCurrent(nextIndex, true);
+}
+
+function decorateRecentDiff(
+  doc: DocNode,
+  hunks: readonly PageDocHunk[],
+  current: number,
+): DecorationSet {
+  if (hunks.length === 0) return DecorationSet.empty;
+  const plan = buildStaticDiffPlan(doc, hunks);
+  const decorations: Decoration[] = [];
+  const pushRemovedWidget = (item: StaticRemovedEntry) => {
+    const isCurrent = item.index === current;
+    const key = `recent-diff-del:${item.index}:${item.at}:${String(item.block)}:${String(isCurrent)}:${item.text}`;
+    decorations.push(
+      Decoration.widget(item.at, () => removedInlineWidget(item.text, item.block, isCurrent, item.index), {
+        side: -1,
+        ignoreSelection: true,
+        marks: [],
+        key,
+      }),
+    );
+  };
+
+  for (const [pos, entries] of plan.topRemovedBlocks) {
+    for (const { hunk, index } of entries) {
+      const isCurrent = index === current;
+      const key = `recent-diff-del-block:${index}:${String(isCurrent)}:${JSON.stringify(hunk.content.toJSON())}`;
+      decorations.push(
+        Decoration.widget(pos, () => removedBlocksWidget(hunk, isCurrent, index), {
+          side: -1,
+          ignoreSelection: true,
+          key,
+        }),
+      );
+    }
+  }
+
+  for (const [pos, entry] of plan.blockDiffs) {
+    const node = doc.nodeAt(pos);
+    if (!node || node.isText) continue;
+    const isCurrent = entry.index === current;
+    const cls = entry.kind === "added"
+      ? isCurrent ? DIFF_ADDED_BLOCK_CURRENT : DIFF_ADDED_BLOCK_BASE
+      : isCurrent ? DIFF_CHANGED_BLOCK_CURRENT : DIFF_CHANGED_BLOCK_BASE;
+    decorations.push(
+      Decoration.node(pos, pos + node.nodeSize, {
+        class: cls,
+        "data-diff-index": String(entry.index),
+        "data-diff-kind": entry.kind,
+        ...(isCurrent ? { "data-diff-current": "true" } : {}),
+      }),
+    );
+  }
+
+  for (const entries of plan.inlineAddedByBlock.values()) {
+    for (const entry of entries) {
+      const isCurrent = entry.index === current;
+      decorations.push(
+        Decoration.inline(entry.from, entry.to, {
+          class: isCurrent ? DIFF_ADDED_INLINE_CURRENT : DIFF_ADDED_INLINE_BASE,
+          "data-diff-index": String(entry.index),
+          "data-diff-kind": "added",
+          ...(isCurrent ? { "data-diff-current": "true" } : {}),
+        }),
+      );
+    }
+  }
+
+  for (const entries of plan.inlineRemovedByBlock.values()) {
+    for (const item of entries) pushRemovedWidget(item);
+  }
+  for (const entries of plan.blockRemovedWidgets.values()) {
+    for (const item of entries) pushRemovedWidget(item);
+  }
 
   return DecorationSet.create(doc, decorations);
 }
@@ -247,6 +593,10 @@ const RELAY_DELAY_MS = 120;
  */
 export function pageRecentDiff(
   report: () => ((state: RecentDiffReport) => void) | undefined,
+  options?: {
+    readonly parseDoc?: () => ((markdown: string) => DocNode) | undefined;
+    readonly isVisible?: () => boolean;
+  },
 ): Plugin<RecentDiffState> {
   return new Plugin<RecentDiffState>({
     key: recentDiffKey,
@@ -266,18 +616,33 @@ export function pageRecentDiff(
         if (meta && "baseline" in meta) {
           if (meta.baseline !== baseline) {
             baseline = meta.baseline;
-            baseDoc = baseline !== null ? markdownToPageDoc(baseline) : null;
+            const parser = options?.parseDoc?.() ?? markdownToPageDoc;
+            baseDoc = baseline !== null ? parser(baseline) : null;
             const computed = computeRecentDiffHunks(nextState.doc, baseDoc, baseline);
             hunks = computed.hunks;
             ready = computed.ready;
-            current = 0;
+            current = hunks.length > 0 && typeof meta.initialCurrent === "number"
+              ? Math.max(0, Math.min(meta.initialCurrent, hunks.length - 1))
+              : 0;
+          } else if (typeof meta.initialCurrent === "number" && hunks.length > 0) {
+            current = Math.max(0, Math.min(meta.initialCurrent, hunks.length - 1));
           }
         } else if (meta && "hunks" in meta) {
           hunks = meta.hunks;
           ready = meta.ready;
           current = hunks.length ? Math.min(current, hunks.length - 1) : 0;
+        } else if (meta && "setCurrent" in meta && hunks.length > 0) {
+          current = Math.max(0, Math.min(meta.setCurrent, hunks.length - 1));
         } else if (tr.docChanged && baseline !== null) {
-          hunks = remapDiffHunks(tr, hunks);
+          if (!prev.ready) {
+            // Initial Yjs document hydration: compute hunks immediately with 0ms delay instead of waiting for RELAY_DELAY_MS.
+            const computed = computeRecentDiffHunks(nextState.doc, baseDoc, baseline);
+            hunks = computed.hunks;
+            ready = computed.ready;
+            current = hunks.length ? Math.min(current, hunks.length - 1) : 0;
+          } else {
+            hunks = remapDiffHunks(tr, hunks);
+          }
         }
 
         if (meta && "step" in meta && hunks.length > 0) {
@@ -304,12 +669,14 @@ export function pageRecentDiff(
       let initialScrolledForBaseline: string | null = null;
 
       const scrollCurrentIntoView = (smooth: boolean) => {
+        if (view.isDestroyed) return;
+        if (!smooth) {
+          scrollRecentDiffTargetIntoView(view.dom, false);
+          return;
+        }
         requestAnimationFrame(() => {
           if (view.isDestroyed) return;
-          const target =
-            view.dom.querySelector<HTMLElement>('[data-diff-current="true"]:not(.page-diff-changed-block)') ??
-            view.dom.querySelector<HTMLElement>('[data-diff-current="true"]');
-          target?.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+          scrollRecentDiffTargetIntoView(view.dom, true);
         });
       };
 
@@ -345,23 +712,27 @@ export function pageRecentDiff(
 
           if (now.baseline === null) {
             initialScrolledForBaseline = null;
-          } else if (before && currentView.state.doc !== prevState.doc) {
+            pendingScroll.delete(currentView);
+          } else if (before && before.ready && currentView.state.doc !== prevState.doc) {
             scheduleRelay();
           }
 
+          const visible = options?.isVisible ? options.isVisible() : true;
           const explicitScroll = pendingScroll.get(currentView);
-          if (explicitScroll !== undefined && now.hunks.length > 0) {
-            pendingScroll.delete(currentView);
-            initialScrolledForBaseline = now.baseline;
-            scrollCurrentIntoView(explicitScroll);
-          } else if (
-            now.baseline !== null &&
-            now.ready &&
-            now.hunks.length > 0 &&
-            initialScrolledForBaseline !== now.baseline
-          ) {
-            initialScrolledForBaseline = now.baseline;
-            scrollCurrentIntoView(false);
+          if (visible) {
+            if (explicitScroll !== undefined && now.hunks.length > 0) {
+              pendingScroll.delete(currentView);
+              initialScrolledForBaseline = now.baseline;
+              scrollCurrentIntoView(explicitScroll);
+            } else if (
+              now.baseline !== null &&
+              now.ready &&
+              now.hunks.length > 0 &&
+              initialScrolledForBaseline !== now.baseline
+            ) {
+              initialScrolledForBaseline = now.baseline;
+              scrollCurrentIntoView(false);
+            }
           }
 
           notify();
@@ -373,11 +744,42 @@ export function pageRecentDiff(
 }
 
 /** Turns inline recent-change diffs ON with `baseline` markdown, or OFF when `baseline` is `null`. */
-export function showRecentDiff(view: EditorView, baseline: string | null): void {
+export function showRecentDiff(
+  view: EditorView,
+  baseline: string | null,
+  options?: { readonly initialCurrent?: number; readonly skipInitialScroll?: boolean },
+): void {
   const cur = recentDiffKey.getState(view.state);
-  if (cur?.baseline === baseline) return;
-  if (baseline !== null) pendingScroll.set(view, false);
-  view.dispatch(view.state.tr.setMeta(recentDiffKey, { baseline } satisfies Meta));
+  if (cur?.baseline === baseline) {
+    if (
+      baseline !== null
+      && typeof options?.initialCurrent === "number"
+      && cur.current !== options.initialCurrent
+    ) {
+      view.dispatch(view.state.tr.setMeta(recentDiffKey, { setCurrent: options.initialCurrent } satisfies Meta));
+    }
+    return;
+  }
+  if (baseline !== null) {
+    if (options?.skipInitialScroll) pendingScroll.delete(view);
+    else pendingScroll.set(view, false);
+  }
+  view.dispatch(
+    view.state.tr.setMeta(recentDiffKey, {
+      baseline,
+      ...(typeof options?.initialCurrent === "number" ? { initialCurrent: options.initialCurrent } : {}),
+      ...(options?.skipInitialScroll ? { skipInitialScroll: true } : {}),
+    } satisfies Meta),
+  );
+}
+
+/** Synchronously positions the active inline diff hunk when the editor becomes visible. */
+export function ensureRecentDiffScrolled(view: EditorView, skipInitialScroll = false): boolean {
+  const cur = recentDiffKey.getState(view.state);
+  if (!cur || cur.baseline === null || !cur.ready || cur.hunks.length === 0) return false;
+  pendingScroll.delete(view);
+  if (skipInitialScroll) return true;
+  return scrollRecentDiffTargetIntoView(view.dom, false);
 }
 
 /** Steps to the previous (`-1`), current (`0`), or next (`1`) inline diff hunk and scrolls it into view. */

@@ -1,11 +1,12 @@
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
-import { markdownToPageDoc, pageDiffSchema, pageDocBlocks, pageSchema } from "@xmatrix/protocol/page-document";
+import { markdownToPageDoc, pageDiffSchema, pageDocBlocks, pageSchema, type PageDocHunk } from "@xmatrix/protocol/page-document";
 import { DOMSerializer, type Node as DocNode, type Schema } from "prosemirror-model";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
 import { pageMediaElement, type PageMediaUrl } from "./page-media";
 import { drawPageReferences, type PageReferenceTargets } from "./page-reference-chips";
 import { markShortCells } from "./page-table-cells";
 import { highlightDrawnCode } from "./page-code-highlight";
+import { serializeRecentDiffDocument } from "./page-recent-diff";
 
 /**
  * Markdown drawn as the live editor draws a page (pages-live-document.md §4):
@@ -46,9 +47,15 @@ function draw(
   target: HTMLElement,
   references?: PageReferenceTargets,
   mediaUrl?: PageMediaUrl,
-  options?: { readonly deferCodeHighlight?: boolean },
+  options?: {
+    readonly deferCodeHighlight?: boolean;
+    readonly recentDiff?: { readonly hunks: readonly PageDocHunk[]; readonly current: number };
+  },
 ) {
-  target.replaceChildren(by.serializeFragment(doc.content, { document: target.ownerDocument }));
+  const fragment = options?.recentDiff && options.recentDiff.hunks.length > 0
+    ? serializeRecentDiffDocument(doc, options.recentDiff.hunks, options.recentDiff.current, by, target.ownerDocument)
+    : by.serializeFragment(doc.content, { document: target.ownerDocument });
+  target.replaceChildren(fragment);
   // An empty line holds a line's height in the editor, which gives it a trailing break.
   for (const block of target.querySelectorAll("p, h1, h2, h3, h4, h5, h6")) {
     if (!block.firstChild) block.append(Object.assign(target.ownerDocument.createElement("br"),
@@ -86,16 +93,23 @@ export function renderPageDocument(
   target: HTMLElement,
   references?: PageReferenceTargets,
   mediaUrl?: PageMediaUrl,
-  options?: { readonly deferCodeHighlight?: boolean; readonly parsedDoc?: DocNode | null },
+  options?: {
+    readonly deferCodeHighlight?: boolean;
+    readonly parsedDoc?: DocNode | null;
+    readonly recentDiff?: { readonly hunks: readonly PageDocHunk[]; readonly current: number };
+  },
 ): Map<string, Element> {
   const doc = options?.parsedDoc ?? markdownToPageDoc(markdown);
   draw(doc, serializer, target, references, mediaUrl, options);
-  // The document's top-level nodes are the target's children, in order.
+  // The document's top-level nodes are the target's children, in order (ignoring injected removed-block diff widgets).
+  const docChildren = options?.recentDiff?.hunks.length
+    ? Array.from(target.children).filter((child) => !child.classList.contains("page-diff-removed"))
+    : target.children;
   const childAt = new Map<number, number>();
   doc.forEach((_node, offset, index) => childAt.set(offset, index));
   const headings = new Map<string, Element>();
   for (const block of pageDocBlocks(doc)) {
-    const heading = target.children[childAt.get(block.pos) ?? -1];
+    const heading = docChildren[childAt.get(block.pos) ?? -1];
     if (heading) headings.set(block.id, heading);
   }
   return headings;

@@ -4,7 +4,7 @@ import { LazyFactorySlot, WarmSessionLruPool } from "./warm-session-lru-pool";
 
 const DEFAULT_MAX_PARKED_DOCUMENTS = 6;
 const DEFAULT_IDLE_TTL_MS = 120_000;
-const MAX_PARSED_PREVIEW_DOCS = 8;
+const MAX_PARSED_PREVIEW_DOCS = 32;
 
 export interface DocumentSessionUser {
   readonly id?: string;

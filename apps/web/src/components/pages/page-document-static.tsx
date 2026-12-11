@@ -1,11 +1,18 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { renderPageDocument } from "./page-document-render";
 import { positionPageFocusElement, resolvePageFocusElement, type PageFocusTarget } from "./page-focus-target";
 import type { PageMediaUrl } from "./page-media";
+import { computeRecentDiffHunks, stepRecentDiffIndex } from "./page-recent-changes-model";
+import {
+  scrollRecentDiffTargetIntoView,
+  updateStaticRecentDiffCurrent,
+  type RecentDiffControl,
+  type RecentDiffReport,
+} from "./page-recent-diff";
 import type { PageReferenceTargets } from "./page-reference-chips";
 
 /**
@@ -28,6 +35,10 @@ export function PageDocumentStatic({
   onClickProse,
   focusTarget = null,
   onFocusApplied,
+  recentDiffBaseline = null,
+  onRecentDiff,
+  onRecentDiffScrolled,
+  recentDiffControl,
 }: {
   body: string;
   testId?: string;
@@ -40,6 +51,11 @@ export function PageDocumentStatic({
   /** Section/line focus target positioned synchronously before first paint. */
   focusTarget?: PageFocusTarget | null;
   onFocusApplied?: (seq: number) => void;
+  /** Baseline markdown body to overlay inline diffs on Frame 1 before Yjs finishes syncing. */
+  recentDiffBaseline?: string | null;
+  onRecentDiff?: (report: RecentDiffReport) => void;
+  onRecentDiffScrolled?: (info: { readonly baseline: string; readonly current: number }) => void;
+  recentDiffControl?: MutableRefObject<RecentDiffControl | null>;
 }) {
   const host = useRef<HTMLDivElement | null>(null);
   const documentSessionPool = useDocumentSessionPool();
@@ -49,17 +65,72 @@ export function PageDocumentStatic({
   anchorsChange.current = onAnchorOffsets;
   const focusAppliedRef = useRef(onFocusApplied);
   focusAppliedRef.current = onFocusApplied;
+  const recentDiffReportRef = useRef(onRecentDiff);
+  recentDiffReportRef.current = onRecentDiff;
+  const recentDiffScrolledRef = useRef(onRecentDiffScrolled);
+  recentDiffScrolledRef.current = onRecentDiffScrolled;
+  const diffStateRef = useRef<{
+    baseline: string | null;
+    count: number;
+    current: number;
+    scrolledBaseline: string | null;
+  }>({ baseline: null, count: 0, current: 0, scrolledBaseline: null });
+
   useLayoutEffect(() => {
     const target = host.current;
     if (!target) return;
-    const parsedDoc = documentSessionPool
-      ? documentSessionPool.pool.getOrParseDoc(body, markdownToPageDoc)
-      : null;
+    const parseDoc = (source: string) =>
+      documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source);
+    const parsedDoc = parseDoc(body);
+
+    let recentDiff: { readonly hunks: ReturnType<typeof computeRecentDiffHunks>["hunks"]; readonly current: number } | undefined;
+    if (recentDiffBaseline !== null) {
+      const baseDoc = parseDoc(recentDiffBaseline);
+      const computed = computeRecentDiffHunks(parsedDoc, baseDoc, recentDiffBaseline);
+      const sameBaseline = diffStateRef.current.baseline === recentDiffBaseline;
+      const nextCurrent = computed.hunks.length > 0
+        ? sameBaseline
+          ? Math.min(diffStateRef.current.current, computed.hunks.length - 1)
+          : 0
+        : 0;
+      diffStateRef.current = {
+        baseline: recentDiffBaseline,
+        count: computed.hunks.length,
+        current: nextCurrent,
+        scrolledBaseline: sameBaseline ? diffStateRef.current.scrolledBaseline : null,
+      };
+      if (computed.hunks.length > 0) {
+        recentDiff = { hunks: computed.hunks, current: nextCurrent };
+      }
+      recentDiffReportRef.current?.({
+        count: computed.hunks.length,
+        current: nextCurrent,
+        ready: computed.ready,
+      });
+    } else if (diffStateRef.current.baseline !== null) {
+      diffStateRef.current = { baseline: null, count: 0, current: 0, scrolledBaseline: null };
+      recentDiffReportRef.current?.({ count: 0, current: 0, ready: false });
+    }
+
     const headings = renderPageDocument(body, target, references, mediaUrl, {
       deferCodeHighlight: true,
       parsedDoc,
+      ...(recentDiff ? { recentDiff } : {}),
     });
     headingsRef.current = headings;
+
+    if (
+      recentDiffBaseline !== null
+      && recentDiff
+      && recentDiff.hunks.length > 0
+      && diffStateRef.current.scrolledBaseline !== recentDiffBaseline
+    ) {
+      if (scrollRecentDiffTargetIntoView(target, false)) {
+        diffStateRef.current.scrolledBaseline = recentDiffBaseline;
+        recentDiffScrolledRef.current?.({ baseline: recentDiffBaseline, current: recentDiff.current });
+      }
+    }
+
     let last = "";
     const measure = () => {
       if (!anchorsChange.current) return;
@@ -76,7 +147,28 @@ export function PageDocumentStatic({
     const observer = new ResizeObserver(measure);
     observer.observe(target);
     return () => observer.disconnect();
-  }, [body, documentSessionPool, references, mediaUrl]);
+  }, [body, documentSessionPool, references, mediaUrl, recentDiffBaseline]);
+
+  useEffect(() => {
+    if (!recentDiffControl) return;
+    const handle: RecentDiffControl = {
+      step: (by) => {
+        const target = host.current;
+        const cur = diffStateRef.current;
+        if (!target || cur.baseline === null || cur.count <= 0) return;
+        const next = stepRecentDiffIndex(cur.current, by, cur.count);
+        updateStaticRecentDiffCurrent(target, cur.current, next);
+        cur.current = next;
+        scrollRecentDiffTargetIntoView(target, true);
+        recentDiffReportRef.current?.({ count: cur.count, current: next, ready: true });
+        recentDiffScrolledRef.current?.({ baseline: cur.baseline, current: next });
+      },
+    };
+    recentDiffControl.current = handle;
+    return () => {
+      if (recentDiffControl.current === handle) recentDiffControl.current = null;
+    };
+  }, [recentDiffControl]);
 
   useLayoutEffect(() => {
     const target = host.current;
