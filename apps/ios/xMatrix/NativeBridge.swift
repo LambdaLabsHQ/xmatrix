@@ -2,22 +2,27 @@ import UIKit
 import UserNotifications
 import WebKit
 
+@MainActor
 final class NativeBridge: NSObject, WKScriptMessageHandler {
+    private struct MainActorPayloadBox: @unchecked Sendable {
+        let value: [String: Any]?
+    }
+
     weak var webView: WKWebView?
     private let subscriptions = AppleSubscriptions()
-    @MainActor private var signInFlow: AppSignIn?
+    private var signInFlow: AppSignIn?
     private var lastBadgeCount: Int?
     var onMobileTabStateChanged: ((MobileTabState) -> Void)?
     var onOpenURL: ((URL) -> Void)?
-    private static let notificationURLKey = "xmatrix.url"
-    private static let notificationChannelIDKey = "xmatrix.channelId"
-    private static let pushedChannelIDKey = "channelId"
+    nonisolated private static let notificationURLKey = "xmatrix.url"
+    nonisolated private static let notificationChannelIDKey = "xmatrix.channelId"
+    nonisolated private static let pushedChannelIDKey = "channelId"
 
-    static var appVersion: String {
+    nonisolated static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
     }
 
-    private static func jsQuoted(_ value: String) -> String {
+    nonisolated private static func jsQuoted(_ value: String) -> String {
         let escaped = value
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -26,7 +31,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         return "\"\(escaped)\""
     }
 
-    static var injectionScript: String {
+    nonisolated static var injectionScript: String {
         let quotedVersion = jsQuoted(appVersion)
         return """
     (() => {
@@ -153,13 +158,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         }
 
         let id = body["id"] as? String
-        let payload = body["payload"] as? [String: Any]
+        let payloadBox = MainActorPayloadBox(value: body["payload"] as? [String: Any])
         if id == nil {
             guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" else {
                 return
             }
             Task { @MainActor in
-                _ = try? await handle(method: method, payload: payload)
+                _ = try? await handle(method: method, payload: payloadBox.value)
             }
             return
         }
@@ -167,7 +172,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         Task { @MainActor in
             do {
-                let result = try await handle(method: method, payload: payload)
+                let result = try await handle(method: method, payload: payloadBox.value)
                 resolve(id: requestId, ok: true, value: result)
             } catch {
                 resolve(id: requestId, ok: false, value: Self.failurePayload(error))
@@ -175,7 +180,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    static func failurePayload(_ error: Error) -> Any {
+    nonisolated static func failurePayload(_ error: Error) -> Any {
         if AppleSubscriptions.isCancellation(error) || AppSignIn.isCancellation(error) {
             return ["name": "AbortError", "message": "The operation was cancelled."]
         }
@@ -425,7 +430,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         return entries.map { $0.dictionary() }
     }
 
-    private static func readClipboardImagesSync() -> [ClipboardImageEntry] {
+    nonisolated private static func readClipboardImagesSync() -> [ClipboardImageEntry] {
         let pasteboard = UIPasteboard.general
         let preferredTypes: [(type: String, mimeType: String, fileExtension: String)] = [
             ("public.png", "image/png", "png"),
@@ -456,7 +461,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         return images
     }
 
-    private static func clipboardImageEntry(data: Data, mimeType: String, fileExtension: String) -> ClipboardImageEntry {
+    nonisolated private static func clipboardImageEntry(data: Data, mimeType: String, fileExtension: String) -> ClipboardImageEntry {
         ClipboardImageEntry(
             name: "pasted-image.\(fileExtension)",
             mimeType: mimeType,
@@ -497,7 +502,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private static func normalizedNotificationURL(_ value: String?, channelId: String?) -> URL? {
+    nonisolated private static func normalizedNotificationURL(_ value: String?, channelId: String?) -> URL? {
         if let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
             if let absoluteURL = URL(string: value), absoluteURL.scheme != nil {
                 if absoluteURL.scheme == AppConfiguration.appScheme || AppConfiguration.isTrustedNavigation(absoluteURL) {
@@ -528,7 +533,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
     /// Resolves a push/local notification payload to an in-app URL when it targets
     /// xMatrix directly, or nil if it should be opened externally or has no route.
-    static func notificationDestination(from userInfo: [AnyHashable: Any]) -> URL? {
+    nonisolated static func notificationDestination(from userInfo: [AnyHashable: Any]) -> URL? {
         guard
             let url = (userInfo[Self.notificationURLKey] as? String).flatMap({ URL(string: $0) })
                 ?? Self.normalizedNotificationURL(nil, channelId: userInfo[Self.pushedChannelIDKey] as? String)

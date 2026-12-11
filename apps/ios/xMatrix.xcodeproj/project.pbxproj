@@ -73,7 +73,7 @@
                 IPHONEOS_DEPLOYMENT_TARGET = 18.0;
                 PRODUCT_BUNDLE_IDENTIFIER = sh.xmatrix.app.tests;
                 PRODUCT_NAME = "$(TARGET_NAME)";
-                SWIFT_VERSION = 5.0;
+                SWIFT_VERSION = 6.0;
                 TARGETED_DEVICE_FAMILY = "1,2";
                 TEST_HOST = "$(BUILT_PRODUCTS_DIR)/xMatrix.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/xMatrix";
             };
@@ -88,7 +88,7 @@
                 IPHONEOS_DEPLOYMENT_TARGET = 18.0;
                 PRODUCT_BUNDLE_IDENTIFIER = sh.xmatrix.app.tests;
                 PRODUCT_NAME = "$(TARGET_NAME)";
-                SWIFT_VERSION = 5.0;
+                SWIFT_VERSION = 6.0;
                 TARGETED_DEVICE_FAMILY = "1,2";
                 TEST_HOST = "$(BUILT_PRODUCTS_DIR)/xMatrix.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/xMatrix";
             };
@@ -400,7 +400,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = sh.xmatrix.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				XMATRIX_WEB_URL = "https://xmatrix.sh/app";
 			};
@@ -427,7 +427,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = sh.xmatrix.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				XMATRIX_WEB_URL = "https://xmatrix.sh/app";
 			};
