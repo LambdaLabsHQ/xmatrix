@@ -2988,7 +2988,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
           detailsOpen={channelDetailsOpen}
           showVoice={!isMobileViewport && placement === "main"}
-          onRunSpaceDream={placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+          onRunSpaceDream={!isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
           dreamTriggering={dreamTriggering}
           actions={placement === "beside-page" ? (
             <>
@@ -3539,7 +3539,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onOpenChannelDetails={openMobileDetailsOverlay}
               onSelectSpace={selectSpace}
               showVoice={isMobileViewport}
-              onRunSpaceDream={selectedChannel && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+              onRunSpaceDream={isMobileViewport && selectedChannel && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
               dreamTriggering={dreamTriggering}
               searching={workspaceSearchOpen}
               companion={companionBar}

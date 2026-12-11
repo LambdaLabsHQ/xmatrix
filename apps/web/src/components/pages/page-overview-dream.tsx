@@ -91,30 +91,60 @@ export function MemoryDreamHeaderButton({
 export function DreamFlowRunButton({
   channel,
   triggering = false,
-  compact = false,
+  variant = "header",
   onRun,
 }: {
   channel: ChannelSnapshot;
   triggering?: boolean;
-  compact?: boolean;
+  variant?: "header" | "mobile-topbar";
   onRun: () => void;
 }) {
   const working = useRealtimeChannelValue(channel, selectDreamChannelWorking);
   const running = triggering || working;
   const label = running ? "Memory Dream running" : "Run Memory Dream now";
 
+  if (variant === "mobile-topbar") {
+    return (
+      <button
+        type="button"
+        data-testid="dream-flow-run-button"
+        data-running={running ? "true" : "false"}
+        disabled={running}
+        title={label}
+        aria-label={label}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onRun();
+        }}
+        className={cn(
+          "app-mobile-dream-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:pointer-events-none md:hidden",
+          running
+            ? "[--mobile-bar-btn-bg:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,var(--app-panel-paper,oklch(0.976_0.005_85)))] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-foreground"
+            : "text-muted-foreground hover:bg-card/10 hover:text-foreground",
+        )}
+      >
+        {running ? (
+          <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+        ) : (
+          <Sparkles className="size-4 shrink-0" aria-hidden="true" />
+        )}
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
       data-testid="dream-flow-run-button"
+      data-running={running ? "true" : "false"}
       disabled={running}
       title={label}
       aria-label={label}
       onClick={onRun}
       className={cn(
         actionClass({ variant: "primary", size: "sm" }),
-        compact ? "h-7 gap-1 px-2.5 text-[12px]" : "h-7.5 gap-1.5 px-2.5 text-[12.5px]",
-        "shrink-0",
+        "h-7.5 shrink-0 gap-1.5 px-2.5 text-[12.5px]",
       )}
     >
       {running ? (
