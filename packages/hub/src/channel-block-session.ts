@@ -2741,6 +2741,8 @@ export class ChannelBlockSession {
   private readonly pendingRevokedAnchorCandidates = new Map<string, DecodedRecoveryAnchorCandidate>();
   /** Out-of-order Yjs updates carrying deletions or recovery anchors deferred until prerequisite clocks arrive so Yjs deleteSets never blank the live doc prematurely (#195). */
   private readonly pendingOutOfOrderUpdates: Array<{ readonly update: Uint8Array; readonly clientId: string }> = [];
+  /** Clients whose out-of-order update hit defensive byte/slot caps and must be prompted with `SyncStep1` to resync losslessly (#214). */
+  private readonly pendingOutOfOrderResyncClients = new Set<string>();
   private loading: Promise<void> | null = null;
   private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
   private persisting: Promise<void> | null = null;
@@ -2910,6 +2912,7 @@ export class ChannelBlockSession {
             }
           }
           this.pendingOutOfOrderUpdates.length = 0;
+          this.pendingOutOfOrderResyncClients.clear();
           if (Array.isArray(persisted.pendingOutOfOrderUpdates)) {
             for (const raw of persisted.pendingOutOfOrderUpdates) {
               if (raw && typeof raw.clientId === "string" && Array.isArray(raw.update) && raw.update.length > 0) {
@@ -2937,6 +2940,7 @@ export class ChannelBlockSession {
           this.revokedYjsRecoveryOpIds.clear();
           this.pendingRevokedAnchorCandidates.clear();
           this.pendingOutOfOrderUpdates.length = 0;
+          this.pendingOutOfOrderResyncClients.clear();
         }
 
         this.attachDocListeners(doc);
@@ -2980,10 +2984,19 @@ export class ChannelBlockSession {
     this.revokedYjsRecoveryOpIds.clear();
     this.pendingRevokedAnchorCandidates.clear();
     this.pendingOutOfOrderUpdates.length = 0;
+    this.pendingOutOfOrderResyncClients.clear();
     this.attachDocListeners(doc);
     this.doc = doc;
     this.fragment = fragment;
     this.awareness = awareness;
+  }
+
+  private sendYjsSyncStep1(connectionId: string): void {
+    if (!this.doc || !this.clients.has(connectionId)) return;
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeSyncStep1(encoder, this.doc);
+    this.ports.send(connectionId, encoding.toUint8Array(encoder));
   }
 
   private broadcastYjsUpdate(update: Uint8Array, except?: string): void {
@@ -3699,20 +3712,48 @@ export class ChannelBlockSession {
       readonly clientId: string;
       readonly preSyncOverride: PreSyncFragmentSnapshot | null;
     } | null = null;
+    let pendingOutOfOrderMutated = false;
     if (shouldDeferOutOfOrder && rawFrameUpdate && beforeStateVector) {
       const copy = new Uint8Array(rawFrameUpdate);
       const duplicate = this.pendingOutOfOrderUpdates.some(
         (q) => q.update.byteLength === copy.byteLength && q.update.every((b, idx) => b === copy[idx]),
       );
-      if (!duplicate && this.pendingOutOfOrderUpdates.length < 64) {
-        this.pendingOutOfOrderUpdates.push({ update: copy, clientId: client.id });
+      if (!duplicate) {
+        const MAX_PENDING_OOO_SLOTS = 64;
+        const MAX_PENDING_OOO_BYTES = 1024 * 1024;
+        const totalBytes = this.pendingOutOfOrderUpdates.reduce((sum, q) => sum + q.update.byteLength, 0);
+        const existingIdx = this.pendingOutOfOrderUpdates.findIndex((q) => q.clientId === client.id);
+        if (existingIdx !== -1) {
+          // #214: Compact same-client out-of-order updates in place via `Y.mergeUpdates` so bursts
+          // (e.g. 65+ frames behind one delayed prerequisite) occupy ONE slot with zero silent drops!
+          const existing = this.pendingOutOfOrderUpdates[existingIdx]!;
+          const merged = Y.mergeUpdates([existing.update, copy]);
+          if (totalBytes - existing.update.byteLength + merged.byteLength <= MAX_PENDING_OOO_BYTES) {
+            this.pendingOutOfOrderUpdates[existingIdx] = { update: merged, clientId: client.id };
+            pendingOutOfOrderMutated = true;
+          } else {
+            this.pendingOutOfOrderResyncClients.add(client.id);
+            this.sendYjsSyncStep1(client.id);
+          }
+        } else if (
+          this.pendingOutOfOrderUpdates.length < MAX_PENDING_OOO_SLOTS
+          && totalBytes + copy.byteLength <= MAX_PENDING_OOO_BYTES
+        ) {
+          this.pendingOutOfOrderUpdates.push({ update: copy, clientId: client.id });
+          pendingOutOfOrderMutated = true;
+        } else {
+          // Fail-closed resync (#214): never silently discard an edit if defensive caps are hit.
+          this.pendingOutOfOrderResyncClients.add(client.id);
+          this.sendYjsSyncStep1(client.id);
+        }
       }
-      // #199 + #210: Extract the maximal ready subset of `pendingOutOfOrderUpdates` via fixpoint
-      // pruning so a complete subset (e.g. Window B's `Frame 1+Skip+Frame 3` + `Frame 2`) unlocks
-      // immediately even when another window (e.g. Window C) still has an unrelated missing frame!
-      if (this.pendingOutOfOrderUpdates.length >= 2 && this.fragment) {
+      // #199 + #210 + #214: Extract the maximal ready subset of `pendingOutOfOrderUpdates` via
+      // fixpoint pruning (length >= 1, since same-client compaction can complete a single slot!)
+      // so ready updates unlock immediately even while other windows stay incomplete.
+      if (this.pendingOutOfOrderUpdates.length > 0 && this.fragment) {
         const readySubset = extractUnlockablePendingSubset(this.pendingOutOfOrderUpdates, beforeStateVector);
         if (readySubset.length > 0) {
+          pendingOutOfOrderMutated = true;
           const combined = readySubset.length === 1
             ? readySubset[0]!.update
             : Y.mergeUpdates(readySubset.map((q) => q.update));
@@ -3725,6 +3766,7 @@ export class ChannelBlockSession {
         if (
           this.pendingRevokedAnchorCandidates.size !== pendingCandidatesSizeBefore
           || this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore
+          || pendingOutOfOrderMutated
         ) {
           return this.persistSnapshot();
         }
@@ -3788,7 +3830,8 @@ export class ChannelBlockSession {
             if (!ready) break;
             drainedOutOfOrderAny = true;
             progressed = true;
-            const queuedPreSync = capturePreSyncFragmentSnapshot(this.fragment);
+            const queuedPreSync = this.buildMergedPendingPreSyncSnapshot(doc, this.fragment, ready.update)
+              ?? capturePreSyncFragmentSnapshot(this.fragment);
             const queuedDeletedIds = decodeUpdateDeletedIds(ready.update);
             Y.applyUpdate(doc, ready.update, ready.clientId);
             if (this.processNewlyIntegratedRevokedAnchors(doc, this.fragment, queuedPreSync, currentSV, queuedDeletedIds)) {
@@ -3811,6 +3854,13 @@ export class ChannelBlockSession {
               excisedAny = true;
             }
           }
+        }
+      }
+      if (this.pendingOutOfOrderResyncClients.size > 0 && (drainedOutOfOrderAny || this.pendingOutOfOrderUpdates.length === 0)) {
+        const toResync = [...this.pendingOutOfOrderResyncClients];
+        this.pendingOutOfOrderResyncClients.clear();
+        for (const connId of toResync) {
+          this.sendYjsSyncStep1(connId);
         }
       }
     } finally {
@@ -4503,6 +4553,7 @@ export class ChannelBlockSession {
     this.revokedYjsRecoveryOpIds.clear();
     this.pendingRevokedAnchorCandidates.clear();
     this.pendingOutOfOrderUpdates.length = 0;
+    this.pendingOutOfOrderResyncClients.clear();
     this.bufferedBroadcastUpdates = null;
     this.loading = null;
   }

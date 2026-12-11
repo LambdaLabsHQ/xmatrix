@@ -3851,6 +3851,60 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     assert.equal(tombstones199.length, 0);
     assert.equal(commits199.length, 2);
     assert.equal(commits199[1].body, "abc!?\n\nCZ");
+    // #214: Out-of-order burst exceeding 64 frames (1 delayed prerequisite + 65 subsequent edits
+    // ending with 'Z') MUST compact per-client losslessly with zero dropped chars!
+    const h214 = createHarness({
+      initialBody: "abc",
+      initialVersion: 1,
+      onCommit: async (input) => {
+        commits199.push(input);
+        return { entityVersion: 1 + commits199.length, editedAt: "2026-12-11T09:22:00.000Z", body: input.body };
+      },
+    });
+    const win214A = makeYjsPeer("c-214-a", { id: "u-daniel", label: "Daniel" });
+    const win214B = makeYjsPeer("c-214-b", { id: "u-daniel", label: "Daniel" });
+    try {
+      await h214.join(win214A);
+      await h214.join(win214B);
+      const b214Updates = [];
+      const onB214 = (u, origin) => {
+        if (origin === "local") b214Updates.push(new Uint8Array(u));
+      };
+      win214B.doc.on("update", onB214);
+      try {
+        // Prerequisite frame 0 (`0`), followed by 65 edits (`64` dots + trailing `Z`, plus a delete on frame 1 so deferral activates):
+        win214B.doc.transact(() => win214B.fragment.get(0).get(0).insert(3, "0"), "local");
+        win214B.doc.transact(() => {
+          const t = win214B.fragment.get(0).get(0);
+          t.delete(3, 1);
+          t.insert(3, "!");
+        }, "local");
+        for (let i = 0; i < 63; i += 1) {
+          win214B.doc.transact(() => win214B.fragment.get(0).get(0).insert(win214B.fragment.get(0).get(0).length, "."), "local");
+        }
+        win214B.doc.transact(() => win214B.fragment.get(0).get(0).insert(win214B.fragment.get(0).get(0).length, "Z"), "local");
+      } finally {
+        win214B.doc.off("update", onB214);
+      }
+      assert.equal(b214Updates.length, 66);
+      // Deliver all 65 subsequent frames BEFORE prerequisite frame 0:
+      for (let i = 1; i < b214Updates.length; i += 1) {
+        await h214.session.receive(win214B.id, encodeUpdateFrame(b214Updates[i]));
+      }
+      assert.equal(h214.persisted?.pendingOutOfOrderUpdates?.length, 1, "65 same-client out-of-order frames must compact into 1 slot (#214)");
+      // Now deliver prerequisite frame 0 -> ALL 65 frames including trailing 'Z' must unlock and converge!
+      await h214.session.receive(win214B.id, encodeUpdateFrame(b214Updates[0]));
+      const expected214 = `abc!${".".repeat(63)}Z`;
+      assert.equal(h214.session.currentMarkdown(), expected214, "Hub MUST preserve trailing 'Z' on frame 65 (#214)");
+      assert.equal(win214A.fragment.get(0)?.get(0)?.toString(), expected214, "Window A MUST receive trailing 'Z' (#214)");
+      assert.equal(win214B.fragment.get(0)?.get(0)?.toString(), expected214, "Window B MUST match 'Z' (#214)");
+      await h214.session.disconnect(win214A.id);
+      await h214.session.disconnect(win214B.id);
+      assert.equal(commits199[commits199.length - 1].body, expected214, "authoritative commit MUST preserve trailing 'Z' (#214)");
+    } finally {
+      win214A.destroy();
+      win214B.destroy();
+    }
   } finally {
     win199A.destroy();
     win199B.destroy();
