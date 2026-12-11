@@ -2299,6 +2299,16 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     await h10.session.receive(win10A.id, win10A.mutate((doc) => {
       doc.getMap("xmatrix_recovery_ops").set("orph-ooo", { revoked: true });
     }));
+    // #143: Record Window A's document text after EVERY SINGLE Yjs frame received from server!
+    const winAObservedFrames = [];
+    const origWinAReceive = win10A.receiveFromServer.bind(win10A);
+    win10A.receiveFromServer = (bytes) => {
+      origWinAReceive(bytes);
+      const dec = decoding.createDecoder(bytes);
+      if (decoding.readVarUint(dec) === CHANNEL_BLOCK_YJS_MSG_SYNC) {
+        winAObservedFrames.push(win10A.fragment.get(0).get(0).toString());
+      }
+    };
     // Out-of-order delivery: Update 2 arrives BEFORE Update 1 (queued in Yjs pendingStructs):
     await h10.session.receive(win10B.id, oooRevokedRecoveryFrame);
     // Now Update 1 arrives, unlocking BOTH updates at once:
@@ -2307,6 +2317,20 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       h10.session.currentMarkdown(),
       "abc!",
       "out-of-order unlocked recovery op MUST excise revoked '字' while keeping normal '!' (#137)",
+    );
+    assert.ok(
+      winAObservedFrames.every((text) => !text.includes("字")),
+      `sibling Window A MUST NEVER observe transient revoked '字' on any frame (#143), saw: ${JSON.stringify(winAObservedFrames)}`,
+    );
+    assert.equal(
+      winAObservedFrames[winAObservedFrames.length - 1],
+      "abc!",
+      "sibling Window A must converge directly to 'abc!'",
+    );
+    assert.equal(
+      win10B.fragment.get(0).get(0).toString(),
+      "abc!",
+      "initiating Window B must also receive the compensating excision update and converge to 'abc!' (#143)",
     );
     await h10.session.flush({ notifyAgents: true, reason: "idle" });
     await h10.session.disconnect(win10A.id);

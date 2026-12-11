@@ -533,6 +533,8 @@ export class ChannelBlockSession {
   private persistPending = false;
   private onUpdateHandler: ((update: Uint8Array, origin: unknown) => void) | null = null;
   private onRecoveryOpsMapChangeHandler: ((event: Y.YMapEvent<unknown>) => void) | null = null;
+  /** Synchronous buffer used during `handleSyncFrame` so revoked text is excised BEFORE any sibling window receives a Yjs update (#143). */
+  private bufferedBroadcastUpdates: Array<{ readonly update: Uint8Array; readonly origin: unknown }> | null = null;
 
   constructor(private readonly ports: ChannelBlockSessionPorts) {}
 
@@ -742,14 +744,29 @@ export class ChannelBlockSession {
     this.awareness = awareness;
   }
 
+  private broadcastYjsUpdate(update: Uint8Array, except?: string): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(encoder, update);
+    this.ports.broadcast(encoding.toUint8Array(encoder), except);
+  }
+
+  private sendYjsUpdate(connectionId: string, update: Uint8Array): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(encoder, update);
+    this.ports.send(connectionId, encoding.toUint8Array(encoder));
+  }
+
   private attachDocListeners(doc: Y.Doc): void {
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === ORIGIN_HYDRATE) return;
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
-      syncProtocol.writeUpdate(encoder, update);
+      if (this.bufferedBroadcastUpdates !== null) {
+        this.bufferedBroadcastUpdates.push({ update, origin });
+        return;
+      }
       const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
-      this.ports.broadcast(encoding.toUint8Array(encoder), except);
+      this.broadcastYjsUpdate(update, except);
     };
     const recoveryOpsMap = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
     const onRecoveryOpsMapChange = (event: Y.YMapEvent<unknown>) => {
@@ -1292,54 +1309,95 @@ export class ChannelBlockSession {
     for (const candidate of frameCandidates) {
       this.pendingRevokedAnchorCandidates.set(candidate.idKey, candidate);
     }
-    syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
-    if (encoding.length(replyEncoder) > 1) {
-      this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
+    const bufferForRevocationFilter =
+      isWriteUpdate
+      && (this.revokedYjsRecoveryOpIds.size > 0 || this.pendingRevokedAnchorCandidates.size > 0);
+    const capturedUpdates: Array<{ readonly update: Uint8Array; readonly origin: unknown }> = [];
+    if (bufferForRevocationFilter) {
+      this.bufferedBroadcastUpdates = capturedUpdates;
     }
+    let excisedAny = false;
+    try {
+      syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
+      if (encoding.length(replyEncoder) > 1) {
+        this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
+      }
 
-    // #134-1 + #137: Inspect ALL candidates that actually became integrated into `doc`
-    // during this step (whether from this frame OR unlocked out-of-order from `pendingStructs`).
-    // Any un-integrated candidate stays queued until its prerequisite arrives.
-    if (this.pendingRevokedAnchorCandidates.size > 0 && this.fragment) {
-      const svAfter = Y.decodeStateVector(Y.encodeStateVector(doc));
-      const newlyIntegrated: DecodedRecoveryAnchorCandidate[] = [];
-      for (const [idKey, candidate] of this.pendingRevokedAnchorCandidates.entries()) {
-        if ((svAfter.get(candidate.client) ?? 0) > candidate.clock) {
-          newlyIntegrated.push(candidate);
-          this.pendingRevokedAnchorCandidates.delete(idKey);
+      // #134-1 + #137 + #143: Inspect ALL candidates that actually became integrated into `doc`
+      // during this step (whether from this frame OR unlocked out-of-order from `pendingStructs`),
+      // and excise any revoked recovery-op text BEFORE broadcasting to sibling windows!
+      if (this.pendingRevokedAnchorCandidates.size > 0 && this.fragment) {
+        const svAfter = Y.decodeStateVector(Y.encodeStateVector(doc));
+        const newlyIntegrated: DecodedRecoveryAnchorCandidate[] = [];
+        for (const [idKey, candidate] of this.pendingRevokedAnchorCandidates.entries()) {
+          if ((svAfter.get(candidate.client) ?? 0) > candidate.clock) {
+            newlyIntegrated.push(candidate);
+            this.pendingRevokedAnchorCandidates.delete(idKey);
+          }
+        }
+        const incomingRevokedAnchors =
+          newlyIntegrated.length > 0 && this.revokedYjsRecoveryOpIds.size > 0
+            ? resolveIncomingRevokedAnchors(doc, newlyIntegrated, this.revokedYjsRecoveryOpIds)
+            : [];
+        if (incomingRevokedAnchors.length > 0) {
+          excisedAny = true;
+          const frag = this.fragment;
+          doc.transact(() => {
+            const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
+            for (const anchor of incomingRevokedAnchors) {
+              try {
+                const absStart = Y.createAbsolutePositionFromRelativePosition(
+                  Y.decodeRelativePosition(anchor.startBytes),
+                  doc,
+                );
+                const absEnd = Y.createAbsolutePositionFromRelativePosition(
+                  Y.decodeRelativePosition(anchor.endBytes),
+                  doc,
+                );
+                if (
+                  absStart
+                  && absEnd
+                  && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
+                ) {
+                  deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
+                }
+              } catch {
+                // Invalid relative anchor — still reinforce tombstone below.
+              }
+              map.set(anchor.opId, { revoked: true });
+            }
+          }, ORIGIN_EXTERNAL);
         }
       }
-      const incomingRevokedAnchors =
-        newlyIntegrated.length > 0 && this.revokedYjsRecoveryOpIds.size > 0
-          ? resolveIncomingRevokedAnchors(doc, newlyIntegrated, this.revokedYjsRecoveryOpIds)
-          : [];
-      if (incomingRevokedAnchors.length > 0) {
-        const frag = this.fragment;
-        doc.transact(() => {
-          const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
-          for (const anchor of incomingRevokedAnchors) {
-            try {
-              const absStart = Y.createAbsolutePositionFromRelativePosition(
-                Y.decodeRelativePosition(anchor.startBytes),
-                doc,
-              );
-              const absEnd = Y.createAbsolutePositionFromRelativePosition(
-                Y.decodeRelativePosition(anchor.endBytes),
-                doc,
-              );
-              if (
-                absStart
-                && absEnd
-                && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
-              ) {
-                deleteYjsRange(frag, absStart.type, absStart.index, absEnd.type, absEnd.index);
-              }
-            } catch {
-              // Invalid relative anchor — still reinforce tombstone below.
-            }
-            map.set(anchor.opId, { revoked: true });
-          }
-        }, ORIGIN_EXTERNAL);
+    } finally {
+      if (bufferForRevocationFilter) {
+        this.bufferedBroadcastUpdates = null;
+      }
+    }
+
+    if (capturedUpdates.length > 0) {
+      if (excisedAny) {
+        // Atomic broadcast (#143): sibling windows receive ONE merged update where the revoked
+        // text is ALREADY excised (never observing transient `a字bc!`), while the initiating
+        // client receives the compensating excision update to converge cleanly to `abc!`.
+        const mergedForSiblings = capturedUpdates.length === 1
+          ? capturedUpdates[0]!.update
+          : Y.mergeUpdates(capturedUpdates.map((item) => item.update));
+        this.broadcastYjsUpdate(mergedForSiblings, client.id);
+        const corrections = capturedUpdates
+          .filter((item) => item.origin === ORIGIN_EXTERNAL)
+          .map((item) => item.update);
+        if (corrections.length > 0) {
+          const correctionForInitiator = corrections.length === 1
+            ? corrections[0]!
+            : Y.mergeUpdates(corrections);
+          this.sendYjsUpdate(client.id, correctionForInitiator);
+        }
+      } else {
+        for (const item of capturedUpdates) {
+          const except = typeof item.origin === "string" && this.clients.has(item.origin) ? item.origin : undefined;
+          this.broadcastYjsUpdate(item.update, except);
+        }
       }
     }
 
@@ -1995,6 +2053,7 @@ export class ChannelBlockSession {
     this.pendingFlushRecoveryOps = null;
     this.revokedYjsRecoveryOpIds.clear();
     this.pendingRevokedAnchorCandidates.clear();
+    this.bufferedBroadcastUpdates = null;
     this.loading = null;
   }
 
