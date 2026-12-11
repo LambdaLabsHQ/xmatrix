@@ -420,7 +420,6 @@ export type { DingTalkPreparedPathCapability } from "./dingtalk-prepared-port.js
 export { PostgresAppleBillingRepository, type AppleAccountBinding, type AppleAssignedSeat, type AppleSeatGroupState } from "./apple-billing-control.js";
 export { PostgresGooglePlayBillingRepository, type GooglePlayAccountBinding, type GooglePlayEnvironment } from "./google-play-billing-control.js";
 export { PostgresCreditPackRepository, type CreditPackPayment } from "./credit-pack-control.js";
-export { PostgresPaidCallRepository, type PaidCallReceipt } from "./paid-call-control.js";
 export {
   PostgresPushDeviceRepository, PushDeviceError, type PushDevice, type PushPlatform,
 } from "./push-devices.js";

@@ -14,7 +14,6 @@ import { parseCloudflareLogins, serializeCloudflareLogins } from "./cloudflare-l
 import { composioConnectedAccount, composioConnectUrl, composioUserId } from "./composio";
 import { trimmedConnectorEnv } from "./connector-env";
 import { allowedStripeAuthorizeUrl, stripeAppSecretsReady, validateStripeGrant } from "./stripe-oauth";
-import { xOAuthFields } from "./x-oauth";
 
 /*
  * One-click OAuth for connectors (docs/design/connector-platform.md §3.2).
@@ -49,7 +48,7 @@ const GOOGLE_GRANTS: Record<string, { scope: string; name: string }> = {
  */
 export function grantFieldsForgottenOnDisconnect(providerId: string): Record<string, null> | undefined {
   const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find((candidate) => candidate.id === providerId);
-  if (!GOOGLE_GRANTS[providerId] && manifest?.oauth?.flow !== "composio" && providerId !== "x" &&
+  if (!GOOGLE_GRANTS[providerId] && manifest?.oauth?.flow !== "composio" &&
       manifest?.oauth?.flow !== "stripe-app") return undefined;
   return Object.fromEntries((manifest?.credentials ?? []).filter((field) => field.managed).map((field) => [field.id, null]));
 }
@@ -342,11 +341,6 @@ export async function exchangeOAuthGrant(client: OAuthClient, code: string, redi
     const account = validateStripeGrant(payload);
     return { fields: { ...oauthTokenFields(client, payload), stripeUserId: account },
       installation: { appClientId: client.clientId, installationId: account } };
-  }
-  if (client.manifest.id === "x") {
-    const claims = await oauthGrantState(client, state, redirectUri);
-    return { fields: await xOAuthFields(client, payload, String(claims.userId),
-      typeof claims.accountId === "string" ? claims.accountId : undefined, meter) };
   }
   if (GOOGLE_GRANTS[client.manifest.id]) validateGoogleGrant(client.manifest.id, payload, true, client.manifest.oauth.scopes);
   if (client.manifest.id === "bitbucket") validateBitbucketGrant(payload, true);
