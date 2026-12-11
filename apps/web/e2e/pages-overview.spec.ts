@@ -743,21 +743,22 @@ test.describe("on a phone", () => {
   });
 });
 
+const DREAM_CHANNEL = {
+  ...E2E_CHANNEL,
+  id: "channel-memory-dream",
+  name: "Memory Dream",
+  metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
+};
+
 test.describe("Memory Dream on desktop", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
   test("desktop opens the reusable Memory Dream Flow from the Memory sidebar header, triggers Dream now in the Flow header, and keeps Overview free of the buried dream block", async ({ page: browser }) => {
     await browser.setViewportSize({ width: 1440, height: 900 });
-  const dreamChannel = {
-    ...E2E_CHANNEL,
-    id: "channel-memory-dream",
-    name: "Memory Dream",
-    metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
-  };
-  await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, dreamChannel] });
-  await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
-    state: "running",
-    channelId: dreamChannel.id,
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, DREAM_CHANNEL] });
+    await fixtureJson(browser, "space-dream-run", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/dream\/run$/u, {
+      state: "running",
+      channelId: DREAM_CHANNEL.id,
     channelExists: true,
     activeAgentCount: 1,
     dream: {
@@ -852,21 +853,13 @@ test.describe("Memory Dream on desktop", () => {
   await expect(browser.getByTestId("pages-overview")).toBeVisible();
   await expect(browser.getByTestId("overview-dream")).toHaveCount(0);
   });
-});
 
-test("Memory Dream Rules popover uses flat PaperPopover paper style with zero glass blur, zero shadows, and an in-flow page picker", async ({ page: browser }) => {
-  await browser.setViewportSize({ width: 1440, height: 900 });
-  const dreamChannel = {
-    ...E2E_CHANNEL,
-    id: "channel-memory-dream",
-    name: "Memory Dream",
-    metadata: { createdBy: "space-dream", spaceDreamScope: "open" },
-  };
-  await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, dreamChannel] });
+  test("Memory Dream Rules popover uses flat PaperPopover paper style with zero glass blur, zero shadows, and an in-flow page picker", async ({ page: browser }) => {
+    await stubOverview(browser, { channels: [E2E_CHANNEL, waiting, DREAM_CHANNEL] });
 
-  const baseDreamResponse = {
-    state: "idle",
-    channelId: dreamChannel.id,
+    const baseDreamResponse = {
+      state: "idle",
+      channelId: DREAM_CHANNEL.id,
     channelExists: true,
     activeAgentCount: 0,
     dream: null,
@@ -952,4 +945,5 @@ test("Memory Dream Rules popover uses flat PaperPopover paper style with zero gl
   await expect.poll(async () => (await fixtureRequestBodies(browser, "space-dream-rules-put")).length).toBe(1);
   await expect(popover.getByTestId("dream-rules-open-page")).toBeVisible();
   await expect(popover.getByTestId("dream-rules-unlink")).toBeVisible();
+  });
 });
