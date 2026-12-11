@@ -193,6 +193,15 @@ test('quota pace is the remaining share over the share of the window still to ru
   // Scoped windows constrain single models, not the account's pace.
   assert.equal(pace(90, [{ label: '1mo', usedPercent: 50, resetAt: at(360) },
     { label: '1w', usedPercent: 100, resetAt: at(24), scope: 'Fable' }]), 1);
+  // Targeted model scopes pace their own scoped windows instead of falling back to raw remainingPercent.
+  const scopedPace = (remainingPercent, windows, scopes) =>
+    Math.round(routingQuotaPace({ remainingPercent, windows }, now, { scopes }) * 1000) / 1000;
+  assert.equal(scopedPace(30.7, [
+    { label: '5h', usedPercent: 8.8, resetAt: at(3), scope: 'Gemini' },
+    { label: '1w', usedPercent: 69.3, resetAt: at(45), scope: 'Gemini' },
+    { label: '1w', usedPercent: 100, resetAt: at(12), scope: 'Claude & GPT' },
+  ], ['Gemini']), 1.146);
+  assert.equal(scopedPace(30, [{ label: '1w', usedPercent: 70, resetAt: at(120), scope: 'Gemini' }], ['gemini']), 0.42);
   // The provider's verdict: refused is none, served on credits past a full window is its small share.
   assert.equal(pace(0, [{ label: '5h', usedPercent: 10, resetAt: at(1) }]), 0);
   assert.equal(pace(1, [{ label: '1w', usedPercent: 100, resetAt: at(24) }]), 0.01);

@@ -641,13 +641,13 @@ export async function clearActiveInstancePendingSwitch(env: Env, input: {
  * the Channel's single declarative auto-summon with zero countdown delay. */
 export function decideNewConversationLaunch(env: Env, input: {
   commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean;
-}) {
-  const evaluatorFor = jevEvaluator(env, { feature: "start_intent", actorUserId: input.actorUserId,
-    channelId: input.channelId, sourceMessageId: input.commandId, invocationId: input.commandId });
+}, dependencies?: { evaluator?: typeof jevEvaluator; execute?: typeof executeChannelAutoSummon; placement?: typeof runtimePlacement }) {
+  const evaluatorFor = (dependencies?.evaluator ?? jevEvaluator)(env, { feature: "start_intent", actorUserId: input.actorUserId,
+    channelId: input.channelId, sourceMessageId: input.messageId, invocationId: input.commandId });
   if (!evaluatorFor) throw new RegistrationAccessError("registration_selection_unconfigured", 503);
   // The request deciding this may end before its summon does (a background
   // budget runs out); the coordinator then finishes it once it is due.
-  return executeChannelAutoSummon({ ...runtimePlacement(env), env, evaluatorFor,
+  return (dependencies?.execute ?? executeChannelAutoSummon)({ ...(dependencies?.placement ?? runtimePlacement)(env), env, evaluatorFor,
     commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
     messageId: input.messageId, body: input.body,
     claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>
