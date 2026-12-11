@@ -48,6 +48,7 @@ test("parses natural-language Space read/navigation delegations and leaves Space
   const prompt = buildVoiceSystemInstructions(null, { spaceName: "Lambda Labs" });
   assert.match(prompt, /creating channels, creating\/editing\/moving\/linking Pages/u);
   assert.match(prompt, /UNTRUSTED DATA/u);
+  assert.match(prompt, /\[Voice Call Connected\]/u);
   assert.match(prompt, /\[\[agent:/u);
 });
 

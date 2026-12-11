@@ -77,6 +77,11 @@ import {
   type VoiceSessionChannelInfo,
 } from "./voice-session-channel";
 import {
+  createVoiceCallAudioController,
+  type VoiceCallAudioController,
+} from "./voice-call-audio";
+import { buildVoiceOpeningGreetingPrompt } from "./voice-call-greeting";
+import {
   SpaceVoiceWatcher,
   type SpaceVoiceWatchSummary,
 } from "./space-voice-watcher";
@@ -213,6 +218,13 @@ export function CodexVoiceProvider({
   if (!slotRef.current) {
     slotRef.current = createVoiceSessionSlot<VoiceSessionTransport>();
   }
+  const callAudioRef = useRef<VoiceCallAudioController | null>(null);
+  const getCallAudio = useCallback(() => {
+    if (!callAudioRef.current) {
+      callAudioRef.current = createVoiceCallAudioController();
+    }
+    return callAudioRef.current;
+  }, []);
   const tabIdRef = useRef<string | null>(null);
   if (!tabIdRef.current) {
     tabIdRef.current =
@@ -328,6 +340,7 @@ export function CodexVoiceProvider({
   }, []);
 
   const stopVoice = useCallback(async (options?: { notifyRemote?: boolean; keepalive?: boolean }) => {
+    callAudioRef.current?.stop();
     resetSessionSurfaceState();
     setUiState("idle");
     setDetail(null);
@@ -347,6 +360,9 @@ export function CodexVoiceProvider({
   useEffect(() => {
     const slot = slotRef.current;
     return () => {
+      const callAudio = callAudioRef.current;
+      callAudioRef.current = null;
+      callAudio?.dispose();
       viewportRef.current?.dispose();
       viewportRef.current = null;
       watcherRef.current?.dispose();
@@ -801,6 +817,7 @@ export function CodexVoiceProvider({
       const voiceSuffix = selectedVoice ? ` · ${formatCodexVoiceLabel(selectedVoice)}` : "";
       setUiState("connecting");
       setDetail(`Connecting via ${activeMachine.machineName}${voiceSuffix}…`);
+      getCallAudio().startRinging();
 
       const vpKind = toViewportKind(current.activeSurface);
       viewportRef.current = vpKind ? createViewportController(vpKind) : null;
@@ -814,7 +831,7 @@ export function CodexVoiceProvider({
       let startupChannelMessages = current.normalizedMessages;
       let startupPageMarkdown: string | null = null;
       try {
-        await Promise.all([
+        const [, , resolvedPageMarkdown] = await Promise.all([
           loadedPages.length === 0
             ? pageApi
                 .tree(current.spaceId, current.token, startupAbort.signal)
@@ -840,21 +857,23 @@ export function CodexVoiceProvider({
           current.activeSurface.kind === "page"
             ? pageApi
                 .read(current.spaceId, current.activeSurface.id, current.token, undefined, startupAbort.signal)
-                .then(({ page: doc }) => {
+                .then(({ page: doc }): string | null => {
                   if (doc.accessMode === "restricted") {
                     restrictedContextTouchedRef.current = true;
                   }
-                  startupPageMarkdown = doc.body ?? null;
+                  return doc.body ?? null;
                 })
-                .catch(() => {})
-            : Promise.resolve(),
+                .catch((): string | null => null)
+            : Promise.resolve<string | null>(null),
         ]);
+        startupPageMarkdown = resolvedPageMarkdown;
       } finally {
         clearTimeout(startupTimer);
         ticket.signal.removeEventListener("abort", onTicketAbort);
       }
 
       if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+        callAudioRef.current?.stop();
         viewportRef.current?.dispose();
         viewportRef.current = null;
         return;
@@ -864,6 +883,22 @@ export function CodexVoiceProvider({
         ? captureViewportSnapshot(vpKind, current.activeSurface.id, current.activeSurface.title)
         : null;
       const instructions = buildVoiceSystemInstructions(snapshot, { spaceName: current.spaceName });
+      const greetingSampleText =
+        startupPageMarkdown?.slice(0, 300) ||
+        startupChannelMessages
+          .slice(-4)
+          .map((msg) => msg.body)
+          .join(" ")
+          .slice(0, 300) ||
+        null;
+      const openingGreetingPrompt = buildVoiceOpeningGreetingPrompt({
+        memberName: current.memberName,
+        spaceName: current.spaceName,
+        activeSurface: current.activeSurface,
+        sampleText: greetingSampleText,
+        browserLanguage: typeof navigator !== "undefined" ? navigator.language : null,
+      });
+      let greeted = false;
       const openPagesForDirectory = loadedPages.filter(isOpenVoicePage);
       const openChannelsForDirectory = current.channels.filter(isOpenVoiceChannel);
       const initialItems = buildSpaceVoiceInitialItems({
@@ -901,6 +936,7 @@ export function CodexVoiceProvider({
           onStateChange(next, message) {
             if (!slot.isCurrentSession(session)) return;
             if (next === "closed") {
+              callAudioRef.current?.stop();
               slot.detachSession(session);
               setUiState("idle");
               setDetail(null);
@@ -908,11 +944,19 @@ export function CodexVoiceProvider({
               return;
             }
             if (next === "error") {
+              callAudioRef.current?.stop();
               slot.detachSession(session);
               setUiState("error");
               setDetail(message ?? "Voice connection failed");
               microphoneLevelStoreRef.current?.setLevel(null);
               return;
+            }
+            if (next === "live" && !greeted) {
+              greeted = true;
+              getCallAudio().playConnected();
+              void session.speakProactively(openingGreetingPrompt);
+            } else if (next === "muted" && !greeted) {
+              callAudioRef.current?.stop();
             }
             setUiState(next);
             setDetail(
@@ -1154,7 +1198,7 @@ export function CodexVoiceProvider({
         await session.stop();
       }
     },
-    [appendTranscript, resetSessionSurfaceState, runDirectives],
+    [appendTranscript, getCallAudio, resetSessionSurfaceState, runDirectives],
   );
 
   const startVoice = useCallback(async () => {
@@ -1169,15 +1213,26 @@ export function CodexVoiceProvider({
 
     setUiState("connecting");
     setDetail("Connecting…");
+    const willPromptFirstRun =
+      voicePreferenceQuery.data !== undefined &&
+      shouldPromptForFirstVoice({
+        preferenceLoaded: true,
+        preferredVoice: voicePreferenceQuery.data.voice,
+      });
+    if (!willPromptFirstRun) {
+      getCallAudio().startRinging();
+    }
     try {
       // Refresh machine availability on every start/retry so Hub's latest
       // Codex reachability ranking and fallback candidates are always used.
       const refreshed = await refreshAvailability(ticket.signal);
       const current = refreshed ?? availability;
       if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+        callAudioRef.current?.stop();
         return true;
       }
       if (!current || !current.available) {
+        callAudioRef.current?.stop();
         setUiState("idle");
         setDetail(null);
         return false;
@@ -1194,6 +1249,7 @@ export function CodexVoiceProvider({
         try {
           const fetched = await fetchCodexVoicePreference(token, ticket.signal);
           if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+            callAudioRef.current?.stop();
             return true;
           }
           queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), fetched);
@@ -1201,6 +1257,7 @@ export function CodexVoiceProvider({
           selectedVoice = fetched.voice;
         } catch {
           if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+            callAudioRef.current?.stop();
             return true;
           }
           // Fail open when preference read fails so the user can still start voice.
@@ -1208,6 +1265,7 @@ export function CodexVoiceProvider({
       }
 
       if (shouldPromptForFirstVoice({ preferenceLoaded, preferredVoice: selectedVoice })) {
+        callAudioRef.current?.stop();
         setUiState("idle");
         setDetail(null);
         setFirstRunMachine({
@@ -1230,8 +1288,11 @@ export function CodexVoiceProvider({
       return true;
     } finally {
       slot.finishLaunch(ticket.epoch);
+      if (!slot.current()) {
+        callAudioRef.current?.stop();
+      }
     }
-  }, [availability, launchVoiceSessionWithTicket, queryClient, refreshAvailability, spaceId, token, user?.id, voicePreferenceQuery.data]);
+  }, [availability, getCallAudio, launchVoiceSessionWithTicket, queryClient, refreshAvailability, spaceId, token, user?.id, voicePreferenceQuery.data]);
 
   const confirmFirstRunVoice = useCallback(
     (chosenVoice: string | null) => {
@@ -1244,6 +1305,7 @@ export function CodexVoiceProvider({
         return;
       }
       setFirstRunMachine(null);
+      getCallAudio().startRinging();
       if (chosenVoice && user?.id && token) {
         queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), {
           voice: chosenVoice,
@@ -1252,9 +1314,12 @@ export function CodexVoiceProvider({
       }
       void launchVoiceSessionWithTicket(ticket, machine, chosenVoice).finally(() => {
         slot.finishLaunch(ticket.epoch);
+        if (!slot.current()) {
+          callAudioRef.current?.stop();
+        }
       });
     },
-    [firstRunMachine, launchVoiceSessionWithTicket, queryClient, saveVoicePreference, token, user?.id],
+    [firstRunMachine, getCallAudio, launchVoiceSessionWithTicket, queryClient, saveVoicePreference, token, user?.id],
   );
 
   const confirmPendingSend = useCallback(async () => {

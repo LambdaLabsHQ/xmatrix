@@ -295,6 +295,45 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(strip).toContainText("Live");
     await expect(page.getByTestId("codex-voice-dock")).toHaveCount(0);
 
+    // Call ringback cue stopped on connect, pickup chime mounted via CSP-safe blob URL,
+    // and proactive opening greeting (`append_speech`) fired immediately on live without
+    // prematurely creating an open Voice Channel before the user speaks.
+    const callCues = await page.evaluate(() => {
+      const ringback = document.querySelector<HTMLAudioElement>('audio[data-codex-voice-cue="ringback"]');
+      const connected = document.querySelector<HTMLAudioElement>('audio[data-codex-voice-cue="connected"]');
+      return {
+        hasRingback: Boolean(ringback),
+        ringbackLoop: ringback?.loop ?? false,
+        ringbackPaused: ringback?.paused ?? false,
+        ringbackBlob: ringback?.src.startsWith("blob:") ?? false,
+        hasConnected: Boolean(connected),
+        connectedBlob: connected?.src.startsWith("blob:") ?? false,
+      };
+    });
+    expect(callCues).toEqual({
+      hasRingback: true,
+      ringbackLoop: true,
+      ringbackPaused: true,
+      ringbackBlob: true,
+      hasConnected: true,
+      connectedBlob: true,
+    });
+    await expect
+      .poll(async () => {
+        const actions = (await fixtureRequestBodies(page, "voice-action-post")) as Array<{
+          action?: string;
+          text?: string;
+        }>;
+        return actions.some(
+          (entry) =>
+            entry.action === "append_speech" &&
+            typeof entry.text === "string" &&
+            entry.text.includes("[Voice Call Connected]"),
+        );
+      })
+      .toBe(true);
+    expect((await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(0);
+
     // Strip follows flat paper design: zero border, zero drop shadow, zero backdrop-blur.
     const stripStyle = await strip.evaluate((el) => {
       const s = getComputedStyle(el);
