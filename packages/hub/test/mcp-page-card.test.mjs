@@ -11,7 +11,8 @@ test("the page card handshakes with its host, renders hostile text safely, and b
   let receive;
   const parent = { postMessage: (message) => outbound.push(message) };
   const window = { parent, addEventListener: (_type, callback) => { receive = callback; } };
-  const resource = pageCardResource("https://xmatrix.test");
+  const resource = pageCardResource("https://xmatrix.test", "https://share.test");
+  assert.equal(resource._meta.ui.domain, "https://xmatrix.test");
   const script = resource.text.slice(resource.text.indexOf("<script>") + "<script>".length, resource.text.lastIndexOf("</script>"));
   runInNewContext(script, { window, document: { getElementById: (id) => nodes.get(id) }, URL });
   const deliver = (data, source = parent) => receive({ source, data: { jsonrpc: "2.0", ...data } });
@@ -32,7 +33,19 @@ test("the page card handshakes with its host, renders hostile text safely, and b
   nodes.get("open").onclick();
   assert.equal(outbound.at(-1).method, "ui/open-link");
   assert.equal(outbound.at(-1).params.url, page.url);
+  for (const url of ["https://share.test/p/a1b2c3d4e5f6",
+    "https://share.test/p/agent-setup-a1b2c3d4e5f6#section:plan~2"]) {
+    deliver(result({ ...page, url }));
+    assert.equal(nodes.get("open").disabled, false, url);
+    nodes.get("open").onclick();
+    assert.equal(outbound.at(-1).params.url, url);
+  }
   for (const url of ["javascript:steal()", "https://evil.test/app/space/pages?page=p",
+    "https://share.test/app/space/pages?page=p", "https://share.test/f/a1b2c3d4e5f6",
+    "https://share.test/p/wrong-id", "https://share.test/p/space/a1b2c3d4e5f6",
+    "https://share.test/p/12345678-1234-1234-1234-123456789abc",
+    "https://share.test/p/a1b2c3d4e5f6?preview=1", "https://other.test/p/a1b2c3d4e5f6",
+    "https://user@share.test/p/a1b2c3d4e5f6",
     "https://xmatrix.test/oauth/authorize?page=p", "https://user:password@xmatrix.test/app/space/pages?page=p"]) {
     deliver(result({ ...page, url }));
     assert.equal(nodes.get("open").disabled, true);

@@ -137,12 +137,15 @@ or additional acting identity is needed.
 ## Page cards and directory submission
 
 `show_page` returns the same authorized current page as `read_page` and names
-`ui://xmatrix/page-card-v1.html` through MCP Apps `_meta.ui.resourceUri` (and
+`ui://xmatrix/page-card-v2.html` through MCP Apps `_meta.ui.resourceUri` (and
 the ChatGPT output-template compatibility key). `resources/list` and
 `resources/read` expose only that static view to callers with a read grant.
-The view uses the MCP Apps initialization handshake and tool-result
-notifications; it renders text safely and opens canonical xMatrix page links
-through the host. It needs no external scripts, network access, or credentials.
+Hosts with cached tool metadata can still read the v1 URI. Both URIs serve
+the current static view. The card uses the MCP Apps initialization handshake
+and tool-result notifications. It accepts workspace Page links on the app
+origin and short `/p/<segment>` links on the deployment's stable sharing site.
+The host opens the link with its section fragment intact. The card needs no
+external scripts, network access, or credentials.
 Its sandbox-domain metadata names the xMatrix Web origin, unique to this plugin.
 Existing data tools stay text-first; clients without UI still get the page.
 

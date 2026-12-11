@@ -10,13 +10,21 @@ import { trimOuterChar, trimTrailingChar } from "@xmatrix/core-mbt";
 
 export const PUBLIC_SHARE_ID_LENGTH = 12;
 export const PUBLIC_SHARE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
-export const PUBLIC_SHARE_ID_PATTERN = /^[a-z0-9]{12}$/u;
+const PUBLIC_SHARE_ID_SOURCE = `[a-z0-9]{${PUBLIC_SHARE_ID_LENGTH}}`;
+export const PUBLIC_SHARE_ID_PATTERN = new RegExp(`^${PUBLIC_SHARE_ID_SOURCE}$`, "u");
 const PUBLIC_SLUG_MAX_LENGTH = 64;
 
 /** Non-Latin scripts whose titles would produce truncated fragments or ugly percent-encoded URLs if auto-slugged. */
 const NON_LATIN_SCRIPT_RE = /[\u3000-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/u;
 /** Standard hyphenated UUIDs end with 12 hex characters and must not be misread as `<slug>-<shortId>`. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** Strict output grammar shared by the link writer and embedded clients. */
+const SEGMENT_MAX_LENGTH = PUBLIC_SLUG_MAX_LENGTH + 1 + PUBLIC_SHARE_ID_LENGTH;
+export const CANONICAL_PUBLIC_SHARE_SEGMENT_PATTERN = new RegExp(
+  `^(?!${UUID_PATTERN.source})(?=.{1,${SEGMENT_MAX_LENGTH}}$)(?:[a-z0-9]+-)*${PUBLIC_SHARE_ID_SOURCE}$`,
+  "u",
+);
 
 export type PublicShareKind = "page" | "channel";
 
@@ -60,7 +68,10 @@ export function derivePublicSlugFromTitle(title: string | null | undefined): str
 export function formatPublicShareSegment(publicId: string, slug?: string | null): string {
   const normalizedId = publicId.trim().toLowerCase();
   const normalizedSlug = normalizePublicSlug(slug);
-  return normalizedSlug ? `${normalizedSlug}-${normalizedId}` : normalizedId;
+  if (!normalizedSlug) return normalizedId;
+  const segment = `${normalizedSlug}-${normalizedId}`;
+  // A hex-only slug and id can combine into a UUID, which the reader deliberately rejects.
+  return CANONICAL_PUBLIC_SHARE_SEGMENT_PATTERN.test(segment) ? segment : normalizedId;
 }
 
 /** Computes the canonical single-segment path parameter for a published Page or Flow. */

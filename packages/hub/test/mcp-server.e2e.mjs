@@ -91,6 +91,11 @@ test("an outside app connects over OAuth and reads the member's pages through MC
     const resources = (await mcp("resources/list")).resources;
     assert.ok(resources.some((item) => item.uri === show._meta.ui.resourceUri));
     const card = (await mcp("resources/read", { uri: show._meta.ui.resourceUri })).contents[0];
+    assert.equal(card.uri, "ui://xmatrix/page-card-v2.html");
+    const previousUri = "ui://xmatrix/page-card-v1.html";
+    const previous = (await mcp("resources/read", { uri: previousUri })).contents[0];
+    assert.equal(previous.uri, previousUri, "a host with cached tool metadata can still read the previous card URI");
+    assert.equal(previous.text, card.text);
     assert.equal(card.mimeType, "text/html;profile=mcp-app");
     assert.equal(card._meta.ui.domain, APP, "the card has the plugin's own sandbox origin");
     assert.ok(!card.text.includes("Ship the MCP server."), "the static template has no private page data");

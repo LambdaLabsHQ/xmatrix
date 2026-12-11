@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: MCP Page cards accept short links
+
+The Hub advertises a new Page card that opens short Page links on the stable
+sharing site and existing workspace links on the app origin. Hosts with cached
+tool metadata can still read the previous resource URI. MCP tools keep
+returning workspace links until the stable Web can open private short links.
+If a title and short ID would form a UUID, the link writer uses just the short
+ID so the reader can open it. Recovery is a CI-validated beta reverting this
+change before switching link generation.
+
 ## Unreleased: refine live-document Plan Steps slips, GFM callouts, code blocks, and inline code to xMatrix's borderless warm-paper design
 
 Aligns the live-document Plan Steps Card (#3105) and Markdown blocks (#3108) with xMatrix's flat borderless warm-paper slip specification (`设计规范` #2669 / #2958 / #3032, shared with `AskCard`, `ProblemCard`, `PullRequestSlip`, and `blockquote`) with zero new global CSS rules (`css-rule-budget.json` unchanged) and full Z3 Read/Edit layout parity: (1) redesigns `TaskPlanCard` (`apps/web/src/components/document/task-card-classes.ts`, `task-plan-card.tsx`, `task-card-dom.ts`, `apps/web/src/app/page-document.css`) as a borderless, shadowless `10px` warm-paper slip with no shaded top header band, no horizontal row-divider grid, and no left vertical accent rail — replacing bulky chrome with a quiet same-surface status header (`2px` hairline progress thread, muted tabular counter, subtle status dot/check), calm translucent sage-ink checkmarks and hairline pending rings, softened completed typography, and transparent hairline-fused nested `PullRequestSlip` receipts (eliminating card-in-card nesting); (2) removes `1px` inset outlines from GFM callout slips (`apps/web/src/components/document/callout-model.ts`) and inline code (`document-prose-typography.ts`, `page-document.css`), and removes outer borders, drop shadows, and darker shaded header bands from fenced code blocks (`apps/web/src/components/dashboard/page-doc-react-renderer.tsx`); and (3) adds permanent editorial-paper regression guards in `apps/web/src/components/dashboard/status-vocabulary.test.cjs`. Web only. Recovery is a CI-validated beta reverting this PR.

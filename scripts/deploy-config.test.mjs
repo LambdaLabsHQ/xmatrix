@@ -73,6 +73,7 @@ test("fails closed on missing or conflicting deployment identity", () => {
   assert.throws(() => resolveProfile(profile({ top: { extra: 1 } }), env), /unknown key profile.extra/u);
   assert.throws(() => resolveProfile(profile({ hub: { origin: "http://hub.acme.example" } }), env), /bare https origin/u);
   assert.throws(() => resolveProfile(profile({ hub: { vars: { APP_URL: "x" } } }), env), /derived from the origins/u);
+  assert.throws(() => resolveProfile(profile({ hub: { vars: { SHARE_SITE_URL: "x" } } }), env), /derived from the origins/u);
 
   const resolved = resolveProfile(profile(), env);
   assert.throws(() => renderHubConfig({ ...hubBase, account_id: "a" }, resolved), /must not set account_id/u);
@@ -213,6 +214,7 @@ test("a beta Web serves the site at a site origin of its own, and builds for it"
   const built = profileEnvironment(resolved, "web-beta");
   assert.equal(built.NEXT_PUBLIC_SITE_URL, sites.beta);
   assert.equal(built.NEXT_PUBLIC_SHARE_SITE_URL, sites.stable, "beta share links always point to the production site origin");
+  assert.equal(renderHubConfig(hubBase, resolved).vars.SHARE_SITE_URL, sites.stable);
   assert.equal(built.NEXT_PUBLIC_APP_URL, "https://beta.acme.example", "sign-in stays at the beta app");
   assert.equal(built.NEXT_PUBLIC_XMATRIX_WEB_CHANNEL, "beta", "the channel keeps every beta origin out of search");
   assert.equal(profileEnvironment(resolved).NEXT_PUBLIC_SITE_URL, sites.stable);
