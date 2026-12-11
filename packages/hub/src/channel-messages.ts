@@ -893,7 +893,9 @@ export async function channelMessageCommand(
         );
       }
       if (input.skipYjsSync !== true) {
-        postWakeTasks.push(syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId));
+        postWakeTasks.push(
+          syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId, input.notifyAgents === true),
+        );
       }
       if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
       if (input.notifyAgents === true) {
@@ -954,6 +956,7 @@ function syncEditedChannelBlockToYjs(
   channelId: string,
   edited: Record<string, unknown>,
   actorUserId?: string,
+  notifyAgents?: boolean,
 ): Promise<void> {
   if (
     typeof edited.messageId !== "string" ||
@@ -985,6 +988,7 @@ function syncEditedChannelBlockToYjs(
     body: edited.body,
     authorLabel,
     ...(authorId ? { authorId } : {}),
+    ...(typeof notifyAgents === "boolean" ? { notifyAgents } : {}),
   });
 }
 
@@ -1126,11 +1130,14 @@ export async function channelBlockUndo(
         ? (restoredMessage as Record<string, unknown>)
         : undefined;
     if (restored) {
-      await broadcastMessageUpdateFrames(
-        env, channelId, [restored], "Block undo", scope, undefined,
-        { contentAuthority: contentAuthorityFromReceipt(receipt) },
-      );
-      await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored);
+      await Promise.all([
+        broadcastMessageUpdateFrames(
+          env, channelId, [restored], "Block undo", scope, undefined,
+          { contentAuthority: contentAuthorityFromReceipt(receipt) },
+        ),
+        maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored),
+        syncEditedChannelBlockToYjs(env, channelId, restored, undefined, true),
+      ]);
     }
     return {
       ...receipt,
@@ -2131,10 +2138,14 @@ export async function backfillBirthplaceLaunchConditionsFromPrepared(input: {
     channelId: input.channelId,
     body: nextBody,
     baseBody: block.body,
+    expectedEntityVersion: block.entityVersion,
     notifyAgents: false,
     skipLaunchDispatch: true,
     principal,
   }).catch((error: unknown) => {
+    if (error && typeof error === "object" && "status" in error && (error as { status?: unknown }).status === 409) {
+      return;
+    }
     console.warn("Birthplace launch parameter backfill failed", {
       channelId: input.channelId,
       messageId: input.messageId,

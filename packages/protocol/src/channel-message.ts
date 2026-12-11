@@ -78,6 +78,8 @@ export interface ChannelMessage {
   thread?: ChannelMessageThreadSummary;
   editedAt?: string;
   editedBy?: MessageSender;
+  /** Authoritative client recovery operation IDs atomically settled by this commit. */
+  settledRecoveryOpIds?: readonly string[];
   /**
    * Body immediately prior to the latest edit, attached on live
    * `channel_message_updated` frames when changed (bounded to 16 KiB) so both

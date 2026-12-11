@@ -813,7 +813,13 @@ export async function updateChannelMessage(
   channelId: string,
   messageId: string,
   body: string,
-  options?: { notifyAgents?: boolean; baseBody?: string; diffPreviousBody?: string; invocationSelections?: unknown },
+  options?: {
+    notifyAgents?: boolean;
+    baseBody?: string;
+    diffPreviousBody?: string;
+    invocationSelections?: unknown;
+    recoveryOpIds?: readonly string[];
+  },
 ): Promise<ChannelMessage> {
   const res = await hubReadResponse({
     hubPath: HUB_ROUTES.channel_message(channelId, messageId),
@@ -826,10 +832,33 @@ export async function updateChannelMessage(
       ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
       ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
+      ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
     },
   });
 
   return requireMessageResponse(res);
+}
+
+export async function fetchChannelMessageSettledOps(
+  token: string,
+  channelId: string,
+  messageId: string,
+  opIds: readonly string[],
+): Promise<readonly string[]> {
+  const normalized = opIds.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  if (normalized.length === 0) return [];
+  const query = `opIds=${encodeURIComponent(normalized.join(","))}`;
+  const res = await hubReadResponse({
+    hubPath: `${HUB_ROUTES.channel_message_settled_ops(channelId, messageId)}?${query}`,
+    webUrl: `${WEB_PROXY_ROUTES.channel_message_settled_ops(channelId, messageId)}?${query}`,
+    token,
+    method: "GET",
+  });
+  if (!res.ok) throw await errorFromResponse(res);
+  const payload = (await res.json()) as { settledRecoveryOpIds?: unknown };
+  return Array.isArray(payload.settledRecoveryOpIds)
+    ? payload.settledRecoveryOpIds.filter((entry): entry is string => typeof entry === "string")
+    : [];
 }
 
 export async function recallChannelMessage(

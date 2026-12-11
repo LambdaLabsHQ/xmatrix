@@ -602,15 +602,6 @@ export const blockSessionExternalEditPlan = (i: {
     i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming,
   )] ?? "ignore_inactive";
 
-export const blockSessionDisconnectAction = (i: {
-  readonly remainingClients: number;
-  readonly dirty: boolean;
-  readonly tombstoned: boolean;
-}): (typeof DISCONNECT_ACTIONS)[number] =>
-  DISCONNECT_ACTIONS[mbt.block_session_disconnect_action(
-    nat(i.remainingClients), i.dirty, i.tombstoned,
-  )] ?? "persist_and_hibernate";
-
 export const blockSessionWriteRoute = (i: {
   readonly hasLiveEditors: boolean;
   readonly skipYjsSync: boolean;
@@ -633,6 +624,113 @@ export const blockSessionPgMergeMode = (
   sameLastWriter: boolean,
 ): (typeof PG_MERGE_MODES)[number] =>
   PG_MERGE_MODES[mbt.block_session_pg_merge_mode(baseEqCurrent, incomingEqCurrent, sameLastWriter)] ?? "direct_incoming";
+
+const BLOCK_SESSION_ALARM_ACTIONS = [
+  "keep_active_no_flush",
+  "flush_dirty_keep_active",
+  "flush_dirty_and_hibernate",
+  "flush_unnotified_keep_active",
+  "flush_unnotified_and_hibernate",
+  "hibernate_clean",
+] as const;
+const BLOCK_SESSION_IDLE_SETTLE_ACTIONS = [
+  "schedule_dirty_alarm",
+  "schedule_unnotified_alarm",
+  "clear_alarm_keep_active",
+  "clear_alarm_and_hibernate",
+] as const;
+const BLOCK_SESSION_DORMANT_RELOAD_ACTIONS = [
+  "use_persisted_only",
+  "apply_newer_head_preserve_epoch",
+  "load_fresh_from_pg",
+] as const;
+const BLOCK_SESSION_STREAM_OPEN_MODES = [
+  "preserve_local_no_wipe",
+  "merge_with_human",
+  "direct_write",
+] as const;
+const BLOCK_SESSION_STREAM_ABORT_MODES = [
+  "abandon_unpersisted",
+  "noop_already_clean",
+  "restore_pre_stream_exact",
+  "strip_stream_preserve_human_delta",
+] as const;
+
+export const blockSessionDisconnectPlan = (i: {
+  readonly remainingClients: number;
+  readonly dirty: boolean;
+  readonly tombstoned: boolean;
+  readonly hasActiveAgentStream: boolean;
+}): (typeof DISCONNECT_ACTIONS)[number] =>
+  DISCONNECT_ACTIONS[mbt.block_session_disconnect_plan(
+    nat(i.remainingClients), i.dirty, i.tombstoned, i.hasActiveAgentStream,
+  )] ?? "keep_active";
+
+export const blockSessionAlarmAction = (i: {
+  readonly hasActiveAgentStream: boolean;
+  readonly activeClients: number;
+  readonly hasPendingEdits: boolean;
+  readonly deferEmpty: boolean;
+  readonly hasUnnotifiedCommit: boolean;
+  readonly hasIncompleteDecl: boolean;
+}): (typeof BLOCK_SESSION_ALARM_ACTIONS)[number] =>
+  BLOCK_SESSION_ALARM_ACTIONS[mbt.block_session_alarm_action(
+    i.hasActiveAgentStream,
+    nat(i.activeClients),
+    i.hasPendingEdits,
+    i.deferEmpty,
+    i.hasUnnotifiedCommit,
+    i.hasIncompleteDecl,
+  )] ?? "keep_active_no_flush";
+
+export const blockSessionIdleSettleAction = (i: {
+  readonly hasActiveAgentStream: boolean;
+  readonly activeClients: number;
+  readonly hasPendingEdits: boolean;
+  readonly hasUnnotifiedCommit: boolean;
+  readonly hibernateIfIdle: boolean;
+}): (typeof BLOCK_SESSION_IDLE_SETTLE_ACTIONS)[number] =>
+  BLOCK_SESSION_IDLE_SETTLE_ACTIONS[mbt.block_session_idle_settle_action(
+    i.hasActiveAgentStream,
+    nat(i.activeClients),
+    i.hasPendingEdits,
+    i.hasUnnotifiedCommit,
+    i.hibernateIfIdle,
+  )] ?? "clear_alarm_keep_active";
+
+export const blockSessionExternalUnnotifiedAfter = (
+  priorUnnotified: boolean,
+  incomingNotifiesAgents: boolean,
+): boolean => mbt.block_session_external_unnotified_after(priorUnnotified, incomingNotifiesAgents);
+
+export const blockSessionDormantReloadAction = (i: {
+  readonly hasPersisted: boolean;
+  readonly isStaleVersion: boolean;
+  readonly isCleanBodyDrift: boolean;
+}): (typeof BLOCK_SESSION_DORMANT_RELOAD_ACTIONS)[number] =>
+  BLOCK_SESSION_DORMANT_RELOAD_ACTIONS[mbt.block_session_dormant_reload_action(
+    i.hasPersisted, i.isStaleVersion, i.isCleanBodyDrift,
+  )] ?? "use_persisted_only";
+
+export const blockSessionStreamOpenMergeMode = (i: {
+  readonly dirty: boolean;
+  readonly unpersisted: boolean;
+  readonly rawEqCommitted: boolean;
+  readonly modeIsAppend: boolean;
+  readonly initialNonEmpty: boolean;
+}): (typeof BLOCK_SESSION_STREAM_OPEN_MODES)[number] =>
+  BLOCK_SESSION_STREAM_OPEN_MODES[mbt.block_session_stream_open_merge_mode(
+    i.dirty, i.unpersisted, i.rawEqCommitted, i.modeIsAppend, i.initialNonEmpty,
+  )] ?? "preserve_local_no_wipe";
+
+export const blockSessionStreamAbortRollbackMode = (i: {
+  readonly unpersisted: boolean;
+  readonly rawEqPreStream: boolean;
+  readonly humanEditedDuringStream: boolean;
+}): (typeof BLOCK_SESSION_STREAM_ABORT_MODES)[number] =>
+  BLOCK_SESSION_STREAM_ABORT_MODES[mbt.block_session_stream_abort_rollback_mode(
+    i.unpersisted, i.rawEqPreStream, i.humanEditedDuringStream,
+  )] ?? "restore_pre_stream_exact";
 
 // --- 15. Routing quota probe attribution, merge & skew ---
 

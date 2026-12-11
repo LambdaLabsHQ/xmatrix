@@ -379,3 +379,64 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
   assert.equal(published.at(-1)?.blockId, "b-orphan");
   assert.equal(published.at(-1)?.status, "abandoned");
 });
+
+test("Phase 2 openAgentStream/abortAgentStream/closeAgentStream preserve dirty Human edits without wipes or baked stream residue", async () => {
+  const h = createStreamSession({ initialBody: "Line 1\n\nLine 2", initialVersion: 2 });
+  await h.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  h.attachReplica();
+
+  // Human edits Line 1 locally (dirty, uncommitted).
+  h.replicaDoc.transact(() => {
+    const frag = h.replicaDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+    frag.get(0).get(0).insert(6, " [human]");
+  });
+  const syncEnc = encoding.createEncoder();
+  encoding.writeVarUint(syncEnc, CHANNEL_BLOCK_YJS_MSG_SYNC);
+  syncProtocol.writeUpdate(syncEnc, Y.encodeStateAsUpdate(h.replicaDoc));
+  await h.session.receive("viewer-1", encoding.toUint8Array(syncEnc));
+  assert.equal(h.session.currentMarkdown(), "Line 1 [human]\n\nLine 2");
+
+  // 1) Agent opens replace stream with empty initialText -> MUST NOT wipe Human's dirty edits!
+  const opened = h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "codex:1",
+    mode: "replace",
+    baseBody: "Line 1\n\nLine 2",
+    initialText: "",
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(h.session.currentMarkdown(), "Line 1 [human]\n\nLine 2");
+
+  // 2) Agent streams delta onto Line 2, then ABORTS -> exact Human pre-stream text is restored (zero AI residue)!
+  const delta = h.session.applyAgentStreamDelta({
+    ownerId: "chan-stream:1",
+    seq: 1,
+    append: "Line 1\n\nLine 2 (AI draft)",
+  });
+  assert.equal(delta.ok, true);
+  const aborted = h.session.abortAgentStream({ ownerId: "chan-stream:1" });
+  assert.equal(aborted.ok, true);
+  assert.equal(h.session.currentMarkdown(), "Line 1 [human]\n\nLine 2");
+  assert.equal(h.session.hasPendingEdits, true);
+
+  // 3) Agent reopens, edits Line 2, and CLOSES -> converged commit preserves Human's Line 1 AND Agent's Line 2!
+  h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "codex:1",
+    mode: "replace",
+    baseBody: "Line 1\n\nLine 2",
+    initialText: "Line 1\n\nLine 2 finalized",
+  });
+  let committedBody = "";
+  const closed = await h.session.closeAgentStream({
+    ownerId: "chan-stream:1",
+    finalBody: "Line 1\n\nLine 2 finalized",
+    commitStream: async ({ convergedBody }) => {
+      committedBody = convergedBody;
+      return { entityVersion: 3, body: convergedBody };
+    },
+  });
+  assert.equal(closed.ok, true);
+  assert.equal(committedBody, "Line 1 [human]\n\nLine 2 finalized");
+  h.replicaDoc.destroy();
+});

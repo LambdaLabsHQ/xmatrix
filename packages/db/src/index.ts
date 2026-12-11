@@ -112,6 +112,7 @@ export {
   type AppendPostgresMessage,
   type MessageEditFamily,
   type MessageMutationFamily,
+  normalizeDocumentRecoveryOpIds,
   type ChannelLiveAudience,
   type MessageLiveRouting,
   type MessagePrincipal,

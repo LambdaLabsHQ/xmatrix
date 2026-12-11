@@ -787,6 +787,7 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
     send: () => {},
     close: (code) => { closedCode = code; },
   };
+  let isConnected = connected;
   const fakeCtx = {
     storage: {
       get: async (key) => storageMap.get(key),
@@ -800,13 +801,14 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
       },
       deleteAll: async () => { storageMap.clear(); },
     },
-    getWebSockets: () => (connected ? [fakeSocket] : []),
+    getWebSockets: () => (isConnected ? [fakeSocket] : []),
   };
   return {
     host: new ChannelBlockDoHost(fakeCtx, {}),
     attachment,
     fakeSocket,
     storageMap,
+    setConnected(next) { isConnected = next; },
     get scheduledAlarm() { return scheduledAlarm; },
     get deleteAlarmCalls() { return deleteAlarmCalls; },
     get closedCode() { return closedCode; },
@@ -1676,6 +1678,116 @@ test("ChannelBlockDoHost arms safety-net unnotified settle alarm after silent fl
     assert.equal(commits.length, 2, "DO safety-net alarm must wake Agents for unnotified silent commit");
     assert.equal(commits[1].notifyAgents, true);
     assert.equal(commits[1].diffPreviousBody, "Initial note");
+  } finally {
+    peer.destroy();
+  }
+});
+
+test("Phase 2 ChannelBlockSession forwards recoveryOpIds on FLUSH and broadcasts authoritative settledRecoveryOpIds on committed", async () => {
+  const h = createHarness({ initialBody: "abef", initialVersion: 1 });
+  const originalCommit = h.session["ports"].commitBlock;
+  h.session["ports"].commitBlock = async (input) => {
+    const base = await originalCommit(input);
+    return {
+      ...base,
+      ...(input.recoveryOpIds?.length ? { settledRecoveryOpIds: [...input.recoveryOpIds] } : {}),
+    };
+  };
+  const daniel = makeYjsPeer("c-rec", { id: "u-rec", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    await h.session.receive(daniel.id, replacePeerMarkdown(daniel, "ab字ef"));
+    await h.session.receive(
+      daniel.id,
+      encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1", "orph-2"] }),
+    );
+    assert.equal(h.commits.length, 1);
+    assert.deepEqual(h.commits[0].recoveryOpIds, ["orph-1", "orph-2"]);
+    const committedNotice = [...daniel.notices].reverse().find((n) => n.type === "committed");
+    assert.ok(committedNotice);
+    assert.deepEqual(committedNotice.settledRecoveryOpIds, ["orph-1", "orph-2"]);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("Phase 2 silent external edit (notifyAgents: false) preserves pending human unnotifiedCommit", async () => {
+  const h = createHarness({ initialBody: "@antigravity 修一下", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-silent-ext", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    await h.session.receive(daniel.id, replacePeerMarkdown(daniel, "@antigravity 修一下 补充说明"));
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.session.hasUnnotifiedCommit, true);
+
+    // Silent birthplace backfill arrives with notifyAgents: false — MUST NOT clear human's pending wake!
+    await h.session.applyExternalEdit({
+      entityVersion: 3,
+      body: "@antigravity:2 machine:srv1 修一下 补充说明",
+      authorLabel: "system",
+      notifyAgents: false,
+    });
+    assert.equal(h.session.hasUnnotifiedCommit, true, "silent backfill must keep human unnotifiedCommit armed");
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("Phase 2 ChannelBlockDoHost self-reloads dormant dirty state on 0-socket onAlarm and retries on transient PG failure", async (t) => {
+  const { fixture, peer } = createSeededDoHostPeer({
+    channelId: "chan-alarm-retry",
+    blockId: "blk-alarm-retry",
+    initialBody: "Start",
+    lastNotifiedBody: "Start",
+  });
+  const { host, attachment, fakeSocket } = fixture;
+  const readySession = await host["ready"](attachment.principal);
+  assert.ok(readySession);
+
+  let attempts = 0;
+  let version = 1;
+  readySession["ports"].commitBlock = async (input) => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error("transient_pg_unavailable");
+    }
+    version += 1;
+    return { entityVersion: version, editedAt: "2026-12-11T03:30:00.000Z", body: input.body };
+  };
+
+  let fakeNow = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+  try {
+    const edit = replacePeerMarkdown(peer, "Start + unsaved typing");
+    await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+    assert.equal(readySession.hasPendingEdits, true);
+
+    // Simulate 0 sockets + in-memory hibernation while dirty snapshot sits in DO storage.
+    fixture.setConnected(false);
+    readySession.hibernate();
+    assert.equal(readySession.loaded, false);
+
+    // First alarm tick self-reloads persisted dirty snapshot; commitBlock fails once -> alarm MUST stay armed!
+    fakeNow += 3_000;
+    await host.onAlarm();
+    assert.equal(attempts, 1);
+    assert.equal(readySession.hasPendingEdits, true);
+    assert.equal(
+      fixture.scheduledAlarm,
+      fakeNow + CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS,
+      "transient flush failure must reschedule retry alarm instead of hibernating/dropping edits",
+    );
+
+    // Second alarm tick succeeds -> edits persisted, cleanly hibernates, alarm cleared!
+    fakeNow += CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS;
+    await host.onAlarm();
+    assert.equal(attempts, 2);
+    assert.equal(readySession.loaded, false);
+    assert.equal(fixture.scheduledAlarm, null);
   } finally {
     peer.destroy();
   }
