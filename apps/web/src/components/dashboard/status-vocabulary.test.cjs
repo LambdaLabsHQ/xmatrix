@@ -450,13 +450,25 @@ test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderl
   assert.match(taskSrc, /\brounded-\[10px\]/u, "TaskPlanCard must use xMatrix's 10px warm-paper slip radius");
   assert.match(taskSrc, /\bborder-0\b/u, "TaskPlanCard must remain borderless");
   assert.match(taskSrc, /\bshadow-none\b/u, "TaskPlanCard must remain shadowless");
+  assert.match(taskSrc, /TASK_HEADER_LABEL_CLASS[\s\S]*text-\[14px\]\s+font-semibold[\s\S]*text-foreground/u, "TaskPlanCard header title must stay prominent 14px semibold ink");
   assert.match(taskSrc, /\[&_div\.app-connector-receipt\]:bg-transparent/u, "nested PullRequestSlip inside TaskPlanCard must fuse transparently without card-in-card shading");
   assert.doesNotMatch(taskSrc, /\[border:1px_solid_/u, "TaskPlanCard must not draw a 1px outer perimeter border");
+  assert.doesNotMatch(taskSrc, /\[border-width:/u, "TaskPlanCard step marks must stay borderless flat paper discs with zero wireframe stroke");
   assert.doesNotMatch(taskSrc, /\[box-shadow:0_1px_/u, "TaskPlanCard must not cast a drop shadow");
   assert.doesNotMatch(taskSrc, /inset_0_1px_0/u, "TaskPlanCard must not draw horizontal row-divider grids");
   assert.doesNotMatch(taskSrc, /inset_0_-1px_0/u, "TaskPlanCard header must not draw a bottom divider band");
   assert.doesNotMatch(taskSrc, /inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "TaskPlanCard must not draw a left vertical highlight rail");
   assert.doesNotMatch(taskSrc, /\bdark:/u, "TaskPlanCard must stay single-theme Wood light without dead dark: overrides");
+
+  const pageDocCssFile = tree.files(/page-document\.css$/);
+  assert.equal(pageDocCssFile.length, 1, "expected page-document.css");
+  const pageDocCss = strippedOfComments(tree.read(pageDocCssFile[0]));
+  const taskInputBlocks = pageDocCss.match(/li\.page-task[^{]*>\s*input(?::checked)?\s*\{[^}]*\}/gu) ?? [];
+  assert.ok(taskInputBlocks.length >= 4, "expected li.page-task > input rules in page-document.css");
+  for (const block of taskInputBlocks) {
+    assert.match(block, /\bborder\s*:\s*0\b/u, "li.page-task > input must remain borderless (border: 0) with zero wireframe ring");
+    assert.doesNotMatch(block, /\bborder-color\s*:/u, "li.page-task > input must not paint a wireframe border-color");
+  }
 
   const calloutSrc = strippedOfComments(tree.read(calloutModelFile[0]));
   assert.match(calloutSrc, /\brounded-\[10px\]/u, "DocumentCalloutCard must use 10px warm-paper slip corners");
