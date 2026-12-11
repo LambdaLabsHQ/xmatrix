@@ -12,6 +12,7 @@ import type {
   TimelineItem,
 } from "./workspace-shell-message-model";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
+import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 
 export type {
   AgentTraceTarget,
@@ -776,8 +777,9 @@ export type MessageRowProps = {
       attachments?: readonly ChannelAttachment[];
       selections?: readonly AgentInvocationSelection[];
       attachmentsOnly?: boolean;
+      recoveryOpIds?: readonly string[];
     },
-  ) => void | Promise<void>;
+  ) => void | Promise<LiveBlockOpeningReceipt | void>;
   onRecall: (
     message: TimelineItem,
     options?: {
