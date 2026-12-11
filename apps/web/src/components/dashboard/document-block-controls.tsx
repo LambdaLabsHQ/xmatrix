@@ -329,6 +329,7 @@ export function buildBoundEditOptions(meta: {
   readonly diffPreviousBody?: string;
   readonly attachments?: readonly ChannelAttachment[];
   readonly selections?: AgentInvocationSelection[];
+  readonly recoveryOpIds?: readonly string[];
 }) {
   return {
     notifyAgents: meta.notifyAgents,
@@ -336,6 +337,7 @@ export function buildBoundEditOptions(meta: {
     ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
     ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
     ...(meta.selections?.length ? { selections: meta.selections } : {}),
+    ...(meta.recoveryOpIds?.length ? { recoveryOpIds: meta.recoveryOpIds } : {}),
   };
 }
 
