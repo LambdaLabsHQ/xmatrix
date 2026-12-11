@@ -352,24 +352,48 @@ function applyFormatItemToAttrs(
   }
 }
 
+/**
+ * Excises ONLY the exact CRDT character items CREATED by the revoked recovery operation:
+ *  - When `createdRange` is present (`[client, startClock, len]`), ONLY characters inside
+ *    that exact `(client, clock)` range are deleted (so format-only recoveries like
+ *    `abc -> **abc**` that created zero characters delete ZERO characters, #167!).
+ *  - Even without `createdRange`, pre-existing characters present in `preSyncSnapshot`
+ *    are NEVER deleted (so anchoring pre-existing text cannot wipe it, #167!).
+ *  - Any user typing inserted *inside* a revoked span (e.g. `复!原`) carries a distinct
+ *    `(client, clock)` identity and is preserved intact (`a!bc`, #146).
+ */
 function exciseYjsItemsByRelativeIdentity(
   fragment: Y.XmlFragment,
-  startRel: Y.RelativePosition,
-  endRel: Y.RelativePosition,
+  anchor: IncomingRevokedRecoveryAnchor,
+  preSyncSnapshot: PreSyncFragmentSnapshot | null,
   excisedTextNodes: Set<Y.XmlText>,
 ): boolean {
-  const startItem = startRel.item;
-  const endItem = endRel.item;
-  if (!startItem || !endItem || startItem.client !== endItem.client || endItem.clock < startItem.clock) {
+  let targetClient: number;
+  let minClock: number;
+  let maxClock: number;
+  if (anchor.createdRange) {
+    targetClient = anchor.createdRange[0];
+    minClock = anchor.createdRange[1];
+    maxClock = anchor.createdRange[1] + anchor.createdRange[2] - 1;
+  } else if (anchor.startBytes && anchor.endBytes) {
+    const startRel = Y.decodeRelativePosition(anchor.startBytes);
+    const endRel = Y.decodeRelativePosition(anchor.endBytes);
+    const startItem = startRel.item;
+    const endItem = endRel.item;
+    if (!startItem || !endItem || startItem.client !== endItem.client || endItem.clock < startItem.clock) {
+      return false;
+    }
+    targetClient = startItem.client;
+    minClock = startItem.clock;
+    maxClock = endItem.clock;
+  } else {
     return false;
   }
-  const targetClient = startItem.client;
-  const minClock = startItem.clock;
-  const maxClock = endItem.clock;
   const nodes: Y.XmlText[] = [];
   collectYjsXmlTextNodes(fragment, nodes);
   let excisedCount = 0;
   for (const node of nodes) {
+    const preRanges = preSyncSnapshot?.rangesByNode.get(node);
     const spans: Array<{ readonly offset: number; readonly length: number }> = [];
     let cur = firstYjsItem(node);
     let offset = 0;
@@ -381,10 +405,16 @@ function exciseYjsItemsByRelativeIdentity(
           const overlapStart = Math.max(itemStart, minClock);
           const overlapEnd = Math.min(itemEnd, maxClock);
           if (overlapStart <= overlapEnd) {
-            spans.push({
-              offset: offset + (overlapStart - itemStart),
-              length: overlapEnd - overlapStart + 1,
-            });
+            const sliceLen = overlapEnd - overlapStart + 1;
+            const isPreExisting = preRanges
+              ? lookupSavedDeletedSlice(preRanges, cur.id.client, overlapStart, sliceLen) !== null
+              : false;
+            if (!isPreExisting) {
+              spans.push({
+                offset: offset + (overlapStart - itemStart),
+                length: sliceLen,
+              });
+            }
           }
         }
         offset += cur.length;
@@ -903,17 +933,25 @@ function restorePreExistingContentDeletedByRevokedOp(
             });
           }
           if (!anchor.createdRange) {
-            // Legacy fallback without explicit `createdRange`: any node created by this client
-            // between `startRel.item.clock` and the `map.set` anchor's own clock (`anchorClock - 1`)
-            // belongs to this recovery transaction, while later user edits (`clock > anchorClock`) do not (#161).
-            const upperClock = anchor.anchorClient === sRel.item.client && anchor.anchorClock > eRel.item.clock
-              ? anchor.anchorClock - 1
-              : eRel.item.clock;
-            createdIdentityRanges.push({
-              client: sRel.item.client,
-              minClock: sRel.item.clock,
-              maxClock: upperClock,
-            });
+            // Legacy fallback without explicit `createdRange`:
+            //  - If `startRel.item` was created by `anchorClient`, items in `[startRel.item.clock, anchorClock - 1]`
+            //    belong to this recovery op (#161).
+            //  - If `startRel.item` belonged to a DIFFERENT client (e.g. format-only recovery on pre-existing
+            //    `abc`, #167), any format item created by `anchorClient` before `anchorClock` belongs to it!
+            if (anchor.anchorClient === sRel.item.client) {
+              const upperClock = anchor.anchorClock > eRel.item.clock ? anchor.anchorClock - 1 : eRel.item.clock;
+              createdIdentityRanges.push({
+                client: sRel.item.client,
+                minClock: sRel.item.clock,
+                maxClock: upperClock,
+              });
+            } else if (anchor.anchorClock > 0) {
+              createdIdentityRanges.push({
+                client: anchor.anchorClient,
+                minClock: 0,
+                maxClock: anchor.anchorClock - 1,
+              });
+            }
           }
         }
       } catch {
@@ -1031,6 +1069,56 @@ function restorePreExistingContentDeletedByRevokedOp(
       const ins = insertions[i]!;
       node.insert(ins.offset, ins.str, ins.attrs);
       restoredAny = true;
+    }
+
+    // #167: Revert any formatting marks (`ContentFormat` items) created by the revoked
+    // recovery op (e.g. format-only `abc -> **abc**`) back to pre-sync attributes while
+    // keeping original characters and any independent user formatting intact!
+    if (createdIdentityRanges.length > 0) {
+      const revokedFormatKeys = new Set<string>();
+      for (const item of items) {
+        if (
+          !item.deleted
+          && !item.countable
+          && typeof item.content?.key === "string"
+          && itemMatchesIdentityRanges(item, createdIdentityRanges)
+        ) {
+          revokedFormatKeys.add(item.content.key);
+        }
+      }
+      if (revokedFormatKeys.size > 0) {
+        const formatReverts: Array<{ readonly offset: number; readonly length: number; readonly attrs: Record<string, unknown> }> = [];
+        const postActiveAttrs: Record<string, unknown> = {};
+        let postCur = firstYjsItem(node);
+        let postOffset = 0;
+        while (postCur) {
+          applyFormatItemToAttrs(postCur, postActiveAttrs);
+          if (!postCur.deleted && postCur.countable) {
+            const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, postCur.id.clock, postCur.length);
+            if (preSlice) {
+              const patchAttrs: Record<string, unknown> = {};
+              let needsRevert = false;
+              for (const key of revokedFormatKeys) {
+                const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
+                const afterVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
+                if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+                  patchAttrs[key] = beforeVal;
+                  needsRevert = true;
+                }
+              }
+              if (needsRevert) {
+                formatReverts.push({ offset: postOffset, length: postCur.length, attrs: patchAttrs });
+              }
+            }
+            postOffset += postCur.length;
+          }
+          postCur = postCur.right;
+        }
+        for (const rev of formatReverts) {
+          node.format(rev.offset, rev.length, rev.attrs);
+          restoredAny = true;
+        }
+      }
     }
   }
   return restoredAny;
@@ -1999,18 +2087,31 @@ export class ChannelBlockSession {
             const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
             const excisedTextNodes = new Set<Y.XmlText>();
             for (const anchor of incomingRevokedAnchors) {
-              if (anchor.startBytes && anchor.endBytes) {
+              if (anchor.createdRange || (anchor.startBytes && anchor.endBytes)) {
                 try {
-                  const startRel = Y.decodeRelativePosition(anchor.startBytes);
-                  const endRel = Y.decodeRelativePosition(anchor.endBytes);
-                  // Prefer exact CRDT character identity excision (#146) so normal user edits
-                  // typed *inside* the revoked recovery span (e.g. `复!原` -> `!`) are preserved!
-                  const excisedByIdentity = exciseYjsItemsByRelativeIdentity(frag, startRel, endRel, excisedTextNodes);
-                  if (!excisedByIdentity) {
+                  // Prefer exact CRDT character identity excision (#146, #167):
+                  // - Never deletes pre-existing characters (e.g. format-only `abc -> **abc**`)!
+                  // - Preserves user typing inserted inside a revoked span (`复!原` -> `!`)!
+                  const excisedByIdentity = exciseYjsItemsByRelativeIdentity(
+                    frag,
+                    anchor,
+                    preSyncSnapshot,
+                    excisedTextNodes,
+                  );
+                  if (!excisedByIdentity && !anchor.createdRange && anchor.startBytes && anchor.endBytes) {
+                    const startRel = Y.decodeRelativePosition(anchor.startBytes);
+                    const endRel = Y.decodeRelativePosition(anchor.endBytes);
                     const absStart = Y.createAbsolutePositionFromRelativePosition(startRel, doc);
                     const absEnd = Y.createAbsolutePositionFromRelativePosition(endRel, doc);
-                    if (
+                    const rangeTouchesPreExisting =
                       absStart
+                      && absStart.type instanceof Y.XmlText
+                      && (preSyncSnapshot?.rangesByNode.get(absStart.type)?.length ?? 0) > 0
+                      && startRel.item
+                      && startRel.item.client !== anchor.anchorClient;
+                    if (
+                      !rangeTouchesPreExisting
+                      && absStart
                       && absEnd
                       && readYjsRangeText(frag, absStart.type, absStart.index, absEnd.type, absEnd.index) === anchor.text
                     ) {

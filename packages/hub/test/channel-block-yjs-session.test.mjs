@@ -2848,4 +2848,45 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "abc",
     0,
   );
+  // #167: Format-only recovery (`abc -> **abc**`, 0 chars inserted/deleted) MUST revert ONLY
+  // the revoked bold mark while keeping `abc` intact (and preserving any independent user edit)!
+  const formatAbcBoldRevoked = (doc, frag, opId) => {
+    doc.transact((tr) => {
+      const text = frag.get(0).get(0);
+      text.format(0, 3, { strong: {} });
+      setRecoveryAnchor(doc, text, opId, 0, 3, "abc", tr);
+    }, "local");
+  };
+  await runFormatOrParagraphRevocationCheck(
+    "format-only-bold-revoked",
+    "abc",
+    "orph-fmt-only",
+    formatAbcBoldRevoked,
+    (peer) => {
+      assert.equal(peer.fragment.get(0).get(0).toString(), "abc", "format-only revocation must revert bold and preserve 'abc' (#167)");
+    },
+    "abc",
+    0,
+  );
+  await runFormatOrParagraphRevocationCheck(
+    "format-only-revoked-keep-user-em-and-bang",
+    "abc",
+    "orph-fmt-only-mixed",
+    (doc, frag, opId) => {
+      formatAbcBoldRevoked(doc, frag, opId);
+      // Separate user edit italicizes 'c' and appends '!':
+      doc.transact(() => {
+        const text = frag.get(0).get(0);
+        text.format(2, 1, { em: {} });
+        text.insert(3, "!", { strong: null, em: null });
+      }, "local");
+    },
+    (peer) => {
+      const xml = peer.fragment.get(0).get(0).toString();
+      assert.ok(!xml.includes("<strong>"), `revoked bold must be removed, saw: ${xml}`);
+      assert.ok(xml.includes("<em>c</em>") && xml.endsWith("!"), `user em and '!' must be preserved, saw: ${xml}`);
+    },
+    "ab*c*!",
+    1,
+  );
 });
