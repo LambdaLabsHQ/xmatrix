@@ -157,32 +157,10 @@ export function preloadPageChunks() {
   void preloadDocumentEditor().catch(() => undefined);
 }
 
-function resultKindToneClass(kind: Extract<PageRowMetaDescriptor, { kind: "result" }>["resultKind"]): string {
-  switch (kind) {
-    case "problem":
-      return "text-[var(--m-ink-attention,oklch(0.44_0.12_64))]";
-    case "shipped":
-    case "fixed":
-      return "text-[oklch(0.40_0.095_152)]";
-    case "decided":
-      return "text-[oklch(0.43_0.10_64)]";
-    case "number":
-      return "text-[var(--app-panel-ink,var(--foreground))]";
-  }
-}
-
 function PageRowMetaContent({ descriptor }: { descriptor: PageRowMetaDescriptor }): ReactNode {
   switch (descriptor.kind) {
     case "discussion":
       return <>{descriptor.author}: <InlineRowPreview text={descriptor.preview} /></>;
-    case "result":
-      return (
-        <>
-          <strong className={cn("font-[620]!", resultKindToneClass(descriptor.resultKind))}>{descriptor.label}</strong>
-          {" · "}
-          <InlineRowPreview text={descriptor.text} />
-        </>
-      );
     case "summary":
       return <InlineRowPreview text={descriptor.text} />;
     case "edited":
