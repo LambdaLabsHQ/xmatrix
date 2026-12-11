@@ -207,13 +207,21 @@ Because pull requests can read `refs/heads/main` caches but not sibling PR
 caches — and `ci.yml` does not run on `push: main` while release trains skip
 ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
-`chrome-extension-build-app`, `test-pass-cache-Linux-node`), Web fast-tier
+`chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
+`@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
 jobs (`next-cache-<lockfile>-*` plus Turbo scopes `turbo-Linux-product`,
-`turbo-Linux-web-check`, and `turbo-Linux-web-unit`), and `rust-clippy`
-(`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
+`turbo-Linux-web-check`, and `turbo-Linux-web-unit`), Hub fast-tier jobs
+(`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
+and `rust-clippy` (`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
-pruning via `actions-cache-prune.yml`. Full-tier `ci.yml` jobs guard exact-SHA
+pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
+exact file-level dependencies through workspace package entrypoints, `#imports`
+(such as `@xmatrix/core-mbt`'s `#mbt`), and verified pure re-export barrels
+(`packages/protocol/src/index.ts`, `packages/db/src/index.ts`), failing closed
+on namespace/default/dynamic imports, non-barrel modules, or PostgreSQL
+migration changes so unrelated edits do not trigger full-suite cache misses.
+Full-tier `ci.yml` jobs guard exact-SHA
 saves with `cache-hit != 'true'` and `lookup-only` probes on `test-pass-cache`
 so release trains never collide with caches already warmed for that commit.
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
