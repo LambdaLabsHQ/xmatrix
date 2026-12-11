@@ -863,10 +863,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const channelResolutionState = referenceCatalog?.channelResolutionState;
     return {
       pageTitle: (pageId) => pagesById.get(pageId)?.title ?? null,
-      pageRevision: (pageId) => {
-        const rev = pagesById.get(pageId)?.headRevision;
-        return typeof rev === "number" ? rev : null;
-      },
+      pageRevision: props.mode === "edit"
+        ? (pageId) => {
+            const rev = pagesById.get(pageId)?.headRevision;
+            return typeof rev === "number" ? rev : null;
+          }
+        : undefined,
       channelName: (channelId) => channelsById.get(channelId) ?? null,
       openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
       openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
@@ -876,7 +878,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         : undefined,
       promoteInlineCodeReferences: true,
     };
-  }, [pageReferenceScope, referenceCatalog]);
+  }, [pageReferenceScope, props.mode, referenceCatalog]);
   const referenceTargetsRef = useRef<PageReferenceTargets | undefined>(referenceTargets);
   referenceTargetsRef.current = referenceTargets;
 
