@@ -110,7 +110,7 @@ test("mobile GPU/thermal boundaries stay off Android SVG lens, 24px mobile blur 
 
   const shellView = read("components/dashboard/workspace-shell-view.tsx");
   assert.doesNotMatch(shellView, /\[&\[inert\]_\*\]/u, "mobile dock panes must not apply universal [inert] * restyle selectors");
-  assert.match(shellView, /\(\(canDockDesktopDetails && desktopDetailsOpen\) \|\| mobileChannelDetailsOpen\)/u, "ChannelDetails must stay gated by canDockDesktopDetails on mobile viewports");
+  assert.match(shellView, /\(canDockDesktopDetails \|\| mobileChannelDetailsOpen\)/u, "ChannelDetails must stay gated by canDockDesktopDetails on mobile viewports");
   assert.doesNotMatch(shellView, /<LiquidGlassFilter/u, "WorkspaceShellView must not mount a duplicate <LiquidGlassFilter /> (already in site-document.tsx)");
   assert.doesNotMatch(read("components/dashboard/workspace-channel-sidebar.tsx"), /<LiquidGlassFilter/u, "StartupShell must not mount a duplicate <LiquidGlassFilter />");
 });

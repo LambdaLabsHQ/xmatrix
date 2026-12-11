@@ -18,6 +18,12 @@ test.describe("desktop", () => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await fixtureJson(
       page,
+      "channel-sharing",
+      "**/api/xmatrix/channels/channel-general/sharing",
+      { sharing: { mode: "open", published: false, guests: [], agentSuggestOnly: false } },
+    );
+    await fixtureJson(
+      page,
       "visibility-patch",
       "**/api/xmatrix/channels/channel-general",
       { channel: closed },
@@ -29,8 +35,15 @@ test.describe("desktop", () => {
     await expect(header.getByText("general", { exact: true })).toBeVisible();
     await expect(header.getByText("Public", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Actions for #general" })).toHaveCount(0);
-    await expect(header.getByRole("button", { name: "Copy channel link" })).toBeVisible();
+    await expect(header.getByRole("button", { name: "Copy channel link" })).toHaveCount(0);
+    await expect(header.getByRole("button", { name: "Share", exact: true })).toHaveCount(1);
+    await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
     await expect(header.getByRole("button", { name: /Move #general/u })).toHaveCount(0);
+
+    // Clicking the single right-side Share button opens the unified FlowShareDialog with Copy link + external sharing.
+    await header.getByTestId("channel-share-button").click();
+    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
+    await page.keyboard.press("Escape");
 
     // In-place confirmation works without blocking window.confirm (required for iOS WKWebView).
     await page.evaluate(() => { window.confirm = () => false; });
@@ -55,14 +68,12 @@ test.describe("desktop", () => {
     await page.goto(channelPath, { waitUntil: "domcontentloaded" });
 
     const header = page.locator(".app-panel-header");
-    const details = header.getByRole("button", { name: "Channel details" });
-    await expect(details).toBeVisible();
-    await expect(details).toHaveText("");
+    await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
 
     const targets = [
       header.getByTestId("codex-voice-button"),
-      details,
-      header.getByRole("button", { name: "Copy channel link" }),
+      header.getByTestId("channel-share-button"),
+      header.getByRole("button", { name: "Delete #general…" }),
       page.locator(".app-sidebar .app-space-switcher-trigger"),
     ];
     for (const target of targets) {

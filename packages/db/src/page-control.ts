@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, listPageNornRunNames, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -2612,6 +2612,61 @@ export class PostgresPageRepository {
           bodyByPage.set(pageId, { charLength: body.length, bodyPreview: body.slice(0, 400) });
         }
       }
+
+      // Terminal one-shot programs whose fences are still on the Page (spent Memory noise).
+      const terminalRows = await tx.query<QueryResultRow & { page_id: string; page_name: string }>({
+        name: "page_dream_snapshot_spent_norns_v1",
+        text: `SELECT DISTINCT ON (p.page_id, p.page_name) p.page_id, p.page_name
+          FROM data.norn_programs p
+          WHERE p.space_id=$1
+            AND p.page_id = ANY($2::text[])
+            AND p.page_name IS NOT NULL
+            AND p.state IN ('completed','failed')
+          ORDER BY p.page_id, p.page_name, p.created_at DESC`,
+        values: [spaceId, selectedIds],
+        maxRows: 500,
+      });
+      const terminalByPage = new Map<string, string[]>();
+      for (const row of terminalRows) {
+        const pageId = String(row.page_id);
+        const name = String(row.page_name);
+        const list = terminalByPage.get(pageId) ?? [];
+        list.push(name);
+        terminalByPage.set(pageId, list);
+      }
+      const spentBodyByPage = new Map<string, string>();
+      const spentCandidateIds = [...terminalByPage.keys()];
+      if (spentCandidateIds.length > 0) {
+        const spentBodyRows = await tx.query<QueryResultRow & { page_id: string; body: string }>({
+          name: "page_dream_snapshot_spent_bodies_v1",
+          text: `SELECT p.page_id, r.body
+            FROM data.pages p
+            JOIN data.page_revisions r
+              ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
+            WHERE p.space_id=$1 AND p.page_id = ANY($2::text[])`,
+          values: [spaceId, spentCandidateIds],
+          maxRows: MAX_SPACE_DREAM_PAGES,
+        });
+        for (const row of spentBodyRows) {
+          if (typeof row.body === "string") spentBodyByPage.set(row.page_id, row.body);
+        }
+        const missingSpentBodies = spentCandidateIds.filter((id) => !spentBodyByPage.has(id));
+        if (missingSpentBodies.length > 0) {
+          const assembled = await assemblePageHeadBodies(tx, spaceId, missingSpentBodies);
+          for (const [pageId, body] of assembled.entries()) {
+            spentBodyByPage.set(pageId, body);
+          }
+        }
+      }
+      const spentByPage = new Map<string, string[]>();
+      for (const [pageId, names] of terminalByPage) {
+        const body = spentBodyByPage.get(pageId);
+        if (!body) continue;
+        const present = new Set(listPageNornRunNames(body));
+        const spent = names.filter((name) => present.has(name)).sort((a, b) => a.localeCompare(b));
+        if (spent.length > 0) spentByPage.set(pageId, spent);
+      }
+
       return {
         pages: selected.map((row) => {
           const measured = bodyByPage.get(row.page_id);
@@ -2630,6 +2685,7 @@ export class PostgresPageRepository {
             governance: row.governance,
             agentSuggestOnly: row.agent_suggest_only,
             canEdit: row.canEdit,
+            spentOneShotPrograms: spentByPage.get(row.page_id) ?? [],
           };
         }),
       };

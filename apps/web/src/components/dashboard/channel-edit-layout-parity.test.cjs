@@ -52,6 +52,7 @@ function parseTwDecl(util) {
     "mt-0": [["margin-top", "0px"]],
     "mt-0.5": [["margin-top", "2px"]],
     "mt-1": [["margin-top", "4px"]],
+    "mt-1.5": [["margin-top", "6px"]],
     "mt-2": [["margin-top", "8px"]],
     "mt-2.5": [["margin-top", "10px"]],
     "mt-3": [["margin-top", "12px"]],
@@ -556,7 +557,9 @@ function extractCssModel() {
     readRules.push({ pred: "(and (= tag 0) (or (= parent 2) (= parent 3)) is_first)", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
   }
   if (/\.xmatrix-app \.rich-message li > div > :is\(ul, ol\)/.test(globalsSrc)) {
-    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (or (= parent 2) (= parent 3)))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
+    const nestedListMt = /\.xmatrix-app \.rich-message li > div > :is\(ul, ol\)\s*\{\s*margin-top:\s*([^;]+);/.exec(globalsSrc)?.[1]?.trim();
+    const resolvedNestedMt = nestedListMt === "0.375rem" ? "6px" : "4px";
+    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (or (= parent 2) (= parent 3)))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: resolvedNestedMt });
   }
   readRules.push({ pred: "(= tag 13)", layer: "unlayered", spec: 201, important: true, order: rSeq++, prop: "border-radius", val: "var(--app-field-shell-radius)" });
 
@@ -763,9 +766,9 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   const domHelpersSrc = readFile("apps/web/src/components/dashboard/live-block-dom-helpers.ts");
   const refsSrc = readFile("apps/web/src/components/pages/page-reference-chips.ts");
 
-  assert.ok(timelineSrc.includes("channelEditSurfaceMode("), "timeline must gate editor swap on channelEditSurfaceMode");
+  assert.ok(timelineSrc.includes("channelEditStreamSurfaceMode("), "timeline must gate editor swap on Z3-proved channelEditStreamSurfaceMode");
   assert.ok(timelineSrc.includes('channelEditRowSlotVisible('), "timeline must gate row sibling chrome via channelEditRowSlotVisible");
-  assert.ok(timelineSrc.includes("channelEditSeedFromDisplay("), "timeline must preserve remote/streaming displayBody on edit entry");
+  assert.ok(timelineSrc.includes("channelEditSeedPlan("), "timeline must enforce Z3-proved channelEditSeedPlan on edit entry");
   assert.ok(shellSrc.includes("channelEditTailSlotOpen("), "shell must preserve open tail slot via channelEditTailSlotOpen");
   assert.ok(editorSrc.includes("channelEditFocusPreventScroll("), "editor must prevent focus auto-scroll via channelEditFocusPreventScroll");
   assert.ok(editorSrc.includes("liveBlockPictureRowDecorations()"), "editor must preserve horizontal multi-attachment picture rows");

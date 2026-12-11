@@ -1795,11 +1795,24 @@ const CHANNEL_EDIT_ROW_SLOT_KINDS = {
 
 export type ChannelEditRowSlotKind = keyof typeof CHANNEL_EDIT_ROW_SLOT_KINDS;
 
-export const channelEditSurfaceMode = (
-  editRequested: boolean,
-  editorChunkReady: boolean,
-): "read" | "edit" =>
-  mbt.channel_edit_surface_mode(editRequested, editorChunkReady) === 1 ? "edit" : "read";
+export const channelEditStreamSurfaceMode = (input: {
+  readonly editRequested: boolean;
+  readonly editorChunkReady: boolean;
+  readonly isWritingNew: boolean;
+  readonly isStreamActive: boolean;
+  readonly isSmoothDraining: boolean;
+  readonly wasAlreadyEditing: boolean;
+}): "read" | "edit" =>
+  mbt.channel_edit_stream_surface_mode(
+    input.editRequested,
+    input.editorChunkReady,
+    input.isWritingNew,
+    input.isStreamActive,
+    input.isSmoothDraining,
+    input.wasAlreadyEditing,
+  ) === 1
+    ? "edit"
+    : "read";
 
 export const channelEditRowSlotVisible = (
   slotKind: ChannelEditRowSlotKind,
@@ -1883,11 +1896,33 @@ export const channelEditInlineCodeRefPromoted = (
   caretInside: boolean,
 ): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
 
-export const channelEditSeedFromDisplay = (
-  hasLiveDisplayOverride: boolean,
-  displayDiffersFromCommitted: boolean,
-): boolean =>
-  mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
+export type ChannelEditSeedPlan =
+  | "block_entry_streaming"
+  | "seed_from_committed"
+  | "seed_from_persisted_overlay"
+  | "seed_from_remote_draft";
+
+export const channelEditSeedPlan = (input: {
+  readonly isWritingNew: boolean;
+  readonly isStreamActive: boolean;
+  readonly isSmoothDraining: boolean;
+  readonly hasPersistedOverlay: boolean;
+  readonly hasRemoteDraft: boolean;
+  readonly seedDiffersFromHistory: boolean;
+}): ChannelEditSeedPlan => {
+  const code = mbt.channel_edit_seed_plan(
+    input.isWritingNew,
+    input.isStreamActive,
+    input.isSmoothDraining,
+    input.hasPersistedOverlay,
+    input.hasRemoteDraft,
+    input.seedDiffersFromHistory,
+  );
+  if (code === 0) return "block_entry_streaming";
+  if (code === 2) return "seed_from_persisted_overlay";
+  if (code === 3) return "seed_from_remote_draft";
+  return "seed_from_committed";
+};
 
 export function replaceMarkdownBracketTargets(
   text: string,
@@ -3652,6 +3687,68 @@ export function memoryDreamProposalGuard(i: {
     i.parentAccessWidens,
   );
   return MEMORY_DREAM_PROPOSAL_GUARDS[code] ?? "block_unauthorized";
+}
+
+// --- Memory anti-bloat hard gates ---
+
+export type MemoryNornAutoRetireDecision = "keep" | "defer_human" | "auto_retire";
+
+const MEMORY_NORN_AUTO_RETIRE_DECISIONS: readonly MemoryNornAutoRetireDecision[] = [
+  "keep",
+  "defer_human",
+  "auto_retire",
+];
+
+export function memoryNornAutoRetireDecision(i: {
+  readonly isPageProgram: boolean;
+  readonly stateCompleted: boolean;
+  readonly hasStopOrError: boolean;
+  readonly sourceMatches: boolean;
+  readonly isGovernance: boolean;
+  readonly agentSuggestOnly: boolean;
+  readonly elapsedMs: number;
+  readonly graceMs: number;
+}): MemoryNornAutoRetireDecision {
+  const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.elapsedMs)));
+  const grace = Math.max(0, Math.min(604_800_000, Math.trunc(i.graceMs)));
+  const code = mbt.memory_norn_auto_retire_decision(
+    i.isPageProgram,
+    i.stateCompleted,
+    i.hasStopOrError,
+    i.sourceMatches,
+    i.isGovernance,
+    i.agentSuggestOnly,
+    i64(elapsed),
+    i64(grace),
+  );
+  return MEMORY_NORN_AUTO_RETIRE_DECISIONS[code] ?? "keep";
+}
+
+export type MemoryPageWriteBudgetDecision = "allow" | "allow_with_warning" | "block_growth";
+
+const MEMORY_PAGE_WRITE_BUDGET_DECISIONS: readonly MemoryPageWriteBudgetDecision[] = [
+  "allow",
+  "allow_with_warning",
+  "block_growth",
+];
+
+export function memoryPageWriteBudgetDecision(i: {
+  readonly principalIsAgent: boolean;
+  readonly pageNetGrew: boolean;
+  readonly pageAfterOverHard: boolean;
+  readonly pageGrowthSignificant: boolean;
+  readonly sectionHardGrowth: boolean;
+  readonly softWarn: boolean;
+}): MemoryPageWriteBudgetDecision {
+  const code = mbt.memory_page_write_budget_decision(
+    i.principalIsAgent,
+    i.pageNetGrew,
+    i.pageAfterOverHard,
+    i.pageGrowthSignificant,
+    i.sectionHardGrowth,
+    i.softWarn,
+  );
+  return MEMORY_PAGE_WRITE_BUDGET_DECISIONS[code] ?? "allow";
 }
 
 // --- Mobile Tab Dock Mutual-Exclusion Algebra ---

@@ -135,10 +135,11 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     since: Date.now() - 45_000,
   });
 
-  // Desktop docks the Channel details drawer open by default and lets the viewer collapse/reopen it.
+  // Desktop permanently docks the Channel details rail on xl+ with no header toggle icon.
   const rail = page.locator(".app-details");
   await expect(rail).toBeVisible();
   await expect(rail).toHaveAttribute("data-details-drawer", "docked");
+  await expect(page.getByRole("button", { name: "Channel details" })).toHaveCount(0);
   const editorRow = rail.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`);
   await expect(editorRow).toBeVisible();
   await expect(editorRow).toContainText("正在改 · Section 3");
@@ -147,8 +148,6 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(waiterRow).toBeVisible();
   await expect(waiterRow).toHaveAttribute("data-waiting-on-viewer", "true");
   await expect(waiterRow).toContainText("在等你 · 批准发布");
-  await closeChannelDetails(page);
-  await expect(rail).toHaveCount(0);
 
   // Viewer stayed at the bottom (never auto-jumped!) and sees the off-viewport cursor showing who is doing what above.
   await expect(bottomRow).toBeVisible();
@@ -1692,7 +1691,7 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
 });
 
 test("off-viewport cursors keep the exact horizontal X coordinate they have on screen and never drift on scroll", async ({ page }) => {
-  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.setViewportSize({ width: 1680, height: 860 });
   const space = workingAgentsSpace(2, "alignx", { focusedInstances: 2 });
   const inst1 = space.agents[0]!.instances[0]!;
   const inst2 = space.agents[1]!.instances[0]!;

@@ -1926,7 +1926,8 @@ impl AcpRun<'_> {
         let mut active_blocks = content_blocks;
         let mut active_goal = goal_command.cloned();
         let mut recovery_attempts: u8 = 0;
-        let mut non_final_continuations: u8 = 0;
+        let mut non_final_continuations =
+            crate::runtime_marked_reply::NonFinalContinuationBudget::default();
 
         loop {
             let turn = submit_acp_turn_interruptible(
@@ -1966,12 +1967,14 @@ impl AcpRun<'_> {
                     format!(
                         "{} continuing unfinished non-final turn ({}/{})",
                         self.config.display_name,
-                        non_final_continuations,
+                        non_final_continuations.total_continuations,
                         ACP_MAX_NON_FINAL_CONTINUATIONS
                     ),
                     serde_json::json!({
-                        "attempt": non_final_continuations,
+                        "attempt": non_final_continuations.total_continuations,
                         "maxAttempts": ACP_MAX_NON_FINAL_CONTINUATIONS,
+                        "consecutiveNoProgress": non_final_continuations.consecutive_no_progress,
+                        "maxConsecutiveNoProgress": crate::runtime_marked_reply::MAX_CONSECUTIVE_NO_PROGRESS_NON_FINAL_CONTINUATIONS,
                         "reason": "non_final_doc_turn_ended",
                     }),
                 )

@@ -39,7 +39,11 @@ import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
-import { isOperationalMentionStart, nonOperationalMentionRanges } from "./operational-mention-context.js";
+import {
+  isOperationalMentionStart,
+  nonOperationalMentionRanges,
+  type NonOperationalMentionRange,
+} from "./operational-mention-context.js";
 
 /**
  * Pure functional collaborator declaration algebra (`Runtime = f(Doc)`).
@@ -971,9 +975,12 @@ const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-
  * in `body`, skipping code fences, inline code, links, and retired lifecycle
  * suffixes (`:stop`, `:reborn`, `:handoff:`, `:interrupt`).
  */
-export function parseBoundCollaboratorDeclarations(body: string): BoundCollaboratorDeclaration[] {
+export function parseBoundCollaboratorDeclarations(
+  body: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): BoundCollaboratorDeclaration[] {
   if (!body || (!body.includes("@") && !body.includes("＠"))) return [];
-  const excluded = nonOperationalMentionRanges(body);
+  const excluded = excludedRanges ?? nonOperationalMentionRanges(body);
   const found: BoundCollaboratorDeclaration[] = [];
   for (let i = 0; i < body.length; i += 1) {
     const ch = body.charCodeAt(i);
@@ -1364,9 +1371,12 @@ const CONDITION_SUMMON_BOUNDARY_RE = /[\s([{（【「『,，;；:：]/u;
  * Operational spans of incomplete condition-first summons (`@repo:`, `@model:`,
  * `@pwd:"/work`) anywhere in `markdown`, excluding code fences/inline code/links.
  */
-function scanIncompleteConditionSummons(markdown: string): Array<{ readonly start: number; readonly end: number }> {
+function scanIncompleteConditionSummons(
+  markdown: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): Array<{ readonly start: number; readonly end: number }> {
   if (!markdown.includes("@") && !markdown.includes("＠")) return [];
-  const excluded = nonOperationalMentionRanges(markdown);
+  const excluded = excludedRanges ?? nonOperationalMentionRanges(markdown);
   const found: Array<{ readonly start: number; readonly end: number }> = [];
   for (let i = 0; i < markdown.length; i += 1) {
     const ch = markdown.charCodeAt(i);
@@ -1430,21 +1440,29 @@ function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
  * unclosed ` ```norn ` blocks) that must never be auto-committed on pause or
  * idle timers.
  */
-export function hasIncompleteAgentDeclaration(markdown: string): boolean {
+export function hasIncompleteAgentDeclaration(
+  markdown: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): boolean {
   if (!markdown || !markdown.trim()) return false;
   if (hasUnclosedOrMalformedCollaboratorFence(markdown)) return true;
 
   const trimmedEnd = markdown.trimEnd();
   const conditionField = findTrailingConditionSummonField(trimmedEnd);
   if (conditionField !== null && isConditionSummonPrefixField(conditionField)) return true;
-  if (scanIncompleteConditionSummons(markdown).length > 0) return true;
+  const hasAt = markdown.includes("@") || markdown.includes("＠");
+  const excluded = hasAt ? (excludedRanges ?? nonOperationalMentionRanges(markdown)) : undefined;
+  if (scanIncompleteConditionSummons(markdown, excluded).length > 0) return true;
   if (hasTrailingHandoffIncomplete(trimmedEnd)) {
-    const handoffs = parseHandoffInstanceMentions(trimmedEnd);
+    const handoffs = parseHandoffInstanceMentions(
+      trimmedEnd,
+      trimmedEnd.length === markdown.length ? excluded : undefined,
+    );
     const completeAtEnd = handoffs.some((item) => item.end === trimmedEnd.length && !item.error);
     if (!completeAtEnd) return true;
   }
 
-  const autoMentions = parseAutoLaunchMentions(markdown);
+  const autoMentions = parseAutoLaunchMentions(markdown, excluded);
   for (const mention of autoMentions) {
     if (
       mention.error
@@ -1453,7 +1471,7 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
     ) return true;
   }
 
-  const boundDeclarations = parseBoundCollaboratorDeclarations(markdown);
+  const boundDeclarations = parseBoundCollaboratorDeclarations(markdown, excluded);
   for (const decl of boundDeclarations) {
     if (
       decl.parsed.error
@@ -1462,7 +1480,7 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
     ) return true;
   }
 
-  const handoffMentions = parseHandoffInstanceMentions(markdown);
+  const handoffMentions = parseHandoffInstanceMentions(markdown, excluded);
   for (const handoff of handoffMentions) {
     if (
       handoff.error
@@ -1501,10 +1519,15 @@ function lineStartOffsets(markdown: string, lines: readonly string[]): number[] 
 }
 
 /** Every command written in `markdown`, in document order. */
-export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
+export function writtenBlockCommands(
+  markdown: string,
+  excludedRanges?: readonly NonOperationalMentionRange[],
+): WrittenBlockCommand[] {
   if (!markdown) return [];
+  const hasAt = markdown.includes("@") || markdown.includes("＠");
+  const excluded = hasAt ? (excludedRanges ?? nonOperationalMentionRanges(markdown)) : undefined;
   const commands: WrittenBlockCommand[] = [];
-  const handoffs = parseHandoffInstanceMentions(markdown);
+  const handoffs = parseHandoffInstanceMentions(markdown, excluded);
   // A field still being typed right after the command (`model:`, `pwd:"/wo`
   // anywhere on the line, or a trailing field prefix word like `m` at block end)
   // belongs to its command, never to the prose. When a command already carries
@@ -1570,13 +1593,13 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
       key: `handoff:${markdown.slice(item.start, end).trim().toLowerCase()}`,
     });
   }
-  const autoMentions = parseAutoLaunchMentions(markdown);
+  const autoMentions = parseAutoLaunchMentions(markdown, excluded);
   for (const item of autoMentions) {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
     const end = typedEnd(item.end, Boolean(item.error));
     commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
   }
-  for (const decl of parseBoundCollaboratorDeclarations(markdown)) {
+  for (const decl of parseBoundCollaboratorDeclarations(markdown, excluded)) {
     if (commands.some((existing) => decl.start >= existing.start && decl.start < existing.end)) continue;
     const end = typedEnd(decl.end, Boolean(decl.parsed.error));
     const hasConditionsOrTyping = decl.parsed.conditions.length > 0 || Boolean(decl.parsed.error) || end > decl.end;
@@ -1588,7 +1611,7 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
       key: `bound-summon:${markdown.slice(decl.start, end).trim().toLowerCase()}`,
     });
   }
-  for (const span of scanIncompleteConditionSummons(markdown)) {
+  for (const span of scanIncompleteConditionSummons(markdown, excluded)) {
     if (commands.some((existing) => span.start >= existing.start && span.start < existing.end)) continue;
     commands.push({
       kind: "summon",
@@ -1707,9 +1730,11 @@ export function diffBlockCommands(
   landedMarkdown: string,
   currentMarkdown: string,
 ): BlockCommandDiff {
-  const current = writtenBlockCommands(currentMarkdown);
+  const currentHasAt = Boolean(currentMarkdown && (currentMarkdown.includes("@") || currentMarkdown.includes("＠")));
+  const currentExcluded = currentHasAt ? nonOperationalMentionRanges(currentMarkdown) : undefined;
+  const current = writtenBlockCommands(currentMarkdown, currentExcluded);
   const landed = writtenBlockCommands(landedMarkdown);
-  const hasIncomplete = hasIncompleteAgentDeclaration(currentMarkdown);
+  const hasIncomplete = hasIncompleteAgentDeclaration(currentMarkdown, currentExcluded);
 
   const unmatchedCurrent = new Map<string, number>();
   for (const command of current) {

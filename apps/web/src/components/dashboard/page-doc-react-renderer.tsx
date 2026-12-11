@@ -25,7 +25,7 @@ import {
   loneMessageReference,
   parseGitHubFileReference,
 } from "@xmatrix/protocol";
-import { Braces, Check, Copy, FileCode2, Terminal } from "lucide-react";
+import { Braces, Check, ChevronDown, Copy, FileCode2, Terminal, WrapText } from "lucide-react";
 import { isShortCell } from "../pages/page-table-cells";
 import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
@@ -44,7 +44,12 @@ import { NornTracedCodeBlock } from "./norn-traced-code-block";
 import { summarizeTraceHeader } from "@/lib/norn-trace-lines";
 import { attachmentPlaceFromSrc } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
+import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
+import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
+import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
+import { STREAM_CHUNK_CLASS, taskCheckboxClass } from "../document/task-card-classes";
+import type { TaskStepState } from "../document/task-list-model";
 
 export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 
@@ -53,6 +58,8 @@ export interface PageHastRenderOptions {
   readonly allowExternalMedia?: boolean;
   readonly renderCollaborativeCursor?: () => ReactNode;
   readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
+  /** UTF-16 offset floor above which emerging streaming text renders with progressive opacity fade. */
+  readonly streamFadeFloorOffset?: number;
 }
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
@@ -78,13 +85,15 @@ function CommentPassage<T extends CommentPassageTag>({
   return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
 }
 
+const LONG_CODE_LINE_THRESHOLD = 26;
+
 function MarkdownCodeLanguage({ language, compact = false }: { readonly language: string; readonly compact?: boolean }) {
   const label = codeLanguageLabel(language);
   const Icon = CODE_LANGUAGE_ICONS[label.kind];
   return (
     <div className={`message-code-language flex min-w-0 items-center gap-1.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground ${compact ? "p-0" : "pt-2.5 pr-12 pb-0 pl-3.5"}`}>
-      <Icon aria-hidden className="size-3.5 shrink-0" />
-      <span className="truncate">{label.name}</span>
+      <Icon aria-hidden className="size-3.5 shrink-0 opacity-80" />
+      <span className="truncate">{language ? label.name : "Code"}</span>
     </div>
   );
 }
@@ -102,10 +111,12 @@ function MarkdownCodeBlock({
 }) {
   const passageProps = useCommentPassageProps(node);
   const [codeCopied, setCodeCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     if (!codeCopied) return;
-    const timeout = window.setTimeout(() => setCodeCopied(false), 1200);
+    const timeout = window.setTimeout(() => setCodeCopied(false), 1400);
     return () => window.clearTimeout(timeout);
   }, [codeCopied]);
 
@@ -118,6 +129,9 @@ function MarkdownCodeBlock({
   const programExec = useMessageProgramExecution(language, runBlockIndex);
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
   const hasTrace = Boolean(programExec?.program.trace?.length);
+  const lineCount = text ? text.split("\n").length : 0;
+  const isCollapsibleLong = !hasTrace && lineCount > LONG_CODE_LINE_THRESHOLD;
+  const isCollapsedLong = isCollapsibleLong && !expanded;
   const traceStamp = hasTrace && programExec ? summarizeTraceHeader(programExec.program) : null;
   const stampClass = traceStamp?.tone === "failed"
     ? "border-destructive/25 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive"
@@ -128,80 +142,187 @@ function MarkdownCodeBlock({
     <>
       <div
         {...passageProps}
-        className={hasTrace
-          ? `message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border border-foreground/[0.09]! ${programFlow ? "rounded-t-[10px]! rounded-b-none! border-b-0!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,var(--app-panel-paper,var(--background)))]! shadow-[0_1px_2px_oklch(0.3_0.04_60/0.05)]! first:mt-0`
-          : `message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0`}
+        className={`message-code-block group/code relative mt-2.5 w-full min-w-0 max-w-full overflow-hidden [border:1px_solid_color-mix(in_oklch,var(--foreground)_9%,transparent)]! dark:[border:1px_solid_color-mix(in_oklch,var(--foreground)_12%,transparent)]! ${programFlow ? "rounded-t-[10px]! rounded-b-none! [border-bottom:0]!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_5.5%,var(--app-panel-paper,var(--background)))]! dark:bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))]! [box-shadow:0_1px_2px_color-mix(in_oklch,var(--foreground)_4%,transparent)]! first:mt-0`}
         data-language={language || undefined}
       >
-        {hasTrace ? (
-          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-foreground/[0.07] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_11%,var(--app-panel-paper,var(--background)))] px-3 py-1.5">
-            <div className="flex min-w-0 items-center gap-2">
-              {language ? <MarkdownCodeLanguage language={language} compact /> : null}
-              {traceStamp && (
-                <span
-                  data-testid="norn-trace-header-stamp"
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${stampClass}`}
-                >
-                  {traceStamp.tone === "waiting" ? (
-                    <span className="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" aria-hidden="true" />
-                  ) : traceStamp.tone === "failed" ? (
-                    <span aria-hidden="true">✗</span>
-                  ) : (
-                    <span className="text-[oklch(0.45_0.1_145)] dark:text-[oklch(0.68_0.12_145)]" aria-hidden="true">✓</span>
-                  )}
-                  <span className="truncate">{traceStamp.label}</span>
-                </span>
-              )}
-            </div>
+        <div
+          data-inline-edit-bypass="true"
+          onClick={(event) => event.stopPropagation()}
+          className="flex min-h-[32px] min-w-0 items-center justify-between gap-2 bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_10%,var(--app-panel-paper,var(--background)))] dark:bg-[color-mix(in_oklch,var(--foreground)_7%,var(--app-panel-paper,var(--background)))] px-3 py-1 [box-shadow:inset_0_-1px_0_color-mix(in_oklch,var(--foreground)_6.5%,transparent)]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <MarkdownCodeLanguage language={language} compact />
+            {!hasTrace && lineCount >= 12 ? (
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground/75 select-none">
+                {lineCount} lines
+              </span>
+            ) : null}
+            {traceStamp && (
+              <span
+                data-testid="norn-trace-header-stamp"
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${stampClass}`}
+              >
+                {traceStamp.tone === "waiting" ? (
+                  <span className="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+                ) : traceStamp.tone === "failed" ? (
+                  <span aria-hidden="true">✗</span>
+                ) : (
+                  <span className="text-[oklch(0.45_0.1_145)] dark:text-[oklch(0.68_0.12_145)]" aria-hidden="true">✓</span>
+                )}
+                <span className="truncate">{traceStamp.label}</span>
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {!hasTrace ? (
+              <button
+                type="button"
+                title={wrapped ? "Disable line wrap" : "Wrap long lines"}
+                aria-label={wrapped ? "Disable line wrap" : "Wrap long lines"}
+                aria-pressed={wrapped}
+                onClick={() => setWrapped((prev) => !prev)}
+                className={`inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px]! transition ${wrapped ? "bg-foreground/[0.09] text-foreground" : "text-muted-foreground/75 hover:bg-foreground/[0.07] hover:text-foreground"}`}
+              >
+                <WrapText className="size-3.5" />
+              </button>
+            ) : null}
             <button
               type="button"
               title={codeCopied ? "Copied" : "Copy code"}
               aria-label={codeCopied ? "Copied" : "Copy code"}
               onClick={() => void copyCodeBlock()}
-              className="message-code-copy inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px]! text-muted-foreground/80 transition hover:bg-foreground/[0.07] hover:text-foreground"
+              className="message-code-copy inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[5px]! px-1.5 text-[11px] font-medium text-muted-foreground/85 transition hover:bg-foreground/[0.07] hover:text-foreground"
             >
-              {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+              {codeCopied ? (
+                <>
+                  <Check className="size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]" />
+                  <span className="hidden sm:inline">Copied</span>
+                </>
+              ) : (
+                <Copy className="size-3.5" />
+              )}
             </button>
           </div>
-        ) : (
-          <>
-            {language ? <MarkdownCodeLanguage language={language} /> : null}
-            <button
-              type="button"
-              title={codeCopied ? "Copied" : "Copy code"}
-              aria-label={codeCopied ? "Copied" : "Copy code"}
-              onClick={() => void copyCodeBlock()}
-              className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
-            >
-              {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
-            </button>
-          </>
-        )}
-        <pre
-          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0 py-1.5" : `px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"}`} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
-          tabIndex={0}
-        >
-          {hasTrace && programExec ? (
-            <NornTracedCodeBlock
-              text={text}
-              highlighted={highlighted}
-              program={programExec.program}
-              channelId={programExec.channelId}
-              token={programExec.token}
-              userId={programExec.userId}
-              ownedNornCards={programExec.ownedNornCards}
-              renderProgramText={programExec.render}
-              onProgramMutated={programExec.onProgramMutated}
+        </div>
+        <div className={isCollapsedLong ? "relative max-h-[26rem] overflow-hidden" : undefined}>
+          <pre
+            className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0 py-1.5" : "px-3.5 py-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
+            tabIndex={0}
+          >
+            {hasTrace && programExec ? (
+              <NornTracedCodeBlock
+                text={text}
+                highlighted={highlighted}
+                program={programExec.program}
+                channelId={programExec.channelId}
+                token={programExec.token}
+                userId={programExec.userId}
+                ownedNornCards={programExec.ownedNornCards}
+                renderProgramText={programExec.render}
+                onProgramMutated={programExec.onProgramMutated}
+              />
+            ) : highlighted === null ? (
+              <code className={`block border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono ${wrapped ? "whitespace-pre-wrap break-words" : "min-w-max whitespace-pre"}`}>{text}</code>
+            ) : (
+              <code className={`block border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono ${wrapped ? "whitespace-pre-wrap break-words" : "min-w-max whitespace-pre"}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
+            )}
+          </pre>
+          {isCollapsedLong ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_6%,var(--app-panel-paper,var(--background)))] dark:from-[color-mix(in_oklch,var(--foreground)_5%,var(--app-panel-paper,var(--background)))] to-transparent"
             />
-          ) : highlighted === null ? (
-            <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
-          ) : (
-            <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
-          )}
-        </pre>
+          ) : null}
+        </div>
+        {isCollapsibleLong ? (
+          <button
+            type="button"
+            data-inline-edit-bypass="true"
+            onClick={(event) => {
+              event.stopPropagation();
+              setExpanded((prev) => !prev);
+            }}
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_8%,var(--app-panel-paper,var(--background)))] dark:bg-[color-mix(in_oklch,var(--foreground)_6%,var(--app-panel-paper,var(--background)))] py-1.5 text-[11.5px] font-medium text-muted-foreground transition hover:text-foreground [box-shadow:inset_0_1px_0_color-mix(in_oklch,var(--foreground)_6.5%,transparent)]"
+          >
+            <ChevronDown className={`size-3.5 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`} />
+            <span>{expanded ? "Collapse code" : `Show all ${lineCount} lines`}</span>
+          </button>
+        ) : null}
       </div>
       {programFlow}
     </>
+  );
+}
+
+function extractHastTableTsv(node: SelectionHastNode): string {
+  const rows: string[] = [];
+  const walk = (n: SelectionHastNode) => {
+    if (n.type !== "element") return;
+    if (n.tagName === "tr") {
+      const cells = (n.children ?? [])
+        .filter((c) => c.type === "element" && (c.tagName === "th" || c.tagName === "td"))
+        .map((c) => hastTextContent(c).replace(/\s+/gu, " ").trim());
+      if (cells.length > 0) rows.push(cells.join("\t"));
+      return;
+    }
+    for (const child of n.children ?? []) walk(child);
+  };
+  walk(node);
+  return rows.join("\n");
+}
+
+function MarkdownTableBlock({
+  node,
+  children,
+}: {
+  readonly node: SelectionHastNode;
+  readonly children: ReactNode;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(() => setCopied(false), 1400);
+    return () => window.clearTimeout(timeout);
+  }, [copied]);
+
+  async function copyTable() {
+    const tsv = extractHastTableTsv(node);
+    if (!tsv) return;
+    await copyTextToClipboard(tsv);
+    setCopied(true);
+  }
+
+  return (
+    <div className="group/table relative mt-3 first:mt-0">
+      <button
+        type="button"
+        data-inline-edit-bypass="true"
+        title={copied ? "Copied table" : "Copy table"}
+        aria-label={copied ? "Copied table" : "Copy table"}
+        onClick={(event) => {
+          event.stopPropagation();
+          void copyTable();
+        }}
+        className="absolute top-1 right-1 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px]! bg-[color-mix(in_oklch,var(--app-panel-paper,var(--background))_88%,transparent)] text-muted-foreground opacity-0 transition hover:bg-foreground/[0.08] hover:text-foreground focus-visible:opacity-100 group-hover/table:opacity-100"
+      >
+        {copied ? (
+          <Check className="size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]" />
+        ) : (
+          <Copy className="size-3.5" />
+        )}
+      </button>
+      <CommentPassage
+        as="div"
+        node={node}
+        className={`${MESSAGE_TABLE_SCROLL_CLASS_NAME} mt-0!`}
+        tabIndex={tableScrollWrapperTabIndex(false)}
+      >
+        <table className={MESSAGE_TABLE_CLASS_NAME}>
+          {children}
+        </table>
+      </CommentPassage>
+    </div>
   );
 }
 
@@ -274,25 +395,117 @@ function collectSelectionSpanDomProps(
   return out;
 }
 
-function renderTextLeaf(node: SelectionHastNode, key: number, mentionsActive: boolean): ReactNode {
+function StreamingTextLeaf({
+  text,
+  localStart,
+  localEnd,
+  fadeFloorOffset,
+  mentionsActive,
+}: {
+  readonly text: string;
+  readonly localStart: number;
+  readonly localEnd: number | undefined;
+  readonly fadeFloorOffset: number;
+  readonly mentionsActive: boolean;
+}) {
+  const baseOffset = useMarkdownSourceBaseOffset();
+  const absStart = baseOffset + localStart;
+  if (mentionsActive && INTERACTIVE_TEXT_TRIGGER.test(text)) {
+    const sourcePosition = typeof localEnd === "number" ? { start: localStart, end: localEnd } : null;
+    const mention = <MentionRichText text={text} sourcePosition={sourcePosition} />;
+    return absStart + text.length > fadeFloorOffset
+      ? <span className={STREAM_CHUNK_CLASS}>{mention}</span>
+      : mention;
+  }
+  const { settledPrefix, fadingChunks } = partitionStreamingTextLeaf(text, absStart, fadeFloorOffset);
+  if (fadingChunks.length === 0) return <>{settledPrefix}</>;
+  return (
+    <>
+      {settledPrefix}
+      {fadingChunks.map((chunk) => (
+        <span key={chunk.start} className={STREAM_CHUNK_CLASS}>{chunk.text}</span>
+      ))}
+    </>
+  );
+}
+
+function renderTextLeaf(
+  node: SelectionHastNode,
+  key: number,
+  mentionsActive: boolean,
+  options: PageHastRenderOptions,
+): ReactNode {
   const text = node.value ?? "";
-  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
+  if (typeof options.streamFadeFloorOffset === "number" && typeof start === "number" && text) {
+    return (
+      <StreamingTextLeaf
+        key={key}
+        text={text}
+        localStart={start}
+        localEnd={end}
+        fadeFloorOffset={options.streamFadeFloorOffset}
+        mentionsActive={mentionsActive}
+      />
+    );
+  }
+  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
   const sourcePosition = typeof start === "number" && typeof end === "number" ? { start, end } : null;
   return <MentionRichText key={key} text={text} sourcePosition={sourcePosition} />;
+}
+
+function hastContainsCursor(node: SelectionHastNode): boolean {
+  if (node.type === "element" && node.tagName === PAGE_DOC_COLLABORATIVE_CURSOR_TAG) return true;
+  if (!node.children?.length) return false;
+  for (const child of node.children) {
+    if (hastContainsCursor(child)) return true;
+  }
+  return false;
+}
+
+function renderTaskListItem(
+  node: SelectionHastNode,
+  key: number,
+  options: PageHastRenderOptions,
+  checked: boolean,
+  stepState: TaskStepState,
+): ReactNode {
+  const dataChecked = checked ? "true" : "false";
+  return (
+    <CommentPassage
+      key={key}
+      as="li"
+      node={node}
+      className="page-task"
+      data-checked={dataChecked}
+      data-step-state={stepState}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        readOnly
+        tabIndex={-1}
+        className={taskCheckboxClass(stepState)}
+        data-task-checkbox={checked ? "checked" : "unchecked"}
+        data-step-state={stepState}
+      />
+      <div>{renderHastChildren(node.children, options, true, true)}</div>
+    </CommentPassage>
+  );
 }
 
 function renderHastChildren(
   children: readonly SelectionHastNode[] | undefined,
   options: PageHastRenderOptions,
   mentionsActive: boolean,
+  inListItem = false,
 ): ReactNode {
   if (!children || children.length === 0) return null;
   if (children.length === 1) {
-    return renderHastNode(children[0]!, 0, options, mentionsActive);
+    return renderHastNode(children[0]!, 0, options, mentionsActive, inListItem);
   }
-  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive));
+  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive, inListItem));
 }
 
 function renderHastNode(
@@ -300,12 +513,13 @@ function renderHastNode(
   key: number,
   options: PageHastRenderOptions,
   mentionsActive: boolean,
+  inListItem = false,
 ): ReactNode {
   if (node.type === "text") {
-    return renderTextLeaf(node, key, mentionsActive);
+    return renderTextLeaf(node, key, mentionsActive, options);
   }
   if (node.type === "root") {
-    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive)}</Fragment>;
+    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive, inListItem)}</Fragment>;
   }
   if (node.type !== "element") return null;
 
@@ -373,36 +587,57 @@ function renderHastNode(
         </Fragment>
       );
     }
-    case "blockquote":
+    case "blockquote": {
+      const callout = extractHastBlockquoteCallout(node);
+      if (callout) {
+        return (
+          <DocumentCalloutCard key={key} kind={callout.kind} label={callout.label}>
+            <NonOperationalMentions>{renderHastChildren(callout.bodyChildren, options, true)}</NonOperationalMentions>
+          </DocumentCalloutCard>
+        );
+      }
       return (
         <blockquote key={key}>
           <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
         </blockquote>
       );
-    case "ul":
-      return <ul key={key}>{renderHastChildren(node.children, options, true)}</ul>;
+    }
+    case "ul": {
+      const directItems = (node.children ?? []).filter(
+        (child) => child.type === "element" && child.tagName === "li",
+      );
+      const isPureTaskList =
+        directItems.length > 0
+        && directItems.every(
+          (child) =>
+            child.properties?.dataChecked === "true" || child.properties?.dataChecked === "false",
+        );
+      if (isPureTaskList) {
+        const items: TaskPlanItemDescriptor[] = directItems.map((child, index) => {
+          const checked = child.properties?.dataChecked === "true";
+          const previewText = hastTextContent(child).replace(/\s+/gu, " ").trim().slice(0, 140);
+          return {
+            checked,
+            previewText,
+            hasActiveCursor: hastContainsCursor(child),
+            render: (stepState) => renderTaskListItem(child, index, options, checked, stepState),
+          };
+        });
+        return <TaskPlanCard key={key} nested={inListItem} items={items} />;
+      }
+      return <ul key={key}>{renderHastChildren(node.children, options, true, inListItem)}</ul>;
+    }
     case "ol": {
       const start = typeof props.start === "number" ? props.start : undefined;
-      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true)}</ol>;
+      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true, inListItem)}</ol>;
     }
     case "li": {
       const dataChecked = typeof props.dataChecked === "string" ? props.dataChecked : undefined;
-      const children = renderHastChildren(node.children, options, true);
       if (dataChecked === "true" || dataChecked === "false") {
         const checked = dataChecked === "true";
-        return (
-          <CommentPassage key={key} as="li" node={node} className="page-task" data-checked={dataChecked}>
-            <input
-              type="checkbox"
-              checked={checked}
-              readOnly
-              tabIndex={-1}
-              data-task-checkbox={checked ? "checked" : "unchecked"}
-            />
-            <div>{children}</div>
-          </CommentPassage>
-        );
+        return renderTaskListItem(node, key, options, checked, checked ? "done" : "pending");
       }
+      const children = renderHastChildren(node.children, options, true, true);
       return (
         <CommentPassage key={key} as="li" node={node}>
           <div>{children}</div>
@@ -461,17 +696,9 @@ function renderHastNode(
     }
     case "table":
       return (
-        <CommentPassage
-          key={key}
-          as="div"
-          node={node}
-          className={MESSAGE_TABLE_SCROLL_CLASS_NAME}
-          tabIndex={tableScrollWrapperTabIndex(false)}
-        >
-          <table className={MESSAGE_TABLE_CLASS_NAME}>
-            {renderHastChildren(node.children, options, true)}
-          </table>
-        </CommentPassage>
+        <MarkdownTableBlock key={key} node={node}>
+          {renderHastChildren(node.children, options, true)}
+        </MarkdownTableBlock>
       );
     case "tbody":
       return <tbody key={key}>{renderHastChildren(node.children, options, true)}</tbody>;

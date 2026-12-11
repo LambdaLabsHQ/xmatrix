@@ -91,8 +91,6 @@ import {
   LogOut,
   MessageSquareText,
   MoreHorizontal,
-  PanelRightClose,
-  PanelRightOpen,
   FileText,
   PlugZap,
   Plus,
@@ -1435,10 +1433,12 @@ export function ChannelVisibilityGlyph({
 export function ChannelTitleActions({
   channel,
   shareUrl,
+  showCopyLink = true,
   onDelete,
 }: {
   channel: ChannelSnapshot;
   shareUrl: string;
+  showCopyLink?: boolean;
   onDelete?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1449,6 +1449,8 @@ export function ChannelTitleActions({
     const timeout = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timeout);
   }, [copied]);
+
+  if (!showCopyLink && !onDelete) return null;
 
   async function handleCopy() {
     try {
@@ -1462,10 +1464,12 @@ export function ChannelTitleActions({
   const copyLabel = copied ? "Copied link" : "Copy channel link";
   return (
     <>
-      <button type="button" title={copyLabel} aria-label={copyLabel} aria-live="polite"
-        onClick={() => void handleCopy()} className={channelTitleIconClassName}>
-        {copied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
-      </button>
+      {showCopyLink && (
+        <button type="button" title={copyLabel} aria-label={copyLabel} aria-live="polite"
+          onClick={() => void handleCopy()} className={channelTitleIconClassName}>
+          {copied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
+        </button>
+      )}
       {onDelete && (
         <button type="button" title="Delete Channel…" aria-label={`Delete #${title}…`}
           onClick={onDelete} className={cn(channelTitleIconClassName, "hover:text-destructive")}>
@@ -1485,8 +1489,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   onDelete,
   renaming,
   updatingVisibility,
-  onToggleMembers,
-  detailsOpen = false,
   onOpenHistory,
   shareOpen = false,
   onToggleShare,
@@ -1506,9 +1508,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   onDelete?: () => void;
   renaming: boolean;
   updatingVisibility: boolean;
-  onToggleMembers: () => void;
-  /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
-  detailsOpen?: boolean;
   onOpenHistory?: () => void;
   shareOpen?: boolean;
   onToggleShare?: (anchor: HTMLElement) => void;
@@ -1531,7 +1530,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   const channelSpace = channel
     ? spaces.find((space) => space.id === channel.spaceId) || null
     : null;
-  const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
@@ -1540,6 +1538,7 @@ export const ChannelHeader = memo(function ChannelHeader({
     channel &&
       (channel.createdBy === currentUserId || currentUserRole === "owner" || currentUserRole === "admin")
   );
+  const showTitleCopyLink = !onToggleShare;
 
   useEffect(() => {
     if (!renaming) setOptimisticName(null);
@@ -1593,11 +1592,12 @@ export const ChannelHeader = memo(function ChannelHeader({
               )
             }
             afterTitle={
-              channel ? (
+              channel && (showTitleCopyLink || onDelete) ? (
                 <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
                   <ChannelTitleActions
                     channel={channel}
                     shareUrl={absoluteChannelUrl(channel, spaces)}
+                    showCopyLink={showTitleCopyLink}
                     onDelete={onDelete}
                   />
                 </div>
@@ -1662,28 +1662,6 @@ export const ChannelHeader = memo(function ChannelHeader({
               <Share className="size-4" aria-hidden="true" />
             </button>
           )}
-          <button
-            type="button"
-            title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
-            aria-label="Channel details"
-            aria-expanded={detailsOpen}
-            data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
-            onClick={onToggleMembers}
-            className={cn(
-              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-              detailsOpen && "text-foreground"
-            )}
-          >
-            {detailsOpen
-              ? <PanelRightClose className="size-4" aria-hidden="true" />
-              : <PanelRightOpen className="size-4" aria-hidden="true" />}
-            {agentAttentionCount > 0 && (
-              <span
-                aria-hidden="true"
-                className={statusInkClass("attention", "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-current")}
-              />
-            )}
-          </button>
           {actions}
           {channel && (
             <button

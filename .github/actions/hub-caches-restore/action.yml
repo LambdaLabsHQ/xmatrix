@@ -1,0 +1,72 @@
+name: Restore hosted Hub checks caches
+description: >-
+  On ephemeral GitHub-hosted runners, restores the shared Turbo hub cache,
+  PostgreSQL 17 test tools, pre-migrated PostgreSQL 17 template cluster, and
+  partition-scoped test pass cache shared by ci.yml and ci-cache-warm.yml.
+inputs:
+  partition:
+    description: Hub partition name (hub-typecheck, hub-packages, hub-files, or hub)
+    required: true
+  postgres:
+    description: Restore PostgreSQL 17 tools, seeded template, and pass cache
+    required: false
+    default: "true"
+  prepare-turbo:
+    description: Normalize restored Hub Turbo cache timestamps for LRU pruning
+    required: false
+    default: "false"
+  restore-test-pass-cache:
+    description: Restore the Hub partition content-addressed pass cache
+    required: false
+    default: "true"
+  test-pass-lookup-only:
+    description: Check exact-SHA Hub pass cache without downloading (full tier)
+    required: false
+    default: "false"
+outputs:
+  pg-seed-cache-hit:
+    value: ${{ steps.pg-seed-cache.outputs.cache-hit }}
+  test-pass-cache-hit:
+    value: ${{ steps.test-pass-cache.outputs.cache-hit }}
+  turbo-fingerprint:
+    value: ${{ steps.turbo-prepare.outputs.fingerprint }}
+  turbo-cache-hit:
+    value: ${{ steps.turbo-cache.outputs.cache-hit }}
+  turbo-matched-key:
+    value: ${{ steps.turbo-cache.outputs.cache-matched-key }}
+runs:
+  using: composite
+  steps:
+    - name: Restore the Turbo cache
+      id: turbo-cache
+      if: runner.environment == 'github-hosted'
+      uses: ./.github/actions/scoped-turbo-cache-restore
+      with:
+        scope: hub
+    - name: Prepare the restored Turbo cache for LRU pruning
+      id: turbo-prepare
+      if: runner.environment == 'github-hosted' && inputs.prepare-turbo == 'true'
+      shell: bash
+      run: node scripts/turbo-cache.mjs prepare --github-output
+    - name: Restore PostgreSQL 17 test tools on a GitHub-hosted runner
+      if: runner.environment == 'github-hosted' && inputs.postgres == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/xmatrix-test-postgres
+        key: test-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf') }}
+    - name: Restore pre-migrated PostgreSQL 17 template cluster
+      id: pg-seed-cache
+      if: runner.environment == 'github-hosted' && inputs.postgres == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix-test-postgres-seeded
+        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
+    - name: Restore content-addressed test pass cache
+      id: test-pass-cache
+      if: runner.environment == 'github-hosted' && inputs.postgres == 'true' && inputs.restore-test-pass-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/test-pass-cache
+        key: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-${{ github.sha }}
+        restore-keys: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-
+        lookup-only: ${{ inputs.test-pass-lookup-only == 'true' }}

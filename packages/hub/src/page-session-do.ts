@@ -5,7 +5,7 @@ import { failureResponse, transientFailure } from "./error-contract";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import {
-  PageSession, PageSessionConflict, PageSessionProgramGuardError, encodeNotice, type PageSessionPorts, type PageSessionPrincipal,
+  PageSession, PageSessionBloatGrowthError, PageSessionConflict, PageSessionProgramGuardError, encodeNotice, type PageSessionPorts, type PageSessionPrincipal,
   type PageSessionState,
 } from "./page-session";
 import { startPageSummary } from "./page-summary";
@@ -607,6 +607,9 @@ export class RelayPageSession extends DurableObject<Env> {
           if (error instanceof PageSessionProgramGuardError) {
             return Response.json({ error: error.message, code: "page_program_edit_blocked",
               detail: { violations: error.violations } }, { status: 422 });
+          }
+          if (error instanceof PageSessionBloatGrowthError) {
+            return Response.json({ error: error.message, code: error.code, detail: error.detail }, { status: 422 });
           }
           throw error;
         }
