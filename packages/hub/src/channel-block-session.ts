@@ -1071,53 +1071,51 @@ function restorePreExistingContentDeletedByRevokedOp(
       restoredAny = true;
     }
 
-    // #167: Revert any formatting marks (`ContentFormat` items) created by the revoked
-    // recovery op (e.g. format-only `abc -> **abc**`) back to pre-sync attributes while
-    // keeping original characters and any independent user formatting intact!
+    // #167 + #170: Revert ONLY formatting marks (`ContentFormat` items) whose currently
+    // effective mark at each character position belongs to `createdIdentityRanges`!
+    // Same-type formatting added independently by the user elsewhere (e.g. revoked bold on `b`,
+    // user bold on `e` -> `abcd**e**`) has `ownedByRevoked === false` and stays intact!
     if (createdIdentityRanges.length > 0) {
-      const revokedFormatKeys = new Set<string>();
-      for (const item of items) {
-        if (
-          !item.deleted
-          && !item.countable
-          && typeof item.content?.key === "string"
-          && itemMatchesIdentityRanges(item, createdIdentityRanges)
-        ) {
-          revokedFormatKeys.add(item.content.key);
-        }
-      }
-      if (revokedFormatKeys.size > 0) {
-        const formatReverts: Array<{ readonly offset: number; readonly length: number; readonly attrs: Record<string, unknown> }> = [];
-        const postActiveAttrs: Record<string, unknown> = {};
-        let postCur = firstYjsItem(node);
-        let postOffset = 0;
-        while (postCur) {
-          applyFormatItemToAttrs(postCur, postActiveAttrs);
-          if (!postCur.deleted && postCur.countable) {
-            const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, postCur.id.clock, postCur.length);
-            if (preSlice) {
-              const patchAttrs: Record<string, unknown> = {};
-              let needsRevert = false;
-              for (const key of revokedFormatKeys) {
-                const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
-                const afterVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
-                if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
-                  patchAttrs[key] = beforeVal;
-                  needsRevert = true;
-                }
-              }
-              if (needsRevert) {
-                formatReverts.push({ offset: postOffset, length: postCur.length, attrs: patchAttrs });
+      const formatReverts: Array<{ readonly offset: number; readonly length: number; readonly attrs: Record<string, unknown> }> = [];
+      const postActiveAttrs: Record<string, unknown> = {};
+      const activeFormatFromRevoked = new Map<string, boolean>();
+      let postCur = firstYjsItem(node);
+      let postOffset = 0;
+      while (postCur) {
+        if (!postCur.deleted && !postCur.countable && typeof postCur.content?.key === "string") {
+          const key = postCur.content.key;
+          const isRevokedMark = itemMatchesIdentityRanges(postCur, createdIdentityRanges);
+          if (postCur.content.value === null) {
+            delete postActiveAttrs[key];
+          } else {
+            postActiveAttrs[key] = postCur.content.value;
+          }
+          activeFormatFromRevoked.set(key, isRevokedMark);
+        } else if (!postCur.deleted && postCur.countable) {
+          const preSlice = lookupSavedDeletedSlice(savedRanges, postCur.id.client, postCur.id.clock, postCur.length);
+          if (preSlice) {
+            const patchAttrs: Record<string, unknown> = {};
+            let needsRevert = false;
+            for (const [key, ownedByRevoked] of activeFormatFromRevoked.entries()) {
+              if (!ownedByRevoked) continue;
+              const beforeVal = preSlice.attrs && key in preSlice.attrs ? preSlice.attrs[key] : null;
+              const afterVal = key in postActiveAttrs ? postActiveAttrs[key] : null;
+              if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+                patchAttrs[key] = beforeVal;
+                needsRevert = true;
               }
             }
-            postOffset += postCur.length;
+            if (needsRevert) {
+              formatReverts.push({ offset: postOffset, length: postCur.length, attrs: patchAttrs });
+            }
           }
-          postCur = postCur.right;
+          postOffset += postCur.length;
         }
-        for (const rev of formatReverts) {
-          node.format(rev.offset, rev.length, rev.attrs);
-          restoredAny = true;
-        }
+        postCur = postCur.right;
+      }
+      for (const rev of formatReverts) {
+        node.format(rev.offset, rev.length, rev.attrs);
+        restoredAny = true;
       }
     }
   }

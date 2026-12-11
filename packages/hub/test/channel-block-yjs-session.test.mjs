@@ -2889,4 +2889,30 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     "ab*c*!",
     1,
   );
+  // #170: Same-attribute format ownership per position — revoked bold on `b` + independent user
+  // bold on `e` in `abcde` MUST revert ONLY `b` and preserve `e`'s bold (`abcd**e**`)!
+  await runFormatOrParagraphRevocationCheck(
+    "same-attr-bold-per-position",
+    "abcde",
+    "orph-fmt-b-only",
+    (doc, frag, opId) => {
+      doc.transact((tr) => {
+        const text = frag.get(0).get(0);
+        text.format(1, 1, { strong: {} }); // revoked op bolds 'b'
+        setRecoveryAnchor(doc, text, opId, 1, 2, "b", tr);
+      }, "local");
+      doc.transact(() => {
+        frag.get(0).get(0).format(4, 1, { strong: {} }); // independent user bolds 'e'
+      }, "local");
+    },
+    (peer) => {
+      assert.equal(
+        peer.fragment.get(0).get(0).toString(),
+        "abcd<strong>e</strong>",
+        "only revoked bold on 'b' must revert while user bold on 'e' stays (#170)",
+      );
+    },
+    "abcd**e**",
+    1,
+  );
 });
