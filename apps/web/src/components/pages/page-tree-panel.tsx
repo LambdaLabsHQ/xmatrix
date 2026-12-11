@@ -30,7 +30,7 @@ import {
   type MemoryListMode,
   type PageRowMetaDescriptor,
 } from "./page-list-model";
-import { pageRecentChangesPrefetchOptions } from "./page-recent-changes";
+import { pageRecentDiffBaselinePrefetchOptions } from "./page-recent-changes";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
@@ -696,8 +696,8 @@ export function PageTreePanel({
     void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision));
     void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
     if (viewMode === "recent" && summary && summary.headRevision > 1) {
-      void queryClient.prefetchInfiniteQuery(
-        pageRecentChangesPrefetchOptions(userId, spaceId, pageId, token, summary.headRevision),
+      void queryClient.prefetchQuery(
+        pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, summary.headRevision - 1),
       );
     }
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);

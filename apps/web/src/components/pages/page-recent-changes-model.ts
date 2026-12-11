@@ -1,207 +1,62 @@
-import type { PageAuthor, PageEditGlimpse, PageRecentChangeEntry, PageRevisionResult } from "@xmatrix/protocol";
+import { pageDocHunks, type PageDocHunk } from "@xmatrix/protocol/page-document";
+import type { Node as DocNode } from "prosemirror-model";
 
-/** Initial changed lines shown per revision item before expanding inline. */
-export const INITIAL_VISIBLE_GLIMPSES_PER_ENTRY = 4;
-
-/** Maximum plain-text focus snippets forwarded to `PageFocusTarget` when jumping into the full document. */
-const MAX_FOCUS_TEXTS = 4;
-
-export interface RecentChangeSectionGroup {
-  readonly blockId: string;
-  readonly section: string;
-  readonly glimpses: readonly PageEditGlimpse[];
-  readonly focusTexts: readonly string[];
-}
-
-export interface PartitionedRecentChanges {
-  readonly unread: readonly PageRecentChangeEntry[];
-  readonly earlier: readonly PageRecentChangeEntry[];
-}
-
-/** One navigable change stop inside a live document (newest revision first, section order within a revision). */
-export interface RecentChangeStop {
-  readonly id: string;
-  readonly revision: number;
-  readonly blockId: string;
-  readonly section: string;
-  readonly authors: readonly PageAuthor[];
-  readonly createdAt: string;
-  readonly addedLines: number;
-  readonly removedLines: number;
-  readonly result: PageRevisionResult | null;
-  readonly focusTexts: readonly string[];
-  readonly previewGlimpse: PageEditGlimpse | null;
-  readonly unread: boolean;
-}
+export type PageOpenSource = "recent" | "tree" | "direct";
 
 /**
- * Only pages opened from `Memory -> Recent` that already have revision history (`headRevision > 1`)
- * land in the vertical recent-changes feed. Newly created `r1` pages, `Tree` opens, and direct links
- * open straight into the full document.
+ * Decides whether opening a page should automatically overlay recent-change diffs inside the live
+ * document. Only pages with revision history (`headRevision > 1`) opened from `Memory → Recent`
+ * auto-activate; `Tree`, internal links, and `r1` pages open cleanly without diff markers.
  */
 export function shouldOpenPageInRecentChanges(
-  source: "recent" | "tree" | "direct",
+  source: PageOpenSource | null | undefined,
   headRevision: number | null | undefined,
 ): boolean {
   return source === "recent" && typeof headRevision === "number" && headRevision > 1;
 }
 
 /**
- * Extracts the current (non-removed) plain text of a diff glimpse so jumping from a change row
- * scrolls and highlights the exact matching text inside the live document.
+ * Chooses the baseline revision to diff the live document against:
+ * - When the reader has unread edits (`0 < visitSince < headRevision`), diff from `visitSince`
+ *   so every change since their last visit is shown inline in the document.
+ * - Otherwise (already caught up or first visit on a multi-revision page), diff from
+ *   `headRevision - 1` so the latest revision's changes stay visible inline.
  */
-function currentGlimpseText(glimpse: PageEditGlimpse): string {
-  const text = glimpse.segments
-    .filter((segment) => segment.change !== "removed")
-    .map((segment) => segment.text)
-    .join("")
-    .trim();
-  return text || glimpse.segments.map((segment) => segment.text).join("").trim();
+export function resolveRecentDiffBaselineRevision({
+  headRevision,
+  visitSince,
+}: {
+  readonly headRevision: number | null | undefined;
+  readonly visitSince: number | null | undefined;
+}): { readonly baselineRevision: number | null; readonly unread: boolean } {
+  if (typeof headRevision !== "number" || headRevision <= 1) {
+    return { baselineRevision: null, unread: false };
+  }
+  if (typeof visitSince === "number" && visitSince > 0 && visitSince < headRevision) {
+    return { baselineRevision: visitSince, unread: true };
+  }
+  return { baselineRevision: headRevision - 1, unread: false };
 }
 
-/**
- * Groups a revision's diff glimpses by section in page order, preserving order of first appearance
- * and collecting focus snippets for direct jump-to-section navigation.
- */
-export function groupRecentChangeSections(
-  glimpses: readonly PageEditGlimpse[],
-): RecentChangeSectionGroup[] {
-  const byKey = new Map<string, { blockId: string; section: string; glimpses: PageEditGlimpse[] }>();
-  const ordered: Array<{ blockId: string; section: string; glimpses: PageEditGlimpse[] }> = [];
-  for (const glimpse of glimpses) {
-    const key = `${glimpse.blockId}\u0000${glimpse.section}`;
-    let group = byKey.get(key);
-    if (!group) {
-      group = { blockId: glimpse.blockId, section: glimpse.section, glimpses: [] };
-      byKey.set(key, group);
-      ordered.push(group);
-    }
-    group.glimpses.push(glimpse);
-  }
-  return ordered.map((group) => {
-    const nonRemoved = group.glimpses.filter((g) => g.kind !== "removed");
-    const candidates = nonRemoved.length > 0 ? nonRemoved : group.glimpses;
-    const focusTexts: string[] = [];
-    for (const glimpse of candidates) {
-      const text = currentGlimpseText(glimpse);
-      if (text && !focusTexts.includes(text)) {
-        focusTexts.push(text);
-        if (focusTexts.length >= MAX_FOCUS_TEXTS) break;
-      }
-    }
-    return {
-      blockId: group.blockId,
-      section: group.section,
-      glimpses: group.glimpses,
-      focusTexts,
-    };
-  });
-}
-
-/**
- * Limits visible glimpses across section groups for compact vertical scanning while keeping
- * section grouping intact.
- */
-export function sliceRecentChangeSections(
-  groups: readonly RecentChangeSectionGroup[],
-  maxGlimpses: number,
-): { readonly visible: readonly RecentChangeSectionGroup[]; readonly hiddenCount: number } {
-  const total = groups.reduce((sum, group) => sum + group.glimpses.length, 0);
-  if (total <= maxGlimpses) {
-    return { visible: groups, hiddenCount: 0 };
-  }
-  const visible: RecentChangeSectionGroup[] = [];
-  let remaining = maxGlimpses;
-  for (const group of groups) {
-    if (remaining <= 0) break;
-    if (group.glimpses.length <= remaining) {
-      visible.push(group);
-      remaining -= group.glimpses.length;
-    } else {
-      visible.push({
-        ...group,
-        glimpses: group.glimpses.slice(0, remaining),
-      });
-      remaining = 0;
-    }
-  }
-  return { visible, hiddenCount: total - maxGlimpses };
-}
-
-/**
- * Splits recent change entries into unread ("since your last visit") and earlier revisions.
- * When `sinceRevision` is null or already caught up, `unread` is empty and all entries remain in `earlier`.
- */
-export function partitionRecentChanges(
-  entries: readonly PageRecentChangeEntry[],
-  sinceRevision: number | null,
-): PartitionedRecentChanges {
-  if (sinceRevision === null) {
-    return { unread: [], earlier: entries };
-  }
-  const unread: PageRecentChangeEntry[] = [];
-  const earlier: PageRecentChangeEntry[] = [];
-  for (const entry of entries) {
-    if (entry.revision > sinceRevision) unread.push(entry);
-    else earlier.push(entry);
-  }
-  return { unread, earlier };
-}
-
-/**
- * Flattens recent revisions into an ordered list of in-document jump stops (newest revision first;
- * within each revision, sections in page order) so `↑` / `↓` steps smoothly across every recent change
- * inside the live document.
- */
-export function flattenRecentChangeStops(
-  entries: readonly PageRecentChangeEntry[],
-  sinceRevision: number | null,
-): RecentChangeStop[] {
-  const stops: RecentChangeStop[] = [];
-  for (const entry of entries) {
-    const unread = sinceRevision !== null && entry.revision > sinceRevision;
-    const groups = groupRecentChangeSections(entry.glimpses);
-    if (groups.length === 0) {
-      stops.push({
-        id: `${entry.revision}:0`,
-        revision: entry.revision,
-        blockId: "",
-        section: "",
-        authors: entry.authors,
-        createdAt: entry.createdAt,
-        addedLines: entry.addedLines,
-        removedLines: entry.removedLines,
-        result: entry.result ?? null,
-        focusTexts: [],
-        previewGlimpse: null,
-        unread,
-      });
-      continue;
-    }
-    groups.forEach((group, index) => {
-      const previewGlimpse = group.glimpses.find((g) => g.kind !== "removed") ?? group.glimpses[0] ?? null;
-      stops.push({
-        id: `${entry.revision}:${index}`,
-        revision: entry.revision,
-        blockId: group.blockId,
-        section: group.section,
-        authors: entry.authors,
-        createdAt: entry.createdAt,
-        addedLines: entry.addedLines,
-        removedLines: entry.removedLines,
-        result: entry.result ?? null,
-        focusTexts: group.focusTexts,
-        previewGlimpse,
-        unread,
-      });
-    });
-  }
-  return stops;
-}
-
-/** Steps through in-document change stops with clean modulo wrap-around (matching `PageFind`). */
-export function stepRecentChangeIndex(current: number, delta: -1 | 1, total: number): number {
+/** Steps through in-document diff hunks with modulo wrap-around (matching `PageFind`). */
+export function stepRecentDiffIndex(current: number, delta: -1 | 0 | 1, total: number): number {
   if (total <= 0) return 0;
   const clamped = Number.isInteger(current) && current >= 0 && current < total ? current : 0;
   return (clamped + delta + total) % total;
+}
+
+/** Returns true while Yjs has not hydrated any content yet, avoiding a false "whole page deleted" flash. */
+function isUnhydratedEmptyDoc(doc: DocNode, baseline: string): boolean {
+  return doc.content.size <= 2 && doc.textContent.trim().length === 0 && baseline.trim().length > 0;
+}
+
+/** Computes hunks from `baseDoc` → `liveDoc` in live-document coordinates (top to bottom). */
+export function computeRecentDiffHunks(
+  liveDoc: DocNode,
+  baseDoc: DocNode | null,
+  baseline: string | null,
+): { readonly hunks: readonly PageDocHunk[]; readonly ready: boolean } {
+  if (baseline === null || !baseDoc) return { hunks: [], ready: false };
+  if (isUnhydratedEmptyDoc(liveDoc, baseline)) return { hunks: [], ready: false };
+  return { hunks: pageDocHunks(liveDoc, baseDoc), ready: true };
 }

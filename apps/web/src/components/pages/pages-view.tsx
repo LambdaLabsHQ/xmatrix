@@ -68,8 +68,8 @@ import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
 import { PageHistoryBar, PageHistoryDocument, PageHistoryRail, PageRewindColumn, PageRewindDock, usePageHistory } from "./page-history";
-import { PageRecentChangesBar, PageRecentChangesRail, usePageRecentChangesFeed } from "./page-recent-changes";
-import { stepRecentChangeIndex, type RecentChangeStop } from "./page-recent-changes-model";
+import { PageRecentDiffStepper, usePageRecentDiffBaseline } from "./page-recent-changes";
+import type { RecentDiffControl, RecentDiffReport } from "./page-recent-diff";
 import { PageReplayStage } from "./page-replay";
 import { usePageVisit } from "./page-visit";
 import type { SuggestionsReport } from "./page-suggestions";
@@ -121,7 +121,7 @@ export interface QueuedPageSectionTarget {
   readonly seq?: number;
 }
 
-const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness", "page-recent-changes"];
+const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness"];
 const REVISION_REFRESH_MS = 1_000;
 const CONNECTING_SAID_AFTER_MS = 2_000;
 const SUGGESTION_BOTTOM_ROOM_PHONE = 110;
@@ -337,26 +337,13 @@ function PagesView({
       ? window.matchMedia("(min-width: 1280px)").matches
       : false,
   );
-  const isDesktopDetailsViewportRef = useRef(isDesktopDetailsViewport);
-  isDesktopDetailsViewportRef.current = isDesktopDetailsViewport;
-  const [recentNav, setRecentNav] = useState<{
-    readonly open: boolean;
-    readonly auto: boolean;
-    readonly listOpen: boolean;
-    readonly activeIndex: number;
-    readonly triggerSeq: number;
-  }>(() => {
+  const [recentDiffOpen, setRecentDiffOpen] = useState<{ readonly open: boolean; readonly auto: boolean }>(() => {
     const startRecent = initialSectionTarget?.opening?.initialMode === "changes" && initialSectionTarget.pageId === pageId;
-    return {
-      open: startRecent,
-      auto: startRecent,
-      listOpen: startRecent && !phone && isDesktopDetailsViewport,
-      activeIndex: 0,
-      triggerSeq: startRecent ? (initialSectionTarget?.seq ?? 1) : 0,
-    };
+    return { open: startRecent, auto: startRecent };
   });
-  const pendingRecentNavRef = useRef<{ readonly pageId: string; readonly triggerSeq: number } | null>(null);
-  const autoJumpedRecentKeyRef = useRef<string | null>(null);
+  const pendingRecentDiffPageIdRef = useRef<string | null>(null);
+  const [recentDiffReport, setRecentDiffReport] = useState<RecentDiffReport>({ count: 0, current: 0, ready: false });
+  const recentDiffControlRef = useRef<RecentDiffControl | null>(null);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 1280px)");
@@ -471,30 +458,22 @@ function PagesView({
     if (typeof target.seq === "number" && lastDeliveredBridgeSeqRef.current === target.seq) return;
     if (typeof target.seq === "number") lastDeliveredBridgeSeqRef.current = target.seq;
     if (target.opening?.initialMode === "changes") {
-      focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
-      const triggerSeq = focusSeqCounterRef.current;
-      pendingRecentNavRef.current = { pageId: target.pageId, triggerSeq };
+      pendingRecentDiffPageIdRef.current = target.pageId;
       setMode("page");
-      setRecentNav({
-        open: true,
-        auto: true,
-        listOpen: !phone && isDesktopDetailsViewportRef.current,
-        activeIndex: 0,
-        triggerSeq,
-      });
+      setRecentDiffOpen({ open: true, auto: true });
       activeFocusSeqRef.current = 0;
       setPendingFocus(null);
       return;
     }
-    pendingRecentNavRef.current = null;
+    pendingRecentDiffPageIdRef.current = null;
     setMode("page");
-    setRecentNav((cur) => (cur.open ? { open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq } : cur));
+    setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
     if (target.opening?.from) setCameFrom({ pageId: target.pageId, from: target.opening.from });
     focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
     const next = toFocusTarget(target, focusSeqCounterRef.current);
     activeFocusSeqRef.current = next?.seq ?? 0;
     setPendingFocus(next);
-  }), [onRegisterSectionTarget, phone, toFocusTarget]);
+  }), [onRegisterSectionTarget, toFocusTarget]);
   useEffect(() => {
     if (pendingFocus && pageId && pendingFocus.pageId !== pageId) {
       activeFocusSeqRef.current = 0;
@@ -527,24 +506,19 @@ function PagesView({
   useEffect(() => {
     const switched = lastModePageIdRef.current !== pageId;
     lastModePageIdRef.current = pageId;
-    if (pendingRecentNavRef.current && pendingRecentNavRef.current.pageId === pageId) {
-      const { triggerSeq } = pendingRecentNavRef.current;
-      pendingRecentNavRef.current = null;
+    if (pendingRecentDiffPageIdRef.current && pendingRecentDiffPageIdRef.current === pageId) {
+      pendingRecentDiffPageIdRef.current = null;
       setMode("page");
-      setRecentNav({
-        open: true,
-        auto: true,
-        listOpen: !phone && isDesktopDetailsViewportRef.current,
-        activeIndex: 0,
-        triggerSeq,
-      });
+      setRecentDiffOpen({ open: true, auto: true });
+      setRecentDiffReport({ count: 0, current: 0, ready: false });
     } else if (switched) {
       setMode("page");
-      setRecentNav((cur) => (cur.open ? { open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq } : cur));
+      setRecentDiffOpen((cur) => (cur.open ? { open: false, auto: false } : cur));
+      setRecentDiffReport({ count: 0, current: 0, ready: false });
     }
     setDialog(null);
     setFocused(null);
-  }, [pageId, phone]);
+  }, [pageId]);
 
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -1069,37 +1043,14 @@ function PagesView({
     headRevision: headRevision ?? page?.headRevision ?? null, since: visit.since,
     onRestored: () => { setMode("page"); void invalidateTree(); },
   });
-  const recentFeed = usePageRecentChangesFeed({
-    enabled: recentNav.open && mode === "page" && Boolean(page),
+  const recentDiffBaseline = usePageRecentDiffBaseline({
+    enabled: recentDiffOpen.open && mode === "page" && Boolean(page),
     spaceId,
     pageId: page?.pageId ?? null,
     token,
     headRevision: headRevision ?? page?.headRevision ?? null,
-    sinceRevision: visit.since,
+    visitSince: visit.since,
   });
-  const focusRecentStop = useCallback((stop: RecentChangeStop, behavior: "instant" | "smooth") => {
-    if (!pageId) return;
-    const focusTexts = stop.focusTexts.filter((text) => text.trim().length > 0);
-    if (!stop.blockId && focusTexts.length === 0) return;
-    focusSeqCounterRef.current += 1;
-    const next: PageFocusTarget = {
-      pageId,
-      blockId: stop.blockId,
-      ...(focusTexts.length > 0 ? { focusTexts } : {}),
-      align: "center",
-      behavior,
-      seq: focusSeqCounterRef.current,
-    };
-    activeFocusSeqRef.current = next.seq;
-    setPendingFocus(next);
-  }, [pageId]);
-  useEffect(() => {
-    if (!recentNav.open || mode !== "page" || !pageId || recentFeed.stops.length === 0) return;
-    const key = `${pageId}:${recentNav.triggerSeq}`;
-    if (autoJumpedRecentKeyRef.current === key) return;
-    autoJumpedRecentKeyRef.current = key;
-    focusRecentStop(recentFeed.stops[0]!, "instant");
-  }, [focusRecentStop, mode, pageId, recentFeed.stops, recentNav.open, recentNav.triggerSeq]);
   useScopedEffect("visit", "page-history-escape", (scope) => {
     if (mode !== "history") return;
     scope.listen(window, "keydown", (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setMode("page"); });
@@ -1505,40 +1456,12 @@ function PagesView({
     visit.looked();
     setMode("history");
   };
-  const openHistoryAt = (revision: number) => {
-    visit.looked();
-    setMode("history");
-    history.choose(revision);
-  };
   const toggleRecentChangesNav = () => {
-    setRecentNav((cur) => {
-      if (cur.open) {
-        return { open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq };
-      }
+    setRecentDiffOpen((cur) => {
+      if (cur.open) return { open: false, auto: false };
       visit.looked();
-      focusSeqCounterRef.current += 1;
-      return {
-        open: true,
-        auto: false,
-        listOpen: !phone && isDesktopDetailsViewportRef.current,
-        activeIndex: 0,
-        triggerSeq: focusSeqCounterRef.current,
-      };
+      return { open: true, auto: false };
     });
-  };
-  const stepRecentChange = (delta: -1 | 1) => {
-    const total = recentFeed.stops.length;
-    if (total === 0) return;
-    const nextIndex = stepRecentChangeIndex(recentNav.activeIndex, delta, total);
-    setRecentNav((cur) => ({ ...cur, activeIndex: nextIndex }));
-    const stop = recentFeed.stops[nextIndex];
-    if (stop) focusRecentStop(stop, "smooth");
-  };
-  const selectRecentStopById = (stopId: string) => {
-    const index = recentFeed.stops.findIndex((stop) => stop.id === stopId);
-    if (index < 0) return;
-    setRecentNav((cur) => ({ ...cur, activeIndex: index }));
-    focusRecentStop(recentFeed.stops[index]!, "smooth");
   };
   const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
@@ -1622,13 +1545,14 @@ function PagesView({
   const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const canDockPageDetails = !phone && mode === "page" && !docked && isDesktopDetailsViewport;
-  const showRecentBar = mode === "page" && Boolean(page) && recentNav.open && (!recentNav.auto || recentFeed.isLoading || recentFeed.stops.length > 0);
-  const showRecentRailDocked = showRecentBar && recentNav.listOpen && canDockPageDetails;
-  const showRecentRailOverlay = showRecentBar && recentNav.listOpen && !canDockPageDetails;
-  const activeRecentStopId = recentFeed.stops[Math.min(Math.max(recentNav.activeIndex, 0), Math.max(0, recentFeed.stops.length - 1))]?.id ?? null;
+  const showRecentDiff = mode === "page"
+    && Boolean(page)
+    && recentDiffOpen.open
+    && recentDiffBaseline.baselineRevision !== null
+    && (!recentDiffOpen.auto || recentDiffBaseline.isLoading || !recentDiffReport.ready || recentDiffReport.count > 0);
   const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
-  const showPageDetailsDrawer = Boolean(page) && !showRecentRailDocked && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
-  const pageDetailsExpanded = canDockPageDetails ? (desktopDetailsOpen && !showRecentRailDocked) : overlayDetailsOpen;
+  const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
+  const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
   const currentPageTitle = page ? (named || page.title || "Page") : "Page";
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
   const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
@@ -1673,7 +1597,7 @@ function PagesView({
             title={currentPageTitle}
             phone={phone}
             mode={mode}
-            recentChangesOpen={showRecentBar}
+            recentChangesOpen={showRecentDiff}
             onToggleRecentChanges={toggleRecentChangesNav}
             canEdit={canEdit}
             drawn={drawn}
@@ -1704,19 +1628,8 @@ function PagesView({
             }}
             onRequestDelete={() => setDialog("delete")}
             onToggleDetails={() => {
-              if (canDockPageDetails) {
-                if (showRecentRailDocked) {
-                  setRecentNav((cur) => ({ ...cur, listOpen: false }));
-                  if (!desktopDetailsOpen) {
-                    setDesktopDetailsOpen(true);
-                    writeStoredDesktopChannelDetailsOpen(true);
-                  }
-                  return;
-                }
-                toggleDesktopDetails();
-              } else {
-                setOverlayDetailsOpen((open) => !open);
-              }
+              if (canDockPageDetails) toggleDesktopDetails();
+              else setOverlayDetailsOpen((open) => !open);
             }}
           />
         </>
@@ -1759,26 +1672,6 @@ function PagesView({
               onForceResolveConversation={(linkId) => void forceResolveDiscussion(linkId)}
               overlayOpen={showPageDetailsOverlay}
               onCloseOverlay={() => setOverlayDetailsOpen(false)}
-            />
-          )}
-          {(showRecentRailDocked || showRecentRailOverlay) && page && (
-            <PageRecentChangesRail
-              pageTitle={currentPageTitle}
-              feed={recentFeed}
-              activeStopId={activeRecentStopId}
-              overlayOpen={showRecentRailOverlay}
-              onCloseOverlay={() => setRecentNav((cur) => ({ ...cur, listOpen: false }))}
-              onShowDetails={showRecentRailDocked ? () => {
-                setRecentNav((cur) => ({ ...cur, listOpen: false }));
-                if (!desktopDetailsOpen) {
-                  setDesktopDetailsOpen(true);
-                  writeStoredDesktopChannelDetailsOpen(true);
-                }
-              } : undefined}
-              conversationName={conversationName}
-              onSelectStop={selectRecentStopById}
-              onInspectRevision={openHistoryAt}
-              onOpenConversation={openConversation}
             />
           )}
         </>
@@ -1861,18 +1754,18 @@ function PagesView({
       }
     >
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {showRecentBar && (
-            <PageRecentChangesBar
-              feed={recentFeed}
-              activeIndex={recentNav.activeIndex}
-              listOpen={recentNav.listOpen}
+          {showRecentDiff && (
+            <PageRecentDiffStepper
+              report={recentDiffReport}
+              baselineRevision={recentDiffBaseline.baselineRevision}
+              unread={recentDiffBaseline.unread}
+              isLoading={recentDiffBaseline.isLoading}
+              isError={recentDiffBaseline.isError}
               phone={phone}
-              onStep={stepRecentChange}
-              onToggleList={() => setRecentNav((cur) => ({ ...cur, listOpen: !cur.listOpen }))}
-              onClose={() => setRecentNav((cur) => ({ open: false, auto: false, listOpen: false, activeIndex: 0, triggerSeq: cur.triggerSeq }))}
+              onStep={(delta) => recentDiffControlRef.current?.step(delta)}
+              onClose={() => setRecentDiffOpen({ open: false, auto: false })}
             />
           )}
-          <div className="relative flex min-h-0 min-w-0 flex-1">
           <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
@@ -1942,7 +1835,11 @@ function PagesView({
                         {...(coWriter ? { placeholder: onboardingCopy.coWrite.firstLine(coWriter) } : {})}
                         onReady={() => setSessionState((s) => stepPageSession(s, { type: "editor-ready" }))}
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
-                        suggestionControl={suggestionControl} actions={sectionActions}
+                        suggestionControl={suggestionControl}
+                        recentDiffBaseline={showRecentDiff && drawn ? recentDiffBaseline.body : null}
+                        onRecentDiff={setRecentDiffReport}
+                        recentDiffControl={recentDiffControlRef}
+                        actions={sectionActions}
                         onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
                         follow={editorFollow} onFollowApplied={handleEditorFollowApplied} onOpenConversation={openConversation} discussions={discussions}
                         programs={programsByName} onProgramsPresent={setHasProgram} onAnswerOpenCard={answerProgramOpenCard} references={references} completion={completion}
@@ -1963,7 +1860,6 @@ function PagesView({
               )}
             </div>
           </article>
-          </div>
         </div>
     </DocumentSurface>
     </InvocationInspectorProvider>
