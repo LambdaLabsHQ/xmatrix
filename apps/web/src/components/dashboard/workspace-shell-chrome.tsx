@@ -107,6 +107,7 @@ import {
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
+import { useMobileSearchGlassReveal } from "./use-mobile-search-glass";
 
 import {
   CenteredDialogShell,
@@ -651,6 +652,7 @@ export function TopWorkspaceBar({
   const [mobileToast, setMobileToast] = useState<string | null>(null);
   const mobileToastTimerRef = useRef<number | null>(null);
   const draftAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const [draftAttachOwnerId] = useState(() => `mobile-draft-attach:${crypto.randomUUID()}`);
   const showMobileToast = (text: string) => {
     setMobileToast(text);
@@ -704,6 +706,11 @@ export function TopWorkspaceBar({
   // as its title (a paper destination hides its own heading under md).
   // A machine or an agent opened in the Agents tab has its own way back on its paper, so the bar stays the Space's.
   const tabRoot = !showBack && (DOCK_TAB_VIEWS.includes(view) || isFleetView(view));
+  useMobileSearchGlassReveal(
+    headerRef,
+    Boolean(tabRoot && onOpenSearch && !showBack && !companion && !ghost && !searching),
+    `${view}:${currentSpaceId ?? ""}`,
+  );
   const mobileTitle =
     companion && composingOpen
       ? "Ask about this page"
@@ -737,6 +744,7 @@ export function TopWorkspaceBar({
   return (
     <>
     <header
+      ref={headerRef}
       data-searching={searching ? "true" : undefined}
       className={cn(
         "app-topbar flex h-12 shrink-0 items-center gap-2 bg-background px-3 text-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,36rem)_minmax(0,1fr)]",
@@ -868,9 +876,35 @@ export function TopWorkspaceBar({
           aria-label="Search workspace"
           onClick={onOpenSearch}
           data-search-anchor=""
-          className="app-mobile-search-icon flex size-11 items-center justify-center text-muted-foreground sm:hidden"
+          data-tab-root-search={tabRoot ? "" : undefined}
+          className={cn(
+            "app-mobile-search-icon relative flex size-11 items-center justify-center text-muted-foreground sm:hidden",
+            tabRoot && "size-[3.25rem] overflow-visible rounded-full [margin-inline-end:calc((var(--plank-glyph,1.5rem)-3.25rem)/2)]",
+          )}
         >
-          <SearchGlyph className="size-5" />
+          {tabRoot && !ghost && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "app-mobile-search-glass pointer-events-none absolute inset-0 rounded-full",
+                "[--app-liquid-shared-surface-bg:oklch(0.985_0.004_85/0.68)]",
+                "[[data-desktop-platform=ios]_&]:[--app-liquid-shared-surface-bg:oklch(0.99_0.008_90/0.94)]",
+              )}
+            >
+              <LiquidGlassPill
+                className={cn(
+                  "size-full opacity-[var(--mobile-search-glass-reveal,0)]",
+                  "[--app-glass-edge:inset_0_1px_0_oklch(1_0_0/0.78),inset_0_0_0_1px_oklch(1_0_0/0.42),var(--app-liquid-shadow-small)]",
+                  "[--app-liquid-material:blur(10px)] [--app-liquid-vibrancy:saturate(1.6)]",
+                  "[[data-desktop-platform=ios]_&]:[--app-liquid-material:none]",
+                  "[header:not([data-search-glass=true])_&]:[--app-liquid-backdrop-filter:none]",
+                )}
+              >
+                {null}
+              </LiquidGlassPill>
+            </span>
+          )}
+          <SearchGlyph className="relative z-10 size-5" />
         </button>
       )}
       {/* Empty on a plank, where it would only push the search glyph off the content line. */}
