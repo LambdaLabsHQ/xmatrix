@@ -69,6 +69,8 @@ export class PageLiveSession {
   readonly awareness = new awarenessProtocol.Awareness(this.doc);
   canEdit = false;
   synced = false;
+  /** Monotonic flag: stays true across transient disconnects so reopening a parked offline session never hides the live editor behind stale static HTML. */
+  hasSyncedOnce = false;
   connected = false;
   headRevision: number | null = null;
   private token: string;
@@ -220,6 +222,16 @@ export class PageLiveSession {
     });
   }
 
+  /** Updates local awareness user metadata in place without tearing down the live Y.Doc session. */
+  updateUser(user: { id?: string; name: string; color: string }): void {
+    if (this.destroyed) return;
+    if (this.user.id === user.id && this.user.name === user.name && this.user.color === user.color) return;
+    this.user = user;
+    if (!this.parked) {
+      this.awareness.setLocalStateField("user", { ...this.user, kind: "user" });
+    }
+  }
+
   /**
    * Makes the new page this document is the start of, once, and resolves to its id. After a failure
    * a write tries again, at most every PAGE_MAKE_RETRY_MS.
@@ -314,6 +326,7 @@ export class PageLiveSession {
       const { kind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (kind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
         this.synced = true;
+        this.hasSyncedOnce = true;
         // Backoff resets once the session really works, not when a socket
         // opens: a restarting Durable Object accepts and then closes at once.
         this.connection.markHealthy();

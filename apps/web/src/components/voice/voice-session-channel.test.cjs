@@ -300,3 +300,97 @@ test("shared fail-closed open audience predicates exclude closed channels, restr
   assert.equal(isOpenVoicePage({ accessMode: "restricted" }), false);
   assert.equal(isOpenVoicePage({}), false);
 });
+
+function createVersionedTranscriptHarness() {
+  let nextPatchError = null;
+  const harness = createBridgeHarness({
+    postMessage: async (input) => {
+      const messageId = `msg-${harness.posted.length + 1}`;
+      harness.posted.push({ ...input, messageId });
+      return { messageId, entityVersion: 1 };
+    },
+    patchMessage: async (input) => {
+      harness.patched.push(input);
+      if (nextPatchError) {
+        const err = nextPatchError;
+        nextPatchError = null;
+        throw err;
+      }
+      return { entityVersion: (input.expectedEntityVersion ?? 1) + 1 };
+    },
+  });
+  return {
+    ...harness,
+    failNextPatchWith(error) {
+      nextPatchError = error;
+    },
+  };
+}
+
+test("Voice transcript PATCH passes baseBody + expectedEntityVersion and seals on 409 conflict into a fresh continuation block", async () => {
+  const { bridge, posted, patched, failNextPatchWith } = createVersionedTranscriptHarness();
+
+  try {
+    await bridge.recordTranscript("user", "First spoken line");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].messageId, "msg-1");
+    assert.match(posted[0].body, /First spoken line/u);
+
+    await bridge.recordTranscript("assistant", "First reply");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, "msg-1");
+    assert.equal(patched[0].expectedEntityVersion, 1);
+    assert.equal(patched[0].baseBody, posted[0].body);
+
+    // Human edits msg-1 in the live Flow -> next PATCH gets 409 conflict.
+    const conflict = Object.assign(new Error("Message was edited by another participant"), {
+      status: 409,
+      code: "message_version_conflict",
+    });
+    failNextPatchWith(conflict);
+    await bridge.recordTranscript("user", "Second spoken line after human edit");
+    assert.equal(patched.length, 2);
+    assert.equal(patched[1].expectedEntityVersion, 2);
+    assert.equal(posted.length, 2, "409 conflict must seal msg-1 and post a fresh continuation block");
+    assert.equal(posted[1].messageId, "msg-2");
+    assert.match(posted[1].body, /Second spoken line after human edit/u);
+    assert.doesNotMatch(posted[1].body, /First spoken line/u, "continuation block must not duplicate sealed turns");
+
+    // Subsequent turns continue patching the new msg-2 cleanly with its own version counter.
+    await bridge.recordTranscript("assistant", "Second reply");
+    assert.equal(patched.length, 3);
+    assert.equal(patched[2].messageId, "msg-2");
+    assert.equal(patched[2].expectedEntityVersion, 1);
+    assert.match(patched[2].body, /Second spoken line after human edit/u);
+    assert.match(patched[2].body, /Second reply/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("Voice seal after a transient 503 preserves ALL unpersisted earlier turns in the continuation block", async () => {
+  const { bridge, posted, patched, failNextPatchWith } = createVersionedTranscriptHarness();
+
+  try {
+    // Turn 1 persisted into msg-1.
+    await bridge.recordTranscript("user", "Turn 1 persisted");
+    assert.equal(posted.length, 1);
+
+    // Turn 2 PATCH hits transient 503 -> NOT persisted on server.
+    failNextPatchWith(Object.assign(new Error("Service Unavailable"), { status: 503 }));
+    await bridge.recordTranscript("assistant", "Turn 2 failed transiently");
+    assert.equal(patched.length, 1);
+    assert.equal(posted.length, 1);
+
+    // Turn 3 PATCH hits 409 because a human edited msg-1 -> must seal msg-1 and include BOTH Turn 2 & Turn 3!
+    failNextPatchWith(Object.assign(new Error("Version conflict"), { status: 409, code: "message_version_conflict" }));
+    await bridge.recordTranscript("user", "Turn 3 triggers seal");
+
+    assert.equal(posted.length, 2, "must seal msg-1 and open continuation msg-2");
+    assert.doesNotMatch(posted[1].body, /Turn 1 persisted/u, "already-persisted Turn 1 must not be duplicated");
+    assert.match(posted[1].body, /Turn 2 failed transiently/u, "unpersisted Turn 2 from prior 503 must be preserved");
+    assert.match(posted[1].body, /Turn 3 triggers seal/u, "Turn 3 must be included in continuation block");
+  } finally {
+    bridge.dispose();
+  }
+});
