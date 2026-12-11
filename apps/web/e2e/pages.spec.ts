@@ -222,7 +222,7 @@ for (const width of [1280, 393]) {
     await expect(tree).not.toContainText("Hidden by");
     if (width >= 768) {
       // Desktop Tree mode stays a quiet 1-line outline without inline summary metadata.
-      await tree.getByTestId("memory-view-tree").click();
+      await tree.getByTestId("memory-view-toggle").click();
       await expect(tree).not.toContainText("Ready to ship");
     }
   });
