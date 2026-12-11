@@ -6,7 +6,6 @@ import {
 import {
   pageBlocks,
   postgresJsonText,
-  replacePageSection,
   utf8ByteLength,
   type TextTaskResult,
 } from "@xmatrix/protocol";
@@ -14,10 +13,13 @@ import { channelMessageHistory } from "./channel-messages";
 import { pageDatabaseOptions, sessionCall } from "./index-routes-pages";
 import { machineDatabase } from "./machines";
 import {
+  applyMemoryOrganizerSectionUpdate,
   buildMemoryOrganizerRequestId,
   evaluateMemoryOrganizerEligibility,
   evaluateMemoryOrganizerWrite,
   isMemoryOrganizerEnabled,
+  MEMORY_ORGANIZER_MIN_SINGLE_MESSAGE_CHARS,
+  MEMORY_ORGANIZER_QUIET_THRESHOLD_MS,
   memoryOrganizerRequest,
   parseMemoryOrganizerAnswer,
 } from "./memory-organizer-policy";
@@ -71,13 +73,15 @@ function buildOrganizerInput(input: {
   readonly channelMode: string;
   readonly messages: readonly HistoryMessage[];
   readonly pages: ReadonlyArray<{ pageId: string; parentPageId: string | null; title: string; accessMode: string }>;
-}): { readonly text: string; readonly throughSequence: number; readonly lastSentAtMs: number } | null {
+}): { readonly text: string; readonly throughSequence: number; readonly lastSentAtMs: number; readonly messageCount: number; readonly totalBodyChars: number } | null {
   const lines: string[] = [];
   let throughSequence = 0;
   let lastSentAtMs = 0;
+  let totalBodyChars = 0;
   for (const msg of input.messages) {
     const body = typeof msg.body === "string" ? postgresJsonText(msg.body).trim() : "";
     if (!body) continue;
+    totalBodyChars += body.length;
     const seq = Number(msg.sequence);
     if (Number.isSafeInteger(seq) && seq > throughSequence) throughSequence = seq;
     if (typeof msg.sentAt === "string") {
@@ -114,11 +118,14 @@ function buildOrganizerInput(input: {
     text: `${treeHeader}\n${kept.join("\n")}`,
     throughSequence,
     lastSentAtMs,
+    messageCount: lines.length,
+    totalBodyChars,
   };
 }
 
 export type MemoryOrganizerStart =
   | { readonly started: true; readonly requestId: string }
+  | { readonly started: false; readonly reason: "defer_active_churn"; readonly retryAfterMs: number }
   | { readonly started: false; readonly reason: "disabled" | "empty" | "not_eligible" | "no_machine" };
 
 /**
@@ -190,23 +197,47 @@ export async function startMemoryOrganizer(
       pages,
     });
     if (!prepared) return { started: false, reason: "empty" };
+    if (prepared.messageCount < 2 && prepared.totalBodyChars < MEMORY_ORGANIZER_MIN_SINGLE_MESSAGE_CHARS) {
+      return { started: false, reason: "empty" };
+    }
 
-    const hasInFlight = await new PostgresMachineControlRepository(machineDatabase(env)).hasInFlightTextTask({
-      requestId: crypto.randomUUID(),
-      ownerUserId: machine.ownerUserId,
-      machineId: machine.machineId,
-      commandIdPrefix: `memory-organizer:${input.channelId}:`,
-    });
+    const machineControl = new PostgresMachineControlRepository(machineDatabase(env));
+    const commandIdPrefix = `memory-organizer:${input.channelId}:`;
+    const [hasInFlight, latestCompletedId] = await Promise.all([
+      machineControl.hasInFlightTextTask({
+        requestId: crypto.randomUUID(),
+        ownerUserId: machine.ownerUserId,
+        machineId: machine.machineId,
+        commandIdPrefix,
+      }),
+      input.lastOrganizedSequence === undefined && input.lastOrganizedContentRevision === undefined
+        ? machineControl.latestCompletedTextTaskCommandId({
+            requestId: crypto.randomUUID(),
+            ownerUserId: machine.ownerUserId,
+            machineId: machine.machineId,
+            commandIdPrefix,
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const latestCompleted = latestCompletedId ? memoryOrganizerRequest(latestCompletedId) : null;
+    const quietThresholdMs = input.quietThresholdMs ?? MEMORY_ORGANIZER_QUIET_THRESHOLD_MS;
     const quietElapsedMs = prepared.lastSentAtMs > 0 ? Math.max(0, nowMs - prepared.lastSentAtMs) : 0;
     const eligibility = evaluateMemoryOrganizerEligibility({
       currentSequence: prepared.throughSequence,
       currentContentRevision: contentRevision,
-      lastOrganizedSequence: input.lastOrganizedSequence ?? 0,
-      lastOrganizedContentRevision: input.lastOrganizedContentRevision ?? 0,
+      lastOrganizedSequence: input.lastOrganizedSequence ?? latestCompleted?.throughSequence ?? 0,
+      lastOrganizedContentRevision: input.lastOrganizedContentRevision ?? latestCompleted?.throughContentRevision ?? 0,
       quietElapsedMs,
       hasInFlight,
-      ...(input.quietThresholdMs !== undefined ? { quietThresholdMs: input.quietThresholdMs } : {}),
+      quietThresholdMs,
     });
+    if (eligibility === "defer_active_churn") {
+      return {
+        started: false,
+        reason: "defer_active_churn",
+        retryAfterMs: Math.max(1_000, quietThresholdMs - quietElapsedMs),
+      };
+    }
     if (eligibility !== "run_organizer") {
       return { started: false, reason: "not_eligible" };
     }
@@ -279,8 +310,9 @@ export async function memoryOrganizerAnswered(
       return;
     }
 
-    const updatedBody = replacePageSection(target.body, decision.sectionId, decision.body);
-    if (!updatedBody || updatedBody === target.body) return;
+    const applied = applyMemoryOrganizerSectionUpdate(target.body, decision.sectionId, decision.body);
+    if (!applied) return;
+    const { updatedBody, resolvedSectionId } = applied;
 
     const principal = guard === "suggest_only"
       ? { kind: "agent" as const, id: `memory-organizer:${task.result.presetId}`, label: `Memory Organizer (${task.result.presetId})` }
@@ -293,7 +325,7 @@ export async function memoryOrganizerAnswered(
       conversationIds: [request.channelId],
     });
     if (editResp.ok) {
-      const matchedBlock = pageBlocks(updatedBody).find((block) => block.id === decision.sectionId);
+      const matchedBlock = pageBlocks(updatedBody).find((block) => block.id === resolvedSectionId);
       await repo.link({
         requestId: crypto.randomUUID(),
         spaceId: request.spaceId,

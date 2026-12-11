@@ -54,7 +54,6 @@ export interface PageHeaderProps {
   readonly page: PageSummary | null;
   readonly pages: readonly PageSummary[];
   readonly title: string;
-  readonly pending: boolean;
   readonly phone: boolean;
   readonly mode: "page" | "history";
   readonly recentChangesOpen?: boolean;
@@ -99,7 +98,6 @@ export function PageHeader(props: PageHeaderProps) {
     page,
     pages,
     title,
-    pending,
     phone,
     mode,
     recentChangesOpen = false,
@@ -153,7 +151,7 @@ export function PageHeader(props: PageHeaderProps) {
     [page?.pageId, pages],
   );
 
-  const canRename = Boolean(canEdit && !pending && drawn && onRenameTitle);
+  const canRename = Boolean(canEdit && drawn && onRenameTitle);
 
   const headerClassName = phone
     ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1"
@@ -175,7 +173,7 @@ export function PageHeader(props: PageHeaderProps) {
 
   const showInsertMedia = Boolean(canEdit && drawn && onInsertMedia);
   const showChanges = Boolean(drawn && changeCount > 0);
-  const showRecentChangesButton = Boolean(!pending && page && onToggleRecentChanges && (page.headRevision > 1 || recentChangesOpen));
+  const showRecentChangesButton = Boolean(page && onToggleRecentChanges && (page.headRevision > 1 || recentChangesOpen));
 
   return (
     <DocumentHeaderFrame
@@ -256,7 +254,7 @@ export function PageHeader(props: PageHeaderProps) {
         >
           {offline
             ? "Offline · your changes sync when you reconnect"
-            : !pending && slowToConnect
+            : slowToConnect
               ? "Connecting…"
               : connected && !canEdit
                 ? (
@@ -271,21 +269,7 @@ export function PageHeader(props: PageHeaderProps) {
       }
       actions={
         <>
-          {pending && showInsertMedia && (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="page-insert-media"
-            aria-label="Insert photo or video"
-            title="Insert photo or video"
-            onClick={() => onInsertMedia?.()}
-          >
-            <ImagePlus />
-            {!phone && " Media"}
-          </Button>
-        )}
-
-        {!phone && !pending && page && (
+        {!phone && page && (
           <CodexVoiceControl
             spaceId={spaceId}
             containerKind="page"
@@ -294,30 +278,27 @@ export function PageHeader(props: PageHeaderProps) {
           />
         )}
 
-        {!pending && (
-          <>
-            {showRecentChangesButton && (
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid="page-recent-changes-toggle"
-                aria-label={`Recent changes${visitFresh ? ", new changes since your last visit" : ""}`}
-                aria-pressed={recentChangesOpen}
-                title="Show recent changes in this document"
-                onClick={onToggleRecentChanges}
-                className={cn(recentChangesOpen && "bg-foreground/[0.07] text-foreground")}
-              >
-                <FileDiff />
-                {!phone && " Changes"}
-                {visitFresh && !recentChangesOpen && (
-                  <span
-                    className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
-                    data-testid="page-changes-new"
-                  />
-                )}
-              </Button>
+        {showRecentChangesButton && (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="page-recent-changes-toggle"
+            aria-label={`Recent changes${visitFresh ? ", new changes since your last visit" : ""}`}
+            aria-pressed={recentChangesOpen}
+            title="Show recent changes in this document"
+            onClick={onToggleRecentChanges}
+            className={cn(recentChangesOpen && "bg-foreground/[0.07] text-foreground")}
+          >
+            <FileDiff />
+            {!phone && " Changes"}
+            {visitFresh && !recentChangesOpen && (
+              <span
+                className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+                data-testid="page-changes-new"
+              />
             )}
-
+          </Button>
+        )}
             <Button
               variant="ghost"
               size="sm"
@@ -468,8 +449,6 @@ export function PageHeader(props: PageHeaderProps) {
                 <PanelRight />
               </Button>
             )}
-          </>
-        )}
         </>
       }
     />

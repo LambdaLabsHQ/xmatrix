@@ -47,8 +47,10 @@ import { githubFileEmbeds, type ReadGitHubFile } from "./page-github-file-embeds
 import { imageView, pageMediaPaste, type LocalMedia, type PageMediaSource, type UploadPageMedia } from "./page-media";
 import { syntaxPlugin } from "./page-editor-syntax";
 import { pageTriggers } from "./page-triggers";
-import { NEW_PAGE_TITLE } from "./page-creation";
 import { collectEditorHeadings, positionPageFocusElement, resolvePageFocusElement } from "./page-focus-target";
+
+/** What an unnamed document shows above its text until a heading names it. */
+const NEW_PAGE_TITLE = "Untitled";
 
 export {
   addColumnAfter,

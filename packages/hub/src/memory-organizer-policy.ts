@@ -6,11 +6,14 @@ import {
   type MemoryOrganizerRunEligibility,
   type MemoryOrganizerWriteGuard,
 } from "@xmatrix/core-mbt";
+import { pageBlocks, replacePageSection } from "@xmatrix/protocol";
 import { evaluateSpaceFeatureFlag } from "./block-revision-flag";
 import type { Env } from "./types";
 
 /** A Flow must stay quiet for at least this long before Layer-2 automatic Memory organization triggers. */
 export const MEMORY_ORGANIZER_QUIET_THRESHOLD_MS = 120_000;
+/** Minimum total characters for a single-message Flow to qualify for Layer-2 Memory organization. */
+export const MEMORY_ORGANIZER_MIN_SINGLE_MESSAGE_CHARS = 200;
 
 type MemoryOrganizerFlagEnv = Pick<Env, "MEMORY_ORGANIZER_ENABLED" | "MEMORY_ORGANIZER_SPACE_IDS">;
 
@@ -194,4 +197,46 @@ export function evaluateMemoryOrganizerWrite(input: {
     guard,
     newPageAccessMode: flowIsClosed ? "restricted" : "open",
   };
+}
+
+/**
+ * Applies a Layer-2 Memory Organizer `update_section` body to a target page:
+ * 1. Exact block-id match via `replacePageSection`.
+ * 2. Case-insensitive heading-title match against existing sections.
+ * 3. Clean append when `sectionBody` begins with a `## ` heading and no matching section exists yet.
+ */
+export function applyMemoryOrganizerSectionUpdate(
+  targetBody: string,
+  sectionId: string,
+  sectionBody: string,
+): { readonly updatedBody: string; readonly resolvedSectionId: string } | null {
+  const direct = replacePageSection(targetBody, sectionId, sectionBody);
+  if (direct && direct !== targetBody) {
+    return { updatedBody: direct, resolvedSectionId: sectionId };
+  }
+
+  const normalizedQuery = sectionId.trim().toLowerCase();
+  const blocks = pageBlocks(targetBody);
+  const byTitle = blocks.find((block) =>
+    block.id.toLowerCase() === normalizedQuery || block.title.trim().toLowerCase() === normalizedQuery,
+  );
+  if (byTitle) {
+    const matched = replacePageSection(targetBody, byTitle.id, sectionBody);
+    if (matched && matched !== targetBody) {
+      return { updatedBody: matched, resolvedSectionId: byTitle.id };
+    }
+  }
+
+  const trimmedSection = sectionBody.trim();
+  if (/^##\s+\S/u.test(trimmedSection)) {
+    const base = targetBody.trimEnd();
+    const appended = base ? `${base}\n\n${trimmedSection}\n` : `${trimmedSection}\n`;
+    if (appended !== targetBody) {
+      const createdBlocks = pageBlocks(appended);
+      const lastHeading = createdBlocks[createdBlocks.length - 1];
+      return { updatedBody: appended, resolvedSectionId: lastHeading?.id ?? sectionId };
+    }
+  }
+
+  return null;
 }

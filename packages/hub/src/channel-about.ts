@@ -366,15 +366,25 @@ export async function reconcileChannelAbout(
     });
     return;
   }
+  const organizer = await startMemoryOrganizer(env, {
+    channelId,
+    spaceId: schedule.spaceId,
+    nowMs,
+  }).catch(() => undefined);
+  if (organizer && !organizer.started && organizer.reason === "defer_active_churn") {
+    await deferChannelAboutSchedule(database, {
+      spaceId: schedule.spaceId,
+      channelId,
+      scheduleVersion: schedule.scheduleVersion,
+      nextDueAt: new Date(nowMs + organizer.retryAfterMs + 1_000).toISOString(),
+    });
+    return;
+  }
   await clearChannelAboutSchedule(database, {
     spaceId: schedule.spaceId,
     channelId,
     scheduleVersion: schedule.scheduleVersion,
   });
-  await startMemoryOrganizer(env, {
-    channelId,
-    spaceId: schedule.spaceId,
-  }).catch(() => undefined);
 }
 
 /**

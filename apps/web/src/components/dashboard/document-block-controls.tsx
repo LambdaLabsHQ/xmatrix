@@ -10,11 +10,16 @@ import type {
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
-import { ArrowDown, Check, Hash, Loader2, Lock, PanelRightClose, PanelRightOpen, Target } from "lucide-react";
+import { ArrowDown, Check, FileText, Hash, ImagePlus, Loader2, Lock, PanelRightClose, PanelRightOpen, Target, Users } from "lucide-react";
+import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
+import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
+import { openBrowserFileInput } from "./composer-attachment-picker";
+import { Face } from "./face";
+import { DetailBlock } from "./workspace-admin-views";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
@@ -83,88 +88,213 @@ export async function prepareNewConversationSendSnapshot(input: {
   };
 }
 
-/** Shared header bar for drafting a new conversation inside the unified channel surface or companion panel. */
+/** Shared header bar for drafting a new Flow inside the unified document surface or companion panel. */
 export function DraftChannelHeaderBar({
   mode,
   modeLabel,
   headingLabel,
+  customTitle = "",
+  draftKey = "draft-new-flow",
   hasDraftText,
   disabled,
   detailsOpen = false,
   spaceId,
   showVoice = false,
   onToggleMode,
+  onCustomTitleChange,
+  onAttachFiles,
   onToggleDetails,
   onOpenSearch,
 }: {
   readonly mode: "open" | "closed";
   readonly modeLabel: string;
   readonly headingLabel: string;
+  readonly customTitle?: string;
+  readonly draftKey?: string;
   readonly hasDraftText: boolean;
   readonly disabled: boolean;
   readonly detailsOpen?: boolean;
   readonly spaceId?: string | null;
   readonly showVoice?: boolean;
   readonly onToggleMode: () => void;
+  readonly onCustomTitleChange?: (nextTitle: string) => void;
+  readonly onAttachFiles?: (files: readonly File[]) => void;
   readonly onToggleDetails?: () => void;
   readonly onOpenSearch?: () => void;
 }) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const effectiveDisplay = customTitle.trim() || headingLabel;
+  const effectiveValue = customTitle.trim() || (hasDraftText ? headingLabel : "");
+  const isPlaceholderTitle = !customTitle.trim() && !hasDraftText;
+
   return (
-    <div
+    <DocumentHeaderFrame
+      as="div"
       className={CHANNEL_HEADER_BAR_CLASS_NAME}
       style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
+      actionsClassName="app-channel-header-actions"
+      left={
+        <div className="min-w-0 flex-1">
+          <DocumentInlineTitle
+            resetKey={draftKey}
+            value={effectiveValue}
+            displayValue={effectiveDisplay}
+            canRename={Boolean(onCustomTitleChange) && !disabled}
+            onRename={(nextName) => onCustomTitleChange?.(nextName)}
+            inputAriaLabel="Flow title"
+            saveLabel="Save flow title"
+            renameTitle="Name this flow"
+            renameAriaLabel="Name this flow"
+            titleTestId="draft-flow-title"
+            formClassName="flex max-w-full items-center gap-1"
+            inputClassName="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
+            saveButtonClassName="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            groupClassName="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]"
+            titleClassName={cn("truncate", isPlaceholderTitle && "text-muted-foreground/75")}
+            titleEditableClassName="cursor-text rounded-sm px-0.5 hover:bg-muted/60"
+            renameButtonClassName="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
+            renameIconClassName="size-4"
+            editingLeading={
+              mode === "closed"
+                ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            }
+            leading={
+              <button
+                type="button"
+                title={modeLabel}
+                aria-label={modeLabel}
+                disabled={disabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onToggleMode}
+                className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+              >
+                {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
+              </button>
+            }
+          />
+        </div>
+      }
+      actions={
+        <>
+          {onAttachFiles && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                data-testid="draft-channel-file-input"
+                onChange={(event) => {
+                  const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
+                  event.currentTarget.value = "";
+                  if (picked.length > 0) onAttachFiles(picked);
+                }}
+              />
+              <button
+                type="button"
+                title="Attach photo, video, or file"
+                aria-label="Attach photo or video"
+                data-testid="draft-channel-attach"
+                disabled={disabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => openBrowserFileInput(fileInputRef.current)}
+                className="hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 md:flex"
+              >
+                <ImagePlus className="size-4" aria-hidden="true" />
+              </button>
+            </>
+          )}
+          {showVoice && spaceId && <CodexVoiceControl spaceId={spaceId} />}
+          {onToggleDetails && (
+            <button
+              type="button"
+              title="Flow details"
+              aria-label="Channel details"
+              aria-expanded={detailsOpen}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onToggleDetails}
+              className={cn(
+                "relative hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground xl:flex",
+                detailsOpen && "text-foreground",
+              )}
+            >
+              {detailsOpen
+                ? <PanelRightClose className="size-4" aria-hidden="true" />
+                : <PanelRightOpen className="size-4" aria-hidden="true" />}
+            </button>
+          )}
+          {onOpenSearch && (
+            <button
+              type="button"
+              title="Search (⌘F / Ctrl+F)"
+              aria-label="Search"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onOpenSearch}
+              data-search-anchor=""
+              className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
+            >
+              <SearchGlyph className="size-4" />
+            </button>
+          )}
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * Calm docked right-hand details rail for a new Flow draft so `xl+` viewports
+ * never shift horizontally when pause auto-commit promotes the draft into a persisted Flow.
+ */
+export function DraftFlowDetailsDrawer({
+  mode,
+  author,
+}: {
+  readonly mode: "open" | "closed";
+  readonly author: { readonly id: string; readonly name: string } | null;
+}) {
+  return (
+    <DocumentDetailsDrawerFrame
+      ariaLabel="New flow details"
+      overlayTitle="New flow"
+      testId="draft-flow-details"
     >
-      <div className="min-w-0 flex-1">
-        <div className="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]">
-          <button
-            type="button"
-            title={modeLabel}
-            aria-label={modeLabel}
-            disabled={disabled}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={onToggleMode}
-            className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+      <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
+        <div className="app-material-scroll-content min-h-full space-y-4 p-4">
+          <DetailBlock
+            title="Summary"
+            icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
           >
-            {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
-          </button>
-          <span className={cn("truncate", !hasDraftText && "text-muted-foreground/75")}>{headingLabel}</span>
+            <div className="space-y-1.5 text-[13px] leading-[1.65] text-muted-foreground">
+              <p>
+                {mode === "closed"
+                  ? "Private flow · only people you add can see it."
+                  : "Open flow · everyone in the Space can see it."}
+              </p>
+              <p>Durable decisions automatically crystallize into Memory.</p>
+            </div>
+          </DetailBlock>
+          {author && (
+            <DetailBlock
+              title="Collaborators"
+              icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+            >
+              <div className="flex items-center gap-2 py-0.5 text-[12px]">
+                <Face
+                  of={{ kind: "user", id: author.id, name: author.name }}
+                  size="xs"
+                  status="online"
+                  className="shrink-0"
+                />
+                <span className="truncate font-semibold text-foreground">{author.name}</span>
+                <span className="text-muted-foreground">You</span>
+              </div>
+            </DetailBlock>
+          )}
         </div>
       </div>
-      <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
-        {showVoice && spaceId && <CodexVoiceControl spaceId={spaceId} />}
-        {onToggleDetails && (
-          <button
-            type="button"
-            title="Channel details"
-            aria-label="Channel details"
-            aria-expanded={detailsOpen}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={onToggleDetails}
-            className={cn(
-              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-              detailsOpen && "text-foreground",
-            )}
-          >
-            {detailsOpen
-              ? <PanelRightClose className="size-4" aria-hidden="true" />
-              : <PanelRightOpen className="size-4" aria-hidden="true" />}
-          </button>
-        )}
-        {onOpenSearch && (
-          <button
-            type="button"
-            title="Search (⌘F / Ctrl+F)"
-            aria-label="Search"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={onOpenSearch}
-            data-search-anchor=""
-            className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
-          >
-            <SearchGlyph className="size-4" />
-          </button>
-        )}
-      </div>
-    </div>
+    </DocumentDetailsDrawerFrame>
   );
 }
 

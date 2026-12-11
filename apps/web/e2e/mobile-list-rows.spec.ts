@@ -157,7 +157,7 @@ test.describe("a phone's list rows", () => {
     await expect(pageRow.locator(".app-list-row-meta")).toHaveText(/^Edited /u);
     // In default Recent view, the page's icon sits on the content line with no tree chevron,
     // and its timestamp aligns to the line's end. Switching to Tree hangs the expand chevron left of it.
-    await expect(pageRow.getByRole("button", { name: "New sub-page" })).toBeHidden();
+    await expect(pageRow.getByRole("button", { name: "New sub-page" })).toHaveCount(0);
     expect((await edges(pageRow.locator(".app-page-row-title-line svg").first())).left).toBeCloseTo(line.start, 0);
     expect((await edges(pageRow.locator(".app-channel-row-time"), { text: true })).right).toBeCloseTo(line.end, 0);
     const memoryToggle = page.getByTestId("page-list").getByTestId("memory-view-toggle");
