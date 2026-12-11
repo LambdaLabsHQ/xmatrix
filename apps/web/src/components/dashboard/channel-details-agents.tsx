@@ -26,6 +26,8 @@ import { useReaderLocale } from "@/lib/onboarding-locale";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
+import { buildHandoffSuccessorOptions, type HandoffActionResult, type HandoffSuccessorOption } from "./handoff-candidates";
+import { HandoffTargetPicker } from "./handoff-target-picker";
 import { ownerHarnessLoginAccount } from "./harness-login-account";
 import type { TimelineJumpTarget } from "./use-message-jump";
 import { useOwnerMachineDaemons } from "./use-owner-harness-account";
@@ -93,7 +95,12 @@ export type ChannelDetailsAgentControlsProps = {
   onStopAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onInterruptAgentInstance?: (target: string, instanceId?: string, ordinal?: number) => void;
   onRebornAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
-  onHandoffAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
+  onHandoffAgentInstance?: (
+    agentId: string,
+    instance: SerializedAgentInstance,
+    agentLabel: string,
+    successorAgent?: string,
+  ) => Promise<HandoffActionResult> | HandoffActionResult | void;
   onRunChannelCommand?: (body: string) => void;
   onPrefillCommand?: (commandPrefix: string) => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
@@ -301,7 +308,14 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
                 : undefined,
             onStop: onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined,
             onReborn: onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined,
-            onHandoff: onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined,
+            onHandoff: onHandoffAgentInstance
+              ? (successorAgent) => onHandoffAgentInstance(item.member, instance, label, successorAgent)
+              : undefined,
+            handoffOptions: buildHandoffSuccessorOptions(registrations, {
+              harness: registration?.harness,
+              machineId,
+              ownerUserId: registration?.ownerUserId,
+            }),
           });
 
           return (
@@ -498,7 +512,8 @@ type RailAgentRowActions = {
   onInterrupt?: () => void;
   onStop?: () => void;
   onReborn?: () => void;
-  onHandoff?: () => void;
+  onHandoff?: (successorAgent: string) => Promise<HandoffActionResult> | HandoffActionResult | void;
+  handoffOptions: readonly HandoffSuccessorOption[];
 };
 
 type RailAgentRowProps = {
@@ -658,7 +673,12 @@ const RailAgentRow = memo(function RailAgentRow({
   const onInterrupt = hasInterrupt ? () => rowActionsRef.current.get(instance.id)?.onInterrupt?.() : undefined;
   const onStop = hasStop ? () => rowActionsRef.current.get(instance.id)?.onStop?.() : undefined;
   const onReborn = hasReborn ? () => rowActionsRef.current.get(instance.id)?.onReborn?.() : undefined;
-  const onHandoff = hasHandoff ? () => rowActionsRef.current.get(instance.id)?.onHandoff?.() : undefined;
+  const onHandoff = hasHandoff
+    ? (successorAgent: string) => rowActionsRef.current.get(instance.id)?.onHandoff?.(successorAgent)
+    : undefined;
+  const getHandoffOptions = () =>
+    rowActionsRef.current.get(instance.id)?.handoffOptions
+    ?? [{ agent: "auto", label: "Auto", detail: "Best available" }];
   const renderChips = (onAfterPrefill: () => void) =>
     rowActionsRef.current.get(instance.id)?.renderChips(onAfterPrefill) ?? null;
   const locale = useReaderLocale();
@@ -667,6 +687,7 @@ const RailAgentRow = memo(function RailAgentRow({
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [armedAction, setArmedAction] = useState<"reborn" | "stop" | "inline-stop" | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const liveProgress = useInstanceLiveProgress(instance.id);
   const workingCursor = useWorkingCursorForAgent(instance.id);
   const liveNow = useNow(1000, Boolean(liveProgress || workingCursor));
@@ -683,10 +704,15 @@ const RailAgentRow = memo(function RailAgentRow({
         }
         if (!(event.target instanceof Node && rowRef.current?.contains(event.target))) {
           setArmedAction(null);
+          setHandoffOpen(false);
           setDetailsOpen(false);
         }
       },
       () => {
+        if (handoffOpen) {
+          setHandoffOpen(false);
+          return;
+        }
         if (armedAction) {
           setArmedAction(null);
           return;
@@ -694,7 +720,7 @@ const RailAgentRow = memo(function RailAgentRow({
         setDetailsOpen(false);
       },
     );
-  }, [armedAction, detailsOpen]);
+  }, [armedAction, detailsOpen, handoffOpen]);
 
   const controlsBusy = stopping || reborning;
   const pressArmed = (action: "reborn" | "stop" | "inline-stop", run: () => void) => {
@@ -722,6 +748,7 @@ const RailAgentRow = memo(function RailAgentRow({
   const toggleDetails = () => {
     setDetailsOpen((open) => {
       setArmedAction(null);
+      setHandoffOpen(false);
       return !open;
     });
   };
@@ -1056,7 +1083,18 @@ const RailAgentRow = memo(function RailAgentRow({
 
           <div className="flex min-w-0 overflow-hidden">{renderChips(() => setDetailsOpen(false))}</div>
 
-          {(showControls || canLocate) && (
+          {handoffOpen && canStop && canReborn && onHandoff ? (
+            <HandoffTargetPicker
+              sourceLabel={controlLabel}
+              options={getHandoffOptions()}
+              onBack={() => setHandoffOpen(false)}
+              onHandoff={onHandoff}
+              onComplete={() => {
+                setHandoffOpen(false);
+                setDetailsOpen(false);
+              }}
+            />
+          ) : (showControls || canLocate) && (
             <div
               className="flex flex-wrap items-center gap-1 pt-0.5"
               role="toolbar"
@@ -1095,8 +1133,7 @@ const RailAgentRow = memo(function RailAgentRow({
                   className={RAIL_CONTROL_BUTTON_CLASS}
                   onClick={() => {
                     setArmedAction(null);
-                    setDetailsOpen(false);
-                    onHandoff();
+                    setHandoffOpen(true);
                   }}
                 >
                   <ArrowRightLeft className="size-3" aria-hidden="true" />

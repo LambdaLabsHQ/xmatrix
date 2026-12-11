@@ -52,6 +52,7 @@ export interface ProductAgentMentionPort {
     channelId: string;
     agentName: string;
     channelInstanceId: number;
+    instanceId?: string;
   }): Promise<ProductRebornTarget | null>;
   /**
    * Reborn in a composite Space: the successor is a registration Run of the
@@ -78,6 +79,7 @@ export interface ProductAgentMentionPort {
     channelId: string;
     agentName: string;
     channelInstanceId: number;
+    instanceId?: string;
   }): Promise<ProductRebornTarget | null>;
   /** Jev's decision on a zero-Agent live document block that summons nobody:
    * the harness and optional canonical declarative summon text, or none. */
