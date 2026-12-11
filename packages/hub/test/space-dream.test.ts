@@ -3,13 +3,16 @@ import { describe, it } from "node:test";
 import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
 import {
   analyzeSpaceDreamEntropy,
-  buildSpaceDreamRequestId,
+  buildSpaceDreamFlowPrompt,
+  countActiveDreamAgents,
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
+  formatDreamRunMessage,
   isTrulyEmptyPageBody,
   mergeDeterministicDreamProposals,
   parseSpaceDreamAnswer,
   SPACE_DREAM_MIN_INTERVAL_MS,
+  spaceDreamChannelId,
   spaceDreamRequest,
   spaceDreamTreeHash,
 } from "../src/space-dream-policy";
@@ -247,8 +250,8 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.equal(merged.proposals[1]!.targetPageId, "p-empty");
   });
 
-  it("round-trips request IDs and computes deterministic tree hashes", async () => {
-    const reqId = buildSpaceDreamRequestId({ spaceId: "sp-1", dreamId: "dr-1" });
+  it("parses legacy request IDs and computes deterministic tree hashes", async () => {
+    const reqId = "space-dream:sp-1:dr-1:00000000-0000-0000-0000-000000000000";
     assert.deepEqual(spaceDreamRequest(reqId), { spaceId: "sp-1", dreamId: "dr-1" });
     assert.equal(spaceDreamRequest("memory-organizer:ch-1:sp-1:1:r1:00000000-0000-0000-0000-000000000000"), null);
 
@@ -257,5 +260,83 @@ describe("space-dream policy & Z3 guardrails", () => {
     const h3 = await spaceDreamTreeHash([makePage({ pageId: "a", headRevision: 2 }), makePage({ pageId: "b", headRevision: 2 })]);
     assert.equal(h1, h2);
     assert.notEqual(h1, h3);
+  });
+
+  it("derives deterministic reusable Dream Flow channel IDs and counts active agents", async () => {
+    const chA1 = await spaceDreamChannelId("space-1");
+    const chA2 = await spaceDreamChannelId("space-1");
+    const chB = await spaceDreamChannelId("space-2");
+    const chEpoch1 = await spaceDreamChannelId("space-1", 1);
+    assert.equal(chA1, chA2);
+    assert.notEqual(chA1, chB);
+    assert.notEqual(chA1, chEpoch1);
+
+    assert.equal(countActiveDreamAgents(undefined), 0);
+    assert.equal(countActiveDreamAgents({
+      "agent:idle": {
+        instances: [{ status: "online", runtimeState: { status: "idle" } }],
+      } as never,
+    }), 0);
+    assert.equal(countActiveDreamAgents({
+      "agent:busy": {
+        instances: [
+          { status: "busy" },
+          { status: "offline", rest: "waking" },
+          { status: "online", runtimeState: { status: "running" } },
+          { status: "online", runtimeState: { status: "idle" } },
+        ],
+      } as never,
+    }), 3);
+  });
+
+  it("formats concise Flow run headers and anchored Agent prompts in Space language", () => {
+    const zhHeader = formatDreamRunMessage({
+      nowIso: "2026-12-11T16:45:12.000Z",
+      triggerKind: "manual",
+      language: "zh",
+      metrics: {
+        pageCount: 142,
+        totalChars: 500_000,
+        bloatedPages: 17,
+        emptyOrphanPages: 2,
+        untitledPages: 4,
+        missingSummaryPages: 0,
+        duplicateTitleClusters: 1,
+        stalePages: 34,
+      },
+    });
+    assert.match(zhHeader, /## Memory Dream · 2026-12-11 16:45 UTC（手动触发）/);
+    assert.match(zhHeader, /142 页/);
+    assert.match(zhHeader, /17 膨胀/);
+    assert.match(zhHeader, /restricted/);
+
+    const enHeader = formatDreamRunMessage({
+      nowIso: "2026-12-11T16:45:12.000Z",
+      triggerKind: "scheduled",
+      language: "en",
+      metrics: {
+        pageCount: 12,
+        totalChars: 12_000,
+        bloatedPages: 0,
+        emptyOrphanPages: 1,
+        untitledPages: 0,
+        missingSummaryPages: 0,
+        duplicateTitleClusters: 0,
+        stalePages: 0,
+      },
+    });
+    assert.match(enHeader, /## Memory Dream · 2026-12-11 16:45 UTC \(Scheduled\)/);
+    assert.match(enHeader, /12 pages · 1 empty leaf/);
+
+    const prompt = buildSpaceDreamFlowPrompt({
+      dreamMessageId: "space-dream:d-1",
+      triggerKind: "manual",
+      language: "zh",
+      snapshotInput: "<memory-tree>\n- p-1\n</memory-tree>",
+    });
+    assert.match(prompt, /⟦doc under:space-dream:d-1⟧/);
+    assert.match(prompt, /xmatrix page read/);
+    assert.match(prompt, /Simplified Chinese/);
+    assert.match(prompt, /<memory-tree>/);
   });
 });
