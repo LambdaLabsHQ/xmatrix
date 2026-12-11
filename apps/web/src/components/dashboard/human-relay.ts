@@ -894,6 +894,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             break;
           }
           invalidateChannelOpenBundleSidecars(queryClient, userId, entry.channelId);
+          if (entry.from.kind === "agent") {
+            void queryClient.invalidateQueries({
+              queryKey: xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [entry.channelId]),
+            });
+          }
           // An Agent's answer to a program's request is posted as `norn-answer:<ref>:…` once the request has ended,
           // so the request it answers is read again now instead of on its next poll.
           const answeredRequest = /^norn-answer:([^:]+):/u.exec(entry.messageId)?.[1];
@@ -1036,6 +1041,18 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             break;
           }
           invalidateChannelOpenBundleSidecars(queryClient, userId, message.channelId);
+          if (
+            message.message.from.kind === "agent"
+            && !message.message.deletedAt
+            && !message.message.recalledAt
+          ) {
+            void queryClient.invalidateQueries({
+              queryKey: xmatrixQueryKeys.domain({ userId }, "page-message-edits", [message.channelId]),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [message.channelId]),
+            });
+          }
           const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
           const advanceContentRevisionIfContiguous = (): boolean => {
             if (nextContentRevision === undefined) return false;

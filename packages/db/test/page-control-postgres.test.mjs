@@ -1310,11 +1310,11 @@ integration("an Agent message shows the page revisions its Instance committed th
     const { page } = await pages.create({ requestId: r(), spaceId: ids.space, principal: owner, title: "Plan",
       body: "# Plan\n\nDraft.\n" });
     const at = (seconds) => new Date(Date.now() + seconds * 1000);
-    const message = (id, sequence, sentAt, authorKind = "agent", authorId = ids.instance) => client.query(`INSERT INTO data.messages
+    const message = (id, sequence, sentAt, authorKind = "agent", authorId = ids.instance, editedAt = null) => client.query(`INSERT INTO data.messages
       (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
-       message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,legacy_body,created_at)
-      VALUES ($1,$2,$3,$4,1,$5,$6,'xmatrix.message.text','hash','inline','inline',$7,$7,$3,'hello',$7)`,
-    [ids.space, ids.open, id, sequence, authorKind, authorId, sentAt]);
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,edited_at,updated_at,search_rank_sequence,legacy_body,created_at)
+      VALUES ($1,$2,$3,$4,1,$5,$6,'xmatrix.message.text','hash','inline','inline',$7::timestamptz,$8::timestamptz,COALESCE($8::timestamptz,$7::timestamptz),$3,'hello',$7::timestamptz)`,
+    [ids.space, ids.open, id, sequence, authorKind, authorId, sentAt, editedAt]);
     const edit = (baseRevision, body) => pages.edit({ requestId: r(), spaceId: ids.space, pageId: page.pageId,
       principal: agent, baseRevision, conversationIds: [ids.open], body });
     await message("asked", 1, at(-120), "user", ids.member);
@@ -1336,6 +1336,39 @@ integration("an Agent message shows the page revisions its Instance committed th
       revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }],
       result: { kind: "decided", text: "Budget raised to 2" } }],
     "a person's message and a revision someone else made show nothing");
+    // Live-evolved Agent block: an Agent opens its progress block first (`sent_at`), edits a page,
+    // then updates the same block in place (`edited_at > sent_at`). Those edits must attach to it
+    // without leaking into a subsequent Agent message.
+    await message("live-reply", 4, at(150), "agent", ids.instance, at(210));
+    await edit(4, "# Plan\n\nBudget 4.\n");
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 5, at(180)],
+    );
+    await edit(5, "# Plan\n\nBudget 5.\n");
+    await client.query(
+      `UPDATE data.page_revisions SET created_at=$4 WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+      [ids.space, page.pageId, 6, at(240)],
+    );
+    await message("third-reply", 5, at(270));
+    assert.deepEqual(
+      (await edits(owner, ["live-reply", "third-reply"])).edits,
+      [
+        {
+          messageId: "live-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 5, basedOnRevision: 4 }],
+        },
+        {
+          messageId: "third-reply",
+          pageId: page.pageId,
+          title: "Plan",
+          revisions: [{ revision: 6, basedOnRevision: 5 }],
+        },
+      ],
+      "in-place live block edits capture revisions through edited_at and stay disjoint from later Agent messages",
+    );
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits.map((item) => item.pageId), [page.pageId]);
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, accessMode: "restricted" });
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits, [], "a page the reader cannot open is not named");
