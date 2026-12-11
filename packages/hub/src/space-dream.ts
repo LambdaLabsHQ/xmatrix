@@ -2,6 +2,8 @@ import {
   dueSpaceDreamCandidates,
   PageControlError,
   PostgresPageRepository,
+  readDeletedConversations,
+  RegistrationAccessError,
   renamedPageBody,
   SPACE_DREAM_OPEN_SCOPE,
   type PagePrincipal,
@@ -9,7 +11,11 @@ import {
 } from "@xmatrix/db";
 import {
   sliceCodeUnitsSafe,
+  SPACE_DREAM_CHANNEL_CREATED_BY,
+  SPACE_DREAM_CHANNEL_TITLE,
   utf8ByteLength,
+  type ChannelMemberPresence,
+  type SpaceDreamFlowLink,
   type SpaceDreamProposal,
   type SpaceDreamProposalResolution,
   type SpaceDreamRead,
@@ -22,29 +28,39 @@ import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./index-rout
 import { nornBlocks } from "./norn-host";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
+import { dispatchProductMessageAppend } from "./product-message-append";
+import { precheckRegistrationInput } from "./registration-launch-dispatch";
 import { runPrincipalOf } from "./run-principal";
 import {
   analyzeSpaceDreamEntropy,
-  buildSpaceDreamRequestId,
+  buildSpaceDreamFlowPrompt,
+  countActiveDreamAgents,
   evaluateSpaceDreamProposalGuard,
   evaluateSpaceDreamSchedule,
+  formatDreamRunMessage,
   isTrulyEmptyPageBody,
   mergeDeterministicDreamProposals,
   parseSpaceDreamAnswer,
   SPACE_DREAM_MIN_INTERVAL_MS,
   SPACE_DREAM_RETRY_BACKOFF_MS,
   SPACE_DREAM_STALE_RUNNING_MS,
+  spaceDreamChannelId,
   spaceDreamRequest,
   spaceDreamTreeHash,
   type SpaceDreamEntropyAnalysis,
 } from "./space-dream-policy";
-import { spaceLanguage, type SpaceLanguage } from "./space-language";
-import { getSpace } from "./spaces";
-import { issueTextTask, textTaskMachines } from "./text-task-machines";
+import { spaceLanguage } from "./space-language";
+import { getChannel, getSpace } from "./spaces";
+import { launchConversationAgent, openConversation } from "./system-conversation";
+import { textTaskMachines } from "./text-task-machines";
 import type { Env } from "./types";
+
+export { buildSpaceDreamFlowPrompt, countActiveDreamAgents, formatDreamRunMessage, spaceDreamChannelId };
 
 const DREAM_INPUT_MAX_BYTES = 180 * 1024;
 const DUE_DREAM_SPACES_PER_PASS = 5;
+const DREAM_CHANNEL_MAX_EPOCHS = 10;
+const DREAM_LAUNCH_GRACE_MS = 15_000;
 
 function dreamPages(env: Env): PostgresPageRepository {
   return new PostgresPageRepository(
@@ -53,40 +69,41 @@ function dreamPages(env: Env): PostgresPageRepository {
   );
 }
 
-function dreamInstruction(language: SpaceLanguage): string {
-  return [
-    "You are the Space's Memory Dream consolidator. Unlike a per-conversation summarizer, your job is Memory -> Memory holistic consolidation across the entire open Memory tree.",
-    "",
-    "What to look for across the tree:",
-    "1. Cross-page contradictions (`contradiction`): conflicting numbers, statuses, versions, or decisions across two or more pages (for example, page A reports an updated metric or shipped milestone while page B still states the old number or pending status).",
-    "2. Stale in-progress / overdue items (`stale`): pages claiming work is still in progress or pending a date that already passed or was superseded elsewhere.",
-    "3. Duplicate or unmerged temporary pages (`duplicate`): parallel drafts, temporary research notes after a canonical page was finalized, or sibling pages covering the same topic.",
-    "4. Bloated pages (`bloat`): large pages (>=25K chars) likely mixing obsolete proposals or historical logs with current truth that should be distilled.",
-    "5. Empty or untitled orphan pages (`orphan`): blank pages, bare `#` headings, or `Untitled` notes that need deletion, naming, or reparenting.",
-    "6. Tree organization (`structure`): misplaced pages or missing cross-links between strongly related topics.",
-    "",
-    "Rules:",
-    "- NEVER invent facts, metrics, dates, or page IDs. Every `pageId` in `pages`, `targetPageId`, `sourcePageIds`, and `suggestedParentPageId` MUST appear verbatim in `<memory-tree>`.",
-    "- Be concrete and high-signal: name the exact conflicting numbers/dates/statuses and explain why each proposal matters. Do NOT pad with generic advice.",
-    "- For `delete_empty`: ONLY propose on pages explicitly flagged in `<entropy-signals>` as empty leaf pages.",
-    "- For `rename_page`: provide a crisp `suggestedTitle` (only for untitled/poorly named pages).",
-    "- For `reparent_page`: provide `suggestedParentPageId` from `<memory-tree>` (or `null` for root).",
-    "- For rich content actions (`resolve_contradiction`, `prune_page`, `merge_pages`, `update_stale`, `organize_structure`): provide a concise, actionable `agentBrief` telling an Agent exactly which pages to read and how to reconcile/distill them in place.",
-    language === "zh"
-      ? "- Write all human-readable text (`lead`, `title`, `detail`, `rationale`, `suggestedTitle`, `agentBrief`) in Simplified Chinese."
-      : "- Write all human-readable text (`lead`, `title`, `detail`, `rationale`, `suggestedTitle`, `agentBrief`) in English.",
-    "",
-    "Return ONLY one valid JSON object, no commentary before or after:",
-    "{",
-    '  "lead": "1-2 concise sentences summarizing the Memory tree health and highest-leverage cleanups",',
-    '  "findings": [',
-    '    { "id": "f1", "kind": "contradiction|stale|duplicate|bloat|orphan|structure", "severity": "high|medium|low", "title": "...", "detail": "...", "pages": ["<pageId>"] }',
-    "  ],",
-    '  "proposals": [',
-    '    { "id": "p1", "kind": "delete_empty|rename_page|reparent_page|merge_pages|prune_page|resolve_contradiction|update_stale|organize_structure", "title": "...", "rationale": "...", "targetPageId": "<pageId>", "sourcePageIds": [], "suggestedTitle": "...", "suggestedParentPageId": "<pageId>", "agentBrief": "..." }',
-    "  ]",
-    "}",
-  ].join("\n");
+/** Resolves the Space's active reusable Memory Dream Flow ID, advancing past any deleted channel. */
+async function resolveActiveSpaceDreamChannelId(env: Env, spaceId: string): Promise<string> {
+  const candidates = await Promise.all(
+    Array.from({ length: DREAM_CHANNEL_MAX_EPOCHS }, (_, epoch) => spaceDreamChannelId(spaceId, epoch)),
+  );
+  const db = createPostgresAuthorityDatabase(env, pageDatabaseOptions);
+  const deleted = await readDeletedConversations(db, {
+    requestId: crypto.randomUUID(),
+    spaceId,
+    channelIds: candidates,
+  }).catch(() => new Set<string>());
+  return candidates.find((id) => !deleted.has(id)) ?? candidates[candidates.length - 1]!;
+}
+
+async function readDreamChannelState(
+  env: Env,
+  spaceId: string,
+  channelId: string,
+  userId: string,
+): Promise<{ readonly exists: boolean; readonly activeAgentCount: number }> {
+  try {
+    const found = await getChannel(env, {
+      channelId,
+      spaceId,
+      principal: { kind: "user", id: userId },
+      includeQuota: false,
+    });
+    const channel = found.channel as { memberPresence?: Record<string, ChannelMemberPresence> } | undefined;
+    return {
+      exists: true,
+      activeAgentCount: countActiveDreamAgents(channel?.memberPresence),
+    };
+  } catch {
+    return { exists: false, activeAgentCount: 0 };
+  }
 }
 
 function buildDreamPathMap(pages: readonly SpaceDreamSnapshotPage[]): Map<string, string> {
@@ -208,40 +225,58 @@ async function loadDreamContext(repo: PostgresPageRepository, spaceId: string, u
   return { pages, stored, readableIds, currentHash, entropy };
 }
 
-/** Reads the Space's current Memory Dream status and latest report, scoped to open readable pages. */
+/** Reads the Space's current Memory Dream status and Flow linkage, scoped to open readable pages. */
 export async function readSpaceDream(
   env: Env,
   input: { readonly spaceId: string; readonly userId: string },
 ): Promise<SpaceDreamRead> {
   const repo = dreamPages(env);
   const nowMs = Date.now();
-  const { stored, readableIds, currentHash, entropy } = await loadDreamContext(repo, input.spaceId, input.userId, nowMs);
+  const channelId = await resolveActiveSpaceDreamChannelId(env, input.spaceId);
+  const [{ stored, readableIds, currentHash, entropy }, channelState] = await Promise.all([
+    loadDreamContext(repo, input.spaceId, input.userId, nowMs),
+    readDreamChannelState(env, input.spaceId, channelId, input.userId),
+  ]);
+  const flowLink: SpaceDreamFlowLink = {
+    channelId,
+    channelExists: channelState.exists,
+    activeAgentCount: channelState.activeAgentCount,
+  };
 
   if (!stored.latest) {
-    return { state: "none", metrics: entropy.metrics };
+    return { state: "none", metrics: entropy.metrics, ...flowLink };
   }
   const latest = filterDreamForReader(stored.latest, readableIds);
   const earlier = stored.earlierDone ? filterDreamForReader(stored.earlierDone, readableIds) : null;
 
+  if (channelState.activeAgentCount > 0) {
+    return {
+      state: "running",
+      dream: latest,
+      earlier: latest.state === "done" ? latest : earlier,
+      ...flowLink,
+    };
+  }
+
   if (latest.state === "running") {
     const stale = Date.parse(latest.startedAt) + SPACE_DREAM_STALE_RUNNING_MS < nowMs;
     if (!stale) {
-      return { state: "running", dream: latest, earlier };
+      return { state: "running", dream: latest, earlier, ...flowLink };
     }
     if (earlier) {
-      return { state: "done", dream: earlier, behind: earlier.treeHash !== currentHash };
+      return { state: "done", dream: earlier, behind: earlier.treeHash !== currentHash, ...flowLink };
     }
-    return { state: "none", metrics: entropy.metrics };
+    return { state: "none", metrics: entropy.metrics, ...flowLink };
   }
   if (latest.state === "done") {
-    return { state: "done", dream: latest, behind: latest.treeHash !== currentHash };
+    return { state: "done", dream: latest, behind: latest.treeHash !== currentHash, ...flowLink };
   }
-  return { state: "failed", dream: latest, earlier };
+  return { state: "failed", dream: latest, earlier, ...flowLink };
 }
 
 /**
- * Triggers a Space-wide Memory Dream consolidation pass (either manual or scheduled),
- * gated by the Z3-proved `memory_dream_schedule_decision` state machine.
+ * Triggers a Space-wide Memory Dream consolidation pass inside the Space's
+ * reusable `Memory Dream` Flow, gated by the Z3-proved `memory_dream_schedule_decision`.
  */
 export async function triggerSpaceDream(
   env: Env,
@@ -254,12 +289,23 @@ export async function triggerSpaceDream(
 ): Promise<{ readonly started: boolean; readonly read: SpaceDreamRead }> {
   const repo = dreamPages(env);
   const nowMs = input.nowMs ?? Date.now();
-  const { pages, stored, readableIds, currentHash } = await loadDreamContext(repo, input.spaceId, input.userId, nowMs);
+  const channelId = await resolveActiveSpaceDreamChannelId(env, input.spaceId);
+  const [{ pages, stored, readableIds, currentHash, entropy }, channelState] = await Promise.all([
+    loadDreamContext(repo, input.spaceId, input.userId, nowMs),
+    readDreamChannelState(env, input.spaceId, channelId, input.userId),
+  ]);
 
   const lastCompleted = stored.latest?.state === "done" ? stored.latest : stored.earlierDone;
+  const recentlyLaunched = Boolean(
+    lastCompleted && nowMs - Date.parse(lastCompleted.startedAt) < DREAM_LAUNCH_GRACE_MS,
+  );
   const hasInFlight = Boolean(
-    stored.latest?.state === "running"
-    && Date.parse(stored.latest.startedAt) + SPACE_DREAM_STALE_RUNNING_MS >= nowMs,
+    channelState.activeAgentCount > 0
+    || recentlyLaunched
+    || (
+      stored.latest?.state === "running"
+      && Date.parse(stored.latest.startedAt) + SPACE_DREAM_STALE_RUNNING_MS >= nowMs
+    ),
   );
   const treeChanged = !lastCompleted || lastCompleted.treeHash !== currentHash;
   const elapsedSinceLastMs = lastCompleted
@@ -285,37 +331,72 @@ export async function triggerSpaceDream(
     };
   }
 
-  let selectedMachine: Awaited<ReturnType<typeof textTaskMachines extends (...args: never[]) => AsyncGenerator<infer T> ? () => Promise<T> : never>> | null = null;
-  let machineSnapshot: SpaceDreamSnapshotPage[] | null = null;
-  for await (const candidate of textTaskMachines(env, input.spaceId, "space-dream")) {
-    const snap = await repo.dreamSnapshot({
-      requestId: crypto.randomUUID(),
-      spaceId: input.spaceId,
-      principal: { kind: "user", id: candidate.ownerUserId },
-    }).catch(() => null);
-    if (!snap || snap.pages.length === 0) continue;
-    selectedMachine = candidate;
-    machineSnapshot = snap.pages;
-    break;
-  }
-
-  if (!selectedMachine || !machineSnapshot) {
-    if (input.triggerKind === "manual") {
-      throw new PageControlError(
-        "dream_no_machine_available",
-        503,
-        "No online Agent Machine is available in this Space to run Memory Dream.",
-      );
+  // Avoid creating an empty Dream Flow during background scheduled passes when no machine is online.
+  if (input.triggerKind === "scheduled" && !channelState.exists) {
+    let hasOnlineMachine = false;
+    for await (const _candidate of textTaskMachines(env, input.spaceId, "space-dream")) {
+      hasOnlineMachine = true;
+      break;
     }
-    return {
-      started: false,
-      read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
-    };
+    if (!hasOnlineMachine) {
+      return {
+        started: false,
+        read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+      };
+    }
   }
 
-  const machineEntropy = analyzeSpaceDreamEntropy(machineSnapshot, nowMs);
-  const machineHash = await spaceDreamTreeHash(machineSnapshot);
+  await openConversation(env, {
+    spaceId: input.spaceId,
+    channelId,
+    name: SPACE_DREAM_CHANNEL_TITLE,
+    mode: "open",
+    metadata: { createdBy: SPACE_DREAM_CHANNEL_CREATED_BY, spaceDreamScope: SPACE_DREAM_OPEN_SCOPE },
+    userId: input.userId,
+  });
+
+  const space = await getSpace(env, {
+    spaceId: input.spaceId,
+    principal: { kind: "user", id: input.userId },
+  }).catch(() => undefined) as { metadata?: unknown } | undefined;
+  const language = spaceLanguage(space?.metadata);
+  const nowIso = new Date(nowMs).toISOString();
   const dreamId = crypto.randomUUID();
+  const dreamMessageId = `space-dream:${dreamId}`;
+  const commandId = `space-dream:${dreamId}`;
+  const snapshotInput = buildSpaceDreamInput(pages, entropy, nowIso);
+  const flowPrompt = buildSpaceDreamFlowPrompt({
+    dreamMessageId,
+    triggerKind: input.triggerKind,
+    language,
+    snapshotInput,
+  });
+
+  // Verify an authorized online Agent can accept this Dream before appending a trigger block.
+  try {
+    await precheckRegistrationInput(env, {
+      commandId,
+      actorUserId: input.userId,
+      channelId,
+      body: flowPrompt,
+    });
+  } catch (error) {
+    if (error instanceof RegistrationAccessError) {
+      if (input.triggerKind === "manual") {
+        throw new PageControlError(
+          "dream_no_machine_available",
+          503,
+          error.message || "No online Agent Machine is available in this Space to run Memory Dream.",
+        );
+      }
+      return {
+        started: false,
+        read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+      };
+    }
+    throw error;
+  }
+
   const started = await repo.startDream({
     requestId: crypto.randomUUID(),
     spaceId: input.spaceId,
@@ -323,9 +404,9 @@ export async function triggerSpaceDream(
     scope: SPACE_DREAM_OPEN_SCOPE,
     triggerKind: input.triggerKind,
     requestedByUserId: input.userId,
-    treeHash: machineHash,
-    pageCount: machineSnapshot.length,
-    metrics: machineEntropy.metrics,
+    treeHash: currentHash,
+    pageCount: pages.length,
+    metrics: entropy.metrics,
     staleAfterMs: SPACE_DREAM_STALE_RUNNING_MS,
   });
 
@@ -334,7 +415,14 @@ export async function triggerSpaceDream(
     if (started.dream) {
       return {
         started: false,
-        read: { state: "running", dream: filterDreamForReader(started.dream, readableIds), earlier },
+        read: {
+          state: "running",
+          dream: filterDreamForReader(started.dream, readableIds),
+          earlier,
+          channelId,
+          channelExists: true,
+          activeAgentCount: channelState.activeAgentCount,
+        },
       };
     }
     return {
@@ -343,18 +431,41 @@ export async function triggerSpaceDream(
     };
   }
 
-  const space = await getSpace(env, {
-    spaceId: input.spaceId,
-    principal: { kind: "user", id: selectedMachine.ownerUserId },
-  }) as { metadata?: unknown } | undefined;
-  const language = spaceLanguage(space?.metadata);
-  const promptInput = buildSpaceDreamInput(machineSnapshot, machineEntropy, new Date(nowMs).toISOString());
-
   try {
-    await issueTextTask(env, selectedMachine, {
-      requestId: buildSpaceDreamRequestId({ spaceId: input.spaceId, dreamId }),
-      instruction: dreamInstruction(language),
-      input: promptInput,
+    const appendResp = await dispatchProductMessageAppend(env, channelId, {
+      commandId: `space-dream-msg:${dreamId}`.slice(0, 200),
+      messageId: dreamMessageId,
+      channelId,
+      principal: { kind: "user", id: input.userId },
+      xmatrixAuthor: true,
+      body: formatDreamRunMessage({
+        nowIso,
+        triggerKind: input.triggerKind,
+        metrics: entropy.metrics,
+        language,
+      }),
+    });
+    if (!appendResp.ok) {
+      throw new PageControlError("dream_flow_append_failed", appendResp.status, "Could not append Memory Dream run block.");
+    }
+    await launchConversationAgent(env, input.userId, {
+      channelId,
+      commandId,
+      body: flowPrompt,
+      initialMessageId: dreamMessageId,
+      presentationMessageId: dreamMessageId,
+      runMetadata: {
+        routedAs: "space_dream",
+        dreamId,
+        triggerKind: input.triggerKind,
+        treeHash: currentHash,
+      },
+    });
+    await repo.recordDream({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      dreamId,
+      report: { lead: null, findings: [], proposals: [] },
     });
   } catch (error) {
     await repo.recordDream({
@@ -364,6 +475,13 @@ export async function triggerSpaceDream(
       report: null,
       errorText: error instanceof Error ? sliceCodeUnitsSafe(error.message, 400) : "dream_dispatch_failed",
     }).catch(() => undefined);
+    if (error instanceof RegistrationAccessError && input.triggerKind === "manual") {
+      throw new PageControlError(
+        "dream_no_machine_available",
+        503,
+        error.message || "No online Agent Machine is available in this Space to run Memory Dream.",
+      );
+    }
     throw error;
   }
 
@@ -374,6 +492,9 @@ export async function triggerSpaceDream(
       state: "running",
       dream: filterDreamForReader(started.dream, readableIds),
       earlier,
+      channelId,
+      channelExists: true,
+      activeAgentCount: Math.max(1, channelState.activeAgentCount),
     },
   };
 }

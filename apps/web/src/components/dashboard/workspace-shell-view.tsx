@@ -189,6 +189,8 @@ import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
 import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
+import { findSpaceDreamChannel, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
+import { pageApi } from "@/lib/pages/page-client";
 import { shouldOpenPageInRecentChanges } from "@/components/pages/page-recent-changes-model";
 import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
@@ -892,6 +894,55 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   // The Space's conversations, for what waits on the reader in the Overview.
   const spaceChannels = useMemo(() => channels.filter((channel) => channel.spaceId === currentSpaceId), [channels, currentSpaceId]);
+  const [dreamOpening, setDreamOpening] = useState(false);
+  const [dreamTriggering, setDreamTriggering] = useState(false);
+  const [dreamActionError, setDreamActionError] = useState<string | null>(null);
+  useEffect(() => {
+    setDreamActionError(null);
+  }, [currentSpaceId, selectedChannelId]);
+  const openSpaceDreamFlow = useStableCallback(async () => {
+    if (!currentSpaceId || !token || dreamOpening) return;
+    setDreamActionError(null);
+    const existing = findSpaceDreamChannel(spaceChannels, currentSpaceId);
+    if (existing) {
+      navigateToChannel(existing.id);
+      return;
+    }
+    setDreamOpening(true);
+    try {
+      const read = await pageApi.dream(currentSpaceId, token);
+      if (read.channelExists && read.channelId) {
+        void readPageConversation(read.channelId);
+        requestChannelNavigation(read.channelId);
+        return;
+      }
+      const started = await pageApi.runDream(currentSpaceId, token);
+      if (started.channelId) {
+        void readPageConversation(started.channelId);
+        requestChannelNavigation(started.channelId);
+      }
+    } catch (error) {
+      setDreamActionError(userErrorMessage(error, "That didn't work"));
+    } finally {
+      setDreamOpening(false);
+    }
+  });
+  const triggerSpaceDreamFlow = useStableCallback(async () => {
+    if (!currentSpaceId || !token || dreamTriggering) return;
+    setDreamActionError(null);
+    setDreamTriggering(true);
+    try {
+      const next = await pageApi.runDream(currentSpaceId, token);
+      if (next.channelId && selectedChannelId !== next.channelId) {
+        void readPageConversation(next.channelId);
+        requestChannelNavigation(next.channelId);
+      }
+    } catch (error) {
+      setDreamActionError(userErrorMessage(error, "That didn't work"));
+    } finally {
+      setDreamTriggering(false);
+    }
+  });
   const voicePages = useMemo(
     () => (pageTree.data ?? []).map((p) => ({
       pageId: p.pageId,
@@ -2937,6 +2988,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
           detailsOpen={channelDetailsOpen}
           showVoice={!isMobileViewport && placement === "main"}
+          onRunSpaceDream={placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+          dreamTriggering={dreamTriggering}
           actions={placement === "beside-page" ? (
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
@@ -2952,6 +3005,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             </>
           ) : undefined}
         />
+      )}
+      {!companion && !isDraftSurface && selectedChannel && dreamActionError && isSpaceDreamChannel(selectedChannel) && (
+        <div
+          role="alert"
+          data-testid="dream-flow-error"
+          className="mx-6 mt-2 flex items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2 text-[13px] text-destructive lg:mx-12"
+        >
+          <span className="min-w-0 flex-1">{dreamActionError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setDreamActionError(null)}
+            className="shrink-0 rounded p-1 text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
       )}
       {!isDraftSurface && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
       {!isDraftSurface && showSpaceFirstTask && (
@@ -3125,6 +3195,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesDockPane = dockTabMounted("pages") ? (
     <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={null}
       onSelectPage={openPageFromMemoryList} channels={spaceChannels}
+      selectedChannelId={view === "messages" ? selectedChannelId : null}
+      onOpenDreamFlow={() => void openSpaceDreamFlow()}
+      dreamOpening={dreamOpening}
       onStartFlow={canCreateChannel ? startNewConversation : undefined} layout="phone" />
   ) : null;
 
@@ -3133,6 +3206,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesViewSurface = (
     <LiveWorkControlsContext.Provider value={liveWorkControls}>
     <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId}
+      onOpenDreamFlow={() => void openSpaceDreamFlow()}
       onStartFlow={canCreateChannel ? startNewConversation : undefined}
       overview={{ channels: spaceChannels, systemStatus: overviewSystem, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
         onLand: () => {
@@ -3381,6 +3455,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                       selectedPageId={selectedPageId}
                       onSelectPage={openPageFromMemoryList}
                       channels={spaceChannels}
+                      selectedChannelId={view === "messages" ? selectedChannelId : null}
+                      onOpenDreamFlow={() => void openSpaceDreamFlow()}
+                      dreamOpening={dreamOpening}
                       onStartFlow={canCreateChannel ? startNewConversation : undefined}
                       linkedPageIds={linkedMemoryPageIds}
                     />
@@ -3404,6 +3481,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           )}
         >
           <ConnectionStatus />
+          {dreamActionError && (!selectedChannel || !isSpaceDreamChannel(selectedChannel) || view !== "messages") && (
+            <div
+              role="alert"
+              data-testid="dream-flow-error"
+              className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3.5 py-2 text-[13px] text-destructive"
+            >
+              <span className="min-w-0 flex-1">{dreamActionError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setDreamActionError(null)}
+                className="shrink-0 rounded p-1 text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {companion && companionBar ? (
             !inlinePopover ? (
               <CompanionHeader
@@ -3445,6 +3539,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onOpenChannelDetails={openMobileDetailsOverlay}
               onSelectSpace={selectSpace}
               showVoice={isMobileViewport}
+              onRunSpaceDream={selectedChannel && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+              dreamTriggering={dreamTriggering}
               searching={workspaceSearchOpen}
               companion={companionBar}
             />
