@@ -60,7 +60,7 @@ const EDGE_HUB_ROUTES = [
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/recent-changes$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/overview\/dream$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read|comments|programs)$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read|comments|programs|recent-changes)$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/revisions\/[0-9]+\/moment$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/page-links(?:\/agents)?$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/faces$/u },

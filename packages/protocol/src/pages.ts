@@ -4,6 +4,7 @@ import type { LiveAgentStatus } from "./authority-foundation.js";
 import type { MessageSender } from "./authority-runtime.js";
 import { externalAppSource, type ExternalAppSource } from "./external-app-source.js";
 import type { NornRequestCardMetadata } from "./norn-request-card.js";
+import type { PageEditGlimpse } from "./page-markdown.js";
 
 /**
  * High-watermark safety ceiling for page and block markdown bodies (16 MiB UTF-8).
@@ -97,6 +98,35 @@ export interface PageRevision {
   createdAt: string;
   /** One-sentence change outcome written by Hub's page-summary for this revision, when recorded. */
   result?: PageRevisionResult | null;
+}
+
+/** One revision entry in a page's vertical recent-changes feed. */
+export interface PageRecentChangeEntry {
+  revision: number;
+  basedOnRevision: number | null;
+  kind: PageRevision["kind"];
+  authors: PageAuthor[];
+  conversationIds: string[];
+  createdAt: string;
+  /** One-sentence outcome from `page_results` for this revision, when recorded. */
+  result?: PageRevisionResult | null;
+  /** Line-level diff glimpses against `basedOnRevision` (bounded per entry). */
+  glimpses: PageEditGlimpse[];
+  /** Total added or modified lines in this revision (before any display cap). */
+  addedLines: number;
+  /** Total removed or modified lines in this revision (before any display cap). */
+  removedLines: number;
+  /** Count of additional glimpses omitted when a single revision is very large. */
+  truncatedGlimpses?: number;
+}
+
+/** Paginated recent-changes feed returned for a page opened from Memory Recent. */
+export interface PageRecentChangesFeed {
+  pageId: string;
+  headRevision: number;
+  entries: PageRecentChangeEntry[];
+  hasMore: boolean;
+  nextBeforeRevision: number | null;
 }
 
 /** A schedule line or a `norn run` block that does not run as written, and why. */
