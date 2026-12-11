@@ -1113,4 +1113,76 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(script.contains("setMobileTabState: (state) => post(\"setMobileTabState\", state)"))
         XCTAssertTrue(script.contains("setBadge: (state) => post(\"setBadge\""))
     }
+
+    func testThermalAndPowerNotificationsFromBackgroundThreadDeliverOnMainThread() {
+        var observedMainThread: [Bool] = []
+        var scripts: [String] = []
+        var onScript: (() -> Void)?
+        let (coordinator, container) = makeCoordinator { _, script in
+            observedMainThread.append(Thread.isMainThread)
+            scripts.append(script)
+            let next = onScript
+            onScript = nil
+            next?()
+        }
+        defer { withExtendedLifetime(container) {} }
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+
+        let controller = NativeMobileTabBarController()
+        controller.loadViewIfNeeded()
+        controller.apply(MobileTabState(visible: true, activeView: "messages", statusLive: true))
+
+        let thermalDelivered = expectation(description: "thermal state delivered on main thread")
+        onScript = { thermalDelivered.fulfill() }
+        DispatchQueue.global(qos: .userInitiated).async {
+            NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        }
+        wait(for: [thermalDelivered], timeout: 2.0)
+
+        let powerDelivered = expectation(description: "power state delivered on main thread")
+        onScript = { powerDelivered.fulfill() }
+        DispatchQueue.global(qos: .userInitiated).async {
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+        }
+        wait(for: [powerDelivered], timeout: 2.0)
+
+        XCTAssertEqual(observedMainThread, [true, true])
+        XCTAssertEqual(scripts.count, 2)
+        XCTAssertTrue(scripts.allSatisfy { $0.contains("window.__xmatrixThermalState=") && $0.contains("xmatrix:thermal-state") })
+        withExtendedLifetime(controller) {}
+    }
+
+    func testThermalAndPowerObserverUnregistersOnDeinit() {
+        var callCount = 0
+        weak var weakCoordinator: WebContainerView.Coordinator?
+        weak var weakController: NativeMobileTabBarController?
+
+        autoreleasepool {
+            let (coordinator, container) = makeCoordinator { _, _ in
+                callCount += 1
+            }
+            coordinator.load(AppConfiguration.mobileTabURL(.messages))
+            weakCoordinator = coordinator
+
+            let controller = NativeMobileTabBarController()
+            controller.loadViewIfNeeded()
+            weakController = controller
+
+            withExtendedLifetime(container) {}
+        }
+
+        XCTAssertNil(weakCoordinator)
+        XCTAssertNil(weakController)
+
+        let posted = expectation(description: "background notifications posted after deinit")
+        DispatchQueue.global(qos: .userInitiated).async {
+            NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+            DispatchQueue.main.async {
+                posted.fulfill()
+            }
+        }
+        wait(for: [posted], timeout: 2.0)
+        XCTAssertEqual(callCount, 0)
+    }
 }

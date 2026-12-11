@@ -31,10 +31,57 @@ extension Notification.Name {
     static let xmatrixBackSwipeFollow = Notification.Name("xmatrixBackSwipeFollow")
 }
 
+/// Owns block-based `NotificationCenter` observer tokens and automatically
+/// unregisters them on `deinit` from any thread without `@MainActor` conflicts.
+final class NotificationObserverBag {
+    private let center: NotificationCenter
+    private let tokens: [NSObjectProtocol]
+
+    init(center: NotificationCenter, tokens: [NSObjectProtocol]) {
+        self.center = center
+        self.tokens = tokens
+    }
+
+    deinit {
+        for token in tokens {
+            center.removeObserver(token)
+        }
+    }
+}
+
 extension NotificationCenter {
-    func observeThermalAndPowerState(_ observer: Any, selector: Selector) {
-        addObserver(observer, selector: selector, name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
-        addObserver(observer, selector: selector, name: .NSProcessInfoPowerStateDidChange, object: nil)
+    /// Observes thermal state and Low Power Mode changes and always invokes
+    /// `handler` on the main actor. Foundation posts both notifications on
+    /// background dispatch queues, so selector-based observers invoke UIKit /
+    /// WKWebView / `@MainActor` handlers off the main thread and crash at runtime.
+    /// Using `queue: nil` + `DispatchQueue.main.async` also avoids blocking the
+    /// posting background thread via `OperationQueue.main` synchronous waits.
+    func observeThermalAndPowerState(
+        using handler: @escaping @MainActor () -> Void
+    ) -> NotificationObserverBag {
+        // Touching ProcessInfo properties ensures thermal/power monitoring is armed.
+        _ = ProcessInfo.processInfo.thermalState
+        _ = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let names: [Notification.Name] = [
+            ProcessInfo.thermalStateDidChangeNotification,
+            .NSProcessInfoPowerStateDidChange,
+        ]
+        let tokens = names.map { name in
+            addObserver(forName: name, object: nil, queue: nil) { _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        handler()
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            handler()
+                        }
+                    }
+                }
+            }
+        }
+        return NotificationObserverBag(center: self, tokens: tokens)
     }
 }
 
@@ -234,6 +281,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     private var appActive = true
     private weak var cachedGlassPlatter: UIView?
     private var pulseAttached = false
+    private var thermalPowerObserver: NotificationObserverBag?
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -299,7 +347,9 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
-        NotificationCenter.default.observeThermalAndPowerState(self, selector: #selector(handleThermalOrPowerStateChanged))
+        thermalPowerObserver = NotificationCenter.default.observeThermalAndPowerState { [weak self] in
+            self?.applyStatusPulse()
+        }
 
         // This controller is layered over the web view only to host the
         // system tab bar. It deliberately has no child content controller:
@@ -497,10 +547,6 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
 
     @objc private func handleDidBecomeActive() {
         appActive = true
-        applyStatusPulse()
-    }
-
-    @objc private func handleThermalOrPowerStateChanged() {
         applyStatusPulse()
     }
 
