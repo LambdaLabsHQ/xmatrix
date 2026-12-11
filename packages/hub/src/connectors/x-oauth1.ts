@@ -1,3 +1,4 @@
+import { hmacBytes, lowercaseHex } from "@xmatrix/protocol";
 import { metered, type UpstreamMeter } from "../usage-cost-metering";
 import { record } from "./command-support";
 import { providerJson, ProviderRequestError } from "./http";
@@ -35,7 +36,7 @@ function percentEncode(value: string): string {
 function randomNonce(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return lowercaseHex(bytes);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -72,15 +73,7 @@ export async function xOAuth1Header(
   const paramString = collected.map(([key, value]) => `${key}=${value}`).join("&");
   const baseString = `${method.toUpperCase()}&${percentEncode(baseUrl)}&${percentEncode(paramString)}`;
   const signingKey = `${percentEncode(credentials.apiSecret)}&${percentEncode(credentials.accessTokenSecret)}`;
-  const encoder = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(signingKey),
-    { name: "HMAC", hash: "SHA-1" },
-    false,
-    ["sign"],
-  );
-  const signatureBytes = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(baseString)));
+  const signatureBytes = await hmacBytes("SHA-1", signingKey, baseString);
   const headerParams: Array<[string, string]> = [
     ...Object.entries(oauthParams),
     ["oauth_signature", bytesToBase64(signatureBytes)] as [string, string],

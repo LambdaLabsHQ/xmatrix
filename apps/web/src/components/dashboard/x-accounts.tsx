@@ -6,6 +6,7 @@ import { WEB_PROXY_ROUTES, type SpaceMember } from "@xmatrix/protocol";
 import { ExternalLink, KeyRound, Loader2, PlugZap, Trash2 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { Input } from "@/components/ui/input";
 import {
   ConnectorAction,
@@ -277,7 +278,7 @@ export function XAccounts({
             </p>
           ) : null}
           <div className="grid max-w-xl gap-3 sm:grid-cols-2">
-            <ConnectorField label="API Key (Consumer Key)" htmlFor="x-api-key">
+            <ConnectorField label="API Key (Consumer Key)">
               <Input
                 id="x-api-key"
                 type="password"
@@ -288,7 +289,7 @@ export function XAccounts({
                 disabled={busy}
               />
             </ConnectorField>
-            <ConnectorField label="API Key Secret" htmlFor="x-api-secret">
+            <ConnectorField label="API Key Secret">
               <Input
                 id="x-api-secret"
                 type="password"
@@ -299,7 +300,7 @@ export function XAccounts({
                 disabled={busy}
               />
             </ConnectorField>
-            <ConnectorField label="Access Token" htmlFor="x-access-token">
+            <ConnectorField label="Access Token">
               <Input
                 id="x-access-token"
                 type="password"
@@ -310,7 +311,7 @@ export function XAccounts({
                 disabled={busy}
               />
             </ConnectorField>
-            <ConnectorField label="Access Token Secret" htmlFor="x-access-token-secret">
+            <ConnectorField label="Access Token Secret">
               <Input
                 id="x-access-token-secret"
                 type="password"
@@ -345,9 +346,11 @@ export function XAccounts({
       ) : null}
 
       {activeError ? (
-        <p className="mt-2 text-[13px] font-medium text-destructive" role="alert">
-          {activeError.message}
-        </p>
+        <ErrorNotice
+          error={activeError}
+          action={connect.error ? "Couldn't connect the app" : remove.error ? "Couldn't disconnect the app" : "Couldn't load app connections"}
+          className="mt-2"
+        />
       ) : null}
 
       <div className="mt-4">
