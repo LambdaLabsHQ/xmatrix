@@ -96,6 +96,7 @@ function sanitizeEntry(raw, now, fallbackDelayMs) {
     ...(spaceId ? { spaceId } : {}),
     ...(channelCreate ? { channelCreate } : {}),
     ...(raw.channelCreated === true ? { channelCreated: true } : {}),
+    ...(raw.draftMutable === true ? { draftMutable: true } : {}),
     body,
     ...(raw.launch === false ? { launch: false } : {}),
     ...(invocationSelections ? { invocationSelections } : {}),
@@ -339,18 +340,24 @@ export function createOutbox({
       if (index >= 0) {
         const existing = entries[index];
         // Phase 3: user-authored payload fields AND already-bound destination channel/space are
-        // immutable once registered for a clientMessageId. Re-registration may only bind a missing
-        // channelId/spaceId (e.g. after channelCreate completes) and enrich transport progress.
+        // immutable once registered for a clientMessageId. Only a live uncommitted inline draft
+        // (`existing.draftMutable === true`) may update `body` before it seals on commit.
+        const canUpdateBody = existing.draftMutable === true;
+        const stillDraftMutable = existing.draftMutable === true && incoming.draftMutable === true;
         merged = {
           ...existing,
           ...(incoming.tabId !== undefined ? { tabId: incoming.tabId } : {}),
           createdAt: existing.createdAt,
-          notBeforeAt: Math.min(existing.notBeforeAt, incoming.notBeforeAt),
+          notBeforeAt: stillDraftMutable
+            ? incoming.notBeforeAt
+            : Math.min(existing.notBeforeAt, incoming.notBeforeAt),
           attempts: existing.attempts,
           channelId: existing.channelId ?? incoming.channelId,
           spaceId: existing.spaceId ?? incoming.spaceId,
           channelCreate: existing.channelCreate ?? incoming.channelCreate,
           ...(existing.channelCreated || incoming.channelCreated ? { channelCreated: true } : {}),
+          ...(canUpdateBody ? { body: incoming.body } : {}),
+          ...(stillDraftMutable ? { draftMutable: true } : { draftMutable: undefined }),
           ...(existing.appMentions?.length
             ? { appMentions: existing.appMentions }
             : incoming.appMentions?.length
@@ -362,6 +369,7 @@ export function createOutbox({
               ? { metadata: incoming.metadata }
               : {}),
         };
+        if (!stillDraftMutable) delete merged.draftMutable;
         entries[index] = merged;
       } else {
         entries.push(merged);

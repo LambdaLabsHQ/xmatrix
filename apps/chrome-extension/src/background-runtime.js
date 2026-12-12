@@ -274,26 +274,55 @@ export function initBackgroundRuntime({
     return spaces.find((space) => space.id === lastSpace?.id) ?? spaces[0] ?? null;
   }
 
+  const MAX_COPY_HTML_CHARS = 64 * 1024;
+  /** Strictly in-memory rich HTML for the active tab's selection (never persisted to storage). */
+  const pendingAskHtmlByTab = new Map();
+
   async function setPendingAsk(tab, text, page = {}) {
     const passage = pagePassage({ text, title: tab.title ?? page.title, url: tab.url ?? page.url, target: "new" });
     if (!passage || tab.id === undefined) throw new Error("xMatrix can only ask about web pages.");
     const cameFrom = capturableUrl(String(page.referrer ?? ""));
-    await chrome.storage.session.set({
-      [`ask:${tab.id}`]: {
+    const seq = typeof page.seq === "number" && Number.isFinite(page.seq) ? page.seq : undefined;
+    const html = typeof page.html === "string" && page.html.length > 0 && page.html.length <= MAX_COPY_HTML_CHARS
+      ? page.html
+      : "";
+    if (html) pendingAskHtmlByTab.set(tab.id, { seq: seq ?? 0, html });
+    else pendingAskHtmlByTab.delete(tab.id);
+    const key = `ask:${tab.id}`;
+    await serializeKey(key, () => chrome.storage.session.set({
+      [key]: {
         text: passage.text,
         label: passage.label || new URL(passage.href).host,
         href: passage.href,
         ...(cameFrom ? { cameFrom: new URL(cameFrom).origin } : {}),
+        ...(seq !== undefined ? { seq } : {}),
       },
-    });
+    }));
     await enablePanel(tab.id).catch(() => undefined);
+  }
+
+  async function clearPendingAsk(tabId, seq) {
+    const key = `ask:${tabId}`;
+    return serializeKey(key, async () => {
+      if (typeof seq === "number" && Number.isFinite(seq)) {
+        const { [key]: pending } = await chrome.storage.session.get(key);
+        if (pending && typeof pending.seq === "number" && pending.seq > seq) return;
+      }
+      const cachedHtml = pendingAskHtmlByTab.get(tabId);
+      if (!cachedHtml || typeof seq !== "number" || !Number.isFinite(seq) || cachedHtml.seq <= seq) {
+        pendingAskHtmlByTab.delete(tabId);
+      }
+      await chrome.storage.session.remove(key).catch(() => undefined);
+    });
   }
 
   async function pendingAsk(tabId) {
     const key = `ask:${tabId}`;
     const { [key]: pending } = await chrome.storage.session.get(key);
     if (!pending) throw new Error("Select some text on the page first.");
-    return pending;
+    const cachedHtml = pendingAskHtmlByTab.get(tabId);
+    const html = cachedHtml && (pending.seq === undefined || cachedHtml.seq === pending.seq) ? cachedHtml.html : undefined;
+    return { ...pending, ...(html ? { html } : {}) };
   }
 
   async function readSnapshotAnswer(targetTab) {
@@ -454,7 +483,13 @@ export function initBackgroundRuntime({
       token: session.token,
       user: session.user,
       spaceId: thread?.spaceId ?? lastSpace?.id ?? null,
-      passage: passage ? { text: passage.text, label: passage.label, href: passage.href } : null,
+      passage: passage ? {
+        text: passage.text,
+        label: passage.label,
+        href: passage.href,
+        ...(passage.html ? { html: passage.html } : {}),
+        ...(typeof passage.seq === "number" ? { seq: passage.seq } : {}),
+      } : null,
       thread: thread ? {
         spaceId: thread.spaceId,
         channelId: thread.channelId,
@@ -604,7 +639,7 @@ export function initBackgroundRuntime({
       await message(channel.id, space.id);
       return { space, channel };
     });
-    await chrome.storage.session.remove(`ask:${tab.id}`);
+    await clearPendingAsk(tab.id);
     return {
       spaceName: result.space.name,
       spaceId: result.space.id,
@@ -976,6 +1011,8 @@ export function initBackgroundRuntime({
           title: typeof message.title === "string" ? message.title : undefined,
           url,
           referrer: typeof message.referrer === "string" ? message.referrer.slice(0, 2_000) : undefined,
+          seq: typeof message.seq === "number" ? message.seq : undefined,
+          html: typeof message.html === "string" ? message.html : undefined,
         });
         return tabAskPageState(sender.tab.id);
       })());
@@ -983,8 +1020,13 @@ export function initBackgroundRuntime({
     if (message?.type === "askPageState" && sender.tab && !isExtensionPage(sender)) {
       return answer(tabAskPageState(sender.tab.id));
     }
+    if (message?.type === "askClearPassage" && sender.tab?.id !== undefined) {
+      const seq = typeof message.seq === "number" ? message.seq : typeof message.args?.seq === "number" ? message.args.seq : undefined;
+      return answer(clearPendingAsk(sender.tab.id, seq));
+    }
     if (isExtensionPage(sender) && sender.tab?.id !== undefined) {
       if (message?.type === "askTabId") return answer({ tabId: sender.tab.id });
+      if (message?.type === "askPassage") return answer(pendingAsk(sender.tab.id).catch(() => null));
       if (message?.type === "askContext") return answer(askContext(sender.tab, message.args ?? {}));
       if (message?.type === "askSend") return answer(askSend(sender.tab, message.args ?? {}));
       if (message?.type === "askDock") return answer(askDock(sender.tab, message.args ?? {}));
@@ -1081,6 +1123,7 @@ export function initBackgroundRuntime({
     outbox.flushForTab(tabId, { tabRemoved: true }).catch(() => undefined);
     clearTabThread(chrome, tabId).catch(() => undefined);
     void clearOpenPath(tabId);
+    pendingAskHtmlByTab.delete(tabId);
     chrome.storage.session.remove([`ask:${tabId}`, `playBucketHint:${tabId}`]).catch(() => undefined);
   });
 
