@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: keep repeated Agent failures on one problem card
+
+Repeated startup and turn failures for the same Agent now show a count on one card. The Hub updates matching runtime notices without posting another message and attaches a model retry to the failure that offered it. The Web also groups older receipts and independent summons, keeping their diagnostics and original actions accessible under Details. A different Agent, changed cause or new failure after recovery is reported separately. Hub, Web and shared protocol. To roll back, ship a CI-validated beta reverting the change. Existing messages and annotations remain intact.
+
 ## Unreleased: remove synthetic Summary card from New flow right-hand details rail
 
 Removes the placeholder `Summary` card ("Open flow · everyone in the Space can see it. / Durable decisions automatically crystallize into Memory.") from `DraftFlowDetailsDrawer` in `apps/web/src/components/dashboard/document-block-controls.tsx` (and its unused `mode` prop from `apps/web/src/components/dashboard/workspace-shell-view.tsx`). A brand-new Flow draft now renders only `Collaborators` in the docked right-hand rail, matching a freshly created Flow's `ChannelDetails` (which hides `Summary` until a real summary exists) while keeping `xl+` paper column alignment steady across pause auto-commit. Covered by `apps/web/e2e/new-conversation.spec.ts`. Web only. Recovery is a CI-validated beta reverting this PR.

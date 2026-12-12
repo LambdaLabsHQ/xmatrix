@@ -30,7 +30,7 @@ import ts from "typescript";
 export const DETAILS_ALLOWLIST = new Set([
   "apps/web/src/components/dashboard/channel-details-agents.tsx",
   "apps/web/src/components/dashboard/machine-offline-notice.tsx",
-  "apps/web/src/components/dashboard/mention-invocation-chip.tsx",
+  "apps/web/src/components/dashboard/invocation-inspector-panel.tsx",
   "apps/web/src/components/dashboard/problem-card.tsx",
   "apps/web/src/components/dashboard/routing-decision-board.tsx",
   "apps/web/src/components/dashboard/startup-failure-problem.tsx",

@@ -482,3 +482,15 @@ test("XMATRIX-HUB-FY: stale or recalled invocation source during post-commit war
     assert.equal(exceptionEvents(envelopes).length, 0, `${code} must not report to Sentry`);
   }
 });
+
+test("the same refusal for two Agents keeps two separate resend bindings", async () => {
+  const input = { env: {}, channelId: "channel", messageId: "summon",
+    senderKind: "user", senderId: "human", actorUserId: "human", body: "@one @two investigate" };
+  const notices = [];
+  const rejected = ["@one", "@two", "@one"].map(sourceMention => ({ sourceMention, code: "registration_launch_changed" }));
+  await dispatchProductMessageLaunches(input, { registration: async () => ({ selectionCount: 3, prepared: [], rejected }) },
+    async value => notices.push(value));
+  assert.deepEqual(notices.map(n => n.metadata.sourceMention), ["@one", "@two"]);
+  assert.equal(notices[0].receiptTarget, undefined);
+  assert.equal(notices[1].receiptTarget, "@two");
+});
