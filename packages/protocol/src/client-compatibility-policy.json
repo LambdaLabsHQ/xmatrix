@@ -6,6 +6,16 @@
     "cli": "0.16.698",
     "daemon": "0.16.698"
   },
+  "minimumPlatformVersions": {
+    "darwin": {
+      "stable": "5.1.5",
+      "prerelease": "5.1.6-beta.6"
+    },
+    "win32": {
+      "stable": "5.1.5",
+      "prerelease": "5.1.6-beta.6"
+    }
+  },
   "recommendedVersions": {
     "components": {
       "cli": "5.0.2",

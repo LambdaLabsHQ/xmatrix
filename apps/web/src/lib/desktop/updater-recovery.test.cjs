@@ -8,6 +8,7 @@ const {
   desktopUpdaterNeedsQuietProbe,
   isBrokenDesktopUpdaterError,
   resolveDesktopDirectInstallerUrl,
+  safeCheckDesktopUpdates,
 } = require("./updater-recovery.ts");
 
 test("isBrokenDesktopUpdaterError matches the #2652 CJS/ESM updater error without catching network errors", () => {
@@ -138,4 +139,55 @@ test("resolveDesktopDirectInstallerUrl targets the matching channel, platform, a
     resolveDesktopDirectInstallerUrl({ version: "5.1.4", platform: "win32" }),
     /\/api\/desktop\/releases\/stable\/latest-x64\.exe$/u,
   );
+});
+
+test("safeCheckDesktopUpdates probes ambiguous 5.1.5 quietly and opens the direct installer without invoking checkForUpdates on broken wave 1", async () => {
+  let manualCalls = 0;
+  let quietCalls = 0;
+  const opened = [];
+  const statuses = [];
+  const createBridge = (quietStatus) => ({
+    version: "5.1.5",
+    platform: "darwin",
+    checkForUpdates: async () => {
+      manualCalls += 1;
+      return quietStatus;
+    },
+    checkForUpdatesQuietly: async () => {
+      quietCalls += 1;
+      return quietStatus;
+    },
+    openExternal: async (url) => {
+      opened.push(url);
+    },
+  });
+  const idleStatus = { enabled: true, state: "idle", currentVersion: "5.1.5" };
+
+  const wave1 = await safeCheckDesktopUpdates({
+    bridge: createBridge({
+      enabled: true,
+      state: "error",
+      currentVersion: "5.1.5",
+      message: "Cannot read properties of undefined (reading 'checkForUpdates')",
+    }),
+    currentStatus: idleStatus,
+    onStatus: (status) => statuses.push(status),
+  });
+
+  assert.equal(wave1.handledByDirectInstaller, true);
+  assert.equal(quietCalls, 1);
+  assert.equal(manualCalls, 0);
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /\/api\/desktop\/releases\/stable\/latest-arm64\.dmg$/u);
+  assert.equal(statuses.length, 1);
+
+  const wave2 = await safeCheckDesktopUpdates({
+    bridge: createBridge({ enabled: true, state: "not-available", currentVersion: "5.1.5" }),
+    currentStatus: idleStatus,
+  });
+
+  assert.equal(wave2.handledByDirectInstaller, false);
+  assert.equal(wave2.status?.state, "not-available");
+  assert.equal(manualCalls, 0);
+  assert.equal(opened.length, 1);
 });

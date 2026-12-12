@@ -40,7 +40,6 @@ function desktopReleaseChannelForVersion(version?: string | null): "dev" | "stab
   return version?.includes("-") ? "dev" : "stable";
 }
 
-/** @testonly */
 export function classifyDesktopUpdaterVersion(
   version?: string | null,
 ): "broken" | "ambiguous" | "ok" {
@@ -138,4 +137,61 @@ export async function openDesktopDirectInstaller(input: {
     window.open(url, "_blank", "noopener,noreferrer");
   }
   return url;
+}
+
+function isConfirmedHealthyUpdateStatus(status?: DesktopUpdateStatus | null): boolean {
+  return Boolean(
+    status &&
+      (status.state === "not-available" ||
+        status.state === "available" ||
+        status.state === "downloading" ||
+        status.state === "downloaded" ||
+        status.state === "installing"),
+  );
+}
+
+/**
+ * Checks for desktop updates without ever triggering the broken #2652 native
+ * `Cannot read properties of undefined (reading 'checkForUpdates')` dialog.
+ * Broken builds open the direct installer immediately; ambiguous `5.1.5` builds
+ * run a single silent `checkForUpdatesQuietly()` probe before touching
+ * `checkForUpdates()`.
+ */
+export async function safeCheckDesktopUpdates(input: {
+  bridge: Pick<
+    DesktopBridge,
+    "checkForUpdates" | "checkForUpdatesQuietly" | "openExternal" | "platform" | "version"
+  >;
+  version?: string | null;
+  platform?: string | null;
+  currentStatus?: DesktopUpdateStatus | null;
+  onStatus?: (status: DesktopUpdateStatus) => void;
+}): Promise<{ handledByDirectInstaller: boolean; status?: DesktopUpdateStatus }> {
+  const version = input.version || input.bridge.version || input.currentStatus?.currentVersion;
+  const platform = input.platform || input.bridge.platform;
+
+  if (desktopUpdaterNeedsManualReinstall({ version, status: input.currentStatus })) {
+    await openDesktopDirectInstaller({ bridge: input.bridge, version, platform });
+    return { handledByDirectInstaller: true, status: input.currentStatus ?? undefined };
+  }
+
+  if (
+    classifyDesktopUpdaterVersion(version) === "ambiguous" &&
+    !isConfirmedHealthyUpdateStatus(input.currentStatus) &&
+    input.bridge.checkForUpdatesQuietly
+  ) {
+    const probed = await input.bridge.checkForUpdatesQuietly();
+    if (probed) input.onStatus?.(probed);
+    if (desktopUpdaterNeedsManualReinstall({ version, status: probed ?? input.currentStatus })) {
+      await openDesktopDirectInstaller({ bridge: input.bridge, version, platform });
+      return { handledByDirectInstaller: true, status: probed ?? input.currentStatus ?? undefined };
+    }
+    if (probed) {
+      return { handledByDirectInstaller: false, status: probed };
+    }
+  }
+
+  const status = await input.bridge.checkForUpdates();
+  if (status) input.onStatus?.(status);
+  return { handledByDirectInstaller: false, status: status ?? undefined };
 }
