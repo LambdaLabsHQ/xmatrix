@@ -77,3 +77,46 @@ test("compatible clients below the recommended .page release receive a non-block
   assert.equal(currentApp.compatible, true);
   assert.equal(currentApp.advisory, undefined);
 });
+
+test("desktop platforms require fixed #3177 updater builds without blocking mobile or extension shells", () => {
+  for (const platform of ["darwin", "win32"]) {
+    for (const [version, expectedMin] of [
+      ["4.16.1-beta.256", "5.1.6-beta.6"],
+      ["5.1.4", "5.1.5"],
+      ["5.1.6-beta.5", "5.1.6-beta.6"],
+    ]) {
+      const rejected = compatibility.evaluateClientCompatibility({
+        component: "app",
+        version,
+        protocolVersion: 2,
+        platform,
+      });
+      assert.equal(rejected.compatible, false, `${platform} ${version}`);
+      assert.equal(rejected.reason, "version_too_old");
+      assert.equal(rejected.minimumVersion, expectedMin);
+    }
+
+    for (const version of ["5.1.5", "5.1.6", "5.1.6-beta.6", "5.1.6-beta.30"]) {
+      const admitted = compatibility.evaluateClientCompatibility({
+        component: "app",
+        version,
+        protocolVersion: 2,
+        platform,
+      });
+      assert.equal(admitted.compatible, true, `${platform} ${version}`);
+    }
+  }
+
+  for (const platform of ["ios", "android", "chrome-extension", "macOS"]) {
+    assert.equal(
+      compatibility.evaluateClientCompatibility({
+        component: "app",
+        version: "5.0.2",
+        protocolVersion: 2,
+        platform,
+      }).compatible,
+      true,
+      platform,
+    );
+  }
+});

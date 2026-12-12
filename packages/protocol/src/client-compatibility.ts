@@ -57,12 +57,18 @@ type ParsedSemver = {
   prerelease: readonly string[];
 };
 
+type PlatformMinimumVersionRule = {
+  stable: string;
+  prerelease?: string;
+};
+
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 const COMPONENTS = new Set<ClientCompatibilityComponent>(["app", "cli", "daemon"]);
 const policy = policyJson as {
   schemaVersion: number;
   protocolVersion: number;
   minimumVersions: Record<ClientCompatibilityComponent, string>;
+  minimumPlatformVersions?: Record<string, PlatformMinimumVersionRule>;
   recommendedVersions?: {
     components?: Partial<Record<ClientCompatibilityComponent, string>>;
     platforms?: Record<string, string>;
@@ -70,10 +76,16 @@ const policy = policyJson as {
   upgradeUrl: string;
 };
 
+const frozenPlatformMinimums: Record<string, Readonly<PlatformMinimumVersionRule>> = {};
+for (const [key, rule] of Object.entries(policy.minimumPlatformVersions ?? {})) {
+  frozenPlatformMinimums[key.toLowerCase()] = Object.freeze({ ...rule });
+}
+
 export const CLIENT_COMPATIBILITY_POLICY = Object.freeze({
   schemaVersion: policy.schemaVersion,
   protocolVersion: policy.protocolVersion,
   minimumVersions: Object.freeze({ ...policy.minimumVersions }),
+  minimumPlatformVersions: Object.freeze(frozenPlatformMinimums),
   recommendedVersions: Object.freeze({
     components: Object.freeze({ ...policy.recommendedVersions?.components }),
     platforms: Object.freeze({ ...policy.recommendedVersions?.platforms }),
@@ -140,9 +152,25 @@ export function parseClientCompatibilityIdentity(value: unknown): ClientCompatib
   };
 }
 
+export function minimumClientVersionFor(input: {
+  component: ClientCompatibilityComponent;
+  version?: string | null;
+  platform?: string | null;
+}): string {
+  const componentFloor = CLIENT_COMPATIBILITY_POLICY.minimumVersions[input.component];
+  if (input.component !== "app") return componentFloor;
+  const platformKey = input.platform?.trim().toLowerCase();
+  const rule = platformKey ? CLIENT_COMPATIBILITY_POLICY.minimumPlatformVersions[platformKey] : undefined;
+  if (!rule) return componentFloor;
+  const parsed = input.version ? parseClientVersion(input.version) : undefined;
+  const isPrerelease = (parsed?.prerelease.length ?? 0) > 0;
+  const platformFloor = isPrerelease ? (rule.prerelease ?? rule.stable) : rule.stable;
+  return compareClientVersions(platformFloor, componentFloor) === 1 ? platformFloor : componentFloor;
+}
+
 export function evaluateClientCompatibility(value: unknown): ClientCompatibilityDecision {
   const identity = parseClientCompatibilityIdentity(value);
-  const minimumVersion = identity ? CLIENT_COMPATIBILITY_POLICY.minimumVersions[identity.component] : null;
+  const minimumVersion = identity ? minimumClientVersionFor(identity) : null;
   const cmp = identity && minimumVersion ? compareClientVersions(identity.version, minimumVersion) : undefined;
   const reason = compatAdmitClient(
     Boolean(identity),
@@ -229,8 +257,9 @@ function incompatibleDecision(
   const identity = parseClientCompatibilityIdentity(value);
   const component = identity?.component ?? componentFromValue(value);
   const currentVersion = identity?.version ?? versionFromValue(value);
+  const platform = identity?.platform ?? platformFromValue(value);
   const minimumVersion = component
-    ? CLIENT_COMPATIBILITY_POLICY.minimumVersions[component]
+    ? minimumClientVersionFor({ component, version: currentVersion, platform })
     : null;
   const subject = component === "daemon" ? "xMatrix daemon"
     : component === "cli" ? "xMatrix CLI"
@@ -264,4 +293,10 @@ function versionFromValue(value: unknown): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const version = (value as Record<string, unknown>).version;
   return typeof version === "string" && version.trim() ? version.trim().slice(0, 64) : null;
+}
+
+function platformFromValue(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const platform = (value as Record<string, unknown>).platform;
+  return typeof platform === "string" && platform.trim() ? platform.trim().slice(0, 64) : null;
 }

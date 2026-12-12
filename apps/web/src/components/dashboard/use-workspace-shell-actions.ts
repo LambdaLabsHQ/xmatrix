@@ -10,11 +10,12 @@ import { messageAttachmentBindings } from "./workspace-shell-message-model";
 import { pageShellActions, parseInternalPageLink } from "./page-shell-actions";
 import { pageApi } from "@/lib/pages/page-client";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
+import { openAppUpgradeWall } from "@/lib/app-client-compatibility";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import {
   desktopUpdaterNeedsManualReinstall,
   desktopUpdaterNeedsQuietProbe,
-  openDesktopDirectInstaller,
+  safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { type DiscussionQuote } from "./selection-discussion";
@@ -36,6 +37,7 @@ import {
 
 import type {
   DesktopAgentPresetDiscovery,
+  DesktopUpdateStatus,
   DesktopWorkspaceCandidate,
 } from "@/lib/desktop/bridge";
 
@@ -1255,15 +1257,25 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     refreshDesktopContext();
     void refreshLocalDesktopState();
 
+    function enforceBrokenDesktopUpdaterWall(status: DesktopUpdateStatus | null | undefined) {
+      if (!status) return;
+      if (desktopUpdaterNeedsManualReinstall({ version: s.desktopBridge?.version, status })) {
+        openAppUpgradeWall();
+      }
+    }
+
     void s.desktopBridge.getUpdateStatus?.().then((status) => {
       if (cancelled) return;
       setDesktopUpdateStatus(status);
+      enforceBrokenDesktopUpdaterWall(status);
       if (
         desktopUpdaterNeedsQuietProbe({ version: s.desktopBridge?.version, status }) &&
         s.desktopBridge?.checkForUpdatesQuietly
       ) {
         void s.desktopBridge.checkForUpdatesQuietly().then((probed) => {
-          if (!cancelled && probed) setDesktopUpdateStatus(probed);
+          if (cancelled || !probed) return;
+          setDesktopUpdateStatus(probed);
+          enforceBrokenDesktopUpdaterWall(probed);
         }).catch(() => undefined);
       }
     }).catch(() => undefined);
@@ -1274,6 +1286,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const unsubscribeUpdate = s.desktopBridge.onUpdateStatus?.((status) => {
       setDesktopUpdateStatus(status);
+      enforceBrokenDesktopUpdaterWall(status);
     }) || (() => undefined);
 
     const unsubscribeDaemon = s.desktopBridge.onDaemonStatus?.((status) => {
@@ -1294,19 +1307,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!s.desktopBridge || s.checkingDesktopUpdates) return;
 
     const version = s.desktopContext?.version || s.desktopBridge.version || s.desktopUpdateStatus?.currentVersion;
-    if (desktopUpdaterNeedsManualReinstall({ version, status: s.desktopUpdateStatus })) {
-      await openDesktopDirectInstaller({
+    setCheckingDesktopUpdates(true);
+    try {
+      await safeCheckDesktopUpdates({
         bridge: s.desktopBridge,
         version,
         platform: s.desktopContext?.platform || s.desktopBridge.platform,
+        currentStatus: s.desktopUpdateStatus,
+        onStatus: setDesktopUpdateStatus,
       });
-      return;
-    }
-
-    setCheckingDesktopUpdates(true);
-    try {
-      const status = await s.desktopBridge.checkForUpdates();
-      if (status) setDesktopUpdateStatus(status);
     } finally {
       setCheckingDesktopUpdates(false);
     }
