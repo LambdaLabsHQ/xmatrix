@@ -62,6 +62,7 @@ import {
   Clock,
   FileText,
   Globe,
+  History,
   MessageSquarePlus,
   MessageSquareText,
   RefreshCw,
@@ -162,6 +163,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   onVisibilityChange,
   updatingVisibility = false,
   onDeleteChannel,
+  onOpenHistory,
   onOpenSearch,
   wideOnly = false,
   mobileOverlayOpen = false,
@@ -200,6 +202,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   onVisibilityChange?: (mode: "open" | "closed") => void;
   updatingVisibility?: boolean;
   onDeleteChannel?: () => void;
+  onOpenHistory?: () => void;
   onOpenSearch?: () => void;
   wideOnly?: boolean;
   /** Mobile "More" or Collaborators entry: present this rail as a full-screen paper sheet. */
@@ -595,6 +598,17 @@ export const ChannelDetails = memo(function ChannelDetails({
               <p role="alert" className="mt-2.5 text-xs leading-relaxed text-destructive">{aboutSummaryError}</p>
             )}
           </DetailBlock>
+          )}
+
+          {!runsOnlyOverlay && mobileOverlayOpen && onOpenHistory && onCloseMobileOverlay && (
+            <button type="button" className="flex min-h-11 items-center gap-2 text-sm font-medium"
+              onClick={() => {
+                onCloseMobileOverlay();
+                onOpenHistory();
+              }}>
+              <History className="size-4 text-muted-foreground" aria-hidden="true" />
+              Version history
+            </button>
           )}
 
           {!runsOnlyOverlay && channelOutlineEntries.length > 0 && (

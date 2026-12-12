@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { DocumentHeaderFrame } from "@/components/document/document-header";
 import {
   PageHistoryBar,
@@ -12,10 +12,14 @@ import {
   type DocumentHistorySource,
 } from "@/components/pages/page-history";
 import { PageReplayStage } from "@/components/pages/page-replay";
+import { useOptionalAuthUserId } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import { cn } from "@/lib/utils";
 
+import { readLegacyFlowDrafts } from "./legacy-flow-drafts";
+
 export interface FlowHistoryViewProps {
+  readonly spaceId: string | null | undefined;
   readonly channelId: string;
   readonly token: string;
   readonly revisionKey: string | number;
@@ -30,11 +34,13 @@ export interface FlowHistoryViewProps {
  */
 export function FlowHistoryView({
   channelId,
+  spaceId,
   token,
   revisionKey,
   phone,
   onClose,
 }: FlowHistoryViewProps) {
+  const userId = useOptionalAuthUserId();
   const readRevisionBody = useCallback(
     (revision: number, signal?: AbortSignal) =>
       pageApi.channelDocumentRevision(channelId, token, revision, signal).then((result) => result.body),
@@ -88,9 +94,12 @@ export function FlowHistoryView({
         }
       />
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10">
+        {!history.loading && !history.failed && userId && spaceId && (
+          <LocalFlowDrafts key={JSON.stringify([userId, spaceId, channelId])} userId={userId} spaceId={spaceId} channelId={channelId} />
+        )}
         {history.revisions.length === 0 && !history.failed ? (
           <p className="text-sm text-muted-foreground" role="status">
-            Reading the flow&apos;s history…
+            {history.loading ? "Reading the flow’s history…" : "No versions yet."}
           </p>
         ) : (
           <div className={cn("mx-auto flex w-full max-w-5xl items-start gap-8", phone && "flex-col gap-4")}>
@@ -140,5 +149,28 @@ export function FlowHistoryView({
         </div>
       )}
     </div>
+  );
+}
+
+function LocalFlowDrafts(scope: { userId: string; spaceId: string; channelId: string }) {
+  const [drafts] = useState(() => readLegacyFlowDrafts(scope));
+  const [open, setOpen] = useState(false);
+  if (!drafts.length) return null;
+  return (
+    <details className="mx-auto mb-6 max-w-5xl text-sm" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium">Local drafts on this device</summary>
+      {open && (
+        <>
+          <p className="mt-2 text-muted-foreground">
+            An earlier version saved these drafts in this browser. Check the current Flow before copying any missing text.
+          </p>
+          {drafts.map((draft) => (
+            <pre key={draft.id} className="mt-3 max-h-60 select-text overflow-auto whitespace-pre-wrap break-words border-l-2 border-border pl-3 font-sans">
+              {draft.text}
+            </pre>
+          ))}
+        </>
+      )}
+    </details>
   );
 }

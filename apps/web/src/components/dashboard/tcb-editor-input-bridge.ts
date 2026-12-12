@@ -28,10 +28,6 @@ import {
 } from "y-prosemirror";
 import { ifcLiveAnchorRebaseMode } from "@xmatrix/core-mbt";
 import {
-  listScopedStorageKeys,
-  tryRemoveScopedStorage,
-} from "@/lib/user-space-local-state";
-import {
   applySemanticInsertWithLedger,
   createInitialIfcDocState,
   createInitialImeEnvelopeState,
@@ -1055,26 +1051,6 @@ export interface TrustedDomEnvelope {
   readonly preEditText: string;
   readonly selectionStart: number;
   readonly selectionEnd: number;
-}
-
-/**
- * One-shot cleanup for any legacy `tcb-orphaned-entry` keys persisted in
- * `localStorage` by pre-CRDT-convergence builds so stale conflict banners never
- * linger in user storage.
- */
-export function purgeLegacyOrphanedPendingEntries(scope: {
-  readonly userId: string | null | undefined;
-  readonly spaceId: string | null | undefined;
-  readonly blockKey: string;
-}): void {
-  const entryPrefix =
-    scope.userId && scope.spaceId && scope.blockKey
-      ? `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-entry", scope.userId, scope.spaceId, scope.blockKey])}:`
-      : null;
-  if (!entryPrefix) return;
-  for (const key of listScopedStorageKeys(entryPrefix)) {
-    tryRemoveScopedStorage(key);
-  }
 }
 
 export interface DomBridgeCallbacks {

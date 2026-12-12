@@ -1694,57 +1694,28 @@ test("Live CRDT IME & typing converge cleanly across concurrent collaborator edi
   }
 });
 
-test("Legacy tcb-orphaned-entry storage is purged cleanly, LiveBlockEditor has no conflict quarantine banner, and streaming seed guards stay wired", () => {
-  const { purgeLegacyOrphanedPendingEntries } = loadTsModule(
-    "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
+test("LiveBlockEditor has no conflict quarantine banner and streaming seed guards stay wired", () => {
+  const liveEditorSrc = fs.readFileSync(
+    path.join(rootDir, "apps/web/src/components/dashboard/live-block-editor.tsx"),
+    "utf8",
   );
-  const backing = new Map();
-  const scope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk1" };
-  const prefix = `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-entry", scope.userId, scope.spaceId, scope.blockKey])}:`;
-  backing.set(`${prefix}old-1`, JSON.stringify({ text: "的" }));
-  backing.set("xmatrix:user-space:other-key", "keep-me");
-  const prevWindow = globalThis.window;
-  globalThis.window = {
-    localStorage: {
-      get length() {
-        return backing.size;
-      },
-      key: (i) => Array.from(backing.keys())[i] ?? null,
-      getItem: (k) => (backing.has(k) ? backing.get(k) : null),
-      setItem: (k, v) => backing.set(k, String(v)),
-      removeItem: (k) => backing.delete(k),
-    },
-  };
-  try {
-    purgeLegacyOrphanedPendingEntries(scope);
-    assert.equal(backing.has(`${prefix}old-1`), false, "stale legacy orphaned entry must be purged");
-    assert.equal(backing.get("xmatrix:user-space:other-key"), "keep-me", "unrelated user keys must remain untouched");
+  assert.ok(
+    !liveEditorSrc.includes("data-tcb-orphaned-pending-banner")
+      && !liveEditorSrc.includes("原选区已被协同修改")
+      && !liveEditorSrc.includes("插入到光标处"),
+    "LiveBlockEditor must never render an OrphanedPending conflict quarantine banner in a real-time collaborative document",
+  );
 
-    const liveEditorSrc = fs.readFileSync(
-      path.join(rootDir, "apps/web/src/components/dashboard/live-block-editor.tsx"),
-      "utf8",
-    );
-    assert.ok(
-      !liveEditorSrc.includes("data-tcb-orphaned-pending-banner")
-        && !liveEditorSrc.includes("原选区已被协同修改")
-        && !liveEditorSrc.includes("插入到光标处"),
-      "LiveBlockEditor must never render an OrphanedPending conflict quarantine banner in a real-time collaborative document",
-    );
-
-    const msgRowSrc = fs.readFileSync(
-      path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
-      "utf8",
-    );
-    assert.ok(
-      msgRowSrc.includes("channelEditSeedPlan(")
-        && msgRowSrc.includes('seedPlan === "block_entry_streaming"')
-        && msgRowSrc.includes("channelEditStreamSurfaceMode("),
-      "workspace-message-row edit entrypoints must enforce Z3-proved channelEditSeedPlan & channelEditStreamSurfaceMode",
-    );
-  } finally {
-    if (prevWindow === undefined) delete globalThis.window;
-    else globalThis.window = prevWindow;
-  }
+  const msgRowSrc = fs.readFileSync(
+    path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
+    "utf8",
+  );
+  assert.ok(
+    msgRowSrc.includes("channelEditSeedPlan(")
+      && msgRowSrc.includes('seedPlan === "block_entry_streaming"')
+      && msgRowSrc.includes("channelEditStreamSurfaceMode("),
+    "workspace-message-row edit entrypoints must enforce Z3-proved channelEditSeedPlan & channelEditStreamSurfaceMode",
+  );
 });
 
 test("TCB DOM envelope rejects mid-input DOM tamper while preserving trusted user edit and handles data=null historyUndo", () => {
