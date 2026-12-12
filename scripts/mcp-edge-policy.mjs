@@ -44,13 +44,21 @@ function ownedRule(ruleset, expected) {
   return rule ?? null;
 }
 
+function parseLegacyOrigins(value) {
+  if (!value) return [];
+  const entries = Array.isArray(value) ? value : String(value).split(",");
+  return entries.map(entry => String(entry).trim()).filter(Boolean).map(origin);
+}
+
 /** One additive, exact-host BIC exception; no replacement of existing rules. */
-export async function ensureMcpEdgePolicy({ accountId, token, hubOrigin, appOrigin, fetchImpl = fetch }) {
+export async function ensureMcpEdgePolicy({ accountId, token, hubOrigin, appOrigin, legacyOrigins, fetchImpl = fetch }) {
   if (!/^[a-f0-9]{32}$/u.test(accountId ?? "") || !token?.trim()) {
     throw new Error("MCP edge policy requires the production Cloudflare account and token");
   }
   const hub = origin(hubOrigin), app = origin(appOrigin);
-  if (hub.hostname !== app.hostname && !hub.hostname.endsWith(`.${app.hostname}`)) {
+  const allowedHosts = [app.hostname, ...parseLegacyOrigins(legacyOrigins).map(entry => entry.hostname)];
+  const zoneHost = allowedHosts.find(host => hub.hostname === host || hub.hostname.endsWith(`.${host}`));
+  if (!zoneHost) {
     throw new Error("MCP Hub must belong to the production Web zone");
   }
   const request = async (path, method = "GET", body, missing = false) => {
@@ -77,7 +85,7 @@ export async function ensureMcpEdgePolicy({ accountId, token, hubOrigin, appOrig
   const query = new URLSearchParams({ hostname: hub.hostname });
   const domains = await request(`/accounts/${accountId}/workers/domains?${query}`);
   if (!Array.isArray(domains) || domains.length !== 1 || domains[0].hostname !== hub.hostname ||
-      domains[0].zone_name !== app.hostname || !/^[a-f0-9]{32}$/u.test(domains[0].zone_id ?? "")) {
+      domains[0].zone_name !== zoneHost || !/^[a-f0-9]{32}$/u.test(domains[0].zone_id ?? "")) {
     throw new Error("MCP edge policy could not identify exactly one deployment-owned zone");
   }
   const zoneId = domains[0].zone_id;
@@ -129,7 +137,7 @@ export async function verifyMcpEdgeAccess(hubOrigin, { fetchImpl = fetch, attemp
 runCliMain(import.meta.url, async () => {
   const result = await ensureMcpEdgePolicy({ accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
     token: process.env.CLOUDFLARE_API_TOKEN, hubOrigin: process.env.XMATRIX_HUB_ORIGIN,
-    appOrigin: process.env.XMATRIX_APP_ORIGIN });
+    appOrigin: process.env.XMATRIX_APP_ORIGIN, legacyOrigins: process.env.XMATRIX_LEGACY_ORIGINS });
   console.log(`Verified MCP BIC-only rule ${result.ref} (${result.ruleId}) in zone ${result.zoneId}`);
   await verifyMcpEdgeAccess(process.env.XMATRIX_HUB_ORIGIN);
   console.log("Anonymous Python-style MCP client reaches the Hub OAuth challenge");

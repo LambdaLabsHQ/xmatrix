@@ -415,9 +415,11 @@ export async function renderComponent(component, resolved, env = process.env) {
  */
 export function profileEnvironment(resolved, web = "web") {
   const target = webTarget(resolved, web);
+  const legacyOrigins = (target.legacyOrigins ?? []).map((entry) => entry.origin);
   return {
     XMATRIX_DEPLOY_PROFILE: resolved.name,
     XMATRIX_APP_ORIGIN: target.origin,
+    ...(legacyOrigins.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacyOrigins.join(",") } : {}),
     XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     XMATRIX_HUB_CONFIG: renderedConfigPath("hub", resolved),
     XMATRIX_WEB_CONFIG: renderedConfigPath(web, resolved),
