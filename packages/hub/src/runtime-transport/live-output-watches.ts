@@ -557,7 +557,18 @@ export class ChannelLiveOutput {
    * single attention stream (emitting deduplicated authoritative `working_presence`
    * frames on locus/verb changes) and forwards content/telemetry as `instance_live`.
    */
-  frame(source: { instanceId: string; channelId: string; actorName?: string; activeMessageId?: string }, value: unknown, now = Date.now()): void {
+  frame(
+    source: {
+      instanceId: string;
+      channelId: string;
+      actorName?: string;
+      activeMessageId?: string;
+      /** Keep an active `verb: "waiting"` cursor when a turn-end `live_output` idle frame races with background waiting. */
+      preserveWaiting?: boolean;
+    },
+    value: unknown,
+    now = Date.now(),
+  ): void {
     const frame = parseLiveOutputFrame(value);
     if (!frame) return this.drop("invalid", now);
     if (frame.channelId !== source.channelId) return this.drop("wrongChannel", now);
@@ -595,24 +606,32 @@ export class ChannelLiveOutput {
       && (!prevSameChannel || prevLocus!.verb === "idle" || prevLocus!.verb === "reading")
       ? frame.phaseSince
       : undefined;
-    this.agentHostChannels.set(source.instanceId, source.channelId);
-    const { current } = this.pushAgentAttention(
-      source.instanceId,
-      {
-        kind: "focus",
-        actor: derived.actor,
-        container: { kind: "channel", id: source.channelId },
-        ...(explicitTarget ? { blockId: explicitTarget } : {}),
-        ...(fallbackBlockId ? { fallbackBlockId } : {}),
-        ...(derived.charOffset !== undefined ? { charOffset: derived.charOffset } : {}),
-        ...(derived.charEnd !== undefined ? { charEnd: derived.charEnd } : {}),
-        verb: derived.verb,
-        ...(derived.object ? { object: derived.object } : {}),
-        ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
-        ...(explicitPhaseSince !== undefined ? { explicitSince: explicitPhaseSince } : {}),
-        at: now,
-      },
+    const keepWaiting = Boolean(
+      source.preserveWaiting
+      && derived.verb === "idle"
+      && prevSameChannel
+      && prevLocus?.verb === "waiting",
     );
+    this.agentHostChannels.set(source.instanceId, source.channelId);
+    const current = keepWaiting
+      ? prevLocus!
+      : this.pushAgentAttention(
+        source.instanceId,
+        {
+          kind: "focus",
+          actor: derived.actor,
+          container: { kind: "channel", id: source.channelId },
+          ...(explicitTarget ? { blockId: explicitTarget } : {}),
+          ...(fallbackBlockId ? { fallbackBlockId } : {}),
+          ...(derived.charOffset !== undefined ? { charOffset: derived.charOffset } : {}),
+          ...(derived.charEnd !== undefined ? { charEnd: derived.charEnd } : {}),
+          verb: derived.verb,
+          ...(derived.object ? { object: derived.object } : {}),
+          ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
+          ...(explicitPhaseSince !== undefined ? { explicitSince: explicitPhaseSince } : {}),
+          at: now,
+        },
+      ).current;
 
     const watchers = this.watches.watchers(source.channelId, now);
     if (watchers.length === 0) return;
