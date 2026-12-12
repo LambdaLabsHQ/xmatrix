@@ -3,6 +3,7 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { useChannelReadCounts, type ChannelReadCounts } from "./channel-read-counts";
 import { useRealtimeChannel } from "./realtime-channels";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { MobileInlineActions } from "./mobile-inline-actions";
@@ -229,7 +230,7 @@ export type ChannelSidebarProps = {
   loading: boolean;
   error: string | null;
   view: AppView;
-  readCounts: Record<string, number>;
+  readCounts: ChannelReadCounts;
   mentionClearedAt: Record<string, number>;
   pinState: ChannelPinState;
   readCountsBaselineReady: boolean;
@@ -270,7 +271,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   loading,
   error,
   view,
-  readCounts,
+  readCounts: countsStore,
   mentionClearedAt,
   pinState,
   readCountsBaselineReady,
@@ -293,6 +294,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   linkedChannelIds,
   onDisplayedChannelsChange,
 }: ChannelSidebarProps) {
+  const readCounts = useChannelReadCounts(countsStore);
   const [unifiedMarkAllArmed, setUnifiedMarkAllArmed] = useMarkAllDoneArmed();
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: ChannelSnapshot;
@@ -1802,7 +1804,7 @@ export function MobileChannelChatList({
   pinState,
   selectedChannelId,
   pendingChannelId = null,
-  readCounts,
+  readCounts: countsStore,
   mentionClearedAt,
   readCountsBaselineReady,
   events,
@@ -1822,7 +1824,7 @@ export function MobileChannelChatList({
   /** Tapped while the list was still the cold-start catalog; opens once the
       authenticated channel lands, and stays highlighted until it does. */
   pendingChannelId?: string | null;
-  readCounts: Record<string, number>;
+  readCounts: ChannelReadCounts;
   mentionClearedAt: Record<string, number>;
   readCountsBaselineReady: boolean;
   events: ObservabilityEvent[];
@@ -1836,6 +1838,7 @@ export function MobileChannelChatList({
   onCopyChannelLink: (channel: ChannelSnapshot) => Promise<void>;
   onSelect: (channelId: string, messageId?: string) => void;
 }) {
+  const readCounts = useChannelReadCounts(countsStore);
   const [actionChannelId, setActionChannelId] = useState<string | null>(null);
   const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
   useEffect(() => {

@@ -1,4 +1,5 @@
 "use client";
+import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -514,6 +515,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   // Unpersisted `block_stream_v1` rows change only when a block opens, commits, or aborts,
   // never on body deltas, so each streaming frame redraws only its own row.
   const blockStreamNew = useBlockStreamNewBlocks(s.channelLive.blockStream);
+  // A thread also draws a parent message from the history book. For
+  // ordinary Flows only loaded messages carrying receipts use read counts.
+  const showsReadReceipts = useMemo(() =>
+    Boolean(s.selectedChannel && isThreadChannel(s.selectedChannel)) ||
+    s.renderableHistory.some((message) => message.mentionReadStatuses?.length),
+  [s.renderableHistory, s.selectedChannel]);
+  const timelineReadCounts = useChannelReadCounts(s.channelReadCounts, showsReadReceipts);
   const timeline = useMemo(
     () => {
       void lateSenders;
@@ -531,7 +539,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           timelineChannel,
           s.channels,
           s.user,
-          s.channelReadCounts,
+          timelineReadCounts,
           renderableHistoryCache,
           s.outboundClientIdsByMessageIdRef.current,
           s.outboundPreviewByClientIdRef.current,
@@ -547,7 +555,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     [
       blockStreamNew, s.historyRenderAuthorized,
       s.currentSpace?.members,
-      s.channelReadCounts,
+      timelineReadCounts,
       s.channels,
       renderableHistoryCache,
       renderableOutgoingMessages,
@@ -590,7 +598,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       parentChannel,
       s.channels,
       s.user,
-      s.channelReadCounts,
+      timelineReadCounts,
       renderableHistoryCache,
       s.outboundClientIdsByMessageIdRef.current,
       s.outboundPreviewByClientIdRef.current,
@@ -604,7 +612,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     threadSenderDirectory,
     s.realtimeChannels,
     s.currentSpace?.members,
-    s.channelReadCounts,
+    timelineReadCounts,
     s.channels,
     renderableHistoryCache,
     s.selectedChannel,
@@ -613,7 +621,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   const latestTimelineItemId = timeline[timeline.length - 1]?.id || "";
 
-  const settleTimelineBottom = useCallback((channelId: string, hash: string, options?: { deferFirstFrame?: boolean }) => {
+  const settleTimelineBottom = useCallback((channelId: string, hash: string, opening = true) => {
     const stillHoldingBottom = () =>
       s.selectedChannelIdRef.current === channelId &&
       !hash &&
@@ -627,11 +635,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       scrollTimelineToBottom(s.timelineScrollRef.current, s.messagesEndRef.current);
     };
 
-    window.requestAnimationFrame(() => {
-      if (!options?.deferFirstFrame) scrollIfStillSticky();
-      window.requestAnimationFrame(scrollIfStillSticky);
-    });
-    window.setTimeout(scrollIfStillSticky, 120);
+    // Only a cold landing needs retries. On live appends the height
+    // probes report *after* Virtuoso replaces estimated row heights.
+    // A wall clock deadline or an earlier frame can land on the estimate.
+    let frame = 0;
+    let timer = 0;
+    if (opening) {
+      frame = window.requestAnimationFrame(() => {
+        scrollIfStillSticky();
+        frame = window.requestAnimationFrame(scrollIfStillSticky);
+      });
+      timer = window.setTimeout(scrollIfStillSticky, 120);
+    }
 
     // Two frames only cover rows that are already laid out. Attachments,
     // avatars and web fonts land later — on a phone routinely hundreds of
@@ -652,6 +667,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     });
     s.timelineBottomStickCleanupRef.current = () => {
       s.timelineBottomStickCleanupRef.current = null;
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
       stopObservingResize();
     };
   }, [s.timelineScrollRef, s.messagesEndRef, s.timelinePinnedToBottomRef, s.timelineBottomStickUntilRef, s.selectedChannelIdRef, s.timelineBottomStickCleanupRef, s.pendingMessageJumpRef]);
@@ -923,26 +940,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       (tailChanged || timelineRehydrated || channelOpenStillOwnsScroll) &&
       s.timelinePinnedToBottomRef.current
     ) {
-      // On a live tail append while already pinned, avoid scrolling synchronously into
-      // Virtuoso's unmeasured defaultItemHeight paddingBottom (which overshoots scrollTop
-      // and clamps back once ResizeObserver measures the new row, remounting top rows).
-      // `settleTimelineBottom` immediately follows via ResizeObserver + rAF once measured.
-      if (timelineRehydrated || channelOpenStillOwnsScroll) {
+      // A new row in an already open Flow is a live append even when
+      // it arrives within the previous landing's grace period. Never
+      // renew that grace just because messages keep coming.
+      const liveAppend = tailChanged && !channelChanged && !timelineRehydrated;
+      if (!liveAppend) {
         scrollTimelineToBottom(s.timelineScrollRef.current, s.messagesEndRef.current);
-      }
-      s.timelinePinnedToBottomRef.current = true;
-      if (channelOpenStillOwnsScroll) {
-        // Renew rather than count frames: the open intent should outlive a slow
-        // history stage, and expire once the channel stops changing.
         s.timelineBottomStickUntilRef.current = Date.now() + TIMELINE_BOTTOM_STICK_MS;
-      } else if (tailChanged) {
-        // Give newly appended live blocks a brief settle window so wrapped heights
-        // and the in-flow tail draft stay anchored at the bottom after Virtuoso measures them.
-        s.timelineBottomStickUntilRef.current = Math.max(s.timelineBottomStickUntilRef.current, Date.now() + 250);
+      } else {
+        s.timelineBottomStickUntilRef.current = 0;
       }
-      settleTimelineBottom(s.selectedChannelId, liveHash, {
-        deferFirstFrame: !timelineRehydrated && !channelOpenStillOwnsScroll,
-      });
+      settleTimelineBottom(s.selectedChannelId, liveHash, !liveAppend);
     } else if (timelineRehydrated) {
       restoreTimelineScrollTop(s.timelineScrollRef.current, s.timelineScrollTopRef.current);
     }
