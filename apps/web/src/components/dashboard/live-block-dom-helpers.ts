@@ -28,7 +28,8 @@ export function shouldIgnoreChannelTailKeydown(
   if (targetEl?.closest(TAIL_KEYDOWN_BYPASS_SELECTOR)) return true;
   const activeEl = doc?.activeElement instanceof Element ? doc.activeElement : null;
   if (activeEl?.closest(TAIL_KEYDOWN_BYPASS_SELECTOR)) return true;
-  if (doc?.querySelector("[role='dialog'], [role='alertdialog'], [data-live-block-editor='edit'], [data-live-block-editor='insert']")) {
+  if (hasNonEmptyDocumentSelection()) return true;
+  if (doc?.querySelector("[role='dialog'], [role='alertdialog'], [data-live-block-editor='edit'][data-live-block-focused='true'], [data-live-block-editor='insert']")) {
     return true;
   }
   return false;
@@ -326,6 +327,24 @@ export function armPointerDownEditIntent(
 
 export function clearPointerDownEditIntent(scope?: Document | null): void {
   pointerDownEditIntents.delete(resolveIntentScope(scope));
+}
+
+/**
+ * Returns true when an active fresh `pointerdown` / `touchstart` intent belongs
+ * to a DIFFERENT document/block than `expectedTargetKey` (e.g., a collaborative
+ * update shifted an embedded Memory window underneath the finger mid-tap).
+ */
+export function isCrossDocumentPointerIntent(
+  expectedTargetKey: string,
+  scope?: Document | null,
+): boolean {
+  const intent = pointerDownEditIntents.get(resolveIntentScope(scope)) ?? null;
+  if (!intent) return false;
+  if (Date.now() - intent.capturedAt > POINTER_EDIT_INTENT_MAX_AGE_MS) {
+    pointerDownEditIntents.delete(resolveIntentScope(scope));
+    return false;
+  }
+  return intent.targetKey !== expectedTargetKey;
 }
 
 export type PointerEditConsumeResult =

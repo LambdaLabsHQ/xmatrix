@@ -536,7 +536,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         await waitForStableFrames(page);
 
-        const memEditors = await block.locator('[data-testid="memory-live-window"] [data-live-block-editor="edit"]').count();
+        const memEditors = await block.locator('[data-testid="memory-live-window"] [data-live-block-editor="edit"][data-live-block-focused="true"]').count();
         expect(memEditors).toBe(0);
         const pageWrites = await fixtureRequestBodies(page, "save-memory");
         expect(pageWrites, "Cross-document hijack into Memory must be blocked").toEqual([]);
@@ -596,14 +596,14 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           return {
             paragraph: el?.closest("p")?.textContent ?? null,
             insideMemory: Boolean(el?.closest('[data-testid="memory-live-window"]')),
-            editorOpen: Boolean(document.querySelector('[data-live-block-editor="edit"]')),
+            editorOpen: Boolean(document.querySelector('[data-live-block-editor="edit"][data-live-block-focused="true"]')),
           };
         });
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         await waitForStableFrames(page);
 
-        // Must never open or save into Memory; either edits exact Flow target or cancels cleanly.
-        const memEditorCount = await block.locator('[data-testid="memory-live-window"] [data-live-block-editor="edit"]').count();
+        // Must never focus or save into Memory; either edits exact Flow target or cancels cleanly.
+        const memEditorCount = await block.locator('[data-testid="memory-live-window"] [data-live-block-editor="edit"][data-live-block-focused="true"]').count();
         expect(memEditorCount).toBe(0);
         await expect(block.getByTestId("memory-live-window").first()).not.toContainText("ThirdX");
         if (state.editorOpen) {

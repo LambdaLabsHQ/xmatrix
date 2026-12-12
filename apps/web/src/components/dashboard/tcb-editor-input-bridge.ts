@@ -569,6 +569,10 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
 
   const onTrustedEvent = (event: Event) => {
     if (!event.isTrusted) return;
+    if (event.type === "click") {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement && target.type === "checkbox")) return;
+    }
     if (event.type === "keydown") {
       const ke = event as KeyboardEvent;
       if (!ke.isComposing && ke.key !== "Process") {
@@ -634,6 +638,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         "cut",
         "drop",
         "keydown",
+        "click",
         "compositionupdate",
         "compositionend",
       ] as const;

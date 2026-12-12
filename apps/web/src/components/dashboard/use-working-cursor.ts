@@ -346,6 +346,7 @@ export function useWorkingCursorViewportPartition(
     let rafId: number | null = null;
     let throttleTimer: ReturnType<typeof setTimeout> | null = null;
     let lastMeasuredAt = 0;
+    let portalRetryCount = 0;
     const paddingCache: RowPaddingCache = { width: -1, paddingLeft: 0 };
     const measure = () => {
       rafId = null;
@@ -356,6 +357,7 @@ export function useWorkingCursorViewportPartition(
       const seen = new Set<string>();
       const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
       const anchorXByActor = new Map<string, number>();
+      let needsPortalRetry = false;
 
       for (const record of relevant) {
         if (!record.blockId) continue;
@@ -381,6 +383,9 @@ export function useWorkingCursorViewportPartition(
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
           anchorXByActor.set(actorKey, measuredX);
         } else {
+          if (findBlockElement(scrollRoot, record.blockId) !== null) {
+            needsPortalRetry = true;
+          }
           const cached = anchorCacheRef.current.get(actorKey);
           if (cached && cached.blockId === record.blockId) {
             anchorXByActor.set(actorKey, cached.x);
@@ -400,6 +405,10 @@ export function useWorkingCursorViewportPartition(
         }
       }
       setPartition((prev) => (partitionSignature(prev) === partitionSignature(next) ? prev : next));
+      if (needsPortalRetry && portalRetryCount < 3) {
+        portalRetryCount += 1;
+        enqueueRaf();
+      }
     };
 
     const enqueueRaf = () => {
