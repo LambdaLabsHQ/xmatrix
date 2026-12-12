@@ -110,7 +110,7 @@ enum AppConfiguration {
 /// stable Web, a sibling host or a lookalike.
 struct AppWeb: Sendable {
     /// The stable Web, which a build without a configured Web loads.
-    static let stableURL = URL(string: "https://xmatrix.sh/app")!
+    static let stableURL = URL(string: "https://xmatrix.page/app")!
 
     let startURL: URL
     private let trustedHosts: Set<String>

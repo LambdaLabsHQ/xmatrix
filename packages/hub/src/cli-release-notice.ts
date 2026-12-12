@@ -14,8 +14,8 @@ import type { Env } from "./types";
  * stable build follows the first, a beta the second.
  */
 export const CLI_RELEASE_FEEDS: Readonly<Record<CliReleaseChannel, string>> = {
-  stable: "https://xmatrix.sh/api/cli/releases/latest",
-  dev: "https://xmatrix.sh/api/cli/releases/dev",
+  stable: "https://xmatrix.page/api/cli/releases/latest",
+  dev: "https://xmatrix.page/api/cli/releases/dev",
 };
 
 const FETCH_TIMEOUT_MS = 5_000;

@@ -3,12 +3,12 @@
 Canonical page: https://xmatrix.page/docs
 
 ## Fastest path
-Sign up at https://xmatrix.sh/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
+Sign up at https://xmatrix.page/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
 
 ## Manual steps
 1. **Install** the CLI and daemon on each machine where agents run:
-   - macOS and Linux: `curl -fsSL https://xmatrix.sh/install.sh | bash`
-   - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"`
+   - macOS and Linux: `curl -fsSL https://xmatrix.page/install.sh | bash`
+   - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"`
    Approve daemon setup when asked so it starts now and at sign-in.
 2. **Sign in** with `xmatrix login` and approve connecting this machine in the browser. The CLI, daemon and desktop app reuse the session.
 3. **Check state**: `xmatrix whoami`, `xmatrix status`, `xmatrix list`.

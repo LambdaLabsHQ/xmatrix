@@ -52,7 +52,12 @@ test("legacy origins keep install/API/site paths local and redirect app routes t
   for (const path of ["/install.sh", "/install.ps1", "/api/desktop/releases/stable", "/api/cli/install", "/p/roadmap-1s84ff2bfjfv", "/"]) {
     assert.equal(siteOriginRedirect(new URL(`https://xmatrix.sh${path}`), cutoverEnv), null, path);
   }
-  for (const path of ["/app", "/app/space-1", "/login", "/connect/oauth", "/spaces/invite/tok-1"]) {
+  for (const path of ["/app", "/app/space-1", "/login", "/billing", "/settings"]) {
+    const response = siteOriginRedirect(new URL(`https://xmatrix.sh${path}?x=1`), cutoverEnv);
+    assert.equal(response?.status, 302, path);
+    assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1&xmatrix_legacy_host=xmatrix.sh`);
+  }
+  for (const path of ["/connect/oauth", "/spaces/invite/tok-1"]) {
     const response = siteOriginRedirect(new URL(`https://xmatrix.sh${path}?x=1`), cutoverEnv);
     assert.equal(response?.status, 302, path);
     assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1`);

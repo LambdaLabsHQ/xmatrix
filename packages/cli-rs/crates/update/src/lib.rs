@@ -23,8 +23,8 @@ pub use daemon_service::{
     windows_daemon_scheduled_task_script, windows_daemon_uninstall_script,
 };
 
-pub const STABLE_CLI_RELEASE_API_URL: &str = "https://xmatrix.sh/api/cli/releases/latest";
-pub const DEV_CLI_RELEASE_API_URL: &str = "https://xmatrix.sh/api/cli/releases/dev";
+pub const STABLE_CLI_RELEASE_API_URL: &str = "https://xmatrix.page/api/cli/releases/latest";
+pub const DEV_CLI_RELEASE_API_URL: &str = "https://xmatrix.page/api/cli/releases/dev";
 
 /// The release feed a CLI of `version` follows: a beta `X.Y.Z-beta.N` follows
 /// the dev channel, a stable `X.Y.Z` the stable one, so each build updates only
@@ -3531,15 +3531,15 @@ mod tests {
     fn a_cli_follows_the_channel_its_own_version_names() {
         assert_eq!(
             cli_release_api_url_for("1.0.606-beta.3"),
-            "https://xmatrix.sh/api/cli/releases/dev"
+            "https://xmatrix.page/api/cli/releases/dev"
         );
         assert_eq!(
             cli_release_api_url_for("1.1.0"),
-            "https://xmatrix.sh/api/cli/releases/latest"
+            "https://xmatrix.page/api/cli/releases/latest"
         );
         assert_eq!(
             cli_release_api_url_for("1.1.0+build.7"),
-            "https://xmatrix.sh/api/cli/releases/latest"
+            "https://xmatrix.page/api/cli/releases/latest"
         );
     }
 
