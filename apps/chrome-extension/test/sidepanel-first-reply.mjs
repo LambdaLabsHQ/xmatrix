@@ -441,16 +441,24 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await page.locator("#p1").click({ clickCount: 3 });
   await expect(slip).toContainText("First quoted sentence here");
   await expect(tailEditor).toBeFocused();
-  await tailEditor.evaluate((el) => {
-    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
-    el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "nihao" }));
+  // Ask Chromium to actually modify the editable range. Synthetic DOM
+  // events alone leave it blank and cannot catch residual pinyin.
+  const askFrame = page.frames().find((frame) => frame.url().includes("/app/ask.html"));
+  const input = await context.newCDPSession(askFrame);
+  const compose = (text) => input.send("Input.imeSetComposition", {
+    text, selectionStart: text.length, selectionEnd: text.length,
   });
+  await compose("ni");
+  await page.waitForTimeout(80);
+  await compose("nihao");
+  await expect(tailEditor).toContainText("nihao");
   await page.waitForTimeout(550);
-  await tailEditor.evaluate((el) => {
-    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
-  });
+  await compose("");
+  await input.detach();
   await page.waitForTimeout(550);
+  await expect(tailEditor).toHaveText("");
   assert.equal(postedMessages.length, 0, "cancelled IME composition must not commit staged quote");
+  assert.equal(draftFrames.length, 0, "pre-edit text must not reach collaborators");
   await expect(slip).toBeVisible();
 
   // 6) Now type real prose: commits ONE unified block with attributed quote + prose + browserPage,

@@ -52,7 +52,7 @@ import type { LiveBlockSession } from "./live-block-session";
 // first-child resets) comes from the single shared `DOCUMENT_PROSE_CONTAINER_CLASS` inside `RICH_MESSAGE_CLASS_NAME`,
 // and fenced code blocks use the shared `code-block-frame.ts` wrapper via `LiveBlockCodeBlockNodeView`.
 // This constant holds ONLY ProseMirror-editor-specific rules (focus outline & picture-row separator).
-const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
+export const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "app-live-block-editor outline-none pb-0 whitespace-normal [font-variant-ligatures:normal] [font-feature-settings:inherit] [line-break:auto]",
   // Horizontal multi-attachment picture row (matches read-mode `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
   "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment,.message-picture)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
@@ -1314,6 +1314,14 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     },
     handleDOMEvents: {
       ...imeGuard.domEvents,
+      compositionstart: (inputView, event) => {
+        if (event.isTrusted) session.trackQuotePreedit(inputView);
+        return imeGuard.domEvents.compositionstart();
+      },
+      compositionend: (inputView, event) => {
+        session.cancelQuotePreedit(inputView, event);
+        return imeGuard.domEvents.compositionend();
+      },
       touchstart: (touchView, event) => {
         if (!isPersistentEdit()) return false;
         const target = event.target instanceof Element ? event.target : null;
@@ -1577,6 +1585,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         }
         session.hasUserDocChange = true;
         session.lastUserInputAt = Date.now();
+        // The IME owns this DOM range until settlement. Persisting each
+        // pre-edit in the parent draft can reset the selection mid-word.
+        if (session.deferComposingDraft(this)) return;
         if (!transaction.getMeta("liveBlockExternal") && !transaction.getMeta("liveBlockSync")) {
           propsRef.current.onUserInputEngaged?.();
         }

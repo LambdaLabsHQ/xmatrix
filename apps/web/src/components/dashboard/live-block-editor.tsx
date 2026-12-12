@@ -1,5 +1,7 @@
 "use client";
 
+import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
+import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
 import { createPortal, flushSync } from "react-dom";

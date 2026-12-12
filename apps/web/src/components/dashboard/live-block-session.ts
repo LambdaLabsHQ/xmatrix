@@ -429,7 +429,48 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     };
   }
 
+  // Chromium can restart composition before ending the prior pre-edit.
+  // Only an initially blank, unbound quote may discard that orphaned prefix.
+  let stagingEmptyInput = false;
+  let abandonedPrefix = "";
+  const trackQuotePreedit = (activeView: EditorView) => {
+    if (!propsRef.current.stagedLeadMarkdown || boundBlockId !== null) return;
+    const previous = currentMarkdown(activeView);
+    if (!imeGuard.isComposing()) {
+      stagingEmptyInput = previous.length === 0;
+      abandonedPrefix = "";
+    } else if (stagingEmptyInput) {
+      abandonedPrefix = previous;
+    }
+  };
+  const cancelQuotePreedit = (activeView: EditorView, event: CompositionEvent) => {
+    const orphan = abandonedPrefix;
+    abandonedPrefix = "";
+    stagingEmptyInput = false;
+    if (event.data || !orphan || !propsRef.current.stagedLeadMarkdown || boundBlockId !== null) return;
+    flushViewDomObserver(activeView);
+    if (currentMarkdown(activeView) !== orphan) return;
+    const empty = buildInitialDoc("");
+    const tr = activeView.state.tr.replaceWith(0, activeView.state.doc.content.size, empty.content);
+    activeView.dispatch(sealKernelTransaction(tr.setMeta("liveBlockSync", true)));
+  };
+  let composingDraft = false;
+  const deferComposingDraft = (activeView: EditorView) => {
+    if (propsRef.current.mode !== "insert" || !isImeBusy(activeView)) return false;
+    composingDraft = true;
+    return true;
+  };
+
   const syncUiAfterIme = (activeView: EditorView) => {
+    if (isImeBusy(activeView)) return;
+    if (composingDraft) {
+      composingDraft = false;
+      const confirmed = currentMarkdown(activeView);
+      if (confirmed.trim()) propsRef.current.onUserInputEngaged?.();
+      setDraftText(confirmed);
+      updatePicks(updateComposerInvocationDraft(picksRef.current, confirmed));
+      if (canPublishDraft()) propsRef.current.onBodyChange?.(confirmed);
+    }
     ensureStagedAppendAnchor(activeView);
     const pendingAppend = propsRef.current.stagedAppendMarkdown;
     if (pendingAppend && stagedAppendAnchorMd !== null) {
@@ -481,7 +522,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       }
       clearEditTimers();
       ensureStagedAppendAnchor(view);
-      propsRef.current.onUserInputEngaged?.();
     },
     onBareImeKey: () => {
       writeLoop.cancelTimers();
@@ -1380,7 +1420,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       scheduleCrdtAttach = schedule;
       updateMentionMenu = updateMenu;
     },
-    reportConfirmedDraft, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
+    trackQuotePreedit, cancelQuotePreedit, deferComposingDraft, reportConfirmedDraft, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
     clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership,
     landedMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,
     landBaseline, initialOpenBody, canPublishDraft, initialDoc, imeGuard, ensureStagedAppendAnchor,
