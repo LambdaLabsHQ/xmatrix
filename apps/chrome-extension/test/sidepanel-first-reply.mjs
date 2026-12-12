@@ -138,7 +138,14 @@ test("the side panel keeps the first question focused until a click below the re
   await expect(followUp).toBeInViewport();
   await expect(end).toBeInViewport();
   assert.ok((await followUp.boundingBox()).y > (await end.boundingBox()).y);
+  const cursor = app.locator('[data-testid="document-tail-slot"] [data-local-human-cursor="true"]');
+  const flag = cursor.locator("[data-local-human-cursor-flag]");
+  await expect(cursor.locator("[data-local-human-cursor-bar]")).toBeVisible();
+  // With an empty line the name flag would sit above the placeholder,
+  // covering the very last line of the reply.
+  await expect(flag).toBeHidden();
   await panel.keyboard.type("A separate question");
+  await expect(flag).toBeVisible();
   await expect.poll(() => posts).toEqual([question, "A separate question"]);
   await expect.poll(() => first.body).toMatch(/More$/u);
   await expect(end).toBeInViewport();
