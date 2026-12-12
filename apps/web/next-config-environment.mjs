@@ -25,6 +25,13 @@ export function configuredHubOrigin(environment = process.env) {
   return parseOrigin(rawHubUrl);
 }
 
+// Uploaded profile photos stay on the API Hub when sign-in moves to a separate origin.
+export function configuredHubImageSources(environment = process.env) {
+  const primary = configuredHubOrigin(environment);
+  const api = parseOrigin(environment.NEXT_PUBLIC_XMATRIX_HUB_URL || primary);
+  return api === primary ? [primary] : [primary, `${api}/api/avatars/`];
+}
+
 /**
  * Every Hub/Auth origin the Web's CSP must permit in `connect-src`: when
  * browser auth uses a dedicated origin (`NEXT_PUBLIC_AUTH_BASE_URL`, e.g.
