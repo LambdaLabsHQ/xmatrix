@@ -3,7 +3,7 @@ import { settingsCardCopy, type SettingsCardCopy } from "./settings-card-copy";
 
 /** The Space's adopted admission policy as the Hub reads it for this viewer; its text only for one who may adopt. */
 export interface AdmissionPolicyView {
-  policy?: { pageId: string; libraryName: string; sourceText: string; adoptedAt: string };
+  policy?: { pageId: string; pagePublicId?: string | null; libraryName: string; sourceText: string; adoptedAt: string };
   canAdopt: boolean;
   /** Where the adopted library stands on its Page now. */
   setting?: SettingDescriptor;
