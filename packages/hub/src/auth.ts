@@ -18,7 +18,7 @@ import type { Env } from "./types";
 import { accountIdentityRevoked } from "./account-identity-status";
 import { authAuthority } from "./auth-authority";
 import { getBetterAuthPublicKey } from "./auth-jwks-cache";
-import { hubAuthBaseUrl } from "./deployment-origins";
+import { hubAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 
 const remoteJwksCache = new Map<string, JWTVerifyGetKey>();
 
@@ -134,10 +134,11 @@ async function verifySignedAuthToken(token: string, env: Env): Promise<AuthUser>
     const betterAuthJwks = getRemoteBetterAuthJwks(env);
     if (betterAuthJwks) {
       try {
+        const acceptedHubOrigins = hubAuthOrigins(env);
         const { payload } = await jwtVerify(token, betterAuthJwks, {
           algorithms: ["ES256"],
-          issuer: hubAuthBaseUrl(env),
-          audience: hubAuthBaseUrl(env),
+          issuer: acceptedHubOrigins,
+          audience: acceptedHubOrigins,
         });
         const user = authUserFromClaims(payload);
         if (user) return user;
@@ -168,7 +169,7 @@ export interface McpCaller { user: AuthUser; clientId: string; scopes: string[] 
  * Auth JWT like a session token, but its audience is the MCP resource, so
  * neither kind of token passes for the other.
  */
-export async function verifyMcpAccessToken(token: string, env: Env, resource: string): Promise<McpCaller> {
+export async function verifyMcpAccessToken(token: string, env: Env, resource: string | string[]): Promise<McpCaller> {
   let kid: string | undefined;
   try {
     const header = decodeProtectedHeader(token);
@@ -182,7 +183,7 @@ export async function verifyMcpAccessToken(token: string, env: Env, resource: st
   let payload: JWTPayload;
   try {
     ({ payload } = await jwtVerify(token, publicKey, {
-      algorithms: ["ES256"], issuer: hubAuthBaseUrl(env), audience: resource,
+      algorithms: ["ES256"], issuer: hubAuthOrigins(env), audience: resource,
     }));
   } catch {
     throw new InvalidAuthTokenError();
@@ -290,10 +291,11 @@ async function verifyBetterAuthTokenLocal(
   const publicKey = await getBetterAuthPublicKey(env, kid);
   if (!publicKey) return null;
   try {
+    const acceptedHubOrigins = hubAuthOrigins(env);
     const { payload } = await jwtVerify(token, publicKey, {
       algorithms: ["ES256"],
-      issuer: hubAuthBaseUrl(env),
-      audience: hubAuthBaseUrl(env),
+      issuer: acceptedHubOrigins,
+      audience: acceptedHubOrigins,
     });
     const user = authUserFromClaims(payload);
     if (user) return user;

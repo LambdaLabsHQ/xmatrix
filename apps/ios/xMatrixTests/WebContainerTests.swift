@@ -611,6 +611,7 @@ final class WebContainerTests: XCTestCase {
     func testInPlaceSignInOpensOnlyTheHubSignInStartPage() {
         XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://xmatrix-hub.xmatrix.sh/api/auth/app/start?state=s")!))
         XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://auth.xmatrix.page/api/auth/app/start?state=s")!))
+        XCTAssertTrue(AppSignIn.isHubSignInStart(URL(string: "https://hub.xmatrix.page/api/auth/app/start?state=s")!))
         // The Hub itself only: neither Web, no other host under xmatrix.sh, no other port or scheme.
         for page in ["https://xmatrix.sh/api/auth/app/start", "https://beta.xmatrix.sh/api/auth/app/start",
                      "https://other.xmatrix.sh/api/auth/app/start", "https://xmatrix-hub.xmatrix.sh.evil.example/api/auth/app/start",

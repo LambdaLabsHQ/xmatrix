@@ -82,6 +82,7 @@ public final class AppConfigurationTest {
     assertTrue(AppConfiguration.isHubSignInStart("https", "xmatrix-hub.xmatrix.sh", -1, null, start));
     assertTrue(AppConfiguration.isHubSignInStart("https", "xmatrix-hub.xmatrix.sh", 443, null, start));
     assertTrue(AppConfiguration.isHubSignInStart("https", "auth.xmatrix.page", 443, null, start));
+    assertTrue(AppConfiguration.isHubSignInStart("https", "hub.xmatrix.page", 443, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("http", "xmatrix-hub.xmatrix.sh", -1, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("https", "evil.example", -1, null, start));
     assertFalse(AppConfiguration.isHubSignInStart("https", "xmatrix.sh.evil.example", -1, null, start));

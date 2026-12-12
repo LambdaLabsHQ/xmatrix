@@ -161,6 +161,13 @@ export interface Env {
   /** Deployment-owned comma-separated Human ids allowed to use this key. */
   HUB_URL?: string;
   /**
+   * Optional comma-separated additional/legacy Hub origins kept mounted on the
+   * Hub Worker during a domain transition (e.g. `https://hub.xmatrix.page`
+   * pre-cutover or `https://xmatrix-hub.xmatrix.sh` post-cutover). Accepted for
+   * JWT issuer/audience, MCP resource, CORS, and inbound webhook verification.
+   */
+  LEGACY_HUB_URLS?: string;
+  /**
    * Optional dedicated browser-auth origin on the App's root domain (e.g.
    * https://auth.xmatrix.page) when APP_URL lives on a different root domain
    * from HUB_URL. Unset defaults to HUB_URL.

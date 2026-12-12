@@ -83,6 +83,28 @@ export function hubAuthBaseUrl(env: Pick<Env, "HUB_URL">): string {
   return deploymentOrigin(env.HUB_URL, "HUB_URL").origin;
 }
 
+/** Additional/legacy Hub origins mounted alongside `HUB_URL` during a domain transition. */
+export function hubLegacyOrigins(env: Pick<Env, "LEGACY_HUB_URLS">): string[] {
+  const raw = env.LEGACY_HUB_URLS?.trim();
+  if (!raw) return [];
+  const origins = new Set<string>();
+  for (const entry of raw.split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    origins.add(deploymentOrigin(trimmed, "LEGACY_HUB_URLS").origin);
+  }
+  return [...origins];
+}
+
+/**
+ * Every Hub origin accepted for JWT issuer/audience, MCP resources, CORS,
+ * trustedOrigins, and inbound webhook verification: canonical `HUB_URL` first,
+ * followed by any configured `LEGACY_HUB_URLS`.
+ */
+export function hubAuthOrigins(env: Pick<Env, "HUB_URL" | "LEGACY_HUB_URLS">): string[] {
+  return Array.from(new Set([hubAuthBaseUrl(env), ...hubLegacyOrigins(env)]));
+}
+
 /**
  * Browser authentication origin for Better Auth cookies and social sign-in
  * callbacks. Uses `AUTH_URL` when the Web app lives on a separate root domain
