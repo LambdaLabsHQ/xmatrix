@@ -180,7 +180,7 @@ impl InboundChannelMessage {
         } else if let Some(anchor) = self.reply_anchor() {
             let (placement, anchor) = anchor.marker();
             text.push_str(&format!(
-                "\n\n[xMatrix document placement] Address this input at block {anchor}. Write an explanation with `⟦doc {placement}:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `{placement}:{anchor}`."
+                "\n\n[xMatrix document placement] When responding to block {anchor}, write with `⟦doc {placement}:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `{placement}:{anchor}`."
             ));
         }
         // Exclude the waking message itself when a prior `channel_message_updated`
