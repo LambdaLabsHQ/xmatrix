@@ -681,6 +681,8 @@ async function expectRunningCommitWorkflow(
   await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
   await expect(run.locator(".app-connector-receipt-detail")).toContainText(expectedRunTitle);
   await expect(run.locator(".app-connector-receipt-detail .app-ci-spinner")).toHaveCount(1);
+  await expect(run.locator(".app-connector-receipt-detail [data-workflow-elapsed]")).toHaveCount(1);
+  await expect(run.locator(".app-connector-receipt-detail [data-workflow-elapsed]")).toContainText(/运行中 · (?:\d+s|\d+m(?: \d+s)?|\d+h(?: \d+m)?)/u);
 
   // Workflow run rows stay single-line aligned (run number and status never wrap below a long workflow title).
   const singleLineRows = await run.locator(".app-connector-receipt-detail > div").evaluateAll((rows) =>

@@ -82,6 +82,7 @@ export function githubWebhookWorkflowRunContext(input: {
   verdict: string;
   run: GitHubWorkflowRunRef;
   commitSha?: string;
+  startedAt?: string;
 } | undefined {
   if (input.event !== "workflow_run") return undefined;
   const run = record(input.payload.workflow_run);
@@ -113,6 +114,7 @@ export function githubWebhookWorkflowRunContext(input: {
     event: text(run.event),
     pullRequestNumbers,
   });
+  const startedAt = text(run.run_started_at) || text(run.created_at) || undefined;
   return {
     runId,
     attempt: githubWebhookWorkflowRunAttempt(input.payload),
@@ -123,6 +125,7 @@ export function githubWebhookWorkflowRunContext(input: {
     verdict: workflowRunVerdictWord(conclusion),
     run: runRef,
     ...(commitSha ? { commitSha } : {}),
+    ...(startedAt ? { startedAt } : {}),
   };
 }
 
@@ -233,6 +236,7 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
             ...(run.runNumber > 0 ? { number: run.runNumber } : {}),
             url: run.url || `https://github.com/${repository}/actions/runs/${runId}`,
             status: "running",
+            ...(run.startedAt ? { startedAt: run.startedAt } : {}),
           },
         });
         return {

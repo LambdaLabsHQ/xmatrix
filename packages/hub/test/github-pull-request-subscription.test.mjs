@@ -484,3 +484,68 @@ test("pull request subscriptions store upfront placement anchors and forward the
   } }, h.dependencies);
   assert.equal(h.upserted[0].underMessageId, "block-work-1");
 });
+
+test("PR ci_running records earliest startedAt per SHA and preserves it when CI settles", async () => {
+  const h = harness({ routes: [issueRoute] });
+  await dispatchProductGitHubWebhook({
+    env: {},
+    event: "check_suite",
+    delivery: "d-run-1",
+    payload: {
+      ...base,
+      action: "requested",
+      check_suite: {
+        head_sha: "fbefdcd1234567",
+        created_at: "2026-12-12T20:58:00Z",
+        pull_requests: [{ number: 7 }],
+      },
+    },
+  }, h.dependencies);
+  assert.deepEqual(h.upserted[0].outcome.appMetadata.xmatrixGitHubPullRequest.latestCi, {
+    sha: "fbefdcd",
+    state: "running",
+    startedAt: "2026-12-12T20:58:00Z",
+  });
+
+  // A later check_suite.requested for the same SHA keeps the earliest startedAt (unchanged).
+  await dispatchProductGitHubWebhook({
+    env: {},
+    event: "check_suite",
+    delivery: "d-run-2",
+    payload: {
+      ...base,
+      action: "requested",
+      check_suite: {
+        head_sha: "fbefdcd1234567",
+        created_at: "2026-12-12T20:58:25Z",
+        pull_requests: [{ number: 7 }],
+      },
+    },
+  }, h.dependencies);
+  assert.equal(h.upserted[1].mode, "unchanged");
+  assert.equal(
+    h.upserted[1].outcome.appMetadata.xmatrixGitHubPullRequest.latestCi.startedAt,
+    "2026-12-12T20:58:00Z",
+  );
+
+  // Settling on the same SHA preserves startedAt alongside settledAt.
+  await dispatchProductGitHubWebhook({
+    env: {},
+    event: "check_suite",
+    delivery: "d-done",
+    payload: {
+      ...base,
+      action: "completed",
+      check_suite: {
+        head_sha: "fbefdcd1234567",
+        pull_requests: [{ number: 7 }],
+      },
+    },
+  }, h.dependencies);
+  assert.deepEqual(h.upserted[2].outcome.appMetadata.xmatrixGitHubPullRequest.latestCi, {
+    sha: "fbefdcd",
+    state: "passed",
+    startedAt: "2026-12-12T20:58:00Z",
+    settledAt: "2026-10-08T22:00:00Z",
+  });
+});
