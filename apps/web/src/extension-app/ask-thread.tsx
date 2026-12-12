@@ -15,7 +15,7 @@
  *   or after idle.
  */
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, Hash, PanelRightOpen, Plus, X } from "lucide-react";
+import { Check, ChevronLeft, PanelRightOpen, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
@@ -480,7 +480,6 @@ export function AskDestinationPicker({
   const choices = [
     ...threads.map((thread) => ({
       channelId: thread.channelId as string | null,
-      icon: <Hash />,
       // A conversation named by its passage is already in quotation marks.
       label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation",
       detail: thread.currentTab
@@ -489,21 +488,16 @@ export function AskDestinationPicker({
     })),
     {
       channelId: null as string | null,
-      icon: <Plus />,
       label: "New conversation",
       detail: isCurrentTabPicker ? "Start a separate Flow" : "About this page only",
     },
   ];
   return (
-    <div
-      role="listbox"
-      aria-label="Ask in"
-      className="app-mention-suggestions ask-destination-picker w-full border-b border-border/45 [animation:app-composer-attach-in_180ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
-    >
-      <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
-        {isCurrentTabPicker ? "Ask in · this page's Flow" : "Ask in · conversations open in other tabs"}
+    <div role="listbox" aria-label="Ask in" className="app-mention-suggestions ask-destination-picker w-full">
+      <div className="px-5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+        Ask in
       </div>
-      {choices.map(({ channelId, icon, label, detail }) => {
+      {choices.map(({ channelId, label, detail }) => {
         const selected = channelId === selectedChannelId;
         return (
           <CompletionOptionButton
@@ -511,25 +505,14 @@ export function AskDestinationPicker({
             optionRef={() => undefined}
             selected={selected}
             onSelect={() => onSelect(channelId)}
-            className="min-h-10 cursor-pointer !px-3"
+            className="min-h-10 cursor-pointer pr-4 pl-5 hover:bg-foreground/[0.035]! aria-selected:bg-transparent! aria-selected:hover:bg-transparent!"
           >
-            <span className={selected
-              ? "flex size-7 shrink-0 items-center justify-center text-foreground [&_svg]:size-[18px] [&_svg]:stroke-[2.1]"
-              : "flex size-7 shrink-0 items-center justify-center text-foreground/45 [&_svg]:size-[18px] [&_svg]:stroke-[1.75]"}
-            >
-              {icon}
-            </span>
-            <span className="min-w-0 flex-1 truncate">
+            <span className="min-w-0 flex-1">
               <span className="block truncate font-semibold">{label}</span>
               {detail ? <span className="block truncate text-xs text-foreground/55">{detail}</span> : null}
             </span>
-            <span
-              aria-hidden="true"
-              className={selected
-                ? "flex size-[18px] shrink-0 items-center justify-center rounded-full bg-foreground text-background"
-                : "size-[18px] shrink-0 rounded-full border-[1.5px] border-foreground/25"}
-            >
-              {selected ? <Check className="size-3" strokeWidth={3} /> : null}
+            <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center">
+              {selected ? <Check className="size-4" strokeWidth={2.25} /> : null}
             </span>
           </CompletionOptionButton>
         );
