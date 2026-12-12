@@ -58,7 +58,11 @@ test("a new flow allows an optional custom title, desktop media attach, and rend
 
   const composer = await startNewConversation(page);
   await expect(page.getByTestId("draft-channel-attach")).toBeVisible();
-  await expect(page.getByTestId("draft-flow-details")).toContainText("Durable decisions automatically crystallize into Memory.");
+  const draftDetails = page.getByTestId("draft-flow-details");
+  await expect(draftDetails).toBeVisible();
+  await expect(draftDetails).toContainText("Collaborators");
+  await expect(draftDetails).not.toContainText("Summary");
+  await expect(draftDetails).not.toContainText("Durable decisions automatically crystallize into Memory.");
 
   // Click header title to assign an explicit custom name before sending the first message.
   await composer.getByTestId("draft-flow-title").click();
