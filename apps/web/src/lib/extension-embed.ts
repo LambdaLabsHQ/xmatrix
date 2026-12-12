@@ -17,7 +17,10 @@
  * reading (a passage, or the page itself), to quote in the open conversation
  * or to start a new one with.
  */
-import { browserPageMetadata, browserPageOf, CLIENT_COMPATIBILITY_POLICY, clientCompatibilityHeaders, type AgentInvocationSelections, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
+import {
+  browserPageMetadata, browserPageOf, CLIENT_COMPATIBILITY_POLICY, clientCompatibilityHeaders,
+  postgresJsonText, sliceCodeUnitsSafe, type AgentInvocationSelections, type AuthUser, type SerializedChannel,
+} from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json" with { type: "json" };
 import { EXTENSION_EMBED_ORIGINS, EXTENSION_ID } from "./extension-embed-origins";
 
@@ -177,10 +180,10 @@ export function parseEmbedStartConversation(data: Record<string, unknown>): Embe
     ...(typeof requestKey === "string" && requestKey.length >= 8 && requestKey.length <= 128 ? { requestKey } : {}),
     ...(typeof clientMessageId === "string" && clientMessageId.length >= 8 && clientMessageId.length <= 128 ? { clientMessageId } : {}),
     ...(typeof rawQuestion === "string" && rawQuestion.length <= MAX_PASSAGE_CHARS ? { rawQuestion } : {}),
-    ...(typeof title === "string" && title.length <= MAX_LABEL_CHARS ? { title } : {}),
+    ...(typeof title === "string" ? { title: embedTitle(title) } : {}),
     ...(typeof spaceId === "string" && spaceId.length <= 128 ? { spaceId } : {}),
     ...(cleanHref ? { href: cleanHref } : {}),
-    ...(typeof label === "string" && label.length <= MAX_LABEL_CHARS ? { label } : {}),
+    ...(typeof label === "string" ? { label: embedTitle(label) } : {}),
     ...(launch === false ? { launch: false } : {}),
     ...(invocationSelections && typeof invocationSelections === "object"
       ? { invocationSelections: invocationSelections as AgentInvocationSelections }
@@ -391,23 +394,26 @@ function webAddress(value: unknown): string | null {
   if (typeof value !== "string" || value.length > MAX_HREF_CHARS) return null;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
+    return (url.protocol === "https:" || url.protocol === "http:") && url.href.length <= MAX_HREF_CHARS ? url.href : null;
   } catch {
     return null;
   }
 }
 
-function boundedText(value: unknown, max: number): string | null {
-  return typeof value === "string" && value.length <= max ? value : null;
+// A tab can put the entire article in document.title, including on inline-card
+// navigation. Bound the display label without dropping the address or tab.
+function embedTitle(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const title = value.trim();
+  return postgresJsonText(title.length > MAX_LABEL_CHARS ? sliceCodeUnitsSafe(title, MAX_LABEL_CHARS - 1) + "…" : title);
 }
 
-/** Validates a page message: a web address, a bounded title, an app conversation path. */
+/** The address identifies the page. A title is only a display hint, even when missing or malformed. */
 export function parseEmbedPage(data: Record<string, unknown>): EmbedPage | null {
   const href = webAddress(data.href);
-  const title = boundedText(data.title, MAX_LABEL_CHARS);
-  if (!href || title === null) return null;
+  if (!href) return null;
   const path = typeof data.path === "string" && APP_CONVERSATION_PATH.test(data.path) ? data.path : undefined;
-  return { title, href, ...(path ? { path } : {}) };
+  return { title: embedTitle(data.title), href, ...(path ? { path } : {}) };
 }
 
 /** Validates the Recent list: at most a few conversations, each an app path with a web page. */
@@ -418,9 +424,8 @@ export function parseEmbedRecent(value: unknown): EmbedRecent[] {
     if (!item || typeof item !== "object") continue;
     const { path, title, href } = item as Record<string, unknown>;
     const page = webAddress(href);
-    const name = boundedText(title, MAX_LABEL_CHARS);
-    if (typeof path === "string" && APP_CONVERSATION_PATH.test(path) && page && name !== null) {
-      recent.push({ path, title: name, href: page });
+    if (typeof path === "string" && APP_CONVERSATION_PATH.test(path) && page) {
+      recent.push({ path, title: embedTitle(title), href: page });
     }
   }
   return recent;
@@ -435,12 +440,11 @@ export function parseEmbedBoundTabs(value: unknown): EmbedBoundTab[] {
     if (!item || typeof item !== "object") continue;
     const { tabId, title, href, current, active } = item as Record<string, unknown>;
     const page = webAddress(href);
-    const name = boundedText(title, MAX_LABEL_CHARS);
-    if (typeof tabId === "number" && Number.isInteger(tabId) && tabId > 0 && !seen.has(tabId) && page && name !== null) {
+    if (typeof tabId === "number" && Number.isInteger(tabId) && tabId > 0 && !seen.has(tabId) && page) {
       seen.add(tabId);
       tabs.push({
         tabId,
-        title: name,
+        title: embedTitle(title),
         href: page,
         ...(current === true ? { current: true } : {}),
         ...(active === true ? { active: true } : {}),
@@ -456,12 +460,12 @@ export function isExtensionCompanion(): boolean {
 }
 
 /** The page beside the panel, each time it changes. */
-export function subscribeEmbedPage(onPage: (page: EmbedPage) => void): () => void {
+export function subscribeEmbedPage(onPage: (page: EmbedPage | null) => void): () => void {
   return subscribeParent("page", (data) => {
     const page = parseEmbedPage(data);
-    if (!page) return;
-    if (pageBesidePanel?.href !== page.href || pageBesidePanel.title !== page.title) {
-      pageBesidePanel = { title: page.title, href: page.href };
+    // An unsupported page must also replace the previous tab context.
+    if (pageBesidePanel?.href !== page?.href || pageBesidePanel?.title !== page?.title) {
+      pageBesidePanel = page ? { title: page.title, href: page.href } : null;
       notifyBrowserPage();
     }
     onPage(page);
@@ -550,7 +554,7 @@ export function announceEmbedAttachCurrentTab(thread: { spaceId: string; channel
     type: "attach-current-tab",
     spaceId: thread.spaceId,
     channelId: thread.channelId,
-    ...(typeof thread.title === "string" ? { title: thread.title.slice(0, MAX_LABEL_CHARS) } : {}),
+    ...(typeof thread.title === "string" ? { title: embedTitle(thread.title) } : {}),
   });
 }
 
@@ -589,10 +593,10 @@ export type EmbedBrowserReadApproval = { requestId: string; agentName: string; t
 export function subscribeEmbedBrowserReadApprovals(onApproval: (approval: EmbedBrowserReadApproval) => void): () => void {
   return subscribeParent("browser-read-approve", (data) => {
     const href = webAddress(data.href);
-    const title = boundedText(data.title, MAX_LABEL_CHARS);
-    const agentName = boundedText(data.agentName, MAX_LABEL_CHARS);
-    if (typeof data.requestId === "string" && data.requestId.length <= 80 && href && title !== null && agentName !== null) {
-      onApproval({ requestId: data.requestId, agentName, title, href });
+    const { requestId, title, agentName } = data;
+    if (typeof requestId === "string" && requestId.length <= 80 && href
+      && typeof agentName === "string" && agentName.length <= MAX_LABEL_CHARS) {
+      onApproval({ requestId, agentName, title: embedTitle(title), href });
     }
   });
 }

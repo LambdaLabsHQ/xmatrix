@@ -765,7 +765,7 @@ function Surface() {
     if (!livePage) return passage;
     return {
       text: passage?.text ?? "",
-      label: livePage.label || passage?.label || "",
+      label: livePage.label,
       href: livePage.href,
     };
   }, [livePage, passage]);

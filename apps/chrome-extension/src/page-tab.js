@@ -1,7 +1,7 @@
 // Finding and focusing the browser tab that shows a web page a conversation came from.
 // Shared by the side panel and the service worker's externally_connectable listener for the Web app.
 
-import { capturableUrl } from "./passage.js";
+import { capturableUrl, pageTitle } from "./passage.js";
 
 const WEB_APP_ORIGINS = new Set([
   "https://xmatrix.sh",
@@ -276,7 +276,7 @@ export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "
     const inherited = other.id === tab.openerTabId && Boolean(cameFrom)
       && originOf(other.url || thread.page) === cameFrom;
     candidates.push({ thread, inherited, seen: Number(other.lastAccessed) || 0,
-      page: { title: String(other.title ?? "").slice(0, 300), host: hostOf(other.url || thread.page) } });
+      page: { title: pageTitle(other.title), host: hostOf(other.url || thread.page) } });
   }
   candidates.sort((a, b) => Number(b.inherited) - Number(a.inherited) || b.seen - a.seen);
   const offered = [];

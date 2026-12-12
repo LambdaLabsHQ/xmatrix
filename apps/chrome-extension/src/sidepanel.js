@@ -277,7 +277,11 @@ async function showPage() {
   if (!appReady) return;
   const tab = await activeTab();
   const href = capturableUrl(tab?.url ?? "");
-  if (!tab || !href) return;
+  if (!tab || !href) {
+    // The tab left the web. Don't keep sending the previous page.
+    postToApp({ type: "page", href: null });
+    return;
+  }
   const thread = await pageThread(tab);
   const path = thread ? `/app/${encodeURIComponent(thread.spaceId)}/channels/${encodeURIComponent(thread.channelId)}` : undefined;
   postToApp({ type: "page", title: pageTitle(tab.title) || new URL(href).host, href,
@@ -571,9 +575,9 @@ $("quick-select-skip").addEventListener("click", async () => {
 
 // The panel follows its own tab to each page it shows; another tab in front changes nothing here.
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
-  if ((PANEL_TAB ? id === PANEL_TAB : tab.active) && (change.title || change.url || change.status === "complete")) {
+  if ((PANEL_TAB ? id === PANEL_TAB : tab.active) && (change.title !== undefined || change.url || change.status === "complete")) {
     showPage().catch(() => undefined);
-  } else if (change.title || change.url) {
+  } else if (change.title !== undefined || change.url) {
     showBoundTabs().catch(() => undefined);
   }
 });
