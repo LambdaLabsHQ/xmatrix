@@ -33,6 +33,7 @@ import {
   UsageLimitSummary,
 } from "./workspace-shell-formatters";
 import {
+  channelOnlineAgentAvatarItems,
   cleanStatusChips,
   GoalStatusBadge,
   latestEventTimestampMs,
@@ -223,13 +224,25 @@ export const ChannelDetails = memo(function ChannelDetails({
   const [mobileEditingName, setMobileEditingName] = useState(false);
   const [mobileDraftName, setMobileDraftName] = useState("");
   const [mobileConfirmPrivate, setMobileConfirmPrivate] = useState(false);
+  const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
   const channelId = channel?.id;
   const channelSpaceId = channel?.spaceId;
   useEffect(() => {
     setAboutSummaryError(null);
     setMobileEditingName(false);
     setMobileConfirmPrivate(false);
+    setInspectedAgentId(null);
   }, [channelId]);
+  useEffect(() => {
+    if (activeInvocation) setInspectedAgentId(null);
+  }, [activeInvocation]);
+  const prevMobileOverlayOpenRef = useRef(Boolean(mobileOverlayOpen));
+  useEffect(() => {
+    if (prevMobileOverlayOpenRef.current && !mobileOverlayOpen) {
+      setInspectedAgentId(null);
+    }
+    prevMobileOverlayOpenRef.current = Boolean(mobileOverlayOpen);
+  }, [mobileOverlayOpen]);
 
   const closeOverlayOnPhoneOnly = useCallback(() => {
     if (!onCloseMobileOverlay) return;
@@ -323,6 +336,14 @@ export const ChannelDetails = memo(function ChannelDetails({
   const runsOnlyOverlay = Boolean(
     mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
   );
+  const onlineAgentItems = useMemo(
+    () => (channel ? channelOnlineAgentAvatarItems(channel) : []),
+    [channel],
+  );
+  const hasInspectedAgent = Boolean(
+    inspectedAgentId && onlineAgentItems.some((item) => item.instance.id === inspectedAgentId),
+  );
+  const hideNonAgentBlocks = runsOnlyOverlay || hasInspectedAgent;
   const channelOutlineQuery = useQuery({
     queryKey: ["channel-outline", channelId],
     enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && hasOlderMessages),
@@ -491,7 +512,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   const detailsBody = (
       <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
         <div className="app-material-scroll-content min-h-full space-y-4 p-4">
-          {!runsOnlyOverlay && (summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
+          {!hideNonAgentBlocks && (summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
           <DetailBlock
             title="Summary"
             icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
@@ -600,7 +621,7 @@ export const ChannelDetails = memo(function ChannelDetails({
           </DetailBlock>
           )}
 
-          {!runsOnlyOverlay && mobileOverlayOpen && onOpenHistory && onCloseMobileOverlay && (
+          {!hideNonAgentBlocks && mobileOverlayOpen && onOpenHistory && onCloseMobileOverlay && (
             <button type="button" className="flex min-h-11 items-center gap-2 text-sm font-medium"
               onClick={() => {
                 onCloseMobileOverlay();
@@ -611,7 +632,7 @@ export const ChannelDetails = memo(function ChannelDetails({
             </button>
           )}
 
-          {!runsOnlyOverlay && channelOutlineEntries.length > 0 && (
+          {!hideNonAgentBlocks && channelOutlineEntries.length > 0 && (
             <DocumentHeadingOutline
               entries={channelOutlineEntries}
               activeId={activeChannelOutlineId}
@@ -632,7 +653,7 @@ export const ChannelDetails = memo(function ChannelDetails({
             />
           )}
 
-          {!runsOnlyOverlay && webPages.length > 0 && (
+          {!hideNonAgentBlocks && webPages.length > 0 && (
           <DetailBlock
             title={webPages.length > 1 ? "Web pages" : "Web page"}
             icon={<Globe className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
@@ -679,9 +700,11 @@ export const ChannelDetails = memo(function ChannelDetails({
             onOpenAgentTrace={handleOpenTraceInDetails}
             onJumpToMessage={handleJumpInDetails}
             renderChips={renderAgentChips}
+            inspectedInstanceId={hasInspectedAgent ? inspectedAgentId : null}
+            onInspectInstance={setInspectedAgentId}
           />
 
-          {!runsOnlyOverlay && (
+          {!hideNonAgentBlocks && (
             <ChannelSubscriptionsBlock
               connections={connectorConnections}
               channelId={channelId}
@@ -692,7 +715,7 @@ export const ChannelDetails = memo(function ChannelDetails({
           )}
 
           {/* Mobile channel settings: inline rename & visibility (hidden in desktop rail where ChannelHeader owns them). */}
-          {!runsOnlyOverlay && mobileOverlayOpen && (onRenameChannel || onVisibilityChange) && (
+          {!hideNonAgentBlocks && mobileOverlayOpen && (onRenameChannel || onVisibilityChange) && (
             <div className="space-y-3 border-t border-border/50 pt-3 md:hidden" data-testid="mobile-channel-settings">
               {onRenameChannel && (
                 <div className="space-y-1.5">
@@ -796,7 +819,7 @@ export const ChannelDetails = memo(function ChannelDetails({
             </div>
           )}
           {/* The desktop title carries delete; the phone has no title icons. */}
-          {!runsOnlyOverlay && onDeleteChannel && mobileOverlayOpen && <button type="button" onClick={onDeleteChannel}
+          {!hideNonAgentBlocks && onDeleteChannel && mobileOverlayOpen && <button type="button" onClick={onDeleteChannel}
             className="text-sm font-medium text-destructive hover:underline">Delete Channel…</button>}
         </div>
       </div>
@@ -838,7 +861,9 @@ export const ChannelDetails = memo(function ChannelDetails({
   const activeOverlayOpen = Boolean(mobileOverlayOpen && onCloseMobileOverlay);
   const handleCloseOverlay = activeInvocation
     ? () => closeInvocation()
-    : onCloseMobileOverlay;
+    : hasInspectedAgent
+      ? () => setInspectedAgentId(null)
+      : onCloseMobileOverlay;
 
   return (
     <DocumentDetailsDrawerFrame
