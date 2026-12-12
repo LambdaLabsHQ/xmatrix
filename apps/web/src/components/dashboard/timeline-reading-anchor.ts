@@ -253,10 +253,13 @@ function followTimelineLayout(
  */
 export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const pendingRef = useRef<{ key: unknown; anchor: ReadingAnchor } | null>(null);
+  const pendingHeaderShiftRef = useRef<{ key: unknown; anchor: ReadingAnchor } | null>(null);
   const activeUncorrectedAnchorRef = useRef<ReadingAnchor | null>(null);
+  const activeSyncBaselineRef = useRef<((appliedDelta: number, clamped: boolean) => void) | null>(null);
   const releaseRef = useRef<(() => void) | null>(null);
   const readingReleaseRef = useRef<(() => void) | null>(null);
   const readingReconcileRef = useRef<(() => void) | null>(null);
+  const readingSyncBaselineRef = useRef<(() => void) | null>(null);
   const readingDesiredRef = useRef(false);
   const userInputUntilRef = useRef(-1);
 
@@ -264,6 +267,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     readingReleaseRef.current?.();
     readingReleaseRef.current = null;
     readingReconcileRef.current = null;
+    readingSyncBaselineRef.current = null;
   }, []);
 
   const startReadingStabilizer = useCallback(() => {
@@ -608,6 +612,23 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     ownerWindow?.addEventListener("touchcancel", onTouchRelease, { passive: true });
 
     readingReconcileRef.current = compensate;
+    readingSyncBaselineRef.current = () => {
+      clearVirtuosoEcho();
+      clearVirtuosoScrollBy();
+      if (state) {
+        const settledTop = readingAnchorTop(root, state.rowId);
+        if (settledTop !== null) {
+          const settledRootTop = root.getBoundingClientRect().top;
+          lastObservedScrollTop = root.scrollTop;
+          state.viewportTop = settledRootTop + settledTop;
+          state.heldScrollTop = root.scrollTop;
+          state.heldRootTop = settledRootTop;
+          state.heldDocumentTop = root.scrollTop + settledTop;
+          return;
+        }
+      }
+      captureCurrent();
+    };
     readingReleaseRef.current = () => {
       clearIdleRecapture();
       stopScrollByGuard();
@@ -653,21 +674,57 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     pendingRef.current = anchor ? { key, anchor } : null;
   }, [root]);
 
+  const snapshotHeaderShift = useCallback((key: unknown) => {
+    if (!root) return;
+    if (pendingHeaderShiftRef.current?.key === key) return;
+    const anchor = captureReadingAnchor(root);
+    pendingHeaderShiftRef.current = anchor ? { key, anchor } : null;
+  }, [root]);
+
+  /**
+   * Synchronously absorbs a header-only height change (e.g. an in-place older
+   * messages skeleton mounting or unmounting without a Virtuoso item prepend)
+   * inside `useLayoutEffect` before paint so visible rows stay pinned to 0px
+   * drift without polluting Virtuoso's echo budget.
+   */
+  const applyHeaderShift = useCallback((key: unknown): number => {
+    const pending = pendingHeaderShiftRef.current;
+    pendingHeaderShiftRef.current = null;
+    if (!root || !pending || pending.key !== key) return 0;
+    const afterTop = readingAnchorTop(root, pending.anchor.rowId);
+    if (afterTop === null) return 0;
+    const drift = afterTop - pending.anchor.offset;
+    if (Math.abs(drift) < 0.5) return 0;
+    const before = root.scrollTop;
+    root.scrollTop += drift;
+    const applied = root.scrollTop - before;
+    const clamped = Math.abs(drift - applied) >= 1;
+    activeSyncBaselineRef.current?.(applied, clamped);
+    readingSyncBaselineRef.current?.();
+    return applied;
+  }, [root]);
+
   const apply = useCallback((
     key: unknown,
     options?: {
       resolveRowId?: (rowId: string) => string;
       onMissingAnchor?: (rowId: string, offset: number) => void;
+      expectedHeaderShrinkPx?: number;
     },
   ) => {
     const pending = pendingRef.current;
     pendingRef.current = null;
+    pendingHeaderShiftRef.current = null;
     if (!root || !pending || pending.key !== key) return;
     stopReadingStabilizer();
     clearActiveAnchor();
 
     const rowId = options?.resolveRowId ? options.resolveRowId(pending.anchor.rowId) : pending.anchor.rowId;
     const onMissingAnchor = options?.onMissingAnchor;
+    let pendingHeaderShrinkPx =
+      typeof options?.expectedHeaderShrinkPx === "number" && options.expectedHeaderShrinkPx > 0
+        ? options.expectedHeaderShrinkPx
+        : 0;
     let { offset } = pending.anchor;
     activeUncorrectedAnchorRef.current = { rowId, offset };
     const startedAt = performance.now();
@@ -696,15 +753,22 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const clearVirtuosoEcho = () => clearVirtuosoEchoBudget(echoBudget);
     const deferUpwardScrollToVirtualizer = (now: number) =>
       corrected && !SCROLLING_MOVES_NO_ROWS && scrollingUp && now < userInputUntilRef.current;
-    const hold = (top: number, expected: number, recordEcho = false) => {
+    const hold = (top: number, expected: number, recordEcho = false): boolean => {
       const drift = top - expected;
       offset = expected;
+      let fullyApplied = true;
       if (Math.abs(drift) >= 0.5) {
         const before = root.scrollTop;
         root.scrollTop += drift;
         const applied = root.scrollTop - before;
+        fullyApplied = Math.abs(drift - applied) < 1;
         if (recordEcho && Math.abs(applied) >= 0.5) {
-          echoBudget.pending += applied;
+          // When an in-place older skeleton unmounts in the same commit as a
+          // Virtuoso prepend, `applied` is `itemsHeight - skeletonHeight` while
+          // Virtuoso's delayed `scrollBy` echo still equals `itemsHeight`.
+          const shrinkCarry = applied > 0 && pendingHeaderShrinkPx > 0 ? pendingHeaderShrinkPx : 0;
+          if (shrinkCarry > 0) pendingHeaderShrinkPx = 0;
+          echoBudget.pending += applied + shrinkCarry;
           echoBudget.until = performance.now() + PREPEND_VIRTUOSO_ECHO_MS;
         }
         // Our correction is not the native input movement still to come.
@@ -713,6 +777,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         lastActivityAt = performance.now();
       }
       heldScrollTop = root.scrollTop;
+      return fullyApplied;
     };
 
     // Input can move the scroller before its queued scroll event is delivered.
@@ -827,17 +892,15 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         inputDocTop = null;
         return;
       }
-      corrected = true;
-      activeUncorrectedAnchorRef.current = null;
-      hold(top, offset, true);
+      const fullyApplied = hold(top, offset, true);
+      if (fullyApplied || top >= offset) {
+        corrected = true;
+        activeUncorrectedAnchorRef.current = null;
+      }
     };
     const stopScrollByGuard = interceptVirtuosoEchoScrollBy(root, (topDelta) => {
       if (!corrected) return false;
       const now = performance.now();
-      // Upward scroll defers positive row-growth compensation to Virtuoso (line 708),
-      // so let positive `scrollBy` through; still suppress duplicate negative shrink echoes
-      // that `correctLayout` already applied synchronously.
-      if (scrollingUp && topDelta > 0 && now < userInputUntilRef.current) return false;
       return tryConsumeVirtuosoEcho(echoBudget, topDelta, now, () => {
         followInput();
         const top = anchorTop();
@@ -933,8 +996,20 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     // Only reader input renews this deadline, never passive scroll corrections.
     deadlineTimer = setTimeout(release, READING_ANCHOR_MAX_MS);
 
+    activeSyncBaselineRef.current = (appliedDelta: number, clamped: boolean) => {
+      clearVirtuosoEcho();
+      heldScrollTop = root.scrollTop;
+      if (inputScrollTop !== null) inputScrollTop += appliedDelta;
+      if (inputDocTop !== null) inputDocTop += appliedDelta;
+      if (clamped) {
+        const currentTop = anchorTop();
+        if (currentTop !== null) offset = currentTop;
+      }
+    };
+
     releaseRef.current = () => {
       activeUncorrectedAnchorRef.current = null;
+      activeSyncBaselineRef.current = null;
       stopScrollByGuard();
       stopFollowing();
       if (settleTimer !== null) clearTimeout(settleTimer);
@@ -1012,7 +1087,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
   }, [clearActiveAnchor, release, root, stopReadingStabilizer]);
 
   return useMemo(
-    () => ({ snapshot, apply, hold, release, setReadingMode, reconcile }),
-    [apply, hold, reconcile, release, setReadingMode, snapshot],
+    () => ({ snapshot, snapshotHeaderShift, applyHeaderShift, apply, hold, release, setReadingMode, reconcile }),
+    [apply, applyHeaderShift, hold, reconcile, release, setReadingMode, snapshot, snapshotHeaderShift],
   );
 }
