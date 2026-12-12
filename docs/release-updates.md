@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: preserve local Flow drafts across editor upgrades
+
+Older Web clients sometimes stored interrupted input or a full rejected save only in this browser. Opening the editor leaves those records intact. In the same browser and account, open the original Flow’s **Version history** (under **More** on phones) and expand **Local drafts on this device** to copy any missing text. Check the current document first because an unconfirmed save may have succeeded. The viewer never inserts, uploads or deletes text. It cannot recover records already erased by an earlier build. Web only. If needed, ship a CI-validated Web beta removing the viewer while keeping storage untouched.
+
 ## Unreleased: eliminate Markdown roundtrip from Flow `LiveBlockEditor` completion and fix `#` channel reference backslash leakage
 
 Moves Flow `LiveBlockEditor` completion (`apps/web/src/components/dashboard/live-block-editor.tsx`) off the `editableMarkdownOf` / `proseMirrorPosOfMarkdownOffset` Markdown roundtrip onto direct ProseMirror active-textblock plain text and 1:1 document positions shared with `PageEditor` (`apps/web/src/components/document/document-textblock-completion.ts`). Eliminates literal backslash (`\`) leakage when accepting `#` channel references at line start, in lists/blockquotes/headings, after hard breaks, or before existing text, and eliminates emphasis delimiter (`**` / `*`) corruption inside bold/italic spans while preserving `/slash` first-block gating, landed-summon suppression (`isTextblockSummonLanded`), explicit `@agent` invocation bindings (`picksRef`), and TCB/IFC stale-safe completion pinning (`planStaleSafeCompletionPatch`). Covered by `apps/web/src/components/document/document-textblock-completion.test.cjs` and `apps/web/src/components/dashboard/live-block-draft-state.test.cjs`. Web only. Recovery is a CI-validated beta reverting this PR.
