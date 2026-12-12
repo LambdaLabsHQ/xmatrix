@@ -7,7 +7,7 @@ import {
   type PublicPage,
   type PublicShareKind,
 } from "@xmatrix/protocol";
-import { appUrl, shareImage, siteUrl } from "../site-url";
+import { appUrl, isLegacyHost, shareImage, siteUrl } from "../site-url";
 import { getXMatrixHubUrl } from "../xmatrix";
 
 export type PublicPagePresent = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
@@ -35,15 +35,18 @@ export function publicReaderMetadata(
 }
 
 /**
- * A non-public reader URL (`/p/…` or `/f/…`) opened at the site-only origin
- * (`xmatrix.page` / `beta.xmatrix.page`) cannot read the app's session cookie
- * or call the Hub's authenticated reader endpoint, so redirect it to the paired
- * app origin where `<SharedPageGate>` signs the reader in.
+ * A non-public reader URL (`/p/…` or `/f/…`) opened at a non-app site/legacy
+ * origin (`xmatrix.sh` / `beta.xmatrix.sh`, or a dedicated `siteOrigin`) cannot
+ * read the app's session cookie or call the Hub's authenticated reader endpoint,
+ * so redirect it to the paired app origin where `<SharedPageGate>` signs the
+ * reader in.
  */
 export function nonPublicReaderAppRedirect(requestHost: string | null | undefined, path: `/${string}`): string | null {
-  if (siteUrl.origin === appUrl.origin || !requestHost) return null;
+  if (!requestHost) return null;
   const host = requestHost.split(",")[0]?.trim().toLowerCase();
-  return host === siteUrl.host.toLowerCase() ? new URL(path, appUrl).href : null;
+  if (!host || host === appUrl.host.toLowerCase()) return null;
+  const isSiteOnly = siteUrl.origin !== appUrl.origin && host === siteUrl.host.toLowerCase();
+  return isSiteOnly || isLegacyHost(host) ? new URL(path, appUrl).href : null;
 }
 
 export type PublicPageLoaded = {

@@ -11,7 +11,7 @@ import {
   tryServeRevalidatedPublicShare,
 } from "./public-share-cache.mjs";
 import { serveReleaseAssetFromWorker } from "./release-download.mjs";
-import { siteOriginRedirect } from "./site-host.mjs";
+import { legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
 export * from "./.open-next/worker.js";
 
 const CANONICAL_APP_SHELL_RE =
@@ -83,6 +83,8 @@ export default {
       url.protocol = "https:";
       return Response.redirect(url.href, 308);
     }
+    const legacySwCleanup = legacyPushServiceWorkerCleanup(url, env);
+    if (legacySwCleanup) return legacySwCleanup;
     const toApp = siteOriginRedirect(url, env);
     if (toApp) return toApp;
     const edgeHubResponse = await tryProxyEdgeHubRequest(request, url, env);

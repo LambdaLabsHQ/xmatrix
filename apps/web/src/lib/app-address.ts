@@ -31,6 +31,25 @@ export function appAddressHref(): string {
   return `${appAddressOrigin()}${pathname}${search}${hash}`;
 }
 
+function pairedCutoverOrigin(origin: string): string | null {
+  if (origin === "https://beta.xmatrix.sh") return "https://beta.xmatrix.page";
+  if (origin === "https://beta.xmatrix.page") return "https://beta.xmatrix.sh";
+  if (origin === "https://xmatrix.sh") return "https://xmatrix.page";
+  if (origin === "https://xmatrix.page") return "https://xmatrix.sh";
+  return null;
+}
+
+/**
+ * Origins recognized as same-environment `/app/...` deep links (current origin plus
+ * its paired `.sh`/`.page` cutover alias), so already-shipped native shells and
+ * legacy links keep navigating in-place without triggering a full reload.
+ */
+export function allowedInternalAppOrigins(currentOrigin?: string): string[] {
+  const base = currentOrigin || appAddressOrigin();
+  const paired = pairedCutoverOrigin(base);
+  return paired ? [base, paired] : [base];
+}
+
 /**
  * Origins recognized as internal xMatrix share links (`/p/<seg>`, `/f/<seg>`).
  * Includes the current runtime origin, configured app/site origins, and the canonical
@@ -38,16 +57,14 @@ export function appAddressHref(): string {
  */
 export function allowedInternalShareOrigins(currentOrigin?: string): string[] {
   const base = currentOrigin || appAddressOrigin();
+  const paired = pairedCutoverOrigin(base);
   const origins = [
     base,
+    ...(paired ? [paired] : []),
     siteAddressOrigin(),
     appUrl.origin,
     siteUrl.origin,
     shareSiteUrl.origin,
   ];
-  if (base === "https://beta.xmatrix.sh") origins.push("https://beta.xmatrix.page");
-  else if (base === "https://beta.xmatrix.page") origins.push("https://beta.xmatrix.sh");
-  else if (base === "https://xmatrix.sh") origins.push("https://xmatrix.page");
-  else if (base === "https://xmatrix.page") origins.push("https://xmatrix.sh");
   return Array.from(new Set(origins.filter(Boolean)));
 }
