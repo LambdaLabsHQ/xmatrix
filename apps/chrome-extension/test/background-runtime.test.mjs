@@ -974,10 +974,7 @@ test("concurrent panel handoffs serialize per-tab openPath and bounded passage q
 
 test("boundTabs, detachTab, attachTabToThread, and panel-pending-send push optimistic selection sends to open side panels", async () => {
   const clock = Date.now();
-  const token = makeJwt(Math.floor(clock / 1000) + 3600);
-  const tab1 = { id: 101, url: "https://stripe.com/docs/billing", title: "(3) Billing Docs", active: true };
-  const tab2 = { id: 102, url: "https://stripe.com/pricing", title: "Pricing", active: false };
-  const tab3 = { id: 103, url: "https://github.com/stripe/stripe-node", title: "stripe-node", active: false };
+  const billingTab = { id: 101, url: "https://stripe.com/docs/billing", title: "(3) Billing Docs", active: true };
   const sentPayloads = [];
   const { fetchFn } = createHubFetch({
     "GET /api/spaces": async () => ({ body: { spaces: [{ id: "sp-1", name: "Main" }] } }),
@@ -987,11 +984,15 @@ test("boundTabs, detachTab, attachTabToThread, and panel-pending-send push optim
     },
   });
   const h = createChromeHarness({
-    tabs: [tab1, tab2, tab3],
+    tabs: [
+      billingTab,
+      { id: 102, url: "https://stripe.com/pricing", title: "Pricing", active: false },
+      { id: 103, url: "https://github.com/stripe/stripe-node", title: "stripe-node", active: false },
+    ],
     local: {
-      session: { token, refreshToken: "r", user: { id: "u1", name: "Alice" } },
       lastSpace: { id: "sp-1", name: "Main" },
-      "askThread:101": { spaceId: "sp-1", channelId: "ch-9", page: "https://stripe.com/docs/billing", title: "Stripe review" },
+      session: { token: makeJwt(Math.floor(clock / 1000) + 3600), refreshToken: "r-bound", user: { id: "u1", name: "Alice" } },
+      "askThread:101": { spaceId: "sp-1", channelId: "ch-9", page: billingTab.url, title: "Stripe review" },
       "askThread:102": { spaceId: "sp-1", channelId: "ch-9", page: "https://stripe.com/pricing", title: "Stripe review" },
     },
   });
@@ -1025,9 +1026,9 @@ test("boundTabs, detachTab, attachTabToThread, and panel-pending-send push optim
   await h.sendRuntime({
     type: "askPrepare",
     text: "Usage-based billing",
-    title: tab1.title,
-    url: tab1.url,
-  }, h.contentSender(tab1));
+    title: billingTab.title,
+    url: billingTab.url,
+  }, h.contentSender(billingTab));
   const sent = await h.sendRuntime({
     type: "askSend",
     args: {
@@ -1037,7 +1038,7 @@ test("boundTabs, detachTab, attachTabToThread, and panel-pending-send push optim
       clientMessageId: "msg-12345678",
       launch: false,
     },
-  }, h.extSender(tab1));
+  }, h.extSender(billingTab));
   assert.equal(sent.response.ok, true);
   assert.equal(sentPayloads.length, 1);
   assert.equal(sentPayloads[0].launch, false);
