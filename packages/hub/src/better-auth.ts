@@ -29,7 +29,7 @@ import { recordSignupDiagnosticsRegime, requestDiagnosticsRegime, requestFromPer
 import { mcpOAuthPlugins } from "./mcp-oauth";
 import { oauthStateDiagnostic } from "./oauth-state-diagnostic";
 import { TWO_FACTOR_REQUIRED, twoFactorPlugins } from "./two-factor";
-import { appOrigin, appOrigins, browserAuthBaseUrl, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, appOrigins, browserAuthBaseUrl, hubAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
 
 /** The iOS app's bundle id, the audience of the identity tokens its Sign in with Apple returns. */
@@ -251,7 +251,7 @@ function createAuthWithDatabase(
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
     database,
-    trustedOrigins: Array.from(new Set([...appOrigins(env), browserAuthBaseUrl(env), hubAuthBaseUrl(env)])),
+    trustedOrigins: Array.from(new Set([...appOrigins(env), browserAuthBaseUrl(env), ...hubAuthOrigins(env)])),
     socialProviders,
     ...(stateDiagnostic ? { logger: stateDiagnostic.logger } : {}),
     // A missing/consumed state cannot supply the flow's errorCallbackURL.

@@ -11,6 +11,9 @@
     "workerName": "xmatrix-hub",
     "origin": "https://xmatrix-hub.xmatrix.sh",
     "authOrigin": "https://auth.xmatrix.page",
+    "legacyOrigins": [
+      "https://hub.xmatrix.page"
+    ],
     "placementRegion": "aws:ap-southeast-1",
     "hyperdrive": {
       "RELAY_POSTGRES": {

@@ -30,7 +30,7 @@ export const COMPONENTS = ["hub", "web", "web-beta"];
 const PROFILE_KEYS = new Set(["schemaVersion", "name", "cloudflare", "billing", "hub", "web"]);
 const CLOUDFLARE_KEYS = new Set(["accountId"]);
 const HUB_KEYS = new Set([
-  "config", "workerName", "origin", "authOrigin", "placementRegion", "workersDev", "previewUrls",
+  "config", "workerName", "origin", "authOrigin", "legacyOrigins", "placementRegion", "workersDev", "previewUrls",
   "omitBindings", "hyperdrive", "vars",
 ]);
 const WEB_KEYS = new Set([
@@ -39,7 +39,7 @@ const WEB_KEYS = new Set([
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "legacyOrigins", "workersDev", "previewUrls"]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "LEGACY_HUB_URLS", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -195,6 +195,7 @@ export function resolveProfile(profile, env = process.env) {
       return legacy;
     });
   };
+  const hubLegacyOrigins = legacyOrigins(profile.hub.legacyOrigins, "hub.legacyOrigins");
   const webLegacyOrigins = legacyOrigins(profile.web.legacyOrigins, "web.legacyOrigins");
   if (beta) beta.legacyOrigins = legacyOrigins(betaProfile.legacyOrigins, "web.beta.legacyOrigins");
 
@@ -219,6 +220,7 @@ export function resolveProfile(profile, env = process.env) {
       workerName: resolveValue(profile.hub.workerName, "hub.workerName", env),
       ...hubOrigin,
       auth: hubAuthOrigin,
+      legacyOrigins: hubLegacyOrigins,
       placementRegion,
       workersDev: profile.hub.workersDev,
       previewUrls: profile.hub.previewUrls,
@@ -286,9 +288,11 @@ export function renderHubConfig(base, resolved, options = {}) {
   if (hub.placementRegion) rendered.placement = { region: hub.placementRegion };
   if (hub.workersDev !== undefined) rendered.workers_dev = hub.workersDev;
   if (hub.previewUrls !== undefined) rendered.preview_urls = hub.previewUrls;
+  const hubLegacyOrigins = hub.legacyOrigins ?? [];
   rendered.routes = [
     { pattern: hub.host, custom_domain: true },
     ...(hub.auth ? [{ pattern: hub.auth.host, custom_domain: true }] : []),
+    ...hubLegacyOrigins.map((entry) => ({ pattern: entry.host, custom_domain: true })),
   ];
   if (resolved.billing) rendered.alias = { ...config.alias, "@xmatrix/billing": resolved.billing.hub };
 
@@ -312,6 +316,7 @@ export function renderHubConfig(base, resolved, options = {}) {
     ...(resolved.web.site ? { SHARE_SITE_URL: resolved.web.site.origin } : {}),
     ...(hub.auth ? { AUTH_URL: hub.auth.origin } : {}),
     HUB_URL: hub.origin,
+    ...(hubLegacyOrigins.length > 0 ? { LEGACY_HUB_URLS: hubLegacyOrigins.map((entry) => entry.origin).join(",") } : {}),
     ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
   };

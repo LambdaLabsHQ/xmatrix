@@ -11,8 +11,10 @@ test.before(async () => {
 test("only the Hub's sign-in start page may be opened, and local hosts only in a development build", () => {
   const start = "https://xmatrix-hub.xmatrix.sh/api/auth/app/start?provider=google";
   const authStart = "https://auth.xmatrix.page/api/auth/app/start?provider=google";
+  const hubPageStart = "https://hub.xmatrix.page/api/auth/app/start?provider=google";
   assert.equal(hubSignInStartUrl(start, { allowLocal: false })?.toString(), start);
   assert.equal(hubSignInStartUrl(authStart, { allowLocal: false })?.toString(), authStart);
+  assert.equal(hubSignInStartUrl(hubPageStart, { allowLocal: false })?.toString(), hubPageStart);
   for (const refused of ["https://evil.example/api/auth/app/start", "http://xmatrix-hub.xmatrix.sh/api/auth/app/start",
     "https://xmatrix-hub.xmatrix.sh/other", "https://user@xmatrix-hub.xmatrix.sh/api/auth/app/start",
     // The Hub itself only: neither Web, no other host under xmatrix.sh, no other port.
