@@ -100,3 +100,10 @@ test("a failed wake rests visibly and says what resumes it", () => {
     /if \(status === "wake_failed"\) return "wake failed, Reborn resumes it";/u);
   assert.equal(identityRestStatus("offline"), undefined);
 });
+
+test("Collaborators rail never lets a resting idle workingCursor hide an active runtimeState.waiting", () => {
+  assert.match(
+    readDashboardSource("channel-details-agents.tsx"),
+    /\{workingCursor && !\(waiting && workingCursor\.verb === "idle"\) \? \(\s*<WorkingCursorRow/u,
+  );
+});
