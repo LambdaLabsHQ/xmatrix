@@ -727,8 +727,11 @@ function* pageDocBlockChanges(before: string, after: string):
 export interface PageDocBlock { id: string; title: string; depth: number; pos: number }
 
 const headingSlugs = new WeakMap<DocNode, { base: string; title: string } | null>();
+const docBlocksCache = new WeakMap<DocNode, readonly PageDocBlock[]>();
 
-export function pageDocBlocks(doc: DocNode): PageDocBlock[] {
+function cachedPageDocBlocks(doc: DocNode): readonly PageDocBlock[] {
+  const cached = docBlocksCache.get(doc);
+  if (cached) return cached;
   const blocks: PageDocBlock[] = [];
   const seen = new Map<string, number>();
   doc.forEach((node, pos) => {
@@ -746,17 +749,26 @@ export function pageDocBlocks(doc: DocNode): PageDocBlock[] {
     blocks.push({ id: count ? `${heading.base}-${count}` : heading.base, title: heading.title,
       depth: node.attrs.level as number, pos });
   });
+  docBlocksCache.set(doc, blocks);
   return blocks;
+}
+
+export function pageDocBlocks(doc: DocNode): PageDocBlock[] {
+  return cachedPageDocBlocks(doc).slice();
 }
 
 /** The section a document position is in, or '' before the first heading. */
 export function pageDocBlockAt(doc: DocNode, pos: number): string {
-  let id = "";
-  for (const block of pageDocBlocks(doc)) {
-    if (block.pos <= pos) id = block.id;
-    else break;
+  const blocks = cachedPageDocBlocks(doc);
+  if (blocks.length === 0 || pos < blocks[0]!.pos) return "";
+  let lo = 0;
+  let hi = blocks.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1;
+    if (blocks[mid]!.pos <= pos) lo = mid;
+    else hi = mid - 1;
   }
-  return id;
+  return blocks[lo]!.id;
 }
 
 /**
