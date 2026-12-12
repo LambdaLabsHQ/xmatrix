@@ -136,5 +136,63 @@ integration("Flow sharing uses current Channel access and reserves suggest-only 
     });
     const resolvedLegacy = resolved.channels.find((ch) => ch.id === "legacy-cat-resolve");
     assert.ok(resolvedLegacy?.publicId && /^[a-z0-9]{12}$/u.test(resolvedLegacy.publicId));
+
+    // PR 3: Flow public history is default OFF, requires publication, busts ETag on opt-in,
+    // and resets to OFF on unpublish or switching mode to closed.
+    await assert.rejects(
+      repo.setPublication({ ...input("owner", "guest-flow"), publicHistoryEnabled: true }),
+      /Publish the flow before making its version history public/,
+    );
+    const pubFlow = await repo.setPublication({ ...input("owner", "zh-flow"), published: true });
+    assert.equal(pubFlow.publicHistoryEnabled, false);
+    assert.equal(await repo.readPublicHistoryDataByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId }), null);
+    const metaBefore = await repo.readPublicMetaByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId });
+    assert.equal(metaBefore?.publicHistoryEnabled, false);
+
+    const optIn = await repo.setPublication({ ...input("owner", "zh-flow"), publicHistoryEnabled: true });
+    assert.equal(optIn.publicHistoryEnabled, true);
+    const metaAfter = await repo.readPublicMetaByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId });
+    const headAfter = await repo.readPublicHeadByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId });
+    assert.equal(metaAfter?.publicHistoryEnabled, true);
+    assert.notEqual(metaAfter?.etag, metaBefore?.etag);
+    assert.equal(metaAfter?.etag, headAfter?.etag);
+    const histData = await repo.readPublicHistoryDataByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId });
+    assert.equal(histData?.channelId, "zh-flow");
+
+    // Unpublishing resets public_history_enabled to FALSE on re-publish.
+    await repo.setPublication({ ...input("owner", "zh-flow"), published: false });
+    assert.equal(await repo.readPublicHistoryDataByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId }), null);
+    const repubFlow = await repo.setPublication({ ...input("owner", "zh-flow"), published: true });
+    assert.equal(repubFlow.publicHistoryEnabled, false);
+    assert.equal(await repo.readPublicHistoryDataByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId }), null);
+
+    // Switching channel mode to closed resets public_history_enabled even if later reopened.
+    await repo.setPublication({ ...input("owner", "zh-flow"), publicHistoryEnabled: true });
+    const verBeforeClose = Number((await sql("SELECT version FROM data.channels WHERE channel_id = 'zh-flow'")).rows[0].version);
+    await spaces.mutateChannel({
+      kind: "channel_configure",
+      requestId: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
+      channelId: "zh-flow",
+      actorUserId: "owner",
+      expectedVersion: verBeforeClose,
+      at: new Date().toISOString(),
+      mode: "closed",
+    });
+    assert.equal(await repo.readPublicHistoryDataByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId }), null);
+    await spaces.mutateChannel({
+      kind: "channel_configure",
+      requestId: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
+      channelId: "zh-flow",
+      actorUserId: "owner",
+      expectedVersion: verBeforeClose + 1,
+      at: new Date().toISOString(),
+      mode: "open",
+    });
+    const afterReopen = await repo.sharing(input("owner", "zh-flow"));
+    assert.equal(afterReopen.published, true);
+    assert.equal(afterReopen.publicHistoryEnabled, false);
+    assert.equal(await repo.readPublicHistoryDataByPublicId({ requestId: crypto.randomUUID(), publicId: pubFlow.publicId }), null);
   });
 });

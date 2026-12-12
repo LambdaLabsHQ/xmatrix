@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
+import { ExternalLink, Globe, History, Lock, Mail, UserPlus, Users, X } from "lucide-react";
 import { unifiedSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { actionClass } from "@/components/ui/action-tone";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi } from "@/lib/pages/page-client";
@@ -21,13 +22,18 @@ import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
  * everyone with access (Space members, invited email guests, and anyone once published). A Space owner
  * or admin changes each audience in place; everyone else sees where the page stands and copies the link.
  */
-function pageShareSnapshotTag(restricted: boolean, published: boolean, publicSlug?: string | null): string {
+function pageShareSnapshotTag(
+  restricted: boolean,
+  published: boolean,
+  publicSlug?: string | null,
+  publicHistoryEnabled?: boolean,
+): string {
   const slug = publicSlug === null || publicSlug === undefined ? "null" : `s:${publicSlug}`;
-  return `${restricted ? "r" : "o"}|${published ? "1" : "0"}|${slug}`;
+  return `${restricted ? "r" : "o"}|${published ? "1" : "0"}|${publicHistoryEnabled ? "1" : "0"}|${slug}`;
 }
 
 export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
-  publicId, publicSlug, published, loadingPublicId = false, onChanged }: {
+  publicId, publicSlug, published, publicHistoryEnabled = false, loadingPublicId = false, onChanged }: {
   userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
   admin: boolean;
@@ -41,13 +47,15 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   /** Optional custom ASCII slug chosen by an admin (`""` locks bare `publicId`). */
   publicSlug?: string | null;
   published: boolean;
+  /** Whether the author explicitly opted in to expose version history publicly. */
+  publicHistoryEnabled?: boolean;
   /** True while the page read is still loading a legacy page's lazily-minted `publicId`. */
   loadingPublicId?: boolean;
   /** The page tree has changed (restricted, published): read it again. */
   onChanged: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
-  const snapshotTag = pageShareSnapshotTag(restricted, published, publicSlug);
+  const snapshotTag = pageShareSnapshotTag(restricted, published, publicSlug, publicHistoryEnabled);
   const snapshotTagRef = useRef(snapshotTag);
   snapshotTagRef.current = snapshotTag;
   const [pendingPub, setPendingPub] = useState<{
@@ -57,6 +65,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
     readonly published: boolean;
     readonly publicId: string | null;
     readonly publicSlug: string | null;
+    readonly publicHistoryEnabled: boolean;
   } | null>(null);
   useEffect(() => {
     setPendingPub((current) => (
@@ -75,13 +84,24 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const effectivePublishedProp = activePending ? activePending.published : published;
   const effectivePublicIdProp = activePending?.publicId ?? publicId ?? null;
   const effectivePublicSlugProp = activePending ? activePending.publicSlug : (publicSlug ?? null);
-  const effectiveTag = pageShareSnapshotTag(restricted, effectivePublishedProp, effectivePublicSlugProp);
+  const effectivePublicHistoryProp = activePending ? activePending.publicHistoryEnabled : publicHistoryEnabled;
+  const effectiveTag = pageShareSnapshotTag(
+    restricted,
+    effectivePublishedProp,
+    effectivePublicSlugProp,
+    effectivePublicHistoryProp,
+  );
   const key = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, effectiveTag]);
   const sharing = useQuery({ queryKey: key, enabled: admin,
     queryFn: ({ signal }) => pageApi.sharing(spaceId, pageId, token, signal).then((r) => r.sharing) });
   const settle = async (next?: PageSharing) => {
     if (next) {
-      const nextTag = pageShareSnapshotTag(restricted || next.accessMode === "restricted", Boolean(next.published), next.publicSlug);
+      const nextTag = pageShareSnapshotTag(
+        restricted || next.accessMode === "restricted",
+        Boolean(next.published),
+        next.publicSlug,
+        Boolean(next.publicHistoryEnabled),
+      );
       const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, nextTag]);
       if (nextTag !== effectiveTag) {
         queryClient.removeQueries({ queryKey: key, exact: true });
@@ -96,6 +116,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const resolvedPublished = (state?.published ?? effectivePublishedProp) && !restricted;
   const resolvedPublicId = state?.publicId ?? effectivePublicIdProp;
   const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : effectivePublicSlugProp;
+  const resolvedPublicHistory = (state?.publicHistoryEnabled ?? effectivePublicHistoryProp) && resolvedPublished && !restricted;
   const buildPageShareLink = (id: string | null, slug: string | null, pub: boolean) =>
     id
       ? `${siteAddressOrigin()}${unifiedSharePath("page", {
@@ -150,11 +171,17 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       .then(() => settle());
   const settlePublication = (
     baseTag: string,
-    updated: { publishedAt: string | null; publicId?: string | null; publicSlug?: string | null },
+    updated: {
+      publishedAt: string | null;
+      publicId?: string | null;
+      publicSlug?: string | null;
+      publicHistoryEnabled?: boolean;
+    },
   ) => {
     const nextPublished = updated.publishedAt !== null;
     const nextPublicSlug = updated.publicSlug !== undefined ? updated.publicSlug : (resolvedPublicSlug ?? null);
-    const nextTag = pageShareSnapshotTag(restricted, nextPublished, nextPublicSlug);
+    const nextPublicHistory = nextPublished && !restricted && Boolean(updated.publicHistoryEnabled);
+    const nextTag = pageShareSnapshotTag(restricted, nextPublished, nextPublicSlug, nextPublicHistory);
     const prev = queryClient.getQueryData<PageSharing>(key);
     if (nextTag !== effectiveTag) {
       queryClient.removeQueries({ queryKey: key, exact: true });
@@ -173,6 +200,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         published: nextPublished,
         publicId: updated.publicId ?? prev.publicId ?? null,
         publicSlug: nextPublicSlug,
+        publicHistoryEnabled: nextPublicHistory,
       };
       const nextKey = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId, nextTag]);
       queryClient.setQueryData(nextKey, merged);
@@ -184,6 +212,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       published: nextPublished,
       publicId: updated.publicId ?? resolvedPublicId ?? null,
       publicSlug: nextPublicSlug,
+      publicHistoryEnabled: nextPublicHistory,
     });
     void onChanged();
   };
@@ -220,6 +249,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         publicLink={shareLink}
         publicId={resolvedPublicId}
         publicSlug={resolvedPublicSlug}
+        publicHistoryEnabled={resolvedPublicHistory}
         openTitle="Preview the public page"
         warningText="Public: anyone with the link sees this page and every change to it."
         onToggle={() => {
@@ -229,6 +259,10 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         onSaveSlug={(slug) => {
           const baseTag = snapshotTag;
           return pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(baseTag, result.page));
+        }}
+        onTogglePublicHistory={(enabled) => {
+          const baseTag = snapshotTag;
+          return pageApi.setPublicHistory(spaceId, pageId, token, enabled).then((result) => settlePublication(baseTag, result.page));
         }}
       />
     </>
@@ -393,10 +427,12 @@ export function SharePublicSection({
   publicLink,
   publicId,
   publicSlug,
+  publicHistoryEnabled = false,
   openTitle,
   warningText,
   onToggle,
   onSaveSlug,
+  onTogglePublicHistory,
 }: {
   readonly published: boolean;
   readonly restricted: boolean;
@@ -406,21 +442,34 @@ export function SharePublicSection({
   readonly publicLink: string;
   readonly publicId?: string | null;
   readonly publicSlug?: string | null;
+  readonly publicHistoryEnabled?: boolean;
   readonly openTitle: string;
   readonly warningText: string;
   readonly onToggle: () => Promise<void>;
   readonly onSaveSlug?: (slug: string | null) => Promise<void>;
+  readonly onTogglePublicHistory?: (enabled: boolean) => Promise<void>;
 }) {
   const [slugDraft, setSlugDraft] = useState(publicSlug ?? "");
+  const [confirmingHistory, setConfirmingHistory] = useState(false);
   useEffect(() => {
     setSlugDraft(publicSlug ?? "");
   }, [publicSlug]);
+  useEffect(() => {
+    if (!published || restricted || publicHistoryEnabled) {
+      setConfirmingHistory(false);
+    }
+  }, [published, restricted, publicHistoryEnabled]);
   const saveSlug = useMutation({
     mutationFn: (value: string | null) => onSaveSlug ? onSaveSlug(value) : Promise.resolve(),
+  });
+  const toggleHistory = useMutation({
+    mutationFn: (enabled: boolean) => onTogglePublicHistory ? onTogglePublicHistory(enabled) : Promise.resolve(),
+    onSuccess: () => setConfirmingHistory(false),
   });
   const trimmedDraft = slugDraft.trim();
   const slugChanged = trimmedDraft !== (publicSlug ?? "");
   const slugError = saveSlug.error ? userErrorMessage(saveSlug.error, failureAction) : null;
+  const historyError = toggleHistory.error ? userErrorMessage(toggleHistory.error, failureAction) : null;
   const submitSlug = (event: FormEvent) => {
     event.preventDefault();
     if (!onSaveSlug || !slugChanged) return;
@@ -477,6 +526,61 @@ export function SharePublicSection({
             </form>
           )}
           {slugError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{slugError}</p>}
+          {!restricted && onTogglePublicHistory && (
+            <div className="flex flex-col gap-2 pt-1">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2 text-[13px]">
+                  <History className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="min-w-0 truncate text-foreground">Show version history publicly</span>
+                </div>
+                <Switch
+                  label="Show version history publicly"
+                  checked={publicHistoryEnabled}
+                  disabled={toggleHistory.isPending}
+                  onChange={(next) => {
+                    if (toggleHistory.isError) toggleHistory.reset();
+                    if (next) {
+                      setConfirmingHistory(true);
+                    } else {
+                      setConfirmingHistory(false);
+                      toggleHistory.mutate(false);
+                    }
+                  }}
+                />
+              </div>
+              {confirmingHistory && !publicHistoryEnabled && (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm public version history"
+                  data-testid="public-history-confirm"
+                  className="flex flex-col gap-2 rounded-lg border border-border/80 bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] p-3 text-[12px]"
+                >
+                  <p className={cn("leading-relaxed", statusInkClass("attention"))}>
+                    Older versions may contain text you later edited or removed, and copies saved by readers cannot be recalled even if you turn this off later.
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <DialogButton
+                      type="button"
+                      disabled={toggleHistory.isPending}
+                      onClick={() => setConfirmingHistory(false)}
+                      className="h-7 min-w-0 px-2.5 text-[12px]"
+                    >
+                      Cancel
+                    </DialogButton>
+                    <DialogButton
+                      type="button"
+                      busy={toggleHistory.isPending}
+                      onClick={() => toggleHistory.mutate(true)}
+                      className="h-7 min-w-0 px-2.5 text-[12px]"
+                    >
+                      Make history public
+                    </DialogButton>
+                  </div>
+                </div>
+              )}
+              {historyError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{historyError}</p>}
+            </div>
+          )}
           <p role="note" data-testid="page-share-public-warning" className={cn(NOTE, statusInkClass("attention"))}>
             {warningText}
           </p>
