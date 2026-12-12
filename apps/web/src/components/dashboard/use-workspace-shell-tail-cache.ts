@@ -95,7 +95,7 @@ export function useWorkspaceShellTailCache(deps: {
   relayPushConnectedRef: React.MutableRefObject<boolean>;
   relaySocketRef: React.MutableRefObject<SocketTransport | null>;
   setLoadingHistory: (value: boolean) => void;
-  clearChannelHistory: (channelId?: string) => void;
+  invalidateStaleChannelHistory: (channelId: string) => void;
   syncChannelSummaryFromHistory: (channelId: string, messages: ChannelMessage[]) => void;
   onRemoteHistoryMessages?: (
     channelId: string,
@@ -122,7 +122,7 @@ export function useWorkspaceShellTailCache(deps: {
     relayPushConnectedRef,
     relaySocketRef,
     setLoadingHistory,
-    clearChannelHistory,
+    invalidateStaleChannelHistory,
     syncChannelSummaryFromHistory,
     onRemoteHistoryMessages,
     onRemoteChannelDeleted,
@@ -568,7 +568,7 @@ export function useWorkspaceShellTailCache(deps: {
         revision !== undefined &&
         revision !== stamp.appliedContentRevision
       ) {
-        clearChannelHistory(channelId);
+        invalidateStaleChannelHistory(channelId);
       }
     }
     let hydrated = false;
@@ -643,7 +643,7 @@ export function useWorkspaceShellTailCache(deps: {
   }, [
     channels,
     channelsRef,
-    clearChannelHistory,
+    invalidateStaleChannelHistory,
     historyBook,
     historyChannelIdRef,
     productTailCacheAdmissionInput,

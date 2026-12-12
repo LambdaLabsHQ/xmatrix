@@ -398,7 +398,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
-        [channelId, queryScopeHead, options.limit, options.before ?? null,
+        [channelId, queryScopeHead, contentRevision, options.limit, options.before ?? null,
           options.beforeSequence ?? null, options.afterSequence ?? null,
           options.beforePosition ?? null, options.beforeMessageId ?? null],
       ),
@@ -830,24 +830,91 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     handleDesktopSidebarResizeKey,
   } = useDesktopSidebarLayout();
 
+  const openChannelRevalidation = useMemo(() => {
+    const listeners = new Set<(channelId: string) => void>();
+    return {
+      request(channelId: string) {
+        for (const listener of listeners) listener(channelId);
+      },
+      subscribe(listener: (channelId: string) => void) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    };
+  }, []);
+
   const clearChannelHistory = useCallback((channelId?: string): void => {
     if (channelId === undefined) {
       historyBook.delete();
       tailContiguity.forget();
       authoritativeHistoryHeadRef.current.clear();
       olderHistoryPrefetcher.invalidateAll();
+      void queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: authenticatedUserId || "anonymous" },
+          "message-history",
+          [],
+        ),
+      });
     } else {
       historyBook.delete(channelId);
       tailContiguity.forget(channelId);
       authoritativeHistoryHeadRef.current.delete(channelId);
       olderHistoryPrefetcher.invalidateChannel(channelId);
+      void queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: authenticatedUserId || "anonymous" },
+          "message-history",
+          [channelId],
+        ),
+      });
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyBook]);
+  }, [authenticatedUserId, historyBook, queryClient]);
+
+  const invalidateStaleChannelHistory = useCallback((
+    channelId: string,
+    options?: { readonly removeMessageId?: string },
+  ): void => {
+    if (selectedChannelIdRef.current !== channelId || !historyBook.has(channelId)) {
+      clearChannelHistory(channelId);
+      return;
+    }
+    // Keep the open conversation's painted rows on screen while an authoritative
+    // window rebuilds in place, instead of deleting `historyBook` and flashing
+    // an empty timeline / "No messages yet." between invalidation and HTTP reply.
+    tailContiguity.forget(channelId);
+    authoritativeHistoryHeadRef.current.delete(channelId);
+    olderHistoryPrefetcher.invalidateChannel(channelId);
+    purgeProductTailCacheChannel(channelId);
+    clearChannelContentRevision(channelId);
+    void queryClient.invalidateQueries({
+      queryKey: xmatrixQueryKeys.domain(
+        { userId: authenticatedUserId || "anonymous" },
+        "message-history",
+        [channelId],
+      ),
+    });
+    if (options?.removeMessageId) {
+      const held = historyBook.get(channelId);
+      if (held) {
+        const remaining = held.messages.filter((entry) => entry.messageId !== options.removeMessageId);
+        if (remaining.length !== held.messages.length && (remaining.length > 0 || !held.hasOlderMessages)) {
+          historyBook.set(channelId, remaining, held.hasOlderMessages, undefined, {
+            olderPositionCursor: "preserve",
+          });
+        }
+      }
+    }
+    openChannelRevalidation.request(channelId);
+    // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
+    // cache hook below (same stable closure pattern as `clearChannelHistory`).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticatedUserId, clearChannelHistory, historyBook, openChannelRevalidation, queryClient]);
 
   const syncChannelSummaryFromHistory = useCallback((channelId: string, messages: ChannelMessage[]) => {
     const messageCount = historyMessageCountEstimate(messages);
@@ -920,7 +987,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef,
     historyChannelIdRef,
     relayPushConnectedRef, relaySocketRef, setLoadingHistory,
-    clearChannelHistory, syncChannelSummaryFromHistory,
+    invalidateStaleChannelHistory, syncChannelSummaryFromHistory,
     onRemoteHistoryMessages: (channelId, messages, hasOlderMessages, clientMessageId) =>
       applyRemoteHistoryRef.current?.(channelId, messages, hasOlderMessages, clientMessageId),
     onRemoteChannelDeleted: (channelId) => applyRemoteDeleteRef.current?.(channelId),
@@ -1441,7 +1508,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => startHumanRelay({
     productTailCacheGapRef, productTailCacheHydratedStampsRef, channelLive,
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
-    invalidateAgentTraceChannels, clearChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
+    invalidateAgentTraceChannels, clearChannelHistory, invalidateStaleChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
     humanHistoryFallback, setAgentTraceReplicas, agentTraceTargetRef, cancelAgentTraceHistoryBootstrap,
     setAgentTraceHistoryPanelState, setAgentTraceHistoryBootstrapRevision, setConnectedSocket,
     tailContiguity, reconcileInstances, reconcileUnconfirmedOnReconnectRef, selectedChannelIdRef,
@@ -1464,6 +1531,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     cancelAgentTraceHistoryBootstrap,
     composerDraftAtom,
     clearChannelHistory,
+    invalidateStaleChannelHistory,
     invalidateAgentTraceChannels,
     forgetDeletedChannel,
     commitChannelHistory,
@@ -1757,7 +1825,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef, queueChannelTimelineScroll, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, relaySocketLive, viewRef, productTailCacheGapRef, historyPreloadRef,
     historyPreloadKey, historyTailContiguous, beginHistoryTailRead, fetchChannelHistoryQuery,
-    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, getAuthoritativeHistoryHead,
+    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow,
+    subscribeAuthoritativeRefresh: openChannelRevalidation.subscribe,
+    getAuthoritativeHistoryHead,
     productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
     preloadChannelHistory, queryClient, userId: authenticatedUserId,
   }), [
@@ -1765,6 +1835,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     adoptIncrementalHistory,
     applyChannelHistory,
     replaceChannelHistoryWindow,
+    openChannelRevalidation,
     getAuthoritativeHistoryHead,
     beginHistoryTailRead,
     queueChannelTimelineScroll,
