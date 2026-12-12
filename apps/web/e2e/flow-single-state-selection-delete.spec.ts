@@ -23,13 +23,11 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
     historyHeadSequence: messages.length,
     updatedAt: E2E_NOW,
   };
-  await routeHumanSocket(page, (frame, reply) => {
-    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
-  });
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [channel],
   });
+  await routeHumanSocket(page);
   await fixtureJson(page, "flow-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages,
     hasMore: false,
@@ -97,6 +95,39 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
   await expect(page.locator(`[data-live-block-id="${String(messages[0]!.messageId)}"]`)).toBeVisible();
 }
 
+async function dragSelectSnippet(page: Page, selector: string, needle: string) {
+  const coords = await page.evaluate(({ sel, text }) => {
+    const root = document.querySelector(sel);
+    if (!root) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const value = node.textContent ?? "";
+      const idx = value.indexOf(text);
+      if (idx < 0) continue;
+      const startRange = document.createRange();
+      startRange.setStart(node, idx);
+      startRange.setEnd(node, idx + 1);
+      const endRange = document.createRange();
+      endRange.setStart(node, idx + text.length - 1);
+      endRange.setEnd(node, idx + text.length);
+      const s = startRange.getBoundingClientRect();
+      const e = endRange.getBoundingClientRect();
+      return {
+        startX: s.left + 1,
+        startY: s.top + s.height / 2,
+        endX: e.right,
+        endY: e.top + e.height / 2,
+      };
+    }
+    return null;
+  }, { sel: selector, text: needle });
+  expect(coords).not.toBeNull();
+  await page.mouse.move(coords!.startX, coords!.startY);
+  await page.mouse.down();
+  await page.mouse.move(coords!.endX, coords!.endY, { steps: 6 });
+  await page.mouse.up();
+}
+
 test.describe("Single-state Flow & Memory live blocks — drag-select delete without mode switching", () => {
   test("single-block drag-select + Backspace deletes immediately without any prior click to enter edit mode", async ({ page }) => {
     const messages = [
@@ -117,36 +148,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(editor).not.toBeFocused();
 
     // Drag-select "remove-this " directly on the freshly opened Flow (no prior click).
-    const coords = await page.evaluate(() => {
-      const root = document.querySelector('[id="message:single-1"] [data-live-block-editor="edit"]')!;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const text = node.textContent ?? "";
-        const idx = text.indexOf("remove-this ");
-        if (idx < 0) continue;
-        const rStart = document.createRange();
-        rStart.setStart(node, idx);
-        rStart.setEnd(node, idx + 1);
-        const rEnd = document.createRange();
-        rEnd.setStart(node, idx + "remove-this ".length - 1);
-        rEnd.setEnd(node, idx + "remove-this ".length);
-        const s = rStart.getBoundingClientRect();
-        const e = rEnd.getBoundingClientRect();
-        return {
-          startX: s.left + 1,
-          startY: s.top + s.height / 2,
-          endX: e.right,
-          endY: e.top + e.height / 2,
-        };
-      }
-      return null;
-    });
-    expect(coords).not.toBeNull();
-
-    await page.mouse.move(coords!.startX, coords!.startY);
-    await page.mouse.down();
-    await page.mouse.move(coords!.endX, coords!.endY, { steps: 6 });
-    await page.mouse.up();
+    await dragSelectSnippet(page, '[id="message:single-1"] [data-live-block-editor="edit"]', "remove-this ");
 
     await page.keyboard.press("Backspace");
     await expect(editor).toHaveText("Alpha Omega");
@@ -250,36 +252,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(memEditor).toBeVisible();
     await expect(memEditor).toContainText("Keep prefix delete-me keep suffix.");
 
-    const coords = await page.evaluate(() => {
-      const root = document.querySelector('[data-testid="memory-live-window-editor"] [data-live-block-editor="edit"]')!;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const text = node.textContent ?? "";
-        const idx = text.indexOf("delete-me ");
-        if (idx < 0) continue;
-        const rStart = document.createRange();
-        rStart.setStart(node, idx);
-        rStart.setEnd(node, idx + 1);
-        const rEnd = document.createRange();
-        rEnd.setStart(node, idx + "delete-me ".length - 1);
-        rEnd.setEnd(node, idx + "delete-me ".length);
-        const s = rStart.getBoundingClientRect();
-        const e = rEnd.getBoundingClientRect();
-        return {
-          startX: s.left + 1,
-          startY: s.top + s.height / 2,
-          endX: e.right,
-          endY: e.top + e.height / 2,
-        };
-      }
-      return null;
-    });
-    expect(coords).not.toBeNull();
-
-    await page.mouse.move(coords!.startX, coords!.startY);
-    await page.mouse.down();
-    await page.mouse.move(coords!.endX, coords!.endY, { steps: 6 });
-    await page.mouse.up();
+    await dragSelectSnippet(page, '[data-testid="memory-live-window-editor"] [data-live-block-editor="edit"]', "delete-me ");
 
     await page.keyboard.press("Backspace");
     await expect(memEditor).toContainText("Keep prefix keep suffix.");

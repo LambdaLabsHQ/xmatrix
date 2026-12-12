@@ -810,7 +810,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     anchorRowId?: string;
     initialHeightAboveAnchor: number | null;
     appliedOverflowScrollTop: number;
-  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null, appliedOverflowScrollTop: 0 });
+    pendingSpacerShrinkForEcho: number;
+  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null, appliedOverflowScrollTop: 0, pendingSpacerShrinkForEcho: 0 });
   const underfilledTopSpacerPx = underfilledTopSpacer.channelId === channel?.id ? underfilledTopSpacer.px : 0;
   const cancelAutoFillPin = useCallback(() => {
     // Kept as a no-op hook: autoFill now prepends strictly via top-spacer + readingAnchor conservation.
@@ -1366,6 +1367,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       anchorRowId: undefined,
       initialHeightAboveAnchor: null,
       appliedOverflowScrollTop: 0,
+      pendingSpacerShrinkForEcho: 0,
     };
     setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
     clearPointerDownEditIntent();
@@ -1408,6 +1410,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         anchorRowId: undefined,
         initialHeightAboveAnchor: null,
         appliedOverflowScrollTop: 0,
+        pendingSpacerShrinkForEcho: 0,
       };
     }
     const current = topSpacerTrackerRef.current;
@@ -1450,6 +1453,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         anchorRowId: anchorDomId,
         initialHeightAboveAnchor,
         appliedOverflowScrollTop: 0,
+        pendingSpacerShrinkForEcho: 0,
       };
       if (plan.topSpacerAfterPx > 0) {
         setUnderfilledTopSpacer((prev) => (
@@ -1492,6 +1496,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       && Math.abs(overflowScrollTopDelta) < 0.1
     ) {
       return;
+    }
+    const absorbedSpacerShrinkPx = Math.max(0, renderedSpacerPx - nextSpacerPx);
+    if (absorbedSpacerShrinkPx >= 0.5) {
+      current.pendingSpacerShrinkForEcho += absorbedSpacerShrinkPx;
     }
     current.px = nextSpacerPx;
     if (spacerEl) {
@@ -1754,8 +1762,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       armPrependSettle();
     }
     if (willPrependAnchor) {
+      const spacerShrinkForEcho = topSpacerTrackerRef.current.pendingSpacerShrinkForEcho;
+      topSpacerTrackerRef.current.pendingSpacerShrinkForEcho = 0;
       readingAnchor.apply(rows, {
-        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx,
+        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx + spacerShrinkForEcho,
         resolveRowId: (rowId) => {
           if (!rowId.startsWith("message:")) return rowId;
           if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;

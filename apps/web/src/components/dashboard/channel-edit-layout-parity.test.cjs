@@ -771,7 +771,9 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     + "\n"
     + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
   const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
-  const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx")
+    + "\n"
+    + readFile("apps/web/src/components/dashboard/use-live-block-reference-targets.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
   const mediaPlayerSrc = readFile("apps/web/src/components/dashboard/media-player.tsx");
   const domHelpersSrc = readFile("apps/web/src/components/dashboard/live-block-dom-helpers.ts");

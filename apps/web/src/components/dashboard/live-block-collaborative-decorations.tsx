@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Plugin, PluginKey, Selection } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import type { Awareness } from "y-protocols/awareness";
 import { PageCollaborativeCursor, type CollaborativeCursorNodeOptions } from "@/components/pages/collaborative-cursor";
 import {
   COEDIT_TRACE_ALPHA,
@@ -36,15 +37,16 @@ export class LiveBlockCollaborativeCursorRegistry {
   private readonly hosts = new Map<string, HTMLSpanElement>();
   private readonly slots = new Map<string, CollaborativeCursorPortalSlot>();
   private readonly listeners = new Set<() => void>();
-  private version = 0;
+  private cachedSnapshot: readonly CollaborativeCursorPortalSlot[] = [];
 
   ensureHost(key: string, options: CollaborativeCursorNodeOptions): HTMLSpanElement {
     let host = this.hosts.get(key);
     if (!host) {
       host = document.createElement("span");
-      host.className = "inline-flex items-baseline align-baseline";
       host.setAttribute("contenteditable", "false");
-      host.dataset.liveBlockCollabCursor = key;
+      host.dataset.workingCursorCaret = "true";
+      host.dataset.inlineCaretFlag = "true";
+      if (options.actorKey) host.dataset.cursorActorKey = options.actorKey;
       this.hosts.set(key, host);
     }
     this.slots.set(key, { key, host, options });
@@ -58,20 +60,20 @@ export class LiveBlockCollaborativeCursorRegistry {
     for (const key of Array.from(this.hosts.keys())) {
       if (!activeKeys.has(key)) this.hosts.delete(key);
     }
-    this.version += 1;
+    const next = Array.from(this.slots.values());
+    if (next.length === 0 && this.cachedSnapshot.length === 0) return;
+    this.cachedSnapshot = next;
     for (const listener of this.listeners) listener();
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
-  }
+  };
 
-  snapshot(): { readonly version: number; readonly slots: readonly CollaborativeCursorPortalSlot[] } {
-    return { version: this.version, slots: Array.from(this.slots.values()) };
-  }
+  snapshot = (): readonly CollaborativeCursorPortalSlot[] => this.cachedSnapshot;
 }
 
 export function LiveBlockCollaborativeCursorPortals({
@@ -79,25 +81,35 @@ export function LiveBlockCollaborativeCursorPortals({
 }: {
   readonly registry: LiveBlockCollaborativeCursorRegistry;
 }) {
-  const [snap, setSnap] = useState(() => registry.snapshot());
-  useEffect(() => {
-    setSnap(registry.snapshot());
-    return registry.subscribe(() => setSnap(registry.snapshot()));
-  }, [registry]);
-  if (snap.slots.length === 0) return null;
+  const slots = useSyncExternalStore(registry.subscribe, registry.snapshot, registry.snapshot);
+  if (slots.length === 0) return null;
   return (
     <>
-      {snap.slots.map((slot) =>
-        createPortal(<PageCollaborativeCursor {...slot.options} />, slot.host, slot.key),
+      {slots.map((slot) =>
+        createPortal(<PageCollaborativeCursor {...slot.options} portalHost={slot.host} />, slot.host, slot.key),
       )}
     </>
   );
+}
+
+function activeYjsOverlayActorKeys(awareness: Awareness | null | undefined): Set<string> {
+  const keys = new Set<string>();
+  if (!awareness) return keys;
+  for (const [clientId, state] of awareness.getStates()) {
+    if (clientId === awareness.clientID) continue;
+    const user = (state as { user?: { kind?: string; id?: string } } | undefined)?.user;
+    if (!user?.id) continue;
+    const kind = user.kind === "agent" ? "agent" : "user";
+    keys.add(`${kind}:${user.id}`);
+  }
+  return keys;
 }
 
 function buildOverlayDecorations(
   state: import("prosemirror-state").EditorState,
   config: LiveBlockCollaborativeOverlayConfig | undefined,
   registry: LiveBlockCollaborativeCursorRegistry,
+  awareness?: Awareness | null,
 ): DecorationSet {
   const activeKeys = new Set<string>();
   const hasCursor = Boolean(config?.cursor);
@@ -142,53 +154,77 @@ function buildOverlayDecorations(
     const style = sel.kind === "coedit"
       ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(sel.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
       : `background-color: ${bg}; border-radius: 2px;${sel.fading ? " opacity: 0.35; transition: opacity 650ms ease-out;" : ""}`;
-    decos.push(Decoration.inline(pmFrom, pmTo, { style, "data-collaborative-selection": "true" }));
+    const attrs: Record<string, string> = { style, "data-collaborative-selection": "true" };
+    if (sel.kind === "reading") attrs["data-reading-selection"] = "true";
+    if (sel.kind === "coedit") attrs["data-coedit-selection"] = "true";
+    decos.push(Decoration.inline(pmFrom, pmTo, attrs));
   }
 
   if (config?.cursor) {
     const cursor = config.cursor;
+    const yjsActorKeys = activeYjsOverlayActorKeys(awareness);
     const endPos = Selection.atEnd(state.doc).to;
-    const cursorOffset = typeof cursor.editEndOffset === "number"
-      ? Math.max(0, Math.min(cursor.editEndOffset, markdown.length))
-      : markdown.length;
-    const pmPos = cursorOffset >= markdown.length
-      ? endPos
-      : proseMirrorPosOfMarkdownOffset(state.doc, cursorOffset, markdown);
-    const primaryKey = cursor.actorKey ?? `${cursor.actorKind}:${cursor.label ?? "primary"}`;
-    activeKeys.add(primaryKey);
-    const primaryOptions: CollaborativeCursorNodeOptions = {
-      actorKey: cursor.actorKey,
-      blockId: cursor.blockId,
-      textOffset: cursorOffset,
-      streaming: cursor.streaming,
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      statusText: cursor.statusText,
-      face: cursor.face,
-      liveInstanceId: cursor.liveInstanceId,
-      live: cursor.live,
-      parked: cursor.parked,
-      typing: cursor.typing,
-      statusAriaLabel: cursor.statusAriaLabel,
-      onFlagClick: cursor.onFlagClick,
+    const resolveOffset = (entry: {
+      readonly editEndOffset?: number;
+      readonly selectionStart?: number;
+      readonly selectionEnd?: number;
+    }): number => {
+      if (typeof entry.editEndOffset === "number") {
+        return Math.max(0, Math.min(entry.editEndOffset, markdown.length));
+      }
+      if (typeof entry.selectionEnd === "number") {
+        return Math.max(0, Math.min(entry.selectionEnd, markdown.length));
+      }
+      if (typeof entry.selectionStart === "number") {
+        return Math.max(0, Math.min(entry.selectionStart, markdown.length));
+      }
+      return markdown.length;
     };
-    const primaryHost = registry.ensureHost(primaryKey, primaryOptions);
-    decos.push(
-      Decoration.widget(pmPos, () => primaryHost, {
-        key: `collab-cursor:${primaryKey}`,
-        side: 1,
-        ignoreSelection: true,
-      }),
-    );
+    const resolvePmPos = (offset: number): number =>
+      offset >= markdown.length ? endPos : proseMirrorPosOfMarkdownOffset(state.doc, offset, markdown);
+
+    const primaryKey = cursor.actorKey ?? `${cursor.actorKind}:${cursor.label ?? "primary"}`;
+    if (!yjsActorKeys.has(primaryKey)) {
+      const cursorOffset = resolveOffset(cursor);
+      const pmPos = resolvePmPos(cursorOffset);
+      activeKeys.add(primaryKey);
+      const primaryOptions: CollaborativeCursorNodeOptions = {
+        actorKey: cursor.actorKey,
+        blockId: cursor.blockId,
+        textOffset: cursorOffset,
+        streaming: cursor.streaming,
+        color: cursor.color,
+        actorKind: cursor.actorKind,
+        label: cursor.label,
+        statusText: cursor.statusText,
+        face: cursor.face,
+        liveInstanceId: cursor.liveInstanceId,
+        live: cursor.live,
+        parked: cursor.parked,
+        typing: cursor.typing,
+        statusAriaLabel: cursor.statusAriaLabel,
+        onFlagClick: cursor.onFlagClick,
+      };
+      const primaryHost = registry.ensureHost(primaryKey, primaryOptions);
+      decos.push(
+        Decoration.widget(pmPos, () => primaryHost, {
+          key: `collab-cursor:${primaryKey}`,
+          side: 1,
+          ignoreSelection: true,
+        }),
+      );
+    }
 
     for (let i = 0; i < (cursor.extraCursors?.length ?? 0); i += 1) {
       const extra = cursor.extraCursors![i]!;
       const extraKey = extra.actorKey ?? `extra:${i}:${extra.label ?? ""}`;
+      if (yjsActorKeys.has(extraKey)) continue;
+      const extraOffset = resolveOffset(extra);
+      const extraPos = resolvePmPos(extraOffset);
       activeKeys.add(extraKey);
-      const extraHost = registry.ensureHost(extraKey, extra);
+      const extraHost = registry.ensureHost(extraKey, { ...extra, textOffset: extraOffset });
       decos.push(
-        Decoration.widget(endPos, () => extraHost, {
+        Decoration.widget(extraPos, () => extraHost, {
           key: `collab-cursor:${extraKey}`,
           side: 1,
           ignoreSelection: true,
@@ -204,6 +240,7 @@ function buildOverlayDecorations(
 export function createLiveBlockCollaborativeOverlayPlugin(
   getInitialConfig: () => LiveBlockCollaborativeOverlayConfig | undefined,
   registry: LiveBlockCollaborativeCursorRegistry,
+  getYjsAwareness?: () => Awareness | null | undefined,
 ): Plugin<LiveBlockCollaborativeOverlayConfig> {
   return new Plugin<LiveBlockCollaborativeOverlayConfig>({
     key: liveBlockCollaborativeOverlayKey,
@@ -219,7 +256,7 @@ export function createLiveBlockCollaborativeOverlayPlugin(
     props: {
       decorations(state) {
         const config = liveBlockCollaborativeOverlayKey.getState(state);
-        return buildOverlayDecorations(state, config, registry);
+        return buildOverlayDecorations(state, config, registry, getYjsAwareness?.());
       },
     },
   });

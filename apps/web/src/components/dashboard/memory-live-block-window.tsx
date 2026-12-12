@@ -950,15 +950,16 @@ export function MemoryLiveBlockWindow({
               type="button"
               data-testid="memory-live-window-collapse"
               aria-expanded={!collapsed}
-              aria-hidden={editing || undefined}
-              tabIndex={editing ? -1 : undefined}
               aria-label={collapsed ? "Expand Memory slice" : "Collapse Memory slice"}
               title={collapsed ? "Expand Memory slice" : "Collapse Memory slice"}
               onClick={() => {
-                if (editing) return;
-                setCollapsed((was) => !was);
+                setCollapsed((was) => {
+                  const next = !was;
+                  if (next) setEditing(false);
+                  return next;
+                });
               }}
-              className={cn(iconButtonClass, editing && "invisible pointer-events-none")}
+              className={iconButtonClass}
             >
               <ChevronDown
                 aria-hidden="true"

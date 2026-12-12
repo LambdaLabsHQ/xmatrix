@@ -347,17 +347,21 @@ function attachedFor(assignment: BlockCursorAssignment | undefined) {
 }
 
 function RowLiveBlockEditorWithCursors(
-  props: Omit<ComponentProps<typeof LiveBlockEditorWithCompose>, "externalCursors"> & {
-    readonly suppressExternalCursors?: boolean;
+  props: Omit<ComponentProps<typeof LiveBlockEditorWithCompose>, "collaborativeCursor" | "externalCursors"> & {
+    readonly cursorInput: RowProseInput;
   },
 ) {
-  const { suppressExternalCursors, ...editorProps } = props;
-  const assignment = suppressExternalCursors ? undefined : use(RowCursorContext);
-  const externalCursors = useMemo(() => {
-    const list = attachedFor(assignment);
-    return list.length > 0 ? list : undefined;
-  }, [assignment]);
-  return <LiveBlockEditorWithCompose {...editorProps} externalCursors={externalCursors} />;
+  const { cursorInput, ...editorProps } = props;
+  const assignment = use(RowCursorContext);
+  const baseline = useRef<{ active: boolean; body: string } | null>(null);
+  const resolved = useMemo(
+    () => resolveRowCollaborativeCursor(cursorInput, assignment, baseline.current, true),
+    [cursorInput, assignment],
+  );
+  useLayoutEffect(() => {
+    baseline.current = resolved.baseline;
+  }, [resolved]);
+  return <LiveBlockEditorWithCompose {...editorProps} collaborativeCursor={resolved.collaborativeCursor} />;
 }
 
 type RowProseInput = {
@@ -402,13 +406,18 @@ function usePreparedRowProse(input: RowProseInput | undefined) {
   return result?.body;
 }
 
-function prepareRowProse(
+function resolveRowCollaborativeCursor(
   input: RowProseInput,
   assignment: BlockCursorAssignment | undefined,
   previous: { active: boolean; body: string } | null,
-) {
+  includeInEditingSurface = false,
+): {
+  readonly baseline: { active: boolean; body: string };
+  readonly collaborativeCursor: RichMessageCollaborativeCursor | undefined;
+} {
   const { message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
     stableReadingFocus, readingFocusSpan, onCursorFlagClick, streamActive, advancing } = input;
+  const suppressedByEditing = editing && !includeInEditingSurface;
   const workingCursor = assignment?.primaryWorkingCursor;
   const extraActiveCursors = assignment?.extraActiveCursors;
   const parkedCursors = assignment?.parkedCursors;
@@ -424,7 +433,7 @@ function prepareRowProse(
     readonly selectionStart?: number;
     readonly selectionEnd?: number;
   } | undefined {
-    if (recalled || editing || hasCardBody) return undefined;
+    if (recalled || suppressedByEditing || hasCardBody) return undefined;
     if (remoteEditDraft) {
       const d = remoteEditDraft.draft;
       const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
@@ -484,7 +493,7 @@ function prepareRowProse(
     : undefined;
 
   function resolveCollaborativeCursor(): RichMessageCollaborativeCursor | undefined {
-    if (recalled || editing || hasCardBody) return undefined;
+    if (recalled || suppressedByEditing || hasCardBody) return undefined;
     const cursorBlockId = message.messageId ?? message.id;
     const charOffsetsOf = (cursor: InlineRowCursorDescriptor) => {
       if (typeof cursor.charOffset !== "number") return {};
@@ -638,7 +647,19 @@ function prepareRowProse(
 
   return {
     baseline,
-    body: prepareRichMessageContent({ ...input.content, collaborativeCursor: resolveCollaborativeCursor() }),
+    collaborativeCursor: resolveCollaborativeCursor(),
+  };
+}
+
+function prepareRowProse(
+  input: RowProseInput,
+  assignment: BlockCursorAssignment | undefined,
+  previous: { active: boolean; body: string } | null,
+) {
+  const { baseline, collaborativeCursor } = resolveRowCollaborativeCursor(input, assignment, previous, false);
+  return {
+    baseline,
+    body: prepareRichMessageContent({ ...input.content, collaborativeCursor }),
   };
 }
 
@@ -1707,24 +1728,7 @@ export const MessageRow = memo(function MessageRow({
     <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} onOpenInternalAppLink={onOpenInternalAppLink}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
   ) : undefined, [connectorResults, onOpenInternalAppLink, channel, token]);
-  const remoteEditCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
-    if (recalled || hasCardBody || !remoteEditDraft) return undefined;
-    const d = remoteEditDraft.draft;
-    const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
-    return {
-      actorKey: `user:${d.actor.id}`,
-      blockId: message.messageId ?? message.id,
-      color: remoteEditDraft.color,
-      actorKind: "user",
-      label: remoteEditDraft.label,
-      statusText: "正在改",
-      face: remoteEditDraft.face,
-      live: true,
-      ...(typeof d.caretOffset === "number" ? { editStartOffset: d.caretOffset, editEndOffset: d.caretOffset } : {}),
-      ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
-    };
-  }, [hasCardBody, message.id, message.messageId, recalled, remoteEditDraft]);
-  const stableReadingFocus = recalled || editing || hasCardBody || writing ? undefined : readingFocus;
+  const stableReadingFocus = recalled || (editing && !isAlwaysLiveSurface) || hasCardBody || writing ? undefined : readingFocus;
   const readingFocusSpan = useMemo(() => {
     if (!stableReadingFocus) return undefined;
     const explicit = typeof stableReadingFocus.selectionStart === "number"
@@ -1739,7 +1743,7 @@ export const MessageRow = memo(function MessageRow({
   const activeReadingSelection = useTransientReadingSelection(stableReadingFocus, readingFocusSpan);
   const coEditTraceEnabled = Boolean(
     !recalled
-    && !editing
+    && (!editing || isAlwaysLiveSurface)
     && !hasCardBody
     && !writing
     && coEditEditorColor
@@ -2202,7 +2206,7 @@ export const MessageRow = memo(function MessageRow({
           onCopy={() => void copyMessage()}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
-          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
+          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && (!editing || isAlwaysLiveSurface) ? requestEdit : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined}
           proofLabel={proofSummary?.compactLabel}
           proofOpen={proofOpen}
@@ -2262,17 +2266,9 @@ export const MessageRow = memo(function MessageRow({
                   : undefined
               }
               onOpenInternalAppLink={onOpenInternalAppLink}
-              collaborativeCursor={remoteEditCursor}
+              cursorInput={prose}
               collaborativeSelections={liveCollaborativeSelections}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
-              suppressExternalCursors={hasCardBody}
-              onExternalCursorClick={onCursorFlagClick
-                ? (cursor, event) =>
-                    onCursorFlagClick(
-                      toCursorFlagActor(cursor),
-                      event as unknown as ReactMouseEvent<HTMLButtonElement>,
-                    )
-                : undefined}
               commentAnchors={openReductionAnchors}
               renderCommentSlot={renderInlineCommentSlot}
               onStartComment={

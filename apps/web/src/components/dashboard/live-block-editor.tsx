@@ -11,7 +11,6 @@ import {
   liveMediaCanRevokeLocalUrl,
   liveMediaShouldClearEditorBuffer,
   selectionToolbarCapabilities,
-  trailingAsciiSpaces,
 } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
@@ -232,8 +231,11 @@ import {
 import { registerLiveBlockEditorView } from "./live-block-view-registry";
 import {
   BlockHistory,
+  buildInitialDoc,
   detectLiveMediaKind,
   isAtVisualBoundary,
+  isInsideCompletionSurface,
+  mediaPortalTargetKey,
   resolveInitialSelection,
   sameStringSet,
   uploadProgressLabel,
@@ -541,38 +543,6 @@ function buildDraftPayload(
     ...(active ? { selectionStart, selectionEnd } : {}),
     active,
   };
-}
-
-function buildInitialDoc(initialBody: string): DocNode {
-  const doc = markdownToPageDoc(initialBody);
-  if (initialBody.endsWith("\n\n") && doc.lastChild && doc.lastChild.content.size > 0) {
-    const state = EditorState.create({ schema: pageSchema, doc });
-    return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
-  }
-  const trailingSpaces = trailingAsciiSpaces(initialBody);
-  if (!trailingSpaces) return doc;
-  const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
-  if (plain.endsWith(trailingSpaces)) return doc;
-  const endPos = Selection.atEnd(doc).to;
-  const $end = doc.resolve(endPos);
-  if (!$end.parent.isTextblock) return doc;
-  const state = EditorState.create({ schema: pageSchema, doc });
-  return state.apply(state.tr.insertText(trailingSpaces, endPos)).doc;
-}
-
-function isInsideCompletionSurface(node: Node | null): boolean {
-  if (!(node instanceof Element)) return false;
-  return Boolean(
-    node.closest(
-      ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [data-testid='message-selection-menu'], [data-details-drawer], [data-rail-agent-popover], [aria-label='Channel details'], [role='listbox'], [role='menu']",
-    ),
-  );
-}
-
-function mediaPortalTargetKey(target: LiveBlockMediaPortalTarget): string {
-  return target.kind === "attachment"
-    ? `attachment:${target.refId}`
-    : `markdown_image:${target.src}\u0000${target.alt}`;
 }
 
 // Prose typography (`h1..h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `a`, `s`, `hr`, inline `code`, `table`/`th`/`td`,
@@ -1656,6 +1626,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     let detachCrdtIfIdle: () => void = () => {};
     let ensureCrdtSession: () => void = () => {};
+    let pointerDownActive = false;
+    let pendingUnfocusedCellClick: { readonly left: number; readonly top: number; readonly cell: HTMLElement } | null = null;
 
     const settlePersistentIdle = (blurView = false) => {
       clearTimers();
@@ -2352,6 +2324,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       if (hasUserDocChange && currentMarkdown().trim() !== baselineMarkdown.trim()) {
         commitIfDirty("shortcut", true);
+        if (propsRef.current.persistent && !view.isDestroyed) {
+          view.dom.blur();
+        }
         return;
       }
       dismissAndClose();
@@ -2854,7 +2829,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             : null))
         : null;
       const invocationScopeKey = effectiveScope
-        ? `${effectiveScope.launches?.length ?? 0}:${effectiveScope.rejections?.length ?? 0}:${effectiveScope.continuations?.length ?? 0}:${effectiveScope.stops?.length ?? 0}:${effectiveScope.controls?.length ?? 0}:${effectiveScope.notices?.length ?? 0}:${effectiveScope.launchStatusUnavailable ? 1 : 0}:${editable ? 1 : 0}`
+        ? `${effectiveScope.sequence ?? 0}:${effectiveScope.launches?.length ?? 0}:${effectiveScope.rejections?.length ?? 0}:${effectiveScope.continuations?.length ?? 0}:${effectiveScope.stops?.length ?? 0}:${effectiveScope.controls?.length ?? 0}:${effectiveScope.notices?.length ?? 0}:${effectiveScope.interrupts?.length ?? 0}:${effectiveScope.launchStatusUnavailable ? 1 : 0}:${editable ? 1 : 0}`
         : "";
       if (
         !decoBaseCache
@@ -2874,6 +2849,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               text: docText,
               posOf,
               scope: effectiveScope,
+              mentionIndex: inputs.mentionIndex,
               editingCommands: commands.inline,
               selection: { from: -1, to: -1 },
               editable: false,
@@ -2984,6 +2960,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         text,
         posOf: (offset) => proseMirrorPosOfMarkdownOffset(view.state.doc, offset, text),
         scope: scopeNow,
+        mentionIndex: decorationInputsRef.current.mentionIndex,
         editingCommands: commandStateOf(view.state).inline,
         selection: view.state.selection,
         editable: true,
@@ -3129,6 +3106,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               selections: propsRef.current.collaborativeSelections,
             }),
             collabCursorRegistry,
+            () => crdtSession?.awareness,
           ),
           externalWorkingCursorsPlugin({
             getCursors: () => propsRef.current.externalCursors,
@@ -3542,13 +3520,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (target?.closest("[data-memory-embed='true']") && !ptrView.dom.closest("[data-memory-embed='true']")) {
             return false;
           }
+          pointerDownActive = true;
+          const clickedCell = !ptrView.hasFocus() ? target?.closest<HTMLElement>("td, th") ?? null : null;
+          pendingUnfocusedCellClick = clickedCell && ptrView.dom.contains(clickedCell)
+            ? { left: pe.clientX, top: pe.clientY, cell: clickedCell }
+            : null;
           armPointerDownEditIntent({
             targetKey: propsRef.current.draftId,
             anchor: null,
             clientX: pe.clientX,
             clientY: pe.clientY,
           }, ptrView.dom.ownerDocument);
-          ensureCrdtSession();
+          // Warm the CRDT transport on pointerdown without mutating EditorState mid-click,
+          // so the browser's click caret lands cleanly inside table cells before Yjs attaches.
+          if (!crdtSession) acquireCrdtSession();
           return false;
         },
         click: (clickedView, event) => {
@@ -3583,7 +3568,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           focusedView.dom.dataset.liveBlockFocused = "true";
           propsRef.current.onFocusChange?.(true);
           if (isPersistentEdit()) {
-            ensureCrdtSession();
+            // If focus came from an active pointer click, wait for pointerup/mouseup so
+            // Chromium & ProseMirror finish placing the click caret before Yjs attaches.
+            if (!crdtSession) acquireCrdtSession();
+            if (!pointerDownActive) {
+              queueMicrotask(() => {
+                if (!dismissed && !view.isDestroyed && view.hasFocus()) {
+                  ensureCrdtSession();
+                }
+              });
+            }
             if (propsRef.current.blockId && !propsRef.current.suppressChannelPresence) {
               reportHumanCursorRef.current({ verb: "editing", blockId: propsRef.current.blockId });
             }
@@ -3596,6 +3590,33 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return false;
         },
         mouseup: (mouseView) => {
+          const wasPointerDown = pointerDownActive;
+          const cellClick = pendingUnfocusedCellClick;
+          pointerDownActive = false;
+          pendingUnfocusedCellClick = null;
+          if (isPersistentEdit() && cellClick && !dismissed && !mouseView.isDestroyed) {
+            const domSel = mouseView.dom.ownerDocument.getSelection();
+            const anchorEl = domSel?.anchorNode instanceof Element ? domSel.anchorNode : domSel?.anchorNode?.parentElement;
+            if ((!domSel || domSel.isCollapsed) && (!anchorEl || !cellClick.cell.contains(anchorEl))) {
+              const targetSel = resolveInitialSelection(mouseView, {
+                kind: "coords",
+                left: cellClick.left,
+                top: cellClick.top,
+              });
+              mouseView.dispatch(
+                mouseView.state.tr
+                  .setSelection(targetSel)
+                  .setMeta("liveBlockSync", true),
+              );
+            }
+          }
+          if (isPersistentEdit() && (wasPointerDown || cellClick)) {
+            queueMicrotask(() => {
+              if (!dismissed && !mouseView.isDestroyed && mouseView.hasFocus()) {
+                ensureCrdtSession();
+              }
+            });
+          }
           syncSelectionBarRef.current(mouseView);
           if (!mouseView.hasFocus()) {
             window.requestAnimationFrame(() => {
@@ -4229,12 +4250,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         setDraftText(nextMd);
         setIsEmptyDoc(nextMd.trim().length === 0);
       }
-      ensureCrdtSession();
       const targetSel = resolveInitialSelection(view, caret);
       view.dispatch(view.state.tr.setSelection(targetSel).setMeta("liveBlockInit", true));
       view.dom.focus({ preventScroll: true });
       view.focus();
       recommitFocusedSelection(view.dom);
+      ensureCrdtSession();
     };
 
     syncExternalBodyRef.current = (nextBody: string) => {

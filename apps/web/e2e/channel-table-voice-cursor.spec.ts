@@ -247,9 +247,9 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     expect(afterVoice.cellText).toBe("已确认语音补充");
     expect(afterVoice.hasTailSlot).toBe(false);
 
-    // 4. Close editor cleanly via Escape, then click into empty row 2 col 1 (| 语音输入 | <empty> | 待定 |).
+    // 4. Blur editor cleanly via Escape, then click into empty row 2 col 1 (| 语音输入 | <empty> | 待定 |).
     await page.keyboard.press("Escape");
-    await expect(editEditor).toHaveCount(0);
+    await expect(tableRow.locator('[data-live-block-focused="true"]')).toHaveCount(0);
     const emptyCellRow2 = tableRow.locator("tbody tr:has(td)").nth(1).locator("td").nth(1);
     await emptyCellRow2.click();
     await expect(editEditor).toBeVisible();

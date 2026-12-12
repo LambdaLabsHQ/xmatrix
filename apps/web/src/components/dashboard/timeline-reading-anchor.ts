@@ -765,9 +765,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         const applied = root.scrollTop - before;
         fullyApplied = Math.abs(drift - applied) < 1;
         if (recordEcho && Math.abs(applied) >= 0.5) {
-          // When an in-place older skeleton unmounts in the same commit as a
-          // Virtuoso prepend, `applied` is `itemsHeight - skeletonHeight` while
-          // Virtuoso's delayed `scrollBy` echo still equals `itemsHeight`.
+          // When an in-place older skeleton or underfilled top spacer shrinks in
+          // the same commit as a Virtuoso prepend, `applied` is `itemsHeight - shrink`
+          // while Virtuoso's delayed `scrollBy` echo still equals `itemsHeight`.
           const shrinkCarry = applied > 0 && pendingHeaderShrinkPx > 0 ? pendingHeaderShrinkPx : 0;
           if (shrinkCarry > 0) pendingHeaderShrinkPx = 0;
           echoBudget.pending += applied + shrinkCarry;
@@ -777,6 +777,13 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         if (inputScrollTop !== null) inputScrollTop += applied;
         if (inputDocTop !== null) inputDocTop += applied;
         lastActivityAt = performance.now();
+      } else if (recordEcho && pendingHeaderShrinkPx >= 0.5) {
+        // When the top spacer absorbed 100% of a prepend (`drift === 0`), still arm
+        // Virtuoso's echo budget so its delayed `scrollBy(itemsHeight)` does not jump
+        // scrollTop by +1px/+Npx on the next frame.
+        echoBudget.pending += pendingHeaderShrinkPx;
+        echoBudget.until = performance.now() + PREPEND_VIRTUOSO_ECHO_MS;
+        pendingHeaderShrinkPx = 0;
       }
       heldScrollTop = root.scrollTop;
       return fullyApplied;

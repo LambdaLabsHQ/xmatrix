@@ -1,8 +1,11 @@
+import { trailingAsciiSpaces } from "@xmatrix/core-mbt";
+import { markdownToPageDoc, pageSchema } from "@xmatrix/protocol/page-document";
 import type { Node as DocNode } from "prosemirror-model";
-import { Selection, TextSelection } from "prosemirror-state";
+import { EditorState, Selection, TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import type { LiveBlockCaretTarget } from "./live-block-editor";
 import { proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
+import type { LiveBlockMediaPortalTarget } from "./live-block-node-views";
 import type { DocumentAttachmentUploadStatus } from "./workspace-shell-recovered";
 
 export interface DocSnapshot {
@@ -139,4 +142,36 @@ export function isAtVisualBoundary(view: EditorView, direction: "up" | "down"): 
       ? pos <= Selection.atStart(doc).from
       : pos >= Selection.atEnd(doc).to;
   }
+}
+
+export function buildInitialDoc(initialBody: string): DocNode {
+  const doc = markdownToPageDoc(initialBody);
+  if (initialBody.endsWith("\n\n") && doc.lastChild && doc.lastChild.content.size > 0) {
+    const state = EditorState.create({ schema: pageSchema, doc });
+    return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
+  }
+  const trailingSpaces = trailingAsciiSpaces(initialBody);
+  if (!trailingSpaces) return doc;
+  const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
+  if (plain.endsWith(trailingSpaces)) return doc;
+  const endPos = Selection.atEnd(doc).to;
+  const $end = doc.resolve(endPos);
+  if (!$end.parent.isTextblock) return doc;
+  const state = EditorState.create({ schema: pageSchema, doc });
+  return state.apply(state.tr.insertText(trailingSpaces, endPos)).doc;
+}
+
+export function isInsideCompletionSurface(node: Node | null): boolean {
+  if (!(node instanceof Element)) return false;
+  return Boolean(
+    node.closest(
+      ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [data-testid='message-selection-menu'], [data-details-drawer], [data-rail-agent-popover], [aria-label='Channel details'], [role='listbox'], [role='menu']",
+    ),
+  );
+}
+
+export function mediaPortalTargetKey(target: LiveBlockMediaPortalTarget): string {
+  return target.kind === "attachment"
+    ? `attachment:${target.refId}`
+    : `markdown_image:${target.src}\u0000${target.alt}`;
 }

@@ -263,7 +263,7 @@ export class ListItemView implements NodeView {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.contentEditable = "false";
-      box.dataset.taskCheckbox = "true";
+      box.dataset.taskCheckbox = this.node.attrs.checked === true ? "checked" : "unchecked";
       box.checked = this.node.attrs.checked === true;
       box.dataset.stepState = this.node.attrs.checked === true ? "done" : "pending";
       box.addEventListener("mousedown", (event) => event.preventDefault());
@@ -290,6 +290,7 @@ export class ListItemView implements NodeView {
     if (wasTask !== (node.attrs.checked !== null)) this.render();
     else if (this.box) {
       this.box.checked = node.attrs.checked === true;
+      this.box.dataset.taskCheckbox = node.attrs.checked === true ? "checked" : "unchecked";
       this.box.dataset.stepState = node.attrs.checked === true ? "done" : "pending";
     }
     this.dom.dataset.checked = node.attrs.checked === null ? "" : String(node.attrs.checked);

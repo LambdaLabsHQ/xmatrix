@@ -534,6 +534,8 @@ export interface BlockAttachedCursorItem {
   readonly liveInstanceId?: string;
   readonly charOffset?: number;
   readonly charEnd?: number;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
 }
 
 /**
