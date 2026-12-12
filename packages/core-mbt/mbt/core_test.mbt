@@ -2269,3 +2269,99 @@ test "formal_witness_remaining_public_core_functions" {
   assert_eq(@core.presence_report_applies(false, true, 1000L, true, 500L), false)
   assert_eq(@core.presence_report_applies(false, true, 1000L, true, 1500L), true)
 }
+
+///|
+test "desktop_updater_lifecycle covers singleflight, failure recovery, check admission, and manual context" {
+  // Init disabled
+  let disabled = @core.desktop_updater_init_step(0, 0, false, false, 0)
+  assert_eq(disabled.next_init_phase, 3)
+  assert_eq(disabled.should_run_setup, false)
+  assert_eq(disabled.wait_in_flight, false)
+  assert_eq(disabled.next_status, 8)
+  assert_eq(disabled.status_changed, true)
+
+  // Init begin while quitting stays uninit
+  let quitting_begin = @core.desktop_updater_init_step(0, 0, true, true, 0)
+  assert_eq(quitting_begin.next_init_phase, 0)
+  assert_eq(quitting_begin.should_run_setup, false)
+
+  // Init begin normal -> initializing; concurrent begin waits
+  let begin = @core.desktop_updater_init_step(0, 0, true, false, 0)
+  assert_eq(begin.next_init_phase, 1)
+  assert_eq(begin.should_run_setup, true)
+  let concurrent = @core.desktop_updater_init_step(1, 0, true, false, 1)
+  assert_eq(concurrent.next_init_phase, 1)
+  assert_eq(concurrent.should_run_setup, false)
+  assert_eq(concurrent.wait_in_flight, true)
+
+  // Begin when already ready/disabled is a no-op
+  let already_ready = @core.desktop_updater_init_step(2, 0, true, false, 0)
+  assert_eq(already_ready.next_init_phase, 2)
+  assert_eq(already_ready.should_run_setup, false)
+  assert_eq(already_ready.wait_in_flight, false)
+
+  // Init succeeded while idle updates idle message; while checking preserves checking
+  let ok_idle = @core.desktop_updater_init_step(1, 1, true, false, 0)
+  assert_eq(ok_idle.next_init_phase, 2)
+  assert_eq(ok_idle.status_changed, true)
+  let ok_checking = @core.desktop_updater_init_step(1, 1, true, false, 1)
+  assert_eq(ok_checking.next_init_phase, 2)
+  assert_eq(ok_checking.next_status, 1)
+  assert_eq(ok_checking.status_changed, false)
+  let ok_quitting = @core.desktop_updater_init_step(1, 1, true, true, 0)
+  assert_eq(ok_quitting.next_init_phase, 0)
+  assert_eq(ok_quitting.status_changed, false)
+
+  // Init failed / aborted resets to uninit so retry succeeds
+  let failed = @core.desktop_updater_init_step(1, 2, true, false, 1)
+  assert_eq(failed.next_init_phase, 0)
+  assert_eq(failed.status_changed, false)
+  let aborted = @core.desktop_updater_init_step(1, 3, true, true, 0)
+  assert_eq(aborted.next_init_phase, 0)
+
+  // Check admission precedence
+  assert_eq(@core.desktop_updater_check_admission(false, 0, false, true).decision, 1)
+  assert_eq(@core.desktop_updater_check_admission(true, 4, false, true).decision, 2)
+  assert_eq(@core.desktop_updater_check_admission(true, 3, false, true).decision, 3)
+  assert_eq(@core.desktop_updater_check_admission(true, 2, false, true).decision, 4)
+  let dup = @core.desktop_updater_check_admission(true, 1, true, true)
+  assert_eq(dup.decision, 5)
+  assert_eq(dup.show_manual_notice, true)
+  assert_eq(dup.next_checking, true)
+  let admit = @core.desktop_updater_check_admission(true, 0, false, false)
+  assert_eq(admit.decision, 0)
+  assert_eq(admit.show_manual_notice, false)
+  assert_eq(admit.next_checking, true)
+
+  // Event transitions and manual recovery preservation
+  let avail = @core.desktop_updater_event_step(0, true, false, 1)
+  assert_eq(avail.next_status, 3)
+  assert_eq(avail.next_manual_check, false)
+  assert_eq(avail.next_manual_download, true)
+  assert_eq(avail.notify_user, true)
+
+  let not_avail = @core.desktop_updater_event_step(1, true, true, 1)
+  assert_eq(not_avail.next_status, 6)
+  assert_eq(not_avail.next_manual_download, false)
+  assert_eq(not_avail.notify_user, true)
+
+  let downloaded = @core.desktop_updater_event_step(2, false, true, 3)
+  assert_eq(downloaded.next_status, 4)
+  assert_eq(downloaded.next_manual_download, true)
+  assert_eq(downloaded.notify_user, true)
+
+  let err_recovery = @core.desktop_updater_event_step(3, false, true, 4)
+  assert_eq(err_recovery.next_status, 7)
+  assert_eq(err_recovery.show_recovery_dialog, true)
+  assert_eq(err_recovery.next_manual_download, false)
+  let err_quiet = @core.desktop_updater_event_step(3, false, false, 1)
+  assert_eq(err_quiet.show_recovery_dialog, false)
+  let err_installing = @core.desktop_updater_event_step(3, false, false, 5)
+  assert_eq(err_installing.show_recovery_dialog, true)
+
+  let install_ok = @core.desktop_updater_event_step(4, false, true, 4)
+  assert_eq(install_ok.next_status, 5)
+  assert_eq(install_ok.next_manual_download, true)
+  let install_noop = @core.desktop_updater_event_step(4, false, false, 0)
+  assert_eq(install_noop.next_status, 0)
+}
