@@ -95,38 +95,51 @@ function fallbackPosForSection(doc: DocNode, blockId: string, defaultPos: number
   return Math.min(block.pos + heading.nodeSize, doc.content.size);
 }
 
+function stripSimpleInlineMarkdown(quote: string): string {
+  return quote
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/[*_`~]+/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 function findQuoteRangeInSection(
   doc: DocNode,
   quote: string,
   minPos: number,
   maxPos: number,
 ): { from: number; to: number } | null {
+  const plainFallback = stripSimpleInlineMarkdown(quote);
+  const candidates = plainFallback && plainFallback !== quote ? [quote, plainFallback] : [quote];
   let found: { from: number; to: number } | null = null;
-  doc.nodesBetween(minPos, maxPos, (node, pos) => {
-    if (found) return false;
-    if (!node.isTextblock) return true;
-    const text = node.textContent;
-    const index = text.indexOf(quote);
-    if (index === -1) return false;
-    let offset = 0;
-    let from = -1;
-    let to = -1;
-    const targetEnd = index + quote.length;
-    node.descendants((child, childPos) => {
-      if (!child.isText || !child.text) return;
-      const start = offset;
-      const end = offset + child.text.length;
-      if (from === -1 && end > index) from = pos + 1 + childPos + Math.max(0, index - start);
-      if (to === -1 && end >= targetEnd) to = pos + 1 + childPos + Math.max(0, targetEnd - start);
-      offset = end;
-    });
-    if (from !== -1 && to !== -1 && from < to) {
-      found = { from, to };
+  for (const needle of candidates) {
+    doc.nodesBetween(minPos, maxPos, (node, pos) => {
+      if (found) return false;
+      if (!node.isTextblock) return true;
+      const text = node.textContent;
+      const index = text.indexOf(needle);
+      if (index === -1) return false;
+      let offset = 0;
+      let from = -1;
+      let to = -1;
+      const targetEnd = index + needle.length;
+      node.descendants((child, childPos) => {
+        if (!child.isText || !child.text) return;
+        const start = offset;
+        const end = offset + child.text.length;
+        if (from === -1 && end > index) from = pos + 1 + childPos + Math.max(0, index - start);
+        if (to === -1 && end >= targetEnd) to = pos + 1 + childPos + Math.max(0, targetEnd - start);
+        offset = end;
+      });
+      if (from !== -1 && to !== -1 && from < to) {
+        found = { from, to };
+        return false;
+      }
       return false;
-    }
-    return false;
-  });
-  return found;
+    });
+    if (found) return found;
+  }
+  return null;
 }
 
 function resolveInlineEntryRange(
@@ -297,6 +310,33 @@ export function usePageInlineComments(input: {
   );
 
   useEffect(() => {
+    const sameCommentCursors = (
+      a: ReadonlyMap<string, readonly PageCommentAwarenessCursor[]>,
+      b: ReadonlyMap<string, readonly PageCommentAwarenessCursor[]>,
+    ): boolean => {
+      if (a === b) return true;
+      if (a.size !== b.size) return false;
+      for (const [commentId, listA] of a) {
+        const listB = b.get(commentId);
+        if (!listB || listA.length !== listB.length) return false;
+        for (let i = 0; i < listA.length; i += 1) {
+          const itemA = listA[i]!;
+          const itemB = listB[i]!;
+          if (
+            itemA.actorKey !== itemB.actorKey
+            || itemA.actorKind !== itemB.actorKind
+            || itemA.actorId !== itemB.actorId
+            || itemA.label !== itemB.label
+            || itemA.color !== itemB.color
+            || itemA.live !== itemB.live
+            || itemA.statusText !== itemB.statusText
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
     const readCursors = () => {
       const presenceFn = cursorPresenceRef.current?.();
       const appearanceFn = cursorAppearanceRef.current?.();
@@ -312,12 +352,21 @@ export function usePageInlineComments(input: {
         meta: awareness.meta,
         resolveAppearance: appearanceFn ? (state) => appearanceFn(state) : undefined,
       });
-      setCursorsByComment(next);
+      setCursorsByComment((prev) => (sameCommentCursors(prev, next) ? prev : next));
+    };
+    const onAwarenessChange = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+      const own = awareness.clientID;
+      let hasRemote = false;
+      for (const id of changes.added) if (id !== own) { hasRemote = true; break; }
+      if (!hasRemote) for (const id of changes.updated) if (id !== own) { hasRemote = true; break; }
+      if (!hasRemote) for (const id of changes.removed) if (id !== own) { hasRemote = true; break; }
+      if (!hasRemote) return;
+      readCursors();
     };
     readCursors();
-    awareness.on("change", readCursors);
+    awareness.on("change", onAwarenessChange);
     return () => {
-      awareness.off("change", readCursors);
+      awareness.off("change", onAwarenessChange);
     };
   }, [awareness]);
 
@@ -409,16 +458,45 @@ export function usePageInlineComments(input: {
     triggerRefresh(view);
   }, [focusedCommentId, triggerRefresh, view]);
 
+  const decorationCacheRef = useRef<{
+    readonly doc: DocNode;
+    readonly mounts: readonly InlineSlotMount[];
+    readonly focused: string | null;
+    readonly visualLinePos: ReadonlyMap<string, number>;
+    readonly set: DecorationSet;
+  } | null>(null);
+
   const getDecorations = useCallback(
     (state: EditorState): DecorationSet | null => {
-      if (mountsRef.current.length === 0) return null;
-      return buildPageInlineCommentDecorations(
+      const currentMounts = mountsRef.current;
+      if (currentMounts.length === 0) return null;
+      const currentFocused = focusedRef.current;
+      const currentLinePos = visualLinePosRef.current;
+      const cached = decorationCacheRef.current;
+      if (
+        cached
+        && cached.doc === state.doc
+        && cached.mounts === currentMounts
+        && cached.focused === currentFocused
+        && cached.visualLinePos === currentLinePos
+      ) {
+        return cached.set;
+      }
+      const set = buildPageInlineCommentDecorations(
         state,
         fragment,
-        mountsRef.current,
-        focusedRef.current,
-        visualLinePosRef.current,
+        currentMounts,
+        currentFocused,
+        currentLinePos,
       );
+      decorationCacheRef.current = {
+        doc: state.doc,
+        mounts: currentMounts,
+        focused: currentFocused,
+        visualLinePos: currentLinePos,
+        set,
+      };
+      return set;
     },
     [fragment],
   );

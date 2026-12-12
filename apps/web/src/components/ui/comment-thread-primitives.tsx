@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowUpRight, Check, Loader2, MessageSquarePlus } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Check, ChevronDown, ChevronUp, Loader2, MessageSquarePlus } from "lucide-react";
+import { commentThreadVisibleWindow } from "@xmatrix/core-mbt";
 import type { FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
@@ -9,6 +10,136 @@ import { useAuth } from "@/lib/auth-context";
 
 export const COMMENT_PILL_BUTTON_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
+
+/** Maximum number of latest entries shown by default in a collapsed inline comment thread. */
+export const INLINE_COMMENT_DEFAULT_VISIBLE_ENTRIES = 2;
+
+/**
+ * Computes the Z3-verified visible slice of entries for an inline comment thread
+ * (defaulting to the last 2 entries when collapsed so long threads never bloat the page).
+ */
+export function useCommentThreadWindow<T>(entries: readonly T[], maxCollapsed = INLINE_COMMENT_DEFAULT_VISIBLE_ENTRIES) {
+  const [expanded, setExpanded] = useState(false);
+  const window = commentThreadVisibleWindow({
+    totalEntries: entries.length,
+    maxCollapsed,
+    expanded,
+  });
+  const visibleEntries = entries.slice(window.visibleStart, window.visibleStart + window.visibleCount);
+  const collapsibleCount = Math.max(0, entries.length - maxCollapsed);
+  return {
+    expanded,
+    setExpanded,
+    visibleEntries,
+    hiddenCount: window.hiddenCount,
+    collapsibleCount,
+  };
+}
+
+/** Compact toggle shown above the last 2 visible entries when earlier comments are folded. */
+export function CommentThreadFoldToggle({
+  expanded,
+  hiddenCount,
+  collapsibleCount,
+  onToggle,
+}: {
+  readonly expanded: boolean;
+  readonly hiddenCount: number;
+  readonly collapsibleCount: number;
+  readonly onToggle: () => void;
+}) {
+  if (collapsibleCount <= 0) return null;
+  return (
+    <button
+      type="button"
+      data-action={expanded ? "collapse-comment-thread" : "expand-comment-thread"}
+      data-hidden-count={hiddenCount}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/6 hover:text-foreground"
+    >
+      {expanded ? (
+        <>
+          <ChevronUp className="size-3" aria-hidden="true" />
+          <span>收起更早 {collapsibleCount} 条评论</span>
+        </>
+      ) : (
+        <>
+          <ChevronDown className="size-3" aria-hidden="true" />
+          <span>展开更早 {hiddenCount} 条评论</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+/**
+ * Vertically clamps a single comment entry to ~4 visual lines by default so
+ * verbose comments never take over the document viewport. Only shows an inline
+ * "展开全文 / 收起" toggle when the rendered body genuinely overflows.
+ */
+export function CollapsibleCommentBody({
+  children,
+  className = "",
+  contentKey,
+}: {
+  readonly children: ReactNode;
+  readonly className?: string;
+  readonly contentKey?: string | number;
+}) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el || expanded) return;
+    const measure = () => {
+      const next = el.scrollHeight > el.clientHeight + 3;
+      setOverflows((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [expanded, contentKey]);
+
+  return (
+    <div className={className}>
+      <div className="relative">
+        <div
+          ref={contentRef}
+          data-comment-body-clamped={!expanded && overflows ? "true" : "false"}
+          className={expanded ? undefined : "max-h-[6.4em] overflow-hidden"}
+        >
+          {children}
+        </div>
+        {!expanded && overflows && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-card via-card/75 to-transparent"
+          />
+        )}
+      </div>
+      {(overflows || expanded) && (
+        <button
+          type="button"
+          data-action={expanded ? "collapse-comment-entry" : "expand-comment-entry"}
+          onClick={(event) => {
+            event.stopPropagation();
+            setExpanded((prev) => !prev);
+          }}
+          className="mt-0.5 inline-flex cursor-pointer items-center gap-0.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <span>{expanded ? "收起" : "展开全文"}</span>
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** Unified speech-bubble icon shared across Channel and Page comment surfaces. */
 export function CommentBubbleIcon({ className = "size-3.5" }: { readonly className?: string }) {

@@ -47,6 +47,8 @@ import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-ass
 import { etagMatchesHeader, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
+import { resolvePageCommentAnchor } from "./channel-inline-comments";
+import { notifyWorkspaceResource } from "./workspace-resource-notification";
 
 /**
  * Pages (docs/design/pages-and-conversations.md): the Space's markdown page
@@ -1399,6 +1401,15 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       blockId: result.comment.blockId,
       commentId: result.comment.commentId,
     });
+    const notify = notifyWorkspaceResource(c.env, {
+      spaceId: target.spaceId,
+      resource: "page_comments",
+    }).catch(() => undefined);
+    try {
+      c.executionCtx.waitUntil(notify);
+    } catch {
+      // Unit tests often invoke Hono routes without an executionCtx.
+    }
     return result;
   };
 
@@ -1423,15 +1434,51 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.post(`${base}/:pageId/comments`, async (c) => run(c, async () => {
     const body = await json(c);
-    return runPageCommentMutation(c, "writing", (target) => repository(c.env).createComment({
-      requestId: target.requestId,
-      spaceId: target.spaceId,
-      pageId: target.pageId,
-      principal: target.principal,
-      ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
-      ...(body.anchor && typeof body.anchor === "object" ? { anchor: body.anchor as PageLinkAnchor } : {}),
-      body: body.body,
-    }));
+    return runPageCommentMutation(c, "writing", async (target) => {
+      let resolvedBlockId = typeof body.blockId === "string" ? body.blockId.trim() : undefined;
+      let resolvedAnchor = body.anchor && typeof body.anchor === "object" && !Array.isArray(body.anchor)
+        ? (body.anchor as Partial<PageLinkAnchor>)
+        : undefined;
+      const topQuote = typeof body.quote === "string" ? body.quote : undefined;
+      const rawQuote = typeof resolvedAnchor?.quote === "string" ? resolvedAnchor.quote : topQuote;
+      const hasYjsPositions = Boolean(
+        resolvedAnchor
+        && resolvedAnchor.from !== null && typeof resolvedAnchor.from === "object" && !Array.isArray(resolvedAnchor.from)
+        && resolvedAnchor.to !== null && typeof resolvedAnchor.to === "object" && !Array.isArray(resolvedAnchor.to),
+      );
+      if (rawQuote && (!hasYjsPositions || !resolvedBlockId)) {
+        const read = await repository(c.env).read({
+          requestId: target.requestId,
+          spaceId: target.spaceId,
+          pageId: target.pageId,
+          principal: target.principal,
+        });
+        const located = resolvePageCommentAnchor(read.page.body, {
+          ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
+          quote: rawQuote,
+          ...(typeof body.contextBefore === "string" ? { contextBefore: body.contextBefore } : {}),
+          ...(typeof body.contextAfter === "string" ? { contextAfter: body.contextAfter } : {}),
+        });
+        if (!located.ok) {
+          throw new PageControlError(located.code, located.status, located.error);
+        }
+        resolvedBlockId = located.blockId;
+        resolvedAnchor = {
+          quote: located.quote,
+          from: hasYjsPositions ? resolvedAnchor!.from : {},
+          to: hasYjsPositions ? resolvedAnchor!.to : {},
+        };
+      }
+      return repository(c.env).createComment({
+        requestId: target.requestId,
+        spaceId: target.spaceId,
+        pageId: target.pageId,
+        principal: target.principal,
+        ...(resolvedBlockId !== undefined ? { blockId: resolvedBlockId } : {}),
+        ...(resolvedAnchor ? { anchor: resolvedAnchor as PageLinkAnchor } : {}),
+        body: body.body,
+      });
+    });
   }));
 
   app.post(`${base}/:pageId/comments/:commentId/replies`, async (c) => run(c, async () => {

@@ -7,8 +7,13 @@
  * and Static/Public pages (`page-document-render.ts`) for 0px Read <-> Edit parity.
  */
 import type { Node as DocNode } from "prosemirror-model";
-import { Plugin, PluginKey } from "prosemirror-state";
+import { PluginKey, type Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet, type NodeView } from "prosemirror-view";
+import {
+  createCachedSelectionDecorationPlugin,
+  type CachedSelectionDecorationState,
+  type SelectionRange,
+} from "./cached-selection-decoration";
 import {
   CALLOUT_BODY_CLASS,
   CALLOUT_CARD_BASE_CLASS,
@@ -136,13 +141,18 @@ export class BlockquoteCalloutView implements NodeView {
   }
 }
 
-const CALLOUT_MARKER_KEY = new PluginKey<DecorationSet>("document-callout-markers");
+interface CalloutMarkerSpan {
+  readonly pPos: number;
+  readonly pEnd: number;
+  readonly textStart: number;
+  readonly markerEnd: number;
+  readonly hideWholeFirstParagraph: boolean;
+}
 
-function buildCalloutMarkerDecorations(
-  doc: DocNode,
-  selection: { readonly from: number; readonly to: number } | null,
-): DecorationSet {
-  const decorations: Decoration[] = [];
+const CALLOUT_MARKER_KEY = new PluginKey<CachedSelectionDecorationState<CalloutMarkerSpan>>("document-callout-markers");
+
+function collectCalloutMarkerSpans(doc: DocNode): readonly CalloutMarkerSpan[] {
+  const spans: CalloutMarkerSpan[] = [];
   doc.descendants((node, pos) => {
     if (node.type.name !== "blockquote") return true;
     const match = detectProseMirrorBlockquoteCallout(node);
@@ -151,36 +161,49 @@ function buildCalloutMarkerDecorations(
     const firstP = node.firstChild!;
     const textStart = pPos + 1;
     const markerEnd = textStart + match.markerTextLen + (match.hideFollowingBreak ? 1 : 0);
-    const caretInside = selection !== null && selection.from <= markerEnd && selection.to >= textStart;
-    if (caretInside) return true;
-    if (match.hideWholeFirstParagraph) {
-      decorations.push(Decoration.node(pPos, pPos + firstP.nodeSize, { class: "hidden" }));
-    } else {
-      decorations.push(Decoration.inline(textStart, markerEnd, { class: "hidden" }));
-    }
+    spans.push({
+      pPos,
+      pEnd: pPos + firstP.nodeSize,
+      textStart,
+      markerEnd,
+      hideWholeFirstParagraph: match.hideWholeFirstParagraph,
+    });
     return true;
   });
+  return spans;
+}
+
+function isCalloutMarkerTouched(span: CalloutMarkerSpan, selection: SelectionRange): boolean {
+  return selection.from <= span.markerEnd && selection.to >= span.textStart;
+}
+
+function buildCalloutMarkerDecorationsFromSpans(
+  doc: DocNode,
+  spans: readonly CalloutMarkerSpan[],
+  selection: SelectionRange | null,
+): DecorationSet {
+  if (spans.length === 0) return DecorationSet.empty;
+  const decorations: Decoration[] = [];
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    if (selection !== null && isCalloutMarkerTouched(span, selection)) {
+      continue;
+    }
+    if (span.hideWholeFirstParagraph) {
+      decorations.push(Decoration.node(span.pPos, span.pEnd, { class: "hidden" }));
+    } else {
+      decorations.push(Decoration.inline(span.textStart, span.markerEnd, { class: "hidden" }));
+    }
+  }
   return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
 }
 
 /** Hides raw `[!KIND]` callout markers outside the caret so Edit matches Read mode at 0px delta. */
-export function calloutMarkerPlugin(): Plugin<DecorationSet> {
-  return new Plugin<DecorationSet>({
+export function calloutMarkerPlugin(): Plugin<CachedSelectionDecorationState<CalloutMarkerSpan>> {
+  return createCachedSelectionDecorationPlugin({
     key: CALLOUT_MARKER_KEY,
-    state: {
-      // Frame 0 mounts with synthetic selection at doc start before `resolveInitialSelection` runs;
-      // keep markers hidden on init so a leading callout never expands before `posAtCoords`.
-      init: (_config, state) => buildCalloutMarkerDecorations(state.doc, null),
-      apply: (tr, prev, _old, state) =>
-        tr.docChanged || tr.selectionSet
-          ? buildCalloutMarkerDecorations(state.doc, {
-              from: state.selection.from,
-              to: state.selection.to,
-            })
-          : prev,
-    },
-    props: {
-      decorations: (state) => CALLOUT_MARKER_KEY.getState(state) ?? DecorationSet.empty,
-    },
+    collect: collectCalloutMarkerSpans,
+    isActive: isCalloutMarkerTouched,
+    build: buildCalloutMarkerDecorationsFromSpans,
   });
 }

@@ -66,12 +66,14 @@ export const attentionDecideRest = (i: {
   readonly hasPrev: boolean;
   readonly hasInputContainer: boolean;
   readonly sameContainer: boolean;
+  readonly allowCrossContainerReturn?: boolean;
   readonly hasResolvedActor: boolean;
   readonly hasResolvedContainer: boolean;
   readonly hasResolvedBlock: boolean;
 }): (typeof REST_ACTIONS)[number] =>
   REST_ACTIONS[mbt.attention_decide_rest(
-    i.hasPrev, i.hasInputContainer, i.sameContainer, i.hasResolvedActor, i.hasResolvedContainer, i.hasResolvedBlock,
+    i.hasPrev, i.hasInputContainer, i.sameContainer, Boolean(i.allowCrossContainerReturn),
+    i.hasResolvedActor, i.hasResolvedContainer, i.hasResolvedBlock,
   )] ?? "clear";
 
 export const attentionLeaveKeepsPrev = (hasPrev: boolean, hasTargetContainer: boolean, sameContainer: boolean): boolean =>
@@ -327,6 +329,36 @@ export function cursorInkSpanBounds(curLen: number, prefix: number, suffix: numb
 
 export const cursorClampAnchorX = (desired: number, width: number, availWidth: number): number =>
   mbt.cursor_clamp_anchor_x(Number.isFinite(desired) ? int(desired) : 0, nat(width), nat(availWidth));
+
+const AGENT_CURSOR_PLACEMENT_SLOTS = [
+  "none",
+  "live_memory",
+  "comment_thread",
+  "host_block",
+  "unloaded_older_offscreen",
+  "fallback_last_host",
+  "tail_slot",
+] as const;
+export type AgentCursorPlacementSlot = (typeof AGENT_CURSOR_PLACEMENT_SLOTS)[number];
+
+export const cursorAgentPlacementSlot = (i: {
+  readonly isOnline: boolean;
+  readonly isActive: boolean;
+  readonly hasTargetPage: boolean;
+  readonly hasCommentHost: boolean;
+  readonly hasResolvedHostBlock: boolean;
+  readonly isUnloadedOlderBlock: boolean;
+  readonly hasLastHostBlock: boolean;
+}): AgentCursorPlacementSlot =>
+  AGENT_CURSOR_PLACEMENT_SLOTS[mbt.cursor_agent_placement_slot(
+    i.isOnline,
+    i.isActive,
+    i.hasTargetPage,
+    i.hasCommentHost,
+    i.hasResolvedHostBlock,
+    i.isUnloadedOlderBlock,
+    i.hasLastHostBlock,
+  )] ?? "none";
 
 // --- 9. Agent routing quota headroom & clock skew ---
 
@@ -3341,6 +3373,35 @@ export function commentVisualLineCompare(i: {
     edgeTolerance,
   );
   return raw > 0 ? 1 : raw < 0 ? -1 : 0;
+}
+
+export interface CommentThreadVisibleWindow {
+  readonly visibleStart: number;
+  readonly visibleCount: number;
+  readonly hiddenCount: number;
+}
+
+export function commentThreadVisibleWindow(i: {
+  readonly totalEntries: number;
+  readonly maxCollapsed?: number;
+  readonly expanded: boolean;
+}): CommentThreadVisibleWindow {
+  const total = Number.isFinite(i.totalEntries)
+    ? Math.min(100_000, Math.max(0, Math.trunc(i.totalEntries)))
+    : 0;
+  const maxCollapsed = Number.isFinite(i.maxCollapsed ?? 2)
+    ? Math.min(100, Math.max(1, Math.trunc(i.maxCollapsed ?? 2)))
+    : 2;
+  const raw = mbt.comment_thread_visible_window(total, maxCollapsed, Boolean(i.expanded)) as {
+    visible_start: number;
+    visible_count: number;
+    hidden_count: number;
+  };
+  return {
+    visibleStart: raw.visible_start,
+    visibleCount: raw.visible_count,
+    hiddenCount: raw.hidden_count,
+  };
 }
 
 // --- Unified Block Stream Monotonic Semilattice (`block_stream_v1`) ---

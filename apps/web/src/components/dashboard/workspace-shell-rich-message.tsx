@@ -83,8 +83,13 @@ export interface RichMessageCollaborativeCursor {
   readonly statusAriaLabel?: string;
   /** Opens collaborator / Agent instance details when clicking the cursor flag. */
   readonly onFlagClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  /** Additional active or parked cursors resting on the same block. */
-  readonly extraCursors?: readonly CollaborativeCursorNodeOptions[];
+  /** Additional active or parked cursors resting on the same block (each may carry its own edit offsets). */
+  readonly extraCursors?: readonly (CollaborativeCursorNodeOptions & {
+    readonly editStartOffset?: number;
+    readonly editEndOffset?: number;
+    readonly selectionStart?: number;
+    readonly selectionEnd?: number;
+  })[];
   /** Remote collaborator's active text selection start (highlights ONLY when < selectionEnd). */
   readonly selectionStart?: number;
   /** Remote collaborator's active text selection end (highlights ONLY when > selectionStart). */
@@ -94,10 +99,16 @@ export interface RichMessageCollaborativeCursor {
 }
 
 const CARET_BLOCK_CONTAINERS = new Set([
-  "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "td", "th", "dd", "dt", "section", "ul", "ol",
+  "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div",
+  "td", "th", "dd", "dt", "section", "ul", "ol",
+  "table", "tbody", "thead", "tfoot", "tr",
 ]);
 const COLLABORATIVE_CURSOR_TAG = PAGE_DOC_COLLABORATIVE_CURSOR_TAG;
-const CollaborativeCursorContext = createContext<RichMessageCollaborativeCursor | undefined>(undefined);
+interface CollaborativeCursorContextValue {
+  readonly cursor: RichMessageCollaborativeCursor;
+  readonly groups?: ReadonlyMap<string, readonly number[]>;
+}
+const CollaborativeCursorContext = createContext<CollaborativeCursorContextValue | undefined>(undefined);
 export type InlineCommentSlotRenderFn = (
   commentIds: readonly string[],
   anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
@@ -211,9 +222,15 @@ function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?
   );
 }
 
-function CollaborativeCursorSlot() {
-  const cursor = useContext(CollaborativeCursorContext);
-  return cursor ? renderCollaborativeCursorCluster(cursor) : null;
+function CollaborativeCursorSlot({ groupKey }: { readonly groupKey?: string }) {
+  const ctx = useContext(CollaborativeCursorContext);
+  if (!ctx) return null;
+  if (groupKey !== undefined && ctx.groups) {
+    const indices = ctx.groups.get(groupKey);
+    if (!indices || indices.length === 0) return null;
+    return renderCollaborativeCursorGroup(ctx.cursor, indices);
+  }
+  return renderCollaborativeCursorCluster(ctx.cursor);
 }
 
 type HastNode = SelectionHastNode;
@@ -253,17 +270,28 @@ function collectActiveSelections(
   return ranges;
 }
 
-function cursorTargetRange(cursor: RichMessageCollaborativeCursor) {
+function cursorTargetRange(cursor: {
+  readonly editStartOffset?: number;
+  readonly editEndOffset?: number;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
+}) {
   return typeof cursor.editEndOffset === "number"
     ? { start: cursor.editStartOffset ?? 0, end: cursor.editEndOffset }
     : normalizeSelectionRange(cursor.selectionStart, cursor.selectionEnd);
 }
 
+interface ResolvedCursorGroup {
+  readonly key: string;
+  readonly indices: number[];
+  readonly renderedOffset: number | null;
+}
+
 /**
- * Inserts a custom `<xmatrix-cursor>` marker node at the exact mid-block edit point
- * (when `editEndOffset` is interior), at the active selection edge (when
- * `selectionStart < selectionEnd`), or immediately after the final visible rendered
- * character (trimming trailing whitespace-only nodes), and then wraps any non-empty
+ * Inserts custom `<xmatrix-cursor data-cursor-group="...">` marker nodes for the
+ * primary cursor AND every extra cursor at their respective exact mid-block offsets
+ * (or immediately after the final visible rendered character when trailing), grouping
+ * cursors that land at the same offset into one slot, and then wraps any non-empty
  * remote collaborator selection ranges (`start < end`) in a ~22% translucent tint of
  * their cursor color (zero highlighting during normal typing or appending).
  */
@@ -273,63 +301,108 @@ function rehypeCollaborativeCursor(
     readonly rawSource?: string;
     readonly selections?: readonly CollaborativeSelectionRange[];
     readonly visualLineBreaks?: ReadonlyMap<string, number>;
+    readonly outGroups?: Map<string, readonly number[]>;
   },
 ) {
   return (tree: HastNode) => {
     const activeSelections = options?.selections ?? [];
     if (cursor) {
-      const caretMarker: HastNode = {
-        type: "element",
-        tagName: COLLABORATIVE_CURSOR_TAG,
-        properties: {},
-        children: [],
-      };
+      const allEntries = [cursor, ...(cursor.extraCursors ?? [])];
+      const hasAnyExplicitOffset = allEntries.some((entry) => Boolean(cursorTargetRange(entry)));
+      const renderedText = hasAnyExplicitOffset ? collectVisibleHastText(tree) : "";
+      const totalRendered = renderedText.length;
 
-      const targetRange = cursorTargetRange(cursor);
-
-      let insertedMidBlock = false;
-      if (targetRange) {
-        const renderedText = collectVisibleHastText(tree);
-        const totalRendered = renderedText.length;
-        const mapped = options?.rawSource
-          ? mapRawRangeToRendered(options.rawSource, renderedText, targetRange.start, targetRange.end)
-          : {
-            start: Math.max(0, Math.min(targetRange.start, totalRendered)),
-            end: Math.max(0, Math.min(targetRange.end, totalRendered)),
-          };
-        if (mapped.end < totalRendered) {
-          const endOffset = Math.max(mapped.start, mapped.end);
-          let offset = 0;
-          const visit = (node: HastNode) => {
-            if (insertedMidBlock || !Array.isArray(node.children)) return;
-            const nextChildren: HastNode[] = [];
-            for (const child of node.children) {
-              if (!insertedMidBlock && child.type === "text" && typeof child.value === "string") {
-                const text = child.value;
-                const nodeStart = offset;
-                const nodeEnd = offset + text.length;
-                offset = nodeEnd;
-                if (endOffset >= nodeStart && endOffset <= nodeEnd) {
-                  const split = endOffset - nodeStart;
-                  if (split > 0) nextChildren.push(sliceHastTextNode(child, text, 0, split));
-                  nextChildren.push(caretMarker);
-                  insertedMidBlock = true;
-                  if (split < text.length) nextChildren.push(sliceHastTextNode(child, text, split, text.length));
-                  continue;
-                }
-                nextChildren.push(child);
-                continue;
-              }
-              if (!insertedMidBlock) visit(child);
-              nextChildren.push(child);
-            }
-            node.children = nextChildren;
-          };
-          visit(tree);
+      const byTarget = new Map<number | "tail", number[]>();
+      for (let idx = 0; idx < allEntries.length; idx += 1) {
+        const entry = allEntries[idx]!;
+        const targetRange = cursorTargetRange(entry);
+        let bucket: number | "tail" = "tail";
+        if (targetRange) {
+          const mapped = options?.rawSource
+            ? mapRawRangeToRendered(options.rawSource, renderedText, targetRange.start, targetRange.end)
+            : {
+              start: Math.max(0, Math.min(targetRange.start, totalRendered)),
+              end: Math.max(0, Math.min(targetRange.end, totalRendered)),
+            };
+          if (mapped.end < totalRendered) {
+            bucket = Math.max(mapped.start, mapped.end);
+          }
         }
+        const existing = byTarget.get(bucket);
+        if (existing) existing.push(idx);
+        else byTarget.set(bucket, [idx]);
       }
 
-      if (!insertedMidBlock) {
+      const midGroups: ResolvedCursorGroup[] = [];
+      let tailGroup: ResolvedCursorGroup | undefined;
+      let groupCounter = 0;
+      for (const [bucket, indices] of byTarget) {
+        const key = String(groupCounter++);
+        options?.outGroups?.set(key, indices);
+        if (bucket === "tail") {
+          tailGroup = { key, indices, renderedOffset: null };
+        } else {
+          midGroups.push({ key, indices, renderedOffset: bucket });
+        }
+      }
+      midGroups.sort((a, b) => a.renderedOffset! - b.renderedOffset!);
+
+      const makeCaretMarker = (groupKey: string): HastNode => ({
+        type: "element",
+        tagName: COLLABORATIVE_CURSOR_TAG,
+        properties: { "data-cursor-group": groupKey },
+        children: [],
+      });
+
+      const placedMidKeys = new Set<string>();
+      if (midGroups.length > 0) {
+        let nextMidIdx = 0;
+        let offset = 0;
+        const visit = (node: HastNode) => {
+          if (nextMidIdx >= midGroups.length || !Array.isArray(node.children)) return;
+          const nextChildren: HastNode[] = [];
+          for (const child of node.children) {
+            if (nextMidIdx < midGroups.length && child.type === "text" && typeof child.value === "string") {
+              const text = child.value;
+              const nodeStart = offset;
+              const nodeEnd = offset + text.length;
+              offset = nodeEnd;
+              if (midGroups[nextMidIdx]!.renderedOffset! >= nodeStart && midGroups[nextMidIdx]!.renderedOffset! <= nodeEnd) {
+                let slicePos = 0;
+                while (
+                  nextMidIdx < midGroups.length
+                  && midGroups[nextMidIdx]!.renderedOffset! >= nodeStart
+                  && midGroups[nextMidIdx]!.renderedOffset! <= nodeEnd
+                ) {
+                  const group = midGroups[nextMidIdx]!;
+                  const split = group.renderedOffset! - nodeStart;
+                  if (split > slicePos) {
+                    nextChildren.push(sliceHastTextNode(child, text, slicePos, split));
+                    slicePos = split;
+                  }
+                  nextChildren.push(makeCaretMarker(group.key));
+                  placedMidKeys.add(group.key);
+                  nextMidIdx += 1;
+                }
+                if (slicePos < text.length) {
+                  nextChildren.push(sliceHastTextNode(child, text, slicePos, text.length));
+                }
+                continue;
+              }
+              nextChildren.push(child);
+              continue;
+            }
+            if (nextMidIdx < midGroups.length) visit(child);
+            nextChildren.push(child);
+          }
+          node.children = nextChildren;
+        };
+        visit(tree);
+      }
+
+      // Any mid-block group that couldn't land on a text node falls back to the trailing container.
+      const unplacedMidGroups = midGroups.filter((group) => !placedMidKeys.has(group.key));
+      if (tailGroup || unplacedMidGroups.length > 0) {
         let host: HastNode = tree;
         while (Array.isArray(host.children) && host.children.length > 0) {
           let lastNonWhitespace: HastNode | undefined;
@@ -360,7 +433,12 @@ function rehypeCollaborativeCursor(
           }
           break;
         }
-        host.children.push(caretMarker);
+        for (const group of unplacedMidGroups) {
+          host.children.push(makeCaretMarker(group.key));
+        }
+        if (tailGroup) {
+          host.children.push(makeCaretMarker(tailGroup.key));
+        }
       }
     }
 
@@ -376,11 +454,15 @@ function rehypeCollaborativeCursor(
   };
 }
 
-function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor): ReactNode {
-  const textOffset = cursorTargetRange(cursor)?.end;
-  return (
-    <>
+function renderSingleCursorNode(
+  cursor: RichMessageCollaborativeCursor,
+  index: number,
+): ReactNode {
+  if (index === 0) {
+    const textOffset = cursorTargetRange(cursor)?.end;
+    return (
       <PageCollaborativeCursor
+        key={cursor.actorKey ?? `${cursor.actorKind}:${cursor.liveInstanceId ?? cursor.label ?? "primary"}`}
         actorKey={cursor.actorKey}
         blockId={cursor.blockId}
         textOffset={textOffset}
@@ -397,27 +479,44 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
         statusAriaLabel={cursor.statusAriaLabel}
         onFlagClick={cursor.onFlagClick}
       />
-      {cursor.extraCursors?.map((extra, index) => (
-        <PageCollaborativeCursor
-          key={extra.actorKey ?? `${extra.actorKind}:${extra.liveInstanceId ?? extra.label ?? index}`}
-          actorKey={extra.actorKey}
-          blockId={extra.blockId ?? cursor.blockId}
-          textOffset={textOffset}
-          streaming={extra.streaming || cursor.streaming}
-          color={extra.color}
-          actorKind={extra.actorKind}
-          label={extra.label}
-          statusText={extra.statusText}
-          face={extra.face}
-          liveInstanceId={extra.liveInstanceId}
-          live={extra.live}
-          parked={extra.parked}
-          statusAriaLabel={extra.statusAriaLabel}
-          onFlagClick={extra.onFlagClick}
-        />
-      ))}
-    </>
+    );
+  }
+  const extra = cursor.extraCursors?.[index - 1];
+  if (!extra) return null;
+  const textOffset = cursorTargetRange(extra)?.end ?? cursorTargetRange(cursor)?.end;
+  return (
+    <PageCollaborativeCursor
+      key={extra.actorKey ?? `${extra.actorKind}:${extra.liveInstanceId ?? extra.label ?? index}`}
+      actorKey={extra.actorKey}
+      blockId={extra.blockId ?? cursor.blockId}
+      textOffset={textOffset}
+      streaming={extra.streaming || cursor.streaming}
+      color={extra.color}
+      actorKind={extra.actorKind}
+      label={extra.label}
+      statusText={extra.statusText}
+      face={extra.face}
+      liveInstanceId={extra.liveInstanceId}
+      live={extra.live}
+      parked={extra.parked}
+      statusAriaLabel={extra.statusAriaLabel}
+      onFlagClick={extra.onFlagClick}
+    />
   );
+}
+
+function renderCollaborativeCursorGroup(
+  cursor: RichMessageCollaborativeCursor,
+  indices: readonly number[],
+): ReactNode {
+  return <>{indices.map((idx) => renderSingleCursorNode(cursor, idx))}</>;
+}
+
+function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor): ReactNode {
+  const count = 1 + (cursor.extraCursors?.length ?? 0);
+  const indices: number[] = [];
+  for (let i = 0; i < count; i += 1) indices.push(i);
+  return renderCollaborativeCursorGroup(cursor, indices);
 }
 
 type RichMessageInput = {
@@ -631,19 +730,28 @@ export function prepareRichMessageContent({
   const streamFadeActive = streaming
     && typeof streamFadeFloorOffset === "number"
     && activeSelections.length === 0;
+  const cursorGroups = new Map<string, readonly number[]>();
   const activeRenderOptions: PageHastRenderOptions = collaborativeCursor || hasCommentAnchors || streamFadeActive
     ? {
         ...baseRenderOptions,
-        ...(collaborativeCursor ? { renderCollaborativeCursor: () => <CollaborativeCursorSlot /> } : {}),
+        ...(collaborativeCursor
+          ? { renderCollaborativeCursor: (groupKey?: string) => <CollaborativeCursorSlot groupKey={groupKey} /> }
+          : {}),
         ...(hasCommentAnchors ? { renderInlineCommentSlot: (rawIds) => <InlineCommentSlot data-comment-ids={rawIds} /> } : {}),
         ...(streamFadeActive ? { streamFadeFloorOffset } : {}),
       }
     : baseRenderOptions;
   // Use the exact same top-level block split during streaming AND after commit so
   // finalizing a streamed block never swaps React tree shape or remounts DOM nodes.
+  const hasExplicitCursorOffset = Boolean(
+    collaborativeCursor && (
+      typeof collaborativeCursor.editEndOffset === "number"
+      || collaborativeCursor.extraCursors?.some((extra) => typeof extra.editEndOffset === "number")
+    ),
+  );
   const canSplitMarkdownBlocks = !collapsed && !renderPlainText && !command
     && activeSelections.length === 0
-    && (!collaborativeCursor || typeof collaborativeCursor.editEndOffset !== "number");
+    && !hasExplicitCursorOffset;
 
   let prose: ReactNode;
   if (!markdownBody.trim()) {
@@ -668,6 +776,7 @@ export function prepareRichMessageContent({
           ...(rawSource ? { rawSource } : {}),
           ...(activeSelections.length > 0 ? { selections: activeSelections } : {}),
           ...(visualLineBreaks && visualLineBreaks.size > 0 ? { visualLineBreaks } : {}),
+          ...(collaborativeCursor ? { outGroups: cursorGroups } : {}),
         })(tree);
       }
       return renderPageHastToReact(tree, activeRenderOptions);
@@ -675,8 +784,13 @@ export function prepareRichMessageContent({
 
     const split = canSplitMarkdownBlocks ? splitStreamingMarkdownBlocks(markdownBody) : null;
     if (split && split.stableBlocks.length > 0) {
+      // If activeTail is blank/trailing newlines while a cursor is attached, fold the final
+      // stable block into the active tail so the cursor stays inline on the last real line
+      // instead of dropping onto a phantom empty paragraph underneath.
+      const foldLastStableForCursor = Boolean(collaborativeCursor && !split.activeTail.trim());
+      const stableCount = foldLastStableForCursor ? split.stableBlocks.length - 1 : split.stableBlocks.length;
       const stableNodes: ReactNode[] = [];
-      for (let i = 0; i < split.stableBlocks.length; i += 1) {
+      for (let i = 0; i < stableCount; i += 1) {
         const cached = renderCachedStableBlock(
           split.stableBlocks[i]!,
           baseRenderOptions,
@@ -692,7 +806,14 @@ export function prepareRichMessageContent({
         );
       }
       let tailNode: ReactNode = null;
-      if (split.activeTail.trim()) {
+      if (foldLastStableForCursor) {
+        const lastStableIdx = split.stableBlocks.length - 1;
+        tailNode = (
+          <MarkdownSourceBaseOffsetProvider offset={split.stableBlockStarts[lastStableIdx] ?? 0}>
+            {renderActiveChunk(split.stableBlocks[lastStableIdx]!)}
+          </MarkdownSourceBaseOffsetProvider>
+        );
+      } else if (split.activeTail.trim()) {
         if (!collaborativeCursor && !streamFadeActive) {
           const cachedTail = renderCachedStableBlock(
             split.activeTail,
@@ -744,6 +865,10 @@ export function prepareRichMessageContent({
       ? ({ "--stream-fade-ms": `${streamFadeDurationMs}ms` } as CSSProperties)
       : undefined;
 
+  const cursorContextValue = collaborativeCursor
+    ? { cursor: collaborativeCursor, ...(cursorGroups.size > 0 ? { groups: cursorGroups } : {}) }
+    : undefined;
+
   const content = (
     <div
       className={cn(
@@ -757,7 +882,7 @@ export function prepareRichMessageContent({
           {connectorChip?.(invocation, command) ?? <ConnectorCommandChip invocation={invocation} text={command} />}
         </p>
       ) : null}
-      <CollaborativeCursorContext.Provider value={collaborativeCursor}>
+      <CollaborativeCursorContext.Provider value={cursorContextValue}>
         <TaskPlanLiveProvider liveAgentWorking={liveAgentWorking}>
           {prose}
         </TaskPlanLiveProvider>

@@ -194,13 +194,15 @@ export type RealtimeCollection<T extends { id: string }> = ReturnType<typeof cre
  * live report, including the worst case where nothing currently matches. */
 export function realtimeCollectionAny<T extends { id: string }>(
   store: Pick<RealtimeCollection<T>, "get" | "getSnapshot" | "subscribeChanges">, matches: (item: T) => boolean) {
-  let source = store.getSnapshot();
+  let source: T[] | undefined = store.getSnapshot();
   let matching = new Set(source.filter(matches).map(item => item.id));
   let watching = false;
   let stopWatching: (() => void) | undefined;
   const listeners = new Set<() => void>();
   const update = (keys: readonly string[]) => {
-    source = store.getSnapshot();
+    // Keyed notifications keep the set current. Only an unwatched interval
+    // can require another full read (including a gap before subscribing).
+    source = undefined;
     const before = matching.size > 0;
     for (const id of keys) {
       const item = store.get(id);
@@ -209,20 +211,21 @@ export function realtimeCollectionAny<T extends { id: string }>(
     }
     if (before !== (matching.size > 0)) for (const notify of listeners) notify();
   };
+  const catchUp = () => {
+    if (watching) return;
+    const current = store.getSnapshot();
+    if (source === current) return;
+    source = current;
+    matching = new Set(current.filter(matches).map(item => item.id));
+  };
   return {
     invalidate: update,
     getSnapshot() {
-      if (!watching && source !== store.getSnapshot()) {
-        source = store.getSnapshot();
-        matching = new Set(source.filter(matches).map(item => item.id));
-      }
+      catchUp();
       return matching.size > 0;
     },
     subscribe(notify: () => void) {
-      if (source !== store.getSnapshot()) {
-        source = store.getSnapshot();
-        matching = new Set(source.filter(matches).map(item => item.id));
-      }
+      catchUp();
       watching = true;
       listeners.add(notify);
       stopWatching ??= store.subscribeChanges(update);

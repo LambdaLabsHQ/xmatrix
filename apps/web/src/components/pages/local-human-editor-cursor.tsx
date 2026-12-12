@@ -45,6 +45,13 @@ export interface LocalHumanEditorCursorProps {
 
 const LOCAL_HUMAN_CURSOR_TYPING_SETTLE_MS = 450;
 const LOCAL_HUMAN_CURSOR_GLIDE_TRANSITION = "transform 75ms cubic-bezier(0.22, 1, 0.36, 1)";
+/**
+ * Constant-velocity compositor glide used during continuous arrow-key repeat (~30ms cadence):
+ * avoids restarting a 75ms ease-out curve on every repeat tick (which feels rubber-banded/sluggish),
+ * while staying locked to 60/120Hz frame pacing.
+ */
+const LOCAL_HUMAN_CURSOR_REPEAT_TRANSITION = "transform 28ms linear";
+const LOCAL_HUMAN_CURSOR_RAPID_MOVE_MS = 65;
 
 function findLocalCursorVerticalScrollParent(el: HTMLElement): HTMLElement | null {
   let node = el.parentElement;
@@ -129,6 +136,7 @@ export function useLocalHumanCursorController(params: {
     idleStatusText,
   } = params;
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLSpanElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const internalSyncRef = useRef<(() => void) | null>(null);
@@ -139,7 +147,6 @@ export function useLocalHumanCursorController(params: {
   const [visible, setVisible] = useState(false);
   const [showBar, setShowBar] = useState(false);
   const [typing, setTyping] = useState(false);
-  const [placement, setPlacement] = useState<LocalHumanCursorPillPlacement>(initialPlacement);
   const barVisibilityRef = useAnimationVisibility(visible && showBar && !typing);
   const setBarRef = useCallback(
     (node: HTMLSpanElement | null) => {
@@ -185,11 +192,31 @@ export function useLocalHumanCursorController(params: {
     let typingTimer: number | null = null;
     let hasPaintedOnce = false;
     let lastCaretKey = "";
+    let lastBarTop = 0;
+    let lastMoveAt = 0;
+    let repeatNavActive = false;
     let instantNextFrame = true;
     let isTyping = false;
     let isVisible = false;
     let isBarShown = false;
+    let appliedCustomCaret: boolean | null = null;
+    let lastBarTransition = "";
+    let lastBarHeight = -1;
+    let lastPillTransition = "";
     let currentPlacement: LocalHumanCursorPillPlacement = initialPlacement;
+
+    const finePointerMql = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: fine)")
+      : null;
+    const reducedMotionMql = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+    let finePointer = finePointerMql ? finePointerMql.matches : isLocalCursorFinePointerDevice();
+    let reducedMotion = reducedMotionMql ? reducedMotionMql.matches : localCursorPrefersReducedMotion();
+    const onFinePointerChange = (e: MediaQueryListEvent) => { finePointer = e.matches; schedule(true); };
+    const onReducedMotionChange = (e: MediaQueryListEvent) => { reducedMotion = e.matches; };
+    finePointerMql?.addEventListener?.("change", onFinePointerChange);
+    reducedMotionMql?.addEventListener?.("change", onReducedMotionChange);
 
     if (configRef.current.editable) {
       surfaceEl.dataset.localHumanSelection = "true";
@@ -214,7 +241,9 @@ export function useLocalHumanCursorController(params: {
     const commitPlacement = (next: LocalHumanCursorPillPlacement) => {
       if (currentPlacement === next) return;
       currentPlacement = next;
-      setPlacement(next);
+      if (rootRef.current) {
+        rootRef.current.dataset.localHumanCursorPlacement = next;
+      }
     };
     const clearTypingTimer = () => {
       if (typingTimer !== null) {
@@ -232,6 +261,8 @@ export function useLocalHumanCursorController(params: {
     };
 
     const syncNativeCaretAttr = (useCustom: boolean) => {
+      if (appliedCustomCaret === useCustom) return;
+      appliedCustomCaret = useCustom;
       if (useCustom) {
         if (surfaceEl.dataset.localHumanCaret !== "true") {
           surfaceEl.dataset.localHumanCaret = "true";
@@ -250,7 +281,6 @@ export function useLocalHumanCursorController(params: {
       const focused = adapter.isFocused();
       const surfaceEditable = cfg.editable && adapter.isEditable();
       const canShow = shouldShowLocalHumanCursor({ focused, editable: surfaceEditable });
-      const finePointer = isLocalCursorFinePointerDevice();
       const useCustomBar = shouldUseCustomLocalCaret({
         focused,
         editable: surfaceEditable,
@@ -263,6 +293,7 @@ export function useLocalHumanCursorController(params: {
       if (!canShow) {
         hasPaintedOnce = false;
         instantNextFrame = true;
+        repeatNavActive = false;
         lastCaretKey = "";
         clearTypingTimer();
         commitTyping(false);
@@ -308,23 +339,43 @@ export function useLocalHumanCursorController(params: {
         return;
       }
 
+      const now = performance.now();
       const caretKey = `${layout.barLeft}:${layout.barTop}:${layout.barHeight}`;
       const moved = hasPaintedOnce && caretKey !== lastCaretKey;
-      if (moved) markTypingActive();
+      const rapidContinuousMove = moved && (repeatNavActive || (now - lastMoveAt) <= LOCAL_HUMAN_CURSOR_RAPID_MOVE_MS);
+      const wrappedLine = moved && Math.abs(layout.barTop - lastBarTop) > 4;
+      if (moved) {
+        lastMoveAt = now;
+        markTypingActive();
+      }
       lastCaretKey = caretKey;
+      lastBarTop = layout.barTop;
 
-      const useGlide = hasPaintedOnce && !instantNextFrame && !localCursorPrefersReducedMotion();
-      const transitionValue = useGlide ? LOCAL_HUMAN_CURSOR_GLIDE_TRANSITION : "none";
+      const useGlide = hasPaintedOnce && !instantNextFrame && !reducedMotion;
+      const transitionValue = !useGlide
+        ? "none"
+        : rapidContinuousMove
+          ? (wrappedLine ? "none" : LOCAL_HUMAN_CURSOR_REPEAT_TRANSITION)
+          : LOCAL_HUMAN_CURSOR_GLIDE_TRANSITION;
 
       const barEl = barRef.current;
       if (barEl) {
-        barEl.style.transition = transitionValue;
-        barEl.style.height = `${layout.barHeight}px`;
+        if (lastBarTransition !== transitionValue) {
+          barEl.style.transition = transitionValue;
+          lastBarTransition = transitionValue;
+        }
+        if (lastBarHeight !== layout.barHeight) {
+          barEl.style.height = `${layout.barHeight}px`;
+          lastBarHeight = layout.barHeight;
+        }
         barEl.style.transform = `translate3d(${layout.barLeft}px, ${layout.barTop}px, 0)`;
       }
       const pillEl = pillRef.current;
       if (pillEl) {
-        pillEl.style.transition = transitionValue;
+        if (lastPillTransition !== transitionValue) {
+          pillEl.style.transition = transitionValue;
+          lastPillTransition = transitionValue;
+        }
         pillEl.style.transform = `translate3d(${layout.pillLeft}px, ${layout.pillTop}px, 0)`;
       }
 
@@ -346,6 +397,20 @@ export function useLocalHumanCursorController(params: {
 
     const onSync = () => schedule(false);
     const onInstantSync = () => schedule(true);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.repeat
+        && (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown")
+      ) {
+        repeatNavActive = true;
+      } else if (!event.repeat) {
+        repeatNavActive = false;
+      }
+      schedule(false);
+    };
+    const onKeyUp = () => {
+      repeatNavActive = false;
+    };
     const onCompositionStart = () => {
       composing = true;
       schedule(true);
@@ -358,7 +423,10 @@ export function useLocalHumanCursorController(params: {
       instantNextFrame = true;
       place();
     };
-    const onBlur = () => place();
+    const onBlur = () => {
+      repeatNavActive = false;
+      place();
+    };
 
     internalSyncRef.current = onSync;
     if (syncRef) syncRef.current = onSync;
@@ -369,7 +437,8 @@ export function useLocalHumanCursorController(params: {
     ownerDoc.addEventListener("selectionchange", onSync);
     surfaceEl.addEventListener("focus", onFocus);
     surfaceEl.addEventListener("blur", onBlur);
-    surfaceEl.addEventListener("keydown", onSync);
+    surfaceEl.addEventListener("keydown", onKeyDown);
+    surfaceEl.addEventListener("keyup", onKeyUp);
     surfaceEl.addEventListener("input", onSync);
     surfaceEl.addEventListener("mousedown", onSync);
     surfaceEl.addEventListener("compositionstart", onCompositionStart);
@@ -393,10 +462,13 @@ export function useLocalHumanCursorController(params: {
       if (frameId !== 0) window.cancelAnimationFrame(frameId);
       clearTypingTimer();
       extraTeardown?.();
+      finePointerMql?.removeEventListener?.("change", onFinePointerChange);
+      reducedMotionMql?.removeEventListener?.("change", onReducedMotionChange);
       ownerDoc.removeEventListener("selectionchange", onSync);
       surfaceEl.removeEventListener("focus", onFocus);
       surfaceEl.removeEventListener("blur", onBlur);
-      surfaceEl.removeEventListener("keydown", onSync);
+      surfaceEl.removeEventListener("keydown", onKeyDown);
+      surfaceEl.removeEventListener("keyup", onKeyUp);
       surfaceEl.removeEventListener("input", onSync);
       surfaceEl.removeEventListener("mousedown", onSync);
       surfaceEl.removeEventListener("compositionstart", onCompositionStart);
@@ -420,9 +492,10 @@ export function useLocalHumanCursorController(params: {
 
   return (
     <div
+      ref={rootRef}
       aria-hidden="true"
       data-local-human-cursor={visible ? "true" : "hidden"}
-      data-local-human-cursor-placement={placement}
+      data-local-human-cursor-placement={initialPlacement}
       data-local-human-cursor-typing={typing ? "true" : undefined}
       data-local-human-cursor-color={color}
       className="app-local-human-cursor pointer-events-none absolute inset-0 z-20 overflow-visible select-none"
@@ -468,8 +541,22 @@ export function useLocalHumanCursorController(params: {
 }
 
 function findCaretHorizontalScrollport(view: EditorView): HTMLElement | null {
+  // Fast-path: only tables and code blocks carry inner horizontal scrollports inside prose editors.
+  // Skipping `domAtPos` + ancestor `scrollWidth`/`getComputedStyle` walks eliminates layout queries
+  // on every arrow-key frame in normal paragraphs, headings, lists, and quotes.
+  const { $head } = view.state.selection;
+  let maybeScrollable = Boolean($head.parent.type.spec.code);
+  if (!maybeScrollable) {
+    for (let depth = $head.depth; depth > 0; depth -= 1) {
+      if ($head.node(depth).type.spec.tableRole === "table") {
+        maybeScrollable = true;
+        break;
+      }
+    }
+  }
+  if (!maybeScrollable) return null;
   try {
-    const { node } = view.domAtPos(view.state.selection.head);
+    const { node } = view.domAtPos($head.pos);
     let cur: HTMLElement | null = node instanceof HTMLElement ? node : node.parentElement;
     while (cur && cur !== view.dom) {
       if (tableCanScrollHorizontally(cur.scrollWidth, cur.clientWidth)) {

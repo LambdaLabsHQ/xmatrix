@@ -525,3 +525,43 @@ test("resolveRecentOffscreenUpdateActor attributes offscreen edits via editedBy 
   assert.equal(items[0].face.kind, "agent");
   assert.equal(items[0].action, "刚改了内容");
 });
+
+test("assignWorkingCursorColors preserves resting Agent colors so active <-> idle transitions never shift or collide", () => {
+  const activeBoth = [
+    { actor: { kind: "agent", id: "inst-1", name: "claude:1" }, blockId: "b-1", verb: "writing", since: 1_000 },
+    { actor: { kind: "agent", id: "inst-2", name: "claude:2" }, blockId: "b-2", verb: "writing", since: 2_000 },
+  ];
+  const colorsActive = assignWorkingCursorColors(activeBoth);
+  assert.notEqual(colorsActive.get("agent:inst-1"), colorsActive.get("agent:inst-2"));
+
+  // inst-1 finishes and rests (`verb: "idle"`): both colors must remain identical & distinct.
+  const firstResting = [
+    { ...activeBoth[0], verb: "idle" },
+    activeBoth[1],
+  ];
+  const colorsResting = assignWorkingCursorColors(firstResting);
+  assert.equal(colorsResting.get("agent:inst-1"), colorsActive.get("agent:inst-1"));
+  assert.equal(colorsResting.get("agent:inst-2"), colorsActive.get("agent:inst-2"));
+});
+
+test("mapRawRangeToRendered skips inline Markdown links, images, escapes, and code spans without URL characters stealing alignment", () => {
+  const rawLink = "See [docs](https://example.com/hello-world) hello there";
+  const renderedLink = "See docs hello there";
+  const helloRawStart = rawLink.indexOf("hello there");
+  const helloRawEnd = helloRawStart + "hello".length;
+  const mappedLink = mapRawRangeToRendered(rawLink, renderedLink, helloRawStart, helloRawEnd);
+  assert.equal(renderedLink.slice(mappedLink.start, mappedLink.end), "hello");
+
+  // Mid-link label offset must not be drifted backwards by the URL's characters.
+  const docsRawStart = rawLink.indexOf("docs");
+  const docsRawEnd = docsRawStart + "docs".length;
+  const mappedLabel = mapRawRangeToRendered(rawLink, renderedLink, docsRawStart, docsRawEnd);
+  assert.equal(renderedLink.slice(mappedLabel.start, mappedLabel.end), "docs");
+
+  // Escaped punctuation and inline code containing `](` stay accurately aligned.
+  const rawEsc = "Check \\*star\\* and `a](b)` tail";
+  const renderedEsc = "Check *star* and a](b) tail";
+  const tailRawStart = rawEsc.indexOf("tail");
+  const mappedEsc = mapRawRangeToRendered(rawEsc, renderedEsc, tailRawStart, tailRawStart + 4);
+  assert.equal(renderedEsc.slice(mappedEsc.start, mappedEsc.end), "tail");
+});

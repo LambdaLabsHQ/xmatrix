@@ -91,7 +91,8 @@ export function patchRegistrationCatalogQuota(
 export function patchChannelsRegistrationQuota(
   channels: LiveChannel[],
   registration: AgentRegistrationKey,
-  quota: LlmUsage
+  quota: LlmUsage,
+  hasInstanceRecords?: (channelId: string) => boolean,
 ): LiveChannel[] {
   const project = (usage: LlmUsage | undefined) => {
     const next = withRegistrationQuota(usage, quota);
@@ -100,7 +101,7 @@ export function patchChannelsRegistrationQuota(
   let changed = false;
   const next = channels.map((channel) => {
     let presence = channel.presence;
-    if (!presence) return channel;
+    if (!presence || hasInstanceRecords?.(channel.id)) return channel;
     for (const instance of presence.instances.values()) {
       if (!instance.registration || !sameAgentRegistration(instance.registration, registration)) continue;
       const usage = project(instance.usage);

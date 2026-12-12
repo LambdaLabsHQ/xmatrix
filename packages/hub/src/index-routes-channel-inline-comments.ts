@@ -1,0 +1,541 @@
+import type { Context, Hono } from "hono";
+import {
+  formatInlineCommentBlock,
+  messagePublicationEvidence,
+  parseChannelInlineCommentCreateRequest,
+  parseChannelInlineCommentReplyRequest,
+  parseChannelInlineCommentUpdateRequest,
+  summonMentions,
+  withInlineCommentStatus,
+  type InstanceRecord,
+} from "@xmatrix/protocol";
+import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
+import { messageMutationActor } from "./agent-run-channel-delegation";
+import type { AuthUser } from "./auth";
+import {
+  resolveInlineCommentTarget,
+  resolveInlineCommentThread,
+  type ChannelInlineCommentMessageRow,
+} from "./channel-inline-comments";
+import {
+  appendChannelMessage,
+  channelMessageCommand,
+  channelMessageHistory,
+  channelMessageResult,
+  committedLiveRouting,
+  committedWorkTarget,
+  scheduleChannelLiveDelivery,
+} from "./channel-messages";
+import { readStoredProfile } from "./human-profile-store";
+import {
+  actorUserId,
+  jsonErrors,
+  productCommandId,
+  requireAuth,
+} from "./index-shared";
+import { productMessageSenderPresentation } from "./message-sender-presentation";
+import { postgresReadChannelBlockText } from "./postgres-message-authority";
+import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
+import {
+  dispatchProductMessagePostCommit,
+  productMessageControlFinishesBeforeResponse,
+} from "./product-message-post-commit";
+import { containsRawSayMarker } from "./raw-say-marker";
+import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
+import { recordChannelBlockAttention } from "./runtime-transport/agent-attention";
+import {
+  agentMessagePresentationForLiveBinding,
+  loadLiveAgentPresenceFromRuntime,
+} from "./runtime-transport/agent-presence-snapshot";
+import { getChannel } from "./spaces";
+import type { Env } from "./types";
+
+const NO_STORE = { "cache-control": "private, no-store" };
+const MAX_INLINE_COMMENT_WINDOW = 200;
+const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+type RouteContext = Context<{ Bindings: Env }>;
+type MutationActor = Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
+
+function scheduleBackgroundTask(c: RouteContext, task: Promise<unknown>): void {
+  try {
+    if (typeof c.executionCtx?.waitUntil === "function") {
+      c.executionCtx.waitUntil(task.catch(() => undefined));
+      return;
+    }
+  } catch {
+    /* Hono throws when executionCtx is unavailable in unit tests */
+  }
+  void task.catch(() => undefined);
+}
+
+async function readChannelCommentRows(
+  env: Env,
+  channelId: string,
+  principal: MutationActor["principal"],
+): Promise<
+  | { readonly ok: true; readonly rows: ChannelInlineCommentMessageRow[] }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const result = await channelMessageResult(() =>
+    channelMessageHistory(env, {
+      channelId,
+      principal,
+      order: "position",
+      limit: MAX_INLINE_COMMENT_WINDOW,
+    }),
+  );
+  if (!result.ok) return result;
+  const raw = Array.isArray(result.payload.messages)
+    ? (result.payload.messages as ChannelInlineCommentMessageRow[])
+    : [];
+  return { ok: true, rows: [...raw] };
+}
+
+async function commitInlineCommentMessage(
+  c: RouteContext,
+  input: {
+    readonly authUser: AuthUser;
+    readonly actor: MutationActor;
+    readonly channelId: string;
+    readonly body: string;
+    readonly underMessageId?: string;
+    readonly afterMessageId?: string;
+    readonly launch?: boolean;
+    readonly wait?: boolean;
+    readonly finalForExecutionId?: string;
+    readonly commandPrefix: string;
+  },
+): Promise<
+  | {
+      readonly ok: true;
+      readonly messageId: string;
+      readonly sequence: number;
+    }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const { authUser, actor, channelId, body, underMessageId, afterMessageId } = input;
+  const principal = authUser.agentRun;
+  const launch = input.launch === true;
+  if (principal && containsRawSayMarker(body)) {
+    return {
+      ok: false,
+      response: c.json(
+        {
+          error: "Refusing raw ⟦say⟧ reply markers in inline comment body.",
+          code: "raw_say_marker_in_message_body",
+        },
+        400,
+      ),
+    };
+  }
+  const unaddressed = launch ? [] : summonMentions(body);
+  if (unaddressed.length > 0) {
+    const channel = await getChannel(c.env, { channelId, principal: actor.principal, purpose: "send-refusal" })
+      .then((result) => result.channel as { instanceRecords?: InstanceRecord[] })
+      .catch(() => null);
+    const peers = channelPeerInstances(channel?.instanceRecords, principal?.instanceId ?? undefined);
+    return {
+      ok: false,
+      response: c.json(
+        {
+          error: agentInstanceRequiredMessage(unaddressed, peers),
+          code: "agent_instance_required",
+        },
+        400,
+      ),
+    };
+  }
+  if (input.finalForExecutionId !== undefined) {
+    if (!principal) {
+      return {
+        ok: false,
+        response: c.json({ error: "Final reply requires an authenticated Agent Run" }, 403),
+      };
+    }
+    if (!CANONICAL_UUID_RE.test(input.finalForExecutionId)) {
+      return {
+        ok: false,
+        response: c.json({ error: "Final reply requires a canonical execution UUID" }, 400),
+      };
+    }
+  }
+  const agentInstanceId = principal?.instanceId;
+  if (principal && !agentInstanceId) {
+    return {
+      ok: false,
+      response: c.json({ error: "Agent message requires its exact live Instance identity" }, 403),
+    };
+  }
+
+  const messageId = crypto.randomUUID();
+  const liveAgentSessions = principal
+    ? (await Promise.all(
+        relayRuntimeCellsForOwners(c.env, [principal.ownerUserId]).map((cell) =>
+          loadLiveAgentPresenceFromRuntime(cell, c.req.url, {
+            agentId: principal.agentId,
+            runId: principal.runId,
+            instanceId: agentInstanceId!,
+            channelId,
+          }),
+        ),
+      )).flat()
+    : [];
+  const liveMessagePresentation = principal
+    ? agentMessagePresentationForLiveBinding(liveAgentSessions, {
+        agentId: principal.agentId,
+        runId: principal.runId,
+        instanceId: agentInstanceId!,
+        channelId,
+      })
+    : undefined;
+  const trustedAgentSenderPresentation = principal
+    ? liveMessagePresentation ?? {
+        identityId: principal.agentId,
+        kind: "agent",
+        agentId: principal.agentId,
+        label: principal.agentName,
+        name: principal.agentName,
+        agentName: principal.agentName,
+        email: "",
+        userId: principal.ownerUserId,
+        instanceId: agentInstanceId!,
+      }
+    : undefined;
+  const senderProfile = !principal ? await readStoredProfile(c.env, authUser.id) : null;
+  const senderName = senderProfile?.name || authUser.name || authUser.email || authUser.id;
+  const residual = afterMessageId ? { afterMessageId } : undefined;
+  const appendCommand = {
+    commandId: productCommandId(c.req.raw, input.commandPrefix, messageId),
+    messageId,
+    channelId,
+    body,
+    ...(afterMessageId ? { afterMessageId } : {}),
+    ...(underMessageId ? { underMessageId } : {}),
+    ...(input.finalForExecutionId ? { finalReplyExecutionId: input.finalForExecutionId } : {}),
+    ...(input.wait === true ? { awaitsResponse: true } : {}),
+    ...(launch ? { launch: true } : {}),
+    principal: actor.principal,
+    senderSnapshot: principal
+      ? trustedAgentSenderPresentation
+      : {
+          identityId: `user:${authUser.id}`,
+          kind: "user",
+          userId: authUser.id,
+          label: senderName,
+          name: senderName,
+          email: authUser.email,
+          avatarUrl: senderProfile ? senderProfile.image ?? undefined : authUser.avatarUrl,
+        },
+    ...(principal
+      ? {
+          agentRunProof: {
+            runId: principal.runId,
+            executionKey: principal.executionKey,
+            instanceId: agentInstanceId!,
+          },
+        }
+      : {}),
+    ...(residual ? { residual } : {}),
+  };
+
+  const result = await channelMessageResult(() =>
+    appendChannelMessage(c.env, channelId, appendCommand),
+  );
+  if (!result.ok) return result;
+
+  const committed = result.payload;
+  const committedSenderSnapshot =
+    committed.senderSnapshot && typeof committed.senderSnapshot === "object" && !Array.isArray(committed.senderSnapshot)
+      ? (committed.senderSnapshot as Record<string, unknown>)
+      : undefined;
+  const committedSender = committedSenderSnapshot
+    ? productMessageSenderPresentation(committedSenderSnapshot, actor.principal.kind, actor.principal.id)
+    : undefined;
+  const fallbackSender = {
+    identityId: principal?.agentId || `user:${authUser.id}`,
+    kind: principal ? "agent" : "user",
+    label: principal?.agentName || senderName,
+    userId: actorUserId(authUser),
+    email: authUser.email,
+  };
+  const committedPlacement = {
+    ...(typeof committed.position === "string" ? { position: committed.position } : {}),
+    ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
+    ...(afterMessageId ? { afterMessageId } : {}),
+  };
+  const sequence = Number(committed.sequence);
+
+  scheduleChannelLiveDelivery(
+    c.env,
+    (task) => scheduleBackgroundTask(c, task),
+    channelId,
+    {
+      channelId,
+      messageId,
+      sequence,
+      ...committedPlacement,
+      ...messagePublicationEvidence(committed),
+      body,
+      from: committedSender || fallbackSender,
+      sentAt: committed.committedAt,
+      clientMessageId: messageId,
+    },
+    committedLiveRouting(committed),
+  );
+
+  const postCommit = dispatchProductMessagePostCommit({
+    env: c.env,
+    channelId,
+    messageId,
+    body,
+    actorUserId: actorUserId(authUser),
+    senderKind: actor.principal.kind,
+    senderId: actor.principal.id,
+    ...(agentInstanceId ? { senderInstanceId: agentInstanceId } : {}),
+    committedAt: new Date().toISOString(),
+    scheduleBackground: (task) => scheduleBackgroundTask(c, task),
+    ...(principal?.runId ? { senderRunId: principal.runId } : {}),
+    sequence,
+    ...(crossChannelReplyOrigin(committed.replyOrigin)
+      ? { replyOrigin: crossChannelReplyOrigin(committed.replyOrigin) }
+      : {}),
+    ...(committedWorkTarget(committed)
+      ? { workTarget: committedWorkTarget(committed) }
+      : {}),
+    ...(input.finalForExecutionId ? { isFinalReply: true } : {}),
+  });
+  if (productMessageControlFinishesBeforeResponse(body)) {
+    await postCommit;
+  } else {
+    scheduleBackgroundTask(c, postCommit);
+  }
+
+  if (principal) {
+    recordChannelBlockAttention(c, principal, channelId, messageId, "writing");
+  }
+
+  return { ok: true, messageId, sequence };
+}
+
+async function resolveInlineCommentRequest<T>(
+  c: RouteContext,
+  parseBody: (raw: unknown) => T | undefined,
+  invalidMessage: string,
+) {
+  const channelId = c.req.param("channelId") ?? "";
+  const authUser = await requireAuth(c.req.raw, c.env);
+  const rawJson = await c.req.json().catch(() => undefined);
+  const input = parseBody(rawJson);
+  if (!input) {
+    return { ok: false as const, response: c.json({ error: invalidMessage, code: "invalid_request" }, 400) };
+  }
+  const actor = await messageMutationActor(c.env, authUser, channelId);
+  if (actor instanceof Response) return { ok: false as const, response: actor };
+  const loaded = await readChannelCommentRows(c.env, channelId, actor.principal);
+  if (!loaded.ok) return loaded;
+  return { ok: true as const, authUser, actor, channelId, input, rows: loaded.rows };
+}
+
+async function resolveInlineCommentThreadRequest<T>(
+  c: RouteContext,
+  parseBody: (raw: unknown) => T | undefined,
+  invalidMessage: string,
+) {
+  const ctx = await resolveInlineCommentRequest(c, parseBody, invalidMessage);
+  if (!ctx.ok) return ctx;
+  const thread = resolveInlineCommentThread(ctx.rows, c.req.param("commentId") ?? "");
+  if (!thread.ok) {
+    return { ok: false as const, response: c.json({ error: thread.error, code: thread.code }, thread.status) };
+  }
+  return { ...ctx, thread };
+}
+
+/**
+ * Registers authoritative Channel inline-comment endpoints (`/inline-comments`)
+ * backed by the exact same ` ```comment ` block representation Humans use in Web,
+ * guaranteeing real-time WebSocket sync, warm-gold highlighting, in-card nesting,
+ * `@mention` wakeups, and live cursors with zero split-brain storage.
+ */
+export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.post("/api/channels/:channelId/inline-comments", (c) => jsonErrors(c, async () => {
+    const ctx = await resolveInlineCommentRequest(
+      c,
+      parseChannelInlineCommentCreateRequest,
+      "Invalid inline comment request (quote and body are required)",
+    );
+    if (!ctx.ok) return ctx.response;
+    const { authUser, actor, channelId, input, rows } = ctx;
+    if (input.targetMessageId && !rows.some((row) => row.messageId === input.targetMessageId)) {
+      const fallback = await channelMessageResult(() =>
+        postgresReadChannelBlockText(c.env, {
+          channelId,
+          blockId: input.targetMessageId!,
+          principal: actor.principal,
+        }),
+      );
+      if (fallback.ok) {
+        rows.push({
+          messageId: String(fallback.payload.blockId),
+          body: String(fallback.payload.body),
+        });
+      }
+    }
+
+    const target = resolveInlineCommentTarget(rows, {
+      ...(input.targetMessageId ? { targetMessageId: input.targetMessageId } : {}),
+      quote: input.quote,
+      ...(input.contextBefore ? { contextBefore: input.contextBefore } : {}),
+      ...(input.contextAfter ? { contextAfter: input.contextAfter } : {}),
+    });
+    if (!target.ok) {
+      return c.json(
+        {
+          error: target.error,
+          code: target.code,
+          ...(target.matchCount !== undefined ? { matchCount: target.matchCount } : {}),
+        },
+        target.status,
+      );
+    }
+
+    const formattedBody = formatInlineCommentBlock({
+      targetMessageId: target.targetMessageId,
+      quote: target.quote,
+      range: target.range,
+      status: "open",
+      content: input.body,
+    });
+    const committed = await commitInlineCommentMessage(c, {
+      authUser,
+      actor,
+      channelId,
+      body: formattedBody,
+      ...target.placement,
+      ...(input.launch !== undefined ? { launch: input.launch } : {}),
+      ...(input.wait !== undefined ? { wait: input.wait } : {}),
+      ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
+      commandPrefix: "inline-comment-create",
+    });
+    if (!committed.ok) return committed.response;
+
+    return c.json(
+      {
+        ok: true,
+        comment: {
+          messageId: committed.messageId,
+          sequence: committed.sequence,
+          targetMessageId: target.targetMessageId,
+          quote: target.quote,
+          range: target.range,
+          status: "open",
+          body: input.body,
+        },
+      },
+      201,
+      NO_STORE,
+    );
+  }));
+
+  app.post("/api/channels/:channelId/inline-comments/:commentId/replies", (c) => jsonErrors(c, async () => {
+    const ctx = await resolveInlineCommentThreadRequest(
+      c,
+      parseChannelInlineCommentReplyRequest,
+      "Invalid inline comment reply request (body is required)",
+    );
+    if (!ctx.ok) return ctx.response;
+    const { authUser, actor, channelId, input, thread } = ctx;
+
+    const committed = await commitInlineCommentMessage(c, {
+      authUser,
+      actor,
+      channelId,
+      body: input.body,
+      ...thread.replyPlacement,
+      ...(input.launch !== undefined ? { launch: input.launch } : {}),
+      ...(input.wait !== undefined ? { wait: input.wait } : {}),
+      ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
+      commandPrefix: "inline-comment-reply",
+    });
+    if (!committed.ok) return committed.response;
+
+    return c.json(
+      {
+        ok: true,
+        reply: {
+          messageId: committed.messageId,
+          sequence: committed.sequence,
+          commentMessageId: thread.root.messageId,
+          targetMessageId: thread.parsed.targetMessageId,
+          body: input.body,
+        },
+      },
+      201,
+      NO_STORE,
+    );
+  }));
+
+  app.patch("/api/channels/:channelId/inline-comments/:commentId", (c) => jsonErrors(c, async () => {
+    const ctx = await resolveInlineCommentThreadRequest(
+      c,
+      parseChannelInlineCommentUpdateRequest,
+      "Invalid inline comment status update",
+    );
+    if (!ctx.ok) return ctx.response;
+    const { authUser, actor, channelId, input, thread } = ctx;
+
+    let noteReply: { readonly messageId: string; readonly sequence: number } | undefined;
+    if (input.note) {
+      const committedNote = await commitInlineCommentMessage(c, {
+        authUser,
+        actor,
+        channelId,
+        body: input.note,
+        ...thread.replyPlacement,
+        ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
+        commandPrefix: "inline-comment-note",
+      });
+      if (!committedNote.ok) return committedNote.response;
+      noteReply = { messageId: committedNote.messageId, sequence: committedNote.sequence };
+    }
+
+    const nextBody = withInlineCommentStatus(thread.root.body, input.status);
+    const actorSnapshot = {
+      ...actor.from,
+      ...(actor.run?.instanceId ? { instanceId: actor.run.instanceId } : {}),
+    };
+    const editResult = await channelMessageResult(() =>
+      channelMessageCommand(c.env, channelId, "edit-message", {
+        commandId: productCommandId(c.req.raw, "inline-comment-status", thread.root.messageId),
+        messageId: thread.root.messageId,
+        channelId,
+        body: nextBody,
+        baseBody: thread.root.body,
+        actorSnapshot,
+        ...(input.status === "resolving" ? { notifyAgents: true } : {}),
+        principal: actor.principal,
+      }),
+    );
+    if (!editResult.ok) return editResult.response;
+
+    if (actor.run) {
+      recordChannelBlockAttention(c, actor.run, channelId, thread.root.messageId, "editing");
+    }
+
+    return c.json(
+      {
+        ok: true,
+        comment: {
+          messageId: thread.root.messageId,
+          sequence: thread.root.sequence,
+          targetMessageId: thread.parsed.targetMessageId,
+          quote: thread.parsed.quote,
+          status: input.status,
+        },
+        ...(noteReply ? { noteReply } : {}),
+      },
+      200,
+      NO_STORE,
+    );
+  }));
+}

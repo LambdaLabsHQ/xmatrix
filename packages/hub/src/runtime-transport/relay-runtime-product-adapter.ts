@@ -337,7 +337,21 @@ export function createRelayRuntimeProductAdapter(
       const currentVerb = liveOutput.agentAttentionVerb(instanceId);
       if (previousStatus === "busy" || (currentVerb !== undefined && currentVerb !== "reading" && currentVerb !== "idle")) {
         liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
+      } else if (currentVerb === undefined && session.presentation?.runtimeState?.activeMessageId) {
+        liveOutput.seedAgentResting({
+          instanceId,
+          channelId,
+          actorName: agentActorName(session),
+          blockId: session.presentation.runtimeState.activeMessageId,
+        });
       }
+    } else if ((reason === "connect" || status === "online") && session.presentation?.runtimeState?.activeMessageId) {
+      liveOutput.seedAgentResting({
+        instanceId,
+        channelId,
+        actorName: agentActorName(session),
+        blockId: session.presentation.runtimeState.activeMessageId,
+      });
     }
     if (factory.onAgentPresenceChange) {
       await factory.onAgentPresenceChange({
@@ -400,7 +414,8 @@ export function createRelayRuntimeProductAdapter(
         message,
       ),
       wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),
-      clearAgent: (instanceId, channelId) => liveOutput.clearAgent(instanceId, channelId),
+      clearAgent: (instanceId, channelId) =>
+        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true }),
     },
     context.waitUntil ? (task) => context.waitUntil!(task) : undefined,
   );

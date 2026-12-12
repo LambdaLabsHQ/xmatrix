@@ -35,6 +35,7 @@ import {
   type SerializedAgentLaunch,
   type SerializedAgentStop,
   type SerializedSpace,
+  type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import { ImagePlus } from "lucide-react";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -139,6 +140,7 @@ timelineJumpKey,
 type TimelineJumpTarget,
 } from "./use-message-jump";
 import {
+useEvictedWorkingAgentIds,
 useLiveBlockDrafts,
 useRecentOffscreenUpdates,useWorkingCursors,
 useWorkingCursorViewportPartition
@@ -291,7 +293,7 @@ const NO_STOPS: readonly SerializedAgentStop[] = [];
 
 const exactTimelineRowHeight = (row: HTMLElement): number => row.getBoundingClientRect().height;
 
-import { LiveBlockEditorWithCompose, MessageRow, TIMELINE_ROW_ID_ATTRIBUTE, toCursorFlagActor, type CursorFlagClickActor } from "./workspace-message-row";
+import { LiveBlockEditorWithCompose, MessageRow, RowCursorContext, TIMELINE_ROW_ID_ATTRIBUTE, toCursorFlagActor, type CursorFlagClickActor } from "./workspace-message-row";
 
 export const MessageTimeline = memo(function MessageTimeline({
   channel: catalogChannel,
@@ -822,6 +824,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
   const workingCursors = useWorkingCursors();
+  const evictedWorkingAgentIds = useEvictedWorkingAgentIds();
   const [expandedAutoFold, setExpandedAutoFold] = useState<{ channelId?: string; ids: Set<string> }>({ ids: new Set() });
   const expandedAutoFoldIds = useMemo(
     () => (expandedAutoFold.channelId === channel?.id ? expandedAutoFold.ids : new Set<string>()),
@@ -904,10 +907,28 @@ export const MessageTimeline = memo(function MessageTimeline({
     (record: (typeof workingCursors)[number]) => cursorDirectory.names.get(`${record.actor.kind}:${record.actor.id}`),
     [cursorDirectory],
   );
-  const workingCursorColors = useMemo(
-    () => assignWorkingCursorColors(workingCursors, { resolveActorName: resolveCursorActorName }),
-    [workingCursors, resolveCursorActorName],
-  );
+  const workingCursorColors = useMemo(() => {
+    if (!channel) return assignWorkingCursorColors(workingCursors, { resolveActorName: resolveCursorActorName });
+    const seenAgentIds = new Set<string>();
+    for (const record of workingCursors) {
+      if (record.actor.kind === "agent") seenAgentIds.add(record.actor.id);
+    }
+    const extraOnline: WorkingPresenceRecord[] = [];
+    for (const inst of channelPresenceInstances(channel.presence)) {
+      if (!isLiveAgentStatus(inst.status) || seenAgentIds.has(String(inst.id))) continue;
+      const since = Date.parse(inst.connectedAt || inst.lastSeenAt || "");
+      const name = inst.channelInstanceId
+        ? `${inst.agentName}:${inst.channelInstanceId}`
+        : (inst.label || inst.agentName);
+      extraOnline.push({
+        actor: { kind: "agent", id: String(inst.id), ...(name ? { name } : {}) },
+        verb: "idle",
+        since: Number.isFinite(since) ? since : 0,
+      });
+    }
+    const allRecords = extraOnline.length > 0 ? [...workingCursors, ...extraOnline] : workingCursors;
+    return assignWorkingCursorColors(allRecords, { resolveActorName: resolveCursorActorName });
+  }, [channel, workingCursors, resolveCursorActorName]);
   const resolveRemoteDraftPresentation = useCallback((draft: LiveBlockDraftRecord) => {
     const key = `user:${draft.actor.id}`;
     const label = draft.actor.name?.trim() || cursorDirectory.names.get(key) || "Collaborator";
@@ -1020,6 +1041,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       foldedRows,
       workingCursors,
       onlineInstances,
+      evictedAgentIds: evictedWorkingAgentIds,
       rosterKnown,
       cursorDirectory,
       workingCursorColors,
@@ -1057,6 +1079,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     inlineComments,
     inPageMargin,
     workingCursors,
+    evictedWorkingAgentIds,
     channel,
     rosterKnown,
     expandedAutoFoldIds,
@@ -2480,6 +2503,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         {message.foldedStalledNotices?.filter((entry) => entry.messageId && entry.messageId !== message.messageId).map((entry) => (
           <span key={entry.id} id={messageAnchorId(entry)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
+        <RowCursorContext.Provider value={cursorAssignment}>
         <MessageRow
           {...sharedRowProps}
           message={message}
@@ -2507,8 +2531,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           waitsOnReader={waitsOnReader}
           attachedWorkRow={attachedWorkRow}
           hideAuthorGutter={Boolean(options?.insideFold)}
-          workingCursor={primaryWorkingCursor}
-          extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           coEditEditorColor={coEditEditorColor}
           onQuickCommentBlock={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleQuickCommentBlock : undefined}
@@ -2516,7 +2538,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           renderInlineCommentSlot={openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined}
           onStartInlineComment={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleStartLiveEditorComment : undefined}
           readingFocus={readingFocus}
-          parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
           onJumpToMessage={stableOnJumpToMessage}
           turnContinued={continuedTurnFailures.has(message.id)}
@@ -2628,6 +2649,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
         />
+        </RowCursorContext.Provider>
         {isInsertingAtBlock && activeLiveInsert && message.messageId && (
           <div
             data-live-insert-slot={message.messageId}

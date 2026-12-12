@@ -25,6 +25,7 @@
       "confirm",
       "choose",
       "choose-many",
+      "comment",
       "move",
       "delete",
       "react",

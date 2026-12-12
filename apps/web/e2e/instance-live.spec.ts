@@ -380,6 +380,10 @@ test("clicking an AI block while streaming in place or during persisted handoff 
   });
   const newRow = page.locator('[data-timeline-row-id="message:agent-new-2"]');
   await expect(newRow).toContainText("Brand new AI reply.");
+  // The timeline knows the reply before Virtuoso mounts it. A visible first
+  // line must not also leave a "recent activity below" jump target.
+  await expect(newRow).toBeInViewport();
+  await expect(page.locator(`[data-offscreen-actor="agent:${instanceId}"]`)).toHaveCount(0, { timeout: 1_500 });
   await newRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
   await expect(newRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
   await expect(newRow).toContainText("Brand new AI reply.");

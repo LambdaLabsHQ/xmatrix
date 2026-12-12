@@ -64,7 +64,10 @@ export function useChannelReconcile(ctx: ChannelReconcileContext) {
     for (const record of realtimeChannels.instances.getSnapshot()) {
       if (onlyChannelId && record.channelId !== onlyChannelId) continue;
       const spaceId = realtimeChannels.get(record.channelId)?.spaceId;
-      if (spaceId) groups.set(spaceId, [...groups.get(spaceId) ?? [], record.id]);
+      if (!spaceId) continue;
+      const group = groups.get(spaceId);
+      if (group) group.push(record.id);
+      else groups.set(spaceId, [record.id]);
     }
     for (const [spaceId, ids] of groups) {
       for (let offset = 0; offset < ids.length; offset += 100) {

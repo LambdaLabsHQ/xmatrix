@@ -37,8 +37,10 @@ test "attention: soft_read never downgrades busy same-block locus and phase tran
   assert_eq(@core.attention_classify_locus_diff(true, true, true), 3)
   assert_eq(@core.attention_classify_locus_diff(true, false, false), 1)
   assert_eq(@core.attention_classify_locus_diff(false, false, false), 0)
-  assert_eq(@core.attention_decide_rest(true, true, false, true, true, true), 1)
-  assert_eq(@core.attention_decide_rest(true, true, true, true, true, false), 0)
+  assert_eq(@core.attention_decide_rest(true, true, false, false, true, true, true), 1)
+  assert_eq(@core.attention_decide_rest(true, true, false, true, true, true, true), 2)
+  assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, false), 0)
+  assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, true), 2)
 }
 
 ///|
@@ -171,6 +173,13 @@ test "live_block_draft and message_position bounds" {
   assert_eq(span.span_start, 6)
   assert_eq(span.span_end, 15)
   assert_eq(@core.cursor_clamp_anchor_x(999, 40, 100), 60)
+  assert_eq(@core.cursor_agent_placement_slot(false, true, true, true, true, true, true), 0)
+  assert_eq(@core.cursor_agent_placement_slot(true, true, true, true, true, true, true), 1)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, true, true, true, true, true), 2)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, true, true, true), 3)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, true, true), 4)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, true), 5)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, false), 6)
 
   let cl = @core.routing_clamp_observed_ms(130L, 100L, 60L)
   assert_eq(cl.valid, true)
@@ -1709,6 +1718,24 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(@core.comment_visual_line_compare(124, 143, 100, 119, 2), -1)
   // Tall inline emoji on line 1 slightly overlapping line 2 top still classifies line 2 as subsequent.
   assert_eq(@core.comment_visual_line_compare(98, 126, 124, 143, 2), 1)
+
+  // Bounded inline comment thread window (default last 2 entries; full when expanded).
+  let w_zero = @core.comment_thread_visible_window(0, 2, false)
+  assert_eq(w_zero.visible_start, 0)
+  assert_eq(w_zero.visible_count, 0)
+  assert_eq(w_zero.hidden_count, 0)
+  let w_two = @core.comment_thread_visible_window(2, 2, false)
+  assert_eq(w_two.visible_start, 0)
+  assert_eq(w_two.visible_count, 2)
+  assert_eq(w_two.hidden_count, 0)
+  let w_five = @core.comment_thread_visible_window(5, 2, false)
+  assert_eq(w_five.visible_start, 3)
+  assert_eq(w_five.visible_count, 2)
+  assert_eq(w_five.hidden_count, 3)
+  let w_five_exp = @core.comment_thread_visible_window(5, 2, true)
+  assert_eq(w_five_exp.visible_start, 0)
+  assert_eq(w_five_exp.visible_count, 5)
+  assert_eq(w_five_exp.hidden_count, 0)
 }
 
 ///|

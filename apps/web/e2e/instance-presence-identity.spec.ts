@@ -51,7 +51,15 @@ for (const { memberId, retainedAlias } of [
         instanceId: instance.id, channelInstanceId: "1", instanceLabel: "Claude:1",
         label: "Claude:1", userId: "agent-owner", email: "" } };
     send!({ type: "channel_message_received", message: incoming });
-    await expect(page.locator(".app-message-timeline").getByText(incoming.body, { exact: true })).toBeVisible();
+    const reply = page.locator(`.app-message-timeline [data-message-body="${incoming.messageId}"]`);
+    await expect(reply).toBeVisible();
+    await expect(reply.locator(`[data-cursor-actor-key="agent:${instance.id}"]`)).toHaveCount(1);
+    // The persistent cursor shares the paragraph with the delivered text.
+    await expect.poll(() => reply.evaluate((body) => {
+      const copy = body.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("[data-cursor-actor-key]").forEach((cursor) => cursor.remove());
+      return copy.textContent;
+    })).toBe(incoming.body);
     await expect(avatars).toHaveCount(1);
     await expect(avatars.locator("img")).toHaveAttribute("src", avatarUrl);
 

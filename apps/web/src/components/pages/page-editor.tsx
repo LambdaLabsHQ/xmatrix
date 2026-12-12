@@ -66,9 +66,9 @@ import { PageAuthorGutterLayer, type PageBlameSource } from "./page-blame";
 import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-mention-summons";
 import type { PageSessionChanges } from "./page-session-changes";
 import {
-  anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, discussionsKey,
-  editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
-  selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
+  anchorOffsets, anchorPosition, caretBlockAnchor, discussionsKey,
+  editorPlugins, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
+  selectionAnchor, setBlockKind, setLink, sharedPosition, type CursorAppearanceResolver, type CursorPresence, type Discussion,
   type ReadCard,
 } from "./page-editor-setup";
 import {
@@ -120,8 +120,22 @@ export interface PageSectionActions {
 
 type PassageAnchor = { quote: string; from: unknown; to: unknown };
 
+const EMPTY_FORMAT_MARKS: Record<SelectionFormatMark, boolean> = {
+  strong: false,
+  em: false,
+  code: false,
+  strike: false,
+};
+
+function enclosingTablePos(state: EditorState): number {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.spec.tableRole === "table") return $from.before(depth);
+  }
+  return -1;
+}
+
 interface Toolbar {
-  kind: BlockKind;
   link: string | null;
   empty: boolean;
   focused: boolean;
@@ -131,28 +145,52 @@ interface Toolbar {
   quoteLen: number;
   /** The selection is in a table, which shows its row and column controls. */
   inTable: boolean;
+  /** Start position of the enclosing table node (`-1` outside tables) so moving inside one table avoids re-rendering. */
+  tablePos: number;
   trigger: PageTrigger | null;
   /** The marks the selection carries anywhere, which its button then takes off, as the shortcut does. */
   marks: Record<SelectionFormatMark, boolean>;
 }
 
-function readToolbar(view: EditorView, composing = view.composing): Toolbar {
+function readToolbar(view: EditorView, composing = view.composing, needLink = false): Toolbar {
   const { state } = view;
   const { from, to, empty } = state.selection;
+  const tablePos = enclosingTablePos(state);
+  const focused = view.hasFocus();
+  const trigger = triggersKey.getState(state) ?? null;
+  // Collapsed caret with no link popover open never renders formatting or selection actions;
+  // skip all 5 mark scans, link scan, and selection text extraction so arrow navigation stays O(1).
+  if (empty && !needLink) {
+    return {
+      marks: EMPTY_FORMAT_MARKS,
+      link: null,
+      empty: true,
+      inTable: tablePos >= 0,
+      tablePos,
+      focused,
+      composing,
+      whollyInCodeBlock: false,
+      hasInlineCodeMark: false,
+      quoteLen: 0,
+      trigger,
+    };
+  }
   const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
-  const selCtx = readEditorSelectionContext(state);
+  const selCtx = empty
+    ? { whollyInCodeBlock: false, hasInlineCodeMark: false, quoteLen: 0 }
+    : readEditorSelectionContext(state);
   return {
-    marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
-    kind: blockKind(state),
+    marks: empty ? EMPTY_FORMAT_MARKS : { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
     link: linkAt(state),
     empty,
-    inTable: isInTable(state),
-    focused: view.hasFocus(),
+    inTable: tablePos >= 0,
+    tablePos,
+    focused,
     composing,
     whollyInCodeBlock: selCtx.whollyInCodeBlock,
     hasInlineCodeMark: selCtx.hasInlineCodeMark,
     quoteLen: selCtx.quoteLen,
-    trigger: triggersKey.getState(state) ?? null,
+    trigger,
   };
 }
 
@@ -699,6 +737,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   }, []);
   const [menuIndex, setMenuIndex] = useState(0);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const linkDraftRef = useRef<string | null>(null);
+  linkDraftRef.current = linkDraft;
   // A GitHub file link being pasted to embed, and why the last one was not a file.
   const [fileDraft, setFileDraft] = useState<string | null>(null);
   const [fileDraftError, setFileDraftError] = useState(false);
@@ -985,7 +1025,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         }
       }
       if (!activeView.isDestroyed) {
-        showToolbar(readToolbar(activeView, imeGuard.isBusy(activeView)));
+        showToolbar(readToolbar(activeView, imeGuard.isBusy(activeView), linkDraftRef.current !== null));
       }
       if (pageFieldRef.current) {
         if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
@@ -1095,7 +1135,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           const nextDoc = this.state.doc;
           startTransition(() => setDrawn({ view: this, doc: nextDoc }));
         }
-        const next = readToolbar(this, imeGuard.isBusy(this));
+        const next = readToolbar(this, imeGuard.isBusy(this), linkDraftRef.current !== null);
         if (triggerKey(next.trigger) !== triggerKey(menu.current.trigger)) {
           menu.current.index = 0;
           setMenuIndex(0);
@@ -1104,29 +1144,31 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         const blockSnap = activeTextblockSnapshot(this.state);
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
-        const syncComposer = () => {
+        const hasMentionBeforeCaret = Boolean(
+          blockSnap && (
+            nextBlockText.lastIndexOf("@", blockSnap.start) !== -1
+            || nextBlockText.lastIndexOf("＠", blockSnap.start) !== -1
+          ),
+        );
+        if (hasMentionBeforeCaret || pageComposerCompletionRef.current.isCompletionOpen) {
           setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
           if (!imeGuard.isBusy(this) && pageFieldRef.current) {
             if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
             else pageComposerCompletionRef.current.setCursor(-1);
           }
-        };
-        if (
-          nextBlockText.includes("@")
-          || nextBlockText.includes("＠")
-          || pageComposerCompletionRef.current.isCompletionOpen
-        ) {
-          syncComposer();
-        } else {
-          startTransition(syncComposer);
+        } else if (pageComposerCompletionRef.current.cursor !== -1) {
+          pageComposerCompletionRef.current.setCursor(-1);
         }
         // Metadata-only transactions do not move the selection menu. Reposition on document/selection
-        // changes only when an inline surface (selection bar, table tools, or trigger menu) is active.
-        const needsReposition = !next.empty || next.inTable || Boolean(next.trigger);
+        // changes only when a caret-anchored surface (selection bar or trigger menu) is active;
+        // moving inside the same table keeps the table toolbar anchored without re-rendering.
+        const needsReposition = !next.empty || Boolean(next.trigger) || (next.inTable && tr.docChanged);
         if ((needsReposition && (tr.docChanged || tr.selectionSet || tr.storedMarksSet)) || !sameValue(shownToolbar.current, next)) {
           showToolbar(next);
         }
-        measure();
+        if (tr.docChanged || tr.getMeta(discussionsKey) !== undefined || tr.getMeta(suggestionsKey) !== undefined) {
+          measure();
+        }
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -1134,12 +1176,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           return false;
         },
         ...imeGuard.domEvents,
-        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused))); return false; },
+        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused), linkDraftRef.current !== null)); return false; },
         blur: (blurred, event) => {
           // Leaving for the page's own menus keeps them open.
           if (frame.current?.contains(event.relatedTarget as Node | null)) return false;
           imeGuard.settleNow(blurred);
-          showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred)));
+          showToolbar(readToolbar(blurred, imeGuard.isBusy(blurred), linkDraftRef.current !== null));
           return false;
         },
         click: (current, event) => {
@@ -1213,8 +1255,14 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     readBlocks(editor);
     const resized = new ResizeObserver(() => measure());
     resized.observe(editor.dom);
-    // Others' carets move without the document changing.
-    session.awareness.on("change", measure);
+    // Others' carets move without the document changing; ignore local-only awareness ticks.
+    const measureOnRemoteAwareness = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+      const own = session.doc.clientID;
+      for (const id of changes.added) if (id !== own) { measure(); return; }
+      for (const id of changes.updated) if (id !== own) { measure(); return; }
+      for (const id of changes.removed) if (id !== own) { measure(); return; }
+    };
+    session.awareness.on("change", measureOnRemoteAwareness);
     measure();
     if (recentDiffInitRef.current.baseline !== null) {
       prevRecentDiffEmptyRef.current = false;
@@ -1233,7 +1281,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       pendingEditableSyncRef.current = null;
       resized.disconnect();
-      session.awareness.off("change", measure);
+      session.awareness.off("change", measureOnRemoteAwareness);
       cancelAnimationFrame(measureFrame.current);
       measureFrame.current = 0;
       editor.destroy();

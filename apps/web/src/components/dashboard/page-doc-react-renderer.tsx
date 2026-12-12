@@ -110,7 +110,7 @@ export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 export interface PageHastRenderOptions {
   readonly onOpenInternalAppLink?: (href: string) => boolean;
   readonly allowExternalMedia?: boolean;
-  readonly renderCollaborativeCursor?: () => ReactNode;
+  readonly renderCollaborativeCursor?: (cursorGroup?: string) => ReactNode;
   readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
   /** UTF-16 offset floor above which emerging streaming text renders with progressive opacity fade. */
   readonly streamFadeFloorOffset?: number;
@@ -699,8 +699,14 @@ function renderHastNode(
   const allowExternalMedia = options.allowExternalMedia !== false;
 
   switch (node.tagName) {
-    case PAGE_DOC_COLLABORATIVE_CURSOR_TAG:
-      return <Fragment key={key}>{options.renderCollaborativeCursor?.() ?? null}</Fragment>;
+    case PAGE_DOC_COLLABORATIVE_CURSOR_TAG: {
+      const rawGroup = typeof props["data-cursor-group"] === "string"
+        ? props["data-cursor-group"]
+        : typeof props.dataCursorGroup === "string"
+          ? props.dataCursorGroup
+          : undefined;
+      return <Fragment key={key}>{options.renderCollaborativeCursor?.(rawGroup) ?? null}</Fragment>;
+    }
     case INLINE_COMMENT_SLOT_TAG: {
       const rawIds = typeof props["data-comment-ids"] === "string"
         ? props["data-comment-ids"]

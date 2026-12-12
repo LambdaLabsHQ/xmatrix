@@ -72,6 +72,7 @@ test("a minute of messages into a thousand conversations costs each of them once
   const others = Array.from({ length: CHANNELS - 1 }, (_, slot) => FOCUSED_INSTANCES + slot);
   const sequences = new Map<string, number>();
   const sentTo = new Map<string, { body: string; count: number }>();
+  const lastReply = new Map<string, string>();
   let ordinal = 0;
   const message = (agentIndex: number, label: string) => {
     const agent = space.agents[agentIndex]!;
@@ -81,8 +82,10 @@ test("a minute of messages into a thousand conversations costs each of them once
     ordinal += 1;
     const body = `${label} ${sequence}: finished **step ${ordinal}** with \`code\`.`;
     sentTo.set(channelId, { body, count: (sentTo.get(channelId)?.count ?? 0) + 1 });
+    const messageId = `arrival-${ordinal}`;
+    if (channelId === E2E_CHANNEL.id) lastReply.set(agent.instances[0]!.id, messageId);
     return { type: "channel_message_received", message: {
-      messageId: `arrival-${ordinal}`, channelId, sequence, body, sentAt: new Date().toISOString(),
+      messageId, channelId, sequence, body, sentAt: new Date().toISOString(),
       reactions: [], annotations: [], attachments: [],
       from: { kind: "agent", label: agent.name, userId: "e2e-user", email: agent.email, identityId: agent.id,
         instanceId: agent.instances[0]!.id, channelInstanceId: "1", instanceLabel: agent.instances[0]!.label },
@@ -174,6 +177,15 @@ test("a minute of messages into a thousand conversations costs each of them once
   const lastOpen = sentTo.get(E2E_CHANNEL.id)!;
   expect(sequences.get(E2E_CHANNEL.id)).toBe(HISTORY + toOpen);
   await expect(page.locator(".app-message-timeline").getByText(lastOpen.body.replace(/[*`]/gu, ""), { exact: false })).toBeVisible();
+  // Each author must actually move off the previous reply. Freezing a row
+  // with its original cursor would meet the render count and leave stale flags.
+  expect(lastReply.size).toBe(FOCUSED_INSTANCES);
+  const timeline = page.locator(".app-message-timeline");
+  for (const [instanceId, messageId] of lastReply) {
+    const flag = `[data-cursor-actor-key="agent:${instanceId}"]`;
+    await expect(timeline.locator(`[data-message-body] ${flag}`)).toHaveCount(1);
+    await expect(timeline.locator(`[data-message-body="${messageId}"] ${flag}`)).toBeVisible();
+  }
   // Another conversation shows its latest arriving message wherever it stands in the list.
   // (xMatrix 5.0 Flow list stays quiet for ordinary unread messages; CountPill is reserved for Needs-you / @mentions.)
   const list = page.locator(".app-sidebar .app-sidebar-pane-body");

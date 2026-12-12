@@ -290,7 +290,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const channelReadStateUserIdRef = useRef<string | null>(null);
   const desktopBridgeRef = useRef<DesktopBridge | null>(desktopBridge);
-  const channelsRef = useRef<LiveChannel[]>([]);
+  const [realtimeChannels] = useState(() => createRealtimeChannels(mobileListFixture?.channels ?? []));
+  // Command handlers need the latest live list at the point of use. A
+  // status report on its own should never materialize the whole list.
+  const [channelsRef] = useState(() => ({ get current() { return realtimeChannels.getSnapshot(); } }));
   const spacesRef = useRef<SerializedSpace[]>([]);
 
   const routeSpaceIdRef = useRef<string | null>(null);
@@ -332,7 +335,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
       }
       const spaceId = page.openBundle?.spaceId
-        ?? channelsRef.current.find((c) => c.id === channelId)?.spaceId
+        ?? realtimeChannels.get(channelId)?.spaceId
         ?? routeSpaceIdRef.current;
       await hydrateMissingWindowLayoutDeps({
         queryClient,
@@ -345,7 +348,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       });
       return page;
     });
-  }, [historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
+  }, [realtimeChannels, historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
   const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
@@ -374,7 +377,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channelId: string,
     options: Parameters<typeof fetchChannelHistory>[2],
   ) => {
-    const channelSnapshot = channelsRef.current.find((channel) => channel.id === channelId);
+    const channelSnapshot = realtimeChannels.get(channelId);
     const knownHead = channelSnapshot?.historyHeadSequence ?? 0;
     const contentRevision = olderHistoryQueryScopeKey(
       latestChannelContentRevision(channelId)
@@ -480,7 +483,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
+  }, [realtimeChannels, authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
 
   const timelineActiveRef = useRef(true);
 
@@ -527,7 +530,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [browserHash, setBrowserHash] = useState("");
 
-  const [realtimeChannels] = useState(() => createRealtimeChannels(mobileListFixture?.channels ?? []));
   const channels = useSyncExternalStore(
     realtimeChannels.subscribeCatalog,
     realtimeChannels.getCatalogSnapshot,
@@ -1143,13 +1145,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   useEffect(() => {
     if (!user?.id || !requestedLiveChannelId) return;
-    const hasChannel = channelsRef.current.some((item) => item.id === requestedLiveChannelId);
+    const hasChannel = realtimeChannels.get(requestedLiveChannelId);
     const hasRows = Boolean(historyBook.get(requestedLiveChannelId)?.messages.length) ||
       outgoingMessagesRef.current.some((item) => item.channelId === requestedLiveChannelId);
     if (!hasChannel || !hasRows) {
       requestLiveChannelSnapshot(requestedLiveChannelId);
     }
-  }, [historyBook, user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
+  }, [realtimeChannels, historyBook, user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
   const hasChannelRoute = Boolean(routeInfo.channelKey || routeInfo.legacyChannelId);
   const startupHistoryChannelId = exactRouteHistoryId || routeChannelId;
   const isMessagesChannelRoute = routeInfo.view === "messages" && hasChannelRoute;
@@ -1187,12 +1189,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, []);
 
   desktopBridgeRef.current = desktopBridge;
-
-  useEffect(() => {
-    const sync = () => { channelsRef.current = realtimeChannels.getSnapshot(); };
-    sync();
-    return realtimeChannels.subscribe(sync);
-  }, [realtimeChannels]);
 
   spacesRef.current = spaces;
 
@@ -1379,7 +1375,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
      history, and the address. An address left naming it kept the reader on a
      Channel that no longer exists, so the deletion read as having failed. */
   const forgetDeletedChannel = useCallback((channelId: string, { broadcast = true } = {}) => {
-    const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
+    const spaceId = realtimeChannels.get(channelId)?.spaceId;
     invalidateAgentTraceChannels([channelId], "close");
     historyBook.delete(channelId);
     tailContiguity.forget(channelId);
@@ -1402,7 +1398,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setHistoryError(null);
     replaceBrowserPath(list);
     setBrowserPath(list);
-  }, [historyBook, broadcastChannelDelete, tailContiguity, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
+  }, [channelsRef, realtimeChannels, historyBook, broadcastChannelDelete, tailContiguity, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
 
@@ -1445,6 +1441,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     queueChannelTimelineScroll, composerDraftAtom, requestedLiveChannelIdRef, relaySocketRef, scheduleProductTailCachePersist, tokenRef,
     humanConnectionRef, relaySocketProbeRef,
   }), [
+    channelsRef,
     historyBook,
     viewerReadsOf,
     reconcileInstances,
@@ -1641,6 +1638,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       requestedChannelId: requestedChannel?.id || null,
     }));
   }, [
+    channelsRef,
     clearChannels,
     authenticatedUserId,
     setChannels,

@@ -54,15 +54,22 @@ test("a cleared session removes live data and notifies mounted keys once", () =>
 test("the idle work indicator reevaluates only changed Channels and observes the last worker stopping", () => {
   const store = createRealtimeCollection(Array.from({ length: 1000 }, (_, index) => ({ id: String(index), busy: false })));
   let inspected = 0;
-  const indicator = realtimeCollectionAny(store, item => { inspected += 1; return item.busy; });
+  let snapshots = 0;
+  const indicator = realtimeCollectionAny({
+    ...store, getSnapshot() { snapshots += 1; return store.getSnapshot(); },
+  }, item => { inspected += 1; return item.busy; });
   const values = [];
   const unsubscribe = indicator.subscribe(() => values.push(indicator.getSnapshot()));
   inspected = 0;
+  snapshots = 0;
   store.set(items => items.map(item => item.id === "50" ? { ...item, busy: true } : item), "live");
   assert.equal(inspected, 1);
   store.set(items => items.filter(item => item.id !== "50"));
   assert.deepEqual(values, [true, false]);
+  assert.equal(snapshots, 0, "keyed changes must not materialize the whole live list");
   unsubscribe();
+  store.receive([{ id: "50", busy: true }]);
+  assert.equal(indicator.getSnapshot(), true, "catch up after an unwatched interval");
 });
 
 test("an indexed live commit publishes additions, removals and replacements before notifying only their keys", () => {

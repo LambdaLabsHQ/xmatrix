@@ -355,36 +355,71 @@ function docReferences(doc: DocNode, targets: PageReferenceTargets): DocReferenc
 
 export const referencesKey = new PluginKey("page-references");
 
+interface ResolvedDocReference extends DocReference {
+  readonly summon: SummonedMention | null;
+}
+
+/** Binary search for the first reference whose `to >= from` (references are sorted by `from`). */
+function firstOverlappingReferenceIndex(found: readonly ResolvedDocReference[], from: number): number {
+  let lo = 0;
+  let hi = found.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (found[mid]!.to < from) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** `targets` is read on every draw; a transaction carrying `referencesKey` draws again when the names changed. */
 export function referenceChips(targets: () => PageReferenceTargets | undefined): Plugin {
   let editable = () => false;
-  let references: { doc: DocNode; names: number; found: DocReference[] } | null = null;
-  let drawn: { doc: DocNode; key: string; set: DecorationSet } | null = null;
+  let references: { doc: DocNode; names: number; found: readonly ResolvedDocReference[] } | null = null;
+  let drawn: { doc: DocNode; names: number; touchedKey: string; set: DecorationSet } | null = null;
   let names = 0;
   const decorations = (state: EditorState): DecorationSet => {
     const current = targets();
     if (!current) return DecorationSet.empty;
     if (references?.doc !== state.doc || references.names !== names) {
-      references = { doc: state.doc, names, found: docReferences(state.doc, current) };
+      const raw = docReferences(state.doc, current);
+      const found: ResolvedDocReference[] = raw.map((entry) => ({
+        ...entry,
+        summon: entry.chip.mention ? current.summonAt?.(state, entry.from, entry.to) ?? null : null,
+      }));
+      references = { doc: state.doc, names, found };
+    }
+    const found = references.found;
+    if (found.length === 0) {
+      return DecorationSet.empty;
+    }
+    let touchedKey = "";
+    const isEditable = editable();
+    if (isEditable) {
+      const { from, to } = state.selection;
+      for (let i = firstOverlappingReferenceIndex(found, from); i < found.length; i += 1) {
+        const ref = found[i]!;
+        if (ref.from > to) break;
+        if (from <= ref.to && to >= ref.from) {
+          touchedKey += touchedKey ? `,${i}` : `${i}`;
+        }
+      }
+    }
+    if (drawn?.doc === state.doc && drawn.names === names && drawn.touchedKey === touchedKey) {
+      return drawn.set;
     }
     const { from, to } = state.selection;
-    const shown = references.found.filter((reference) =>
-      !(editable() && from <= reference.to && to >= reference.from));
-    const summoned = shown.map(({ chip, from: start, to: end }) =>
-      chip.mention ? current.summonAt?.(state, start, end) ?? null : null);
-    const key = `${names}:${shown.map((reference, index) => `${reference.from}${summoned[index] ? `=${summoned[index].key}` : ""}`)
-      .join(",")}`;
-    if (drawn?.doc === state.doc && drawn.key === key) return drawn.set;
     const set: Decoration[] = [];
-    shown.forEach(({ chip, from: start, to: end }, index) => {
-      set.push(Decoration.inline(start, end, { class: "page-reference-source" }));
-      const summon = summoned[index];
+    for (let i = 0; i < found.length; i += 1) {
+      const entry = found[i]!;
+      if (isEditable && from <= entry.to && to >= entry.from) continue;
+      set.push(Decoration.inline(entry.from, entry.to, { class: "page-reference-source" }));
+      const summon = entry.summon;
       set.push(summon
-        ? Decoration.widget(start, summon.draw, { side: -1, ignoreSelection: true, marks: [], key: summon.key,
+        ? Decoration.widget(entry.from, summon.draw, { side: -1, ignoreSelection: true, marks: [], key: summon.key,
           destroy: (node) => summon.destroy(node as HTMLElement) })
-        : Decoration.widget(start, chip.draw, { side: -1, ignoreSelection: true, marks: [], key: chip.key }));
-    });
-    drawn = { doc: state.doc, key, set: DecorationSet.create(state.doc, set) };
+        : Decoration.widget(entry.from, entry.chip.draw, { side: -1, ignoreSelection: true, marks: [], key: entry.chip.key }));
+    }
+    drawn = { doc: state.doc, names, touchedKey, set: DecorationSet.create(state.doc, set) };
     return drawn.set;
   };
   return new Plugin({
