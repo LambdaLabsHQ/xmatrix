@@ -39,6 +39,10 @@ inputs:
     description: Exact-SHA Hub pass cache hit flag
     required: false
     default: ""
+  timing-history-cache-hit:
+    description: Exact-SHA Hub timing history cache hit flag
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -62,3 +66,12 @@ runs:
       with:
         key: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-${{ github.sha }}
         path: ~/.cache/xmatrix/test-pass-cache
+    # Persist the timing history this run wrote so the next Hub suite on any
+    # branch weighs files by the newest measurements. A fully cached run writes
+    # no history, so skip the save when the file is absent.
+    - name: Save the measured Hub test timing history
+      if: ${{ always() && runner.environment == 'github-hosted' && (inputs.partition == 'hub-files' || inputs.partition == 'hub') && inputs.timing-history-cache-hit != 'true' && hashFiles('artifacts/test-telemetry/hub-timing-history.json') != '' }}
+      uses: actions/cache/save@v6
+      with:
+        key: hub-timing-history-${{ runner.os }}-${{ github.sha }}
+        path: artifacts/test-telemetry/hub-timing-history.json
