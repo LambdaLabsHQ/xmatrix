@@ -80,3 +80,65 @@ test("iOS thermal packet window coalesces deferred state to 100ms while keeping 
   buffer.push(JSON.stringify({ type: "message", sequence: 3 }));
   assert.equal(received.length, 2, "chat messages still flush at 0ms");
 });
+
+test("channel_block_state flushes first visible text and terminal states at 0ms without wasting fast path on empty open", (t) => {
+  const { IOS_HUMAN_PACKET_MS } = require("./human-frame-packets.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const received = [];
+  const buffer = createHumanFramePackets({ deliver: (frames) => received.push(frames), packetMs: IOS_HUMAN_PACKET_MS });
+  t.after(() => buffer.dispose());
+
+  // Empty open shell does not flush early and does not consume the block's first-visible-text fast path.
+  buffer.push(JSON.stringify({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "   ",
+  }));
+  assert.equal(received.length, 0);
+
+  // First non-empty visible text flushes immediately at 0ms (carrying the empty shell ahead of it in FIFO order).
+  buffer.push(JSON.stringify({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    entityVersion: 0,
+    liveRev: 2,
+    status: "streaming",
+    baseLiveRev: 1,
+    append: "首行正文",
+  }));
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0].map((f) => f.value.liveRev), [1, 2]);
+
+  // Steady-state delta stays coalesced to the 100ms iOS thermal window.
+  buffer.push(JSON.stringify({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    entityVersion: 0,
+    liveRev: 3,
+    status: "streaming",
+    baseLiveRev: 2,
+    append: "续写",
+  }));
+  t.mock.timers.tick(99);
+  assert.equal(received.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(received.length, 2);
+
+  // Terminal persisted frame flushes at 0ms.
+  buffer.push(JSON.stringify({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    entityVersion: 1,
+    liveRev: 0,
+    status: "persisted",
+    body: "首行正文续写",
+  }));
+  assert.equal(received.length, 3);
+});

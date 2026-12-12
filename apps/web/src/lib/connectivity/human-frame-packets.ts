@@ -1,12 +1,17 @@
 import type { ParsedSocketFrame } from "./reconnecting-socket";
 
+function blockStateHasVisibleText(record: { body?: unknown; append?: unknown }): boolean {
+  if (typeof record.body === "string" && record.body.trim().length > 0) return true;
+  if (typeof record.append === "string" && record.append.trim().length > 0) return true;
+  return false;
+}
+
 /** Transport deferral only; validation and authorization remain with the owner. */
 export function isDeferredHumanFrame(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   switch ((value as { type?: unknown }).type) {
     case "instance_activity":
     case "instance_live":
-    case "channel_block_state":
     case "instance_records":
     case "presence":
     case "enhanced_presence":
@@ -14,6 +19,15 @@ export function isDeferredHumanFrame(value: unknown): boolean {
     case "agent_lifecycle":
     case "channel_updated":
       return true;
+    case "channel_block_state": {
+      const record = value as { liveRev?: unknown; status?: unknown; body?: unknown; append?: unknown };
+      // Terminal transitions (`persisted`/`abandoned`) and an opening frame carrying
+      // non-empty visible text flush immediately at 0ms; an empty open shell stays
+      // deferred so it never wastes the fast-path ahead of the first real text delta.
+      if (record.status !== "streaming") return false;
+      if (record.liveRev === 1 && blockStateHasVisibleText(record)) return false;
+      return true;
+    }
     default:
       return false;
   }
@@ -56,6 +70,33 @@ export function createHumanFramePackets(options: {
   let characters = 0;
   let timer: unknown = null;
   let disposed = false;
+  /** Bounded set of streaming blockIds whose first non-empty visible text has already flushed. */
+  const visibleBlockStreams = new Set<string>();
+
+  function shouldFlushBlockStateImmediately(value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    const record = value as { type?: unknown; blockId?: unknown; status?: unknown; body?: unknown; append?: unknown };
+    if (record.type !== "channel_block_state" || typeof record.blockId !== "string" || !record.blockId) {
+      return false;
+    }
+    if (record.status !== "streaming") {
+      visibleBlockStreams.delete(record.blockId);
+      return true;
+    }
+    if (!blockStateHasVisibleText(record)) {
+      // Never spend the immediate flush on an empty open frame; keep it ready for the first visible delta.
+      return false;
+    }
+    if (visibleBlockStreams.has(record.blockId)) {
+      return false;
+    }
+    if (visibleBlockStreams.size >= 256) {
+      const oldest = visibleBlockStreams.values().next().value;
+      if (oldest !== undefined) visibleBlockStreams.delete(oldest);
+    }
+    visibleBlockStreams.add(record.blockId);
+    return true;
+  }
 
   function take(): ParsedSocketFrame[] {
     if (timer !== null) clearTimer(timer);
@@ -82,8 +123,10 @@ export function createHumanFramePackets(options: {
       }
       frames.push(frame);
       characters += typeof data === "string" ? data.length : 0;
-      if (frame.kind !== "json" || !isDeferredHumanFrame(frame.value)
-        || frames.length >= MAX_PACKET_FRAMES || characters >= MAX_PACKET_CHARACTERS) {
+      const immediate = frame.kind !== "json"
+        || !isDeferredHumanFrame(frame.value)
+        || shouldFlushBlockStateImmediately(frame.value);
+      if (immediate || frames.length >= MAX_PACKET_FRAMES || characters >= MAX_PACKET_CHARACTERS) {
         flush();
       } else if (timer === null) {
         timer = setTimer(flush, packetMs);
@@ -92,6 +135,7 @@ export function createHumanFramePackets(options: {
     flush,
     dispose(): void {
       disposed = true;
+      visibleBlockStreams.clear();
       take();
     },
   };

@@ -28,6 +28,7 @@ import {
 
 import {
   AgentInstanceConnectionController,
+  decodeAgentInstanceConnectionInput,
   type AgentInstanceConnectionPort,
 } from "../connections/agent-instance/controller";
 import { RuntimeClientOperationError, runtimeOperationFailure, type RuntimeFailureStage } from "./runtime-operation-failure";
@@ -39,7 +40,7 @@ import {
   RuntimeSocketRefused,
   type RuntimeSocketAdmit,
 } from "./runtime-socket-admission";
-import { RuntimeSocketState, type OrderedSocketConcurrencyGate } from "./ordered-socket-dispatch";
+import { OrderedSocketDispatch, RuntimeSocketState, type OrderedSocketConcurrencyGate } from "./ordered-socket-dispatch";
 import {
   parseAgentInstanceHibernationAttachment,
   serializeAgentInstanceHibernationAttachment,
@@ -277,6 +278,14 @@ export class AgentInstanceReconnectRequiredError extends Error {}
 export class AgentInstanceRuntimeTransport {
   readonly controller: AgentInstanceConnectionController;
   private readonly sockets: RuntimeSocketState<AgentInstanceRuntimeSession, AgentInstanceServerMessage>;
+  /**
+   * Dedicated per-socket FIFO lane for `block_stream_{open,delta,close,abort}` so
+   * AI first-line streaming is never head-of-line blocked behind PostgreSQL writes
+   * (`channel_activity`, `presence_update`, `channel_message_ack`) on `sockets.ordered`.
+   */
+  private readonly blockStreamOrdered = new OrderedSocketDispatch("Agent Instance Block Stream");
+  /** Sockets closing or unregistering: subsequent frames fall back to ordered teardown. */
+  private readonly closingSockets = new WeakSet<WebSocket>();
   /** Switches waiting for a starting Instance's first presence report. */
   private readonly reportWaiters = new Set<(session: Readonly<AgentInstanceRuntimeSession>) => void>();
   private readonly backend: AgentInstanceSocketBackend;
@@ -402,10 +411,43 @@ export class AgentInstanceRuntimeTransport {
   }
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
   handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
+    this.closingSockets.add(ws);
     this.failTraceRequestsForSocket(ws);
-    return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
+    const drainBlockStream = this.blockStreamOrdered.enqueue(ws, "close", async () => {}, true);
+    return this.sockets.ordered.enqueue(ws, "close", async () => {
+      await drainBlockStream;
+    }, false).then(() =>
+      this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false),
+    );
   }
   handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
+    if (this.controller.socket.isConnected(ws) && !this.closingSockets.has(ws)) {
+      const input = decodeAgentInstanceConnectionInput(frame, true);
+      if (input.ok) {
+        const message = input.message;
+        if (message.type === "live_output") {
+          this.controller.socket.consume(ws, input, true);
+          const session = this.sockets.get(ws);
+          if (session) this.liveOutput?.frame(session, message);
+          return Promise.resolve();
+        }
+        if (
+          message.type === "block_stream_open"
+          || message.type === "block_stream_delta"
+          || message.type === "block_stream_close"
+          || message.type === "block_stream_abort"
+        ) {
+          return this.blockStreamOrdered.enqueue(ws, message.type, async () => {
+            if (!this.controller.socket.isConnected(ws)) return;
+            this.controller.socket.consume(ws, input, true);
+            await this.dispatch(ws, message);
+          });
+        }
+        if (message.type === "unregister") {
+          this.closingSockets.add(ws);
+        }
+      }
+    }
     return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
   }
   liveSessions(): readonly Readonly<AgentInstanceRuntimeSession>[] {
@@ -1196,6 +1238,9 @@ export class AgentInstanceRuntimeTransport {
       // Each report is the connection's next: what it persists and what it
       // shows carry the same revision.
       if (message.type === "presence_update") session.run.presenceSequence = (session.run.presenceSequence ?? 0) + 1;
+      if (message.type === "unregister") {
+        await this.blockStreamOrdered.enqueue(ws, "unregister", async () => {}, true);
+      }
       const output = await this.backend.execute(session, message);
       this.sockets.sendOutput(ws, output);
       if (message.type === "presence_update") {

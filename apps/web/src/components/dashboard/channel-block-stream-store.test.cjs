@@ -385,3 +385,27 @@ test("resolveBlockStreamProjection and isStreaming track in-place streams and pe
   drain();
   assert.equal(store.isStreaming("m-abort", 2), false);
 });
+
+test("first non-empty visible block state and terminal transitions flush synchronously while steady-state deltas coalesce", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+
+  // Empty open shell stays scheduled (never burns the synchronous flush on blank text).
+  store.receive(stateFrame("b-fast", 0, 1, "streaming", { body: "", from: agentFrom }));
+  assert.equal(store.entry("b-fast"), undefined);
+
+  // First visible text delta flushes synchronously at 0ms without waiting for rAF / 100ms iOS timer.
+  store.receive(stateFrame("b-fast", 0, 2, "streaming", { baseLiveRev: 1, append: "第一行可见正文" }));
+  assert.equal(store.entry("b-fast")?.body, "第一行可见正文");
+  assert.equal(store.newBlocks().length, 1);
+
+  // Steady-state delta after first visible text coalesces until scheduled flush.
+  store.receive(stateFrame("b-fast", 0, 3, "streaming", { baseLiveRev: 2, append: " 续写" }));
+  assert.equal(store.entry("b-fast")?.body, "第一行可见正文");
+  drain();
+  assert.equal(store.entry("b-fast")?.body, "第一行可见正文 续写");
+
+  // Terminal persisted transition flushes synchronously at 0ms.
+  store.receive(stateFrame("b-fast", 1, 0, "persisted", { body: "第一行可见正文 续写" }));
+  assert.equal(store.entry("b-fast")?.status, "persisted");
+});
