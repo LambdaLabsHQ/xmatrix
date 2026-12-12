@@ -1,0 +1,69 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ChannelOpenBundlePageSummary } from "@xmatrix/protocol";
+import type { PageReferenceTargets } from "@/components/pages/page-reference-chips";
+import { useAuth } from "@/lib/auth-context";
+import { useMessageReferenceCatalog } from "./message-reference-catalog";
+import { pageReferenceSummaryQueryKey } from "./channel-open-bundle-cache";
+import { usePageReferenceScope } from "./page-reference-chip";
+import { channelLabel } from "./reference-complete";
+
+/**
+ * Resolves `PageReferenceTargets` for `LiveBlockEditor` using BOTH the live
+ * Space page catalog and lightweight `page-reference-summary` entries hydrated
+ * from `/channels/open` region bundles (zero full-page fetches on Frame 0).
+ */
+export function useLiveBlockReferenceTargets(mode: "edit" | "insert"): PageReferenceTargets | undefined {
+  const referenceCatalog = useMessageReferenceCatalog();
+  const pageReferenceScope = usePageReferenceScope();
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const [summaryVersion, setSummaryVersion] = useState(0);
+
+  const userId = user?.id ?? "";
+  const spaceId = pageReferenceScope?.spaceId ?? "";
+
+  useEffect(() => {
+    if (!userId || !spaceId) return;
+    const cache = queryClient.getQueryCache();
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" && event.type !== "added") return;
+      const key = event.query.queryKey;
+      if (Array.isArray(key) && key.includes("page-reference-summary")) {
+        setSummaryVersion((v) => v + 1);
+      }
+    });
+  }, [queryClient, spaceId, userId]);
+
+  return useMemo<PageReferenceTargets | undefined>(() => {
+    if (!referenceCatalog && !pageReferenceScope) return undefined;
+    const pagesById = new Map((referenceCatalog?.pages ?? []).map((p) => [p.pageId, p]));
+    const channelsById = new Map((referenceCatalog?.channels ?? []).map((c) => [c.id, channelLabel(c)]));
+    const channelResolutionState = referenceCatalog?.channelResolutionState;
+    const readSummary = (pageId: string): ChannelOpenBundlePageSummary | undefined =>
+      summaryVersion >= 0 && userId && spaceId
+        ? queryClient.getQueryData<ChannelOpenBundlePageSummary>(
+            pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+          )
+        : undefined;
+    return {
+      pageTitle: (pageId) => pagesById.get(pageId)?.title ?? readSummary(pageId)?.title ?? null,
+      pageRevision: mode === "edit"
+        ? (pageId) => {
+            const rev = pagesById.get(pageId)?.headRevision ?? readSummary(pageId)?.headRevision;
+            return typeof rev === "number" ? rev : null;
+          }
+        : undefined,
+      channelName: (channelId) => channelsById.get(channelId) ?? null,
+      openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
+      openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
+      resolveChannel: referenceCatalog?.requestChannel,
+      isChannelResolving: channelResolutionState
+        ? (channelId) => channelResolutionState(channelId) === "resolving"
+        : undefined,
+      promoteInlineCodeReferences: true,
+    };
+  }, [mode, pageReferenceScope, queryClient, referenceCatalog, spaceId, summaryVersion, userId]);
+}

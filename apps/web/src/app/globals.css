@@ -1232,6 +1232,10 @@ html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(pa
 html:not([data-highlight-inherit]) ::highlight(page-find-current) {
   background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 100%, var(--foreground) 12%);
 }
+html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(flow-cross-select),
+html:not([data-highlight-inherit]) ::highlight(flow-cross-select) {
+  background-color: color-mix(in oklch, var(--accent, oklch(0.62 0.16 250)) 26%, transparent);
+}
 
 
 /*

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useRef, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useLayoutEffect, useRef, type MouseEvent as ReactMouseEvent } from "react";
 import type { FaceOf } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { useAnimationVisibility } from "@/components/ui/animation-visibility";
@@ -170,11 +170,37 @@ export function PageCollaborativeCursor({
   statusAriaLabel,
   onFlagClick,
   className,
-}: CollaborativeCursorNodeOptions & { className?: string }) {
-  const rootRef = useRef<HTMLSpanElement | null>(null);
+  portalHost,
+}: CollaborativeCursorNodeOptions & { className?: string; portalHost?: HTMLSpanElement }) {
+  const rootRef = useRef<HTMLSpanElement | null>(portalHost ?? null);
+  if (portalHost) rootRef.current = portalHost;
   const paneActive = useAnimationActivity();
   const caretVisibilityRef = useAnimationVisibility(live && !typing);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
+  const rootClassName = cn(
+    "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
+    className,
+  );
+  const cursorState = live ? "active" : parked ? "idle" : "settling";
+  const resolvedRole = statusAriaLabel && !liveInstanceId ? "status" : undefined;
+  const resolvedAriaLabel = statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined;
+  useLayoutEffect(() => {
+    if (!portalHost) return;
+    portalHost.className = rootClassName;
+    portalHost.setAttribute("contenteditable", "false");
+    portalHost.dataset.workingCursorCaret = "true";
+    portalHost.dataset.inlineCaretFlag = "true";
+    portalHost.dataset.cursorState = cursorState;
+    portalHost.dataset.workingCursorActorKind = actorKind;
+    if (resolvedActorKey) portalHost.dataset.cursorActorKey = resolvedActorKey;
+    else delete portalHost.dataset.cursorActorKey;
+    if (typing) portalHost.dataset.workingCursorTyping = "true";
+    else delete portalHost.dataset.workingCursorTyping;
+    if (resolvedRole) portalHost.setAttribute("role", resolvedRole);
+    else portalHost.removeAttribute("role");
+    if (resolvedAriaLabel) portalHost.setAttribute("aria-label", resolvedAriaLabel);
+    else portalHost.removeAttribute("aria-label");
+  }, [actorKind, cursorState, portalHost, resolvedActorKey, resolvedAriaLabel, resolvedRole, rootClassName, typing]);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
   const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
@@ -206,22 +232,8 @@ export function PageCollaborativeCursor({
     </>
   );
   const flagStyle = { backgroundColor: color, color: "#ffffff" };
-  return (
-    <span
-      ref={rootRef}
-      role={statusAriaLabel && !liveInstanceId ? "status" : undefined}
-      aria-label={statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined}
-      data-working-cursor-caret="true"
-      data-inline-caret-flag="true"
-      data-cursor-actor-key={resolvedActorKey}
-      data-cursor-state={live ? "active" : parked ? "idle" : "settling"}
-      data-working-cursor-actor-kind={actorKind}
-      data-working-cursor-typing={typing ? "true" : undefined}
-      className={cn(
-        "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
-        className,
-      )}
-    >
+  const inner = (
+    <>
       <span
         ref={caretVisibilityRef}
         aria-hidden="true"
@@ -270,6 +282,23 @@ export function PageCollaborativeCursor({
           </span>
         )
       )}
+    </>
+  );
+  if (portalHost) return inner;
+  return (
+    <span
+      ref={rootRef}
+      role={resolvedRole}
+      aria-label={resolvedAriaLabel}
+      data-working-cursor-caret="true"
+      data-inline-caret-flag="true"
+      data-cursor-actor-key={resolvedActorKey}
+      data-cursor-state={cursorState}
+      data-working-cursor-actor-kind={actorKind}
+      data-working-cursor-typing={typing ? "true" : undefined}
+      className={rootClassName}
+    >
+      {inner}
     </span>
   );
 }

@@ -1361,6 +1361,19 @@ export function scroll_plan_deviation_step_x10(prev_dev_x10: MoonBit.Int,
                                                scroll_top_x10: MoonBit.Int,
                                                defer_to_margin: MoonBit.Bool): any;
 
+export function flow_cross_block_delete_plan(first_len: MoonBit.Int,
+                                             raw_first_start: MoonBit.Int,
+                                             last_len: MoonBit.Int,
+                                             raw_last_end: MoonBit.Int,
+                                             has_middle_editable: MoonBit.Bool,
+                                             has_middle_barrier: MoonBit.Bool,
+                                             replacement_len: MoonBit.Int): any;
+
+export function flow_block_selection_splice_bounds(body_len: MoonBit.Int,
+                                                   raw_start: MoonBit.Int,
+                                                   raw_end: MoonBit.Int,
+                                                   replacement_len: MoonBit.Int): any;
+
 export function reading_selection_phase(elapsed_ms: MoonBit.Int64,
                                         duration_ms: MoonBit.Int64,
                                         fade_ms: MoonBit.Int64,

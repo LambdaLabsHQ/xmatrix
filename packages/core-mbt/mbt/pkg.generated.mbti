@@ -240,6 +240,10 @@ pub fn eval_trace_surface_mode(Bool, Bool, Bool) -> Int32
 
 pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
 
+pub fn flow_block_selection_splice_bounds(Int32, Int32, Int32, Int32) -> FlowSelectionSpliceBounds
+
+pub fn flow_cross_block_delete_plan(Int32, Int32, Int32, Int32, Bool, Bool, Int32) -> FlowCrossBlockDeletePlan
+
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
 
 pub fn gh_pr_ci_should_alert(Bool, Bool) -> Bool
@@ -847,6 +851,25 @@ pub struct FenceScanStep {
   emitted_span : Bool
   span_start : Int32
   span_end : Int32
+}
+
+pub struct FlowCrossBlockDeletePlan {
+  valid : Bool
+  first_start : Int32
+  last_end : Int32
+  should_merge : Bool
+  keep_first : Bool
+  keep_last : Bool
+  caret_in_first : Bool
+  caret_offset : Int32
+}
+
+pub struct FlowSelectionSpliceBounds {
+  valid : Bool
+  start : Int32
+  end : Int32
+  next_len : Int32
+  caret_offset : Int32
 }
 
 pub(all) struct HandoffPrecheckDecision {
