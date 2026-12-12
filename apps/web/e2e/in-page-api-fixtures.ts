@@ -711,19 +711,25 @@ function seedRule({ storeKey, entry }: { storeKey: string; entry: SerializedRule
 /**
  * Let a `deferred` rule answer. Safe to call before the request arrives: the
  * gate records the release, so a request that starts later is not held.
+ * With an event, release from its first dispatch in the browser, keeping
+ * the test runner out of frame-by-frame measurements.
  */
-export async function releaseFixture(page: Page, id: string): Promise<void> {
+export async function releaseFixture(page: Page, id: string, onEvent?: keyof WindowEventMap): Promise<void> {
   await page.evaluate(
-    ({ storeKey, ruleId }) => {
+    ({ storeKey, ruleId, onEvent }) => {
       const store = (window as unknown as Record<string, {
         gateFor: (value: string) => { release: () => void; released: boolean };
       } | undefined>)[storeKey];
       const gate = store?.gateFor(ruleId);
       if (!gate) return;
-      gate.released = true;
-      gate.release();
+      const release = () => {
+        gate.released = true;
+        gate.release();
+      };
+      if (onEvent) window.addEventListener(onEvent, release, { capture: true, once: true, passive: true });
+      else release();
     },
-    { storeKey: STORE_KEY, ruleId: id }
+    { storeKey: STORE_KEY, ruleId: id, onEvent }
   );
 }
 

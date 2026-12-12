@@ -63,7 +63,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const send = await openWorkingAgentsSpace(page, space, history, "Agent 撰写的第三段分析", {
       routeSocket: (target, onFrame) => routeHumanSocket(target, (frame, reply, connection) => {
         sent.push(frame as TrackB2Frame);
-        onFrame(frame, reply, connection);
+        onFrame?.(frame, reply, connection);
       }),
       fixtures: async () => {
         await fixtureRule(page, {
@@ -71,7 +71,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/b2-agent-block`,
           method: "PATCH",
           responder: {
-            kind: "json",
+            kind: "static",
             json: {
               message: {
                 ...history[2],
@@ -86,7 +86,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
           method: "POST",
           responder: {
-            kind: "json",
+            kind: "static",
             status: 201,
             json: {
               message: {
@@ -125,6 +125,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(Math.abs(editorBox.height - proseBoxBefore.height)).toBeLessThanOrEqual(4);
 
     // 3. Type into the Agent block -> streams `user_live_block_draft` with valid offsets, then auto-commits after 1.5s pause with `notifyAgents: true`.
+    await expect(liveEditor).toBeFocused();
     await page.keyboard.type("（人已直接补充）");
     await expect.poll(() => sent.some((frame) => (
       frame.type === "user_live_block_draft"
