@@ -40,7 +40,6 @@ import {
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import {
-  patchChannelsRegistrationQuota,
   patchRegistrationCatalogQuota,
   type AgentRegistrationCatalogSnapshot,
 } from "./registration-quota-patch";
@@ -569,8 +568,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // chips of the messages shown re-read their records. Nothing polls.
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {
             void queryClient.invalidateQueries({ queryKey: ["agent-launches", message.event.channelId] });
-            const eventSpaceId = realtimeChannels.get(message.event.channelId)?.spaceId ??
-              channelsRef.current.find((channel) => channel.id === message.event.channelId)?.spaceId;
+            const eventSpaceId = realtimeChannels.get(message.event.channelId)?.spaceId;
             publishSpaceLiveEvent({
               kind: "channel_invocations_changed",
               ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
@@ -602,11 +600,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             const agents = message.event.metadata?.presenceCoverage === "agents"
               ? decodeChannelAgentPresence(channelId, message.event.metadata.memberPresence) : undefined;
             if (agents) {
-              const held = channelsRef.current.find((channel) => channel.id === channelId);
+              const held = realtimeChannels.get(channelId);
               setChannels((current) => channelsWithAgentPresence(current, channelId, agents));
               refreshEndedWaits(held, agents);
             } else {
-              const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
+              const spaceId = realtimeChannels.get(channelId)?.spaceId;
               if (spaceId) announceCatalogChange({ kind: "presence", spaceId, channelId });
             }
           }
@@ -635,8 +633,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             setChannels((current) => channelsAfterAgentInstanceOffline(current, message));
             scheduleOfflineReconcile(message.channelId, message.instanceId);
             if (message.channelId && message.instanceId) {
-              const eventSpaceId = realtimeChannels.get(message.channelId)?.spaceId ??
-                channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId;
+              const eventSpaceId = realtimeChannels.get(message.channelId)?.spaceId;
               publishSpaceLiveEvent({
                 kind: "agent_instance_state",
                 ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
@@ -715,8 +712,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             target: message.target, agentName: message.agentName });
           break;
         case "registration_quota":
-          realtimeChannels.instances.receiveQuota(message.registration, message.usage);
-          setChannels((current) => patchChannelsRegistrationQuota(current, message.registration, message.usage));
+          realtimeChannels.receiveQuota(message.registration, message.usage);
           // Patch the cached registration catalog in place directly from the WS frame
           // (0 HTTP requests). Only mark stale without refetch if unseen in cache.
           {
@@ -795,7 +791,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           );
           announceCatalogChange({
               kind: "structure",
-              spaceId: channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId,
+              spaceId: realtimeChannels.get(message.channelId)?.spaceId,
             });
           break;
         case "channel_history": {
@@ -908,7 +904,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           };
           const activeToken = tokenRef.current;
           const channelSpaceId = message.openBundle?.spaceId
-            ?? channelsRef.current.find((c) => c.id === message.channelId)?.spaceId;
+            ?? realtimeChannels.get(message.channelId)?.spaceId;
           const needsWindowDeps = Boolean(
             activeToken
             && !historyBook.has(message.channelId)
@@ -1086,8 +1082,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               at: entry.sentAt,
             });
           if (!alreadyCached) {
-            const channelMeta = realtimeChannels.get(entry.channelId) ??
-              channelsRef.current.find((channel) => channel.id === entry.channelId);
+            const channelMeta = realtimeChannels.get(entry.channelId);
             const liveEvent = buildVoiceChannelMessageEvent({
               change: "created",
               spaceId: channelMeta?.spaceId,
@@ -1172,8 +1167,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             channelLive.store.committedWork(message.message.messageId);
           }
           {
-            const channelMeta = realtimeChannels.get(message.channelId) ??
-              channelsRef.current.find((channel) => channel.id === message.channelId);
+            const channelMeta = realtimeChannels.get(message.channelId);
             const liveEvent = buildVoiceChannelMessageEvent({
               change: "edited",
               spaceId: channelMeta?.spaceId,
