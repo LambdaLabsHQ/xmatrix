@@ -19,15 +19,17 @@ export const triggersKey = new PluginKey<PageTrigger | null>("page-triggers");
 /** `@claude` after a space or a CJK character; an email's `@` follows a letter or digit. */
 const AGENT_TRIGGER = /(^|[^A-Za-z0-9_.@＠/])[@＠]([\p{L}\p{N}_.:-]{0,32})$/u;
 const INSERT_TRIGGER = /(?:^|\s)\/([^\s/]{0,24})$/u;
+const ANY_TRIGGER_CHAR = /[/@＠[【#＃]/u;
 
 /** The trigger at an empty caret in a textblock that is not code, if one is being typed. */
 export function pageTriggerAt(state: EditorState): PageTrigger | null {
   const { $from, empty } = state.selection;
-  if (!empty || !$from.parent.isTextblock || $from.parent.type.spec.code) return null;
+  if (!empty || $from.parentOffset === 0 || !$from.parent.isTextblock || $from.parent.type.spec.code) return null;
   if (state.storedMarks?.some((mark) => mark.type === pageSchema.marks.code)
     || $from.marks().some((mark) => mark.type === pageSchema.marks.code)) return null;
   // One character per inline leaf, so text offsets are positions in the block.
   const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "￼");
+  if (!ANY_TRIGGER_CHAR.test(before)) return null;
   const at = (offset: number) => $from.pos - before.length + offset;
   const insert = INSERT_TRIGGER.exec(before);
   if (insert) return { kind: "insert", from: $from.pos - insert[1]!.length - 1, to: $from.pos, query: insert[1]! };
@@ -49,10 +51,11 @@ export function pageTriggers(): Plugin<PageTrigger | null> {
     key: triggersKey,
     state: {
       init: () => null,
-      apply: (tr, _value, _old, state) => {
+      apply: (tr, value, _old, state) => {
         const meta = tr.getMeta(triggersKey) as PageTrigger | "close" | undefined;
         if (meta === "close") return null;
         if (meta) return meta;
+        if (!tr.docChanged && !tr.selectionSet) return value;
         return pageTriggerAt(state);
       },
     },

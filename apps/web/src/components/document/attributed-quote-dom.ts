@@ -7,8 +7,13 @@
  * Static/Public Pages (`page-document-render.ts`) for 0px Read <-> Edit parity.
  */
 import type { Node as DocNode } from "prosemirror-model";
-import { Plugin, PluginKey } from "prosemirror-state";
+import { PluginKey, type Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import {
+  createCachedSelectionDecorationPlugin,
+  type CachedSelectionDecorationState,
+  type SelectionRange,
+} from "./cached-selection-decoration";
 import {
   ATTRIBUTED_QUOTE_BODY_CLASS,
   ATTRIBUTED_QUOTE_SOURCE_ARROW_CLASS,
@@ -141,13 +146,20 @@ export function detectProseMirrorAttributionParagraph(
   };
 }
 
-const ATTRIBUTED_QUOTE_KEY = new PluginKey<DecorationSet>("document-attributed-quotes");
+interface AttributedQuoteEntry {
+  readonly quoteFrom: number;
+  readonly quoteTo: number;
+  readonly sourceFrom: number;
+  readonly sourceTo: number;
+  readonly match: ProseMirrorAttributionParagraphMatch;
+}
 
-function collectAttributedQuoteDecorationsInContainer(
+const ATTRIBUTED_QUOTE_KEY = new PluginKey<CachedSelectionDecorationState<AttributedQuoteEntry>>("document-attributed-quotes");
+
+function collectAttributedQuoteEntriesInContainer(
   container: DocNode,
   containerStart: number,
-  selection: { readonly from: number; readonly to: number } | null,
-  decorations: Decoration[],
+  entries: AttributedQuoteEntry[],
 ): void {
   let childOffset = containerStart;
   for (let i = 0; i < container.childCount; i += 1) {
@@ -164,56 +176,13 @@ function collectAttributedQuoteDecorationsInContainer(
       const nextPos = childOffset;
       const match = detectProseMirrorAttributionParagraph(next, nextPos);
       if (match) {
-        decorations.push(
-          Decoration.node(nodePos, nodePos + node.nodeSize, {
-            class: ATTRIBUTED_QUOTE_BODY_CLASS,
-            "data-attributed-quote": "body",
-          }),
-        );
-        const caretInsideSource =
-          selection !== null
-          && selection.from >= nextPos
-          && selection.to <= nextPos + next.nodeSize;
-
-        if (caretInsideSource) {
-          decorations.push(
-            Decoration.node(nextPos, nextPos + next.nodeSize, {
-              class: ATTRIBUTED_QUOTE_SOURCE_EDITING_CLASS,
-              "data-attributed-quote": "source",
-              "data-attributed-quote-kind": match.source.kind,
-              "data-attributed-quote-editing": "true",
-            }),
-          );
-        } else {
-          decorations.push(
-            Decoration.node(nextPos, nextPos + next.nodeSize, {
-              class: ATTRIBUTED_QUOTE_SOURCE_CLASS,
-              "data-attributed-quote": "source",
-              "data-attributed-quote-kind": match.source.kind,
-            }),
-          );
-          decorations.push(
-            Decoration.inline(nextPos + 1, nextPos + 1 + match.prefixLen, {
-              class: "hidden",
-            }),
-          );
-          decorations.push(
-            Decoration.widget(
-              match.linkStart,
-              (view) => createAttributedQuoteIconDom(view.dom.ownerDocument, match.source.kind) as HTMLElement,
-              { side: -1, key: `aq-icon:${nextPos}:${match.source.kind}` },
-            ),
-          );
-          if (match.source.kind === "web") {
-            decorations.push(
-              Decoration.widget(
-                match.linkEnd,
-                (view) => createAttributedQuoteSuffixDom(view.dom.ownerDocument, match.source)!,
-                { side: 1, key: `aq-suffix:${nextPos}:${match.source.host ?? ""}` },
-              ),
-            );
-          }
-        }
+        entries.push({
+          quoteFrom: nodePos,
+          quoteTo: nodePos + node.nodeSize,
+          sourceFrom: nextPos,
+          sourceTo: nextPos + next.nodeSize,
+          match,
+        });
         // Advance past the matched attribution paragraph.
         childOffset += next.nodeSize;
         i += 1;
@@ -222,17 +191,79 @@ function collectAttributedQuoteDecorationsInContainer(
     }
 
     if (node.isBlock && !node.isTextblock && node.childCount > 0) {
-      collectAttributedQuoteDecorationsInContainer(node, nodePos + 1, selection, decorations);
+      collectAttributedQuoteEntriesInContainer(node, nodePos + 1, entries);
     }
   }
 }
 
-export function buildAttributedQuoteDecorations(
+function collectAttributedQuoteEntries(doc: DocNode): readonly AttributedQuoteEntry[] {
+  const entries: AttributedQuoteEntry[] = [];
+  collectAttributedQuoteEntriesInContainer(doc, 0, entries);
+  return entries;
+}
+
+function isAttributedQuoteSourceSelected(entry: AttributedQuoteEntry, selection: SelectionRange): boolean {
+  return selection.from >= entry.sourceFrom && selection.to <= entry.sourceTo;
+}
+
+function buildAttributedQuoteDecorationsFromEntries(
   doc: DocNode,
-  selection: { readonly from: number; readonly to: number } | null,
+  entries: readonly AttributedQuoteEntry[],
+  selection: SelectionRange | null,
 ): DecorationSet {
+  if (entries.length === 0) return DecorationSet.empty;
   const decorations: Decoration[] = [];
-  collectAttributedQuoteDecorationsInContainer(doc, 0, selection, decorations);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const { quoteFrom, quoteTo, sourceFrom, sourceTo, match } = entry;
+    decorations.push(
+      Decoration.node(quoteFrom, quoteTo, {
+        class: ATTRIBUTED_QUOTE_BODY_CLASS,
+        "data-attributed-quote": "body",
+      }),
+    );
+    const caretInsideSource = selection !== null && isAttributedQuoteSourceSelected(entry, selection);
+
+    if (caretInsideSource) {
+      decorations.push(
+        Decoration.node(sourceFrom, sourceTo, {
+          class: ATTRIBUTED_QUOTE_SOURCE_EDITING_CLASS,
+          "data-attributed-quote": "source",
+          "data-attributed-quote-kind": match.source.kind,
+          "data-attributed-quote-editing": "true",
+        }),
+      );
+    } else {
+      decorations.push(
+        Decoration.node(sourceFrom, sourceTo, {
+          class: ATTRIBUTED_QUOTE_SOURCE_CLASS,
+          "data-attributed-quote": "source",
+          "data-attributed-quote-kind": match.source.kind,
+        }),
+      );
+      decorations.push(
+        Decoration.inline(sourceFrom + 1, sourceFrom + 1 + match.prefixLen, {
+          class: "hidden",
+        }),
+      );
+      decorations.push(
+        Decoration.widget(
+          match.linkStart,
+          (view) => createAttributedQuoteIconDom(view.dom.ownerDocument, match.source.kind) as HTMLElement,
+          { side: -1, key: `aq-icon:${sourceFrom}:${match.source.kind}` },
+        ),
+      );
+      if (match.source.kind === "web") {
+        decorations.push(
+          Decoration.widget(
+            match.linkEnd,
+            (view) => createAttributedQuoteSuffixDom(view.dom.ownerDocument, match.source)!,
+            { side: 1, key: `aq-suffix:${sourceFrom}:${match.source.host ?? ""}` },
+          ),
+        );
+      }
+    }
+  }
   return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
 }
 
@@ -241,23 +272,11 @@ export function buildAttributedQuoteDecorations(
  * warm-paper slip as Read mode (`page-doc-react-renderer.tsx`), revealing raw
  * `"— "` editing only when the caret enters the attribution paragraph.
  */
-export function attributedQuotePlugin(): Plugin<DecorationSet> {
-  return new Plugin<DecorationSet>({
+export function attributedQuotePlugin(): Plugin<CachedSelectionDecorationState<AttributedQuoteEntry>> {
+  return createCachedSelectionDecorationPlugin({
     key: ATTRIBUTED_QUOTE_KEY,
-    state: {
-      // Frame 0 mounts with synthetic selection at doc start before `resolveInitialSelection` runs;
-      // keep attribution markers styled identically to Read mode on init so clicking to edit never jumps.
-      init: (_config, state) => buildAttributedQuoteDecorations(state.doc, null),
-      apply: (tr, prev, _old, state) =>
-        tr.docChanged || tr.selectionSet
-          ? buildAttributedQuoteDecorations(state.doc, {
-              from: state.selection.from,
-              to: state.selection.to,
-            })
-          : prev,
-    },
-    props: {
-      decorations: (state) => ATTRIBUTED_QUOTE_KEY.getState(state) ?? DecorationSet.empty,
-    },
+    collect: collectAttributedQuoteEntries,
+    isActive: isAttributedQuoteSourceSelected,
+    build: buildAttributedQuoteDecorationsFromEntries,
   });
 }

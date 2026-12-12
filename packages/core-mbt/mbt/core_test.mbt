@@ -37,8 +37,10 @@ test "attention: soft_read never downgrades busy same-block locus and phase tran
   assert_eq(@core.attention_classify_locus_diff(true, true, true), 3)
   assert_eq(@core.attention_classify_locus_diff(true, false, false), 1)
   assert_eq(@core.attention_classify_locus_diff(false, false, false), 0)
-  assert_eq(@core.attention_decide_rest(true, true, false, true, true, true), 1)
-  assert_eq(@core.attention_decide_rest(true, true, true, true, true, false), 0)
+  assert_eq(@core.attention_decide_rest(true, true, false, false, true, true, true), 1)
+  assert_eq(@core.attention_decide_rest(true, true, false, true, true, true, true), 2)
+  assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, false), 0)
+  assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, true), 2)
 }
 
 ///|
@@ -171,6 +173,13 @@ test "live_block_draft and message_position bounds" {
   assert_eq(span.span_start, 6)
   assert_eq(span.span_end, 15)
   assert_eq(@core.cursor_clamp_anchor_x(999, 40, 100), 60)
+  assert_eq(@core.cursor_agent_placement_slot(false, true, true, true, true, true, true), 0)
+  assert_eq(@core.cursor_agent_placement_slot(true, true, true, true, true, true, true), 1)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, true, true, true, true, true), 2)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, true, true, true), 3)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, true, true), 4)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, true), 5)
+  assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, false), 6)
 
   let cl = @core.routing_clamp_observed_ms(130L, 100L, 60L)
   assert_eq(cl.valid, true)
