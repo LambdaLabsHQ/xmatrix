@@ -155,10 +155,9 @@ function timeline({ userAgent = DESKTOP } = {}) {
     textTop: () => content.getBoundingClientRect().top - rootTop,
     scrollTop: () => root.scrollTop,
     paint() {
-      for (const frame of [...frames]) {
-        frames.delete(frame);
-        frame(clock.now());
-      }
+      // Nested callbacks belong to the next frame, even if queued during this paint.
+      const ready = [...frames];
+      for (const frame of ready) if (frames.delete(frame)) frame(clock.now());
     },
     advance: clock.advance,
     active: () => observers.some((observer) => observer.connected) || listeners.size > 0,
