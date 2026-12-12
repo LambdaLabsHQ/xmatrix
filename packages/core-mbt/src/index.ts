@@ -475,34 +475,28 @@ export const prSlipTailVisibleRowCount = (
 
 // --- 12. Timeline scroll anchor & deviation stability algebra ---
 
-const SCROLL_COMPENSATE_ACTIONS = ["noop", "capture_current", "cancel_echo", "apply_correction", "update_baseline"] as const;
-const SCROLL_EVENT_ACTIONS = ["noop", "capture_current", "cancel_echo", "settle_held"] as const;
+const SCROLL_COMPENSATE_ACTIONS = ["noop", "capture_current", "apply_layout", "update_baseline"] as const;
+const SCROLL_EVENT_ACTIONS = ["noop", "capture_current", "apply_layout", "settle_held"] as const;
 
 export const scrollPlanReadingCompensate = (input: {
   readonly layoutDelta: number;
   readonly scrollDelta: number;
-  readonly viewportDrift: number;
-  readonly isUserScrolling: boolean;
-  readonly noWriteDuringScroll: boolean;
-  readonly pendingEcho: number;
+  readonly blockWriteDuringScroll: boolean;
+  readonly pendingPrepend: boolean;
 }): {
   readonly action: (typeof SCROLL_COMPENSATE_ACTIONS)[number];
   readonly correction: number;
-  readonly recordEcho: boolean;
   readonly captureAfter: boolean;
 } => {
   const raw = mbt.scroll_plan_reading_compensate_x10(
     Math.round(input.layoutDelta * 10),
     Math.round(input.scrollDelta * 10),
-    Math.round(input.viewportDrift * 10),
-    input.isUserScrolling,
-    input.noWriteDuringScroll,
-    Math.round(input.pendingEcho * 10),
-  ) as { action: number; correction_x10: number; record_echo: boolean; capture_after: boolean };
+    input.blockWriteDuringScroll,
+    input.pendingPrepend,
+  ) as { action: number; correction_x10: number; capture_after: boolean };
   return {
     action: SCROLL_COMPENSATE_ACTIONS[raw.action] ?? "noop",
     correction: raw.correction_x10 / 10,
-    recordEcho: raw.record_echo,
     captureAfter: raw.capture_after,
   };
 };
@@ -510,8 +504,8 @@ export const scrollPlanReadingCompensate = (input: {
 export const scrollPlanReadingScrollEvent = (input: {
   readonly layoutDelta: number;
   readonly scrollDelta: number;
-  readonly isUserScrolling: boolean;
-  readonly pendingEcho: number;
+  readonly blockWriteDuringScroll: boolean;
+  readonly pendingPrepend: boolean;
 }): {
   readonly action: (typeof SCROLL_EVENT_ACTIONS)[number];
   readonly correction: number;
@@ -519,8 +513,8 @@ export const scrollPlanReadingScrollEvent = (input: {
   const raw = mbt.scroll_plan_reading_scroll_event_x10(
     Math.round(input.layoutDelta * 10),
     Math.round(input.scrollDelta * 10),
-    input.isUserScrolling,
-    Math.round(input.pendingEcho * 10),
+    input.blockWriteDuringScroll,
+    input.pendingPrepend,
   ) as { action: number; correction_x10: number };
   return {
     action: SCROLL_EVENT_ACTIONS[raw.action] ?? "noop",

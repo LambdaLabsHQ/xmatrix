@@ -1,59 +1,25 @@
 ///|
-/// Verified timeline scroll-compensation & reading-anchor algebra (#2579, #2629).
+/// Verified single-owner timeline scroll-compensation & reading-anchor algebra (#2579, #2629).
 ///
 /// Works in tenth-pixel integer units (`px * 10`, where `5 == 0.5px` and
 /// `20 == 2.0px`) so Z3 (`moon prove`) formally verifies exact invariants:
-///   1. `scroll_bounded_layout_correction_x10`:
-///      - No layout shift (`|doc_top_delta| < 0.5px`) => 0 (never fights scroll).
-///      - Correction always shares sign with `doc_top_delta` and never exceeds `|doc_top_delta|`.
-///   2. `scroll_plan_deviation_step_x10` (virtualizer `marginTop` + `scrollBy` algebra):
+///   1. `scroll_plan_deviation_step_x10` (virtualizer `marginTop` + `scrollBy` algebra):
 ///      - Exact visual conservation: `offset_delta + (next_dev - prev_dev) - scroll_by == 0`.
 ///      - No negative-margin ceiling trap: `next_dev < 0 => scroll_top + next_dev > 0`.
 ///      - No positive-margin void above top: `next_dev > 0 => scroll_top - next_dev >= 0`.
 ///      - Deferred iOS step writes zero `scrollBy`; flushed step clears `next_dev == 0`.
-///   3. `scroll_anchor_offset_delta_x10` (vanishing-`was` offset-tree fallback):
+///   2. `scroll_anchor_offset_delta_x10` (vanishing-`was` offset-tree fallback):
 ///      - Never drops above-viewport compensation when a large height shift pushes
 ///        the first visible item outside the rendered slice `y`.
 ///      - Never compensates item 0 or total-count changes.
-///   4. `scroll_plan_reading_compensate_x10` & `scroll_plan_reading_scroll_event_x10`:
+///   3. `scroll_plan_reading_compensate_x10` & `scroll_plan_reading_scroll_event_x10`:
+///      - Single-owner layout compensation strictly against `layout_delta_x10`
+///        (`Δ(scrollTop + content.top)`), algebraically invariant to user scroll.
+///      - No `cancel_echo` or user-scroll-undo action exists in the state space.
 ///      - iOS active-scroll non-interference (`correction == 0`) + anti-stale-anchor
 ///        refresh on EITHER scroll OR layout shift (never snaps back on finger lift).
 ///      - Atomic virtualizer flush (`|scroll_delta - layout_delta| <= 2px`) settles
 ///        without double-compensation.
-///      - User scrolling with no layout shift is never fought (`correction == 0`).
-
-///|
-#export_name("scroll_bounded_layout_correction_x10")
-pub fn scroll_bounded_layout_correction_x10(
-  doc_top_delta_x10 : Int,
-  relative_drift_x10 : Int,
-) -> Int where {
-  proof_ensure: res => if doc_top_delta_x10 > -5 && doc_top_delta_x10 < 5 {
-    res == 0
-  } else if doc_top_delta_x10 >= 5 {
-    res >= 0 && res <= doc_top_delta_x10
-  } else {
-    res <= 0 && res >= doc_top_delta_x10
-  },
-} {
-  if doc_top_delta_x10 > -5 && doc_top_delta_x10 < 5 {
-    0
-  } else if doc_top_delta_x10 > 0 {
-    if relative_drift_x10 <= 0 {
-      0
-    } else if relative_drift_x10 < doc_top_delta_x10 {
-      relative_drift_x10
-    } else {
-      doc_top_delta_x10
-    }
-  } else if relative_drift_x10 >= 0 {
-    0
-  } else if relative_drift_x10 > doc_top_delta_x10 {
-    relative_drift_x10
-  } else {
-    doc_top_delta_x10
-  }
-}
 
 ///|
 pub(all) struct ScrollDeviationPlan {
@@ -157,17 +123,23 @@ pub fn scroll_anchor_offset_delta_x10(
 }
 
 ///|
-/// Decision plan for `useTimelineReadingAnchor`'s `compensate()` handler.
+/// Decision plan for the single-owner timeline scroll anchor's layout pass
+/// (`ResizeObserver`, `MutationObserver`, prepend commit, or mediated
+/// virtualizer `scrollBy`).
+///
+/// `layout_delta_x10` is the change in `scrollTop + content.getBoundingClientRect().top`,
+/// which is algebraically invariant to any user or programmatic scroll: pure
+/// user scrolling always yields `layout_delta_x10 == 0` and can never be fought
+/// or undone.
+///
 /// `action`:
 ///   0 = noop
-///   1 = capture_current (follow scroll / refresh stale anchor, zero scroll write)
-///   2 = cancel_echo (subtract `correction_x10` to cancel duplicate virtualizer echo)
-///   3 = apply_correction (add `correction_x10` to `scrollTop`)
-///   4 = update_baseline (update held metrics without changing viewport anchor)
+///   1 = capture_current (advance anchor without writing `scrollTop`)
+///   2 = apply_layout (add exact `layout_delta_x10` to `scrollTop`)
+///   3 = update_baseline (atomic virtualizer flush already moved scroll + layout together; 0px write)
 pub(all) struct ScrollReadingCompensatePlan {
   action : Int
   correction_x10 : Int
-  record_echo : Bool
   capture_after : Bool
 }
 
@@ -176,17 +148,21 @@ pub(all) struct ScrollReadingCompensatePlan {
 pub fn scroll_plan_reading_compensate_x10(
   layout_delta_x10 : Int,
   scroll_delta_x10 : Int,
-  viewport_drift_x10 : Int,
-  is_user_scrolling : Bool,
-  no_write_during_scroll : Bool,
-  pending_echo_x10 : Int,
+  block_write_during_scroll : Bool,
+  pending_prepend : Bool,
 ) -> ScrollReadingCompensatePlan where {
-  proof_ensure: res => res.action >= 0 && res.action <= 4,
+  proof_ensure: res => res.action >= 0 && res.action <= 3,
+  // Non-write actions always emit zero correction and never schedule post-write capture.
+  proof_ensure: res => if res.action != 2 {
+    res.correction_x10 == 0 && !res.capture_after
+  } else {
+    true
+  },
   // On iOS active touch/momentum, NEVER write scrollTop AND refresh anchor on
   // EITHER scroll OR layout shift so lifting the finger never snaps back.
-  proof_ensure: res => if no_write_during_scroll && is_user_scrolling {
+  proof_ensure: res => if block_write_during_scroll {
     res.correction_x10 == 0 &&
-    !res.record_echo &&
+    !res.capture_after &&
     res.action ==
     (if scroll_delta_x10 <= -5 ||
       scroll_delta_x10 >= 5 ||
@@ -199,109 +175,89 @@ pub fn scroll_plan_reading_compensate_x10(
   } else {
     true
   },
-  // Non-write actions always emit zero correction.
-  proof_ensure: res => if res.action == 0 || res.action == 1 || res.action == 4 {
-    res.correction_x10 == 0 && !res.record_echo
-  } else {
-    true
-  },
-  // No layout shift while user is scrolling is never fought.
-  proof_ensure: res => if is_user_scrolling &&
+  // Zero layout shift NEVER writes scrollTop (mathematically impossible to undo user scroll).
+  proof_ensure: res => if !block_write_during_scroll &&
     layout_delta_x10 > -5 &&
     layout_delta_x10 < 5 {
-    res.correction_x10 == 0
+    res.correction_x10 == 0 &&
+    !res.capture_after &&
+    res.action ==
+    (if !pending_prepend && !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5) {
+      1
+    } else {
+      0
+    })
   } else {
     true
   },
-  // Echo recording happens only when applying a non-user correction without scroll movement.
-  proof_ensure: res => if res.record_echo {
-    res.action == 3 &&
-    !is_user_scrolling &&
-    scroll_delta_x10 > -5 &&
-    scroll_delta_x10 < 5
+  // Atomic virtualizer flush (scrollDelta ≈ layoutDelta within 2px) outside prepend settles with 0 write.
+  proof_ensure: res => if !block_write_during_scroll &&
+    !pending_prepend &&
+    !(layout_delta_x10 > -5 && layout_delta_x10 < 5) &&
+    !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5) &&
+    scroll_delta_x10 - layout_delta_x10 >= -20 &&
+    scroll_delta_x10 - layout_delta_x10 <= 20 {
+    res.action == 3 && res.correction_x10 == 0 && !res.capture_after
   } else {
     true
   },
-  // Post-correction anchor capture only occurs on action 3 with non-trivial scroll movement.
-  proof_ensure: res => if res.capture_after {
-    res.action == 3 && (scroll_delta_x10 <= -5 || scroll_delta_x10 >= 5)
+  // Any non-flush layout shift applies EXACTLY `layout_delta_x10`, never undoing user scroll.
+  proof_ensure: res => if res.action == 2 {
+    !block_write_during_scroll &&
+    !(layout_delta_x10 > -5 && layout_delta_x10 < 5) &&
+    res.correction_x10 == layout_delta_x10 &&
+    res.capture_after ==
+    (!pending_prepend && !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5))
   } else {
     true
   },
-  proof_ensure: res => if res.action != 3 { !res.capture_after } else { true },
+  // Pending prepend with a layout shift always applies exact `layout_delta_x10`.
+  proof_ensure: res => if !block_write_during_scroll &&
+    pending_prepend &&
+    !(layout_delta_x10 > -5 && layout_delta_x10 < 5) {
+    res.action == 2 &&
+    res.correction_x10 == layout_delta_x10 &&
+    !res.capture_after
+  } else {
+    true
+  },
 } {
   let scroll_moved = scroll_delta_x10 <= -5 || scroll_delta_x10 >= 5
   let layout_shifted = layout_delta_x10 <= -5 || layout_delta_x10 >= 5
-  if no_write_during_scroll && is_user_scrolling {
+  if block_write_during_scroll {
     {
       action: if scroll_moved || layout_shifted { 1 } else { 0 },
       correction_x10: 0,
-      record_echo: false,
       capture_after: false,
     }
   } else if !layout_shifted {
-    if scroll_moved {
-      let has_echo = pending_echo_x10 <= -5 || pending_echo_x10 >= 5
-      let echo = if !is_user_scrolling && has_echo {
-        scroll_bounded_layout_correction_x10(pending_echo_x10, scroll_delta_x10)
-      } else {
-        0
-      }
-      if echo <= -5 || echo >= 5 {
-        {
-          action: 2,
-          correction_x10: echo,
-          record_echo: false,
-          capture_after: false,
-        }
-      } else {
-        {
-          action: 1,
-          correction_x10: 0,
-          record_echo: false,
-          capture_after: false,
-        }
-      }
-    } else {
-      { action: 0, correction_x10: 0, record_echo: false, capture_after: false }
+    {
+      action: if !pending_prepend && scroll_moved { 1 } else { 0 },
+      correction_x10: 0,
+      capture_after: false,
     }
   } else {
     let diff = scroll_delta_x10 - layout_delta_x10
-    let virtuoso_compensated = !is_user_scrolling &&
-      scroll_moved &&
-      diff >= -20 &&
-      diff <= 20
-    let correction = if virtuoso_compensated {
-      if viewport_drift_x10 <= -5 || viewport_drift_x10 >= 5 {
-        viewport_drift_x10
-      } else {
-        0
-      }
+    if !pending_prepend && scroll_moved && diff >= -20 && diff <= 20 {
+      { action: 3, correction_x10: 0, capture_after: false }
     } else {
-      scroll_bounded_layout_correction_x10(layout_delta_x10, viewport_drift_x10)
-    }
-    if correction <= -5 || correction >= 5 {
       {
-        action: 3,
-        correction_x10: correction,
-        record_echo: !scroll_moved && !is_user_scrolling,
-        capture_after: scroll_moved && !virtuoso_compensated,
+        action: 2,
+        correction_x10: layout_delta_x10,
+        capture_after: !pending_prepend && scroll_moved,
       }
-    } else if scroll_moved && !virtuoso_compensated {
-      { action: 1, correction_x10: 0, record_echo: false, capture_after: false }
-    } else {
-      { action: 4, correction_x10: 0, record_echo: false, capture_after: false }
     }
   }
 }
 
 ///|
-/// Decision plan for `useTimelineReadingAnchor`'s `onScroll()` handler.
+/// Decision plan for the single-owner timeline scroll anchor's `onScroll()` handler.
+/// Never contains an echo-cancellation or user-scroll-undo action.
 /// `action`:
-///   0 = noop
-///   1 = capture_current (follow user / programmatic scroll)
-///   2 = cancel_echo (subtract `correction_x10` to cancel duplicate virtualizer echo)
-///   3 = settle_held (virtualizer atomically shifted scroll + layout together)
+///   0 = noop (sub-0.5px scroll noise or async echo of our own synchronous write)
+///   1 = capture_current (external/user scroll — unconditionally advance anchor, 0px write)
+///   2 = apply_layout (pending prepend with real uncompensated layout shift — add ONLY `layout_delta_x10`)
+///   3 = settle_held (atomic virtualizer flush moved scroll + layout together; 0px write)
 pub(all) struct ScrollReadingScrollEventPlan {
   action : Int
   correction_x10 : Int
@@ -312,25 +268,39 @@ pub(all) struct ScrollReadingScrollEventPlan {
 pub fn scroll_plan_reading_scroll_event_x10(
   layout_delta_x10 : Int,
   scroll_delta_x10 : Int,
-  is_user_scrolling : Bool,
-  pending_echo_x10 : Int,
+  block_write_during_scroll : Bool,
+  pending_prepend : Bool,
 ) -> ScrollReadingScrollEventPlan where {
   proof_ensure: res => res.action >= 0 && res.action <= 3,
-  // Sub-0.5px scroll deltas are ignored.
+  // Sub-0.5px scroll deltas (including async scroll events echoing our own write) are no-ops.
   proof_ensure: res => if scroll_delta_x10 > -5 && scroll_delta_x10 < 5 {
     res.action == 0 && res.correction_x10 == 0
   } else {
     true
   },
-  // User scrolling is always followed and never fought.
-  proof_ensure: res => if is_user_scrolling &&
-    !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5) {
+  // Non-write actions always emit zero correction.
+  proof_ensure: res => if res.action != 2 {
+    res.correction_x10 == 0
+  } else {
+    true
+  },
+  // Zero layout shift with non-trivial scroll ALWAYS advances anchor with 0px write.
+  proof_ensure: res => if !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5) &&
+    layout_delta_x10 > -5 &&
+    layout_delta_x10 < 5 {
     res.action == 1 && res.correction_x10 == 0
   } else {
     true
   },
-  // Atomic virtualizer flush settles held state without writing scrollTop.
-  proof_ensure: res => if !is_user_scrolling &&
+  // iOS active scroll with non-trivial scroll ALWAYS advances anchor with 0px write.
+  proof_ensure: res => if !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5) &&
+    block_write_during_scroll {
+    res.action == 1 && res.correction_x10 == 0
+  } else {
+    true
+  },
+  // Atomic virtualizer flush settles held state with 0px write.
+  proof_ensure: res => if !block_write_during_scroll &&
     !(scroll_delta_x10 > -5 && scroll_delta_x10 < 5) &&
     !(layout_delta_x10 > -5 && layout_delta_x10 < 5) &&
     scroll_delta_x10 - layout_delta_x10 >= -20 &&
@@ -339,38 +309,33 @@ pub fn scroll_plan_reading_scroll_event_x10(
   } else {
     true
   },
-  // Only `cancel_echo` emits a non-zero correction.
-  proof_ensure: res => if res.action != 2 {
-    res.correction_x10 == 0
+  // Outside pending prepend, onScroll NEVER writes scrollTop (only action 0, 1, or 3).
+  proof_ensure: res => if !pending_prepend {
+    res.action != 2 && res.correction_x10 == 0
   } else {
-    res.correction_x10 <= -5 || res.correction_x10 >= 5
+    true
+  },
+  // Only `apply_layout` emits non-zero correction, and it equals EXACT `layout_delta_x10`.
+  proof_ensure: res => if res.action == 2 {
+    pending_prepend &&
+    !block_write_during_scroll &&
+    !(layout_delta_x10 > -5 && layout_delta_x10 < 5) &&
+    res.correction_x10 == layout_delta_x10
+  } else {
+    true
   },
 } {
   if scroll_delta_x10 > -5 && scroll_delta_x10 < 5 {
     { action: 0, correction_x10: 0 }
   } else {
     let layout_shifted = layout_delta_x10 <= -5 || layout_delta_x10 >= 5
-    if !layout_shifted {
-      let has_echo = pending_echo_x10 <= -5 || pending_echo_x10 >= 5
-      let echo = if !is_user_scrolling && has_echo {
-        scroll_bounded_layout_correction_x10(pending_echo_x10, scroll_delta_x10)
-      } else {
-        0
-      }
-      if echo <= -5 || echo >= 5 {
-        { action: 2, correction_x10: echo }
-      } else {
-        { action: 1, correction_x10: 0 }
-      }
-    } else if is_user_scrolling {
-      { action: 1, correction_x10: 0 }
+    let diff = scroll_delta_x10 - layout_delta_x10
+    if !block_write_during_scroll && layout_shifted && diff >= -20 && diff <= 20 {
+      { action: 3, correction_x10: 0 }
+    } else if pending_prepend && !block_write_during_scroll && layout_shifted {
+      { action: 2, correction_x10: layout_delta_x10 }
     } else {
-      let diff = scroll_delta_x10 - layout_delta_x10
-      if diff >= -20 && diff <= 20 {
-        { action: 3, correction_x10: 0 }
-      } else {
-        { action: 0, correction_x10: 0 }
-      }
+      { action: 1, correction_x10: 0 }
     }
   }
 }

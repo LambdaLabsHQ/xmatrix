@@ -203,10 +203,6 @@ test "live_block_draft and message_position bounds" {
   assert_eq(@core.pr_review_badge_kind(1, 2), 1)
   assert_eq(@core.pr_is_terminal_status(3), true)
   assert_eq(@core.pr_status_rank(5), 4)
-
-  assert_eq(@core.scroll_bounded_layout_correction_x10(4, 100), 0)
-  assert_eq(@core.scroll_bounded_layout_correction_x10(50, 20), 20)
-  assert_eq(@core.scroll_bounded_layout_correction_x10(-50, 20), 0)
 }
 
 ///|
@@ -403,14 +399,45 @@ test "scroll_anchor: deviation conservation, vanishing-was fallback, and reading
   )
 
   // iOS active touch scroll with layout shift refreshes anchor without writing scrollTop.
-  let ios_touch = @core.scroll_plan_reading_compensate_x10(800, 0, 800, true, true, 0)
+  let ios_touch = @core.scroll_plan_reading_compensate_x10(800, 0, true, false)
   assert_eq(ios_touch.action, 1)
   assert_eq(ios_touch.correction_x10, 0)
+  assert_eq(ios_touch.capture_after, false)
 
-  // Atomic virtualizer flush settles held state in onScroll with zero correction.
-  let atomic_flush = @core.scroll_plan_reading_scroll_event_x10(-3600, -3600, false, 0)
+  // Desktop layout shift compensates exact layout_delta_x10 without ever undoing user scroll.
+  let layout_shift = @core.scroll_plan_reading_compensate_x10(1200, 300, false, false)
+  assert_eq(layout_shift.action, 2)
+  assert_eq(layout_shift.correction_x10, 1200)
+  assert_eq(layout_shift.capture_after, true)
+
+  // Zero layout shift with arbitrary user scroll never writes scrollTop.
+  let pure_scroll = @core.scroll_plan_reading_compensate_x10(0, 1500, false, false)
+  assert_eq(pure_scroll.action, 1)
+  assert_eq(pure_scroll.correction_x10, 0)
+
+  // Atomic virtualizer flush in compensate and onScroll settles with zero write.
+  let atomic_comp = @core.scroll_plan_reading_compensate_x10(1200, 1200, false, false)
+  assert_eq(atomic_comp.action, 3)
+  assert_eq(atomic_comp.correction_x10, 0)
+
+  let atomic_flush = @core.scroll_plan_reading_scroll_event_x10(-3600, -3600, false, false)
   assert_eq(atomic_flush.action, 3)
   assert_eq(atomic_flush.correction_x10, 0)
+
+  // Non-wheel scroll coinciding with layout shift outside prepend advances anchor (never freezes).
+  let non_wheel_with_shift = @core.scroll_plan_reading_scroll_event_x10(200, 2000, false, false)
+  assert_eq(non_wheel_with_shift.action, 1)
+  assert_eq(non_wheel_with_shift.correction_x10, 0)
+
+  // Pending prepend with simultaneous scroll compensates ONLY layout_delta_x10.
+  let prepend_scroll = @core.scroll_plan_reading_scroll_event_x10(24000, 1200, false, true)
+  assert_eq(prepend_scroll.action, 2)
+  assert_eq(prepend_scroll.correction_x10, 24000)
+
+  // Pending prepend with zero layout shift follows user scroll with 0px write.
+  let prepend_pure_scroll = @core.scroll_plan_reading_scroll_event_x10(0, 1200, false, true)
+  assert_eq(prepend_pure_scroll.action, 1)
+  assert_eq(prepend_pure_scroll.correction_x10, 0)
 }
 
 ///|
