@@ -67,11 +67,18 @@ pub fn missing_field_fn(x : Int) -> WeakOut where {
 } {
   { code: if x > 0 { 1 } else { 0 }, extra: x > 5 }
 }
+
+pub fn unbound_param_field_fn(input : WeakOut) -> WeakOut where {
+  proof_ensure: res => res.code >= 0 && (res.code == 1 || !input.extra),
+} {
+  { code: 1, extra: input.extra }
+}
 `;
   const violations = scanMoonBitFormalHygiene(weak, "weak.mbt");
-  assert.equal(violations.length, 2);
+  assert.equal(violations.length, 3);
   assert.match(violations[0], /trivial tautology postcondition/);
   assert.match(violations[1], /leaves field\(s\) \[extra\] completely unconstrained/);
+  assert.match(violations[2], /unbound_param_field_fn.*\[extra\]/);
 });
 
 test("whole-repo formal verification hygiene passes with zero violations", () => {

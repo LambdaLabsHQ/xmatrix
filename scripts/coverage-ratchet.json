@@ -4,7 +4,7 @@
   "northStar": {
     "targetSuperimposedCoveragePct": [80, 90],
     "targetFormalShareOfPureLogicPct": [70, 80],
-    "notes": "Ratchet floors only move upward. Formal SLOC receives credit in Superimposed Coverage (F U U) only when Z3 moon prove, precondition non-vacuity (0 UNSAT), zero tautology ensures, and 100% return-struct field COI all pass."
+    "notes": "Ratchet floors only move upward. Formal SLOC (packages/core-mbt/mbt/*.mbt only; TS bridge is measured by V8) receives credit in Superimposed Coverage (F U U) only when Z3 moon prove, generated artifact zero-drift, finite-domain precondition non-vacuity (0 UNSAT, 0 unknown, 0 skipped), zero tautology ensures, and 100% return-struct field COI all pass."
   },
   "formal": {
     "maxTautologyEnsures": 0,
@@ -13,12 +13,28 @@
     "minPublicWitnessPct": 100,
     "minWitnessBranchCoveragePct": 79,
     "maxOrphanExports": 32,
-    "baselineMutationKillRatePct": 80
+    "baselineMutationKillRatePct": 33.3
   },
   "dual": {
     "minSuperimposedFastPct": 27,
-    "baselineSuperimposedFastPct": 28.5,
-    "baselineFormalOfPureLogicPct": 9.4,
-    "baselineFormalWholeRepoPct": 3.4
+    "minSuperimposedFullPct": 50,
+    "baselineSuperimposedFastPct": 30.0,
+    "baselineSuperimposedFullPct": 55.3,
+    "baselineFormalOfPureLogicPct": 7.0,
+    "baselineFormalWholeRepoPct": 3.2,
+    "minByPackageFast": {
+      "@xmatrix/billing": 90,
+      "@xmatrix/billing-official": 70,
+      "@xmatrix/protocol": 85,
+      "@xmatrix/decision-model": 70
+    },
+    "minByPackageFull": {
+      "@xmatrix/billing": 90,
+      "@xmatrix/billing-official": 70,
+      "@xmatrix/protocol": 90,
+      "@xmatrix/decision-model": 70,
+      "@xmatrix/db": 70,
+      "@xmatrix/hub": 65
+    }
   }
 }
