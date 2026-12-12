@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { actionClass } from "@/components/ui/action-tone";
 import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
-import { useAuth } from "@/lib/auth-context";
+import { useOptionalAuthUserId } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageRevision } from "@/lib/pages/page-client";
 import { sameValue } from "@/lib/same-value";
@@ -85,8 +85,7 @@ export function useDocumentHistory({ open, headRevision, since, source, onRestor
   source: DocumentHistorySource | null;
   onRestored?: () => void;
 }): PageHistoryState {
-  const { user } = useAuth();
-  const userId = user?.id ?? "anonymous";
+  const userId = useOptionalAuthUserId() ?? "anonymous";
   const reading = open && Boolean(source);
   const historyKey = source ? [...source.cacheScope, headRevision ?? 0] : ["none"];
   const history = useQuery({
