@@ -105,9 +105,28 @@ function copyFileIfExists(from, targets) {
   return true;
 }
 
+function webBuildEnv() {
+  const isBeta = /-beta(?:\.|$)/u.test(String(canonicalVersion ?? "").trim());
+  const profile = JSON.parse(fs.readFileSync(path.join(rootDir, "deploy", "profiles", "production.json"), "utf8"));
+  const target = isBeta && profile.web?.beta ? profile.web.beta : profile.web;
+  const defaults = {
+    NEXT_PUBLIC_APP_URL: target.origin,
+    NEXT_PUBLIC_SITE_URL: target.siteOrigin ?? target.origin,
+    NEXT_PUBLIC_SHARE_SITE_URL: profile.web.siteOrigin ?? profile.web.origin,
+    NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: isBeta ? "beta" : "stable",
+    NEXT_PUBLIC_AUTH_BASE_URL: profile.hub.authOrigin ?? profile.hub.origin,
+    NEXT_PUBLIC_XMATRIX_HUB_URL: profile.hub.origin,
+  };
+  const env = { ...process.env };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (!env[key]?.trim()) env[key] = value;
+  }
+  return env;
+}
+
 if (process.env.SKIP_ANDROID_WEB_BUILD !== "1") {
   run("pnpm", ["--filter", "@xmatrix/protocol", "build"]);
-  run("pnpm", ["--filter", "@xmatrix/web", "build"]);
+  run("pnpm", ["--filter", "@xmatrix/web", "build"], { env: webBuildEnv() });
 }
 
 const nextStaticDir = path.join(webDir, ".next", "static");
