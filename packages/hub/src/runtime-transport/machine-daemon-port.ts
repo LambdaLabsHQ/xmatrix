@@ -249,9 +249,11 @@ export class MachineDaemonRuntimeTransport {
     const port: MachineDaemonConnectionPort = {
       ...this.sockets.endpointPort(),
       connect: (ws, message) => this.sockets.ordered.schedule(this.connect(ws, message)),
-      ping: (ws, requestId) => this.sockets.send(ws, {
-        type: "pong", requestId, ts: new Date().toISOString(),
-      }),
+      ping: (ws, requestId) => {
+        this.sockets.sendOutput(ws, {
+          type: "pong", requestId, ts: new Date().toISOString(),
+        });
+      },
       refreshAuth: (ws, message) => this.sockets.ordered.schedule(this.refresh(ws, message)),
       dispatch: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
     };
@@ -664,7 +666,7 @@ export class MachineDaemonRuntimeTransport {
     if (!compatibility.compatible) {
       const upgradeMessage = compatibility.error ?? "Client upgrade required";
       const rejection = { type: "error" as const, requestId: message.requestId, message: upgradeMessage };
-      this.sockets.send(ws, rejection);
+      this.sockets.sendOutput(ws, rejection);
       this.sockets.remove(ws);
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return;

@@ -4,6 +4,7 @@ import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
 
 import { OrderedSocketDispatch, RuntimeSocketState } from "../src/runtime-transport/ordered-socket-dispatch.ts";
+import { refuseConnect } from "../src/runtime-transport/runtime-socket-admission.ts";
 import { runtimeFailureOrigin } from "../src/runtime-transport/runtime-operation-failure.ts";
 import { AgentInstanceConnectionController } from "../src/connections/agent-instance/controller.ts";
 import { HumanConnectionController } from "../src/connections/human/controller.ts";
@@ -113,6 +114,73 @@ test("RuntimeSocketState.sendOutput warns when the caller socket closed mid-oper
   // 6. workerd's punctuated close sentence maps to its fixed shape token rather than unlisted_17_80.
   assert.equal(runtimeFailureOrigin(new TypeError("Can't call WebSocket send() after close().")).errorShape,
     "websocket_send_after_close");
+});
+
+test("endpointPort().sendError and refuseConnect warn instead of throwing when a peer socket already closed", async (t) => {
+  const errors = [];
+  const warnings = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  t.mock.method(console, "warn", (...args) => { warnings.push(args); });
+
+  const sockets = new RuntimeSocketState(
+    "agent_instance",
+    (requestId, message, failure) => ({ type: "error", requestId, message, failure }),
+    () => {},
+  );
+  const controller = new AgentInstanceConnectionController({
+    ...sockets.endpointPort(),
+    connect: () => {},
+    ping: (ws, requestId) => { sockets.sendOutput(ws, { type: "pong", requestId, ts: new Date().toISOString() }); },
+    refreshAuth: () => {},
+    liveOutput: () => {},
+    traceHistoryResult: () => {},
+    dispatch: () => {},
+  });
+
+  // Simulate workerd closing the socket on frame 1 while frame 2 is already queued in OrderedSocketDispatch.
+  let closed = false;
+  const sent = [];
+  const closes = [];
+  const ws = {
+    readyState: 1,
+    send(payload) {
+      if (closed) throw new TypeError("Can't call WebSocket send() after close().");
+      sent.push(JSON.parse(payload));
+    },
+    close(code, reason) {
+      closed = true;
+      closes.push({ code, reason });
+    },
+  };
+  controller.socket.accept(ws);
+
+  const frame = JSON.stringify({ type: "presence_update", status: "busy" });
+  await Promise.all([
+    sockets.ordered.run(ws, "frame", () => controller.handleFrame(ws, frame)),
+    sockets.ordered.run(ws, "frame", () => controller.handleFrame(ws, frame)),
+  ]);
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, "error");
+  assert.equal(closes.length, 2);
+  assert.equal(closes[0].code, 1008);
+  assert.equal(errors.length, 0);
+  assert.equal(warnings.length, 1);
+
+  // An upgrade_required refusal on a closed socket still removes and closes the socket cleanly.
+  const closedRefusalCloses = [];
+  const alreadyClosedWs = {
+    readyState: 3,
+    send() { throw new TypeError("Can't call WebSocket send() after close()."); },
+    close(code, reason) { closedRefusalCloses.push({ code, reason }); },
+  };
+  controller.socket.accept(alreadyClosedWs);
+  assert.equal(controller.socket.owns(alreadyClosedWs), true);
+  refuseConnect(sockets, alreadyClosedWs, "req-upgrade", "upgrade_required", "Could not connect");
+  assert.equal(controller.socket.owns(alreadyClosedWs), false);
+  assert.equal(closedRefusalCloses.length, 1);
+  assert.equal(errors.length, 0);
+  assert.equal(warnings.length, 2);
 });
 
 // HUB-F2: Agent Instance and Human frames previously reported generic "frame" on budget

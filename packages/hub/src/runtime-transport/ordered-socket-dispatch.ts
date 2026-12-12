@@ -156,8 +156,9 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
         const session = this.sessions.get(ws);
         if (session) session.lastSeenAt = new Date().toISOString();
       },
-      sendError: (ws: WebSocket, requestId: string | undefined, message: string) =>
-        this.send(ws, this.errorMessage(requestId, message)),
+      sendError: (ws: WebSocket, requestId: string | undefined, message: string) => {
+        this.sendReply(ws, this.errorMessage(requestId, message));
+      },
       close: (ws: WebSocket, code: number, reason: string) => ws.close(code, reason),
       disconnected: (ws: WebSocket, code?: number, reason?: string, wasClean?: boolean) => {
         this.ordered.schedule(this.disconnect(ws, { code, reason, wasClean }));
