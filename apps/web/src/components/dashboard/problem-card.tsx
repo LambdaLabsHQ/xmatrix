@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+
+export const ProblemHistoryContext = createContext<{ badge: ReactNode; history: ReactNode } | null>(null);
 
 export type ProblemCardTone = "alert" | "attention";
 
@@ -64,10 +66,12 @@ export function ProblemCard({
   /** Low-emphasis escape hatch aligned on the Details row (e.g. reporting an upstream failure). */
   footerAction?: ReactNode;
 }) {
+  const repeats = useContext(ProblemHistoryContext);
+  const [expanded, setExpanded] = useState(false);
   const hasSteps = Boolean(steps?.length);
   const inlineSteps = hasSteps && !collapseSteps;
   const foldedSteps = hasSteps && collapseSteps;
-  const hasDisclosure = Boolean(details || foldedSteps);
+  const hasDisclosure = Boolean(details || foldedSteps || repeats);
   return (
     <section
       className={`app-paper-card app-problem-card relative ${SURFACE_BY_TONE[tone]} data-[problem-card=resolved]:[--app-problem-ink:var(--m-ink-settled,var(--muted-foreground))] data-[problem-card=resolved]:bg-[color-mix(in_oklch,var(--foreground)_3%,var(--app-panel-paper,oklch(0.976_0.005_85)))] mt-1 w-full max-w-2xl rounded-[10px] px-3.5 py-2.5 transition-[background-color] duration-300 ease-out`}
@@ -81,7 +85,7 @@ export function ProblemCard({
           {icon}
         </span>
         <span className="min-w-0 flex-1">{title}</span>
-        {badge ? <span className="ml-auto shrink-0 self-center">{badge}</span> : null}
+        {badge || repeats ? <span className="ml-auto shrink-0 self-center">{badge ?? repeats?.badge}</span> : null}
       </h3>
       <div className="pl-[23px]">
         {explanation ? <p className="mt-0.5 text-[13px] leading-[1.5] text-muted-foreground">{explanation}</p> : null}
@@ -117,7 +121,7 @@ export function ProblemCard({
         {hasDisclosure || footerAction ? (
           <div className="mt-1.5 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-[12px] text-muted-foreground">
             {hasDisclosure ? (
-              <details className="min-w-0 flex-1">
+              <details className="min-w-0 flex-1" onToggle={event => setExpanded(event.currentTarget.open)}>
                 <summary className="cursor-pointer select-none font-medium hover:text-foreground">{detailsLabel}</summary>
                 <div className="mt-1.5 space-y-1.5 [overflow-wrap:anywhere]">
                   {foldedSteps ? (
@@ -129,6 +133,7 @@ export function ProblemCard({
                     </div>
                   ) : null}
                   {details}
+                  {expanded && repeats?.history}
                 </div>
               </details>
             ) : null}

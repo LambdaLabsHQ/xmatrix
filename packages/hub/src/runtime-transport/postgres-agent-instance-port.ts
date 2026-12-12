@@ -9,6 +9,7 @@ import {
   createChannelCollaboratorReconcilePort,
   reconcileChannelCollaboratorAction,
 } from "../channel-collaborators-reconcile";
+import { recordRepeatedAgentProblem } from "../agent-problem-notice";
 import { patchCommandResultControls } from "../command-result";
 import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
@@ -218,6 +219,7 @@ export interface PostgresAgentInstancePortDependencies {
   invocationsChanged?(channelId: string): Promise<void>;
   /** Where each connection's last written Instance record is kept for its live reports. */
   instanceRecords?: InstanceRecordCache;
+  recordRepeat?(notice: Parameters<typeof recordRepeatedAgentProblem>[1]): Promise<boolean>;
   /** Offer to retry a turn refused for a quota narrower than the account (offerUsageLimitRecovery). */
   offerUsageLimitRetry?(input: UsageLimitRecovery): Promise<void>;
   /** Declaratively hand off a usage-limited Instance to @auto via collaborator reconcile (zero chat commands). */
@@ -302,6 +304,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         },
       },
       turnRetry: (session, message) => reportAgentTurnRetry(input.env, session, message),
+      recordRepeat: (notice) => recordRepeatedAgentProblem(input.env, notice),
       offerUsageLimitRetry: (recovery) => offerUsageLimitRecovery(input.env, recovery),
       handoffUsageLimitedInstance: async (handoff) => {
         await reconcileChannelCollaboratorAction({
@@ -1116,6 +1119,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // Held before the notice commits: the notice wakes the Channel's resting
     // Instances, and those of this used-up registration must read it held.
     const limit = usageLimited ? await this.holdUsageLimitedInstance(session, message, command.messageId) : undefined;
+    // An account-level handoff is a control operation with its own identity.
+    if ((!usageLimited || limit?.usedUp === "scope" || limit?.usedUp === "unresolved") &&
+        await this.dependencies.recordRepeat?.({ ownerUserId: session.principal.ownerUserId, command: command.payload })) return;
     try {
       await this.dependencies.messages.append(command.payload, {
         actorUserId: session.principal.ownerUserId,

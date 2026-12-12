@@ -18,6 +18,7 @@ import {
   type QuotaRetryWork,
   type RegistrationQuotaUsage,
 } from "@xmatrix/db";
+import { updateAgentProblem } from "./agent-problem-notice";
 import { runtimeRepository, jevEvaluator } from "./runtime";
 import { quotaRetryRepository, waitAfterQuotaRefusal } from "./quota-waits";
 import {
@@ -148,6 +149,8 @@ export async function offerUsageLimitRecovery(env: Env, input: UsageLimitRecover
     ? await quotaSourceMessage({ ...source,messageId:metadata.sourceMessageId }) : offered;
   const failureMetadata = failure?.metadata as Record<string,unknown> | undefined;
   const sender = failure?.from as Record<string,unknown> | undefined;
+  if (failure === offered && failureMetadata?.xmatrixTurnFailure === true && sender?.instanceId === input.sourceInstanceId &&
+      await updateAgentProblem(env, { channelId: input.channelId, messageId: input.sourceMessageId }, { retryId: id })) return;
   const original = failureMetadata?.xmatrixTurnFailure === true && sender?.instanceId === input.sourceInstanceId
     && typeof failure?.body === "string" && failure !== offered ? failure.body : undefined;
   const recovery = quotaRecoveryRoute({

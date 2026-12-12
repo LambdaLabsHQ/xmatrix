@@ -750,3 +750,82 @@ test("running GitHub workflow and PR CI elapsed helpers prefer explicit startedA
   assert.equal(formatGitHubRunningElapsed("not-a-date", nowMs), undefined);
   assert.equal(formatGitHubRunningElapsed(undefined, nowMs), undefined);
 });
+
+function systemProblem(sender, body, metadata) {
+  return said(sender, body, 1, { provenance: "system_fact",
+    metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, ...metadata } });
+}
+
+function failedTurn(sender, number, quota = false) {
+  return systemProblem(sender, "Request refused\nFailure reference: " + number, { xmatrixTurnFailure: true,
+    xmatrixFailureEvidence: { version: 1, category: "provider", ...(quota ? { usageLimit: {} } : {}) } });
+}
+
+test("repeated model failures and their retry offers occupy one row across unrelated speech", () => {
+  const events = [1, 2, 3, 4].flatMap(n => {
+    const failure = failedTurn(claude1, n, true);
+    return [failure, systemProblem(yiming, "Retry", { kind: "xmatrix.quota-retry-offer",
+      sourceMessageId: failure.messageId, xmatrixQuotaRetryId: String(n).repeat(64) })];
+  });
+  const other = said(claude2, "Still working", 1);
+  const rows = buildConversationRows([...events.slice(0, 2), other, ...events.slice(2)]);
+  assert.deepEqual(rows.map(row => row.id), [events[0].id, other.id]);
+  assert.equal(rows[0].problem?.count, 4);
+  assert.equal(rows[0].problem?.latest.body, "Request refused\nFailure reference: 4");
+  assert.equal(rows[0].problem?.retry?.metadata.xmatrixQuotaRetryId, "4".repeat(64));
+  assert.deepEqual(rows[0].folded.map(row => row.id), events.map(row => row.id));
+  assert.equal(buildConversationRows([events[1]])[0].id, events[1].id, "an unloaded source leaves its offer usable");
+});
+
+test("independent Instances, real recovery and new error types start separate problems", () => {
+  const a = failedTurn(claude1, 1), b = failedTurn(claude2, 2), again = failedTurn(claude1, 3);
+  const recovered = said(claude1, "Fixed", 2), later = failedTurn(claude1, 4);
+  const limited = failedTurn(claude1, 5, true);
+  const rows = buildConversationRows([a, b, again, recovered, later, limited]);
+  assert.deepEqual(rows.map(row => row.id), [a.id, b.id, recovered.id, later.id, limited.id]);
+  assert.equal(rows[0].problem.count, 2);
+});
+
+test("startup failures across Runs and rejected launches fold by target, preserving other actionable notices", () => {
+  const start = (id, n) => systemProblem(yiming, "Failed " + n, { source: "machine_run_failure",
+    runId: id + "#" + n, machineId: "host", failureCode: "startup_failed" });
+  const reject = (sourceMention, n) => systemProblem(yiming, "Refused", { kind: "xmatrix.launch-rejection.v1",
+    sourceMention, sourceMessageId: "msg-" + n, code: "registration_launch_changed" });
+  const rows = buildConversationRows([start("i-1", 1), start("i-1", 2), start("i-2", 1),
+    reject("@a", 1), reject("@b", 2), reject("@a", 3)]);
+  assert.deepEqual(rows.map(row => row.problem?.count ?? 1), [2, 1, 2, 1]);
+  assert.equal(rows[2].problem.latest.metadata.sourceMessageId, "msg-3");
+  const orphan = systemProblem(yiming, "Unknown", { source: "machine_run_failure", failureCode: "startup_failed" });
+  assert.equal(buildConversationRows([orphan, { ...orphan, id: "b", messageId: "b" }]).length, 2);
+});
+
+test("independent refused summons keep their own actions under one target, across unrelated talk", () => {
+  const rejected = (target, source, extra) => systemProblem(yiming, "Failed", {
+    sourceMention: target, sourceMessageId: source, kind: "xmatrix.machine-offline.v1",
+    offline: [{ machineId: "laptop" }], ...extra,
+  });
+  const a = rejected("@test", "first"), b = rejected("@test", "second");
+  const different = rejected("@test", "third", { offline: [{ machineId: "desktop" }] });
+  const unrelated = said(claude2, "Working", 1, { senderMention: "other:1" });
+  const answer = said(claude1, "Started", 1, { senderMention: "test:2" });
+  const latest = rejected("@test", "last");
+  const rows = buildConversationRows([a, unrelated, b, answer, latest, different]);
+  assert.deepEqual(rows.map(r => r.id), [a.id, unrelated.id, answer.id, latest.id, different.id]);
+  assert.deepEqual(rows[0].folded.map(m => m.metadata.sourceMessageId), ["first", "second"]);
+  const signIn = { kind: "xmatrix.harness-signed-out.v1",
+    signedOut: { harness: "codex", program: "Codex", machineId: "laptop" } };
+  assert.equal(buildConversationRows([rejected("@test", "a", signIn), rejected("@test", "b", signIn)])[0].problem.count, 2);
+  const quota = { kind: "xmatrix.quota-retry-offer", xmatrixQuotaRetryId: "a".repeat(64) };
+  assert.equal(buildConversationRows([rejected("@test", "a", quota), rejected("@test", "b", quota)])[0].problem.count, 2);
+});
+
+test("distinct causes, untrusted notices and quoted failures stay independently addressable", () => {
+  const a = failedTurn(claude1, 1), b = failedTurn(claude1, 2);
+  const different = { ...b, body: "A new problem" };
+  assert.equal(buildConversationRows([a, different]).length, 2);
+  assert.equal(buildConversationRows([a, { ...b, senderModelId: "other" }]).length, 2);
+  assert.equal(buildConversationRows([a, { ...b, metadata: { ...b.metadata, xmatrixSystemNotice: false } }]).length, 2);
+  assert.equal(buildConversationRows([a, b, said(yiming, "Investigate", 2, { replyToMessageId: b.messageId })]).length, 3);
+  const projected = buildConversationRows([{ ...a, problemUpdate: { count: 3 } }, b]);
+  assert.equal(projected[0].problem.count, 4);
+});
