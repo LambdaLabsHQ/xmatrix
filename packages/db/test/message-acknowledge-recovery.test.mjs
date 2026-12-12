@@ -29,6 +29,22 @@ function lockTimeout() {
 }
 
 const commands = {
+  mutationCandidate: {
+    matchSql: /channel_capability|data\.channels/u,
+    matchWrite: /FROM data\.messages m/u,
+    run: (database) => new PostgresMessageRepository(database).mutationCandidate({
+      requestId: "candidate-1",
+      spaceId: "space-1",
+      channelId: "channel-1",
+      messageId: "message-1",
+      principal: { kind: "user", id: "author-1" },
+      family: "github-fact-update",
+    }),
+    assertValue: (value) => {
+      assert.equal(value.messageId, "message-1");
+      assert.equal(value.entityVersion, 1);
+    },
+  },
   acknowledge: {
     matchSql: /channel_capability|data\.channels/u,
     matchWrite: /INSERT INTO data\.delivery_cursors/u,
@@ -156,20 +172,23 @@ for (const [name, spec] of Object.entries(commands)) {
   });
 }
 
-test("message.acknowledge acquires fresh sessions even when given a request session (HUB-EZ)", async () => {
-  const { database, pools } = messageFixture(commands.acknowledge, "sql", [originLost()]);
-  const scoped = {
-    cacheMode: "disabled",
-    health: (context) => database.health(context),
-    openSession: () => database.openSession(),
-    close: async () => {},
-    transaction: (context, callback) => {
-      if (context.statement === "single_read") return database.transaction(context, callback);
-      throw new Error("request session transaction must not be reused for retried writes");
-    },
-  };
-  const value = await commands.acknowledge.run(scoped);
-  commands.acknowledge.assertValue(value);
-  assert.equal(pools.length, 2);
-  assert.ok(pools.every((pool) => pool.ended));
+test("message.acknowledge and message.mutationCandidate acquire fresh sessions even when given a request session (HUB-EZ)", async () => {
+  for (const name of ["acknowledge", "mutationCandidate"]) {
+    const spec = commands[name];
+    const { database, pools } = messageFixture(spec, "sql", [originLost()]);
+    const scoped = {
+      cacheMode: "disabled",
+      health: (context) => database.health(context),
+      openSession: () => database.openSession(),
+      close: async () => {},
+      transaction: (context, callback) => {
+        if (context.statement === "single_read") return database.transaction(context, callback);
+        throw new Error(`request session transaction must not be reused for retried ${name}`);
+      },
+    };
+    const value = await spec.run(scoped);
+    spec.assertValue(value);
+    assert.equal(pools.length, 2, name);
+    assert.ok(pools.every((pool) => pool.ended), name);
+  }
 });
