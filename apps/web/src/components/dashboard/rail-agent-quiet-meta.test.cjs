@@ -25,14 +25,14 @@ function makeInstance(overrides = {}) {
 test("healthy agent exposes quiet icon-text model, machine, and concise repo with no exception tag", () => {
   const meta = buildRailAgentQuietMeta({
     instance: makeInstance(),
-    machineLabel: "srv2018194",
+    machineLabel: "workstation-a",
     machineBusy: { percent: 34, glance: [{ key: "cpu", label: "CPU", percent: 34 }] },
     workspaceTag: { id: "repo", label: "Repository", value: "LambdaLabsHQ/xmatrix" },
   });
 
   assert.deepEqual(meta.items, [
     { kind: "model", text: "Claude Opus 5.5", title: "Model: Claude Opus 5.5" },
-    { kind: "machine", text: "srv2018194", title: "Machine: srv2018194" },
+    { kind: "machine", text: "workstation-a", title: "Machine: workstation-a" },
     { kind: "repo", text: "xmatrix", title: "Repository: LambdaLabsHQ/xmatrix" },
   ]);
   assert.equal(meta.exceptionChip, null);
@@ -47,7 +47,7 @@ test("strained context usage (>= 70%) promotes ctx as the single exception tag",
         { id: "quota:5h", label: "5h", percent: 12 },
       ],
     }),
-    machineLabel: "srv2006562",
+    machineLabel: "workstation-b",
     workspaceTag: { id: "repo", label: "Repository", value: "LambdaLabsHQ/xmatrix" },
   });
 
@@ -66,7 +66,7 @@ test("strained quota window outranks context usage and picks the tightest window
         { id: "quota:1w", label: "1w", percent: 94 },
       ],
     }),
-    machineLabel: "srv2018194",
+    machineLabel: "workstation-a",
   });
 
   assert.equal(meta.exceptionChip?.id, "quota:1w");
@@ -76,14 +76,14 @@ test("strained quota window outranks context usage and picks the tightest window
 test("strained machine load promotes machine tag without duplicating quiet machine text", () => {
   const meta = buildRailAgentQuietMeta({
     instance: makeInstance(),
-    machineLabel: "srv2018194",
+    machineLabel: "workstation-a",
     machineBusy: { percent: 88, glance: [{ key: "memory", label: "Mem", percent: 88 }] },
     machineTarget: { machineId: "machine-1", ownerUserId: "user-1" },
     workspaceTag: { id: "workspace", label: "Workspace", value: "code/scratchpad" },
   });
 
   assert.equal(meta.exceptionChip?.id, "machine");
-  assert.equal(meta.exceptionChip?.value, "srv2018194");
+  assert.equal(meta.exceptionChip?.value, "workstation-a");
   assert.equal(meta.exceptionChip?.busy?.percent, 88);
   assert.deepEqual(meta.items, [
     { kind: "model", text: "Claude Opus 5.5", title: "Model: Claude Opus 5.5" },

@@ -19,15 +19,15 @@ function buildQuietMetaChannel() {
         kind: "agent",
         status: "busy",
         label: "antigravity",
-        registration: { ...FIXTURE_AGENT_REGISTRATION, ownerUserId: "e2e-user", harness: "antigravity", machineId: "machine-srv1" },
+        registration: { ...FIXTURE_AGENT_REGISTRATION, ownerUserId: "e2e-user", harness: "antigravity", machineId: "machine-alpha" },
         instances: [
           {
             id: "instance-agy-1",
             channelInstanceId: "1",
             label: "antigravity:1",
             status: "busy",
-            hostName: "srv2018194",
-            machineId: "machine-srv1",
+            hostName: "workstation-a",
+            machineId: "machine-alpha",
             repository: "LambdaLabsHQ/xmatrix",
             model: "claude-opus-5-5",
             effort: "medium",
@@ -48,15 +48,15 @@ function buildQuietMetaChannel() {
         kind: "agent",
         status: "busy",
         label: "codex",
-        registration: { ...FIXTURE_AGENT_REGISTRATION, ownerUserId: "e2e-user", harness: "codex", machineId: "machine-srv2" },
+        registration: { ...FIXTURE_AGENT_REGISTRATION, ownerUserId: "e2e-user", harness: "codex", machineId: "machine-beta" },
         instances: [
           {
             id: "instance-codex-2",
             channelInstanceId: "2",
             label: "codex:2",
             status: "busy",
-            hostName: "srv2006562",
-            machineId: "machine-srv2",
+            hostName: "workstation-b",
+            machineId: "machine-beta",
             repository: "LambdaLabsHQ/xmatrix",
             model: "gpt-5.4",
             effort: "high",
@@ -76,9 +76,9 @@ function buildQuietMetaChannel() {
 
 const REGISTRATIONS = [
   {
-    key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "machine-srv1", harness: "antigravity" },
+    key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "machine-alpha", harness: "antigravity" },
     displayName: "antigravity",
-    machineName: "srv2018194",
+    machineName: "workstation-a",
     live: {
       machine: {
         online: true,
@@ -88,9 +88,9 @@ const REGISTRATIONS = [
     },
   },
   {
-    key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "machine-srv2", harness: "codex" },
+    key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "machine-beta", harness: "codex" },
     displayName: "codex",
-    machineName: "srv2006562",
+    machineName: "workstation-b",
     live: {
       machine: {
         online: true,
@@ -128,7 +128,7 @@ test.describe("desktop 1440px collaborator quiet metadata and right-rail drill-d
 
     const healthyMeta = healthyRow.locator('[data-rail-agent-quiet-meta="instance-agy-1"]');
     await expect(healthyMeta.locator('[data-quiet-meta="model"]')).toHaveText("Claude Opus 5.5");
-    await expect(healthyMeta.locator('[data-quiet-meta="machine"]')).toHaveText("srv2018194");
+    await expect(healthyMeta.locator('[data-quiet-meta="machine"]')).toHaveText("workstation-a");
     await expect(healthyMeta.locator('[data-quiet-meta="repo"]')).toHaveText("xmatrix");
     await expect(healthyMeta.locator('[data-rail-agent-exception-chip]')).toHaveCount(0);
 

@@ -19,6 +19,7 @@ import {
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
+import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { RepoOcticon } from "@/components/ui/octicons";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -1197,7 +1198,7 @@ function RailAgentDetailsPanel({
           data-rail-agent-back
           onClick={onBack}
           aria-label="Back to Collaborators"
-          className="-ml-1 inline-flex h-7 items-center gap-0.5 rounded-md px-1 text-[12px] font-semibold text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+          className={actionClass({ variant: "quiet", size: "sm" }, "-ml-2 gap-0.5 px-1.5 font-semibold")}
         >
           <ChevronLeft className="size-3.5 shrink-0" aria-hidden="true" />
           <span>Collaborators</span>
