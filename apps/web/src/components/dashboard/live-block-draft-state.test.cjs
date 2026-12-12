@@ -18,6 +18,7 @@ const {
   mapMarkdownOffsetToPlain,
   markdownCursorOffsetsOf,
   minimalTextPatch,
+  narrowMarkdownPatchForProseMirror,
   proseMirrorPosOfMarkdownOffset,
   remapMarkdownOffsetAcrossDiff,
 } = require("./live-block-editor-helpers.ts");
@@ -326,6 +327,7 @@ test("remapMarkdownOffsetAcrossDiff keeps lower table-cell caret anchored when a
 test("canonical channel:<id> insertion past bare # at line start or existing space lands caret past reference.to for immediate chip rendering", () => {
   const { EditorState, TextSelection } = require("prosemirror-state");
   const { findActiveReference, completeReference } = require("./reference-complete.ts");
+  const { planStaleSafeCompletionPatch } = require("./tcb-editor-pure-reducers.ts");
   const { referenceChips } = require("../pages/page-reference-chips.ts");
   const CHANNEL_ID = "2493668a-86ef-5d07-6422-a5ecd9cbc2b3";
   const TOKEN = `channel:${CHANNEL_ID}`;
@@ -336,38 +338,96 @@ test("canonical channel:<id> insertion past bare # at line start or existing spa
     openChannel: () => {},
   };
 
-  const applyCanonicalPick = (initialText, caretOffset) => {
-    const doc = pageSchema.node("doc", null, [pageSchema.node("paragraph", null, [pageSchema.text(initialText)])]);
+  const applyCanonicalPickOnDoc = (doc, caretOffset, staleBaseDraft) => {
     const plugin = referenceChips(() => targets);
     let state = EditorState.create({ doc, schema: pageSchema, plugins: [plugin] });
     const cur = editableMarkdownOf(state.doc);
-    const active = findActiveReference(cur, caretOffset ?? cur.length);
-    assert.ok(active, `expected active reference in ${JSON.stringify(cur)}`);
-    const next = completeReference(cur, active, TOKEN);
+    const baseDraft = staleBaseDraft ?? cur;
+    const active = findActiveReference(baseDraft, caretOffset ?? baseDraft.length);
+    assert.ok(active, `expected active reference in ${JSON.stringify(baseDraft)}`);
+    const next = completeReference(baseDraft, active, TOKEN);
     const nextCursor = next.cursor === next.end && /^[ \t]/u.test(next.value.slice(next.end))
       ? next.end + 1
       : next.cursor;
-    const patch = minimalTextPatch(cur, next.value);
+    const planned = planStaleSafeCompletionPatch(cur, baseDraft, next.value);
+    assert.equal(planned.allowed, true, `expected stale-safe completion patch to allow ${JSON.stringify(cur)}`);
+    const patch = narrowMarkdownPatchForProseMirror(cur, planned);
     const pmFrom = proseMirrorPosOfMarkdownOffset(state.doc, patch.start, cur);
     const pmTo = proseMirrorPosOfMarkdownOffset(state.doc, patch.oldEnd, cur);
     const tr = state.tr.insertText(patch.insert, pmFrom, pmTo);
-    const cursorDelta = nextCursor - (patch.start + patch.insert.length);
-    const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
-    tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+    if (cur === baseDraft) {
+      const cursorDelta = nextCursor - (patch.start + patch.insert.length);
+      const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
+      tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+    }
     state = state.apply(tr);
     const keys = plugin.props.decorations(state).find().map((deco) => deco.spec.key).filter(Boolean);
-    return { markdown: editableMarkdownOf(state.doc), selection: state.selection.from, keys };
+    return {
+      markdown: editableMarkdownOf(state.doc),
+      text: state.doc.textContent,
+      selection: state.selection.from,
+      keys,
+    };
   };
+
+  const p = (...nodes) => pageSchema.node("paragraph", null, nodes);
+  const applyCanonicalPick = (initialText, caretOffset) =>
+    applyCanonicalPickOnDoc(pageSchema.node("doc", null, [p(pageSchema.text(initialText))]), caretOffset);
 
   // Bare `#` at start of paragraph (`editableMarkdownOf` escapes it as `\#`).
   const atStart = applyCanonicalPick("#");
+  assert.equal(atStart.text, `${TOKEN} `);
   assert.equal(atStart.markdown, `${TOKEN} `);
   assert.deepEqual(atStart.keys, [`reference:${TOKEN}:xmatrix 频道输入文字丢失排查`]);
+
+  // `#` at start of paragraph directly before existing `" 这"` (`\# 这`).
+  const startBeforeExisting = applyCanonicalPick("# 这", 2);
+  assert.equal(startBeforeExisting.text, `${TOKEN} 这`);
+  assert.equal(startBeforeExisting.markdown, `${TOKEN} 这`);
+  assert.deepEqual(startBeforeExisting.keys, [`reference:${TOKEN}:xmatrix 频道输入文字丢失排查`]);
 
   // Mid-sentence `#` directly before an existing space.
   const beforeSpace = applyCanonicalPick("注意。# 后文", 4);
   assert.equal(beforeSpace.markdown, `注意。${TOKEN} 后文`);
   assert.deepEqual(beforeSpace.keys, [`reference:${TOKEN}:xmatrix 频道输入文字丢失排查`]);
+
+  // Second paragraph, bullet item, blockquote, heading, and hard-break line starting with `#`.
+  const secondPara = applyCanonicalPickOnDoc(pageSchema.node("doc", null, [p(pageSchema.text("先打一行")), p(pageSchema.text("#"))]));
+  assert.equal(secondPara.markdown, `先打一行\n\n${TOKEN} `);
+  const bulletItem = applyCanonicalPickOnDoc(pageSchema.node("doc", null, [
+    pageSchema.node("bullet_list", { tight: true }, [pageSchema.node("list_item", null, [p(pageSchema.text("#"))])]),
+  ]));
+  assert.equal(bulletItem.markdown, `- ${TOKEN} `);
+  const blockquoteItem = applyCanonicalPickOnDoc(pageSchema.node("doc", null, [
+    pageSchema.node("blockquote", null, [p(pageSchema.text("#"))]),
+  ]));
+  assert.equal(blockquoteItem.markdown, `> ${TOKEN} `);
+  const headingItem = applyCanonicalPickOnDoc(pageSchema.node("doc", null, [
+    pageSchema.node("heading", { level: 2 }, [pageSchema.text("foo #")]),
+  ]));
+  assert.equal(headingItem.markdown, `## foo ${TOKEN} `);
+  const hardBreakItem = applyCanonicalPickOnDoc(pageSchema.node("doc", null, [
+    p(pageSchema.text("hello"), pageSchema.node("hard_break"), pageSchema.text("#")),
+  ]));
+  assert.equal(hardBreakItem.markdown, `hello\\\n${TOKEN} `);
+
+  // Bold `#` must not leak literal `**` delimiters into ProseMirror text.
+  const boldItem = applyCanonicalPickOnDoc(pageSchema.node("doc", null, [
+    p(pageSchema.text("#", [pageSchema.marks.strong.create()])),
+  ]));
+  assert.equal(boldItem.text, `${TOKEN} `);
+
+  // Stale diverged completion anchored on escaped `\#` after newly typed prose still omits `\`.
+  const staleDiverged = applyCanonicalPickOnDoc(
+    pageSchema.node("doc", null, [p(pageSchema.text("新增前导段落")), p(pageSchema.text("#"))]),
+    undefined,
+    "\\#",
+  );
+  assert.equal(staleDiverged.markdown, `新增前导段落\n\n${TOKEN} `);
+
+  // Surrogate-pair boundary safety in narrowMarkdownPatchForProseMirror.
+  const emojiPatch = narrowMarkdownPatchForProseMirror("A😀", { start: 0, oldEnd: 3, insert: "A😁" });
+  assert.deepEqual(emojiPatch, { start: 1, oldEnd: 3, insert: "😁" });
 });
 
 test("bare @ and ＠ after CJK text or punctuation trigger fallback detection and defer pause auto-commit", () => {
