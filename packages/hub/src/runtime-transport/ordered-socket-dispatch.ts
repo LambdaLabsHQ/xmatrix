@@ -23,8 +23,11 @@ export interface OrderedSocketConcurrencyGate {
   acquire(): Promise<() => void>;
 }
 
+type SocketLane = "ordered" | "preview" | "report";
+type SocketTails = { preview?: Promise<void>; report?: Promise<void> };
+
 export class OrderedSocketDispatch {
-  private readonly tails = new WeakMap<WebSocket, Promise<void>>();
+  private readonly tails = new WeakMap<WebSocket, SocketTails>();
   private activeCompletion?: (operation: Promise<void>) => void;
 
   constructor(
@@ -32,7 +35,13 @@ export class OrderedSocketDispatch {
     private readonly operationBudgetMs = ORDERED_SOCKET_OPERATION_BUDGET_MS,
   ) {}
 
-  run(ws: WebSocket, kind: OrderedSocketKind, operation: () => OrderedSocketKind | void, clear = true): Promise<void> {
+  run(
+    ws: WebSocket,
+    kind: OrderedSocketKind,
+    operation: () => OrderedSocketKind | void,
+    clear = true,
+    lane: SocketLane = "ordered",
+  ): Promise<void> {
     let resolvedKind = kind;
     return this.enqueue(ws, () => resolvedKind, async () => {
       let completion = Promise.resolve();
@@ -44,7 +53,7 @@ export class OrderedSocketDispatch {
         this.activeCompletion = undefined;
       }
       await completion;
-    }, clear);
+    }, clear, undefined, lane);
   }
 
   enqueue(
@@ -53,8 +62,15 @@ export class OrderedSocketDispatch {
     operation: () => Promise<void>,
     clear = true,
     gate?: OrderedSocketConcurrencyGate,
+    lane: SocketLane = "ordered",
   ): Promise<void> {
-    const prior = this.tails.get(ws) ?? Promise.resolve();
+    // Each lane preserves its own FIFO. Ordinary operations join both tails
+    // and become the predecessor of both lanes, including after a failure.
+    const tails = this.tails.get(ws) ?? {};
+    const prior = lane !== "ordered" ? tails[lane] ?? Promise.resolve()
+      : tails.preview && tails.report && tails.preview !== tails.report
+        ? Promise.allSettled([tails.preview, tails.report])
+        : tails.preview ?? tails.report ?? Promise.resolve();
     const current = prior.catch(() => undefined).then(async () => {
       if (!gate) return this.bounded(kind, operation);
       const release = await gate.acquire();
@@ -64,9 +80,14 @@ export class OrderedSocketDispatch {
         release();
       }
     });
-    this.tails.set(ws, current);
+    if (lane !== "preview") tails.report = current;
+    if (lane !== "report") tails.preview = current;
+    this.tails.set(ws, tails);
     return current.finally(() => {
-      if (clear && this.tails.get(ws) === current) this.tails.delete(ws);
+      if (!clear) return;
+      if (tails.preview === current) delete tails.preview;
+      if (tails.report === current) delete tails.report;
+      if (!tails.preview && !tails.report && this.tails.get(ws) === tails) this.tails.delete(ws);
     });
   }
 

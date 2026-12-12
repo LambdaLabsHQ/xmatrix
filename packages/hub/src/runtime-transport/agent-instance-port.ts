@@ -270,8 +270,8 @@ export class AgentInstanceReconnectRequiredError extends Error {}
 /**
  * Pure Authority composition for `/ws/agent-instances`.
  *
- * It deliberately has no legacy fallback. Every accepted frame is serialized
- * per socket, decoded by AgentInstanceConnectionController, and then sent only
+ * It deliberately has no legacy fallback. The controller decodes every frame.
+ * Only previews and background reports may overlap. All frames go only
  * to the injected Authority port. Missing semantics fail during construction.
  */
 export class AgentInstanceRuntimeTransport {
@@ -406,7 +406,15 @@ export class AgentInstanceRuntimeTransport {
     return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
   }
   handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
-    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+    const { type, dispatch } = this.controller.prepareFrame(ws, frame);
+    // Only transient previews may overlap slow work/presence writes. Checkpoints,
+    // session changes, disconnect and all unknown frames fence both sequences.
+    const lane = type === "block_stream_open" || type === "block_stream_delta" || type === "live_output"
+      ? "preview"
+      : type === "channel_activity" || type === "presence_update"
+        ? "report"
+        : "ordered";
+    return this.sockets.ordered.run(ws, type ?? "frame", dispatch, true, lane);
   }
   liveSessions(): readonly Readonly<AgentInstanceRuntimeSession>[] {
     return Array.from(this.sockets.entries(), ([, session]) => session);
