@@ -1,0 +1,176 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { createHistoryBook } = require("./channel-history-book.ts");
+const { startChannelHistoryRead } = require("./channel-history-read.ts");
+const { createTailContiguity } = require("./tail-contiguity.ts");
+
+const row = (channelId, sequence, body = `m${sequence}`) => ({
+  messageId: `${channelId}-${sequence}`,
+  channelId,
+  sequence,
+  sentAt: new Date(1_700_000_000_000 + sequence * 1_000).toISOString(),
+  body,
+});
+
+function installWindowStubs() {
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  const timers = new Set();
+  global.window = {
+    setTimeout: (...args) => {
+      const id = setTimeout(...args);
+      timers.add(id);
+      return id;
+    },
+    clearTimeout: (id) => {
+      timers.delete(id);
+      clearTimeout(id);
+    },
+    setInterval: () => 0,
+    clearInterval: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  global.document = {
+    hidden: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  return () => {
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+  };
+}
+
+function makeReadHarness({ fetchChannelHistoryQuery, initialMessages = [row("ch-1", 1, "v1")] }) {
+  const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
+  if (initialMessages.length > 0) {
+    historyBook.set("ch-1", initialMessages, false);
+  }
+  const loadingEvents = [];
+  const replacedCalls = [];
+  const refreshListeners = new Set();
+  const tailContiguity = createTailContiguity(() => false);
+  const cleanup = startChannelHistoryRead({
+    adoptIncrementalHistory: (cid, messages) => historyBook.merge(cid, messages, false),
+    applyChannelHistory: (cid, messages, hasOlder) => historyBook.merge(cid, messages, hasOlder),
+    replaceChannelHistoryWindow: (cid, messages, hasOlder) => {
+      replacedCalls.push({ cid, messages, hasOlder });
+      historyBook.set(cid, messages, hasOlder, undefined, { resetOlderPositionCursor: true });
+    },
+    subscribeAuthoritativeRefresh: (listener) => {
+      refreshListeners.add(listener);
+      return () => refreshListeners.delete(listener);
+    },
+    getAuthoritativeHistoryHead: () => 1,
+    beginHistoryTailRead: () => () => {},
+    enteredChannelIdRef: { current: "ch-1" },
+    fetchChannelHistoryQuery,
+    historyBook,
+    historyChannelIdRef: { current: "ch-1" },
+    historyPreloadKey: (_token, cid) => cid,
+    historyPreloadRef: { current: { has: () => false } },
+    historyRefreshInFlightRef: { current: false },
+    tailContiguity,
+    historyTailContiguous: () => true,
+    lastHumanFocusRequestRef: { current: null },
+    lastHumanHistoryResponseRef: { current: null },
+    mobileListFixture: null,
+    preloadChannelHistory: () => {},
+    productTailCacheGapRef: { current: new Map() },
+    productTailCacheHydratedStampsRef: { current: new Map() },
+    queryClient: {},
+    queueChannelTimelineScroll: () => {},
+    relaySocketLive: () => false,
+    selectedChannelCreating: false,
+    selectedChannelId: "ch-1",
+    selectedChannelIdRef: { current: "ch-1" },
+    selectedChannelKnown: true,
+    setHistoryError: () => {},
+    setLoadingHistory: (value) => loadingEvents.push(typeof value === "function" ? value(false) : value),
+    token: "tok",
+    userId: "u1",
+    viewRef: { current: "messages" },
+  });
+  return {
+    historyBook,
+    loadingEvents,
+    replacedCalls,
+    triggerRefresh: (cid) => {
+      for (const listener of refreshListeners) listener(cid);
+    },
+    cleanup,
+  };
+}
+
+test("authoritative refresh rebuilds the open window in place without emptying historyBook or flashing loading", async () => {
+  const restore = installWindowStubs();
+  try {
+    let calls = 0;
+    const harness = makeReadHarness({
+      fetchChannelHistoryQuery: async (_tok, _cid, opts) => {
+        calls += 1;
+        if (opts.afterSequence !== undefined) {
+          return { messages: [], hasMore: false, contentRevision: 1 };
+        }
+        return {
+          messages: [row("ch-1", 1, "edited-v2")],
+          hasMore: false,
+          contentRevision: 2,
+        };
+      },
+    });
+    // Wait for initial read to settle.
+    await new Promise((r) => setTimeout(r, 20));
+    harness.loadingEvents.length = 0;
+
+    // Trigger in-place authoritative refresh while rows remain painted.
+    harness.triggerRefresh("ch-1");
+    assert.equal(harness.historyBook.messages("ch-1").length, 1, "held rows stay mounted during rebuild");
+    assert.equal(harness.historyBook.messages("ch-1")[0].body, "v1");
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(harness.replacedCalls.length, 1, "rebuilds atomically via replaceChannelHistoryWindow");
+    assert.equal(harness.historyBook.messages("ch-1")[0].body, "edited-v2");
+    assert.ok(!harness.loadingEvents.includes(true), "never toggles loading skeleton on in-place rebuild");
+    assert.ok(calls >= 2);
+    harness.cleanup?.();
+  } finally {
+    restore();
+  }
+});
+
+test("explicit window eviction enters loading state immediately instead of exposing an empty non-loading window", async () => {
+  const restore = installWindowStubs();
+  try {
+    let releaseReload;
+    const reloadGate = new Promise((resolve) => { releaseReload = resolve; });
+    let calls = 0;
+    const harness = makeReadHarness({
+      fetchChannelHistoryQuery: async () => {
+        calls += 1;
+        if (calls >= 2) await reloadGate;
+        return { messages: [row("ch-1", 1, `v${calls}`)], hasMore: false };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    harness.loadingEvents.length = 0;
+
+    // Explicit clear (e.g. channel mode/space boundary change) must mark loading=true immediately.
+    harness.historyBook.delete("ch-1");
+    assert.equal(harness.loadingEvents[0], true, "enters loading state immediately so EmptyConversation never flashes");
+
+    releaseReload();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(harness.loadingEvents.at(-1), false, "clears loading once replacement lands");
+    assert.equal(harness.historyBook.messages("ch-1").length, 1);
+    harness.cleanup?.();
+  } finally {
+    restore();
+  }
+});

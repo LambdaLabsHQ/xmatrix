@@ -40,6 +40,7 @@ export interface ChannelHistoryReadContext {
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
   ) => void;
+  subscribeAuthoritativeRefresh?: (listener: (channelId: string) => void) => () => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
@@ -78,7 +79,7 @@ export interface ChannelHistoryReadContext {
  */
 export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => void) | undefined {
   const {
-    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, getAuthoritativeHistoryHead,
+    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, subscribeAuthoritativeRefresh, getAuthoritativeHistoryHead,
     beginHistoryTailRead, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
@@ -173,7 +174,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     // rows and the loading state; the periodic and foreground reads retry.
     // Why the latest read last failed, until one succeeds.
     let historyFailure: unknown = null;
-    async function bridgeLatestHistoryOnline(forceRefresh = false): Promise<boolean> {
+    async function bridgeLatestHistoryOnline(forceRefresh = false, authoritativeRebuild = false): Promise<boolean> {
       const read = windowRead.signal;
       const focusAnswered = (): boolean => {
         const focusRequest = lastHumanFocusRequestRef.current;
@@ -237,15 +238,17 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         const heldWindow = historyBook.get(channelId);
         const needsPositionCursor = Boolean(heldWindow?.hasOlderMessages && !heldWindow.olderPositionCursor);
         const confirmedHead = getAuthoritativeHistoryHead?.(channelId);
-        const afterSequence = resolveIncrementalCatchUpWatermark({
-          confirmedHead,
-          manifestGap,
-          sparseTail,
-          forceRefresh,
-          tailContiguous: historyTailContiguous(channelId),
-        });
+        const afterSequence = authoritativeRebuild
+          ? undefined
+          : resolveIncrementalCatchUpWatermark({
+              confirmedHead,
+              manifestGap,
+              sparseTail,
+              forceRefresh,
+              tailContiguous: historyTailContiguous(channelId),
+            });
         let caughtUpRows: ChannelMessage[] = [];
-        let rebuildAuthoritativeWindow = Boolean(forceRefresh && afterSequence === undefined && held().length > 0);
+        let rebuildAuthoritativeWindow = Boolean((authoritativeRebuild || (forceRefresh && afterSequence === undefined)) && held().length > 0);
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.
@@ -325,18 +328,21 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       }
     }
 
-    async function readLatestHistory(): Promise<void> {
+    async function readLatestHistory(forceRefresh = false, authoritativeRebuild = false): Promise<void> {
+      const read = windowRead.signal;
       historyRefreshInFlightRef.current = true;
       try {
-        const bridged = await bridgeLatestHistoryOnline();
-        if (!readStillCurrent()) return;
+        const bridged = await bridgeLatestHistoryOnline(forceRefresh, authoritativeRebuild);
+        if (!readStillCurrent(read)) return;
         // A read that failed says so where the messages would be, instead of
         // a skeleton that never ends; the periodic read keeps retrying.
         const failure = bridged || held().length > 0 ? null : historyFailure;
         setHistoryError(failure ? userErrorMessage(failure, "Couldn't load messages") : null);
         setLoadingHistory(!bridged && !failure);
       } finally {
-        historyRefreshInFlightRef.current = false;
+        if (!read.aborted) {
+          historyRefreshInFlightRef.current = false;
+        }
       }
     }
 
@@ -362,9 +368,19 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     void readLatestHistory();
     const stopWindowWatch = historyBook.subscribe((changed: string | null) => {
       if ((changed !== channelId && changed !== null) || historyBook.has(channelId)) return;
+      // If the active window was intentionally evicted (e.g. channel permission
+      // or space change), enter loading state immediately instead of flashing
+      // "No messages yet." while the replacement read is in flight.
+      setLoadingHistory(true);
       windowRead.abort();
       windowRead = new AbortController();
       void readLatestHistory();
+    });
+    const stopRefreshWatch = subscribeAuthoritativeRefresh?.((targetChannelId: string) => {
+      if (targetChannelId !== channelId || selectedChannelIdRef.current !== channelId) return;
+      windowRead.abort();
+      windowRead = new AbortController();
+      void readLatestHistory(true, true);
     });
     const interval = window.setInterval(() => {
       const allowPoll = resolveIosThermalPolicy({
@@ -380,6 +396,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     // history on each outbound/inbound message.
     return () => {
       stopWindowWatch();
+      stopRefreshWatch?.();
       windowRead.abort();
       stopForegroundRefresh();
       window.clearInterval(interval);

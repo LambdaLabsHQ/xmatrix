@@ -105,6 +105,7 @@ export interface HumanRelayContext {
   channelReadStateUserIdRef: React.RefObject<string | null>;
   channelsRef: React.RefObject<LiveChannel[]>;
   clearChannelHistory: (channelId?: string | undefined) => void;
+  invalidateStaleChannelHistory?: (channelId: string, options?: { readonly removeMessageId?: string }) => void;
   composerDraftAtom: ComposerDraftAtom;
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
@@ -174,7 +175,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
   const {
     productTailCacheGapRef, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
-    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
+    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, invalidateStaleChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
@@ -1140,7 +1141,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               } else if (advanced && historyBook.has(message.channelId)) {
                 scheduleProductTailCachePersist?.(message.channelId);
               }
-            } else clearChannelHistory(message.channelId);
+            } else if (invalidateStaleChannelHistory) {
+              invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
+            } else {
+              clearChannelHistory(message.channelId);
+            }
             channelLive.blockStream.committed(message.message);
             announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
