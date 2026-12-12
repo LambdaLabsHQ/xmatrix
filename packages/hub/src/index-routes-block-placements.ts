@@ -18,6 +18,7 @@ import { pageDatabaseOptions, recordMemoryCursorTrail, sessionCall, sessionPrinc
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
+import { computeEditCursorSpan } from "@xmatrix/protocol";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -335,10 +336,13 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           principal,
         });
         if (agentRun) {
+          const editSpan = computeEditCursorSpan(existing.body, typeof receipt.body === "string" ? receipt.body : nextBody);
           scheduleAgentRunAttention(c, agentRun, {
             containerKind: "channel",
             containerId: existing.homeContainerId,
             blockId,
+            charOffset: editSpan.charOffset,
+            charEnd: editSpan.charEnd,
             verb: "editing",
             source: "explicit_write",
           });
@@ -374,10 +378,13 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
         ...(sourceExecutionId ? { sourceExecutionId } : {}),
       });
       if (agentRun && (result.homeContainerKind === "channel" || result.homeContainerKind === "page")) {
+        const editSpan = computeEditCursorSpan(existing.body, nextBody);
         scheduleAgentRunAttention(c, agentRun, {
           containerKind: result.homeContainerKind,
           containerId: result.homeContainerId,
           blockId: result.blockId,
+          charOffset: editSpan.charOffset,
+          charEnd: editSpan.charEnd,
           verb: "editing",
           source: "explicit_write",
         });

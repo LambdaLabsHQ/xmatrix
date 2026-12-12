@@ -16,6 +16,7 @@ import {
   attentionDecideFocus,
   attentionDecideRest,
   attentionLeaveKeepsPrev,
+  attentionResolveCharSpanMode,
 } from "@xmatrix/core-mbt";
 import {
   dedupStream,
@@ -191,17 +192,24 @@ function resolveLocusCharSpan(
   blockId: string | undefined,
   inputOffset: number | undefined,
   inputEnd: number | undefined,
+  nextVerb: WorkingPresenceVerb,
 ): { readonly charOffset?: number; readonly charEnd?: number } {
   const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
-  const charOffset = inputOffset !== undefined
-    ? inputOffset
-    : (sameResolvedBlock ? prev.charOffset : undefined);
-  const charEnd = inputEnd !== undefined
-    ? inputEnd
-    : (inputOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
+  const mode = attentionResolveCharSpanMode({
+    hasInputOffset: inputOffset !== undefined,
+    sameResolvedBlock,
+    nextVerb,
+  });
+  if (mode === "clear") return {};
+  if (mode === "use_input") {
+    return {
+      charOffset: inputOffset,
+      ...(inputEnd !== undefined ? { charEnd: inputEnd } : {}),
+    };
+  }
   return {
-    ...(charOffset !== undefined ? { charOffset } : {}),
-    ...(charEnd !== undefined ? { charEnd } : {}),
+    ...(prev?.charOffset !== undefined ? { charOffset: prev.charOffset } : {}),
+    ...(prev?.charEnd !== undefined ? { charEnd: prev.charEnd } : {}),
   };
 }
 
@@ -239,7 +247,7 @@ function reduceAgentLocus(
       actor: actor!,
       container: container!,
       blockId: blockId!,
-      ...resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd),
+      ...resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd, "idle"),
       verb: "idle",
       since: input.at,
     };
@@ -264,7 +272,7 @@ function reduceAgentLocus(
   });
   if (decision.action === "keep_prev") return prev;
   if (decision.action === "clear") return null;
-  const charSpan = resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd);
+  const charSpan = resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd, input.verb);
   if (decision.action === "emit_idle") {
     return {
       actor,

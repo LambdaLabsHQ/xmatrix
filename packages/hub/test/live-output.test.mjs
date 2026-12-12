@@ -1272,3 +1272,58 @@ test("inactive Durable Object synchronous storage throws do not crash live outpu
     console.warn = originalWarn;
   }
 });
+
+test("monotonic live trace resists legacy trigger fallback and preserves charOffset across DO hydration", async () => {
+  const store = new Map();
+  const background = [];
+  const makeOutput = () => new ChannelLiveOutput({
+    want() {},
+    deliverLocal() {},
+    storage: {
+      async get(key) { return store.get(key); },
+      async put(key, value) { store.set(key, structuredClone(value)); },
+      async delete(key) { return store.delete(key); },
+    },
+    keepAlive(task) { background.push(task); },
+  });
+
+  const out1 = makeOutput();
+  // Agent edits block-2 near the bottom (char 1200).
+  out1.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1" },
+    { blockId: "block-2", charOffset: 1200, charEnd: 1200, verb: "editing", source: "explicit_write" },
+    1_000,
+  );
+  // Legacy CLI emits a tool frame whose workingPresence.blockId falls back to activeMessageId ("block-1").
+  out1.frame(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1", activeMessageId: "block-1" },
+    {
+      channelId: "ch-1",
+      seq: 1,
+      segmentId: "seg-1",
+      state: "tool",
+      toolName: "Bash",
+      toolDetail: "playwright",
+      workingPresence: { blockId: "block-1", verb: "tool", object: "Bash · playwright" },
+    },
+    2_000,
+  );
+  const traceAfterTool = out1.activeWorkingPresence("ch-1", 2_000).find((r) => r.actor.id === "inst-1");
+  assert.equal(traceAfterTool?.blockId, "block-2");
+  assert.equal(traceAfterTool?.charOffset, 1200);
+  assert.equal(traceAfterTool?.charEnd, 1200);
+  assert.equal(traceAfterTool?.verb, "tool");
+
+  // Transition to resting idle preserves block-2 and charOffset 1200.
+  out1.clearAgent("inst-1", "ch-1", 3_000, { preserveRestingTrace: true });
+  await Promise.all(background.splice(0));
+
+  // Hydrate into a fresh DO instance: charOffset/charEnd must survive restart!
+  const out2 = makeOutput();
+  await out2.hydrate(4_000, new Set(["inst-1"]));
+  const hydrated = out2.activeWorkingPresence("ch-1", 4_000).find((r) => r.actor.id === "inst-1");
+  assert.equal(hydrated?.blockId, "block-2");
+  assert.equal(hydrated?.charOffset, 1200);
+  assert.equal(hydrated?.charEnd, 1200);
+  assert.equal(hydrated?.verb, "idle");
+});

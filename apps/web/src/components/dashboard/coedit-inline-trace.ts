@@ -128,38 +128,8 @@ function splitIndexedLines(text: string, baseOffset: number): IndexedLine[] {
   return lines;
 }
 
-/**
- * Computes UTF-16 surrogate-pair-safe common prefix and suffix lengths between
- * `before` and `after` in O(n) time.
- */
-export function commonAffixLengths(
-  before: string,
-  after: string,
-): { readonly prefix: number; readonly suffix: number } {
-  const minLen = Math.min(before.length, after.length);
-  let prefix = 0;
-  while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-  if (prefix > 0 && prefix < after.length) {
-    const code = after.charCodeAt(prefix);
-    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
-  }
-
-  let suffix = 0;
-  const maxSuffix = minLen - prefix;
-  while (
-    suffix < maxSuffix &&
-    before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
-  ) {
-    suffix += 1;
-  }
-  if (suffix > 0 && after.length - suffix < after.length) {
-    const code = after.charCodeAt(after.length - suffix);
-    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
-  }
-  return { prefix, suffix };
-}
+import { commonAffixLengths } from "@xmatrix/protocol";
+export { commonAffixLengths };
 
 function inlineInsertedSpan(prevLine: string, currLine: IndexedLine, fullBody: string): TextSpan | null {
   const { prefix, suffix } = commonAffixLengths(prevLine, currLine.text);
