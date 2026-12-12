@@ -41,6 +41,16 @@ test "attention: soft_read never downgrades busy same-block locus and phase tran
   assert_eq(@core.attention_decide_rest(true, true, false, true, true, true, true), 2)
   assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, false), 0)
   assert_eq(@core.attention_decide_rest(true, true, true, false, true, true, true), 2)
+  assert_eq(@core.attention_resolve_char_span_mode(true, false, 4), 1)
+  assert_eq(@core.attention_resolve_char_span_mode(false, true, 4), 0)
+  assert_eq(@core.attention_resolve_char_span_mode(false, true, 5), 0)
+  assert_eq(@core.attention_resolve_char_span_mode(false, true, 2), 2)
+  assert_eq(@core.attention_resolve_char_span_mode(false, false, 2), 0)
+  assert_eq(@core.attention_live_frame_target_mode(true, true, true, true, true, false), 0)
+  assert_eq(@core.attention_live_frame_target_mode(false, true, true, true, false, false), 1)
+  assert_eq(@core.attention_live_frame_target_mode(false, true, true, false, true, false), 1)
+  assert_eq(@core.attention_live_frame_target_mode(false, true, true, false, true, true), 0)
+  assert_eq(@core.attention_live_frame_target_mode(false, false, true, false, false, false), 2)
 }
 
 ///|
@@ -180,6 +190,11 @@ test "live_block_draft and message_position bounds" {
   assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, true, true), 4)
   assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, true), 5)
   assert_eq(@core.cursor_agent_placement_slot(true, false, false, false, false, false, false), 6)
+  assert_eq(@core.cursor_fallback_block_choice(true, 1, true, 0, true), 1)
+  assert_eq(@core.cursor_fallback_block_choice(true, 1, true, 2, true), 2)
+  assert_eq(@core.cursor_fallback_block_choice(false, 0, true, 0, true), 2)
+  assert_eq(@core.cursor_fallback_block_choice(false, 0, false, 0, true), 3)
+  assert_eq(@core.cursor_fallback_block_choice(false, 0, false, 0, false), 0)
 
   let cl = @core.routing_clamp_observed_ms(130L, 100L, 60L)
   assert_eq(cl.valid, true)

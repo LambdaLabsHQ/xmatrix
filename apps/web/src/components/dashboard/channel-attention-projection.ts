@@ -10,7 +10,7 @@
  * zero client-side history parking guesses, zero synthetic `liveWork` rows.
  */
 
-import { cursorAgentPlacementSlot, evalTraceSurfaceMode } from "@xmatrix/core-mbt";
+import { cursorAgentPlacementSlot, cursorFallbackBlockChoice, evalTraceSurfaceMode } from "@xmatrix/core-mbt";
 import {
   isActiveWorkingPresenceVerb,
   pipeValue,
@@ -184,6 +184,7 @@ function resolveAgentDisplay(
 
 interface TimelineHostIndex {
   readonly hostBlockIds: ReadonlySet<string>;
+  readonly hostBlockOrderById: ReadonlyMap<string, number>;
   readonly aliasToHostBlock: ReadonlyMap<string, string>;
   readonly knownNonHostIds: ReadonlySet<string>;
   readonly lastHostBlockId?: string;
@@ -199,12 +200,14 @@ function traceTimestampMs(iso: string | undefined): number {
 
 function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const hostBlockIds = new Set<string>();
+  const hostBlockOrderById = new Map<string, number>();
   const aliasToHostBlock = new Map<string, string>();
   const knownNonHostIds = new Set<string>();
   const persistedWorkUpdatedAtMsByInstance = new Map<string, number>();
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>();
   const lastAuthoredHostBlockByInstance = new Map<string, string>();
   let lastHostBlockId: string | undefined;
+  let hostBlockOrder = 0;
 
   for (const row of rows) {
     const recordLiveWork = (trace: TimelineItem) => {
@@ -228,6 +231,8 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
     if (isRenderableHostBlock(row)) {
       const key = rowBlockKey(row);
       hostBlockIds.add(key);
+      hostBlockOrderById.set(key, hostBlockOrder);
+      hostBlockOrder += 1;
       registerRowAliases(row, key, aliasToHostBlock);
       if (row.senderKind === "agent" && row.senderInstanceId) {
         lastAuthoredHostBlockByInstance.set(row.senderInstanceId, key);
@@ -265,6 +270,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
 
   return {
     hostBlockIds,
+    hostBlockOrderById,
     aliasToHostBlock,
     knownNonHostIds,
     lastHostBlockId,
@@ -727,10 +733,20 @@ export function projectChannelAttention(params: {
     seenAgentIds.add(instanceId);
 
     const activeMsgId = inst.runtimeState?.activeMessageId;
+    const resolvedActiveBlockId = resolveHostBlock(activeMsgId);
+    const lastAuthoredBlockId = index.lastAuthoredHostBlockByInstance.get(instanceId);
+    const fallbackChoice = cursorFallbackBlockChoice({
+      hasLastAuthored: Boolean(lastAuthoredBlockId),
+      lastAuthoredIdx: lastAuthoredBlockId ? (index.hostBlockOrderById.get(lastAuthoredBlockId) ?? 0) : 0,
+      hasActiveMsg: Boolean(resolvedActiveBlockId),
+      activeMsgIdx: resolvedActiveBlockId ? (index.hostBlockOrderById.get(resolvedActiveBlockId) ?? 0) : 0,
+      hasLastHost: Boolean(index.lastHostBlockId),
+    });
     const preferredBlockId =
-      resolveHostBlock(activeMsgId)
-      ?? index.lastAuthoredHostBlockByInstance.get(instanceId)
-      ?? index.lastHostBlockId;
+      fallbackChoice === "last_authored" ? lastAuthoredBlockId
+        : fallbackChoice === "active_message" ? resolvedActiveBlockId
+          : fallbackChoice === "last_host" ? index.lastHostBlockId
+            : undefined;
     const isRunning = inst.runtimeState?.status === "running" || inst.status === "busy";
     const slot = cursorAgentPlacementSlot({
       isOnline: isOnlineAgent(instanceId),

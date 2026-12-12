@@ -164,6 +164,13 @@ export function recordChannelBlockAttention(
   channelId: string,
   blockId: string,
   verb: AgentAttentionVerb,
+  options?: { readonly charOffset?: number; readonly charEnd?: number },
 ): void {
-  scheduleAgentRunAttention(c, run, { channelId, blockId, verb });
+  scheduleAgentRunAttention(c, run, {
+    channelId,
+    blockId,
+    verb,
+    ...(options?.charOffset !== undefined ? { charOffset: options.charOffset } : {}),
+    ...(options?.charEnd !== undefined ? { charEnd: options.charEnd } : {}),
+  });
 }

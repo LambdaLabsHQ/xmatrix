@@ -1489,13 +1489,46 @@ impl Reporter {
                 }
             }
             self.end_reply_segment();
-            if !draft.attrs.final_reply && !body.is_empty() {
-                // A non-final reply leaves the turn running: begin the next work
-                // stretch and switch back to Thinking so watchers keep a live work
-                // row even if local text or model thinking follows before any tool.
-                self.ensure_work_span();
-                self.set_state(LiveOutputState::Thinking, None, None, None);
+        if !body.is_empty()
+            && draft.attrs.targets_channel(&self.channel_id)
+            && draft.attrs.control.is_none()
+        {
+            let resolved_anchor = match &draft.placement {
+                DraftPlacement::Edit { block_id, .. } => Some(block_id.clone()),
+                _ => {
+                    if let Some(patch_ref) = draft.attrs.patch.as_deref() {
+                        if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
+                            crate::runtime_marked_reply::resolve_known_block_id(
+                                &self.channel_id,
+                                patch_ref,
+                            )
+                            .or_else(|| self.pending_own_block_id.clone())
+                        } else {
+                            Some(
+                                crate::runtime_marked_reply::resolve_known_block_id(
+                                    &self.channel_id,
+                                    patch_ref,
+                                )
+                                .unwrap_or_else(|| patch_ref.to_string()),
+                            )
+                        }
+                    } else {
+                        self.pending_own_block_id = Some(draft.message_id.clone());
+                        Some(draft.message_id.clone())
+                    }
+                }
+            };
+            if let Some(anchor) = resolved_anchor {
+                self.anchor_message_id = Some(anchor);
             }
+        }
+        if !draft.attrs.final_reply && !body.is_empty() {
+            // A non-final reply leaves the turn running: begin the next work
+            // stretch and switch back to Thinking so watchers keep a live work
+            // row even if local text or model thinking follows before any tool.
+            self.ensure_work_span();
+            self.set_state(LiveOutputState::Thinking, None, None, None);
+        }
         }
         if body.is_empty()
             && !draft
@@ -1505,13 +1538,6 @@ impl Reporter {
                 .is_some_and(MarkedControl::allows_empty_body)
         {
             return ReplyEnd::Empty;
-        }
-        if draft.attrs.targets_channel(&self.channel_id)
-            && draft.attrs.control.is_none()
-            && !matches!(draft.placement, DraftPlacement::Edit { .. })
-            && draft.attrs.patch.is_none()
-        {
-            self.pending_own_block_id = Some(draft.message_id.clone());
         }
         ReplyEnd::Closed(ClosedReply {
             reply,
@@ -1593,7 +1619,13 @@ impl Reporter {
                         .filter(|bs| bs.mode != BlockStreamMode::Create)
                         .map(|bs| bs.block_id.clone())
                 })
-                .or_else(|| self.anchor_message_id.clone())
+                .or_else(|| {
+                    if reply.is_some() || active_bs.is_some() {
+                        None
+                    } else {
+                        self.anchor_message_id.clone()
+                    }
+                })
         };
         let reply_message_id = if active_bs.is_some() {
             None
@@ -3549,6 +3581,40 @@ mod tests {
             .expect("expected idle working_presence on turn_ended");
         assert_eq!(idle_presence.verb, "idle");
         assert_eq!(idle_presence.block_id, None);
+    }
+
+    #[test]
+    fn non_final_write_and_edit_keep_subsequent_thinking_and_tool_anchored_to_block() {
+        let mut reporter = reporter();
+        reporter.set_trigger_message_id(Some("trigger-1".into()));
+        reporter.turn_started();
+        let _ = frames(&mut reporter);
+
+        // Agent edits block-2 non-finally, then runs a tool.
+        let closed = reporter.text("⟦doc edit:block-2⟧Progress update⟦/doc⟧");
+        assert_eq!(closed.len(), 1);
+        let after_edit = frames(&mut reporter);
+        let think_frame = after_edit.last().expect("thinking frame after non-final edit");
+        assert_eq!(think_frame.anchor_message_id.as_deref(), Some("block-2"));
+        assert_eq!(
+            think_frame
+                .working_presence
+                .as_ref()
+                .and_then(|wp| wp.block_id.as_deref()),
+            Some("block-2")
+        );
+
+        reporter.tool(Some("Bash"), Some("playwright"), None);
+        let tool_frames = frames(&mut reporter);
+        let tool_frame = tool_frames.last().expect("tool frame");
+        assert_eq!(tool_frame.anchor_message_id.as_deref(), Some("block-2"));
+        assert_eq!(
+            tool_frame
+                .working_presence
+                .as_ref()
+                .and_then(|wp| wp.block_id.as_deref()),
+            Some("block-2")
+        );
     }
 
     #[test]

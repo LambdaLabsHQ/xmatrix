@@ -36,6 +36,17 @@ export function turn_retry_is_active(state: MoonBit.Int): MoonBit.Bool;
 
 export function turn_retry_delay_ms(used: MoonBit.Int): MoonBit.Int64;
 
+export function attention_live_frame_target_mode(has_structural_target: MoonBit.Bool,
+                                                 has_working_presence_block: MoonBit.Bool,
+                                                 has_attention_anchor: MoonBit.Bool,
+                                                 wp_matches_work_block: MoonBit.Bool,
+                                                 wp_matches_active_trigger: MoonBit.Bool,
+                                                 is_writing_frame: MoonBit.Bool): MoonBit.Int;
+
+export function attention_resolve_char_span_mode(has_input_offset: MoonBit.Bool,
+                                                 same_resolved_block: MoonBit.Bool,
+                                                 next_verb: MoonBit.Int): MoonBit.Int;
+
 export function attention_is_presence_alive(is_user: MoonBit.Bool,
                                             now: MoonBit.Int64,
                                             since: MoonBit.Int64,
@@ -555,6 +566,12 @@ export function comment_ast_run_map_range(raw_start: MoonBit.Int64,
                                           run_raw_end: MoonBit.Int64,
                                           run_rendered_start: MoonBit.Int64,
                                           run_rendered_end: MoonBit.Int64): any;
+
+export function cursor_fallback_block_choice(has_last_authored: MoonBit.Bool,
+                                             last_authored_idx: MoonBit.Int,
+                                             has_active_msg: MoonBit.Bool,
+                                             active_msg_idx: MoonBit.Int,
+                                             has_last_host: MoonBit.Bool): MoonBit.Int;
 
 export function cursor_agent_placement_slot(is_online: MoonBit.Bool,
                                             is_active: MoonBit.Bool,

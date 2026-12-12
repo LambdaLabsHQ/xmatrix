@@ -188,3 +188,60 @@ pub fn cursor_agent_placement_slot(
     6
   }
 }
+
+///|
+/// Cold-start / reload fallback block selection for an online Agent with no live
+/// `working_presence` record yet:
+///   0 = none
+///   1 = last_authored (latest block created or edited by this Agent)
+///   2 = active_message (triggering input message from runtimeState.activeMessageId)
+///   3 = last_host (latest visible host block in the Channel)
+///
+/// Law:
+/// - When both `last_authored` and `active_message` exist in the timeline, pick
+///   whichever appears at the later timeline index (`last_authored_idx >= active_msg_idx`
+///   prefers `last_authored`, preventing a written/edited reply from regressing back up
+///   to its triggering prompt while still advancing to a newer follow-up summon).
+#export_name("cursor_fallback_block_choice")
+pub fn cursor_fallback_block_choice(
+  has_last_authored : Bool,
+  last_authored_idx : Int,
+  has_active_msg : Bool,
+  active_msg_idx : Int,
+  has_last_host : Bool,
+) -> Int where {
+  proof_require: last_authored_idx >= 0,
+  proof_require: active_msg_idx >= 0,
+  proof_ensure: res => res >= 0 && res <= 3,
+  proof_ensure: res => if has_last_authored && has_active_msg {
+    if last_authored_idx >= active_msg_idx {
+      res == 1
+    } else {
+      res == 2
+    }
+  } else if has_last_authored {
+    res == 1
+  } else if has_active_msg {
+    res == 2
+  } else if has_last_host {
+    res == 3
+  } else {
+    res == 0
+  },
+} {
+  if has_last_authored && has_active_msg {
+    if last_authored_idx >= active_msg_idx {
+      1
+    } else {
+      2
+    }
+  } else if has_last_authored {
+    1
+  } else if has_active_msg {
+    2
+  } else if has_last_host {
+    3
+  } else {
+    0
+  }
+}

@@ -302,6 +302,11 @@ export function createRelayRuntimeProductAdapter(
     } else if (session.presentation?.runtimeState?.waiting) {
       const waiting = session.presentation.runtimeState.waiting;
       const activeMessageId = session.presentation.runtimeState.activeMessageId;
+      const trace = liveOutput.agentTrace(instanceId);
+      const currentTraceBlockId = trace?.containerKind === "channel" && trace.containerId === channelId
+        ? trace.blockId
+        : undefined;
+      const waitingFallbackBlockId = currentTraceBlockId ?? activeMessageId;
       let resolved: AgentWaitingResolution | undefined;
       try {
         resolved = await cells?.resolveAgentWaiting?.({
@@ -311,7 +316,7 @@ export function createRelayRuntimeProductAdapter(
           agentId: session.principal.agentId,
           instanceId,
           waiting,
-          ...(activeMessageId ? { activeMessageId } : {}),
+          ...(waitingFallbackBlockId ? { activeMessageId: waitingFallbackBlockId } : {}),
         });
       } catch (error) {
         console.warn("Could not resolve structured waitingOn for working presence", {
@@ -319,7 +324,7 @@ export function createRelayRuntimeProductAdapter(
         });
       }
       if (session.presentation?.runtimeState?.waiting === waiting) {
-        const blockId = resolved?.blockId ?? activeMessageId;
+        const blockId = resolved?.blockId ?? waitingFallbackBlockId;
         liveOutput.updateAgentWaiting(
           { instanceId, channelId, actorName: agentActorName(session) },
           waiting,
@@ -589,7 +594,13 @@ export class RelayRuntimeProductCallbackAdapter {
                   channelId,
                   ...(entry.actorName ? { actorName: entry.actorName } : {}),
                 },
-                { blockId: entry.blockId, verb: "reading", source: entry.source },
+                {
+                  blockId: entry.blockId,
+                  ...(entry.charOffset !== undefined ? { charOffset: entry.charOffset } : {}),
+                  ...(entry.charEnd !== undefined ? { charEnd: entry.charEnd } : {}),
+                  verb: "reading",
+                  source: entry.source,
+                },
                 now,
               );
             },
