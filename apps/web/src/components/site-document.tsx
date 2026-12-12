@@ -10,6 +10,7 @@ import { OVERLAY_SCROLLBARS_MODE_SCRIPT } from "@/components/ui/overlay-scrollba
 import { HIGHLIGHT_INHERITANCE_MODE_SCRIPT } from "@/components/ui/highlight-inheritance-mode";
 import { shareImage, siteUrl } from "@/lib/site-url";
 import { browserBackEntryScript } from "@/components/dashboard/browser-back-entry-script";
+import { LegacyDomainSiteBanner } from "@/components/shared/legacy-domain-site-banner";
 
 export const metadata: Metadata = {
   metadataBase: siteUrl,
@@ -89,6 +90,7 @@ export default function Document(props: { children: React.ReactNode; lang: strin
         <LiquidGlassFilter />
         <LiquidGlassLensDefs />
         <OverlayScrollbars />
+        <LegacyDomainSiteBanner />
         <AuthProvider>{props.children}</AuthProvider>
       </body>
     </html>

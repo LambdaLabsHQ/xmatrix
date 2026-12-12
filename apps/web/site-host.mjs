@@ -51,6 +51,12 @@ function parseOriginHosts(value) {
   return hosts;
 }
 
+/** One-shot query hint attached when a legacy origin redirects an interactive entry route to the canonical app origin. */
+const LEGACY_HOST_QUERY_PARAM = "xmatrix_legacy_host";
+
+/** Interactive entry paths where a browser bookmark or legacy shortcut benefits from a dismissible domain notice. */
+const LEGACY_HINT_PATH = /^(?:\/(?:zh|zh-tw|ja|ko|es))?\/(?:app(?:\/|$)|login(?:\/|$)|billing(?:\/|$)|settings(?:\/|$))/u;
+
 const LEGACY_PUSH_SW_CLEANUP_SCRIPT = [
   "self.addEventListener(\"install\", () => self.skipWaiting());",
   "self.addEventListener(\"activate\", (event) => {",
@@ -77,12 +83,14 @@ function secondaryHostContext(env) {
   const app = env?.XMATRIX_APP_ORIGIN;
   if (!app) return null;
   const appOrigin = new URL(app);
+  const legacyHosts = new Set(parseOriginHosts(env?.XMATRIX_LEGACY_ORIGINS));
+  legacyHosts.delete(appOrigin.host);
   const secondaryHosts = new Set([
     ...parseOriginHosts(env?.XMATRIX_SITE_ORIGIN),
-    ...parseOriginHosts(env?.XMATRIX_LEGACY_ORIGINS),
+    ...legacyHosts,
   ]);
   secondaryHosts.delete(appOrigin.host);
-  return { appOrigin, secondaryHosts };
+  return { appOrigin, secondaryHosts, legacyHosts };
 }
 
 /**
@@ -111,6 +119,14 @@ export function legacyPushServiceWorkerCleanup(url, env) {
 export function siteOriginRedirect(url, env) {
   const context = secondaryHostContext(env);
   if (!context || !context.secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
+  const destination = new URL(`${url.pathname}${url.search}`, context.appOrigin);
+  if (
+    context.legacyHosts.has(url.host)
+    && LEGACY_HINT_PATH.test(url.pathname)
+    && !destination.searchParams.has(LEGACY_HOST_QUERY_PARAM)
+  ) {
+    destination.searchParams.set(LEGACY_HOST_QUERY_PARAM, url.host);
+  }
   // Temporary: which paths the site/legacy origin serves may change, and browsers must not remember the answer.
-  return Response.redirect(new URL(`${url.pathname}${url.search}`, context.appOrigin).href, 302);
+  return Response.redirect(destination.href, 302);
 }

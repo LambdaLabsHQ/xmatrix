@@ -53,3 +53,26 @@ test("browser WebSocket URLs carry the same non-secret compatibility identity", 
   assert.equal(result.searchParams.get("x-xmatrix-client-protocol"), "2");
   assert.equal(result.searchParams.get("x-xmatrix-client-platform"), "ios");
 });
+
+test("compatible clients below the recommended .page release receive a non-blocking advisory", () => {
+  const oldApp = compatibility.evaluateClientCompatibility({
+    component: "app", version: "5.0.1", protocolVersion: 2, platform: "ios",
+  });
+  assert.equal(oldApp.compatible, true);
+  assert.equal(oldApp.advisory?.code, "client_update_recommended");
+  assert.equal(oldApp.advisory?.recommendedVersion, "5.0.2");
+  assert.equal(oldApp.advisory?.upgradeUrl, "https://xmatrix.page/download");
+
+  const oldExtension = compatibility.evaluateClientCompatibility({
+    component: "app", version: "5.0.1", protocolVersion: 2, platform: "chrome-extension",
+  });
+  assert.equal(oldExtension.compatible, true);
+  assert.equal(oldExtension.advisory?.recommendedVersion, "5.0.2");
+  assert.match(oldExtension.advisory?.message ?? "", /Chrome extension/u);
+
+  const currentApp = compatibility.evaluateClientCompatibility({
+    component: "app", version: "5.0.2", protocolVersion: 2, platform: "ios",
+  });
+  assert.equal(currentApp.compatible, true);
+  assert.equal(currentApp.advisory, undefined);
+});
