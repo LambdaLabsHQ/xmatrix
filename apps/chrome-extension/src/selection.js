@@ -306,16 +306,15 @@
   }
 
   /**
-   * Opens the surface beside `rect` for selected `text`:
-   * - Side panel already open -> stay hidden (no competing surface or quote pill);
-   * - This page already has a conversation -> full inline `thread` card;
-   * - Brand-new page with no conversation yet -> floating `ask` composer capsule.
+   * Opens the floating ask surface beside `rect` for selected `text`:
+   * - Brand-new page with no conversation yet -> floating `ask` capsule;
+   * - Tab already has a conversation (panel closed) -> floating `ask` capsule targeting
+   *   this tab's Flow (with option to start a new one) so the newly selected passage is
+   *   never dropped; pressing Enter expands in place into the inline live document card;
+   * - Side panel already open -> minimal 1-line floating `ask` bar beside the selection
+   *   whose Enter sends straight into the open side panel and hides cleanly.
    */
   async function open(text, rect) {
-    if (panelOpen) {
-      dismiss();
-      return;
-    }
     pendingResetDraftAfterDrag = false;
     anchor = rect;
     shown = text;
@@ -323,25 +322,22 @@
       frame.style.visibility = "hidden";
       frame.style.clipPath = "none";
     }
-    mode = hasThread ? "thread" : "ask";
+    mode = "ask";
     ensureFrame();
     const prepared = await chrome.runtime.sendMessage({ type: "askPrepare", text, title: document.title, url: location.href,
       referrer: document.referrer });
-    if (shown !== text || (mode !== "ask" && mode !== "thread")) return;
+    if (shown !== text || mode !== "ask") return;
     if (prepared?.ok && prepared.value) {
       if (typeof prepared.value.panelOpen === "boolean") panelOpen = prepared.value.panelOpen;
       if (typeof prepared.value.hasThread === "boolean") hasThread = prepared.value.hasThread;
-      if (panelOpen) {
-        hide();
-        return;
-      }
-      mode = hasThread ? "thread" : "ask";
     }
     layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
     prepareAskFrameBox();
     pendingMessage = {
       xmatrixAsk: "prepared",
-      mode,
+      mode: "ask",
+      panelOpen,
+      hasThread,
       placement: layout.placement,
       maxPanelHeight: layout.maxPanelHeight,
     };
@@ -350,15 +346,11 @@
 
   function onSelection() {
     if (document.activeElement === frame) return;
-    if (panelOpen) {
-      if (mode !== "hidden") hide();
-      return;
-    }
     const text = String(globalThis.getSelection() ?? "").trim();
     const rect = selectionRect();
     if (mode === "thread") {
       // D1/D2: keep an open inline conversation card alive on plain clicks/empty selections,
-      // and smoothly follow any new mouse or keyboard (Shift+Arrow) selection without flashing dock.
+      // and open the floating ask bar beside any newly selected passage so it can be appended.
       if (text.length >= 2 && rect && !inEditable() && text !== shown) {
         open(text, rect).catch(() => undefined);
       }
@@ -515,17 +507,15 @@
         frame.style.visibility = "hidden";
         frame.style.clipPath = "none";
       }
-      if (panelOpen) {
-        hide();
-        return;
-      }
-      mode = hasThread ? "thread" : "ask";
+      mode = "ask";
       ensureFrame();
       layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
       prepareAskFrameBox();
       pendingMessage = {
         xmatrixAsk: "prepared",
-        mode,
+        mode: "ask",
+        panelOpen,
+        hasThread,
         placement: layout.placement,
         maxPanelHeight: layout.maxPanelHeight,
       };

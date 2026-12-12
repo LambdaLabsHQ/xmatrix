@@ -971,3 +971,80 @@ test("concurrent panel handoffs serialize per-tab openPath and bounded passage q
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("boundTabs, detachTab, attachTabToThread, and panel-pending-send push optimistic selection sends to open side panels", async () => {
+  const clock = Date.now();
+  const billingTab = { id: 101, url: "https://stripe.com/docs/billing", title: "(3) Billing Docs", active: true };
+  const sentPayloads = [];
+  const { fetchFn } = createHubFetch({
+    "GET /api/spaces": async () => ({ body: { spaces: [{ id: "sp-1", name: "Main" }] } }),
+    "POST /api/channels/ch-9/messages": async (req) => {
+      sentPayloads.push(req.body);
+      return { body: { message: { messageId: req.body.clientMessageId } } };
+    },
+  });
+  const h = createChromeHarness({
+    tabs: [
+      billingTab,
+      { id: 102, url: "https://stripe.com/pricing", title: "Pricing", active: false },
+      { id: 103, url: "https://github.com/stripe/stripe-node", title: "stripe-node", active: false },
+    ],
+    local: {
+      lastSpace: { id: "sp-1", name: "Main" },
+      session: { token: makeJwt(Math.floor(clock / 1000) + 3600), refreshToken: "r-bound", user: { id: "u1", name: "Alice" } },
+      "askThread:101": { spaceId: "sp-1", channelId: "ch-9", page: billingTab.url, title: "Stripe review" },
+      "askThread:102": { spaceId: "sp-1", channelId: "ch-9", page: "https://stripe.com/pricing", title: "Stripe review" },
+    },
+  });
+  bootRuntime(h, { fetch: fetchFn, now: () => clock });
+
+  // 1) boundTabs returns joined tabs with cleaned title and current-tab marker.
+  const listed = await h.sendRuntime({ type: "boundTabs", args: { channelId: "ch-9", panelTabId: 101 } }, h.extSender());
+  assert.equal(listed.response.ok, true);
+  assert.deepEqual(listed.response.value, {
+    channelId: "ch-9",
+    tabs: [
+      { tabId: 101, title: "Billing Docs", href: "https://stripe.com/docs/billing", current: true, active: true },
+      { tabId: 102, title: "Pricing", href: "https://stripe.com/pricing" },
+    ],
+  });
+
+  // 2) attachTabToThread joins tab3 to ch-9, and detachTab removes tab2 cleanly.
+  const attached = await h.sendRuntime({
+    type: "attachTabToThread",
+    args: { tabId: 103, spaceId: "sp-1", channelId: "ch-9", title: "Stripe review" },
+  }, h.extSender());
+  assert.equal(attached.response.ok, true);
+  const detached = await h.sendRuntime({ type: "detachTab", args: { tabId: 102 } }, h.extSender());
+  assert.equal(detached.response.ok, true);
+
+  const updated = await h.sendRuntime({ type: "boundTabs", args: { channelId: "ch-9", panelTabId: 101 } }, h.extSender());
+  assert.deepEqual(updated.response.value.tabs.map((t) => t.tabId), [101, 103]);
+
+  // 3) askSend while side panel port is open pushes panel-pending-send immediately and honors launch: false.
+  const port = h.connectPort("sidepanel:101");
+  await h.sendRuntime({
+    type: "askPrepare",
+    text: "Usage-based billing",
+    title: billingTab.title,
+    url: billingTab.url,
+  }, h.contentSender(billingTab));
+  const sent = await h.sendRuntime({
+    type: "askSend",
+    args: {
+      body: "> Usage-based billing\n\nCheck proration rules",
+      channelId: "ch-9",
+      spaceId: "sp-1",
+      clientMessageId: "msg-12345678",
+      launch: false,
+    },
+  }, h.extSender(billingTab));
+  assert.equal(sent.response.ok, true);
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(sentPayloads[0].launch, false);
+  const pendingPush = port.posted.find((m) => m.type === "panel-pending-send");
+  assert.ok(pendingPush, "panel-pending-send pushed over open sidepanel port");
+  assert.equal(pendingPush.path, "/app/sp-1/channels/ch-9");
+  assert.equal(pendingPush.pending.clientMessageId, "msg-12345678");
+  assert.equal(pendingPush.pending.body, "> Usage-based billing\n\nCheck proration rules");
+});

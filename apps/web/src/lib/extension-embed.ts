@@ -162,11 +162,12 @@ export type EmbedStartConversation = {
   spaceId?: string;
   href?: string;
   label?: string;
+  launch?: boolean;
   invocationSelections?: AgentInvocationSelections;
 };
 
 export function parseEmbedStartConversation(data: Record<string, unknown>): EmbedStartConversation | null {
-  const { id, body, requestKey, clientMessageId, rawQuestion, title, spaceId, href, label, invocationSelections } = data;
+  const { id, body, requestKey, clientMessageId, rawQuestion, title, spaceId, href, label, launch, invocationSelections } = data;
   if (typeof id !== "string" || !id || id.length > 128) return null;
   if (typeof body !== "string" || !body.trim() || body.length > 64 * 1024) return null;
   const cleanHref = href === undefined ? undefined : webAddress(href) ?? undefined;
@@ -180,6 +181,7 @@ export function parseEmbedStartConversation(data: Record<string, unknown>): Embe
     ...(typeof spaceId === "string" && spaceId.length <= 128 ? { spaceId } : {}),
     ...(cleanHref ? { href: cleanHref } : {}),
     ...(typeof label === "string" && label.length <= MAX_LABEL_CHARS ? { label } : {}),
+    ...(launch === false ? { launch: false } : {}),
     ...(invocationSelections && typeof invocationSelections === "object"
       ? { invocationSelections: invocationSelections as AgentInvocationSelections }
       : {}),
@@ -205,6 +207,7 @@ export type EmbedOutboxEntry = {
   spaceId?: string;
   channelCreate?: EmbedOutboxChannelCreate;
   body: string;
+  launch?: boolean;
   invocationSelections?: AgentInvocationSelections;
   metadata?: Record<string, unknown>;
   replyToMessageId?: string;
@@ -375,6 +378,15 @@ export type EmbedPage = { title: string; href: string; path?: string };
 /** One conversation started from the extension, for the panel's Recent list. */
 export type EmbedRecent = { path: string; title: string; href: string };
 
+/** One open browser tab joined to the active Flow (readable by `xmatrix browse` without prompting). */
+export type EmbedBoundTab = {
+  tabId: number;
+  title: string;
+  href: string;
+  current?: boolean;
+  active?: boolean;
+};
+
 function webAddress(value: unknown): string | null {
   if (typeof value !== "string" || value.length > MAX_HREF_CHARS) return null;
   try {
@@ -412,6 +424,30 @@ export function parseEmbedRecent(value: unknown): EmbedRecent[] {
     }
   }
   return recent;
+}
+
+/** Validates the bound-tab list synced from the extension service worker. */
+export function parseEmbedBoundTabs(value: unknown): EmbedBoundTab[] {
+  if (!Array.isArray(value)) return [];
+  const tabs: EmbedBoundTab[] = [];
+  const seen = new Set<number>();
+  for (const item of value.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const { tabId, title, href, current, active } = item as Record<string, unknown>;
+    const page = webAddress(href);
+    const name = boundedText(title, MAX_LABEL_CHARS);
+    if (typeof tabId === "number" && Number.isInteger(tabId) && tabId > 0 && !seen.has(tabId) && page && name !== null) {
+      seen.add(tabId);
+      tabs.push({
+        tabId,
+        title: name,
+        href: page,
+        ...(current === true ? { current: true } : {}),
+        ...(active === true ? { active: true } : {}),
+      });
+    }
+  }
+  return tabs;
 }
 
 /** Whether this app is the extension's side panel: the companion of the page beside it. */
@@ -452,10 +488,26 @@ export function embedBrowserPage(): { title: string; href: string } | null {
   return pageBesidePanel;
 }
 
-/** Takes the page beside the panel off what the person writes (the composer's page chip, ×), until they move on. */
+/**
+ * The raw page beside the side panel, even when the person temporarily omitted it
+ * from outgoing blocks (so the context strip can offer a one-click restore).
+ */
+export function embedRawBrowserPage(): { title: string; href: string } | null {
+  if (!extensionEmbedParent() || !pageBesidePanel) return null;
+  return pageBesidePanel;
+}
+
+/** Takes the page beside the panel off what the person writes (the page sources strip, ×), until they move on or restore it. */
 export function leaveOutEmbedBrowserPage() {
   if (!pageBesidePanel) return;
   leftOutPage = pageBesidePanel.href;
+  notifyBrowserPage();
+}
+
+/** Re-includes the page beside the panel after the person previously clicked × to omit it. */
+export function restoreEmbedBrowserPage() {
+  if (leftOutPage === null) return;
+  leftOutPage = null;
   notifyBrowserPage();
 }
 
@@ -468,6 +520,38 @@ export function subscribeEmbedBrowserPage(onChange: () => void): () => void {
 /** The conversations started from the extension, newest first, each time the list changes. */
 export function subscribeEmbedRecent(onRecent: (recent: EmbedRecent[]) => void): () => void {
   return subscribeParent("recent", (data) => onRecent(parseEmbedRecent(data.recent)));
+}
+
+/** Open browser tabs currently joined to a Flow, synced from the extension service worker. */
+export function subscribeEmbedBoundTabs(
+  onBoundTabs: (update: { channelId: string; tabs: EmbedBoundTab[] }) => void,
+): () => void {
+  return subscribeParent("bound-tabs", (data) => {
+    const channelId = typeof data.channelId === "string" && data.channelId.length <= 128 ? data.channelId : "";
+    onBoundTabs({ channelId, tabs: parseEmbedBoundTabs(data.tabs) });
+  });
+}
+
+/** Detaches a browser tab from its bound Flow so `xmatrix browse` no longer reads it automatically. */
+export function announceEmbedDetachTab(tabId: number) {
+  const parent = extensionEmbedParent();
+  if (parent && Number.isInteger(tabId) && tabId > 0) {
+    postToParent(parent, { type: "detach-tab", tabId });
+  }
+}
+
+/** Joins the current panel's browser tab to the Flow currently displayed in the side panel. */
+export function announceEmbedAttachCurrentTab(thread: { spaceId: string; channelId: string; title?: string }) {
+  const parent = extensionEmbedParent();
+  if (!parent || !thread.spaceId || !thread.channelId) return;
+  const path = `/app/${encodeURIComponent(thread.spaceId)}/channels/${encodeURIComponent(thread.channelId)}`;
+  if (!APP_CONVERSATION_PATH.test(path)) return;
+  postToParent(parent, {
+    type: "attach-current-tab",
+    spaceId: thread.spaceId,
+    channelId: thread.channelId,
+    ...(typeof thread.title === "string" ? { title: thread.title.slice(0, MAX_LABEL_CHARS) } : {}),
+  });
 }
 
 /** Tells the extension a conversation was started or opened for this tab. */
