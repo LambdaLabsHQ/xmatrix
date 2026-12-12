@@ -61,3 +61,20 @@ test("target refuses a card that has no channel ordinal", async () => {
     null,
   );
 });
+
+test("Web stop and offline relay paths reconcile stale modern InstanceStore entries", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const actionsSrc = fs.readFileSync(path.join(__dirname, "use-workspace-shell-actions.ts"), "utf8");
+  const stateSrc = fs.readFileSync(path.join(__dirname, "use-workspace-shell-state.ts"), "utf8");
+  const relaySrc = fs.readFileSync(path.join(__dirname, "human-relay.ts"), "utf8");
+
+  assert.match(stateSrc, /reconcileInstances,/u);
+  assert.match(
+    actionsSrc,
+    /\(action\.kind === "stop" \|\| action\.kind === "stop_all"\)[\s\S]*?entry\.status === "skipped"[\s\S]*?s\.reconcileInstances\?\.\(channelId\)/u,
+  );
+  assert.match(relaySrc, /scheduleOfflineReconcile\(message\.event\.channelId,\s*instanceId\)/u);
+  assert.match(relaySrc, /scheduleOfflineReconcile\(message\.channelId,\s*message\.instanceId\)/u);
+  assert.match(relaySrc, /offlineReconcileTimers\.clear\(\)/u);
+});
