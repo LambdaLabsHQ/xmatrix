@@ -272,15 +272,22 @@ export class ChannelLiveWatches {
       }
       if (watchers.length > 0) entries.push([channelId, held.spaceId, watchers]);
     }
-    const task = (entries.length > 0
-      ? this.storage.put(LIVE_WATCHES_STORAGE_KEY, entries)
-      : this.storage.delete(LIVE_WATCHES_STORAGE_KEY))
+    const storage = this.storage;
+    const task = Promise.resolve()
+      .then(async () => {
+        if (entries.length > 0) await storage.put(LIVE_WATCHES_STORAGE_KEY, entries);
+        else await storage.delete(LIVE_WATCHES_STORAGE_KEY);
+      })
       .catch((error: unknown) => {
         console.warn("Live output watches could not be persisted", {
           errorCode: error instanceof Error ? error.name : "unknown",
         });
       });
-    this.keepAlive?.(task);
+    try {
+      this.keepAlive?.(task);
+    } catch {
+      // Inactive Durable Object contexts reject waitUntil during teardown.
+    }
   }
 }
 
@@ -855,18 +862,22 @@ export class ChannelLiveOutput {
       entries.push(locus);
       if (entries.length >= MAX_STORED_AGENT_ATTENTION) break;
     }
-    const write = entries.length > 0
-      ? storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries)
-      : typeof storage.delete === "function"
-        ? storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY)
-        : storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, []);
-    const task = Promise.resolve(write)
+    const task = Promise.resolve()
+      .then(async () => {
+        if (entries.length > 0) await storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries);
+        else if (typeof storage.delete === "function") await storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY);
+        else await storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, []);
+      })
       .catch((error: unknown) => {
         console.warn("Live agent attention could not be persisted", {
           errorCode: error instanceof Error ? error.name : "unknown",
         });
       });
-    this.ports.keepAlive?.(task);
+    try {
+      this.ports.keepAlive?.(task);
+    } catch {
+      // Inactive Durable Object contexts reject waitUntil during teardown.
+    }
   }
 
   /** Records an Agent's structured `waiting` state (never expires on Human TTL) and notifies watchers. */
