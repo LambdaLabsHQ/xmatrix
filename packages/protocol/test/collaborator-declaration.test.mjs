@@ -566,6 +566,7 @@ test("landedCommandProjection lands prose live and holds only the commands being
   assert.equal(hasIncompleteAgentDeclaration("@antigravity model:\n\n第二行"), true);
   assert.equal(hasIncompleteAgentDeclaration("@antigravity pwd:\"/work/my\n\n第二行"), true);
   assert.equal(hasIncompleteAgentDeclaration("@repo:\n\n第二行"), true);
+  assert.equal(hasIncompleteAgentDeclaration("@reuse:\n\n第二行"), true);
   assert.equal(hasIncompleteAgentDeclaration("Use `@repo:` in code\n\n第二行"), false);
 });
 
@@ -579,6 +580,11 @@ test("writtenBlockCommands and diffBlockCommands track mid-block incomplete fiel
   assert.equal(condFirst.length, 1);
   assert.equal(condFirst[0].kind, "summon");
   assert.equal("第一行 @repo:\n\n第二行".slice(condFirst[0].start, condFirst[0].end), "@repo:");
+
+  const quotedCond = writtenBlockCommands('@machine:"My Mac" effort:high check');
+  assert.equal(quotedCond.length, 1);
+  assert.equal(quotedCond[0].kind, "summon");
+  assert.equal('@machine:"My Mac" effort:high check'.slice(quotedCond[0].start, quotedCond[0].end), '@machine:"My Mac" effort:high');
 
   // Deleting a landed summon is reported by diffBlockCommands().deleted so the editor can confirm via Enter.
   const removed = diffBlockCommands("修 bug @antigravity", "修 bug").deleted;

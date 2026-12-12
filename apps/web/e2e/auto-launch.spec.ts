@@ -576,3 +576,38 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
   await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
 });
+
+test("condition-first summons and post-parameter bare-value completion work across CJK IME composition and consecutive @ summons", async ({ page }) => {
+  const input = page.locator('[data-live-block-editor="insert"]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+
+  // Condition-first `@Mac` -> `@machine:"My Mac" `, followed by bare value `xmat` -> `repo:owner/xmatrix `.
+  await input.click();
+  await input.pressSequentially("@Mac");
+  await overlay.getByRole("option").filter({ hasText: "@machine:My Mac" }).click();
+  await expectDraft(input, '@machine:"My Mac" ');
+
+  // Simulate CJK IME composition starting on the trailing space after a parameter, then committing bare value `xmat`.
+  await input.evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+  });
+  await expect(overlay).toHaveCount(0);
+  await input.evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "xmat" }));
+  });
+  await input.pressSequentially("xmat");
+  await expect(overlay.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, '@machine:"My Mac" repo:owner/xmatrix ');
+
+  // A bare value after a second parameter (`high`) completes `effort:high`.
+  await input.pressSequentially("high");
+  await expect(overlay.getByRole("option").filter({ hasText: "effort:high" })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, '@machine:"My Mac" repo:owner/xmatrix effort:high ');
+
+  // Typing a fresh `@Mac` right after an existing summon starts a separate condition-first summon.
+  await input.pressSequentially("@Mac");
+  await overlay.getByRole("option").filter({ hasText: "@machine:My Mac" }).click();
+  await expectDraft(input, '@machine:"My Mac" repo:owner/xmatrix effort:high @machine:"My Mac" ');
+});
