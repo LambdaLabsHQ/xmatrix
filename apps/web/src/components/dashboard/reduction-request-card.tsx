@@ -15,11 +15,14 @@ import { Face } from "@/components/dashboard/face";
 import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor";
 import { LocalHumanInputCursor } from "@/components/pages/local-human-input-cursor";
 import {
+  CollapsibleCommentBody,
   CommentAuthorMeta,
   CommentBubbleIcon,
   CommentPromoteButton,
   CommentResolveControls,
+  CommentThreadFoldToggle,
   useCommentActionRunner,
+  useCommentThreadWindow,
   useViewerCommentFace,
 } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -634,15 +637,16 @@ export function InlineCommentThreadCard({
     </div>
   ) : null;
 
+  const threadWindow = useCommentThreadWindow(entries);
   const entryCursorsByKey = new Map<string, PlacedCommentCursor[]>();
   const threadFooterCursors: PlacedCommentCursor[] = [];
-  const entryKeySet = new Set<string>();
-  for (const entry of entries) {
-    entryKeySet.add(entry.id);
-    if (entry.messageId) entryKeySet.add(entry.messageId);
+  const visibleEntryKeySet = new Set<string>();
+  for (const entry of threadWindow.visibleEntries) {
+    visibleEntryKeySet.add(entry.id);
+    if (entry.messageId) visibleEntryKeySet.add(entry.messageId);
   }
   for (const cursor of cursors ?? []) {
-    if (cursor.entryId && entryKeySet.has(cursor.entryId)) {
+    if (cursor.entryId && visibleEntryKeySet.has(cursor.entryId)) {
       const list = entryCursorsByKey.get(cursor.entryId);
       if (list) list.push(cursor);
       else entryCursorsByKey.set(cursor.entryId, [cursor]);
@@ -653,7 +657,13 @@ export function InlineCommentThreadCard({
 
   const entryList = (
     <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
-      {entries.map((entry) => {
+      <CommentThreadFoldToggle
+        expanded={threadWindow.expanded}
+        hiddenCount={threadWindow.hiddenCount}
+        collapsibleCount={threadWindow.collapsibleCount}
+        onToggle={() => threadWindow.setExpanded((prev) => !prev)}
+      />
+      {threadWindow.visibleEntries.map((entry) => {
         const entryCursors = (entry.messageId ? entryCursorsByKey.get(entry.messageId) : undefined)
           ?? entryCursorsByKey.get(entry.id);
         return (
@@ -669,7 +679,10 @@ export function InlineCommentThreadCard({
                 <span className="text-[11px] text-muted-foreground">发送中…</span>
               )}
             </div>
-            <div className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]">
+            <CollapsibleCommentBody
+              contentKey={entry.body}
+              className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]"
+            >
               <InlineCommentEntryBody
                 commentId={commentId}
                 entry={entry}
@@ -677,7 +690,7 @@ export function InlineCommentThreadCard({
                 renderBody={renderBody}
                 onCursorClick={onCursorClick}
               />
-            </div>
+            </CollapsibleCommentBody>
             {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
               <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
                 <span className={statusInkClass("alert")}>

@@ -1,7 +1,6 @@
 import {
   commentMountKeySource,
   commentPickNearestOccurrence,
-  commentReplyOrderCmp,
   commentReplyPlacementDecision,
   commentTimelineHostingDecision,
   findMarkdownLinkSpans,
@@ -10,9 +9,15 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  compareInlineCommentReplyEntries,
+  formatInlineCommentBlock,
   isAddressableAgentInstance,
   isLiveAgentStatus,
+  MAX_INLINE_COMMENT_QUOTE_CHARS,
   parseChannelDocumentCommentPayload,
+  parseInlineCommentBlock,
+  sanitizeInlineCommentQuote,
+  withInlineCommentStatus,
 } from "@xmatrix/protocol";
 
 /**
@@ -70,23 +75,10 @@ export interface AnchorTextRange {
   readonly end: number;
 }
 
-export const MAX_REDUCTION_QUOTE_CHARS = 240;
-
-const LEADING_COMMENT_FENCE_RE = /^```comment[ \t]*\r?\n([\s\S]*?)\r?\n```(?:[ \t]*\r?\n|$)/u;
-const COMMENT_RANGE_RE = /^(\d+):(\d+)$/u;
+export const MAX_REDUCTION_QUOTE_CHARS = MAX_INLINE_COMMENT_QUOTE_CHARS;
 
 function sanitizeQuoteLine(raw: string): string {
-  const collapsed = raw.replace(/\s+/gu, " ").replace(/`+/gu, "'").trim();
-  if (collapsed.length <= MAX_REDUCTION_QUOTE_CHARS) return collapsed;
-  return `${collapsed.slice(0, MAX_REDUCTION_QUOTE_CHARS - 1).trimEnd()}…`;
-}
-
-function parseAnchorRange(value: string): AnchorTextRange | undefined {
-  const match = COMMENT_RANGE_RE.exec(value);
-  if (!match) return undefined;
-  const start = Number(match[1]);
-  const end = Number(match[2]);
-  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end > start ? { start, end } : undefined;
+  return sanitizeInlineCommentQuote(raw);
 }
 
 /**
@@ -94,37 +86,7 @@ function parseAnchorRange(value: string): AnchorTextRange | undefined {
  * Reduction Request descriptor, or returns `null` for ordinary blocks.
  */
 export function parseReductionRequestBlock(body: string | undefined): ParsedReductionRequest | null {
-  if (!body || !body.startsWith("```comment")) return null;
-  const match = LEADING_COMMENT_FENCE_RE.exec(body);
-  if (!match) return null;
-  const headerText = match[1] ?? "";
-  let targetMessageId = "";
-  let quote = "";
-  let range: AnchorTextRange | undefined;
-  let status: ReductionRequestStatus = "open";
-
-  for (const rawLine of headerText.split(/\r?\n/u)) {
-    const colon = rawLine.indexOf(":");
-    if (colon <= 0) continue;
-    const key = rawLine.slice(0, colon).trim().toLowerCase();
-    const value = rawLine.slice(colon + 1).trim();
-    if (key === "target") targetMessageId = value;
-    else if (key === "quote") quote = value;
-    else if (key === "range") range = parseAnchorRange(value);
-    else if (key === "status" && (value === "open" || value === "resolving" || value === "resolved")) {
-      status = value;
-    }
-  }
-
-  if (!targetMessageId) return null;
-  const content = body.slice(match[0].length).replace(/^\r?\n+/u, "");
-  return {
-    targetMessageId,
-    quote,
-    ...(range ? { range } : {}),
-    status,
-    content,
-  };
+  return parseInlineCommentBlock(body);
 }
 
 /** Strips the leading ` ```comment ` metadata header for list previews and search results. */
@@ -143,30 +105,11 @@ export function formatReductionRequestBlock(input: {
   readonly status?: ReductionRequestStatus;
   readonly content: string;
 }): string {
-  const target = input.targetMessageId.trim();
-  const quote = input.quote ? sanitizeQuoteLine(input.quote) : "";
-  const status = input.status ?? "open";
-  const headerLines = [`target: ${target}`];
-  if (quote) headerLines.push(`quote: ${quote}`);
-  if (input.range && input.range.end > input.range.start) {
-    headerLines.push(`range: ${input.range.start}:${input.range.end}`);
-  }
-  if (status === "resolving" || status === "resolved") headerLines.push(`status: ${status}`);
-  const body = input.content.trim();
-  const fence = `\`\`\`comment\n${headerLines.join("\n")}\n\`\`\``;
-  return body ? `${fence}\n${body}` : fence;
+  return formatInlineCommentBlock(input);
 }
 
 function withReductionRequestStatus(rawBody: string, status: ReductionRequestStatus): string {
-  const parsed = parseReductionRequestBlock(rawBody);
-  if (!parsed) return rawBody;
-  return formatReductionRequestBlock({
-    targetMessageId: parsed.targetMessageId,
-    quote: parsed.quote,
-    range: parsed.range,
-    status,
-    content: parsed.content,
-  });
+  return withInlineCommentStatus(rawBody, status);
 }
 
 /**
@@ -846,24 +789,10 @@ export function compareCommentReplyOrder(
   a: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId" | "sequence" | "sentAt" | "writing">,
   b: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId" | "sequence" | "sentAt" | "writing">,
 ): number {
-  const aHasSeq = !a.writing && typeof a.sequence === "number" && Number.isFinite(a.sequence) && a.sequence > 0;
-  const bHasSeq = !b.writing && typeof b.sequence === "number" && Number.isFinite(b.sequence) && b.sequence > 0;
-  const aMs = a.sentAt ? Date.parse(a.sentAt) : Number.NaN;
-  const bMs = b.sentAt ? Date.parse(b.sentAt) : Number.NaN;
-  const aId = commentItemIdentity(a) ?? "";
-  const bId = commentItemIdentity(b) ?? "";
-  const idCmp: -1 | 0 | 1 = aId < bId ? -1 : aId > bId ? 1 : 0;
-  return commentReplyOrderCmp({
-    aHasSeq,
-    aSeq: aHasSeq ? a.sequence! : 0,
-    aHasTime: Number.isFinite(aMs),
-    aTimeMs: Number.isFinite(aMs) ? aMs : 0,
-    bHasSeq,
-    bSeq: bHasSeq ? b.sequence! : 0,
-    bHasTime: Number.isFinite(bMs),
-    bTimeMs: Number.isFinite(bMs) ? bMs : 0,
-    idCmp,
-  });
+  return compareInlineCommentReplyEntries(
+    { id: commentItemIdentity(a) ?? "", sequence: a.sequence, sentAt: a.sentAt, writing: a.writing },
+    { id: commentItemIdentity(b) ?? "", sequence: b.sequence, sentAt: b.sentAt, writing: b.writing },
+  );
 }
 export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
   readonly id: string;
