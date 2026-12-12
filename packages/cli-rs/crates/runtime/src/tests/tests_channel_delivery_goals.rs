@@ -1849,6 +1849,8 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
     assert!(marked_instruction.contains("patch:self"));
     assert!(marked_instruction.contains("edit:self"));
     assert!(marked_instruction.contains("`final`"));
+    assert!(marked_instruction.contains("still typing"));
+    assert!(marked_instruction.contains("advance it on turn 1"));
     assert!(!marked_instruction.contains("problem diagnosis"));
     assert!(!marked_instruction.contains("xmatrix send"));
     assert!(!marked_instruction.contains("--final-for"));
