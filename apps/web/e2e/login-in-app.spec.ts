@@ -128,6 +128,43 @@ for (const newAccount of [false, true]) {
   });
 }
 
+test("desktop retries a lost sign-in response without reopening Google", async ({ page }) => {
+  await openAsPhoneApp(page, { inPlace: true, client: "desktop", answerState: "same" });
+  const attempts: string[] = [];
+  await page.route("**/api/xmatrix/app-sign-in/token", async route => {
+    attempts.push(route.request().postData() ?? "");
+    if (attempts.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ json: signedIn });
+  });
+  const providers: string[] = [];
+  await page.exposeFunction("__noteAuthorize", (url: string) => {
+    const provider = new URL(url).searchParams.get("provider");
+    if (provider) providers.push(provider);
+  });
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await page.waitForURL(/\/app/u);
+  expect(providers).toEqual(["google"]);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toBe(attempts[0]);
+});
+
+for (const failure of ["offline", "refused"] as const) {
+  test(`desktop stops the sign-in exchange when ${failure}`, async ({ page }) => {
+    await openAsPhoneApp(page, { inPlace: true, client: "desktop", answerState: "same" });
+    let attempts = 0;
+    await page.route("**/api/xmatrix/app-sign-in/token", async route => {
+      attempts++;
+      if (failure === "offline") return route.abort("connectionreset");
+      await route.fulfill({ status: 400, json: { code: "invalid_grant", error: "Start the sign-in again." } });
+    });
+    await page.goto("/login");
+    await page.getByRole("button", { name: "Continue with Google" }).click();
+    await expect(page.getByText(/Couldn't sign you in/u)).toBeVisible();
+    expect(attempts).toBe(failure === "offline" ? 3 : 1);
+  });
+}
+
 test("an app already signed in on the web finishes without a provider", async ({ page }) => {
   await openAsPhoneApp(page, { inPlace: true, existingSession: true, client: "desktop" });
   const redeemed = await stubRedemption(page);
