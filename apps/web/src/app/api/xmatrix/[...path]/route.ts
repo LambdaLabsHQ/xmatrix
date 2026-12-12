@@ -76,6 +76,13 @@ const PRODUCT_MEDIA_HEADERS = [
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ] as const;
 
+const PUBLIC_HISTORY_GET: Partial<Record<Method, MethodConfig>> = {
+  GET: {
+    skipAuthorization: true,
+    responseHeaders: ["content-type", "content-length", "cache-control", "x-robots-tag"],
+  },
+};
+
 const PRODUCT_MEDIA_STREAM_HEADERS = PRODUCT_MEDIA_HEADERS;
 
 const ROUTES: readonly RouteSpec[] = [
@@ -164,14 +171,14 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:publicId/reader", G, (p) => HUB_ROUTES.channel_short_reader(p.publicId)],
   ["pages/:publicId/reader", G, (p) => HUB_ROUTES.page_short_reader(p.publicId)],
   ["pages/:publicId/reader/media/:file", { GET: { streamResponse: true, requestHeaders: ["range", "if-none-match"] } }, (p) => HUB_ROUTES.page_short_reader_media(p.publicId, p.file)],
-  ["public/pages/:publicId/history", { GET: { skipAuthorization: true } }, (p, url) => withSearchParams(`/api/public/pages/${encodeURIComponent(p.publicId)}/history`, url.searchParams)],
-  ["public/pages/:publicId/revisions/:revision", { GET: { skipAuthorization: true } }, (p) => `/api/public/pages/${encodeURIComponent(p.publicId)}/revisions/${encodeURIComponent(p.revision)}`],
-  ["public/spaces/:spaceId/pages/:pageId/history", { GET: { skipAuthorization: true } }, (p, url) => withSearchParams(`/api/public/spaces/${encodeURIComponent(p.spaceId)}/pages/${encodeURIComponent(p.pageId)}/history`, url.searchParams)],
-  ["public/spaces/:spaceId/pages/:pageId/revisions/:revision", { GET: { skipAuthorization: true } }, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/pages/${encodeURIComponent(p.pageId)}/revisions/${encodeURIComponent(p.revision)}`],
-  ["public/channels/:publicId/history", { GET: { skipAuthorization: true } }, (p) => `/api/public/channels/${encodeURIComponent(p.publicId)}/history`],
-  ["public/channels/:publicId/revisions/:revision", { GET: { skipAuthorization: true } }, (p) => `/api/public/channels/${encodeURIComponent(p.publicId)}/revisions/${encodeURIComponent(p.revision)}`],
-  ["public/spaces/:spaceId/channels/:channelId/history", { GET: { skipAuthorization: true } }, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/history`],
-  ["public/spaces/:spaceId/channels/:channelId/revisions/:revision", { GET: { skipAuthorization: true } }, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/pages/:publicId/history", PUBLIC_HISTORY_GET, (p, url) => withSearchParams(`/api/public/pages/${encodeURIComponent(p.publicId)}/history`, url.searchParams)],
+  ["public/pages/:publicId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/pages/${encodeURIComponent(p.publicId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/spaces/:spaceId/pages/:pageId/history", PUBLIC_HISTORY_GET, (p, url) => withSearchParams(`/api/public/spaces/${encodeURIComponent(p.spaceId)}/pages/${encodeURIComponent(p.pageId)}/history`, url.searchParams)],
+  ["public/spaces/:spaceId/pages/:pageId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/pages/${encodeURIComponent(p.pageId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/channels/:publicId/history", PUBLIC_HISTORY_GET, (p) => `/api/public/channels/${encodeURIComponent(p.publicId)}/history`],
+  ["public/channels/:publicId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/channels/${encodeURIComponent(p.publicId)}/revisions/${encodeURIComponent(p.revision)}`],
+  ["public/spaces/:spaceId/channels/:channelId/history", PUBLIC_HISTORY_GET, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/history`],
+  ["public/spaces/:spaceId/channels/:channelId/revisions/:revision", PUBLIC_HISTORY_GET, (p) => `/api/public/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/revisions/${encodeURIComponent(p.revision)}`],
   ["share/resolve/:kind/:publicId", G, (p) => HUB_ROUTES.share_resolve(p.kind === "channel" ? "channel" : "page", p.publicId)],
   ["spaces/:spaceId/channels/:channelId/reader", G, (p) => `/api/spaces/${encodeURIComponent(p.spaceId)}/channels/${encodeURIComponent(p.channelId)}/reader`],
   ["channels/:channelId/document/history", G, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/document/history`],
