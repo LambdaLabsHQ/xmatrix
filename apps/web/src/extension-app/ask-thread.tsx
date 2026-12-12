@@ -15,7 +15,7 @@
  *   or after idle.
  */
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, Hash, Loader2, PanelRightOpen, Plus, X } from "lucide-react";
+import { Check, ChevronLeft, Hash, PanelRightOpen, Plus, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
@@ -406,10 +406,19 @@ export function InlineThreadCard({
           />
           {visible && !appReady ? (
             <div
+              role="status"
               aria-label="Loading conversation"
-              className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white"
+              className="pointer-events-none absolute inset-0 flex flex-col gap-5 bg-white px-5 pt-5"
             >
-              <Loader2 className="size-5 animate-spin text-muted-foreground/60" />
+              <div className="flex flex-col gap-2">
+                <span className="app-skeleton-bar h-3.5 w-[58%] rounded" />
+                <span className="app-skeleton-bar h-3.5 w-[88%] rounded" />
+              </div>
+              <div className="flex flex-col gap-2">
+                <span className="app-skeleton-bar h-3.5 w-[92%] rounded" />
+                <span className="app-skeleton-bar h-3.5 w-[76%] rounded" />
+                <span className="app-skeleton-bar h-3.5 w-[44%] rounded" />
+              </div>
             </div>
           ) : null}
         </div>

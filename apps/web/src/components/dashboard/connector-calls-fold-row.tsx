@@ -72,8 +72,8 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
       ))}
 
       <div className={insideFold
-        ? (compactLayout ? "pl-3 pr-4" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
-        : (compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}
+        ? (compactLayout ? "pl-3 pr-5" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
+        : (compactLayout ? "px-5" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}
       >
         <div className="relative">
         {!compactLayout && !inPageMargin && !insideFold && authors.length > 0 && (

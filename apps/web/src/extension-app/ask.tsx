@@ -17,10 +17,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { MessageCircle } from "lucide-react";
 import { browserPageMetadata, WEB_PROXY_ROUTES, type AuthUser, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
 import { API_ROUTES } from "xmatrix-extension:api-routes";
-import { Composer } from "@/components/dashboard/workspace-composer-dialogs";
 import { parseAppMentions } from "@/components/dashboard/mention-complete";
 import { discussionTitle } from "@/components/dashboard/selection-discussion";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
+import { AskCaptureInput } from "./ask-capture-input";
 import { askMessage } from "./ask-message";
 import {
   AskDestinationPicker,
@@ -840,20 +840,11 @@ function Surface() {
           <GrantedAuthProvider token={context.token} user={context.user}>
             <AskCompletionCacheBridge userId={context.user.id} spaceId={effectiveSpace?.id} />
             <MessageReferenceCatalogProvider catalog={referenceCatalog}>
-              <Composer
-                channel={null}
-                draftIdentity="extension-ask"
-                instanceTargetScope="none"
-                startsConversation={destinationId === null && !(isPanelOpen && Boolean(context.thread))}
-                attachmentsEnabled={false}
-                showSelectedAgentsStrip={false}
+              <AskCaptureInput
                 panelPlacement={placement}
                 space={effectiveSpace}
                 token={context.token}
-                workspaces={[]}
-                localContext={null}
-                isJoined
-                draft={askDraftSeed}
+                draftSeed={askDraftSeed}
                 draftSeedRevision={askDraftSeedRevision}
                 error={problem}
                 ariaLabel={isPanelOpen ? "Ask in side panel" : "Ask about this"}
@@ -866,7 +857,6 @@ function Surface() {
                     onSelect={setDestinationId}
                   />
                 ) : null}
-                onOpenAppsForSpace={() => undefined}
                 onEscape={() => {
                   resetAskDraft("");
                   tellFrame({ type: "close" });
