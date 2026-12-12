@@ -61,6 +61,37 @@ mod lineage_tests {
         let descendants = super::collect_descendants(10, &children);
         assert_eq!(descendants, std::collections::HashSet::from([20, 30, 40, 50]));
     }
+
+    #[test]
+    fn missing_fresh_child_exited_skips_dead_child_and_rejects_live_drift() {
+        assert!(super::missing_fresh_child_exited(Ok(())).unwrap());
+        assert!(
+            !super::missing_fresh_child_exited(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "still alive",
+            )))
+            .unwrap()
+        );
+        let err = super::missing_fresh_child_exited(Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "wait failed",
+        )))
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}
+
+/// Decide how to handle a child handle that disappeared from the re-verification
+/// snapshot: an already-exited child (`Ok(())`) is dead and safe to skip without
+/// recursing into its PID; a still-live process (`TimedOut`) indicates PID
+/// recycling or ancestry drift and must abort fail-closed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn missing_fresh_child_exited(exit_wait: std::io::Result<()>) -> std::io::Result<bool> {
+    match exit_wait {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(windows)]
@@ -498,8 +529,15 @@ mod platform {
                     .get(&parent_pid)
                     .is_some_and(|children| children.contains(&child_pid))
                 {
-                    // An opened but now-exited object may no longer appear in a
-                    // snapshot. Refuse to infer lineage from the earlier PID.
+                    if super::missing_fresh_child_exited(wait_for_process_exit(&child, 0))? {
+                        // A short-lived child exited between OpenProcess and the
+                        // re-verification snapshot, so CreateToolhelp32Snapshot
+                        // no longer lists it. Skip it without recursing into its
+                        // PID so stopping the remaining live tree still succeeds.
+                        continue;
+                    }
+                    // A still-live opened object whose parent edge vanished in
+                    // the fresh snapshot may be a recycled PID; fail closed.
                     return Err(io::Error::other("process ancestry changed during stop"));
                 }
                 ensure_noncritical(&child)?;
@@ -633,6 +671,28 @@ mod platform {
             );
             assert!(root.0.try_wait().unwrap().is_none());
             assert!(unrelated.0.try_wait().unwrap().is_none());
+        }
+
+        #[test]
+        fn exited_child_missing_from_fresh_snapshot_is_skipped() {
+            let root = Fixture::spawn();
+            std::thread::sleep(Duration::from_millis(25));
+            let mut short_lived = Fixture::spawn();
+            let short_pid = short_lived.0.id();
+            let mut reads = 0;
+            let handles =
+                owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), || {
+                    reads += 1;
+                    if reads == 1 {
+                        Ok(HashMap::from([(root.0.id(), vec![short_pid])]))
+                    } else {
+                        let _ = short_lived.0.kill();
+                        let _ = short_lived.0.wait();
+                        Ok(HashMap::new())
+                    }
+                })
+                .expect("a short-lived child that exited before re-verification must not abort stop");
+            assert_eq!(handles.len(), 1);
         }
 
         #[test]

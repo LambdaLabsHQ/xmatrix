@@ -68,3 +68,13 @@ test("only a dropped Hub connection is retryable", () => {
     timedOut: false,
   }).retryable, false);
 });
+
+test("xmatrix-proxy propagates caller abort signal into auth refresh, Hub fetch, and stream cancel", () => {
+  const proxySource = readFileSync(join(__dirname, "xmatrix-proxy.ts"), "utf8");
+  const nativeSessionSource = readFileSync(join(__dirname, "native-session.ts"), "utf8");
+  assert.match(proxySource, /AbortSignal\.any\(\[controller\.signal, input\.signal\]\)/);
+  assert.match(proxySource, /getProxyAuthorization\(input\.authorization, fetchSignal\)/);
+  assert.match(proxySource, /if \(input\.signal\?\.aborted && !controller\.signal\.aborted\)/);
+  assert.match(proxySource, /response\.body\?\.cancel\(\)/);
+  assert.match(nativeSessionSource, /postRefreshToken\(HUB_ROUTES\.refresh, refreshToken, signal\)/);
+});
