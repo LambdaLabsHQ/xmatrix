@@ -499,7 +499,7 @@ jobs:
               echo "Expected updater config at $update_config." >&2
               exit 1
             fi
-            if ! grep -q "https://xmatrix.sh/api/desktop/releases/stable" "$update_config"; then
+            if ! grep -q "https://xmatrix.page/api/desktop/releases/stable" "$update_config"; then
               echo "Updater config in $app does not point at the stable feed." >&2
               exit 1
             fi

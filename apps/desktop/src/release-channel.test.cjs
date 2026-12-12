@@ -10,9 +10,9 @@ test.before(async () => {
 });
 
 test("a desktop build follows the channel its own version names", () => {
-  assert.equal(desktopUpdateFeedUrl("1.0.606-beta.3"), "https://xmatrix.sh/api/desktop/releases/dev");
-  assert.equal(desktopUpdateFeedUrl("1.1.0"), "https://xmatrix.sh/api/desktop/releases/stable");
-  assert.equal(desktopUpdateFeedUrl("1.1.0+build.7"), "https://xmatrix.sh/api/desktop/releases/stable");
+  assert.equal(desktopUpdateFeedUrl("1.0.606-beta.3"), "https://xmatrix.page/api/desktop/releases/dev");
+  assert.equal(desktopUpdateFeedUrl("1.1.0"), "https://xmatrix.page/api/desktop/releases/stable");
+  assert.equal(desktopUpdateFeedUrl("1.1.0+build.7"), "https://xmatrix.page/api/desktop/releases/stable");
 });
 
 test("a build loads and trusts only its own channel's Web, by exact origin", () => {
