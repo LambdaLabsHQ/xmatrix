@@ -1610,7 +1610,7 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
       },
     });
 
-  // Anchor on Block 1 first (0ms immediate) -> transient reading focus selection ("思考框选") appears softly and clears cleanly on switch/expiry.
+  // The persistent cursor may already be on the second block when reading starts.
   sendPresence(firstId, "reading");
   const caret1 = row1.locator('[data-working-cursor-caret="true"]');
   const readingHighlight1 = row1.locator('[data-reading-selection="true"]');
@@ -1639,7 +1639,11 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
     };
   });
 
-  // Capture exact caret geometry and animation count while the reading highlight is visible.
+  // Measure the settled caret, not a frame of the initial glide from the previous host.
+  await expect.poll(() => caret1.evaluate(el => el.getAnimations().some(animation =>
+    animation.effect?.getTiming().duration === 260 && animation.playState === "running",
+  ))).toBe(false);
+  await expect(readingHighlight1.first()).toBeVisible();
   const beforeExpiry = await readCaretGeometry();
   expect(beforeExpiry.beforeSecondSentence).toBe(true);
 
@@ -1666,7 +1670,7 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   const normalLog = await page.evaluate(() => (
     (window as unknown as { __cursorAnimLog?: Array<{ actorKey: string | null; duration: number | null; keyframes: Array<{ transform?: string }> }> }).__cursorAnimLog ?? []
   ));
-  expect(normalLog.length).toBeGreaterThanOrEqual(1);
+  expect(normalLog.length).toBe(beforeExpiry.animCount + 1);
   const crossBlockAnim = normalLog[normalLog.length - 1]!;
   expect(crossBlockAnim.actorKey).toBe(`agent:${inst.id}`);
   expect(crossBlockAnim.duration).toBe(260);

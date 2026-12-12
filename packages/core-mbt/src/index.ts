@@ -3288,6 +3288,35 @@ export function commentVisualLineCompare(i: {
   return raw > 0 ? 1 : raw < 0 ? -1 : 0;
 }
 
+export interface CommentThreadVisibleWindow {
+  readonly visibleStart: number;
+  readonly visibleCount: number;
+  readonly hiddenCount: number;
+}
+
+export function commentThreadVisibleWindow(i: {
+  readonly totalEntries: number;
+  readonly maxCollapsed?: number;
+  readonly expanded: boolean;
+}): CommentThreadVisibleWindow {
+  const total = Number.isFinite(i.totalEntries)
+    ? Math.min(100_000, Math.max(0, Math.trunc(i.totalEntries)))
+    : 0;
+  const maxCollapsed = Number.isFinite(i.maxCollapsed ?? 2)
+    ? Math.min(100, Math.max(1, Math.trunc(i.maxCollapsed ?? 2)))
+    : 2;
+  const raw = mbt.comment_thread_visible_window(total, maxCollapsed, Boolean(i.expanded)) as {
+    visible_start: number;
+    visible_count: number;
+    hidden_count: number;
+  };
+  return {
+    visibleStart: raw.visible_start,
+    visibleCount: raw.visible_count,
+    hiddenCount: raw.hidden_count,
+  };
+}
+
 // --- Unified Block Stream Monotonic Semilattice (`block_stream_v1`) ---
 
 const BLOCK_STREAM_MERGE_ACTIONS = [

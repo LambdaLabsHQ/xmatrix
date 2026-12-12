@@ -61,6 +61,7 @@ import {
   committedLiveRouting,
   committedWorkTarget,
 } from "./channel-messages";
+import { registerChannelInlineCommentRoutes } from "./index-routes-channel-inline-comments";
 
 type MessageRouteContext = Context<{ Bindings: Env }, "/api/channels/:channelId/messages/:messageId/*">;
 
@@ -1013,4 +1014,5 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         : { recalledAt: result.payload.committedAt }),
     });
   }));
+  registerChannelInlineCommentRoutes(app);
 }

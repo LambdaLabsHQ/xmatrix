@@ -291,7 +291,7 @@ const NO_STOPS: readonly SerializedAgentStop[] = [];
 
 const exactTimelineRowHeight = (row: HTMLElement): number => row.getBoundingClientRect().height;
 
-import { LiveBlockEditorWithCompose, MessageRow, TIMELINE_ROW_ID_ATTRIBUTE, toCursorFlagActor, type CursorFlagClickActor } from "./workspace-message-row";
+import { LiveBlockEditorWithCompose, MessageRow, RowCursorContext, TIMELINE_ROW_ID_ATTRIBUTE, toCursorFlagActor, type CursorFlagClickActor } from "./workspace-message-row";
 
 export const MessageTimeline = memo(function MessageTimeline({
   channel: catalogChannel,
@@ -2479,6 +2479,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         {message.foldedStalledNotices?.filter((entry) => entry.messageId && entry.messageId !== message.messageId).map((entry) => (
           <span key={entry.id} id={messageAnchorId(entry)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
+        <RowCursorContext.Provider value={cursorAssignment}>
         <MessageRow
           {...sharedRowProps}
           message={message}
@@ -2506,8 +2507,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           waitsOnReader={waitsOnReader}
           attachedWorkRow={attachedWorkRow}
           hideAuthorGutter={Boolean(options?.insideFold)}
-          workingCursor={primaryWorkingCursor}
-          extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           coEditEditorColor={coEditEditorColor}
           onQuickCommentBlock={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleQuickCommentBlock : undefined}
@@ -2515,7 +2514,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           renderInlineCommentSlot={openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined}
           onStartInlineComment={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleStartLiveEditorComment : undefined}
           readingFocus={readingFocus}
-          parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
           onJumpToMessage={stableOnJumpToMessage}
           turnContinued={continuedTurnFailures.has(message.id)}
@@ -2626,6 +2624,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
         />
+        </RowCursorContext.Provider>
         {isInsertingAtBlock && activeLiveInsert && message.messageId && (
           <div
             data-live-insert-slot={message.messageId}

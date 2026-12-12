@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { formatInlineCommentBlock } from "@xmatrix/protocol";
+import {
+  locateQuoteInBlock,
+  resolveInlineCommentTarget,
+  resolveInlineCommentThread,
+  resolvePageCommentAnchor,
+} from "../src/channel-inline-comments.ts";
+import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
+
+test("locateQuoteInBlock matches exact, whitespace-collapsed, and context-disambiguated spans and fails closed", () => {
+  const body = "Alpha beta\ngamma delta. Repeat phrase and repeat phrase.";
+  const exact = locateQuoteInBlock(body, "Alpha beta");
+  assert.equal(exact.ok, true);
+  assert.deepEqual(exact.range, { start: 0, end: 10 });
+
+  const collapsed = locateQuoteInBlock(body, "beta gamma");
+  assert.equal(collapsed.ok, true);
+  assert.equal(body.slice(collapsed.range.start, collapsed.range.end), "beta\ngamma");
+
+  const ambig = locateQuoteInBlock(body, "phrase");
+  assert.equal(ambig.ok, false);
+  assert.equal(ambig.code, "ambiguous_match");
+
+  const disambig = locateQuoteInBlock(body, "phrase", "Repeat ");
+  assert.equal(disambig.ok, true);
+  assert.equal(body.slice(disambig.range.start, disambig.range.end), "phrase");
+
+  const missing = locateQuoteInBlock(body, "nonexistent");
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, "target_not_found");
+});
+
+test("resolveInlineCommentTarget resolves top-level under, child after, targetless unique quote, and rejects comment targets", () => {
+  const commentBody = formatInlineCommentBlock({
+    targetMessageId: "m-1",
+    quote: "unique phrase",
+    content: "Existing comment",
+  });
+  const rows = [
+    { messageId: "m-1", sequence: 1, body: "First block with unique phrase here." },
+    { messageId: "m-2", sequence: 2, parentMessageId: "m-1", body: "Child block with nested note." },
+    { messageId: "m-3", sequence: 3, parentMessageId: "m-1", body: commentBody },
+  ];
+
+  const top = resolveInlineCommentTarget(rows, { targetMessageId: "m-1", quote: "unique phrase" });
+  assert.equal(top.ok, true);
+  assert.deepEqual(top.placement, { underMessageId: "m-1" });
+  assert.deepEqual(top.range, { start: 17, end: 30 });
+
+  const child = resolveInlineCommentTarget(rows, { targetMessageId: "m-2", quote: "nested note" });
+  assert.equal(child.ok, true);
+  assert.deepEqual(child.placement, { afterMessageId: "m-2" });
+
+  const targetless = resolveInlineCommentTarget(rows, { quote: "nested note" });
+  assert.equal(targetless.ok, true);
+  assert.equal(targetless.targetMessageId, "m-2");
+
+  const onComment = resolveInlineCommentTarget(rows, { targetMessageId: "m-3", quote: "Existing comment" });
+  assert.equal(onComment.ok, false);
+  assert.equal(onComment.code, "invalid_comment_target");
+});
+
+test("resolveInlineCommentThread resolves both root and reply IDs and computes chronological placement", () => {
+  const rootBody = formatInlineCommentBlock({
+    targetMessageId: "m-1",
+    quote: "target words",
+    content: "Initial review",
+  });
+  const rows = [
+    { messageId: "m-1", sequence: 1, body: "Some target words." },
+    { messageId: "c-1", sequence: 2, parentMessageId: "m-1", body: rootBody },
+    { messageId: "r-1", sequence: 3, afterMessageId: "c-1", body: "First reply" },
+    { messageId: "r-2", sequence: 4, afterMessageId: "r-1", body: "Second reply" },
+  ];
+
+  const fromRoot = resolveInlineCommentThread(rows, "c-1");
+  assert.equal(fromRoot.ok, true);
+  assert.equal(fromRoot.root.messageId, "c-1");
+  assert.deepEqual(fromRoot.replyPlacement, { afterMessageId: "r-2" });
+
+  const fromReply = resolveInlineCommentThread(rows, "r-1");
+  assert.equal(fromReply.ok, true);
+  assert.equal(fromReply.root.messageId, "c-1");
+  assert.deepEqual(fromReply.replyPlacement, { afterMessageId: "r-2" });
+
+  const emptyReplies = resolveInlineCommentThread(rows.slice(0, 2), "c-1");
+  assert.equal(emptyReplies.ok, true);
+  assert.deepEqual(emptyReplies.replyPlacement, { afterMessageId: "c-1" });
+});
+
+test("resolvePageCommentAnchor auto-resolves owning section slug and fails closed on ambiguity", () => {
+  const md = "# Title\n\nIntro line.\n\n## Architecture\n\nSingle source of truth.\n\n## Notes\n\nRepeated line.\n\n## Extra\n\nRepeated line.\n";
+  const resolved = resolvePageCommentAnchor(md, { quote: "Single source of truth" });
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.blockId, "architecture");
+
+  const ambig = resolvePageCommentAnchor(md, { quote: "Repeated line" });
+  assert.equal(ambig.ok, false);
+  assert.equal(ambig.code, "ambiguous_match");
+
+  const scoped = resolvePageCommentAnchor(md, { blockId: "notes", quote: "Repeated line" });
+  assert.equal(scoped.ok, true);
+  assert.equal(scoped.blockId, "notes");
+});
+
+test("agentRunHttpRouteAllowed permits Channel inline-comment routes", () => {
+  const run = {
+    agentId: "agent-1",
+    agentName: "antigravity",
+    runId: "run-1",
+    instanceId: "ch-1:1",
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    ownerUserId: "u-1",
+    executionKey: "k-1",
+    permissions: [],
+  };
+  const req = (method, path) => new Request(`https://hub.example${path}`, { method });
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/inline-comments"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/inline-comments/c-1/replies"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("PATCH", "/api/channels/ch-1/inline-comments/c-1"), run), true);
+});

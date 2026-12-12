@@ -9,10 +9,13 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
 import { inlineCommentCardChrome, type CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import {
+  CollapsibleCommentBody,
   CommentAuthorMeta,
   CommentBubbleIcon,
   CommentPromoteButton,
+  CommentThreadFoldToggle,
   commentAuthorFace,
+  useCommentThreadWindow,
 } from "@/components/ui/comment-thread-primitives";
 import { PageCollaborativeCursor } from "./collaborative-cursor";
 import { LocalHumanInputCursor } from "./local-human-input-cursor";
@@ -99,6 +102,29 @@ export function PageCommentCard({
   presenceChangeRef.current = onPresenceChange;
   const resolving = comment.status === "resolving";
   const chrome = inlineCommentCardChrome(alignment);
+  const allEntries = [
+    {
+      id: comment.commentId,
+      isRoot: true,
+      authorKind: comment.authorKind,
+      authorId: comment.authorId,
+      authorLabel: comment.authorLabel,
+      createdAt: comment.createdAt,
+      body: comment.body,
+    },
+    ...comment.replies.map((reply) => ({
+      id: reply.id,
+      isRoot: false,
+      authorKind: reply.authorKind,
+      authorId: reply.authorId,
+      authorLabel: reply.authorLabel,
+      createdAt: reply.createdAt,
+      body: reply.body,
+    })),
+  ];
+  const threadWindow = useCommentThreadWindow(allEntries);
+  const visibleRoot = threadWindow.visibleEntries.find((entry) => entry.isRoot);
+  const visibleReplies = threadWindow.visibleEntries.filter((entry) => !entry.isRoot);
 
   useEffect(() => {
     return () => {
@@ -157,16 +183,31 @@ export function PageCommentCard({
             </p>
           )}
           <div className="mt-0.5">
-            <CommentAuthorMeta
-              author={comment.authorLabel}
-              face={commentAuthorFace(comment)}
-              timestamp={comment.createdAt}
-              authorClassName="text-[12.5px]"
+            <CommentThreadFoldToggle
+              expanded={threadWindow.expanded}
+              hiddenCount={threadWindow.hiddenCount}
+              collapsibleCount={threadWindow.collapsibleCount}
+              onToggle={() => threadWindow.setExpanded((prev) => !prev)}
             />
           </div>
-          <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-[1.45] text-foreground/90">
-            {comment.body}
-          </p>
+          {visibleRoot && (
+            <>
+              <div className="mt-0.5">
+                <CommentAuthorMeta
+                  author={comment.authorLabel}
+                  face={commentAuthorFace(comment)}
+                  timestamp={comment.createdAt}
+                  authorClassName="text-[12.5px]"
+                />
+              </div>
+              <CollapsibleCommentBody
+                contentKey={comment.body}
+                className="mt-1 text-[13px] leading-[1.45] text-foreground/90"
+              >
+                <p className="whitespace-pre-wrap break-words">{comment.body}</p>
+              </CollapsibleCommentBody>
+            </>
+          )}
         </div>
       </div>
 
@@ -192,9 +233,9 @@ export function PageCommentCard({
         )
       )}
 
-      {comment.replies.length > 0 && (
+      {visibleReplies.length > 0 && (
         <div className="mt-2 space-y-1.5 border-l-2 border-border/60 pl-2.5">
-          {comment.replies.map((reply) => (
+          {visibleReplies.map((reply) => (
             <div key={reply.id} data-testid="page-comment-reply" className="text-[12.5px] leading-[1.4]">
               <CommentAuthorMeta
                 author={reply.authorLabel}
@@ -202,7 +243,9 @@ export function PageCommentCard({
                 timestamp={reply.createdAt}
                 authorClassName="text-[12.5px]"
               />
-              <p className="whitespace-pre-wrap break-words text-foreground/85">{reply.body}</p>
+              <CollapsibleCommentBody contentKey={reply.body} className="text-foreground/85">
+                <p className="whitespace-pre-wrap break-words">{reply.body}</p>
+              </CollapsibleCommentBody>
             </div>
           ))}
         </div>
