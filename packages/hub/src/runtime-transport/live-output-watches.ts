@@ -1,4 +1,4 @@
-import { attentionResolvePhaseSince, blockStreamMergeAction } from "@xmatrix/core-mbt";
+import { attentionLiveFrameTargetMode, attentionResolvePhaseSince, blockStreamMergeAction } from "@xmatrix/core-mbt";
 import {
   createAgentAttentionStream,
   HUMAN_WORKING_PRESENCE_TTL_MS,
@@ -607,22 +607,37 @@ export class ChannelLiveOutput {
     const attentionAnchor = prevSameChannel
       ? prevLocus!.blockId
       : lastChannelAnchor?.blockId;
-    const rawExplicitTarget =
-      frame.workingPresence?.blockId
-      ?? frame.editMessageId
+    const structuralTarget =
+      frame.editMessageId
       ?? (frame.state === "writing" && frame.replyMessageId ? frame.replyMessageId : undefined)
       ?? frame.anchorMessageId
       ?? frame.replyMessageId;
-    // Never let an ephemeral workMessageId clobber a real content block already attended in this Channel.
-    const explicitTarget =
-      rawExplicitTarget && frame.workMessageId && rawExplicitTarget === frame.workMessageId && attentionAnchor
-        ? undefined
-        : rawExplicitTarget;
-    const hasExplicitTarget = Boolean(explicitTarget || frame.replyToMessageId);
+    const wpBlockId = frame.workingPresence?.blockId;
+    const targetMode = attentionLiveFrameTargetMode({
+      hasStructuralTarget: Boolean(structuralTarget),
+      hasWorkingPresenceBlock: Boolean(wpBlockId),
+      hasAttentionAnchor: Boolean(attentionAnchor),
+      wpMatchesWorkBlock: Boolean(wpBlockId && frame.workMessageId && wpBlockId === frame.workMessageId),
+      wpMatchesActiveTrigger: Boolean(wpBlockId && source.activeMessageId && wpBlockId === source.activeMessageId),
+      isWritingFrame: frame.state === "writing",
+    });
+    const explicitTarget = targetMode === "use_explicit"
+      ? (structuralTarget ?? wpBlockId)
+      : undefined;
+    const sanitizedFrame = targetMode === "keep_attention_anchor" && frame.workingPresence
+      ? {
+          ...frame,
+          workingPresence: {
+            ...frame.workingPresence,
+            blockId: attentionAnchor,
+          },
+        }
+      : frame;
+    const hasExplicitTarget = Boolean(explicitTarget || sanitizedFrame.replyToMessageId);
     const inferredAnchor = !hasExplicitTarget
       ? (attentionAnchor ?? source.activeMessageId)
       : undefined;
-    const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
+    const effectiveFrame = inferredAnchor ? { ...sanitizedFrame, anchorMessageId: inferredAnchor } : sanitizedFrame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
     const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? lastChannelAnchor?.blockId ?? source.activeMessageId;
     const restoredAnchorOffsets = !prevSameChannel && !explicitTarget && lastChannelAnchor && derived.charOffset === undefined
@@ -826,6 +841,8 @@ export class ChannelLiveOutput {
             actor: record.actor,
             container,
             blockId: record.blockId,
+            ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+            ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
             at: record.since,
           });
         } else {
@@ -837,6 +854,8 @@ export class ChannelLiveOutput {
             actor: record.actor,
             container,
             ...(record.blockId ? { blockId: record.blockId } : {}),
+            ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+            ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
             verb: record.verb,
             ...(record.object ? { object: record.object } : {}),
             ...(record.waitingOn ? { waitingOn: record.waitingOn } : {}),
@@ -985,12 +1004,17 @@ export class ChannelLiveOutput {
   ): void {
     this.agentHostChannels.set(source.instanceId, source.channelId);
     if (this.agentStreams.has(source.instanceId)) return;
-    if (!source.blockId) return;
+    const lastAnchor = this.agentLastChannelAnchor.get(source.instanceId);
+    const matchingAnchor = lastAnchor && lastAnchor.channelId === source.channelId ? lastAnchor : undefined;
+    const blockId = matchingAnchor?.blockId ?? source.blockId;
+    if (!blockId) return;
     this.pushAgentAttention(source.instanceId, {
       kind: "rest",
       actor: this.agentActorOf(source),
       container: { kind: "channel", id: source.channelId },
-      blockId: source.blockId,
+      blockId,
+      ...(matchingAnchor?.charOffset !== undefined ? { charOffset: matchingAnchor.charOffset } : {}),
+      ...(matchingAnchor?.charEnd !== undefined ? { charEnd: matchingAnchor.charEnd } : {}),
       at: now,
     });
   }

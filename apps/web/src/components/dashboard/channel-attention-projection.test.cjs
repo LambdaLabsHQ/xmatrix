@@ -771,3 +771,41 @@ test("projectChannelAttention keeps the newest running trace in DESC order and i
   const projectedLegacy = projectInst3([host, legacyInProgress, legacyFinalized]);
   assert.equal(projectedLegacy.persistedWorkByInstance.get("inst-3"), undefined);
 });
+
+test("cold-start Exact-1 fallback prefers later authored block over earlier activeMessageId trigger, and advances on newer trigger", () => {
+  const prompt1 = makeRow("m-1", { senderKind: "user", author: "Daniel" });
+  const reply2 = makeRow("m-2", { senderKind: "agent", senderInstanceId: "inst-1", author: "antigravity:1" });
+  const followup3 = makeRow("m-3", { senderKind: "user", author: "Daniel" });
+
+  // Case 1: Agent authored m-2 after triggering prompt m-1 (runtimeState.activeMessageId = m-1).
+  const instOnReply = {
+    ...makeOnlineInstance("inst-1", "antigravity:1"),
+    status: "busy",
+    runtimeState: { status: "running", activeMessageId: "m-1" },
+  };
+  const proj1 = projectChannelAttention({
+    foldedRows: [prompt1, reply2],
+    workingCursors: [],
+    onlineInstances: [instOnReply],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+  });
+  assert.equal(proj1.agentCursorsByBlock.get("m-1"), undefined);
+  assert.equal(proj1.agentCursorsByBlock.get("m-2")?.length, 1);
+
+  // Case 2: New follow-up prompt m-3 arrives after m-2 (activeMessageId = m-3 > m-2).
+  const instOnFollowup = {
+    ...makeOnlineInstance("inst-1", "antigravity:1"),
+    status: "busy",
+    runtimeState: { status: "running", activeMessageId: "m-3" },
+  };
+  const proj2 = projectChannelAttention({
+    foldedRows: [prompt1, reply2, followup3],
+    workingCursors: [],
+    onlineInstances: [instOnFollowup],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+  });
+  assert.equal(proj2.agentCursorsByBlock.get("m-2"), undefined);
+  assert.equal(proj2.agentCursorsByBlock.get("m-3")?.length, 1);
+});

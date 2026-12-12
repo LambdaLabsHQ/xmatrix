@@ -1,4 +1,4 @@
-import { workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
+import { cursorInkSpanBounds, workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
 import { isPlainRecord } from "./plain-record.js";
 import type { AgentRuntimeWaiting } from "./authority.js";
 
@@ -345,4 +345,55 @@ export function workingPresenceFromLiveFrame(
     ...(boundedObject ? { object: boundedObject } : {}),
     ...(waitingOn ? { waitingOn } : {}),
   };
+}
+
+/**
+ * Computes UTF-16 surrogate-pair-safe common prefix and suffix lengths between
+ * `before` and `after` in O(n) time.
+ */
+export function commonAffixLengths(
+  before: string,
+  after: string,
+): { readonly prefix: number; readonly suffix: number } {
+  const minLen = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  if (prefix > 0 && prefix < after.length) {
+    const code = after.charCodeAt(prefix);
+    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
+  }
+
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  if (suffix > 0 && after.length - suffix < after.length) {
+    const code = after.charCodeAt(after.length - suffix);
+    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
+  }
+  return { prefix, suffix };
+}
+
+/**
+ * Derives the exact character offset where an in-place edit finished modifying
+ * `nextBody` relative to `previousBody`, backed by Z3-proved `cursorInkSpanBounds`.
+ * Returns a collapsed caret (`charOffset === charEnd`) at the changed span's end
+ * (or at `nextBody.length` when creating / identical / appending at the tail).
+ */
+export function computeEditCursorSpan(
+  previousBody: string | undefined,
+  nextBody: string,
+): { readonly charOffset: number; readonly charEnd: number } {
+  if (!previousBody || previousBody === nextBody) {
+    return { charOffset: nextBody.length, charEnd: nextBody.length };
+  }
+  const { prefix, suffix } = commonAffixLengths(previousBody, nextBody);
+  const { end } = cursorInkSpanBounds(nextBody.length, prefix, suffix);
+  return { charOffset: end, charEnd: end };
 }

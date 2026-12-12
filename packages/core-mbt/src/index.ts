@@ -88,6 +88,40 @@ export const attentionShouldKeepChannelPresence = (verb: string, isAgent: boolea
 export const attentionIsPresenceAlive = (isUser: boolean, now: number, since: number, ttlMs: number): boolean =>
   mbt.attention_is_presence_alive(isUser, i64(now), i64(since), i64(ttlMs));
 
+const CHAR_SPAN_MODES = ["clear", "use_input", "preserve_prev"] as const;
+export type AttentionCharSpanMode = (typeof CHAR_SPAN_MODES)[number];
+
+export const attentionResolveCharSpanMode = (i: {
+  readonly hasInputOffset: boolean;
+  readonly sameResolvedBlock: boolean;
+  readonly nextVerb: string;
+}): AttentionCharSpanMode =>
+  CHAR_SPAN_MODES[mbt.attention_resolve_char_span_mode(
+    i.hasInputOffset,
+    i.sameResolvedBlock,
+    attentionVerbCode(i.nextVerb),
+  )] ?? "clear";
+
+const LIVE_FRAME_TARGET_MODES = ["use_explicit", "keep_attention_anchor", "infer_anchor_or_fallback"] as const;
+export type AttentionLiveFrameTargetMode = (typeof LIVE_FRAME_TARGET_MODES)[number];
+
+export const attentionLiveFrameTargetMode = (i: {
+  readonly hasStructuralTarget: boolean;
+  readonly hasWorkingPresenceBlock: boolean;
+  readonly hasAttentionAnchor: boolean;
+  readonly wpMatchesWorkBlock: boolean;
+  readonly wpMatchesActiveTrigger: boolean;
+  readonly isWritingFrame: boolean;
+}): AttentionLiveFrameTargetMode =>
+  LIVE_FRAME_TARGET_MODES[mbt.attention_live_frame_target_mode(
+    i.hasStructuralTarget,
+    i.hasWorkingPresenceBlock,
+    i.hasAttentionAnchor,
+    i.wpMatchesWorkBlock,
+    i.wpMatchesActiveTrigger,
+    i.isWritingFrame,
+  )] ?? "infer_anchor_or_fallback";
+
 // --- 2. Quota cache invalidation & handoff precheck algebra ---
 
 const REFUSAL_CODES = [
@@ -358,6 +392,24 @@ export const cursorAgentPlacementSlot = (i: {
     i.hasResolvedHostBlock,
     i.isUnloadedOlderBlock,
     i.hasLastHostBlock,
+  )] ?? "none";
+
+const CURSOR_FALLBACK_BLOCK_CHOICES = ["none", "last_authored", "active_message", "last_host"] as const;
+export type CursorFallbackBlockChoice = (typeof CURSOR_FALLBACK_BLOCK_CHOICES)[number];
+
+export const cursorFallbackBlockChoice = (i: {
+  readonly hasLastAuthored: boolean;
+  readonly lastAuthoredIdx: number;
+  readonly hasActiveMsg: boolean;
+  readonly activeMsgIdx: number;
+  readonly hasLastHost: boolean;
+}): CursorFallbackBlockChoice =>
+  CURSOR_FALLBACK_BLOCK_CHOICES[mbt.cursor_fallback_block_choice(
+    i.hasLastAuthored,
+    nat(i.lastAuthoredIdx),
+    i.hasActiveMsg,
+    nat(i.activeMsgIdx),
+    i.hasLastHost,
   )] ?? "none";
 
 // --- 9. Agent routing quota headroom & clock skew ---

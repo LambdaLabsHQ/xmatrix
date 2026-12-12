@@ -57,6 +57,7 @@ import {
   channelMessageResult,
   inferAgentRunWorkBlockId,
   scheduleChannelLiveDelivery,
+  committedEditCursorSpan,
   committedEditPostCommit,
   committedLiveRouting,
   committedWorkTarget,
@@ -566,7 +567,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           } else c.executionCtx.waitUntil(postCommit.catch(() => undefined));
         }
         if (authUser.agentRun) {
-          recordChannelBlockAttention(c, authUser.agentRun, channelId, messageId, "writing");
+          const writtenLen = (message.body ?? "").length;
+          recordChannelBlockAttention(c, authUser.agentRun, channelId, messageId, "writing", {
+            charOffset: writtenLen,
+            charEnd: writtenLen,
+          });
         }
         return c.json({
           message: {
@@ -774,7 +779,14 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (editPostCommit) {
       await scheduleBestEffortPostCommit(c, dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit }));
     }
-    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
+    const committedBody = typeof result.payload.body === "string"
+      ? result.payload.body
+      : typeof body.body === "string"
+        ? body.body.trim()
+        : "";
+    const editSpan = committedEditCursorSpan(result.payload)
+      ?? { charOffset: committedBody.length, charEnd: committedBody.length };
+    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing", editSpan);
     return mutationMessageResponse(c, mutation, result.payload, {
       ...(result.payload.from ? { from: result.payload.from } : {}),
       ...(typeof result.payload.entityVersion === "number" ? { entityVersion: result.payload.entityVersion } : {}),
@@ -786,11 +798,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
       ...(Array.isArray(result.payload.settledRecoveryOpIds)
         ? { settledRecoveryOpIds: result.payload.settledRecoveryOpIds } : {}),
-      body: typeof result.payload.body === "string"
-        ? result.payload.body
-        : typeof body.body === "string"
-          ? body.body.trim()
-          : "",
+      body: committedBody,
       sentAt: typeof result.payload.sentAt === "string" ? result.payload.sentAt : result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });

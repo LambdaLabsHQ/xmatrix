@@ -329,3 +329,93 @@ pub fn attention_is_presence_alive(
     now - since < ttl_ms
   }
 }
+
+///|
+/// Intra-block character span resolution policy for `reduceAgentLocus`:
+///   0 = clear (drop charOffset/charEnd -> render at block tail)
+///   1 = use_input (use explicitly supplied charOffset/charEnd)
+///   2 = preserve_prev (keep prev charOffset/charEnd on the same resolved block)
+///
+/// Law:
+/// - Explicit input offset always wins (`1`).
+/// - Without an explicit input offset, moving to a different block clears (`0`).
+/// - On the same resolved block, an offset-less write/edit (`verb == 4 || verb == 5`)
+///   clears stale prior offsets (`0`) so appending at the bottom never stays pinned
+///   to an older upper offset; non-write phases (`idle`, `reading`, `thinking`,
+///   `tool`, `waiting`) preserve the last known offset (`2`).
+#export_name("attention_resolve_char_span_mode")
+pub fn attention_resolve_char_span_mode(
+  has_input_offset : Bool,
+  same_resolved_block : Bool,
+  next_verb : Int,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => if has_input_offset {
+    res == 1
+  } else if !same_resolved_block || next_verb == 4 || next_verb == 5 {
+    res == 0
+  } else {
+    res == 2
+  },
+} {
+  if has_input_offset {
+    1
+  } else if !same_resolved_block || next_verb == 4 || next_verb == 5 {
+    0
+  } else {
+    2
+  }
+}
+
+///|
+/// Monotonic live-frame block target selection for Hub `live-output-watches`:
+///   0 = use_explicit (honor the frame's explicit target block)
+///   1 = keep_attention_anchor (ignore ephemeral work/trigger fallback and keep existing Channel trace)
+///   2 = infer_anchor_or_fallback (no explicit target; infer from attention anchor -> activeMessageId)
+///
+/// Law:
+/// - Concrete structural targets (`editMessageId`, `replyMessageId`, `anchorMessageId`)
+///   always win (`0`).
+/// - When a frame only carries `workingPresence.blockId`:
+///   - If an attention anchor already exists in this Channel AND the candidate equals
+///     either an ephemeral `workMessageId` OR (during a non-writing frame) the triggering
+///     `activeMessageId`, keep the existing attention anchor (`1`) so thinking/tool frames
+///     never regress the cursor back up to the triggering prompt.
+///   - Otherwise honor `workingPresence.blockId` (`0`).
+/// - Otherwise infer from attention anchor or fallback (`2`).
+#export_name("attention_live_frame_target_mode")
+pub fn attention_live_frame_target_mode(
+  has_structural_target : Bool,
+  has_working_presence_block : Bool,
+  has_attention_anchor : Bool,
+  wp_matches_work_block : Bool,
+  wp_matches_active_trigger : Bool,
+  is_writing_frame : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => if has_structural_target {
+    res == 0
+  } else if has_working_presence_block {
+    if (has_attention_anchor && wp_matches_work_block) ||
+      (has_attention_anchor && !is_writing_frame && wp_matches_active_trigger) {
+      res == 1
+    } else {
+      res == 0
+    }
+  } else {
+    res == 2
+  },
+} {
+  if has_structural_target {
+    0
+  } else if has_working_presence_block {
+    if (has_attention_anchor && wp_matches_work_block) ||
+      (has_attention_anchor && !is_writing_frame && wp_matches_active_trigger) {
+      1
+    } else {
+      0
+    }
+  } else {
+    2
+  }
+}

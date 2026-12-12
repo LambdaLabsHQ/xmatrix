@@ -11,6 +11,7 @@ import {
 } from "@xmatrix/protocol/connections/agent-instance";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
+  computeEditCursorSpan,
   crossChannelReplyRelay,
   inferClientReleaseChannel,
   isLiveAgentStatus,
@@ -576,10 +577,14 @@ export class AgentInstanceRuntimeTransport {
             // Decouple diff push / wake from Trace = Attention: only an explicit
             // operational `@` addressing this Instance pulls its cursor here.
             if (explicitlyAddressed) {
+              const editSpan = typeof input.previousBody === "string" && input.previousBody !== message.body
+                ? computeEditCursorSpan(input.previousBody, message.body)
+                : undefined;
               options?.onAttentionDelivery?.({
                 instanceId: session.run.instanceId,
                 ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
                 blockId: message.messageId,
+                ...(editSpan ? { charOffset: editSpan.charOffset, charEnd: editSpan.charEnd } : {}),
                 source: "work_delivery",
               });
             }
@@ -1456,6 +1461,8 @@ type AgentAttentionDeliveryEvent = {
   instanceId: string;
   actorName?: string;
   blockId: string;
+  charOffset?: number;
+  charEnd?: number;
   source: "work_delivery";
 };
 

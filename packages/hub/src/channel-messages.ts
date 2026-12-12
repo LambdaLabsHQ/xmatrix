@@ -3,6 +3,7 @@ import {
   addressesInstance,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_ACTIVITY_PROVENANCE,
+  computeEditCursorSpan,
   diffBirthplaceSummonDelta,
   existingInstanceMentionScanner,
   filterOperationalMentions,
@@ -439,6 +440,14 @@ export function committedEditPostCommit(receipt: Record<string, unknown>): Commi
   return committedEditPostCommits.get(receipt);
 }
 
+const committedEditCursorSpans = new WeakMap<object, { readonly charOffset: number; readonly charEnd: number }>();
+
+export function committedEditCursorSpan(
+  receipt: Record<string, unknown>,
+): { readonly charOffset: number; readonly charEnd: number } | undefined {
+  return committedEditCursorSpans.get(receipt);
+}
+
 /**
  * Decides which resting (sleeping/interrupted) Agent Instances should wake on a
  * Human's explicit pause-to-commit edit (`notifyAgents: true`), mirroring the
@@ -658,6 +667,13 @@ export async function channelMessageCommand(
           typeof routed.error.detail === "string" ? routed.error.detail : undefined,
         );
       }
+      const nextBody = typeof routed.receipt.body === "string" ? routed.receipt.body : input.body;
+      const routedPrevBody = typeof input.diffPreviousBody === "string"
+        ? input.diffPreviousBody
+        : typeof input.baseBody === "string"
+          ? input.baseBody
+          : undefined;
+      committedEditCursorSpans.set(routed.receipt, computeEditCursorSpan(routedPrevBody, nextBody));
       return routed.receipt;
     }
   }
@@ -889,8 +905,10 @@ export async function channelMessageCommand(
         );
       }
       if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
+      const editCursorSpan = computeEditCursorSpan(prevBody, editedBody);
       if (input.notifyAgents === true) {
         const editReceipt = { ...receipt, body: editedBody, wokenInstanceIds };
+        committedEditCursorSpans.set(editReceipt, editCursorSpan);
         if (actorUserId && typeof edited.messageId === "string") {
           committedEditPostCommits.set(editReceipt, {
             channelId,
@@ -906,7 +924,9 @@ export async function channelMessageCommand(
         }
         return editReceipt;
       }
-      return { ...receipt, body: editedBody };
+      const editReceipt = { ...receipt, body: editedBody };
+      committedEditCursorSpans.set(editReceipt, editCursorSpan);
+      return editReceipt;
     }
     if (family === "delete-message" || family === "recall-message") {
       if (!tombstoneMessage || typeof tombstoneMessage !== "object" || Array.isArray(tombstoneMessage)) {
