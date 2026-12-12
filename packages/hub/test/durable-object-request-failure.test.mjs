@@ -17,6 +17,16 @@ function appReportingFailures(t) {
   return { envelopes, warned, app };
 }
 
+async function assertServiceRestarting503(response) {
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "1");
+  assert.deepEqual(await response.json(), {
+    error: "xMatrix is restarting; try again",
+    code: "service_restarting",
+    retryable: true,
+  });
+}
+
 // HUB-BT: a Hub deploy that resets a Durable Object mid-call is expected
 // (same fence as HUB-A0 for the minute cron). Clients still get retryable 503
 // service_restarting; Sentry must not open an issue for the deploy text alone.
@@ -25,14 +35,7 @@ test("a Durable Object reset because its code was updated warns without opening 
   app.get("/ws/machine-daemons", () => {
     throw new Error("Durable Object reset because its code was updated.");
   });
-  const response = await app.request("/ws/machine-daemons");
-  assert.equal(response.status, 503);
-  assert.equal(response.headers.get("retry-after"), "1");
-  assert.deepEqual(await response.json(), {
-    error: "xMatrix is restarting; try again",
-    code: "service_restarting",
-    retryable: true,
-  });
+  await assertServiceRestarting503(await app.request("/ws/machine-daemons"));
   await sendErrorReports();
   assert.equal(exceptionEvents(envelopes).length, 0);
   assert.equal(warned.mock.calls[0]?.arguments[0], "Durable Object reset because its code was updated");
@@ -309,14 +312,7 @@ test("Durable Object storage reset without flags answers retryable 503 service_r
   app.post("/api/channels/:channelId/messages", () => {
     throw storageReset;
   });
-  const response = await app.request("/api/channels/chan-ef/messages", { method: "POST", body: "{}" });
-  assert.equal(response.status, 503);
-  assert.equal(response.headers.get("retry-after"), "1");
-  assert.deepEqual(await response.json(), {
-    error: "xMatrix is restarting; try again",
-    code: "service_restarting",
-    retryable: true,
-  });
+  await assertServiceRestarting503(await app.request("/api/channels/chan-ef/messages", { method: "POST", body: "{}" }));
   await sendErrorReports();
   const events = exceptionEvents(envelopes);
   assert.equal(events.length, 1);
