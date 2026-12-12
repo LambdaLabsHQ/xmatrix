@@ -52,15 +52,23 @@ test("rendered escapes and entities do not acquire another occurrence's invocati
   assert.equal(literalMentionSourceOffsets("different", address), undefined);
 });
 
-test("autolinks inside JSON exclude only their source while preserving real mentions", () => {
-  const url = "https://example.test/a(@Beta:2)";
-  const body = `😀\r\n@Alpha:1 inspect {"urls":["${url}","${url}"]}\r\n@Gamma:3`;
-  const candidates = [...body.matchAll(existingInstanceMentionScanner())].map(match => ({
+function existingMentionCandidates(body) {
+  return [...body.matchAll(existingInstanceMentionScanner())].map(match => ({
     start: match.index + match[0].length - match[1].length - 1,
     end: match.index + match[0].length,
   }));
-  assert.deepEqual(filterOperationalMentions(body, candidates).map(({ start, end }) => body.slice(start, end)),
-    ["@Alpha:1", "@Gamma:3"]);
+}
+
+function operationalExistingMentions(body) {
+  return filterOperationalMentions(body, existingMentionCandidates(body))
+    .map(({ start, end }) => body.slice(start, end));
+}
+
+test("autolinks inside JSON exclude only their source while preserving real mentions", () => {
+  const url = "https://example.test/a(@Beta:2)";
+  const body = `😀\r\n@Alpha:1 inspect {"urls":["${url}","${url}"]}\r\n@Gamma:3`;
+  const candidates = existingMentionCandidates(body);
+  assert.deepEqual(operationalExistingMentions(body), ["@Alpha:1", "@Gamma:3"]);
   assert.equal(candidates.length, 4, "both URL occurrences also look like addresses before context filtering");
 });
 
@@ -89,4 +97,31 @@ test("a decoded autolink cannot borrow an identical literal URL's source", () =>
     const body = `[https://example.test/&#x61;/(${invocation}) ${copy}]`;
     assert.equal(hasOperationalAgentInvocation(body), false, body);
   }
+});
+
+test("indented multiline JSON with email or URL autolinks preserves operational mentions outside the links", () => {
+  for (const nl of ["\n", "\r\n"]) {
+    const body = [
+      `@Alpha:1 inspect`,
+      `{`,
+      `  "owners": [`,
+      `    "yimingdz@gmail.com",`,
+      `    "hello@xmatrix.sh"`,
+      `  ],`,
+      `  "urls": [`,
+      `    "https://example.test/a(@Beta:2)"`,
+      `  ]`,
+      `}`,
+      `@Gamma:3`,
+    ].join(nl);
+    assert.deepEqual(operationalExistingMentions(body), ["@Alpha:1", "@Gamma:3"], `line ending ${JSON.stringify(nl)}`);
+  }
+});
+
+test("CJK autolink splitting rebases link positions instead of shadowing earlier mentions", () => {
+  const body = "@Alpha:1 看 https://example.test/a(@Beta:2)，然后看 https://example.test/b，联系 @Gamma:3";
+  assert.deepEqual(operationalExistingMentions(body), ["@Alpha:1", "@Gamma:3"]);
+  // An unpositioned autolink with CJK punctuation inside JSON must not fabricate offset-0 ranges.
+  const jsonBody = '@Alpha:1 {"url":"https://example.test/a，中文"}';
+  assert.equal(isOperationalMentionStart(0, nonOperationalMentionRanges(jsonBody)), true);
 });

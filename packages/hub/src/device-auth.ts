@@ -3,6 +3,7 @@ import {
   deviceApproveGateStatus,
   deviceWaitingRequestStatus,
   setupIntentAttachStatus,
+  trimTrailingChar,
 } from "@xmatrix/core-mbt";
 import { ControlError } from "@xmatrix/db";
 import { deriveHumanConnectionUrl, type AuthUser } from "@xmatrix/protocol";
@@ -920,7 +921,7 @@ export class DeviceAuthBroker extends DurableObject<Env> {
 
 
 function hubOrigin(input: string, configuredHubUrl?: string): string {
-  const configured = configuredHubUrl?.trim().replace(/\/+$/u, "");
+  const configured = configuredHubUrl ? trimTrailingChar(configuredHubUrl.trim(), "/") : "";
   if (configured) return configured;
   const url = new URL(input);
   return `${url.protocol}//${url.host}`;
