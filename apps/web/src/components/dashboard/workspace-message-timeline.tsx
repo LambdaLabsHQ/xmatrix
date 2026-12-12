@@ -36,7 +36,7 @@ import {
   type SerializedAgentStop,
   type SerializedSpace,
 } from "@xmatrix/protocol";
-import { ChevronUp, ImagePlus, Loader2 } from "lucide-react";
+import { ImagePlus } from "lucide-react";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openBrowserFileInput,openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { errorFromResponse,xmatrixRawResponse } from "@/lib/query/api-client";
@@ -112,7 +112,7 @@ messageAttachmentMediaStoreFor
 } from "./message-attachment-media-store";
 import { collectOpenRedexes,resolveDocumentOpeningAnchor } from "./live-redex-index";
 import {
-EmptyConversation,MessageTimelineSkeleton,TimelineHeightProbe
+EmptyConversation,MessageTimelineSkeleton,OlderMessagesSkeleton,TimelineHeightProbe
 } from "./message-row-chrome";
 import { useMessagePageEdits } from "./page-edit-cards";
 import { FlowActiveMemoryCursorWindows,FlowTimelineMemoryHeader,useTimelineMemoryEmbeds } from "./flow-linked-memory";
@@ -185,6 +185,7 @@ TimelineRowSlot,
 type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { beginTimelineSendRise,isJustSentRow,playSentRowEntrance } from "./timeline-send-rise";
 import {
 collectVisibleRowScopes,
@@ -243,6 +244,30 @@ interface OpeningRowMeasure {
 }
 
 
+
+function OlderMessagesSkeletonSlot({
+  visible,
+  compactLayout,
+  inPageMargin,
+  hostRef,
+  onLayoutCommit,
+}: {
+  visible: boolean;
+  compactLayout: boolean;
+  inPageMargin: boolean;
+  hostRef: React.RefObject<HTMLDivElement | null>;
+  onLayoutCommit: (visible: boolean) => void;
+}) {
+  useLayoutEffect(() => {
+    onLayoutCommit(visible);
+  }, [onLayoutCommit, visible]);
+  if (!visible) return null;
+  return (
+    <div ref={hostRef}>
+      <OlderMessagesSkeleton compactLayout={compactLayout} inPageMargin={inPageMargin} />
+    </div>
+  );
+}
 
 const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVirtuosoContext> = {
   Header: ({ context }) => context.header,
@@ -737,6 +762,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     itemIds: string[];
     itemMemberKeys?: string[][];
   }>({ itemIds: [] });
+  const previousOlderSkeletonRef = useRef<{ channelId?: string; visible: boolean }>({ visible: false });
+  const olderSkeletonHostRef = useRef<HTMLDivElement | null>(null);
+  const [iosOlderSkeletonChannelId, setIosOlderSkeletonChannelId] = useState<string | null>(null);
   const prependSettlingRef = useRef(false);
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
@@ -1269,6 +1297,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     jumpScrollTargetRef.current = null;
     jumpStartRef.current = null;
     arrivalsRef.current = { at: new Map() };
+    previousOlderSkeletonRef.current = { channelId: channel?.id, visible: false };
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
     return () => {
@@ -1446,17 +1475,65 @@ export const MessageTimeline = memo(function MessageTimeline({
     autoFillBottomPinRef.current &&
     !timelineUserGestureRef.current &&
     wasNearBottomRef.current;
-  if (
+  useEffect(() => {
+    if (!SCROLLING_MOVES_NO_ROWS || !hasOlderMessages || !olderLoading || opening || !channel?.id || !timelineScrollRoot) {
+      setIosOlderSkeletonChannelId(null);
+      return;
+    }
+    const controller = new AbortController();
+    const channelId = channel.id;
+    void timelineScrollRest(timelineScrollRoot, controller.signal).then(() => {
+      if (!controller.signal.aborted) setIosOlderSkeletonChannelId(channelId);
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [channel?.id, hasOlderMessages, olderLoading, opening, timelineScrollRoot]);
+  const wasShowingOlderSkeleton =
+    previousOlderSkeletonRef.current.channelId === channel?.id &&
+    previousOlderSkeletonRef.current.visible;
+  const canCompensateOlderSkeleton = Boolean(
+    wasShowingOlderSkeleton ||
+    (timelineScrollRoot && timelineScrollRoot.scrollHeight >= timelineScrollRoot.clientHeight),
+  );
+  const showOlderSkeleton = Boolean(
+    hasOlderMessages &&
+    olderLoading &&
+    !opening &&
     !autoFillBottomPin &&
-    (prependedCount > 0 || (nonTailStructureChanged && !opening && (!wasNearBottomRef.current || timelineUserGestureRef.current)))
-  ) {
+    canCompensateOlderSkeleton &&
+    (!SCROLLING_MOVES_NO_ROWS || iosOlderSkeletonChannelId === channel?.id),
+  );
+  const olderSkeletonChanged =
+    previousOlderSkeletonRef.current.channelId === channel?.id &&
+    previousOlderSkeletonRef.current.visible !== showOlderSkeleton;
+  const willPrependAnchor =
+    !autoFillBottomPin &&
+    (prependedCount > 0 || (nonTailStructureChanged && !opening && (!wasNearBottomRef.current || timelineUserGestureRef.current)));
+  const unmountingOlderSkeletonHeightPx =
+    olderSkeletonChanged && !showOlderSkeleton
+      ? (olderSkeletonHostRef.current?.getBoundingClientRect().height ?? 0)
+      : 0;
+  if (willPrependAnchor) {
     readingAnchor.snapshot(rows);
+  } else if (olderSkeletonChanged && !opening && !autoFillBottomPin) {
+    readingAnchor.snapshotHeaderShift(showOlderSkeleton);
   }
+  const handleOlderSkeletonLayoutCommit = useStableCallback((visible: boolean) => {
+    const applied = readingAnchor.applyHeaderShift(visible);
+    if (applied !== 0 && timelineScrollRoot) {
+      lastObservedTimelineScrollTopRef.current = timelineScrollRoot.scrollTop;
+    }
+  });
   useLayoutEffect(() => {
     previousTimelineRef.current = {
       channelId: channel?.id,
       itemIds: rows.map((m) => m.id),
       itemMemberKeys: rows.map(timelineRowMemberKeys),
+    };
+    previousOlderSkeletonRef.current = {
+      channelId: channel?.id,
+      visible: showOlderSkeleton,
     };
     const isPrependCommit = prependedCount > 0 || (nonTailStructureChanged && !opening);
     if (prependedCount > 0) {
@@ -1483,25 +1560,28 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
       return;
     }
-    readingAnchor.apply(rows, {
-      resolveRowId: (rowId) => {
-        if (!rowId.startsWith("message:")) return rowId;
-        if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
-        const rawId = rowId.slice("message:".length);
-        const hostRow = rows.find((row) => timelineRowMemberKeys(row).includes(rawId));
-        return (hostRow && messageAnchorId(hostRow)) || rowId;
-      },
-      onMissingAnchor: (rowId, offset) => {
-        const list = timelineVirtuosoRef.current;
-        if (!list || !rowId.startsWith("message:")) return;
-        const rawId = rowId.slice("message:".length);
-        const index = rows.findIndex(
-          (row) => messageAnchorId(row) === rowId || timelineRowMemberKeys(row).includes(rawId),
-        );
-        if (index < 0) return;
-        list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
-      },
-    });
+    if (willPrependAnchor) {
+      readingAnchor.apply(rows, {
+        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx,
+        resolveRowId: (rowId) => {
+          if (!rowId.startsWith("message:")) return rowId;
+          if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
+          const rawId = rowId.slice("message:".length);
+          const hostRow = rows.find((row) => timelineRowMemberKeys(row).includes(rawId));
+          return (hostRow && messageAnchorId(hostRow)) || rowId;
+        },
+        onMissingAnchor: (rowId, offset) => {
+          const list = timelineVirtuosoRef.current;
+          if (!list || !rowId.startsWith("message:")) return;
+          const rawId = rowId.slice("message:".length);
+          const index = rows.findIndex(
+            (row) => messageAnchorId(row) === rowId || timelineRowMemberKeys(row).includes(rawId),
+          );
+          if (index < 0) return;
+          list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
+        },
+      });
+    }
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [
     armPrependSettle,
@@ -1515,8 +1595,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     prependedCount,
     readingAnchor,
     rows,
+    showOlderSkeleton,
     timelineFirstItemIndex,
     timelineScrollRoot,
+    unmountingOlderSkeletonHeightPx,
+    willPrependAnchor,
   ]);
 
   const hasTimelineRows = timeline.length > 0;
@@ -1768,35 +1851,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className={cn(!leadingSuppressedTail && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
-      {error && <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">{error}</div>}
-      {hasOlderMessages && (
-        <div
-          data-testid="older-history-loader"
-          className="mb-3 flex min-h-8 items-center gap-3 px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"
-          role={olderLoading ? "status" : undefined}
-          aria-label={olderLoading ? "Loading older messages" : undefined}
-        >
-          <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
-          {olderLoading ? (
-            <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-              <span>Loading earlier messages…</span>
-              <span className="app-content-skeleton-line" data-width="short" aria-hidden="true" />
-            </span>
-          ) : (
+      {error && (
+        <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 flex items-center justify-between gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">
+          <span>{error}</span>
+          {olderLoadFailed && hasOlderMessages && (
             <button
               type="button"
               onClick={() => {
                 timelineUserGestureRef.current = true;
                 stableOnNearTop();
               }}
-              className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/80 px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/60 hover:text-foreground"
+              className="shrink-0 rounded px-2 py-0.5 text-xs font-medium underline-offset-2 hover:underline"
             >
-              <ChevronUp className="size-3.5" aria-hidden="true" />
-              <span>Earlier messages</span>
+              Retry
             </button>
           )}
-          <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
         </div>
       )}
       {threadRootMessage && threadRootChannel && (
@@ -1817,8 +1886,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         canWriteFlow={isJoined}
       />
       </div>
+      <OlderMessagesSkeletonSlot
+        visible={showOlderSkeleton}
+        compactLayout={compactLayout}
+        inPageMargin={inPageMargin}
+        hostRef={olderSkeletonHostRef}
+        onLayoutCommit={handleOlderSkeletonLayoutCommit}
+      />
     </div>
-  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
+  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
 
   const handleCursorFlagClick = useStableCallback(
     (

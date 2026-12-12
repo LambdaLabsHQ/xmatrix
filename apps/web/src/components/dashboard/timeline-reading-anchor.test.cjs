@@ -845,3 +845,69 @@ test("prepend anchor suppresses duplicate negative shrink echoes even during upw
   assert.equal(view.scrollTop(), 4_840);
   assert.equal(view.textTop(), 140);
 });
+
+test("header-only older skeleton mount and unmount synchronously hold viewport textTop at 0px without polluting echo budget", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(400);
+  view.anchor.setReadingMode(true);
+  assert.equal(view.scrollTop(), 400);
+  assert.equal(view.textTop(), 100);
+
+  // Older skeleton (+210px) mounts above loaded messages while reading.
+  view.anchor.snapshotHeaderShift(true);
+  view.growAbove(210);
+  const mountedDelta = view.anchor.applyHeaderShift(true);
+  assert.equal(mountedDelta, 210);
+  assert.equal(view.scrollTop(), 610);
+  assert.equal(view.textTop(), 100);
+
+  // Subsequent ResizeObserver + queued scroll event must be pure no-ops.
+  view.resize();
+  view.scrollBy(0);
+  assert.equal(view.scrollTop(), 610);
+  assert.equal(view.textTop(), 100);
+
+  // Genuine Virtuoso compensation later must NOT be swallowed by a stale header echo.
+  view.growAbove(150);
+  view.virtuosoScrollBy(150);
+  assert.equal(view.scrollTop(), 760);
+  assert.equal(view.textTop(), 100);
+
+  // Older skeleton (-210px) unmounts without a prepend (e.g. error or empty page).
+  view.anchor.snapshotHeaderShift(false);
+  view.growAbove(-210);
+  const unmountedDelta = view.anchor.applyHeaderShift(false);
+  assert.equal(unmountedDelta, -210);
+  assert.equal(view.scrollTop(), 550);
+  assert.equal(view.textTop(), 100);
+
+  view.resize();
+  view.scrollBy(0);
+  assert.equal(view.scrollTop(), 550);
+  assert.equal(view.textTop(), 100);
+});
+
+test("prepend anchor carries unmounting older skeleton shrink into echo budget and suppresses delayed Virtuoso scrollBy even while wheeling up", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  // User scrolled up to view the 210px older skeleton sitting directly above the first loaded message.
+  view.growAbove(110);
+  assert.equal(view.scrollTop(), 0);
+  assert.equal(view.textTop(), 210);
+
+  const key = {};
+  view.anchor.snapshot(key);
+  // Prepend commit: skeleton unmounts (-210px) while older messages (+3000px) prepend (net +2790px).
+  view.growAbove(2_790);
+  view.anchor.apply(key, { expectedHeaderShrinkPx: 210 });
+  // Reader is actively wheeling up right as the page lands.
+  view.scrollBy(0, { input: true, deltaY: -40, emit: false });
+  view.resize();
+  assert.equal(view.scrollTop(), 2_790);
+  assert.equal(view.textTop(), 210);
+
+  // Virtuoso's delayed prepend scrollBy equals the full item height (+3000px),
+  // which exceeds net applied (+2790px) by the 210px unmounted skeleton.
+  view.virtuosoScrollBy(3_000);
+  assert.equal(view.scrollTop(), 2_790);
+  assert.equal(view.textTop(), 210);
+});
