@@ -20,6 +20,10 @@ Repeated startup and turn failures for the same Agent now show a count on one ca
 
 Web now shows the first screen around the selected block while the virtual list measures its rows. The shell leaves that position to the list, so it no longer scrolls to the end on the way there. Ordinary openings still show the latest messages. The browser regression in `channel-open-first-frame.spec.ts` checks the question's visibility and position on every painted frame. Recovery is a CI-validated Web beta reverting this change.
 
+## Unreleased: remove missed deletions when reopening a Flow
+
+Web now replaces a cached conversation window when the Hub returns a newer content revision on focus, including the HTTP fallback for an incomplete socket page. Remaining messages stay visible throughout the refresh. Appends after the page's sequence watermark survive the replacement. The browser regression in `channel-open-first-frame.spec.ts` covers the same head sequence before and after a deletion. Recovery is a CI-validated Web beta reverting this change.
+
 ## Unreleased: remove synthetic Summary card from New flow right-hand details rail
 
 Removes the placeholder `Summary` card ("Open flow · everyone in the Space can see it. / Durable decisions automatically crystallize into Memory.") from `DraftFlowDetailsDrawer` in `apps/web/src/components/dashboard/document-block-controls.tsx` (and its unused `mode` prop from `apps/web/src/components/dashboard/workspace-shell-view.tsx`). A brand-new Flow draft now renders only `Collaborators` in the docked right-hand rail, matching a freshly created Flow's `ChannelDetails` (which hides `Summary` until a real summary exists) while keeping `xl+` paper column alignment steady across pause auto-commit. Covered by `apps/web/e2e/new-conversation.spec.ts`. Web only. Recovery is a CI-validated beta reverting this PR.
