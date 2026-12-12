@@ -67,7 +67,7 @@ test("catalog query variants parse after their SQL fragments are assembled", asy
     if (query.name.startsWith("channel_catalog_resolve_")) return [{
       principal_authorized: true, resolved_rows: [],
     }];
-    if (query.name === "channel_catalog_attention_v2") return [{
+    if (query.name === "channel_catalog_attention_v3") return [{
       principal_authorized: true, attention_rows: [],
     }];
     if (query.name === "space_placement_resolve_v1") return [activePlacementRow("space", { planClass: "test" })];
@@ -100,7 +100,7 @@ test("catalog query variants parse after their SQL fragments are assembled", asy
   assert.ok([...checked].some((name) => name.startsWith("channel_catalog_page_")));
   assert.ok([...checked].some((name) => name.startsWith("channel_catalog_counts_")));
   assert.ok([...checked].some((name) => name.startsWith("channel_catalog_resolve_")));
-  assert.ok(checked.has("channel_catalog_attention_v2"));
+  assert.ok(checked.has("channel_catalog_attention_v3"));
   assert.ok(checked.has("channel_list_v13"));
 });
 

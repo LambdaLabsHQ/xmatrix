@@ -464,20 +464,23 @@ const HEAD_MESSAGE_FIELDS = `
   CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.payload_bundle_base64 ELSE preview_fallback.payload_bundle_base64 END AS head_payload_bundle_base64,
   CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.legacy_body ELSE preview_fallback.legacy_body END AS head_legacy_body,`;
 
-/* The newest message that holds the principal's attention rides the row too,
-   read by its sequence on the timeline index, only for a row that has one. */
+/* The newest message that holds the principal's attention rides the row too. */
 const WAITING_MESSAGE_FIELDS = `
   waiting.message_id AS waiting_message_id,waiting.sent_at AS waiting_sent_at,
   waiting.author_kind AS waiting_author_kind,waiting.author_id AS waiting_author_id,
   waiting.recalled_at AS waiting_recalled_at,waiting.preview_json AS waiting_preview_json,
   waiting.payload_bundle_base64 AS waiting_payload_bundle_base64,
   waiting.legacy_body AS waiting_legacy_body,`;
+// Guard inside LATERAL so a missing wait skips the scan entirely. The sequence
+// is unique per Channel, so checking deletion after the lookup preserves the
+// result and keeps the partial position index out of this timeline probe.
 const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
-  SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+  SELECT ${HEAD_MESSAGE_COLUMNS},message.deleted_at FROM data.messages message
+  WHERE attention.last_attention_sequence IS NOT NULL
+    AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
     AND message.timeline_sequence=attention.last_attention_sequence
-    AND message.deleted_at IS NULL LIMIT 1
-) waiting ON attention.last_attention_sequence IS NOT NULL`;
+  LIMIT 1
+) waiting ON waiting.deleted_at IS NULL`;
 
 const CATALOG_SUBJECT_ID_PARAM_SQL = "$3::text||':'||$2::text";
 
@@ -743,7 +746,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v24`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v25`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -907,7 +910,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.attention", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogAttentionEnvelope>({
-        name: "channel_catalog_attention_v2",
+        name: "channel_catalog_attention_v3",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
           ), ${PRINCIPAL_CONTEXT_CTE}, ${RESOLVE_AUTHORIZED_CHANNELS_CTE},
@@ -977,21 +980,18 @@ export class PostgresChannelCatalogRepository {
       requestId, "channel-catalog.resolve", spaceId, async (transaction, placement) => {
       activePlacement = placement;
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v23",
+        name: "channel_catalog_resolve_v24",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
               $6::text[] AS route_range_uppers,$7::text AS requested_route_token
           ), ${PRINCIPAL_CONTEXT_CTE}, ${RESOLVE_AUTHORIZED_CHANNELS_CTE},
-          requested_targets AS MATERIALIZED (
-            SELECT requested.channel_id AS requested_channel_id,NULL::text AS requested_route_token,
-              channel.channel_id
+          requested_ids AS (
+            SELECT requested.channel_id AS requested_channel_id,NULL::text AS requested_route_token
             FROM catalog_input input
             CROSS JOIN UNNEST(input.requested_channel_ids) requested(channel_id)
-            JOIN authorized_channels channel ON channel.channel_id=requested.channel_id
             UNION ALL
-            SELECT channel.channel_id AS requested_channel_id,input.requested_route_token,
-              channel.channel_id
+            SELECT route_target.channel_id,input.requested_route_token
             FROM catalog_input input
             JOIN LATERAL (
               SELECT MIN(candidate.channel_id) AS channel_id
@@ -1004,7 +1004,15 @@ export class PostgresChannelCatalogRepository {
                 AND candidate.channel_id~'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
               HAVING COUNT(DISTINCT candidate.channel_id)=1
             ) route_target ON input.requested_route_token IS NOT NULL
-            JOIN authorized_channels channel ON channel.channel_id=route_target.channel_id
+          ), requested_targets AS MATERIALIZED (
+            -- Bind each selector to one authorized primary-key lookup. Without
+            -- the lateral limit a hash join can read the entire Space.
+            SELECT requested.*,channel.*
+            FROM requested_ids requested
+            CROSS JOIN LATERAL (
+              SELECT * FROM authorized_channels
+              WHERE channel_id=requested.requested_channel_id LIMIT 1
+            ) channel
           ), ${targetAttentionCte("requested_targets")}, resolved AS (
             SELECT channel.channel_id,channel.space_id,
               channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
@@ -1031,10 +1039,8 @@ export class PostgresChannelCatalogRepository {
                 ) ORDER BY member.user_id
               ) ELSE NULL END AS visible_human_ids,
               0 AS sort_group,2147483647 AS pin_rank,
-              requested.requested_channel_id,requested.requested_route_token
-            FROM requested_targets requested
-            JOIN authorized_channels channel ON channel.channel_id=requested.channel_id
-            CROSS JOIN catalog_input input
+              channel.requested_channel_id,channel.requested_route_token
+            FROM requested_targets channel
             LEFT JOIN LATERAL (
               SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
               WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
