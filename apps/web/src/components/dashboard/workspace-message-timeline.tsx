@@ -38,6 +38,7 @@ import {
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import { ImagePlus } from "lucide-react";
+import { isExtensionInlinePopover } from "@/lib/extension-embed";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openBrowserFileInput,openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { errorFromResponse,xmatrixRawResponse } from "@/lib/query/api-client";
@@ -1235,8 +1236,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
+  // Moving an already focused editable from the temporary opening footer
+  // into Virtuoso cancels Chromium's native IME range, even with moveBefore.
+  // Inline selections always open at the tail. Mount its final host directly.
   const skipTailOpening =
-    leadingSuppressedTail
+    (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
+    || leadingSuppressedTail
     || settledEmptyListKeyRef.current === timelineListKey;
   const opening = rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
@@ -3250,7 +3255,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [channel?.id, crdtSessionPool, isRowStreaming, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
-  const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
+  // The inline card already sizes itself to its editor. A desktop refocus
+  // target below that editor would push the quote off the top on scroll-to-end.
+  const showDesktopTailRefocusSpacer = Boolean(
+    desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined && !isExtensionInlinePopover(),
+  );
   const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined);
   const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
   const openOrFocusTailDraft = useStableCallback(() => {
@@ -3598,6 +3607,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <section
                     ref={emptyTailSlotRef}
                     data-tail-empty-slot=""
+                    data-pending-inline-host={loading || tailInList ? "" : undefined}
                     className={cn(
                       (draftChannelMode || hasSuppressedTailBlock)
                         && !tailInList
