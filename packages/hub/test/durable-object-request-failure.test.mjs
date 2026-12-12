@@ -299,3 +299,26 @@ test("socket upgrade platform internal errors without flags answer 503 service_r
   assert.ok(transientLines.includes("Runtime socket fetch: cell=owner · durationMs=4100 · remote=unavailable · reason=internal"), transientLines.join("\n"));
   assert.doesNotMatch(JSON.stringify(events.map(event => event.extra)), /private-/u);
 });
+
+// HUB-EF: Cloudflare's Durable Object storage reset error may cross a stub
+// boundary without a `retryable` property; HTTP callers must still receive
+// retryable 503 service_restarting rather than 500 internal_error.
+test("Durable Object storage reset without flags answers retryable 503 service_restarting (HUB-EF)", async t => {
+  const { envelopes, app } = appReportingFailures(t);
+  const storageReset = new Error("Internal error in Durable Object storage caused object to be reset; reference = 820fpmsmij8t3ind5f2d97s6");
+  app.post("/api/channels/:channelId/messages", () => {
+    throw storageReset;
+  });
+  const response = await app.request("/api/channels/chan-ef/messages", { method: "POST", body: "{}" });
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "1");
+  assert.deepEqual(await response.json(), {
+    error: "xMatrix is restarting; try again",
+    code: "service_restarting",
+    retryable: true,
+  });
+  await sendErrorReports();
+  const events = exceptionEvents(envelopes);
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].fingerprint, ["{{ default }}", "durable-object.unavailable", "POST /api/channels/:channelId/messages"]);
+});
