@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: keep visible Flow replies out of offscreen activity
+
+Web checks recent activity against the viewport after the virtual list mounts new rows. This avoids creating and measuring an unnecessary jump button while the first words appear. Updates outside the viewport keep their jump target, and resizing the list or changing channels clears stale indicators. Recovery is a CI-validated Web beta reverting this change.
+
 ## Unreleased: show the first words of a Flow reply immediately
 
 The CLI sends the first nonblank text of a marked reply without waiting for trace batching or the next stream tick. Hub can process previews alongside activity and presence writes. The block session still accepts each change before publication, and a durable close waits for earlier writes. Remote viewers receive the first words without the cross-cell batch delay. Web paints them at full opacity and continues batching later updates. No wire format changes. Recovery is a CI-validated beta reverting the Hub, Web and CLI change.
