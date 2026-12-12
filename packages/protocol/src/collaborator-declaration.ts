@@ -32,6 +32,7 @@ import {
   launchHarnessParameters,
   machineMentionValue,
   parseAutoLaunchMentions,
+  parseConditionSummon,
   parseLaunchConditions,
   type AutoLaunchTags,
 } from "./agent-auto-mention.js";
@@ -1034,12 +1035,15 @@ function parseSummonSpan(
   body: string,
   summon: { readonly start: number; readonly end: number; readonly text: string },
 ): ParsedSummonSpan {
+  const isCondition = isConditionSummonText(summon.text);
   const headBreak = summon.text.search(/[\s(]/u);
-  const headEnd = summon.start + (headBreak === -1 ? summon.text.length : headBreak);
+  const fallbackHeadEnd = summon.start + (headBreak === -1 ? summon.text.length : headBreak);
+  const headEnd = isCondition
+    ? (parseConditionSummon(body, summon.start)?.conditions[0]?.end ?? fallbackHeadEnd)
+    : fallbackHeadEnd;
   const headText = body.slice(summon.start, headEnd);
-  const isCondition = isConditionSummonText(headText);
-  const isAuto = /^[@＠]auto$/iu.test(headText);
-  const harness = !isCondition && !isAuto ? headText.slice(1) : undefined;
+  const isAuto = /^[@＠]auto\??$/iu.test(headText);
+  const harness = !isCondition && !isAuto ? headText.slice(1).replace(/\?$/u, "") : undefined;
   const parsed = selectionLaunchConditions(body, { start: summon.start, end: headEnd, text: headText });
   return {
     start: summon.start,
@@ -1294,6 +1298,7 @@ const CONDITION_SUMMON_PREFIX_FIELDS: ReadonlySet<string> = new Set([
   "fast",
   "param",
   "goal",
+  "reuse",
 ]);
 
 function isAsciiLetter(code: number): boolean {

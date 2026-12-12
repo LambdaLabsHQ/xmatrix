@@ -66,6 +66,7 @@ export function composerCompletionHandlesKeyDown(input: {
  */
 export type DismissedCompletion =
   | { readonly kind: "summon"; readonly start: number; readonly text: string }
+  | { readonly kind: "summon-passive"; readonly start: number; readonly text: string }
   | { readonly kind: "trigger"; readonly triggerKind: "mention" | "slash" | "reference"; readonly start: number };
 
 export interface CompletionDismissalContext {
@@ -73,6 +74,8 @@ export interface CompletionDismissalContext {
   readonly referenceStart: number | null;
   readonly mentionStart: number | null;
   readonly summonContinuation: { readonly start: number; readonly text: string } | null;
+  /** True only while sitting on the trailing space after a summon with no typed field/value query yet. */
+  readonly passiveSummonContinuation?: boolean;
 }
 
 export function captureDismissedCompletion(context: CompletionDismissalContext): DismissedCompletion | null {
@@ -91,6 +94,21 @@ export function captureDismissedCompletion(context: CompletionDismissalContext):
   return null;
 }
 
+/**
+ * Dismisses only the passive post-summon trailing-space listing (for example
+ * while CJK IME composition opens). Once the user commits a field or value
+ * fragment, active field/value completion is not suppressed.
+ */
+export function capturePassiveSummonDismissal(context: CompletionDismissalContext): DismissedCompletion | null {
+  if (context.slashStart !== null || context.referenceStart !== null) return null;
+  if (!context.passiveSummonContinuation || !context.summonContinuation) return null;
+  return {
+    kind: "summon-passive",
+    start: context.summonContinuation.start,
+    text: context.summonContinuation.text,
+  };
+}
+
 export function isCompletionDismissed(
   dismissed: DismissedCompletion | null,
   context: CompletionDismissalContext,
@@ -100,6 +118,16 @@ export function isCompletionDismissed(
     return Boolean(
       context.slashStart === null
       && context.referenceStart === null
+      && context.summonContinuation
+      && context.summonContinuation.start === dismissed.start
+      && context.summonContinuation.text === dismissed.text,
+    );
+  }
+  if (dismissed.kind === "summon-passive") {
+    return Boolean(
+      context.slashStart === null
+      && context.referenceStart === null
+      && context.passiveSummonContinuation
       && context.summonContinuation
       && context.summonContinuation.start === dismissed.start
       && context.summonContinuation.text === dismissed.text,

@@ -65,12 +65,31 @@ export function launchFieldPrefix(word: string): boolean {
     AUTO_LAUNCH_FIELDS.some(key => key !== "parameters" && key.startsWith(typed));
 }
 
-/** Does a condition row's value (or Agent name) begin with, or have a word beginning with, `typed`? */
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/**
+ * True when `typed` (lowercase) starts `value` (lowercase) at index 0 or at any
+ * word boundary following a non-alphanumeric separator (`-`, `.`, `/`, space).
+ * Matches both single words (`Lap`, `xmat`, `high`) and multi-segment fragments
+ * (`neon-high`, `opus-5`, `6.3`, `owner/xmatrix`) without noisy mid-word hits.
+ */
+function matchesValueAtWordBoundary(value: string, typed: string): boolean {
+  if (!typed) return false;
+  if (value.startsWith(typed)) return true;
+  for (let index = 1; index < value.length; index++) {
+    if (!WORD_CHAR_RE.test(value[index - 1]!) && WORD_CHAR_RE.test(value[index]!) && value.startsWith(typed, index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Does a condition row's value (or Agent name) begin with, or have a word-boundary span beginning with, `typed`? */
 function launchValueMatches(candidate: MentionCandidate, typed: string): boolean {
   const name = candidate.name.replace(/^[@＠]/u, "");
   const separator = name.indexOf(":");
   const value = (separator >= 0 ? name.slice(separator + 1) : name).toLowerCase();
-  return value.startsWith(typed) || value.split(/[^\p{L}\p{N}]+/u).some(word => word && word.startsWith(typed));
+  return matchesValueAtWordBoundary(value, typed);
 }
 
 /**
@@ -113,13 +132,14 @@ export function launchFieldCandidates(candidates: MentionCandidate[], query: str
   if (!query || query.includes(":")) return filterLaunchCandidates(candidates, query);
   const typed = query.toLowerCase();
   const byValue = candidates.filter(candidate => candidate.id !== "launch:auto" && launchValueMatches(candidate, typed));
-  if (!launchFieldPrefix(query)) return byValue;
-  const byPrimaryField = candidates.filter(
-    candidate => candidate.launchField && candidate.launchField !== "parameters" && candidate.launchField.startsWith(typed),
-  );
   const byParamField = candidates.filter(
     candidate => candidate.launchField === "parameters" && launchFieldKeyMatches(candidate, typed),
   );
+  const byPrimaryField = launchFieldPrefix(query)
+    ? candidates.filter(
+        candidate => candidate.launchField && candidate.launchField !== "parameters" && candidate.launchField.startsWith(typed),
+      )
+    : [];
   const ordered: MentionCandidate[] = [];
   const seen = new Set<MentionCandidate>();
   for (const group of [byPrimaryField, byParamField, byValue]) {
@@ -300,10 +320,9 @@ export function summonConditionCandidates(candidates: MentionCandidate[], query:
   const conditions = candidates.filter(candidate => candidate.launchField && candidate.launchField !== "harness");
   const typed = query.toLowerCase();
   const matched = query.includes(":") ? filterLaunchCandidates(conditions, query) : conditions.filter(candidate => {
-    const [field, ...rest] = candidate.name.split(":");
-    const value = rest.join(":").toLowerCase();
-    return field!.startsWith(typed) || value.startsWith(typed) ||
-      value.split(/[^\p{L}\p{N}]+/u).some(word => word.startsWith(typed));
+    const separator = candidate.name.indexOf(":");
+    const value = (separator >= 0 ? candidate.name.slice(separator + 1) : candidate.name).toLowerCase();
+    return launchFieldKeyMatches(candidate, typed) || matchesValueAtWordBoundary(value, typed);
   });
   return matched.map(candidate => ({ ...candidate, name: `@${candidate.name}` }));
 }
@@ -314,7 +333,10 @@ const HORIZONTAL_SPACE_START_RE = /^[\t\p{Zs}]/u;
 export function completeLaunchFragment(body: string, active: ActiveMention, picked: AutoLaunchTags) {
   const prefix = body.slice(0, active.start);
   const hasConditions = Object.keys(picked).length > 0;
-  const summon = summonAtCompletion(prefix, active.start);
+  // A fresh `@` token (even immediately after an earlier summon, e.g. `@auto @Lap`)
+  // opens a new summon instead of merging into the preceding summon.
+  const isFreshMention = /^[@＠]/u.test(body.slice(active.start));
+  const summon = isFreshMention ? undefined : summonAtCompletion(prefix, active.start);
   const suffix = body.slice(active.tokenEnd);
   const hasHorizontalSpace = HORIZONTAL_SPACE_START_RE.test(suffix);
   if (picked.harness) {
