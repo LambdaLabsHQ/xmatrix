@@ -1201,68 +1201,61 @@ fn parse_page_control(rest: &str) -> Option<(MarkedControl, ControlPlacement)> {
         ));
     }
     if let Some(page_id) = action.strip_prefix("comment-resolve:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let mut comment_id = None;
-        let mut reopen = false;
-        for word in words {
-            if let Some(id) = word.strip_prefix("id:") {
-                if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                    return None;
-                }
-                comment_id = Some(id.to_string());
-            } else if word == "reopen" && !reopen {
-                reopen = true;
-            } else {
+        return parse_page_comment_id_control(page_id, words, false);
+    }
+    if let Some(page_id) = action.strip_prefix("comment-crystallize:") {
+        return parse_page_comment_id_control(page_id, words, true);
+    }
+    None
+}
+
+fn parse_page_comment_id_control<'a>(
+    page_id: &str,
+    words: impl Iterator<Item = &'a str>,
+    crystallize: bool,
+) -> Option<(MarkedControl, ControlPlacement)> {
+    if !is_identifier(page_id, MAX_CHANNEL_ID) {
+        return None;
+    }
+    let mut comment_id = None;
+    let mut flags = CommentHeaderFlags::default();
+    for word in words {
+        if let Some(id) = word.strip_prefix("id:") {
+            if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
                 return None;
             }
+            comment_id = Some(id.to_string());
+        } else if crystallize {
+            parse_comment_flag_word(word, &mut flags, true, false, true)?;
+        } else if word == "reopen" && !flags.reopen {
+            flags.reopen = true;
+        } else {
+            return None;
         }
+    }
+    let comment_id = comment_id?;
+    if !crystallize {
         return Some((
             MarkedControl::PageCommentResolve {
                 page_id: page_id.to_string(),
-                comment_id: comment_id?,
-                reopen,
+                comment_id,
+                reopen: flags.reopen,
             },
             ControlPlacement::default(),
         ));
     }
-    if let Some(page_id) = action.strip_prefix("comment-crystallize:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let mut comment_id = None;
-        let mut flags = CommentHeaderFlags::default();
-        for word in words {
-            if let Some(id) = word.strip_prefix("id:") {
-                if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                    return None;
-                }
-                comment_id = Some(id.to_string());
-            } else {
-                parse_comment_flag_word(word, &mut flags, true, false, true)?;
-            }
-        }
-        let placement = ControlPlacement {
-            channel: flags.channel.clone(),
-            final_reply: flags.final_reply,
+    let placement = flags.to_placement();
+    Some((
+        MarkedControl::PageCommentCrystallize {
+            page_id: page_id.to_string(),
+            comment_id,
+            to: flags.to,
+            channel: flags.channel,
             launch: flags.launch,
             wait: flags.wait,
-            ..ControlPlacement::default()
-        };
-        return Some((
-            MarkedControl::PageCommentCrystallize {
-                page_id: page_id.to_string(),
-                comment_id: comment_id?,
-                to: flags.to,
-                channel: flags.channel,
-                launch: flags.launch,
-                wait: flags.wait,
-            },
-            placement,
-        ));
-    }
-    None
+        },
+        placement,
+    ))
 }
 
 #[derive(Default)]
@@ -1273,6 +1266,18 @@ struct CommentHeaderFlags {
     wait: bool,
     reopen: bool,
     final_reply: bool,
+}
+
+impl CommentHeaderFlags {
+    fn to_placement(&self) -> ControlPlacement {
+        ControlPlacement {
+            channel: self.channel.clone(),
+            final_reply: self.final_reply,
+            launch: self.launch,
+            wait: self.wait,
+            ..ControlPlacement::default()
+        }
+    }
 }
 
 fn parse_comment_flag_word(
@@ -1357,13 +1362,7 @@ fn parse_comment_control(
             for tok in after_word.split_ascii_whitespace() {
                 parse_comment_flag_word(tok, &mut flags, true, false, false)?;
             }
-            let placement = ControlPlacement {
-                channel: flags.channel.clone(),
-                final_reply: flags.final_reply,
-                launch: flags.launch,
-                wait: flags.wait,
-                ..ControlPlacement::default()
-            };
+            let placement = flags.to_placement();
             return Some((
                 MarkedControl::CommentReply {
                     comment_id: comment_id.to_string(),
@@ -1382,11 +1381,7 @@ fn parse_comment_control(
             for tok in after_word.split_ascii_whitespace() {
                 parse_comment_flag_word(tok, &mut flags, false, true, false)?;
             }
-            let placement = ControlPlacement {
-                channel: flags.channel.clone(),
-                final_reply: flags.final_reply,
-                ..ControlPlacement::default()
-            };
+            let placement = flags.to_placement();
             return Some((
                 MarkedControl::CommentResolve {
                     comment_id: comment_id.to_string(),
@@ -1404,13 +1399,7 @@ fn parse_comment_control(
             for tok in after_word.split_ascii_whitespace() {
                 parse_comment_flag_word(tok, &mut flags, true, false, true)?;
             }
-            let placement = ControlPlacement {
-                channel: flags.channel.clone(),
-                final_reply: flags.final_reply,
-                launch: flags.launch,
-                wait: flags.wait,
-                ..ControlPlacement::default()
-            };
+            let placement = flags.to_placement();
             return Some((
                 MarkedControl::CommentCrystallize {
                     comment_id: comment_id.to_string(),

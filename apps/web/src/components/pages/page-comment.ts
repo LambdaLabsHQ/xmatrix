@@ -5,7 +5,6 @@ import {
   pageReferenceToken,
   selectPageDiscussionResolver as selectPageDiscussionResolverProtocol,
   type AgentInvocationSelection,
-  type CommentResolverCandidate,
   type PageCommentReplySummary,
 } from "@xmatrix/protocol";
 
@@ -50,7 +49,6 @@ export function commentBody<Agent extends CommentTaker>(text: string, agents: re
     : conversationId ? { body: text, conversationId } : { body: `@auto ${text}` };
 }
 
-export type PageResolverInstance = CommentResolverCandidate;
 export type { PageCommentReplySummary };
 
 /** Picks the single addressable Agent in a Page discussion (SSOT in `@xmatrix/protocol`). */

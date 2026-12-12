@@ -12,7 +12,6 @@ import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
 import {
   classifyCrystallizeTarget,
-  commentCrystallizeTransition,
   formatPageCommentResolveMessage,
   formatPageDiscussionResolveMessage,
   immutableContentObjectKey,
@@ -73,12 +72,12 @@ import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-author
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import {
-  crystallizeRejectionHttp,
+  evaluateCrystallizePlan,
   pickPageCommentCrystallizeChannel,
   resolvePageCommentAnchor,
 } from "./channel-inline-comments";
 import {
-  commitChannelInlineMessage,
+  commitCrystallizeTriggerMessage,
   loadChannelResolverInstances,
 } from "./index-routes-channel-inline-comments";
 import { notifyWorkspaceResource } from "./workspace-resource-notification";
@@ -1554,6 +1553,40 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }));
   }));
 
+  const dispatchPageCrystallize = async (
+    c: Context<{ Bindings: Env }>,
+    opts: {
+      readonly authUser: AuthUser;
+      readonly actor: Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
+      readonly channelId: string;
+      readonly body: string;
+      readonly plan: { readonly resolverAgentName: string | null; readonly effectiveLaunch: boolean };
+      readonly input: { readonly wait?: boolean; readonly finalForExecutionId?: string };
+      readonly commandPrefix: string;
+      readonly onFailure?: () => Promise<void>;
+    },
+  ) => {
+    const committed = await commitCrystallizeTriggerMessage(c, {
+      authUser: opts.authUser,
+      actor: opts.actor,
+      channelId: opts.channelId,
+      body: opts.body,
+      effectiveLaunch: opts.plan.effectiveLaunch,
+      wait: opts.input.wait,
+      finalForExecutionId: opts.input.finalForExecutionId,
+      commandPrefix: opts.commandPrefix,
+      onFailure: opts.onFailure,
+    });
+    if (!committed.ok) {
+      throw await pageErrorFromResponse(committed.response);
+    }
+    return {
+      resolver: opts.plan.resolverAgentName ?? "auto",
+      launch: opts.plan.effectiveLaunch,
+      triggerMessage: { messageId: committed.messageId, sequence: committed.sequence },
+    };
+  };
+
   app.post(`${base}/:pageId/comments/:commentId/crystallize`, async (c) => run(c, async () => {
     const rawBody = await json(c);
     const input = parsePageCommentCrystallizeRequest(rawBody);
@@ -1623,17 +1656,16 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       }
     }
 
-    const decision = commentCrystallizeTransition({
+    const plan = evaluateCrystallizePlan({
       currentStatus: comment.status,
       callerIsAgent: Boolean(target.authUser.agentRun),
-      mode: targetSpec.mode,
-      hasPeerResolver: peerResolver !== null,
-      targetIsAutoOrUnaddressed: targetSpec.targetIsAutoOrUnaddressed,
+      targetSpec,
+      peerResolver,
       hasTargetChannel: targetChannelId !== null,
+      explicitLaunch: input.launch,
     });
-    if (!decision.allowed && decision.rejectCode !== "ok") {
-      const rejected = crystallizeRejectionHttp(decision.rejectCode);
-      throw new PageControlError(rejected.code, rejected.status, rejected.error);
+    if (!plan.ok) {
+      throw new PageControlError(plan.code, plan.status, plan.error);
     }
 
     const updated = await runPageCommentMutation(c, "editing", (mutTarget) =>
@@ -1647,7 +1679,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       }),
     );
 
-    if (!decision.postsTriggerMessage) {
+    if (!plan.decision.postsTriggerMessage) {
       return {
         ok: true,
         mode: "self" as const,
@@ -1668,55 +1700,32 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ).catch(() => undefined);
     };
 
-    const resolverAgentName = targetSpec.mode === "explicit_target"
-      ? targetSpec.resolverName
-      : decision.selectsPeerResolver
-        ? peerResolver
-        : null;
-    const effectiveLaunch = Boolean(input.launch || decision.needsLaunch);
-    const triggerBody = formatPageCommentResolveMessage({
-      pageId: target.pageId,
-      blockId: comment.blockId || null,
-      quote: comment.anchor?.quote ?? null,
-      commentId: comment.commentId,
-      body: comment.body,
-      replies: comment.replies,
-      resolverAgentName,
-      ...(input.note ? { note: input.note } : {}),
+    const dispatched = await dispatchPageCrystallize(c, {
+      authUser: target.authUser,
+      actor: channelActor!,
+      channelId: targetChannelId!,
+      body: formatPageCommentResolveMessage({
+        pageId: target.pageId,
+        blockId: comment.blockId || null,
+        quote: comment.anchor?.quote ?? null,
+        commentId: comment.commentId,
+        body: comment.body,
+        replies: comment.replies,
+        resolverAgentName: plan.resolverAgentName,
+        ...(input.note ? { note: input.note } : {}),
+      }),
+      plan,
+      input,
+      commandPrefix: "page-comment-crystallize",
+      onFailure: rollbackPageComment,
     });
-
-    try {
-      const committed = await commitChannelInlineMessage(c, {
-        authUser: target.authUser,
-        actor: channelActor!,
-        channelId: targetChannelId!,
-        body: triggerBody,
-        ...(effectiveLaunch ? { launch: true } : {}),
-        ...(input.wait !== undefined ? { wait: input.wait } : {}),
-        ...(input.finalForExecutionId && targetChannelId === target.authUser.agentRun?.channelId
-          ? { finalForExecutionId: input.finalForExecutionId }
-          : {}),
-        commandPrefix: "page-comment-crystallize",
-      });
-      if (!committed.ok) {
-        throw await pageErrorFromResponse(committed.response);
-      }
-      return {
-        ok: true,
-        mode: "delegated" as const,
-        channelId: targetChannelId!,
-        resolver: resolverAgentName ?? "auto",
-        launch: effectiveLaunch,
-        comment: updated.comment,
-        triggerMessage: {
-          messageId: committed.messageId,
-          sequence: committed.sequence,
-        },
-      };
-    } catch (error) {
-      await rollbackPageComment();
-      throw error;
-    }
+    return {
+      ok: true,
+      mode: "delegated" as const,
+      channelId: targetChannelId!,
+      comment: updated.comment,
+      ...dispatched,
+    };
   }));
 
   app.get("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
@@ -1810,61 +1819,41 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       });
     }
 
-    const decision = commentCrystallizeTransition({
+    const plan = evaluateCrystallizePlan({
       currentStatus: "open",
       callerIsAgent: Boolean(authUser.agentRun),
-      mode: targetSpec.mode,
-      hasPeerResolver: peerResolver !== null,
-      targetIsAutoOrUnaddressed: targetSpec.targetIsAutoOrUnaddressed,
+      targetSpec,
+      peerResolver,
       hasTargetChannel: true,
+      explicitLaunch: input.launch,
     });
-    if (!decision.allowed && decision.rejectCode !== "ok") {
-      const rejected = crystallizeRejectionHttp(decision.rejectCode);
-      throw new PageControlError(rejected.code, rejected.status, rejected.error);
+    if (!plan.ok) {
+      throw new PageControlError(plan.code, plan.status, plan.error);
     }
 
-    const resolverAgentName = targetSpec.mode === "explicit_target"
-      ? targetSpec.resolverName
-      : decision.selectsPeerResolver
-        ? peerResolver
-        : null;
-    const effectiveLaunch = Boolean(input.launch || decision.needsLaunch);
-    const triggerBody = formatPageDiscussionResolveMessage({
-      pageId: link.pageId,
-      blockId: link.blockId || null,
-      quote: link.anchor?.quote ?? null,
-      linkId: link.linkId,
-      resolverAgentName,
-      ...(input.note ? { note: input.note } : {}),
-    });
-
-    const committed = await commitChannelInlineMessage(c, {
+    const dispatched = await dispatchPageCrystallize(c, {
       authUser,
       actor: channelActor,
       channelId: link.conversationId,
-      body: triggerBody,
-      ...(effectiveLaunch ? { launch: true } : {}),
-      ...(input.wait !== undefined ? { wait: input.wait } : {}),
-      ...(input.finalForExecutionId && link.conversationId === authUser.agentRun?.channelId
-        ? { finalForExecutionId: input.finalForExecutionId }
-        : {}),
+      body: formatPageDiscussionResolveMessage({
+        pageId: link.pageId,
+        blockId: link.blockId || null,
+        quote: link.anchor?.quote ?? null,
+        linkId: link.linkId,
+        resolverAgentName: plan.resolverAgentName,
+        ...(input.note ? { note: input.note } : {}),
+      }),
+      plan,
+      input,
       commandPrefix: "page-discussion-crystallize",
     });
-    if (!committed.ok) {
-      throw await pageErrorFromResponse(committed.response);
-    }
 
     return {
       ok: true,
       linkId: link.linkId,
       pageId: link.pageId,
       channelId: link.conversationId,
-      resolver: resolverAgentName ?? "auto",
-      launch: effectiveLaunch,
-      triggerMessage: {
-        messageId: committed.messageId,
-        sequence: committed.sequence,
-      },
+      ...dispatched,
     };
   }));
 

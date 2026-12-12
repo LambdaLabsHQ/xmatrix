@@ -11,7 +11,9 @@ use futures_util::future::join3;
 use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
-use xmatrix_cli_args::{PageCommand, PageCommentCommand, PageMigrationCommand};
+use xmatrix_cli_args::{
+    CrystallizeDeliveryArgs, PageCommand, PageCommentCommand, PageMigrationCommand,
+};
 use xmatrix_cli_core::error::{self, CliError};
 use xmatrix_cli_core::hex::sha256_hex;
 use xmatrix_cli_core::http;
@@ -1402,61 +1404,81 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
         PageCommand::Comment { command } => cmd_page_comment(hub_url, token, command).await,
         PageCommand::Crystallize {
             link_id,
-            to,
-            note,
-            launch,
-            wait,
-            final_for,
             space,
-            json: as_json,
+            delivery,
         } => {
             let space_id = resolve_space(hub_url, token, space).await?;
-            let mut payload = serde_json::Map::new();
-            if let Some(target) = to {
-                payload.insert("to".into(), serde_json::Value::String(target));
-            }
-            if let Some(note_text) = note {
-                payload.insert("note".into(), serde_json::Value::String(note_text));
-            }
-            if launch {
-                payload.insert("launch".into(), serde_json::Value::Bool(true));
-            }
-            if wait {
-                payload.insert("wait".into(), serde_json::Value::Bool(true));
-            }
-            if let Some(exec_id) = final_for {
-                payload.insert("finalForExecutionId".into(), serde_json::Value::String(exec_id));
-            }
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/page-links/{}/crystallize",
-                    enc(&space_id),
-                    enc(&link_id)
-                ),
+            let route = format!(
+                "/api/spaces/{}/page-links/{}/crystallize",
+                enc(&space_id),
+                enc(&link_id)
             );
-            let res: serde_json::Value = http::request_json(
-                &url,
-                "POST",
-                Some(token),
-                Some(serde_json::Value::Object(payload)),
+            post_page_crystallize(
+                hub_url,
+                token,
+                &route,
+                None,
+                delivery,
+                &format!("page discussion {link_id}"),
             )
-            .await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            } else {
-                let resolver = res["resolver"].as_str().unwrap_or("auto");
-                let trig = &res["triggerMessage"];
-                println!(
-                    "{} Initiated crystallization for page discussion {link_id} via @{resolver} [#{} ({})]",
-                    "✓".green().bold(),
-                    trig["sequence"].as_u64().unwrap_or(0),
-                    trig["messageId"].as_str().unwrap_or("")
-                );
-            }
-            Ok(())
+            .await
         }
     }
+}
+
+async fn post_page_crystallize(
+    hub_url: &str,
+    token: &str,
+    route: &str,
+    channel: Option<String>,
+    delivery: CrystallizeDeliveryArgs,
+    subject: &str,
+) -> error::Result<()> {
+    let mut payload = serde_json::Map::new();
+    if let Some(target) = delivery.to {
+        payload.insert("to".into(), serde_json::Value::String(target));
+    }
+    if let Some(channel_id) = channel {
+        payload.insert("channelId".into(), serde_json::Value::String(channel_id));
+    }
+    if let Some(note_text) = delivery.note {
+        payload.insert("note".into(), serde_json::Value::String(note_text));
+    }
+    if delivery.launch {
+        payload.insert("launch".into(), serde_json::Value::Bool(true));
+    }
+    if delivery.wait {
+        payload.insert("wait".into(), serde_json::Value::Bool(true));
+    }
+    if let Some(exec_id) = delivery.final_for {
+        payload.insert("finalForExecutionId".into(), serde_json::Value::String(exec_id));
+    }
+    let url = with_route(hub_url, route);
+    let res: serde_json::Value = http::request_json(
+        &url,
+        "POST",
+        Some(token),
+        Some(serde_json::Value::Object(payload)),
+    )
+    .await?;
+    if delivery.json {
+        println!("{}", serde_json::to_string_pretty(&res)?);
+    } else if res["mode"].as_str() == Some("self") {
+        println!(
+            "{} Marked {subject} as resolving (self)",
+            "✓".green().bold()
+        );
+    } else {
+        let resolver = res["resolver"].as_str().unwrap_or("auto");
+        let trig = &res["triggerMessage"];
+        println!(
+            "{} Initiated crystallization on {subject} via @{resolver} [#{} ({})]",
+            "✓".green().bold(),
+            trig["sequence"].as_u64().unwrap_or(0),
+            trig["messageId"].as_str().unwrap_or("")
+        );
+    }
+    Ok(())
 }
 
 async fn cmd_page_comment(
@@ -1632,69 +1654,26 @@ async fn cmd_page_comment(
         PageCommentCommand::Crystallize {
             page,
             comment_id,
-            to,
             channel,
-            note,
-            launch,
-            wait,
-            final_for,
             space,
-            json: as_json,
+            delivery,
         } => {
             let space_id = resolve_space(hub_url, token, space).await?;
-            let mut payload = serde_json::Map::new();
-            if let Some(target) = to {
-                payload.insert("to".into(), serde_json::Value::String(target));
-            }
-            if let Some(channel_id) = channel {
-                payload.insert("channelId".into(), serde_json::Value::String(channel_id));
-            }
-            if let Some(note_text) = note {
-                payload.insert("note".into(), serde_json::Value::String(note_text));
-            }
-            if launch {
-                payload.insert("launch".into(), serde_json::Value::Bool(true));
-            }
-            if wait {
-                payload.insert("wait".into(), serde_json::Value::Bool(true));
-            }
-            if let Some(exec_id) = final_for {
-                payload.insert("finalForExecutionId".into(), serde_json::Value::String(exec_id));
-            }
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/pages/{}/comments/{}/crystallize",
-                    enc(&space_id),
-                    enc(&page),
-                    enc(&comment_id)
-                ),
+            let route = format!(
+                "/api/spaces/{}/pages/{}/comments/{}/crystallize",
+                enc(&space_id),
+                enc(&page),
+                enc(&comment_id)
             );
-            let res: serde_json::Value = http::request_json(
-                &url,
-                "POST",
-                Some(token),
-                Some(serde_json::Value::Object(payload)),
+            post_page_crystallize(
+                hub_url,
+                token,
+                &route,
+                channel,
+                delivery,
+                &format!("page {page} comment {comment_id}"),
             )
-            .await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            } else if res["mode"].as_str() == Some("self") {
-                println!(
-                    "{} Marked page {page} comment {comment_id} as resolving (self)",
-                    "✓".green().bold()
-                );
-            } else {
-                let resolver = res["resolver"].as_str().unwrap_or("auto");
-                let trig = &res["triggerMessage"];
-                println!(
-                    "{} Initiated crystallization on page {page} comment {comment_id} via @{resolver} [#{} ({})]",
-                    "✓".green().bold(),
-                    trig["sequence"].as_u64().unwrap_or(0),
-                    trig["messageId"].as_str().unwrap_or("")
-                );
-            }
-            Ok(())
+            .await
         }
     }
 }

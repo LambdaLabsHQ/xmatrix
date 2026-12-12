@@ -1554,6 +1554,30 @@ pub enum ChannelCommand {
     },
 }
 
+/// Shared CLI delivery options for initiating AI crystallization across Flow comments,
+/// Page comments, and linked Page discussions.
+#[derive(Debug, Clone, clap::Args)]
+pub struct CrystallizeDeliveryArgs {
+    /// Target resolver (`@agent:instance`, `@auto`, or `self` on inline comments)
+    #[arg(long)]
+    pub to: Option<String>,
+    /// Optional guidance or focus note attached to the crystallization request
+    #[arg(long = "message", short = 'm')]
+    pub note: Option<String>,
+    /// Summon a new Agent instance if needed (automatically enabled for `@auto` / unaddressed harness)
+    #[arg(long)]
+    pub launch: bool,
+    /// Mark the crystallization trigger as waiting for a response
+    #[arg(long)]
+    pub wait: bool,
+    /// Execution reference ID if this action finishes the turn
+    #[arg(long = "final-for")]
+    pub final_for: Option<String>,
+    /// Print raw JSON response
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Subcommand)]
 pub enum ChannelInlineCommentCommand {
     /// Anchor a new inline comment on a quoted passage of a block
@@ -1635,24 +1659,8 @@ pub enum ChannelInlineCommentCommand {
         channel_id: String,
         /// Comment root messageId (or any reply messageId in the thread)
         comment_id: String,
-        /// Target resolver (`@agent:instance`, `@auto`, or `self` to mark resolving while you crystallize it)
-        #[arg(long)]
-        to: Option<String>,
-        /// Optional guidance or focus note attached to the crystallization request
-        #[arg(long = "message", short = 'm')]
-        note: Option<String>,
-        /// Summon a new Agent instance if needed (automatically enabled for `@auto` / unaddressed harness)
-        #[arg(long)]
-        launch: bool,
-        /// Mark the crystallization trigger as waiting for a response
-        #[arg(long)]
-        wait: bool,
-        /// Execution reference ID if this action finishes the turn
-        #[arg(long = "final-for")]
-        final_for: Option<String>,
-        /// Print raw JSON response
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 
@@ -2178,27 +2186,11 @@ pub enum PageCommand {
     Crystallize {
         /// Page discussion link ID
         link_id: String,
-        /// Target resolver (`@agent:instance` or `@auto`; omit to auto-pick best peer or `@auto`)
-        #[arg(long)]
-        to: Option<String>,
-        /// Optional guidance or focus note attached to the crystallization request
-        #[arg(long = "message", short = 'm')]
-        note: Option<String>,
-        /// Summon a new Agent instance if needed
-        #[arg(long)]
-        launch: bool,
-        /// Mark the crystallization trigger as waiting for a response
-        #[arg(long)]
-        wait: bool,
-        /// Execution reference ID if this action finishes the turn
-        #[arg(long = "final-for")]
-        final_for: Option<String>,
         /// Space ID (defaults to this Run's conversation's Space)
         #[arg(long)]
         space: Option<String>,
-        /// Print raw JSON response
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 
@@ -2282,30 +2274,14 @@ pub enum PageCommentCommand {
         page: String,
         /// Comment ID
         comment_id: String,
-        /// Target resolver (`@agent:instance`, `@auto`, or `self` to mark resolving while you crystallize it)
-        #[arg(long)]
-        to: Option<String>,
         /// Target Channel ID to dispatch the crystallization request into (optional)
         #[arg(long)]
         channel: Option<String>,
-        /// Optional guidance or focus note attached to the crystallization request
-        #[arg(long = "message", short = 'm')]
-        note: Option<String>,
-        /// Summon a new Agent instance if needed
-        #[arg(long)]
-        launch: bool,
-        /// Mark the crystallization trigger as waiting for a response
-        #[arg(long)]
-        wait: bool,
-        /// Execution reference ID if this action finishes the turn
-        #[arg(long = "final-for")]
-        final_for: Option<String>,
         /// Space ID (defaults to this Run's conversation's Space)
         #[arg(long)]
         space: Option<String>,
-        /// Print raw JSON response
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 

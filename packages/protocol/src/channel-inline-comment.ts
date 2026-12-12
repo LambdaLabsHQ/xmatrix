@@ -192,9 +192,11 @@ export function compareInlineCommentReplyEntries(
   });
 }
 
-function parseDeliveryBodyFields(obj: Record<string, unknown>): ChannelInlineCommentReplyRequest | undefined {
-  const body = optionalTrimmedString(obj.body, MAX_INLINE_COMMENT_BODY_CHARS);
-  if (!body) return undefined;
+function parseOptionalDeliveryFlags(obj: Record<string, unknown>): {
+  readonly launch?: boolean;
+  readonly wait?: boolean;
+  readonly finalForExecutionId?: string;
+} | undefined {
   const launch = optionalBoolean(obj.launch);
   if (launch === null) return undefined;
   const wait = optionalBoolean(obj.wait);
@@ -202,11 +204,17 @@ function parseDeliveryBodyFields(obj: Record<string, unknown>): ChannelInlineCom
   const finalForExecutionId = optionalTrimmedString(obj.finalForExecutionId, 200);
   if (finalForExecutionId === null) return undefined;
   return {
-    body,
     ...(launch !== undefined ? { launch } : {}),
     ...(wait !== undefined ? { wait } : {}),
     ...(finalForExecutionId ? { finalForExecutionId } : {}),
   };
+}
+
+function parseDeliveryBodyFields(obj: Record<string, unknown>): ChannelInlineCommentReplyRequest | undefined {
+  const body = optionalTrimmedString(obj.body, MAX_INLINE_COMMENT_BODY_CHARS);
+  if (!body) return undefined;
+  const flags = parseOptionalDeliveryFlags(obj);
+  return flags ? { body, ...flags } : undefined;
 }
 
 export function parseChannelInlineCommentCreateRequest(
@@ -300,6 +308,28 @@ function matchAuthorCandidate(
   return undefined;
 }
 
+function addressableResolverCandidates(
+  instances: readonly CommentResolverCandidate[] | undefined,
+  excludeInstanceId?: string | null,
+): readonly CommentResolverCandidate[] {
+  const excluded = excludeInstanceId?.trim() || "";
+  return (instances ?? []).filter(
+    (inst) =>
+      (!excluded || inst.id !== excluded)
+      && isAddressableAgentInstance(inst)
+      && candidateMentionName(inst).length > 0,
+  );
+}
+
+function pickBestAddressableResolver(addressable: readonly CommentResolverCandidate[]): string | null {
+  if (addressable.length === 0) return null;
+  const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
+  if (idleLive) return candidateMentionName(idleLive);
+  const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
+  if (anyLive) return candidateMentionName(anyLive);
+  return candidateMentionName(addressable[0]!);
+}
+
 /**
  * Picks the single addressable Agent Instance in a Channel that should summarize
  * and crystallize a comment thread:
@@ -315,13 +345,7 @@ export function selectCommentResolverAgent(input: {
   readonly targetMessage?: CommentAuthorMessageLike | null;
   readonly excludeInstanceId?: string | null;
 }): string | null {
-  const excluded = input.excludeInstanceId?.trim() || "";
-  const addressable = input.instances.filter(
-    (inst) =>
-      (!excluded || inst.id !== excluded)
-      && isAddressableAgentInstance(inst)
-      && candidateMentionName(inst).length > 0,
-  );
+  const addressable = addressableResolverCandidates(input.instances, input.excludeInstanceId);
   if (addressable.length === 0) return null;
 
   const threadMessages = input.threadMessages ?? [];
@@ -333,13 +357,7 @@ export function selectCommentResolverAgent(input: {
   const targetMatched = matchAuthorCandidate(input.targetMessage, addressable);
   if (targetMatched) return candidateMentionName(targetMatched);
 
-  const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
-  if (idleLive) return candidateMentionName(idleLive);
-
-  const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
-  if (anyLive) return candidateMentionName(anyLive);
-
-  return candidateMentionName(addressable[0]!);
+  return pickBestAddressableResolver(addressable);
 }
 
 /**
@@ -352,35 +370,32 @@ export function selectPageDiscussionResolver(input: {
   readonly listedAgents?: ReadonlyArray<{ readonly name: string; readonly status?: unknown }>;
   readonly excludeInstanceId?: string | null;
 }): string | null {
-  const excluded = input.excludeInstanceId?.trim() || "";
-  const addressable = (input.instances ?? []).filter(
-    (inst) =>
-      (!excluded || inst.id !== excluded)
-      && isAddressableAgentInstance(inst)
-      && candidateMentionName(inst).length > 0,
+  const fromInstances = pickBestAddressableResolver(
+    addressableResolverCandidates(input.instances, input.excludeInstanceId),
   );
-  if (addressable.length > 0) {
-    const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
-    if (idleLive) return candidateMentionName(idleLive);
-    const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
-    if (anyLive) return candidateMentionName(anyLive);
-    return candidateMentionName(addressable[0]!);
-  }
+  if (fromInstances) return fromInstances;
 
   const listed = (input.listedAgents ?? []).filter((agent) => agent.name.trim().length > 0);
-  if (listed.length > 0) {
-    const idleListed = listed.find((agent) => agent.status === "idle" || agent.status === "online");
-    if (idleListed) return idleListed.name.trim();
-    const liveListed = listed.find((agent) => isLiveAgentStatus(agent.status));
-    if (liveListed) return liveListed.name.trim();
-  }
-
-  return null;
+  const idleListed = listed.find((agent) => agent.status === "idle" || agent.status === "online");
+  if (idleListed) return idleListed.name.trim();
+  const liveListed = listed.find((agent) => isLiveAgentStatus(agent.status));
+  return liveListed ? liveListed.name.trim() : null;
 }
 
 function appendOptionalCrystallizeNote(base: string, note?: string | null): string {
   const trimmed = note?.trim();
   return trimmed ? `${base}\n\n补充说明：${trimmed}` : base;
+}
+
+function formatResolverMention(resolverAgentName?: string | null): string {
+  const cleaned = resolverAgentName?.trim().replace(/^[@＠]+/u, "") ?? "";
+  return cleaned ? `@${cleaned}` : "@auto";
+}
+
+function formatQuoteSuffix(rawQuote?: string | null, sanitize = false): string {
+  if (!rawQuote) return "";
+  const text = sanitize ? sanitizeInlineCommentQuote(rawQuote) : rawQuote.replace(/\s+/gu, " ").trim();
+  return text ? `（围绕「${text}」）` : "";
 }
 
 /** Formats the in-thread crystallization request for a Channel inline comment. */
@@ -391,13 +406,9 @@ export function formatChannelCommentResolveMessage(input: {
   readonly resolverAgentName?: string | null;
   readonly note?: string | null;
 }): string {
-  const rawResolver = input.resolverAgentName?.trim().replace(/^[@＠]+/u, "") ?? "";
-  const mention = rawResolver ? `@${rawResolver}` : "@auto";
-  const quote = input.quote ? sanitizeInlineCommentQuote(input.quote) : "";
-  const quotePart = quote ? `（围绕「${quote}」）` : "";
   const targetId = input.targetMessageId?.trim();
   const targetPart = targetId ? `原块 \`${targetId}\`` : "原段正文";
-  const base = `${mention} 发起解决：请总结这条评论讨论${quotePart}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
+  const base = `${formatResolverMention(input.resolverAgentName)} 发起解决：请总结这条评论讨论${formatQuoteSuffix(input.quote, true)}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
   return appendOptionalCrystallizeNote(base, input.note);
 }
 
@@ -412,11 +423,9 @@ export function formatPageCommentResolveMessage(input: {
   readonly resolverAgentName?: string | null;
   readonly note?: string | null;
 }): string {
-  const resolver = input.resolverAgentName?.trim().replace(/^[@＠]+/u, "") ?? "";
   const targetRef = pageReferenceToken(input.pageId, input.blockId || null);
-  const snippet = input.quote?.replace(/\s+/gu, " ").trim();
   const threadLines = (input.replies ?? []).map((reply) => `- ${reply.authorLabel}: ${reply.body.trim()}`);
-  const header = `${resolver ? `@${resolver}` : "@auto"} 发起解决：请结合这条页面原位评论${snippet ? `（围绕「${snippet}」）` : ""}「${input.body.trim()}」将结论结晶写入 ${targetRef}，写完后将该评论标记为已解决（comment: ${input.commentId.trim()}）。`;
+  const header = `${formatResolverMention(input.resolverAgentName)} 发起解决：请结合这条页面原位评论${formatQuoteSuffix(input.quote)}「${input.body.trim()}」将结论结晶写入 ${targetRef}，写完后将该评论标记为已解决（comment: ${input.commentId.trim()}）。`;
   const withReplies = threadLines.length > 0 ? `${header}\n\n原位回复：\n${threadLines.join("\n")}` : header;
   return appendOptionalCrystallizeNote(withReplies, input.note);
 }
@@ -430,12 +439,8 @@ export function formatPageDiscussionResolveMessage(input: {
   readonly resolverAgentName?: string | null;
   readonly note?: string | null;
 }): string {
-  const rawResolver = input.resolverAgentName?.trim().replace(/^[@＠]+/u, "") ?? "";
-  const mention = rawResolver ? `@${rawResolver}` : "@auto";
   const pageRef = pageReferenceToken(input.pageId, input.blockId || null);
-  const collapsedQuote = input.quote?.replace(/\s+/gu, " ").trim() ?? "";
-  const quotePart = collapsedQuote ? `（围绕「${collapsedQuote}」）` : "";
-  const base = `${mention} 发起解决：请总结这段讨论${quotePart}，将结论结晶写入 ${pageRef}，写完后标记该讨论已解决（link: ${input.linkId.trim()}）。`;
+  const base = `${formatResolverMention(input.resolverAgentName)} 发起解决：请总结这段讨论${formatQuoteSuffix(input.quote)}，将结论结晶写入 ${pageRef}，写完后标记该讨论已解决（link: ${input.linkId.trim()}）。`;
   return appendOptionalCrystallizeNote(base, input.note);
 }
 
@@ -495,56 +500,48 @@ function parseCommonCrystallizeFields(
   if (to !== undefined && !classifyCrystallizeTarget(to).ok) return undefined;
   const note = optionalTrimmedString(obj.note, MAX_INLINE_COMMENT_BODY_CHARS);
   if (note === null) return undefined;
-  const launch = optionalBoolean(obj.launch);
-  if (launch === null) return undefined;
-  const wait = optionalBoolean(obj.wait);
-  if (wait === null) return undefined;
-  const finalForExecutionId = optionalTrimmedString(obj.finalForExecutionId, 200);
-  if (finalForExecutionId === null) return undefined;
+  const flags = parseOptionalDeliveryFlags(obj);
+  if (!flags) return undefined;
   return {
     ...(to !== undefined ? { to } : {}),
     ...(note !== undefined ? { note } : {}),
-    ...(launch !== undefined ? { launch } : {}),
-    ...(wait !== undefined ? { wait } : {}),
-    ...(finalForExecutionId !== undefined ? { finalForExecutionId } : {}),
+    ...flags,
   };
 }
 
-export function parseChannelInlineCommentCrystallizeRequest(
+function parseCrystallizeBase(
   raw: unknown,
-): ChannelInlineCommentCrystallizeRequest | undefined {
-  if (raw === undefined || raw === null) return {};
-  const obj = asPlainRecord(raw);
-  return obj ? parseCommonCrystallizeFields(obj) : undefined;
-}
-
-export function parsePageCommentCrystallizeRequest(
-  raw: unknown,
+  opts?: { readonly disallowSelf?: boolean; readonly allowChannelId?: boolean },
 ): PageCommentCrystallizeRequest | undefined {
   if (raw === undefined || raw === null) return {};
   const obj = asPlainRecord(raw);
   if (!obj) return undefined;
   const common = parseCommonCrystallizeFields(obj);
   if (!common) return undefined;
+  if (opts?.disallowSelf && common.to) {
+    const classified = classifyCrystallizeTarget(common.to);
+    if (classified.ok && classified.mode === "self_crystallize") return undefined;
+  }
+  if (!opts?.allowChannelId) return common;
   const channelId = optionalTrimmedString(obj.channelId, 200);
   if (channelId === null) return undefined;
-  return {
-    ...common,
-    ...(channelId !== undefined ? { channelId } : {}),
-  };
+  return channelId !== undefined ? { ...common, channelId } : common;
+}
+
+export function parseChannelInlineCommentCrystallizeRequest(
+  raw: unknown,
+): ChannelInlineCommentCrystallizeRequest | undefined {
+  return parseCrystallizeBase(raw);
+}
+
+export function parsePageCommentCrystallizeRequest(
+  raw: unknown,
+): PageCommentCrystallizeRequest | undefined {
+  return parseCrystallizeBase(raw, { allowChannelId: true });
 }
 
 export function parsePageDiscussionCrystallizeRequest(
   raw: unknown,
 ): PageDiscussionCrystallizeRequest | undefined {
-  if (raw === undefined || raw === null) return {};
-  const obj = asPlainRecord(raw);
-  if (!obj) return undefined;
-  const common = parseCommonCrystallizeFields(obj);
-  if (!common) return undefined;
-  const classified = common.to ? classifyCrystallizeTarget(common.to) : null;
-  if (classified && classified.ok && classified.mode === "self_crystallize") {
-    return undefined;
-  }
-  return common;
+  return parseCrystallizeBase(raw, { disallowSelf: true });
 }

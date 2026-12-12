@@ -1,11 +1,18 @@
-import { commentReplyPlacementDecision, type CommentCrystallizeRejectCode } from "@xmatrix/core-mbt";
+import {
+  commentCrystallizeTransition,
+  commentReplyPlacementDecision,
+  type CommentCrystallizeDecision,
+  type CommentCrystallizeRejectCode,
+} from "@xmatrix/core-mbt";
 import {
   compareInlineCommentReplyEntries,
   pageBlocks,
   parseInlineCommentBlock,
   sanitizeInlineCommentQuote,
+  type ClassifiedCrystallizeTarget,
   type CommentAuthorMessageLike,
   type InlineCommentRange,
+  type InlineCommentStatus,
   type ParsedInlineCommentBlock,
 } from "@xmatrix/protocol";
 import { isVisibleDocumentChunk, locateUniqueTextSpan } from "./channel-document-adapter";
@@ -57,6 +64,57 @@ export function crystallizeRejectionHttp(code: Exclude<CommentCrystallizeRejectC
         error: "No target Channel found for crystallizing this Page comment; pass channelId or use to:self.",
       };
   }
+}
+
+export type CrystallizeExecutionPlan =
+  | {
+      readonly ok: true;
+      readonly decision: CommentCrystallizeDecision;
+      readonly resolverAgentName: string | null;
+      readonly effectiveLaunch: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 409;
+      readonly code: Exclude<CommentCrystallizeRejectCode, "ok">;
+      readonly error: string;
+    };
+
+/**
+ * Evaluates the Z3-proved `commentCrystallizeTransition` gate and computes the
+ * effective resolver mention and `launch` flag shared across Flow comments,
+ * Page comments, and Page discussions.
+ */
+export function evaluateCrystallizePlan(input: {
+  readonly currentStatus: InlineCommentStatus;
+  readonly callerIsAgent: boolean;
+  readonly targetSpec: Extract<ClassifiedCrystallizeTarget, { readonly ok: true }>;
+  readonly peerResolver: string | null;
+  readonly hasTargetChannel: boolean;
+  readonly explicitLaunch?: boolean;
+}): CrystallizeExecutionPlan {
+  const decision = commentCrystallizeTransition({
+    currentStatus: input.currentStatus,
+    callerIsAgent: input.callerIsAgent,
+    mode: input.targetSpec.mode,
+    hasPeerResolver: input.peerResolver !== null,
+    targetIsAutoOrUnaddressed: input.targetSpec.targetIsAutoOrUnaddressed,
+    hasTargetChannel: input.hasTargetChannel,
+  });
+  if (!decision.allowed && decision.rejectCode !== "ok") {
+    return { ok: false, ...crystallizeRejectionHttp(decision.rejectCode) };
+  }
+  const resolverAgentName = input.targetSpec.mode === "explicit_target"
+    ? input.targetSpec.resolverName
+    : decision.selectsPeerResolver
+      ? input.peerResolver
+      : null;
+  return {
+    ok: true,
+    decision,
+    resolverAgentName,
+    effectiveLaunch: Boolean(input.explicitLaunch || decision.needsLaunch),
+  };
 }
 
 /**

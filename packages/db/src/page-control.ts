@@ -3923,6 +3923,23 @@ export class PostgresPageRepository {
     return linkOf(row);
   }
 
+  private async requireLinkForActor(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    actor: Actor,
+    linkId: string,
+    permission: "read" | "edit",
+  ): Promise<LinkRow> {
+    const found = (await tx.query<LinkRow>({
+      name: "page_link_get_v1",
+      text: `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1 AND link_id=$2`,
+      values: [spaceId, linkId], maxRows: 1,
+    }))[0];
+    if (!found) throw new PageControlError("page_link_not_found", 404);
+    await this.page(tx, spaceId, actor, found.page_id, permission);
+    return found;
+  }
+
   /**
    * Reads a single page link, verifying both page permission and read access on its conversation.
    */
@@ -3937,13 +3954,7 @@ export class PostgresPageRepository {
     const linkId = bounded(input.linkId, "linkId");
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.link.get", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
-      const found = (await tx.query<LinkRow>({
-        name: "page_link_get_v1",
-        text: `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1 AND link_id=$2`,
-        values: [spaceId, linkId], maxRows: 1,
-      }))[0];
-      if (!found) throw new PageControlError("page_link_not_found", 404);
-      await this.page(tx, spaceId, actor, found.page_id, input.requireEdit ? "edit" : "read");
+      const found = await this.requireLinkForActor(tx, spaceId, actor, linkId, input.requireEdit ? "edit" : "read");
       await this.requireConversationReaders(tx, spaceId, found.conversation_id, actor, input.principal);
       return { link: linkOf(found) };
     });
@@ -3959,13 +3970,7 @@ export class PostgresPageRepository {
     const linkId = bounded(input.linkId, "linkId");
     return this.inSpace(bounded(input.requestId, "requestId"), "page.link.resolve", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
-      const found = (await tx.query<LinkRow>({
-        name: "page_link_get_v1",
-        text: `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1 AND link_id=$2`,
-        values: [spaceId, linkId], maxRows: 1,
-      }))[0];
-      if (!found) throw new PageControlError("page_link_not_found", 404);
-      await this.page(tx, spaceId, actor, found.page_id, "edit");
+      await this.requireLinkForActor(tx, spaceId, actor, linkId, "edit");
       const row = (await tx.query<LinkRow>({
         name: "page_link_resolve_v1",
         text: `UPDATE data.page_links SET resolved_at=CASE WHEN $3 THEN COALESCE(resolved_at, now()) END

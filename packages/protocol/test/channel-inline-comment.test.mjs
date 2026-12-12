@@ -190,58 +190,21 @@ test("crystallize target classification, request parsers, resolver selection, an
   );
 
   // Z3-proved transition matrix
-  assert.deepEqual(
-    commentCrystallizeTransition({
-      currentStatus: "resolving",
-      callerIsAgent: true,
-      mode: "auto_delegate",
-      hasPeerResolver: true,
-      targetIsAutoOrUnaddressed: false,
-      hasTargetChannel: true,
-    }),
-    {
-      allowed: false,
-      rejectCode: "already_resolving",
-      nextStatus: "resolving",
-      postsTriggerMessage: false,
-      needsLaunch: false,
-      selectsPeerResolver: false,
-    },
-  );
-  assert.deepEqual(
-    commentCrystallizeTransition({
-      currentStatus: "open",
-      callerIsAgent: true,
-      mode: "self_crystallize",
-      hasPeerResolver: false,
-      targetIsAutoOrUnaddressed: false,
-      hasTargetChannel: false,
-    }),
-    {
-      allowed: true,
-      rejectCode: "ok",
-      nextStatus: "resolving",
-      postsTriggerMessage: false,
-      needsLaunch: false,
-      selectsPeerResolver: false,
-    },
-  );
-  assert.deepEqual(
-    commentCrystallizeTransition({
-      currentStatus: "open",
-      callerIsAgent: true,
-      mode: "auto_delegate",
-      hasPeerResolver: false,
-      targetIsAutoOrUnaddressed: false,
-      hasTargetChannel: true,
-    }),
-    {
-      allowed: true,
-      rejectCode: "ok",
-      nextStatus: "resolving",
-      postsTriggerMessage: true,
-      needsLaunch: true,
-      selectsPeerResolver: false,
-    },
-  );
+  const transitionCases = [
+    [
+      { currentStatus: "resolving", callerIsAgent: true, mode: "auto_delegate", hasPeerResolver: true, targetIsAutoOrUnaddressed: false, hasTargetChannel: true },
+      { allowed: false, rejectCode: "already_resolving", nextStatus: "resolving", postsTriggerMessage: false, needsLaunch: false, selectsPeerResolver: false },
+    ],
+    [
+      { currentStatus: "open", callerIsAgent: true, mode: "self_crystallize", hasPeerResolver: false, targetIsAutoOrUnaddressed: false, hasTargetChannel: false },
+      { allowed: true, rejectCode: "ok", nextStatus: "resolving", postsTriggerMessage: false, needsLaunch: false, selectsPeerResolver: false },
+    ],
+    [
+      { currentStatus: "open", callerIsAgent: true, mode: "auto_delegate", hasPeerResolver: false, targetIsAutoOrUnaddressed: false, hasTargetChannel: true },
+      { allowed: true, rejectCode: "ok", nextStatus: "resolving", postsTriggerMessage: true, needsLaunch: true, selectsPeerResolver: false },
+    ],
+  ];
+  for (const [input, expected] of transitionCases) {
+    assert.deepEqual(commentCrystallizeTransition(input), expected);
+  }
 });

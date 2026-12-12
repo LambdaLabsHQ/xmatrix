@@ -442,6 +442,62 @@ fn insert_comment_delivery_flags(
     }
 }
 
+fn build_crystallize_payload(
+    to: Option<&str>,
+    channel_id: Option<&str>,
+    body: &str,
+    launch: bool,
+    wait: bool,
+    final_for: Option<&str>,
+) -> Value {
+    let mut payload = Map::new();
+    if let Some(target) = to {
+        payload.insert("to".into(), Value::String(target.to_string()));
+    }
+    if let Some(channel) = channel_id {
+        payload.insert("channelId".into(), Value::String(channel.to_string()));
+    }
+    if let Some(note) = optional_reason(body) {
+        payload.insert("note".into(), Value::String(note));
+    }
+    insert_comment_delivery_flags(&mut payload, launch, wait, final_for, "", "");
+    Value::Object(payload)
+}
+
+fn crystallize_control_outcome(
+    subject: &str,
+    answer: &Value,
+    capture_channel: bool,
+) -> MarkedControlOutcome {
+    if answer["mode"].as_str() == Some("self") {
+        let card_ref = if answer["noteReply"].is_object() {
+            &answer["noteReply"]
+        } else {
+            &answer["comment"]
+        };
+        return if card_ref.is_object() {
+            MarkedControlOutcome::from_card(format!("marked {subject} resolving (self)"), card_ref)
+        } else {
+            MarkedControlOutcome::summary(format!("marked {subject} resolving (self)"))
+        };
+    }
+    let resolver = answer["resolver"].as_str().unwrap_or("auto");
+    let card_ref = if answer["triggerMessage"].is_object() {
+        &answer["triggerMessage"]
+    } else {
+        &answer["comment"]
+    };
+    let outcome = MarkedControlOutcome::from_card(
+        format!("initiated crystallization on {subject} via @{resolver}"),
+        card_ref,
+    );
+    if capture_channel {
+        outcome.with_channel(answer["channelId"].as_str())
+    } else {
+        outcome
+    }
+}
+
 /// Executes a Hub-backed token-stream control action (`MarkedControl`) as the Run.
 /// Goal actions are handled locally by `runtime_marked_reply`.
 pub async fn execute_marked_control(
@@ -602,20 +658,14 @@ pub async fn execute_marked_control(
             wait,
         } => {
             let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let mut payload = Map::new();
-            if let Some(target) = to.as_deref() {
-                payload.insert("to".into(), Value::String(target.to_string()));
-            }
-            if let Some(note) = optional_reason(body) {
-                payload.insert("note".into(), Value::String(note));
-            }
-            insert_comment_delivery_flags(
-                &mut payload,
+            let scoped_final = final_for.filter(|_| target_channel == current_channel_id);
+            let payload = build_crystallize_payload(
+                to.as_deref(),
+                None,
+                body,
                 *launch,
                 *wait,
-                final_for,
-                target_channel,
-                current_channel_id,
+                scoped_final,
             );
             let route = format!(
                 "/api/channels/{}/inline-comments/{}/crystallize",
@@ -626,29 +676,13 @@ pub async fn execute_marked_control(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
-                Some(Value::Object(payload)),
+                Some(payload),
             )
             .await?;
-            if answer["mode"].as_str() == Some("self") {
-                let card_ref = if answer["noteReply"].is_object() {
-                    &answer["noteReply"]
-                } else {
-                    &answer["comment"]
-                };
-                return Ok(MarkedControlOutcome::from_card(
-                    format!("marked comment {comment_id} resolving (self)"),
-                    card_ref,
-                ));
-            }
-            let resolver = answer["resolver"].as_str().unwrap_or("auto");
-            let card_ref = if answer["triggerMessage"].is_object() {
-                &answer["triggerMessage"]
-            } else {
-                &answer["comment"]
-            };
-            Ok(MarkedControlOutcome::from_card(
-                format!("initiated crystallization on comment {comment_id} via @{resolver}"),
-                card_ref,
+            Ok(crystallize_control_outcome(
+                &format!("comment {comment_id}"),
+                &answer,
+                false,
             ))
         }
         MarkedControl::MoveMessage { message_id, target } => {
@@ -1034,22 +1068,8 @@ pub async fn execute_marked_control(
             wait,
         } => {
             let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let mut payload = Map::new();
-            if let Some(target) = to.as_deref() {
-                payload.insert("to".into(), Value::String(target.to_string()));
-            }
-            if let Some(note) = optional_reason(body) {
-                payload.insert("note".into(), Value::String(note));
-            }
-            if *launch {
-                payload.insert("launch".into(), Value::Bool(true));
-            }
-            if *wait {
-                payload.insert("wait".into(), Value::Bool(true));
-            }
-            if let Some(exec_id) = final_for {
-                payload.insert("finalForExecutionId".into(), Value::String(exec_id.to_string()));
-            }
+            let payload =
+                build_crystallize_payload(to.as_deref(), None, body, *launch, *wait, final_for);
             let route = format!(
                 "/api/spaces/{}/page-links/{}/crystallize",
                 enc(&space_id),
@@ -1059,15 +1079,14 @@ pub async fn execute_marked_control(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
-                Some(Value::Object(payload)),
+                Some(payload),
             )
             .await?;
-            let resolver = answer["resolver"].as_str().unwrap_or("auto");
-            Ok(MarkedControlOutcome::from_card(
-                format!("initiated crystallization for page discussion {link_id} via @{resolver}"),
-                &answer["triggerMessage"],
-            )
-            .with_channel(answer["channelId"].as_str()))
+            Ok(crystallize_control_outcome(
+                &format!("page discussion {link_id}"),
+                &answer,
+                true,
+            ))
         }
         MarkedControl::PageRename { page_id } => {
             let title = body.trim();
@@ -1199,25 +1218,14 @@ pub async fn execute_marked_control(
             wait,
         } => {
             let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let mut payload = Map::new();
-            if let Some(target) = to.as_deref() {
-                payload.insert("to".into(), Value::String(target.to_string()));
-            }
-            if let Some(channel_id) = channel.as_deref() {
-                payload.insert("channelId".into(), Value::String(channel_id.to_string()));
-            }
-            if let Some(note) = optional_reason(body) {
-                payload.insert("note".into(), Value::String(note));
-            }
-            if *launch {
-                payload.insert("launch".into(), Value::Bool(true));
-            }
-            if *wait {
-                payload.insert("wait".into(), Value::Bool(true));
-            }
-            if let Some(exec_id) = final_for {
-                payload.insert("finalForExecutionId".into(), Value::String(exec_id.to_string()));
-            }
+            let payload = build_crystallize_payload(
+                to.as_deref(),
+                channel.as_deref(),
+                body,
+                *launch,
+                *wait,
+                final_for,
+            );
             let route = format!(
                 "/api/spaces/{}/pages/{}/comments/{}/crystallize",
                 enc(&space_id),
@@ -1228,20 +1236,14 @@ pub async fn execute_marked_control(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
-                Some(Value::Object(payload)),
+                Some(payload),
             )
             .await?;
-            if answer["mode"].as_str() == Some("self") {
-                return Ok(MarkedControlOutcome::summary(format!(
-                    "marked page {page_id} comment {comment_id} resolving (self)"
-                )));
-            }
-            let resolver = answer["resolver"].as_str().unwrap_or("auto");
-            Ok(MarkedControlOutcome::from_card(
-                format!("initiated crystallization on page {page_id} comment {comment_id} via @{resolver}"),
-                &answer["triggerMessage"],
-            )
-            .with_channel(answer["channelId"].as_str()))
+            Ok(crystallize_control_outcome(
+                &format!("page {page_id} comment {comment_id}"),
+                &answer,
+                true,
+            ))
         }
         MarkedControl::GoalSet | MarkedControl::GoalClear => {
             Err("goal actions are handled by the runtime inbox".into())
