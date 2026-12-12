@@ -61,11 +61,11 @@ Step 1: Detect the environment.
 Step 2: Install the xMatrix CLI.
 - On macOS/Linux, ensure Python 3, Node.js, or jq is available for release metadata parsing, plus `sha256sum` or `shasum` for integrity verification. Then use:
 
-  `curl -fsSL https://xmatrix.sh/install.sh | bash`
+  `curl -fsSL https://xmatrix.page/install.sh | bash`
 
 - On Windows PowerShell, use:
 
-  `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"`
+  `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"`
 
 - The installer always sets up the daemon. Explain that it installs a login service which lets xMatrix start local agents from chat and keeps the machine reachable after login.
 - On macOS/Linux the installer places `xmatrix` in `~/.local/bin` and prepends that directory to the login-shell PATH. It never uses sudo or installs into `/usr/local/bin` unless `XMATRIX_INSTALL_DIR` points at a writable custom directory. If an older `xmatrix` remains on PATH (for example `/usr/local/bin/xmatrix`), tell the human that PATH order decides which copy runs.

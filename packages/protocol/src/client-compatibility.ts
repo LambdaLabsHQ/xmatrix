@@ -75,8 +75,8 @@ export const CLIENT_COMPATIBILITY_POLICY = Object.freeze({
   protocolVersion: policy.protocolVersion,
   minimumVersions: Object.freeze({ ...policy.minimumVersions }),
   recommendedVersions: Object.freeze({
-    components: Object.freeze({ ...(policy.recommendedVersions?.components ?? {}) }),
-    platforms: Object.freeze({ ...(policy.recommendedVersions?.platforms ?? {}) }),
+    components: Object.freeze({ ...policy.recommendedVersions?.components }),
+    platforms: Object.freeze({ ...policy.recommendedVersions?.platforms }),
   }),
   upgradeUrl: policy.upgradeUrl,
 });
