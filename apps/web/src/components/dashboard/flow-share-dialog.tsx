@@ -2,13 +2,14 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Globe, Users } from "lucide-react";
+import { Globe, Lock, Users } from "lucide-react";
 import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
 import { ShareDialog, ShareFooter } from "@/components/pages/page-chrome";
 import {
-  ShareAccessRow,
+  ShareAccessList,
   ShareGuestBar,
   SharePublicRows,
+  type ShareAccessChoice,
   type ShareAccessLevel,
 } from "@/components/pages/page-share-readers";
 import { siteAddressOrigin } from "@/lib/app-address";
@@ -179,12 +180,43 @@ export function FlowShareDialog({
 
   const peopleDetail = `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`;
   const accessLevel: ShareAccessLevel = restricted ? "restricted" : published ? "public" : "space";
-  const accessLabel = restricted ? "Private channel" : published ? "Public" : "Space only";
-  const accessDetail = restricted
-    ? "Only members added to this channel"
-    : published
-      ? "Anyone with the link sees this flow and its updates"
-      : `Everyone in this Space · ${peopleDetail}`;
+  const spaceDetail = `Everyone in this Space · ${peopleDetail}`;
+  const publicDetail = "Anyone with the link sees this flow and its updates";
+  const publicBody = admin && published && !restricted ? (
+    <SharePublicRows
+      publicLink={shareLink}
+      publicId={resolvedPublicId}
+      publicSlug={resolvedPublicSlug}
+      publicHistoryEnabled={publicHistoryEnabled}
+      openTitle="Preview the public flow"
+      failureAction="Couldn't change who can read this page"
+      onSaveSlug={(slug) => {
+        const targetChannel = channel;
+        return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
+          settle(targetChannel, result.sharing);
+        });
+      }}
+      onTogglePublicHistory={(enabled) => {
+        const targetChannel = channel;
+        return pageApi.channelSetPublicHistory(targetChannel.id, token, enabled).then((result) => {
+          settle(targetChannel, result.sharing);
+        });
+      }}
+    />
+  ) : null;
+
+  const accessOptions: readonly ShareAccessChoice<ShareAccessLevel>[] = admin && !restricted
+    ? [
+        { value: "space", label: "Space only", detail: spaceDetail, icon: Users },
+        { value: "public", label: "Public", detail: publicDetail, icon: Globe, body: publicBody },
+      ]
+    : [
+        restricted
+          ? { value: "restricted", label: "Private channel", detail: "Only members added to this channel", icon: Lock }
+          : published
+            ? { value: "public", label: "Public", detail: publicDetail, icon: Globe }
+            : { value: "space", label: "Space only", detail: spaceDetail, icon: Users },
+      ];
 
   return (
     <ShareDialog
@@ -214,25 +246,10 @@ export function FlowShareDialog({
               removeErrorAction="Couldn't stop sharing this page"
             />
           )}
-          <ShareAccessRow
+          <ShareAccessList
             level={accessLevel}
-            label={accessLabel}
-            detail={accessDetail}
             failureAction="Couldn't change who can read this page"
-            options={admin && !restricted ? [
-              {
-                value: "space",
-                label: "Space only",
-                detail: "Everyone in this Space",
-                icon: Users,
-              },
-              {
-                value: "public",
-                label: "Public",
-                detail: "Anyone with the link can read",
-                icon: Globe,
-              },
-            ] : undefined}
+            options={accessOptions}
             onChange={admin && !restricted ? (next) => {
               const targetChannel = channel;
               return pageApi.channelPublish(targetChannel.id, token, next === "public").then((result) => {
@@ -240,28 +257,6 @@ export function FlowShareDialog({
               });
             } : undefined}
           />
-          {admin && published && !restricted && (
-            <SharePublicRows
-              publicLink={shareLink}
-              publicId={resolvedPublicId}
-              publicSlug={resolvedPublicSlug}
-              publicHistoryEnabled={publicHistoryEnabled}
-              openTitle="Preview the public flow"
-              failureAction="Couldn't change who can read this page"
-              onSaveSlug={(slug) => {
-                const targetChannel = channel;
-                return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
-                  settle(targetChannel, result.sharing);
-                });
-              }}
-              onTogglePublicHistory={(enabled) => {
-                const targetChannel = channel;
-                return pageApi.channelSetPublicHistory(targetChannel.id, token, enabled).then((result) => {
-                  settle(targetChannel, result.sharing);
-                });
-              }}
-            />
-          )}
           {rulesSlot}
           <ShareFooter
             text={shareLink}

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, ExternalLink, Globe, Lock, UserPlus, Users, X } from "lucide-react";
+import { Check, ExternalLink, Globe, Lock, UserPlus, Users, X } from "lucide-react";
 import { unifiedSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
@@ -160,13 +160,11 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
 
   const people = members.length;
   const peopleDetail = `${people === 1 ? "1 person" : `${people} people`} and their Agents`;
-  const accessDetail = accessLevel === "restricted"
-    ? state?.restrictedBy
-      ? `Restricted by “${state.restrictedBy.title}”`
-      : "Only owners, admins, and members below"
-    : accessLevel === "public"
-      ? "Anyone with the link sees this page and every change to it"
-      : `Everyone in this Space · ${peopleDetail}`;
+  const restrictedDetail = state?.restrictedBy
+    ? `Restricted by “${state.restrictedBy.title}”`
+    : "Only owners, admins, and members below";
+  const spaceDetail = `Everyone in this Space · ${peopleDetail}`;
+  const publicDetail = "Anyone with the link sees this page and every change to it";
 
   const settlePublication = (
     baseTag: string,
@@ -260,13 +258,14 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   );
 
   if (!admin) {
+    const readOnlyOption: ShareAccessChoice<ShareAccessLevel> = accessLevel === "restricted"
+      ? { value: "restricted", label: "Restricted", detail: restrictedDetail, icon: Lock }
+      : accessLevel === "public"
+        ? { value: "public", label: "Public", detail: publicDetail, icon: Globe }
+        : { value: "space", label: "Space only", detail: spaceDetail, icon: Users };
     return (
       <>
-        <ShareAccessRow
-          level={accessLevel}
-          label={accessLevel === "restricted" ? "Restricted" : accessLevel === "public" ? "Public" : "Space only"}
-          detail={accessDetail}
-        />
+        <ShareAccessList level={accessLevel} options={[readOnlyOption]} />
         {rulesSlot}
         {footer}
       </>
@@ -291,55 +290,53 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         addErrorAction="Couldn't share this page"
         removeErrorAction="Couldn't stop sharing this page"
       />
-      <ShareAccessRow
+      <ShareAccessList
         level={accessLevel}
-        label={accessLevel === "restricted" ? "Restricted" : accessLevel === "public" ? "Public" : "Space only"}
-        detail={accessDetail}
         failureAction="Couldn't change who can read this page"
         options={[
           {
             value: "restricted",
             label: "Restricted",
-            detail: "Only owners, admins, and added members",
+            detail: restrictedDetail,
             icon: Lock,
             disabled: !state,
+            body: state && ownRestriction ? <SharePeople sharing={state} members={members} onChange={setAccess} /> : null,
           },
           {
             value: "space",
             label: "Space only",
-            detail: "Everyone in this Space",
+            detail: spaceDetail,
             icon: Users,
             disabled: !state || inheritedRestriction,
           },
           {
             value: "public",
             label: "Public",
-            detail: "Anyone with the link can read",
+            detail: publicDetail,
             icon: Globe,
             disabled: !state || inheritedRestriction,
+            body: accessLevel === "public" ? (
+              <SharePublicRows
+                publicLink={shareLink}
+                publicId={resolvedPublicId}
+                publicSlug={resolvedPublicSlug}
+                publicHistoryEnabled={resolvedPublicHistory}
+                openTitle="Preview the public page"
+                failureAction="Couldn't change who can read this page"
+                onSaveSlug={(slug) => {
+                  const baseTag = snapshotTag;
+                  return pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(baseTag, result.page));
+                }}
+                onTogglePublicHistory={(enabled) => {
+                  const baseTag = snapshotTag;
+                  return pageApi.setPublicHistory(spaceId, pageId, token, enabled).then((result) => settlePublication(baseTag, result.page));
+                }}
+              />
+            ) : null,
           },
         ]}
         onChange={selectAccessLevel}
       />
-      {state && ownRestriction && <SharePeople sharing={state} members={members} onChange={setAccess} />}
-      {accessLevel === "public" && (
-        <SharePublicRows
-          publicLink={shareLink}
-          publicId={resolvedPublicId}
-          publicSlug={resolvedPublicSlug}
-          publicHistoryEnabled={resolvedPublicHistory}
-          openTitle="Preview the public page"
-          failureAction="Couldn't change who can read this page"
-          onSaveSlug={(slug) => {
-            const baseTag = snapshotTag;
-            return pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(baseTag, result.page));
-          }}
-          onTogglePublicHistory={(enabled) => {
-            const baseTag = snapshotTag;
-            return pageApi.setPublicHistory(spaceId, pageId, token, enabled).then((result) => settlePublication(baseTag, result.page));
-          }}
-        />
-      )}
       {rulesSlot}
       {footer}
     </>
@@ -361,115 +358,103 @@ export interface ShareAccessChoice<T extends ShareAccessLevel> {
   readonly detail: string;
   readonly icon: typeof Lock;
   readonly disabled?: boolean;
+  /** Optional contextual sub-rows rendered directly below this choice when active. */
+  readonly body?: ReactNode;
 }
 
 /**
- * The single General Access row (Google Docs / Figma clarity, unrolling in place per GlassSelect rule):
- * one glance tells you the exact permission; clicking unrolls the choices cleanly in flow.
+ * Direct 1-click access list (zero dropdown, zero nested boxes):
+ * the active level is softly tinted with a checkmark; inactive levels switch in one click.
  */
-export function ShareAccessRow<T extends ShareAccessLevel>({
+export function ShareAccessList<T extends ShareAccessLevel>({
   level,
-  label,
-  detail,
   options,
   failureAction,
   onChange,
 }: {
   readonly level: T;
-  readonly label: string;
-  readonly detail: string;
-  readonly options?: readonly ShareAccessChoice<T>[];
+  readonly options: readonly ShareAccessChoice<T>[];
   readonly failureAction?: Parameters<typeof userErrorMessage>[1];
   readonly onChange?: (next: T) => Promise<void>;
 }) {
-  const [open, setOpen] = useState(false);
   const change = useMutation({
     mutationFn: (next: T) => (onChange ? onChange(next) : Promise.resolve()),
-    onSuccess: () => setOpen(false),
   });
-  const Icon = level === "restricted" ? Lock : level === "public" ? Globe : Users;
-  const interactive = Boolean(options && options.length > 1 && onChange);
+  const interactive = Boolean(onChange && options.length > 1);
   const error = change.error && failureAction ? userErrorMessage(change.error, failureAction) : null;
-  const iconTone = level === "public"
-    ? "bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_14%,transparent)] text-[var(--m-ink-attention,var(--foreground))]"
-    : "bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] text-foreground";
 
   return (
-    <div data-testid="share-access-row">
-      <div className="flex items-center gap-3 py-1">
-        <span aria-hidden="true" className={cn("flex size-9 shrink-0 items-center justify-center rounded-full", iconTone)}>
-          <Icon className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="flex items-center justify-between gap-2">
+    <div
+      role={interactive ? "radiogroup" : undefined}
+      aria-label={interactive ? "Access level" : undefined}
+      data-testid="share-access-list"
+      className="flex flex-col gap-1"
+    >
+      {options.map((option) => {
+        const Icon = option.icon;
+        const active = option.value === level;
+        const publicActive = active && option.value === "public";
+        const iconTone = publicActive
+          ? "bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_14%,transparent)] text-[var(--m-ink-attention,var(--foreground))]"
+          : active
+            ? "bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)] text-foreground"
+            : "bg-transparent text-muted-foreground";
+        const rowContent = (
+          <>
+            <span aria-hidden="true" className={cn("flex size-8 shrink-0 items-center justify-center rounded-full transition-colors", iconTone)}>
+              <Icon className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1 text-left leading-tight">
+              <span className={cn("block text-[13.5px]", active ? "font-semibold text-foreground" : "font-medium text-foreground/80")}>
+                {option.label}
+              </span>
+              <span
+                role={publicActive ? "note" : undefined}
+                data-testid={publicActive ? "page-share-public-warning" : undefined}
+                className={cn(
+                  "mt-0.5 block text-[12px] leading-snug",
+                  publicActive ? statusInkClass("attention") : "text-muted-foreground",
+                )}
+              >
+                {option.detail}
+              </span>
+            </span>
+            {active && <Check className="size-4 shrink-0 text-foreground" aria-hidden="true" />}
+          </>
+        );
+        return (
+          <div key={option.value}>
             {interactive ? (
               <button
                 type="button"
-                aria-haspopup="listbox"
-                aria-expanded={open}
-                aria-label={`Access level: ${label}`}
-                disabled={change.isPending}
-                onClick={() => setOpen((current) => !current)}
-                className="-ml-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[14px] font-semibold text-foreground transition-colors hover:bg-foreground/5 disabled:opacity-60"
-              >
-                <span>{label}</span>
-                <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden="true" />
-              </button>
-            ) : (
-              <span className="text-[14px] font-semibold text-foreground">{label}</span>
-            )}
-          </div>
-          <p
-            role={level === "public" ? "note" : undefined}
-            data-testid={level === "public" ? "page-share-public-warning" : undefined}
-            className={cn("mt-0.5 text-[12px] leading-snug", level === "public" ? statusInkClass("attention") : "text-muted-foreground")}
-          >
-            {detail}
-          </p>
-        </div>
-      </div>
-      {open && options && (
-        <div
-          role="listbox"
-          aria-label="Choose who can open this link"
-          className="mt-1.5 ml-12 flex flex-col gap-0.5 rounded-xl bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] p-1"
-        >
-          {options.map((option) => {
-            const OptIcon = option.icon;
-            const selected = option.value === level;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="option"
-                aria-selected={selected}
+                role="radio"
+                aria-checked={active}
                 disabled={Boolean(option.disabled) || change.isPending}
                 onClick={() => {
-                  if (selected) {
-                    setOpen(false);
-                    return;
-                  }
+                  if (active) return;
                   if (change.isError) change.reset();
                   change.mutate(option.value);
                 }}
                 className={cn(
-                  "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors",
-                  selected ? "bg-background/85 text-foreground" : "text-foreground/90 hover:bg-foreground/5",
-                  option.disabled && "opacity-45 cursor-not-allowed",
+                  "-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-2.5 py-2 transition-colors",
+                  active
+                    ? "bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)]"
+                    : "hover:bg-[color-mix(in_oklab,var(--foreground)_3.5%,transparent)]",
+                  option.disabled && !active && "opacity-45 cursor-not-allowed",
                 )}
               >
-                <OptIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="min-w-0 flex-1 leading-tight">
-                  <span className="block text-[13px] font-medium">{option.label}</span>
-                  <span className="block text-[11.5px] text-muted-foreground">{option.detail}</span>
-                </span>
-                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                {rowContent}
               </button>
-            );
-          })}
-        </div>
-      )}
-      {error && <p role="alert" className={cn("mt-1.5 pl-12 text-[12px]", statusInkClass("alert"))}>{error}</p>}
+            ) : (
+              <div className="-mx-2 flex items-center gap-3 rounded-xl bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] px-2.5 py-2">
+                {rowContent}
+              </div>
+            )}
+            {active && option.body}
+          </div>
+        );
+      })}
+      {error && <p role="alert" className={cn("mt-1 pl-11 text-[12px]", statusInkClass("alert"))}>{error}</p>}
     </div>
   );
 }
@@ -486,7 +471,7 @@ function SharePeople({ sharing, members, onChange }: {
   const addable = members.filter((member) => !given.has(member.userId) && member.role !== "owner" && member.role !== "admin");
   const name = (member: SpaceMember) => member.name || member.email || member.userId;
   return (
-    <div className="mt-1.5 flex flex-col gap-0.5 pl-12" data-testid="page-share-people">
+    <div className="mt-1.5 mb-1 flex flex-col gap-0.5 pl-11" data-testid="page-share-people">
       {sharing.people.map((person) => (
         <div key={person.userId} className={LINE}>
           <span className="min-w-0 flex-1 truncate" title={person.email ?? undefined}>{person.name}</span>
@@ -647,7 +632,7 @@ export function SharePublicRows({
     saveSlug.mutate(trimmedDraft || null);
   };
   return (
-    <div className="mt-2 flex flex-col gap-2 pl-12">
+    <div className="mt-2 mb-1 flex flex-col gap-2 pl-11">
       <a
         href={`${publicLink}?preview=1`}
         target="_blank"
