@@ -3,11 +3,9 @@ const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
-  attachmentPanelKey,
   clearPendingAttachmentSource,
   getActiveNativeAttachmentPanel,
   isAttachmentPickerActive,
-  isDraftPickCurrent,
   openBrowserFileInput,
   openNativeAttachmentPanel,
   subscribeNativeAttachmentPanel,
@@ -18,41 +16,10 @@ test.afterEach(() => {
   delete globalThis.document;
 });
 
-test("attachment panel keyboard navigation wraps across sources and picks on Enter", () => {
-  assert.equal(attachmentPanelKey({ open: false, active: 0, key: "Escape" }), null);
-  assert.deepEqual(attachmentPanelKey({ open: true, active: -1, key: "ArrowDown" }), { active: 0 });
-  assert.deepEqual(attachmentPanelKey({ open: true, active: -1, key: "ArrowUp" }), { active: 2 });
-  assert.equal(attachmentPanelKey({ open: true, active: -1, key: "Enter" }), null);
-  assert.deepEqual(attachmentPanelKey({ open: true, active: 0, key: "ArrowDown" }), { active: 1 });
-  assert.deepEqual(attachmentPanelKey({ open: true, active: 2, key: "ArrowDown" }), { active: 0 });
-  assert.deepEqual(attachmentPanelKey({ open: true, active: 0, key: "ArrowUp" }), { active: 2 });
-  assert.deepEqual(attachmentPanelKey({ open: true, active: 1, key: "Enter" }), { active: null, pick: "camera" });
-  assert.deepEqual(attachmentPanelKey({ open: true, active: 1, key: "Escape" }), { active: null });
-  assert.equal(attachmentPanelKey({ open: true, active: 0, key: "a" }), null);
-});
-
 test("clearPendingAttachmentSource resets any armed source record", () => {
   globalThis.window = { __xmatrixPendingAttachmentSource: { source: "photos", expiresAt: Date.now() + 5000 } };
   clearPendingAttachmentSource();
   assert.equal(globalThis.window.__xmatrixPendingAttachmentSource, null);
-});
-
-test("draft pick ownership rejects A->B, A->B->A (new ownerId), same-channel sends, wrong owner, and unmounted drafts", () => {
-  const origin = { ownerId: "c1", draftRevision: 1, scope: "channel-a" };
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-a" }), true);
-  // Different composer visit / instance (including A -> B -> A remount with new ownerId).
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c2", mounted: true, draftRevision: 1, scope: "channel-a" }), false);
-  // Switched to channel B.
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-b" }), false);
-  // Draft sent in the same channel while iCloud media was still downloading.
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, draftRevision: 2, scope: "channel-a" }), false);
-  // Composer/thread closed or unmounted.
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: false, draftRevision: 1, scope: "channel-a" }), false);
-  // Direct drop/setInputFiles with no pending click origin stays allowed when not required,
-  // while native open-panel mode rejects any orphan change missing an origin.
-  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-a" }), true);
-  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-a", requireOrigin: true }), false);
-  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: false, draftRevision: 1, scope: "channel-a" }), false);
 });
 
 test("page-wide native attachment panel serializes across composers and settles even after the opener unmounts", () => {

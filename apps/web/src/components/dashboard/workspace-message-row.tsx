@@ -2035,7 +2035,7 @@ export const MessageRow = memo(function MessageRow({
       data-continuation={message.continuation ? "true" : undefined}
       data-has-card-body={hasCardBody ? "true" : undefined}
       className={cn(
-        compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
+        compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
         workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
           : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
@@ -2058,7 +2058,7 @@ export const MessageRow = memo(function MessageRow({
       <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {foldsDiscussionHead && !workActivity && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-5")}>
             {blockMeta}
           </div>
         )}

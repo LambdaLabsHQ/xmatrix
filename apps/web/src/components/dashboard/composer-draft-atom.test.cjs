@@ -7,12 +7,10 @@ const activeScopeCount = () => createScope.activeScopeCount();
 const activeScopeResourceCount = () => createScope.activeResourceCount();
 const {
   accountId,
-  aliasPicture,
   channelKey,
   commitSent,
   editText,
   patchDraft,
-  resolvePictureRef,
 } = require("./composer-draft-algebra.ts");
 const { createComposerDraftAtom } = require("./composer-draft-atom.ts");
 
@@ -85,7 +83,8 @@ test("ComposerDraftAtom preserves pictureAliases across surface unmount/remount 
   atom.updateChannel(
     chA,
     (d) =>
-      patchDraft(aliasPicture(editText(d, "![p](attachment:tmp-1)"), "tmp-1", "att-9"), {
+      patchDraft(editText(d, "![p](attachment:tmp-1)"), {
+        pictureAliases: { "tmp-1": "att-9" },
         replyTarget: { messageId: "m-1" },
         discussionQuote: { text: "passage", label: "L", href: "https://x.example", anchored: false },
       }),
@@ -98,7 +97,7 @@ test("ComposerDraftAtom preserves pictureAliases across surface unmount/remount 
 
   const afterRemount = atom.read(chA);
   assert.equal(afterRemount.text, "![p](attachment:tmp-1)");
-  assert.equal(resolvePictureRef(afterRemount, "tmp-1"), "att-9");
+  assert.equal(afterRemount.pictureAliases["tmp-1"], "att-9");
   assert.equal(afterRemount.replyTarget?.messageId, "m-1");
   assert.equal(afterRemount.discussionQuote?.text, "passage");
 
@@ -106,7 +105,7 @@ test("ComposerDraftAtom preserves pictureAliases across surface unmount/remount 
   atom.setAccount(accountId("acct-2"));
   const acct2Draft = atom.read(chA);
   assert.equal(acct2Draft.text, "");
-  assert.equal(resolvePictureRef(acct2Draft, "tmp-1"), "tmp-1");
+  assert.equal(acct2Draft.pictureAliases["tmp-1"], undefined);
   assert.equal(acct2Draft.replyTarget, null);
   assert.equal(acct2Draft.discussionQuote, null);
 

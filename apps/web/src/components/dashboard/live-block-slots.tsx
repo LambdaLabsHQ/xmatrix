@@ -33,7 +33,7 @@ export const RemoteLiveInsertBlock = memo(function RemoteLiveInsertBlock({
       data-remote-live-insert-draft={draft.draftId}
       data-remote-draft-actor-id={draft.actor.id}
       className={cn(
-        compactLayout ? "px-4 py-1" : cn(MESSAGE_ROW_CLASS_NAME, "py-1"),
+        compactLayout ? "px-5 py-1" : cn(MESSAGE_ROW_CLASS_NAME, "py-1"),
       )}
     >
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
