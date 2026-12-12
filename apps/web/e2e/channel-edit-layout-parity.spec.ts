@@ -386,7 +386,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       }
 
       await page.keyboard.press("Escape");
-      await expect(row.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+      await expect(row.locator('[data-live-block-id="p-complex-flow"][data-live-block-focused="true"]')).toHaveCount(0);
     }
     expect(failures, failures.join("\n")).toEqual([]);
   });
@@ -524,13 +524,13 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       expect(before.memInline, `${label}: Memory window must be inline in Read mode`).toBe(true);
 
       await targetPara.click({ position: { x: 48, y: 12 } });
-      await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
+      await expect(row.locator('[data-live-block-id="p-complex-flow"]')).toBeVisible();
       await page.waitForTimeout(120);
 
       const after = await page.evaluate(() => {
         const scroller = document.querySelector(".app-message-timeline") as HTMLElement;
         const rowEl = document.getElementById("message:p-complex-flow")!;
-        const editor = rowEl.querySelector<HTMLElement>('[data-live-block-editor="edit"]')!;
+        const editor = rowEl.querySelector<HTMLElement>('[data-live-block-id="p-complex-flow"]')!;
         const target = Array.from(editor.querySelectorAll("p")).find((p) => p.textContent?.includes("目标点击段落"))!;
         const memWin = editor.querySelector<HTMLElement>('[data-testid="flow-paragraph-inline-embeds"] [data-testid="memory-live-window"]');
         const sel = window.getSelection();
@@ -563,7 +563,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       expect(after.caretParagraphText, `${label}: caret must land inside clicked target paragraph`).toContain("目标点击段落：光标必须精准落在这里");
 
       await page.keyboard.press("Escape");
-      await expect(row.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+      await expect(row.locator('[data-live-block-id="p-complex-flow"][data-live-block-focused="true"]')).toHaveCount(0);
     };
 
     // Case 1: Expanded inline Memory window + expanded TaskPlanCard + default-collapsed 34-line code block + Callout.
@@ -637,7 +637,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       const bodyEl = rowEl.querySelector<HTMLElement>('blockquote[data-attributed-quote="body"]')!;
       const sourceEl = rowEl.querySelector<HTMLElement>('p[data-attributed-quote="source"]')!;
       const linkEl = sourceEl.querySelector<HTMLAnchorElement>("a")!;
-      const titleEl = sourceEl.querySelector<HTMLElement>("a > span")!;
+      const titleEl = sourceEl.querySelector<HTMLElement>("a > span") ?? linkEl;
       const questionEl = Array.from(rowEl.querySelectorAll<HTMLElement>(".rich-message p")).find((p) =>
         p.textContent?.includes("看起来很不错"),
       )!;
@@ -664,7 +664,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
         sourceRadiusTopLeft: sourceCs.borderTopLeftRadius,
         sourceRadiusBottomLeft: sourceCs.borderBottomLeftRadius,
         sourceKind: sourceEl.dataset.attributedQuoteKind,
-        sourceText: sourceEl.textContent ?? "",
+        sourceText: sourceEl.innerText ?? "",
         linkFontSize: linkCs.fontSize,
         linkUnderline: linkCs.textDecorationLine,
         titleOverflow: getComputedStyle(titleEl).textOverflow,
@@ -723,7 +723,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
     expect(Math.abs(editSnap.rowHeight - readSnap.rowHeight), "Read <-> Edit row height parity").toBeLessThanOrEqual(1);
 
     await page.keyboard.press("Escape");
-    await expect(quoteRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(quoteRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
   });
 });
 
@@ -770,7 +770,7 @@ test.describe("Channel read vs edit zero-shift layout parity (mobile viewport)",
       expect(Math.abs(after.proseTop - before.proseTop), `${id} mobile proseTop`).toBeLessThanOrEqual(1);
       expect(Math.abs(after.proseHeight - before.proseHeight), `${id} mobile proseHeight`).toBeLessThanOrEqual(1);
       await page.keyboard.press("Escape");
-      await expect(row.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+      await expect(row.locator('[data-live-block-id="p-complex-flow"][data-live-block-focused="true"]')).toHaveCount(0);
     }
   });
 });

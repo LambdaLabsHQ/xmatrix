@@ -272,9 +272,9 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     // 1. Click into non-canonical Markdown (`__加粗标题__`) and blur without typing -> ZERO PATCH sent!
     await firstRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
-    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toBeVisible();
     await page.locator("header, main").first().click({ position: { x: 10, y: 10 } });
-    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
     await page.waitForTimeout(200);
     expect((await fixtureRequestBodies(page, "track-b2-patch-first")).length).toBe(0);
 
@@ -483,17 +483,17 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     // 2. Single-click block 2 below it (simulating a realistic mouse hold >0ms between mousedown and mouseup).
     await secondRow.locator(".rich-message").click({ position: { x: 40, y: 12 }, delay: 60 });
-    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
-    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(secondRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toBeVisible();
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
 
-    // 3. Single-click the tail area below the last block while the last block is still in edit mode:
-    //    closes the block edit and opens the tail input box in one click.
+    // 3. Single-click the tail area below the last block while the last block is still focused:
+    //    blurs the block and opens the tail input box in one click.
     const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
     await tailTrigger.click({ delay: 60 });
     const tailEditor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
     await expect(tailEditor).toBeVisible();
     await expect(tailEditor).toBeFocused();
-    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await expect(secondRow.locator('[data-live-block-editor="edit"][data-live-block-focused="true"]')).toHaveCount(0);
 
     // 4. After closing the tail input box via Escape, clicking open space below the last line reopens it in one click.
     await page.keyboard.press("Escape");

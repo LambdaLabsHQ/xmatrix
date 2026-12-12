@@ -89,7 +89,7 @@ test("Channel highlights remote collaborator selectionStart < selectionEnd in ~2
 
   // Normal typing / collapsed caret block must have ZERO selection highlight spans.
   const typingRow = page.locator(`[id="message:${typingBlockId}"]`);
-  await expect(typingRow.locator('[data-working-cursor-flag="true"]')).toBeVisible();
+  await expect(typingRow.locator('[data-working-cursor-flag="true"]', { hasText: i0.label })).toBeVisible();
   await expect(typingRow.locator('[data-collaborative-selection="true"]')).toHaveCount(0);
 
   if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {

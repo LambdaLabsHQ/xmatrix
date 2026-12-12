@@ -161,13 +161,17 @@ export function externalWorkingCursorsPlugin(options: {
         const visible = cursors.filter((cursor) => !yjsKeys.has(`${cursor.actorKind}:${cursor.actorId}`));
         if (visible.length === 0) return DecorationSet.empty;
 
-        const hasAnyOffset = visible.some((cursor) => typeof cursor.charOffset === "number");
+        const hasAnyOffset = visible.some(
+          (cursor) => typeof cursor.charOffset === "number" || typeof cursor.selectionStart === "number",
+        );
         const rawMarkdown = hasAnyOffset ? options.getMarkdown(state.doc) : "";
         const onClick = options.getOnClick?.();
         const decos: Decoration[] = [];
         for (const cursor of visible) {
           const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
-          const pos = resolveExternalCursorPmPos(state.doc, rawMarkdown, cursor.charOffset, cursor.charEnd);
+          const startOffset = typeof cursor.charOffset === "number" ? cursor.charOffset : cursor.selectionStart;
+          const endOffset = typeof cursor.charEnd === "number" ? cursor.charEnd : cursor.selectionEnd;
+          const pos = resolveExternalCursorPmPos(state.doc, rawMarkdown, startOffset, endOffset);
           const widgetKey = `ext-cursor:${actorKey}:${cursor.showCaret ? "1" : "0"}:${cursor.verbText ?? ""}:${cursor.color}:${cursor.label}`;
           decos.push(
             Decoration.widget(

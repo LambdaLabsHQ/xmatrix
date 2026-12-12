@@ -15,7 +15,13 @@ import {
   segmentMessageInteraction,
   type InteractionSegment,
 } from "./mention-invocation-state";
-import type { MentionReadTarget } from "./mention-read-state";
+import {
+  splitMentionSegments,
+  withInvocationMentionTargets,
+  withWrittenInvocationTargets,
+  type MentionReadIndex,
+  type MentionReadTarget,
+} from "./mention-read-state";
 
 /**
  * Presentation contracts that carry live invocation/command status and therefore
@@ -30,6 +36,7 @@ export const LIVE_BLOCK_INVOCATION_REFS = new Set<NonNullable<InteractionSegment
   "turn-interrupt.v1",
   "runtime-control.v1",
   "norn-instance.v1",
+  "interrupt.v1",
 ]);
 
 export interface LiveBlockInvocationSpan {
@@ -231,6 +238,7 @@ export function invocationSpanTargetSummary(
 export function collectLiveBlockInvocationSegments(
   text: string,
   scope: MentionReadMessageScope | null,
+  mentionIndex?: MentionReadIndex | null,
 ): Array<{
   readonly key: string;
   readonly start: number;
@@ -248,9 +256,21 @@ export function collectLiveBlockInvocationSegments(
   const launchMatches = launches.length > 0 || rejections.length > 0
     ? matchMessageLaunches(text, launches, rejections, allowed)
     : undefined;
+  const resolveMentionIndex = mentionIndex || launches.length > 0
+    ? (run: string) =>
+        withWrittenInvocationTargets(
+          withInvocationMentionTargets(mentionIndex ?? { tokens: [], byToken: new Map() }, launches),
+          run,
+        )
+    : null;
   const records = buildMessageInteractionRecords<MentionReadTarget>(
     { ...scope, sourceBody: text, nonOperationalRanges },
-    launchMatches ? { launchMatches, sourceOffset: (start) => start } : {},
+    {
+      ...(launchMatches ? { launchMatches, sourceOffset: (start) => start } : {}),
+      ...(resolveMentionIndex
+        ? { mentions: (run) => splitMentionSegments(run, resolveMentionIndex(run)) }
+        : {}),
+    },
   );
   const segments = segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
   const results: Array<{
@@ -264,7 +284,15 @@ export function collectLiveBlockInvocationSegments(
     const start = offset;
     const end = start + segment.text.length;
     offset = end;
-    if (segment.presentationRef === null || !LIVE_BLOCK_INVOCATION_REFS.has(segment.presentationRef)) {
+    const isLandedAgentMention =
+      segment.presentationRef === "mention.v1"
+      && typeof scope.sequence === "number"
+      && scope.sequence > 0
+      && segment.target.kind === "agent";
+    if (
+      segment.presentationRef === null
+      || (!LIVE_BLOCK_INVOCATION_REFS.has(segment.presentationRef) && !isLandedAgentMention)
+    ) {
       continue;
     }
     results.push({
@@ -291,12 +319,13 @@ export function computeLiveBlockInvocationSpans(input: {
   readonly text: string;
   readonly posOf: (offset: number) => number;
   readonly scope: MentionReadMessageScope | null;
+  readonly mentionIndex?: MentionReadIndex | null;
   readonly editingCommands: ReadonlyArray<{ readonly start: number; readonly end: number }>;
   readonly selection: { readonly from: number; readonly to: number };
   readonly editable: boolean;
 }): LiveBlockInvocationSpan[] {
-  const { doc, text, posOf, scope, editingCommands, selection, editable } = input;
-  const candidates = collectLiveBlockInvocationSegments(text, scope);
+  const { doc, text, posOf, scope, mentionIndex, editingCommands, selection, editable } = input;
+  const candidates = collectLiveBlockInvocationSegments(text, scope, mentionIndex);
   if (candidates.length === 0) return [];
 
   const spans: LiveBlockInvocationSpan[] = [];

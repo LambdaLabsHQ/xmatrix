@@ -93,6 +93,8 @@ isCoEditableFlowRow,
 type TimelineEditBridge,
 } from "@/components/document/document-flow-continuity";
 import { useFlowAllSelection } from "@/components/document/use-flow-all-selection";
+import { useFlowSelectionDelete } from "@/components/document/use-flow-selection-delete";
+import type { FlowSelectionDeletePlan } from "@/components/document/flow-selection-delete-plan";
 import { channelMentionCandidates,type MentionLocalContext } from "./mention-complete";
 import { InvocationAccessError } from "./mention-invocation-query";
 import {
@@ -436,6 +438,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialBaselineBody?: string;
     seed: number;
   } | null>(null);
+  const [focusedLiveBlockId, setFocusedLiveBlockId] = useState<string | null>(null);
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
     anchorChannelId: string;
     anchorBlockId: string;
@@ -455,6 +458,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined;
     const hasPinned = Boolean(
       activeLiveEdit?.blockId
+      || focusedLiveBlockId
       || (suppressedClientMessageIds && suppressedClientMessageIds.size > 0)
       || inlineInsertOwner.suppressedIds.size > 0,
     );
@@ -462,6 +466,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       ? [
           ...(visibleInvocationIds ?? []),
           ...(activeLiveEdit?.blockId ? [activeLiveEdit.blockId] : []),
+          ...(focusedLiveBlockId ? [focusedLiveBlockId] : []),
           ...(suppressedClientMessageIds ? [...suppressedClientMessageIds] : []),
           ...inlineInsertOwner.suppressedIds,
         ]
@@ -477,6 +482,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     timeline,
     visibleInvocationIds,
     activeLiveEdit?.blockId,
+    focusedLiveBlockId,
     suppressedClientMessageIds,
     inlineInsertOwner.suppressedIds,
   ]);
@@ -624,7 +630,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [timeline],
   );
   const inlineEditingActiveRef = useRef(false);
-  inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert || activeReductionComposer);
+  inlineEditingActiveRef.current = Boolean(focusedLiveBlockId || activeLiveEdit || activeLiveInsert || activeReductionComposer);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
   const stableOnInlineDraftStateChange = useStableCallback((state: { readonly editOpen: boolean; readonly insertOpen: boolean }) =>
     onInlineDraftStateChange?.(state),
@@ -641,13 +647,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveInsert(null);
     setActiveReductionComposer(null);
     setActiveLiveEdit(null);
+    setFocusedLiveBlockId(null);
   }, [channel?.id, unifiedDocumentFlow]);
   useLayoutEffect(() => {
-    const editOpen = Boolean(activeLiveEdit);
+    const editOpen = Boolean(focusedLiveBlockId || activeLiveEdit);
     const insertOpen = Boolean(activeLiveInsert);
     stableOnInlineDraftOpenChange(editOpen || insertOpen);
     stableOnInlineDraftStateChange({ editOpen, insertOpen });
-  }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange, stableOnInlineDraftStateChange]);
+  }, [activeLiveEdit, activeLiveInsert, focusedLiveBlockId, stableOnInlineDraftOpenChange, stableOnInlineDraftStateChange]);
   useEffect(() => () => {
     stableOnInlineDraftOpenChange(false);
     stableOnInlineDraftStateChange({ editOpen: false, insertOpen: false });
@@ -683,6 +690,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
   const closeLiveEditBlock = useStableCallback((blockId?: string) => {
     setActiveLiveEdit((current) => (!blockId || current?.blockId === blockId ? null : current));
+    setFocusedLiveBlockId((current) => (!blockId || current === blockId ? null : current));
+  });
+  const handleLiveBlockFocusChange = useStableCallback((blockId: string, focused: boolean) => {
+    setFocusedLiveBlockId((current) => (focused ? blockId : current === blockId ? null : current));
+    if (!focused) {
+      setActiveLiveEdit((current) => (current?.blockId === blockId ? null : current));
+    }
   });
   const openLiveInsert = useStableCallback((options: {
     anchorBlockId: string;
@@ -795,7 +809,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialContentHeight: number;
     anchorRowId?: string;
     initialHeightAboveAnchor: number | null;
-  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null });
+    appliedOverflowScrollTop: number;
+    pendingSpacerShrinkForEcho: number;
+  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null, appliedOverflowScrollTop: 0, pendingSpacerShrinkForEcho: 0 });
   const underfilledTopSpacerPx = underfilledTopSpacer.channelId === channel?.id ? underfilledTopSpacer.px : 0;
   const cancelAutoFillPin = useCallback(() => {
     // Kept as a no-op hook: autoFill now prepends strictly via top-spacer + readingAnchor conservation.
@@ -1350,6 +1366,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       initialContentHeight: 0,
       anchorRowId: undefined,
       initialHeightAboveAnchor: null,
+      appliedOverflowScrollTop: 0,
+      pendingSpacerShrinkForEcho: 0,
     };
     setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
     clearPointerDownEditIntent();
@@ -1391,6 +1409,8 @@ export const MessageTimeline = memo(function MessageTimeline({
         initialContentHeight: 0,
         anchorRowId: undefined,
         initialHeightAboveAnchor: null,
+        appliedOverflowScrollTop: 0,
+        pendingSpacerShrinkForEcho: 0,
       };
     }
     const current = topSpacerTrackerRef.current;
@@ -1432,6 +1452,8 @@ export const MessageTimeline = memo(function MessageTimeline({
         initialContentHeight: rawContentHeightPx,
         anchorRowId: anchorDomId,
         initialHeightAboveAnchor,
+        appliedOverflowScrollTop: 0,
+        pendingSpacerShrinkForEcho: 0,
       };
       if (plan.topSpacerAfterPx > 0) {
         setUnderfilledTopSpacer((prev) => (
@@ -1467,13 +1489,25 @@ export const MessageTimeline = memo(function MessageTimeline({
       userDrivingScroll: timelineUserGestureRef.current,
     });
     const nextSpacerPx = plan.topSpacerAfterPx;
-    if (Math.abs(nextSpacerPx - current.px) < 0.5 && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.5) return;
+    const overflowScrollTopDelta = plan.scrollTopAfterPx - current.appliedOverflowScrollTop;
+    if (
+      Math.abs(nextSpacerPx - current.px) < 0.1
+      && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.1
+      && Math.abs(overflowScrollTopDelta) < 0.1
+    ) {
+      return;
+    }
+    const absorbedSpacerShrinkPx = Math.max(0, renderedSpacerPx - nextSpacerPx);
+    if (absorbedSpacerShrinkPx >= 0.5) {
+      current.pendingSpacerShrinkForEcho += absorbedSpacerShrinkPx;
+    }
     current.px = nextSpacerPx;
     if (spacerEl) {
       spacerEl.style.height = `${nextSpacerPx}px`;
     }
-    if (!timelineUserGestureRef.current && Math.abs(timelineScrollRoot.scrollTop - plan.scrollTopAfterPx) >= 0.5) {
-      timelineScrollRoot.scrollTop = plan.scrollTopAfterPx;
+    if (!timelineUserGestureRef.current && Math.abs(overflowScrollTopDelta) >= 0.1) {
+      timelineScrollRoot.scrollTop = Math.max(0, timelineScrollRoot.scrollTop + overflowScrollTopDelta);
+      current.appliedOverflowScrollTop = plan.scrollTopAfterPx;
     }
     setUnderfilledTopSpacer((prev) => (
       prev.channelId === channel?.id && prev.px === nextSpacerPx
@@ -1730,8 +1764,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       armPrependSettle();
     }
     if (willPrependAnchor) {
+      const spacerShrinkForEcho = topSpacerTrackerRef.current.pendingSpacerShrinkForEcho;
+      topSpacerTrackerRef.current.pendingSpacerShrinkForEcho = 0;
       readingAnchor.apply(rows, {
-        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx,
+        expectedHeaderShrinkPx: unmountingOlderSkeletonHeightPx + spacerShrinkForEcho,
         resolveRowId: (rowId) => {
           if (!rowId.startsWith("message:")) return rowId;
           if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
@@ -2558,12 +2594,13 @@ export const MessageTimeline = memo(function MessageTimeline({
           liveEditInitialBody={isLiveEditingRow ? activeLiveEdit?.initialBodyOverride : undefined}
           liveEditBaselineBody={isLiveEditingRow ? activeLiveEdit?.initialBaselineBody : undefined}
           liveEditSeed={isLiveEditingRow ? (activeLiveEdit?.seed ?? 0) : 0}
-          liveEditCrdtConfig={isLiveEditingRow ? liveEditCrdtConfig : undefined}
+          liveEditCrdtConfig={liveEditCrdtConfig}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
           onRequestLiveEdit={openLiveEditBlock}
           onPrewarmLiveEdit={prewarmBlockCrdt}
           onCancelLiveEdit={closeLiveEditBlock}
-          onMergeBlockWithPrevious={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
+          onLiveFocusChange={handleLiveBlockFocusChange}
+          onMergeBlockWithPrevious={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             if (!message.own && !isCoEditableFlowRow(message, isRowStreaming)) return false;
             if (message.recalledAt) return false;
             const prev = findAdjacentCoEditableRow(rows, message.messageId!, "up", isRowStreaming);
@@ -2589,7 +2626,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             }
             return true;
           } : undefined}
-          onMergeBlockWithNext={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
+          onMergeBlockWithNext={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             const next = findAdjacentCoEditableRow(rows, message.messageId!, "down", isRowStreaming);
             if (!next?.messageId || next.recalledAt || (!next.own && !isCoEditableFlowRow(next, isRowStreaming))) return false;
             const hasNextText = next.body.trim().length > 0;
@@ -2607,8 +2644,8 @@ export const MessageTimeline = memo(function MessageTimeline({
             }
             return true;
           } : undefined}
-          onSelectAllFlowDocument={isLiveEditingRow && !inPageMargin ? selectAllFlow : undefined}
-          onNavigateAdjacentBlock={isLiveEditingRow && message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
+          onSelectAllFlowDocument={!inPageMargin ? selectAllFlow : undefined}
+          onNavigateAdjacentBlock={message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
             const target = findAdjacentCoEditableRow(rows, message.messageId!, direction, isRowStreaming);
             if (!target?.messageId) {
               if (direction === "down" && hasEditorAtEnd && onFocusTailComposer) {
@@ -3041,8 +3078,41 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
   }, [tailDraftHost, tailInList]);
 
+  const applyFlowSelectionDeletePlan = useStableCallback((plan: FlowSelectionDeletePlan) => {
+    for (const op of plan.ops) {
+      const target = timelineById.get(op.blockId);
+      if (!target) continue;
+      if (channel?.id) crdtSessionPool.evict(channel.id, op.blockId);
+      if (op.kind === "edit") {
+        void stableOnEdit(target, op.nextBody, { notifyAgents: true, baseBody: op.baseBody });
+      } else {
+        stableOnRecall(target);
+      }
+    }
+    if (plan.focusBlockId) {
+      openLiveEditBlock(
+        plan.focusBlockId,
+        { kind: "offset", offset: plan.focusCaretOffset },
+        plan.focusBodyOverride,
+        plan.focusBaselineBody,
+      );
+    } else {
+      setActiveLiveEdit(null);
+      setFocusedLiveBlockId(null);
+    }
+  });
+
+  useFlowSelectionDelete({
+    containerRef: timelineScrollRef,
+    enabled: Boolean(isJoined && !inPageMargin && channel?.id),
+    rows,
+    isRowStreaming,
+    onApplyPlan: applyFlowSelectionDeletePlan,
+  });
+
   const { flowAllSelected, selectAllFlow } = useFlowAllSelection(rows, channel?.id, () => {
     setActiveLiveEdit(null);
+    setFocusedLiveBlockId(null);
     setActiveLiveInsert(null);
   });
 

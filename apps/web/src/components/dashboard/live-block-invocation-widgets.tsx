@@ -10,6 +10,7 @@ import {
 import {
   InteractionSegmentView,
   MentionReadMessageScopeProvider,
+  useMentionReadIndex,
   useSummonStarting,
   type MentionReadMessageScope,
 } from "./mention-read-chip";
@@ -113,6 +114,7 @@ export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPorta
   readonly onCancelDeleteSpan?: () => void;
 }) {
   const entries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
+  const mentionIndex = useMentionReadIndex();
   const starting = useSummonStarting(
     entries.length > 0 && scope && !scope.launchStatusUnavailable
       ? (scope.summonSentAt ?? scope.sentAt)
@@ -121,11 +123,11 @@ export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPorta
   const segmentsByKey = useMemo(() => {
     const map = new Map<string, InteractionSegment<MentionReadTarget>>();
     if (entries.length === 0 || !scope) return map;
-    for (const item of collectLiveBlockInvocationSegments(text, scope)) {
+    for (const item of collectLiveBlockInvocationSegments(text, scope, mentionIndex)) {
       map.set(item.key, item.segment);
     }
     return map;
-  }, [entries.length, text, scope]);
+  }, [entries.length, mentionIndex, text, scope]);
 
   if (entries.length === 0 || !scope) return null;
 
