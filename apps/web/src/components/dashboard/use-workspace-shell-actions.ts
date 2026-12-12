@@ -892,6 +892,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return;
     }
 
+    // The timeline chose a pending item or a working cursor. Let its
+    // virtualizer land there without a concurrent scroll to the end.
+    if (s.timelineScrollRef.current?.hasAttribute("data-opening-focus")) {
+      s.pendingChannelScrollRef.current = null;
+      s.timelinePinnedToBottomRef.current = false;
+      s.timelineBottomStickUntilRef.current = 0;
+      s.timelineBottomStickCleanupRef.current?.();
+      return;
+    }
+
     // Opening a channel owns the scroll position for a short window, not for a
     // single commit. A cold open paints in stages — cached tail first, then the
     // authority window — and the later stages keep the same newest message
@@ -954,6 +964,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     s.olderLoading,
     s.selectedChannelId,
     settleTimelineBottom,
+    s.timelineBottomStickCleanupRef,
     timeline,
     timeline.length, s.messagesEndRef, s.pendingMessageJumpRef, s.previousTimelineLengthRef, s.pendingChannelScrollRef, s.lastTimelineScrollTargetRef, s.timelinePinnedToBottomRef, s.timelineScrollRef, s.historyRefreshInFlightRef, s.timelineBottomStickUntilRef, s.timelineScrollTopRef,
   ]);

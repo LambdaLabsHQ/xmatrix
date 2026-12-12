@@ -59,6 +59,12 @@ function target(value: unknown, spaceId: string): AgentInvocationTarget {
 function selectionText(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 4_000) return false;
   if (/^[@＠][^\s@＠]+$/u.test(value)) return true;
+  // Condition-first summons with quoted values (`@machine:"My Mac"`, `@pwd:"/my work"`)
+  // may contain spaces. Validate via the shared condition-summon grammar.
+  if (isConditionSummonText(value)) {
+    const parsed = parseConditionSummon(value, 0);
+    if (parsed && parsed.conditions.length === 1 && parsed.end === value.length) return true;
+  }
   // Quoted registered directories may contain spaces. Use the shared grammar
   // instead of independently reinterpreting escaping or workspace delimiters.
   const matches = [...value.matchAll(createInstanceMentionScanner())];

@@ -95,11 +95,9 @@ export function collectOpenRedexes(
   return redexes;
 }
 
-export interface DocumentOpeningAnchor {
-  readonly index: number | "LAST";
-  readonly align: "start" | "center" | "end";
-  readonly useTailOpening: boolean;
-}
+export type DocumentOpeningAnchor =
+  | { readonly index: "LAST"; readonly align: "end"; readonly useTailOpening: true }
+  | { readonly index: number; readonly align: "center"; readonly useTailOpening: false };
 
 /**
  * Pure declarative document opening anchor: replaces blind chat-room bottom-snapping

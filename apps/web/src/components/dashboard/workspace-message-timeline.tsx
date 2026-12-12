@@ -1222,8 +1222,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
   const skipTailOpening =
     leadingSuppressedTail
-    || settledEmptyListKeyRef.current === timelineListKey
-    || !initialOpeningAnchor.useTailOpening;
+    || settledEmptyListKeyRef.current === timelineListKey;
   const opening = rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
@@ -1253,13 +1252,23 @@ export const MessageTimeline = memo(function MessageTimeline({
   }
   const arrivedAt = arrivalsRef.current.at;
 
-  const openingRows = tailMounted
-    ? rows.slice(-(openingScreenRows.get(timelineListKey) ?? Math.max(
+  // A pending question or a working cursor can open in the middle of the
+  // document. Paint a screen around that same row while Virtuoso is hidden.
+  // The cached row count describes the tail only.
+  const focusIndex = initialOpeningAnchor.useTailOpening ? null : initialOpeningAnchor.index;
+  let openingStart = 0;
+  let openingRows = rows;
+  if (tailMounted) {
+    const cachedCount = focusIndex === null ? openingScreenRows.get(timelineListKey) : undefined;
+    const count = cachedCount ?? Math.max(
       TIMELINE_OPENING_TAIL_ROWS,
       Math.ceil((timelineScrollRoot?.clientHeight ?? 0) / TIMELINE_OPENING_ROW_MIN_PX),
-    )))
-    : rows;
-  const openingComplete = openingRows.length === rows.length;
+    );
+    const start = focusIndex === null ? rows.length - count : focusIndex - Math.floor(count / 2);
+    openingStart = Math.max(0, Math.min(start, rows.length - count));
+    openingRows = rows.slice(openingStart, openingStart + count);
+  }
+  const openingIncludesHeader = openingStart === 0;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
   if (openingHostsRef.current.key !== timelineListKey) openingHostsRef.current = { key: timelineListKey, hosts: new Map() };
@@ -1289,14 +1298,16 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, []);
 
   const handleOpeningMeasured = useCallback((measure: TimelineOpeningMeasure) => {
-    setBounded(openingScreenRows, timelineListKey, measure.screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
+    if (focusIndex === null) {
+      setBounded(openingScreenRows, timelineListKey, measure.screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
+    }
     setOpeningMeasure((prev) => ({
       listKey: timelineListKey,
       headerHeight: measure.headerHeight,
       footerHeight: measure.footerHeight,
       rowHeights: prev?.listKey === timelineListKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
     }));
-  }, [timelineListKey]);
+  }, [focusIndex, timelineListKey]);
 
   const openingRef = useRef(opening);
   openingRef.current = opening;
@@ -1322,10 +1333,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
     flushSync(() => { setTailHandedOver(false); setOpeningMeasure(null); });
+    // A short centered document can already show the end without ever
+    // firing a scroll event. Resume normal follow behavior in that case.
+    const root = timelineScrollRef.current;
+    if (focusIndex !== null && root && !jumpAwaitsOpeningRef.current) {
+      stableOnScrollPositionChange(isTimelineNearBottom(root), root.scrollTop);
+    }
     if (!jumpAwaitsOpeningRef.current) return;
     jumpAwaitsOpeningRef.current = false;
     stableOnJumpCanLand();
-  }, [stableOnJumpCanLand, timelineListKey]);
+  }, [focusIndex, stableOnJumpCanLand, stableOnScrollPositionChange, timelineListKey, timelineScrollRef]);
 
   useLayoutEffect(() => {
     if (rows.length === 0 || !skipTailOpening || listStep === "open") return;
@@ -3322,7 +3339,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
   const virtuosoContext = useMemo(() => ({
     header: opening
-      ? openingComplete
+      ? openingIncludesHeader
         ? <div style={{ height: openingMeasure?.listKey === timelineListKey ? openingMeasure.headerHeight : 0 }} />
         : <div className="invisible">{timelineHeader}</div>
       : timelineHeader,
@@ -3364,7 +3381,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       </div>
     ),
   }), [
-    opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
+    opening, openingIncludesHeader, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
     tailAttentionElement, tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
   ]);
@@ -3433,6 +3450,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               <div
                 ref={setTimelineScrollRoot}
                 data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
+                data-opening-focus={opening && focusIndex !== null ? focusIndex : undefined}
                 onClick={handleTimelineCanvasClick}
                 onPointerDown={handleTimelinePointerDown}
                 onKeyDown={handleTimelineKeyDown}
@@ -3535,7 +3553,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                 {tailDraftHost && effectiveTailSlot ? createPortal(effectiveTailSlot, tailDraftHost, "document-tail-slot") : null}
                 {(tailMounted || (keepListForTailHandover && heldOpeningForHandover)) && timelineScrollRoot && (
                   <TimelineOpeningTail
-                    key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
+                    key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
+                    focusIndex={focusIndex}
                     header={timelineHeader}
                     footer={
                       tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer ? (
@@ -3550,9 +3569,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                     footerClassName={timelineFooterClassName}
                     onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                   >
-                    {openingRows.map((message) => {
+                    {openingRows.map((message, index) => {
                       const host = openingHosts.get(message.id);
-                      return host && <TimelineRowSlot key={message.id} host={host} {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: message.id }} />;
+                      return host && (
+                        <TimelineRowSlot
+                          key={message.id}
+                          host={host}
+                          data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
+                          {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: message.id }}
+                        />
+                      );
                     })}
                   </TimelineOpeningTail>
                 )}

@@ -548,3 +548,55 @@ test("completeLaunchFragment prepends a space when completing @ directly after C
   assert.deepEqual(afterCjkCond, { value: "帮我看下 @machine:Laptop ", cursor: "帮我看下 @machine:Laptop ".length });
   assert.equal(parseAutoLaunchMentions(afterCjkCond.value)[0]?.tags.machine, "Laptop");
 });
+
+test("condition-first and post-parameter value completion match multi-segment word boundaries, parameter names, and fresh @ after a summon", () => {
+  const regs = [{
+    key: { spaceId: "s", ownerUserId: "u", machineId: "machine:1", harness: "antigravity" },
+    machineName: "Laptop",
+    state: "enabled",
+    routingReady: true,
+    models: [],
+    nativeModels: true,
+    parameterModel: "gemini-4-neon-high",
+    modelCatalog: [
+      { model: "gemini-4-neon-high", names: ["Gemini 4 Neon (High)"], efforts: [{ value: "high" }] },
+      { model: "claude-opus-5-5-high", names: ["Claude Opus 5.5 (High)"], efforts: [] },
+      { model: "gpt-6.3-astra", names: ["GPT-6.3-Astra"], efforts: [] },
+    ],
+    parameters: [
+      { id: "thought_level", label: "Thought level", options: ["low", "high"] },
+      { id: "mode", label: "Mode", options: ["default", "plan"] },
+    ],
+    live: { machine: { online: true } },
+  }];
+  const spaceTargets = { repos: [{ value: "LambdaLabsHQ/xmatrix" }], workspaces: [] };
+  const all = autoLaunchCandidates(spaceTargets, {}, regs);
+
+  // Multi-segment value fragments after `@` (condition-first) and after a parameter.
+  assert.deepEqual(summonConditionCandidates(all, "neon-high").map(item => item.name), ["@model:gemini-4-neon-high"]);
+  assert.deepEqual(summonConditionCandidates(all, "opus-5").map(item => item.name), ["@model:claude-opus-5-5-high"]);
+  assert.deepEqual(summonConditionCandidates(all, "6.3").map(item => item.name), ["@model:gpt-6.3-astra"]);
+  assert.deepEqual(summonConditionCandidates(all, "mat"), []);
+
+  const afterRepo = autoLaunchCandidates(spaceTargets, { harness: "antigravity", repo: "LambdaLabsHQ/xmatrix" }, regs);
+  assert.deepEqual(launchFieldCandidates(afterRepo, "neon-high").map(item => item.name), ["model:gemini-4-neon-high"]);
+  assert.deepEqual(launchFieldCandidates(afterRepo, "opus-5").map(item => item.name), ["model:claude-opus-5-5-high"]);
+  assert.deepEqual(launchFieldCandidates(afterRepo, "6.3").map(item => item.name), ["model:gpt-6.3-astra"]);
+  assert.deepEqual(launchFieldCandidates(afterRepo, "mat"), []);
+
+  // Parameter names without `param.` prefix match both after `@` and after a parameter.
+  assert.deepEqual(
+    summonConditionCandidates(all, "thought").map(item => item.name),
+    ["@param.thought_level:low", "@param.thought_level:high"],
+  );
+  assert.deepEqual(
+    launchFieldCandidates(afterRepo, "thought").map(item => item.name),
+    ["param.thought_level:low", "param.thought_level:high"],
+  );
+
+  // A fresh `@` right after an existing summon starts a separate summon instead of merging into the first.
+  const secondCond = completeLaunchFragment("@antigravity @Lap", { start: 13, tokenEnd: 17 }, { machine: "Laptop" });
+  assert.equal(secondCond.value, "@antigravity @machine:Laptop ");
+  const secondAgent = completeLaunchFragment("@auto @anti", { start: 6, tokenEnd: 11 }, { harness: "antigravity" });
+  assert.equal(secondAgent.value, "@auto @antigravity ");
+});
