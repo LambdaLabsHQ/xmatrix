@@ -16,6 +16,7 @@ import {
 } from "react";
 import { markdownToPageJson, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 import { TaskPlanLiveProvider } from "../document/task-plan-card";
+import { resolveLiveTaskCursorSignal } from "../document/task-list-model";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
 import { collapsedMessagePreview } from "./workspace-shell-formatters";
@@ -347,12 +348,17 @@ function rehypeCollaborativeCursor(
       }
       midGroups.sort((a, b) => a.renderedOffset! - b.renderedOffset!);
 
-      const makeCaretMarker = (groupKey: string): HastNode => ({
+      const makeCaretMarker = (groupKey: string, focusedAgent = false): HastNode => ({
         type: "element",
         tagName: COLLABORATIVE_CURSOR_TAG,
-        properties: { "data-cursor-group": groupKey },
+        properties: {
+          "data-cursor-group": groupKey,
+          ...(focusedAgent ? { "data-cursor-focused-agent": "true" } : {}),
+        },
         children: [],
       });
+      const isFocusedAgentGroup = (group: ResolvedCursorGroup): boolean =>
+        group.indices.some((idx) => Boolean(allEntries[idx]?.live && allEntries[idx]?.actorKind === "agent"));
 
       const placedMidKeys = new Set<string>();
       if (midGroups.length > 0) {
@@ -380,7 +386,7 @@ function rehypeCollaborativeCursor(
                     nextChildren.push(sliceHastTextNode(child, text, slicePos, split));
                     slicePos = split;
                   }
-                  nextChildren.push(makeCaretMarker(group.key));
+                  nextChildren.push(makeCaretMarker(group.key, isFocusedAgentGroup(group)));
                   placedMidKeys.add(group.key);
                   nextMidIdx += 1;
                 }
@@ -857,9 +863,10 @@ export function prepareRichMessageContent({
     }
   }
 
-  const liveAgentWorking = Boolean(
-    collaborativeCursor?.live && collaborativeCursor.actorKind === "agent",
-  );
+  const liveAgentWorking = resolveLiveTaskCursorSignal(
+    collaborativeCursor ? [collaborativeCursor, ...(collaborativeCursor.extraCursors ?? [])] : [],
+    markdownBody.length,
+  ).liveWorking;
   const streamFadeStyle: CSSProperties | undefined =
     streamFadeActive && typeof streamFadeDurationMs === "number"
       ? ({ "--stream-fade-ms": `${streamFadeDurationMs}ms` } as CSSProperties)

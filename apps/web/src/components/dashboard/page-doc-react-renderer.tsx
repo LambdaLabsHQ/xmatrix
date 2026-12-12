@@ -539,11 +539,14 @@ function renderTextLeaf(
   return <MentionRichText key={key} text={text} sourcePosition={sourcePosition} />;
 }
 
-function hastContainsCursor(node: SelectionHastNode): boolean {
-  if (node.type === "element" && node.tagName === PAGE_DOC_COLLABORATIVE_CURSOR_TAG) return true;
+function hastContainsFocusedAgentCursor(node: SelectionHastNode): boolean {
+  if (node.type === "element" && node.tagName === PAGE_DOC_COLLABORATIVE_CURSOR_TAG) {
+    const props = node.properties ?? {};
+    return props["data-cursor-focused-agent"] === "true" || props.dataCursorFocusedAgent === "true";
+  }
   if (!node.children?.length) return false;
   for (const child of node.children) {
-    if (hastContainsCursor(child)) return true;
+    if (hastContainsFocusedAgentCursor(child)) return true;
   }
   return false;
 }
@@ -797,7 +800,7 @@ function renderHastNode(
           return {
             checked,
             previewText,
-            hasActiveCursor: hastContainsCursor(child),
+            hasActiveCursor: hastContainsFocusedAgentCursor(child),
             render: (stepState) => renderTaskListItem(child, index, options, checked, stepState),
           };
         });

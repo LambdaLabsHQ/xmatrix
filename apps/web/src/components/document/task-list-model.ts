@@ -117,3 +117,72 @@ export function formatTaskHeaderLabel(summary: TaskListSummary): string {
 export function formatTaskFraction(summary: TaskListSummary): string {
   return `${summary.completed}/${summary.total}`;
 }
+
+export interface LiveTaskCursorEntry {
+  readonly live?: boolean;
+  readonly actorKind?: "agent" | "user";
+  readonly editEndOffset?: number;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
+}
+
+export interface LiveTaskCursorSignal {
+  readonly liveWorking: boolean;
+  /**
+   * Explicit mid-block character offset (`0 <= offset < blockLength`) of a live
+   * agent cursor, or `null` when absent or parked at the block tail.
+   */
+  readonly focusedAgentOffset: number | null;
+}
+
+/**
+ * Derives whether a live Agent is working on a block and, if it is editing a
+ * specific mid-block position (strictly before `blockLength`), that offset.
+ * Default block-tail cursors (`offset >= blockLength` or omitted) stay `null`
+ * so `summarizeTaskItems` highlights the first unchecked step rather than the
+ * last item in the list.
+ */
+export function resolveLiveTaskCursorSignal(
+  entries: readonly LiveTaskCursorEntry[],
+  blockLength: number,
+): LiveTaskCursorSignal {
+  let liveWorking = false;
+  let focusedAgentOffset: number | null = null;
+  for (const entry of entries) {
+    if (entry.live !== true || entry.actorKind !== "agent") continue;
+    liveWorking = true;
+    if (focusedAgentOffset !== null || blockLength <= 0) continue;
+    const explicitOffset =
+      typeof entry.editEndOffset === "number"
+        ? entry.editEndOffset
+        : typeof entry.selectionEnd === "number"
+          ? entry.selectionEnd
+          : typeof entry.selectionStart === "number"
+            ? entry.selectionStart
+            : undefined;
+    if (typeof explicitOffset === "number" && explicitOffset >= 0 && explicitOffset < blockLength) {
+      focusedAgentOffset = explicitOffset;
+    }
+  }
+  return { liveWorking, focusedAgentOffset };
+}
+
+export interface TaskItemPosRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Maps a ProseMirror position inside a task list to its direct item index, or `null`. */
+export function findFocusedTaskItemIndex(
+  itemRanges: readonly TaskItemPosRange[],
+  focusedPos: number | null,
+): number | null {
+  if (focusedPos === null) return null;
+  for (let i = 0; i < itemRanges.length; i += 1) {
+    const range = itemRanges[i]!;
+    if (focusedPos >= range.start && focusedPos <= range.end) {
+      return i;
+    }
+  }
+  return null;
+}
