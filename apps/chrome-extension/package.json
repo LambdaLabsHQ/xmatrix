@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "package": "node scripts/package.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:sidepanel": "node --test test/sidepanel-first-reply.mjs"
   },
   "devDependencies": {
     "@babel/core": "7.29.7",
