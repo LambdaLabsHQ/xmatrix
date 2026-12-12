@@ -215,3 +215,51 @@ test("quota frames reach mixed legacy and record rosters without re-publishing m
   store.instances.receive([], "legacy");
   assert.equal(store.getSnapshot()[1].presence.instances.size, 0, "empty modern roster supersedes legacy presence");
 });
+
+test("a live Channel batch projects only the changed rows, including for a synchronous reader", () => {
+  const legacy = id => decodeChannelSnapshot({ id, name: id, memberPresence: {} });
+  let reads = 0;
+  const distant = legacy("distant");
+  const untouched = { ...distant, get presence() { reads++; return distant.presence; } };
+  const store = createRealtimeChannels([legacy("a"), untouched, legacy("b")]);
+  const before = store.getSnapshot();
+  const catalog = store.getCatalogSnapshot();
+  const batches = [];
+  const observed = [];
+  store.subscribeKey("a", () => observed.push(store.getSnapshot()));
+  reads = 0;
+  for (let i = 1; i <= 3; i++) {
+    const previous = store.getSnapshot();
+    store.receive([{ ...legacy("b"), name: "B" + i }, { ...legacy("a"), name: "A" + i }], (next, basis) => {
+      assert.equal(basis, previous);
+      assert.equal(next[1], untouched);
+      assert.deepEqual(next.map(row => row.name), ["A" + i, "distant", "B" + i]);
+      batches.push(next);
+    });
+    assert.equal(observed.at(-1), batches.at(-1));
+  }
+  assert.equal(reads, 0, "an unchanged Channel's roster must not be read again");
+  assert.equal(before[0].name, "a");
+  assert.equal(batches[0][0].name, "A1");
+  assert.equal(store.getCatalogSnapshot(), catalog);
+});
+
+test("live snapshots follow inserted and reordered IDs and keep unpublished Instance changes", () => {
+  const store = createRealtimeChannels([populatedChannel("a"), populatedChannel("b")]);
+  store.receive([populatedChannel("c")]);
+  store.set(current => [current[2], current[0], current[1]]);
+  store.receive([{ ...populatedChannel("a"), name: "new A" }]);
+  const before = store.getSnapshot();
+  const nextB = populatedChannel("b");
+  const record = nextB.instanceRecords[0];
+  nextB.instanceRecords = [{ ...record, registrationPresentation: {
+    ...record.registrationPresentation, version: 2, displayName: "Changed",
+  } }];
+  store.receive([nextB, { ...nextB, name: "new B" }]);
+  const after = store.getSnapshot();
+  assert.deepEqual(after.map(row => row.id), ["c", "a", "b"]);
+  assert.equal(after[1].name, "new A");
+  assert.equal(after[2].name, "new B");
+  assert.deepEqual(after.map(row => row.presence.instances.get(row.id + ":1").agentName), ["Changed", "Changed", "Changed"]);
+  assert.equal(before[0].presence.instances.get("c:1").agentName, "First");
+});
