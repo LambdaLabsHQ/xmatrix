@@ -420,14 +420,15 @@ test("agent usage alerts stop at the provider-reported reset time", async ({ pag
   await expect(currentRow.locator('[title*="Usage limit reached"]').first()).toBeVisible();
 
   await currentRow.locator('[data-rail-agent-details-trigger]').click();
-  const toolbar = currentRow.getByRole("toolbar", { name: "Controls for current quota" });
+  const details = rail.locator('[data-rail-agent-details]');
+  const toolbar = details.getByRole("toolbar", { name: "Controls for current quota" });
   await expect(toolbar.getByRole("button", { name: "Stop current quota" })).toBeVisible();
   const railBox = await rail.boundingBox();
-  const rowBox = await currentRow.boundingBox();
+  const detailsBox = await details.boundingBox();
   expect(railBox).not.toBeNull();
-  expect(rowBox).not.toBeNull();
-  expect(rowBox!.x).toBeGreaterThanOrEqual(railBox!.x - 1);
-  expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(railBox!.x + railBox!.width + 1);
+  expect(detailsBox).not.toBeNull();
+  expect(detailsBox!.x).toBeGreaterThanOrEqual(railBox!.x - 1);
+  expect(detailsBox!.x + detailsBox!.width).toBeLessThanOrEqual(railBox!.x + railBox!.width + 1);
   await rail.screenshot({ path: test.info().outputPath("usage-limit-rail.png") });
 });
 
