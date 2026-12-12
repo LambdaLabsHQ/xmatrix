@@ -29,7 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { compileIfcDsl, IfcCompileError } from "./compile-ifc-dsl.mjs";
 import { analyzeInMemoryTs } from "./check-unidirectional-ifc.mjs";
@@ -1427,7 +1427,6 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
   });
   let applyCount = 0;
   const imeEffects = [];
-  const orphaned = [];
   const { fakeDom, listeners } = createFakeDom(
     () => state.doc.textContent,
     () => ({
@@ -1437,13 +1436,13 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
   );
   const ctrl = bridge.attachTcbDomInputEnvelope(fakeDom, {
     readAuthoritativeText: () => state.doc.textContent,
-    applyTrustedInsert(from, to, text, txToken, recoveryOpId) {
+    applyTrustedInsert(from, to, text, txToken) {
       applyCount += 1;
       const pFrom = bridge.proseMirrorPosOfFlatTextOffset(state.doc, from, from < to);
       const pTo = to === from ? pFrom : Math.max(pFrom, bridge.proseMirrorPosOfFlatTextOffset(state.doc, to, false));
       const tr = bridge.sealKernelTransaction(
         state.tr.insertText(text, pFrom, pTo),
-        { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
+        { txToken },
       );
       state = state.apply(tr);
       ctrl.markTransactionApplied(tr);
@@ -1453,14 +1452,6 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     reconcileDomFromAuthoritative(t) {
       fakeDom.textContent = t;
     },
-    onOrphanedPending(entry) {
-      orphaned.push(entry);
-    },
-    onOrphanedStorageError: options.onOrphanedStorageError,
-    onRecoveryOpRevoked: options.onRecoveryOpRevoked,
-    orphanedPendingStore: options.orphanedPendingStore,
-    settledRecoveryOpIds: options.settledRecoveryOpIds,
-    querySettledRecoveryOpIds: options.querySettledRecoveryOpIds,
     onImeEffect(e) {
       imeEffects.push(e);
     },
@@ -1503,7 +1494,6 @@ function createPmEnvelopeHarness(initialText, selFromFlat, selToFlat = selFromFl
     fakeDom,
     ctrl,
     imeEffects,
-    orphaned,
   };
 }
 
@@ -1595,8 +1585,8 @@ test("Concurrent unrelated ProseMirror / remote Yjs transactions NEVER falsely c
   }
 });
 
-test("IME per-candidate update identity replaces stale native candidate 'zi' with final '字' AND fails closed to OrphanedPending when collaborator deletes selected range ab[cd]ef (#78)", () => {
-  // Case 1a (#78-1): Native PM applies `zi` (seq=1), final confirm `字` (seq=2) replaces `zi` -> `prefix字`
+test("Live CRDT IME & typing converge cleanly across concurrent collaborator edits without OrphanedPending banners", () => {
+  // Case 1a: Native PM applies `zi` (seq=1), final confirm `字` (seq=2) replaces `zi` -> `prefix字`
   {
     const h = createPmEnvelopeHarness("prefix", 6);
     h.fireCompositionStart();
@@ -1614,7 +1604,7 @@ test("IME per-candidate update identity replaces stale native candidate 'zi' wit
     h.ctrl.destroy();
   }
 
-  // Case 1b (#78-1 + concurrent prepend + untrusted compositionend -> UncertainCandidate -> independent confirm)
+  // Case 1b: Concurrent prepend + untrusted compositionend -> UncertainCandidate -> independent confirm
   {
     const h = createPmEnvelopeHarness("prefix", 6);
     h.fireCompositionStart();
@@ -1632,25 +1622,38 @@ test("IME per-candidate update identity replaces stale native candidate 'zi' wit
     h.ctrl.destroy();
   }
 
-  // Case 2a (#78-2): Selection `ab[cd]ef`, collaborator deletes `cd` -> confirm `字` enters OrphanedPending, doc stays `abef`
+  // Case 2a: Selection `ab[cd]ef`, collaborator deletes `cd` -> confirm `的` inserts directly at mapped caret -> `ab的ef`
   {
     const h = createPmEnvelopeHarness("abcdef", 2, 4);
     h.fireCompositionStart();
-    h.fireBeforeInput("insertCompositionText", "字", true);
+    h.fireBeforeInput("insertCompositionText", "的", true);
     h.applyRemote((tr) => tr.delete(3, 5));
     assert.equal(h.getState().doc.textContent, "abef");
 
-    h.fireCompositionEnd("字", true);
-    assert.equal(h.getState().doc.textContent, "abef");
-    assert.equal(h.ctrl.getOrphanedPending().length, 1);
-    assert.equal(h.ctrl.getOrphanedPending()[0].text, "字");
-    assert.equal(h.ctrl.getOrphanedPending()[0].reason, "anchor_deleted");
-    assert.ok(h.imeEffects.some((e) => e.kind === "emit_orphaned_pending" && e.text === "字"));
-    assert.ok(!h.imeEffects.some((e) => e.kind === "emit_authored_insert"));
+    h.fireCompositionEnd("的", true);
+    assert.equal(h.getState().doc.textContent, "ab的ef");
+    assert.ok(h.imeEffects.some((e) => e.kind === "emit_authored_insert" && e.text === "的"));
     h.ctrl.destroy();
   }
 
-  // Case 2b: Positive control — collaborator appends `.` outside `ab[cd]ef` -> confirm replaces `cd` -> `ab字ef.`
+  // Case 2b: Selection `ab[cd]ef`, collaborator replaces `cd` with `XY` -> confirm `的` collapses to caret boundary
+  //          without overwriting collaborator's `XY`!
+  {
+    const h = createPmEnvelopeHarness("abcdef", 2, 4);
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "的", true);
+    h.applyRemote((tr) => tr.insertText("XY", 3, 5));
+    assert.equal(h.getState().doc.textContent, "abXYef");
+
+    h.fireCompositionEnd("的", true);
+    const finalText = h.getState().doc.textContent;
+    assert.ok(finalText.includes("XY"), `collaborator's edit XY must not be overwritten, got ${finalText}`);
+    assert.ok(finalText.includes("的"), `user's confirmed input 的 must land directly in live doc, got ${finalText}`);
+    assert.equal(finalText.length, "abXYef的".length);
+    h.ctrl.destroy();
+  }
+
+  // Case 2c: Selection `ab[cd]ef`, collaborator appends `.` outside -> intact selection replaced -> `ab字ef.`
   {
     const h = createPmEnvelopeHarness("abcdef", 2, 4);
     h.fireCompositionStart();
@@ -1658,103 +1661,48 @@ test("IME per-candidate update identity replaces stale native candidate 'zi' wit
     h.applyRemote((tr) => tr.insertText(".", 7, 7));
     h.fireCompositionEnd("字", true);
     assert.equal(h.getState().doc.textContent, "ab字ef.");
-    assert.equal(h.ctrl.getOrphanedPending().length, 0);
     h.ctrl.destroy();
   }
 
-  // Case 2c: Non-IME trusted `beforeinput(insertText, "字")` on `ab[cd]ef` + collaborator deletes `cd` -> OrphanedPending
+  // Case 2d: Collapsed caret at `prefix。|`, collaborator syncs via whole-doc ReplaceStep (as y-prosemirror often does)
+  //          prepending `头部` -> confirm `的` inserts cleanly at end -> `头部prefix。的` (ZERO quarantine!)
+  {
+    const h = createPmEnvelopeHarness("prefix。", 7, 7);
+    const schema = h.getState().schema;
+    h.fireCompositionStart();
+    h.fireBeforeInput("insertCompositionText", "的", true);
+    h.applyRemote((tr) =>
+      tr.replaceWith(0, h.getState().doc.content.size, schema.node("paragraph", null, [schema.text("头部prefix。")])),
+    );
+    assert.equal(h.getState().doc.textContent, "头部prefix。");
+
+    h.fireCompositionEnd("的", true);
+    assert.equal(h.getState().doc.textContent, "头部prefix。的");
+    h.ctrl.destroy();
+  }
+
+  // Case 2e: Non-IME trusted `beforeinput(insertText, "的")` on `ab[cd]ef` + collaborator deletes `cd` ->
+  //          collapses to mapped caret `2..2` and applies cleanly -> `ab的ef`
   {
     const h = createPmEnvelopeHarness("abcdef", 2, 4);
-    h.fireBeforeInput("insertText", "字", false);
+    h.fireBeforeInput("insertText", "的", false);
     h.applyRemote((tr) => tr.delete(3, 5));
-    const res = h.ctrl.verifyDomBatchOrRecover("ab字ef");
-    assert.equal(res.accepted, false);
-    assert.equal(h.getState().doc.textContent, "abef");
-    assert.equal(h.ctrl.getOrphanedPending().length, 1);
-    assert.equal(h.ctrl.getOrphanedPending()[0].text, "字");
+    const res = h.ctrl.verifyDomBatchOrRecover("ab的ef");
+    assert.equal(res.accepted, true);
+    assert.equal(h.getState().doc.textContent, "ab的ef");
     h.ctrl.destroy();
   }
 });
 
-test("OrphanedPending survives editor close -> reopen via scoped store with explicit re-place/discard and zero 64-item eviction (#84)", () => {
-  let persisted = [];
-  const store = {
-    load: () => persisted.map((e) => ({ ...e })),
-    save: (entries) => {
-      persisted = entries.map((e) => ({ ...e }));
-    },
-  };
-
-  // 1. Conflict on ab[cd]ef -> close editor -> reopen on abef -> recover 「字」 -> explicit insert at caret
-  const first = createPmEnvelopeHarness("abcdef", 2, 4, { orphanedPendingStore: store });
-  first.fireCompositionStart();
-  first.fireBeforeInput("insertCompositionText", "字", true);
-  first.applyRemote((tr) => tr.delete(3, 5));
-  first.fireCompositionEnd("字", true);
-  assert.equal(first.getState().doc.textContent, "abef");
-  assert.equal(first.ctrl.getOrphanedPending().length, 1);
-  first.ctrl.destroy();
-
-  const reopened = createPmEnvelopeHarness("abef", 4, 4, { orphanedPendingStore: store });
-  assert.equal(reopened.ctrl.getOrphanedPending().length, 1, "reopened editor must recover preserved conflict text");
-  assert.equal(reopened.ctrl.getOrphanedPending()[0].text, "字");
-  const entryId = reopened.ctrl.getOrphanedPending()[0].entryId;
-  const opId = reopened.ctrl.getOrphanedPending()[0].recoveryOpId;
-  assert.equal(reopened.ctrl.resolveOrphanedPendingInsert(entryId, 4, 4), true);
-  assert.equal(reopened.getState().doc.textContent, "abef字", "explicit user placement must insert recovered text at caret");
-  // Two-phase recovery (#86-2/#91): before server commit confirms this exact recoveryOpId, entry MUST remain durable!
-  assert.equal(persisted.length, 1, "entry must remain in durable store until server commit confirms");
-  assert.equal(reopened.ctrl.getOrphanedPending()[0].state, "inserting_unconfirmed");
-  assert.deepEqual(reopened.ctrl.collectActiveRecoveryOpIds(), [opId]);
-  // An unrelated commit confirming zero recoveryOpIds MUST NOT clear it:
-  reopened.ctrl.confirmOrphanedPendingCommitted([]);
-  assert.equal(persisted.length, 1, "unrelated commit must not clear unconfirmed recovery");
-  // Now server commit confirms the exact recoveryOpId -> cleared cleanly:
-  reopened.ctrl.confirmOrphanedPendingCommitted([opId]);
-  assert.equal(reopened.ctrl.getOrphanedPending().length, 0);
-  assert.equal(persisted.length, 0, "confirmed entry must be cleared from durable store");
-  reopened.ctrl.destroy();
-
-  // 2. Explicit discard clears store without mutating doc
-  const second = createPmEnvelopeHarness("abcdef", 2, 4, { orphanedPendingStore: store });
-  second.fireCompositionStart();
-  second.fireBeforeInput("insertCompositionText", "丢弃测试", true);
-  second.applyRemote((tr) => tr.delete(3, 5));
-  second.fireCompositionEnd("丢弃测试", true);
-  second.ctrl.destroy();
-
-  const reopenedDiscard = createPmEnvelopeHarness("abef", 2, 2, { orphanedPendingStore: store });
-  assert.equal(reopenedDiscard.ctrl.getOrphanedPending().length, 1);
-  assert.equal(reopenedDiscard.ctrl.discardOrphanedPending(reopenedDiscard.ctrl.getOrphanedPending()[0].entryId), true);
-  assert.equal(reopenedDiscard.getState().doc.textContent, "abef");
-  assert.equal(persisted.length, 0);
-  reopenedDiscard.ctrl.destroy();
-
-  // 3. 70 consecutive conflicts NEVER silently evict the earliest entry (no 64-item drop!)
-  for (let i = 1; i <= 70; i++) {
-    const h = createPmEnvelopeHarness("abcdef", 2, 4, { orphanedPendingStore: store });
-    h.fireCompositionStart();
-    h.fireBeforeInput("insertCompositionText", `稿${i}`, true);
-    h.applyRemote((tr) => tr.delete(3, 5));
-    h.fireCompositionEnd(`稿${i}`, true);
-    h.ctrl.destroy();
-  }
-  const reopenedMany = createPmEnvelopeHarness("abef", 0, 0, { orphanedPendingStore: store });
-  const recovered = reopenedMany.ctrl.getOrphanedPending();
-  assert.equal(recovered.length, 70, "70th conflict must NEVER silently evict earliest preserved entry");
-  assert.equal(recovered[0].text, "稿1");
-  assert.equal(recovered[69].text, "稿70");
-  reopenedMany.ctrl.destroy();
-});
-
-test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-confirm exit, and surfaces localStorage write failures (#86/#90)", async () => {
-  const { createScopedOrphanedPendingStore } = loadTsModule(
+test("Legacy tcb-orphaned-entry storage is purged cleanly, LiveBlockEditor has no conflict quarantine banner, and streaming seed guards stay wired", () => {
+  const { purgeLegacyOrphanedPendingEntries } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
   );
   const backing = new Map();
-  let failWrites = false;
-  let holdWrites = false;
-  const queuedWrites = [];
+  const scope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk1" };
+  const prefix = `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-entry", scope.userId, scope.spaceId, scope.blockKey])}:`;
+  backing.set(`${prefix}old-1`, JSON.stringify({ text: "的" }));
+  backing.set("xmatrix:user-space:other-key", "keep-me");
   const prevWindow = globalThis.window;
   globalThis.window = {
     localStorage: {
@@ -1763,391 +1711,26 @@ test("OrphanedPending blocks truly interleaved dual-window writes, survives pre-
       },
       key: (i) => Array.from(backing.keys())[i] ?? null,
       getItem: (k) => (backing.has(k) ? backing.get(k) : null),
-      setItem: (k, v) => {
-        if (failWrites) throw new Error("QuotaExceededError");
-        if (holdWrites) {
-          queuedWrites.push(() => backing.set(k, String(v)));
-          return;
-        }
-        backing.set(k, String(v));
-      },
-      removeItem: (k) => {
-        backing.delete(k);
-      },
+      setItem: (k, v) => backing.set(k, String(v)),
+      removeItem: (k) => backing.delete(k),
     },
   };
-
-  const triggerConflict = (harness, text) => {
-    harness.fireCompositionStart();
-    harness.fireBeforeInput("insertCompositionText", text, true);
-    harness.applyRemote((tr) => tr.delete(3, 5));
-    harness.fireCompositionEnd(text, true);
-  };
-
   try {
-    const scope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk1" };
+    purgeLegacyOrphanedPendingEntries(scope);
+    assert.equal(backing.has(`${prefix}old-1`), false, "stale legacy orphaned entry must be purged");
+    assert.equal(backing.get("xmatrix:user-space:other-key"), "keep-me", "unrelated user keys must remain untouched");
 
-    // 1. Truly overlapping dual-window interleaving (#86-1 + #90):
-    //    Both Window A and Window B finish reading the empty store BEFORE either write lands!
-    //    Then both writes are held and released in reverse order (B then A).
-    //    Because each entry writes its own disjoint key `<prefix><entryId>`, BOTH 「甲」 and 「乙」 survive!
-    const winA = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
-    });
-    const winB = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
-    });
-    holdWrites = true;
-    triggerConflict(winA, "甲");
-    triggerConflict(winB, "乙");
-    assert.equal(backing.size, 0, "neither write has landed yet while both windows finished reading");
-    assert.equal(queuedWrites.length, 2, "both disjoint per-entry writes must be queued independently");
-    // Release Window B's write FIRST, then Window A's write SECOND:
-    holdWrites = false;
-    queuedWrites[1]();
-    queuedWrites[0]();
-    winA.ctrl.destroy();
-    winB.ctrl.destroy();
-
-    const winC = createPmEnvelopeHarness("abef", 4, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
-    });
-    assert.deepEqual(
-      winC.ctrl.getOrphanedPending().map((e) => e.text).sort(),
-      ["乙", "甲"],
-      "truly overlapping dual-window writes + closing Tab A must NEVER clobber either 「甲」 or 「乙」",
-    );
-
-    // 2. Exit before server confirms reinsert (#86-2 + #91-1):
-    //    (a) Reopen BEFORE server verification -> locked as `awaiting_server_verification` (cannot duplicate-insert!)
-    //    (b) Server confirms `jiaOpId` was NOT settled (`[]`) -> unlocks to `pending` with SAME `recoveryOpId`!
-    //    (c) Server confirms `jiaOpId` WAS settled (`[jiaOpId]`, e.g. receipt lost after `a字bc` saved!) -> auto-cleared, ZERO `a字字bc`!
-    const jiaEntry = winC.ctrl.getOrphanedPending().find((e) => e.text === "甲");
-    assert.ok(jiaEntry);
-    const jiaOpId = jiaEntry.recoveryOpId;
-    assert.equal(winC.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 4, 4), true);
-    assert.equal(winC.getState().doc.textContent, "abef甲");
-    winC.ctrl.destroy();
-
-    const winUnverified = createPmEnvelopeHarness("abef甲", 5, 5, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
-    });
-    const jiaLocked = winUnverified.ctrl.getOrphanedPending().find((e) => e.recoveryOpId === jiaOpId);
-    assert.equal(jiaLocked?.state, "awaiting_server_verification", "unverified reopen must not blindly re-enable duplicate insert");
-    assert.equal(winUnverified.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 5, 5), false, "locked entry must reject duplicate insert");
-    // Server says `jiaOpId` was NOT settled -> unlocks to `pending` preserving same `recoveryOpId`:
-    winUnverified.ctrl.reconcileSettledRecoveryOpIds([]);
-    const jiaUnlocked = winUnverified.ctrl.getOrphanedPending().find((e) => e.recoveryOpId === jiaOpId);
-    assert.equal(jiaUnlocked?.state, "pending");
-    assert.equal(jiaUnlocked?.recoveryOpId, jiaOpId);
-    // Re-insert and exit again, this time simulating server DID save `a甲bc` (`settledRecoveryOpIds: [jiaOpId]`):
-    assert.equal(winUnverified.ctrl.resolveOrphanedPendingInsert(jiaEntry.entryId, 4, 4), true);
-    winUnverified.ctrl.destroy();
-
-    const winAfterLostReceipt = createPmEnvelopeHarness("abef甲", 5, 5, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(scope),
-      settledRecoveryOpIds: [jiaOpId],
-    });
-    assert.deepEqual(
-      winAfterLostReceipt.ctrl.getOrphanedPending().map((e) => e.text),
-      ["乙"],
-      "lost receipt after server settled recoveryOpId must auto-clear 「甲」 on reopen with zero duplicate insert",
-    );
-    winAfterLostReceipt.ctrl.destroy();
-
-    // 3. Insert -> Undo -> save unrelated `.` (`abc.`) MUST NOT clear undone conflict entry (#91-2)!
-    const undoScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-undo" };
-    const winUndo = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(undoScope),
-    });
-    triggerConflict(winUndo, "字");
-    const ziEntry = winUndo.ctrl.getOrphanedPending()[0];
-    assert.equal(winUndo.ctrl.resolveOrphanedPendingInsert(ziEntry.entryId, 1, 1), true);
-    assert.equal(winUndo.getState().doc.textContent, "a字bef");
-    assert.deepEqual(winUndo.ctrl.collectActiveRecoveryOpIds(), [ziEntry.recoveryOpId]);
-
-    // Simulate Undo removing the reinserted `字` at PM pos 2..3:
-    winUndo.applyTr(winUndo.bridge.sealKernelTransaction(winUndo.getState().tr.delete(2, 3)));
-    assert.equal(winUndo.getState().doc.textContent, "abef");
-    assert.deepEqual(
-      winUndo.ctrl.collectActiveRecoveryOpIds(),
-      [],
-      "undone recovery insert must NOT be included in subsequent commit recoveryOpIds",
-    );
-    assert.equal(winUndo.ctrl.getOrphanedPending()[0].state, "pending");
-
-    // Save an unrelated trailing `.` -> `abef.`: receipt carries `collectActiveRecoveryOpIds()` (`[]`),
-    // so 「字」 MUST remain safely preserved!
-    const endPos = winUndo.bridge.proseMirrorPosOfFlatTextOffset(winUndo.getState().doc, 4);
-    winUndo.applyTr(winUndo.bridge.sealKernelTransaction(winUndo.getState().tr.insertText(".", endPos, endPos)));
-    const commitOpIds = winUndo.ctrl.collectActiveRecoveryOpIds();
-    assert.deepEqual(commitOpIds, []);
-    winUndo.ctrl.confirmOrphanedPendingCommitted(commitOpIds);
-    assert.equal(winUndo.getState().doc.textContent, "abef.");
-    assert.equal(winUndo.ctrl.getOrphanedPending().length, 1);
-    assert.equal(winUndo.ctrl.getOrphanedPending()[0].text, "字");
-    assert.equal(winUndo.ctrl.getOrphanedPending()[0].state, "pending");
-    winUndo.ctrl.destroy();
-
-    // 3b. Explicit user unlock (#93): when server opId verification is not wired yet, entry stays
-    //     locked on reopen until user explicitly unlocks or confirms discard (never cleared on plain receipt!).
     const liveEditorSrc = fs.readFileSync(
       path.join(rootDir, "apps/web/src/components/dashboard/live-block-editor.tsx"),
       "utf8",
     );
     assert.ok(
-      !liveEditorSrc.includes("opening?.settledRecoveryOpIds ?? commitRecoveryOpIds"),
-      "plain HTTP receipt lacking server settledRecoveryOpIds must NEVER fall back to client commitRecoveryOpIds",
+      !liveEditorSrc.includes("data-tcb-orphaned-pending-banner")
+        && !liveEditorSrc.includes("原选区已被协同修改")
+        && !liveEditorSrc.includes("插入到光标处"),
+      "LiveBlockEditor must never render an OrphanedPending conflict quarantine banner in a real-time collaborative document",
     );
-    const manualScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-manual" };
-    const winManual1 = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(manualScope),
-    });
-    triggerConflict(winManual1, "手核稿");
-    const mEntry = winManual1.ctrl.getOrphanedPending()[0];
-    assert.equal(winManual1.ctrl.resolveOrphanedPendingInsert(mEntry.entryId, 2, 2), true);
-    winManual1.ctrl.destroy();
-    const winManual2 = createPmEnvelopeHarness("abef", 2, 2, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(manualScope),
-    });
-    assert.equal(winManual2.ctrl.getOrphanedPending()[0].state, "awaiting_server_verification");
-    assert.equal(winManual2.ctrl.resolveOrphanedPendingInsert(mEntry.entryId, 2, 2), false);
-    assert.equal(winManual2.ctrl.unlockUnverifiedOrphanedPending(mEntry.entryId), true);
-    assert.equal(winManual2.ctrl.getOrphanedPending()[0].state, "pending");
-    winManual2.ctrl.destroy();
 
-    // 4. Injected localStorage write failure (#86-3): MUST surface failure to UI instead of claiming saved!
-    failWrites = true;
-    const storageErrors = [];
-    const winFail = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore({
-        userId: "u1",
-        spaceId: "s1",
-        blockKey: "ch1:blk-fail",
-      }),
-      onOrphanedStorageError: (err) => storageErrors.push(err),
-    });
-    triggerConflict(winFail, "未落盘稿");
-    assert.equal(winFail.ctrl.getOrphanedStorageError(), "local_storage_write_failed");
-    assert.equal(storageErrors.at(-1), "local_storage_write_failed");
-    const failedEntry = winFail.ctrl.getOrphanedPending()[0];
-    assert.equal(failedEntry.text, "未落盘稿");
-    assert.equal(failedEntry.storageStatus, "unpersisted_storage_failed");
-    winFail.ctrl.destroy();
-
-    // 5. Codex #110-2/#110-3 + #112 + #115-2/#115-3 + #118-3 + #121-1:
-    //    late 409 after blur-close, zero-guessing delta/full-snapshot recovery,
-    //    partial-deletion revocation, and unclosed AI stream preview isolation.
-    failWrites = false;
-    const { preserveRejectedEditDraft, extractIncrementalUnsavedDelta } = loadTsModule(
-      "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
-    );
-    // (a) Same-person dual-window overlapping 409: preserves full snapshot + edit-start baseline;
-    //     when live text overlaps the preserved draft relative to base, recovery FAILS CLOSED
-    //     (preserving both live text AND draft) rather than silently overwriting the other window!
-    const conflictScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-409" };
-    const preservedDualWin = preserveRejectedEditDraft(conflictScope, {
-      text: "alpha\nwindow-B-edit",
-      baseBody: "alpha\noriginal",
-      currentBody: "alpha\nwindow-A-edit",
-    });
-    assert.equal(preservedDualWin.persisted, true);
-    assert.equal(preservedDualWin.entry?.reason, "save_conflict_rejected");
-    assert.equal(preservedDualWin.entry?.applyMode, "replace_document");
-    assert.equal(preservedDualWin.entry?.rejectedFullBody, "alpha\nwindow-B-edit");
-    assert.equal(preservedDualWin.entry?.rejectedBaseBody, "alpha\noriginal");
-    const winReopenConflict = createPmEnvelopeHarness("alpha\nwindow-A-edit", 0, 0, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(conflictScope),
-    });
-    const dualWinEntry = winReopenConflict.ctrl.getOrphanedPending()[0];
-    assert.equal(dualWinEntry.applyMode, "replace_document");
-    assert.equal(
-      winReopenConflict.ctrl.resolveOrphanedPendingInsert(dualWinEntry.entryId, 0, 0),
-      false,
-      "overlapping dual-window recovery must fail closed and keep both live text and preserved draft",
-    );
-    assert.equal(winReopenConflict.getState().doc.textContent, "alpha\nwindow-A-edit");
-    assert.equal(winReopenConflict.ctrl.getOrphanedPending().length, 1);
-    winReopenConflict.ctrl.destroy();
-
-    // (b) Codex #115-3 exact repro: authoritative body is "ab字ef", mixed 409 snapshot is "ab字ef新输入"
-    //     (tested BOTH with currentBody AND without currentBody!). Clicking insert at cursor MUST
-    //     produce "ab字ef新输入", NEVER "ab字efab字ef新输入"!
-    const mixedScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-mixed-409" };
-    const winMixed1 = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
-    });
-    triggerConflict(winMixed1, "字");
-    const settledOpId = winMixed1.ctrl.getOrphanedPending()[0].recoveryOpId;
-    winMixed1.ctrl.destroy();
-    const preservedMixed = preserveRejectedEditDraft(mixedScope, {
-      text: "ab字ef新输入",
-      currentBody: "ab字ef",
-      settledRecoveryOpIds: [settledOpId],
-    });
-    assert.equal(preservedMixed.persisted, true);
-    const winMixedReopen = createPmEnvelopeHarness("ab字ef", 5, 5, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(mixedScope),
-    });
-    const mixedEntry = winMixedReopen.ctrl.getOrphanedPending()[0];
-    assert.equal(mixedEntry.text, "新输入", "must extract incremental unsaved delta instead of full saved body");
-    assert.equal(mixedEntry.applyMode, "insert_at_cursor");
-    assert.equal(winMixedReopen.ctrl.resolveOrphanedPendingInsert(mixedEntry.entryId, 5, 5), true);
-    assert.equal(
-      winMixedReopen.getState().doc.textContent,
-      "ab字ef新输入",
-      "recovering mixed 409 draft must produce ab字ef新输入, NEVER ab字efab字ef新输入",
-    );
-    winMixedReopen.ctrl.destroy();
-
-    // (c) Defense-in-depth when preserveRejectedEditDraft was called WITHOUT currentBody:
-    //     resolveOrphanedPendingInsert STILL strips live authoritative prefix "ab字ef" -> "ab字ef新输入"!
-    const noBaseScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-nobase-409" };
-    preserveRejectedEditDraft(noBaseScope, { text: "ab字ef新输入" });
-    const winNoBase = createPmEnvelopeHarness("ab字ef", 5, 5, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(noBaseScope),
-    });
-    const noBaseEntry = winNoBase.ctrl.getOrphanedPending()[0];
-    assert.equal(winNoBase.ctrl.resolveOrphanedPendingInsert(noBaseEntry.entryId, 5, 5), true);
-    assert.equal(winNoBase.getState().doc.textContent, "ab字ef新输入");
-    winNoBase.ctrl.destroy();
-
-    // (d) Codex #118-3a + #123-3 + #125-2: ZERO text-guessing dedup + true edit-start baseline 3-way merge!
-    //     1. Saved "a字bc" + user legitimately typed a second "字" ("a字字bc") MUST yield insert_delta "字" (NEVER noop!).
-    //     2. User started from baseBody="abcde", typed "aXbcYde", while another window ALREADY saved currentBody="abcdeZ"
-    //        before 409 -> recovery 3-way merges ("abcde", "abcdeZ", "aXbcYde") -> "aXbcYdeZ" (NEVER wipes "Z"!).
-    assert.deepEqual(
-      extractIncrementalUnsavedDelta("a字bc", "a字字bc"),
-      { kind: "insert_delta", text: "字" },
-      "legitimate second identical character must NEVER be dropped as noop",
-    );
-    const scatteredScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-scattered-409" };
-    const preservedScattered = preserveRejectedEditDraft(scatteredScope, {
-      text: "aXbcYde",
-      baseBody: "abcde",
-      currentBody: "abcdeZ",
-    });
-    assert.equal(preservedScattered.entry?.applyMode, "replace_document");
-    assert.equal(preservedScattered.entry?.rejectedFullBody, "aXbcYde");
-    assert.equal(preservedScattered.entry?.rejectedBaseBody, "abcde", "must store user's original edit-start baseBody, never newer currentBody");
-    const winScattered = createPmEnvelopeHarness("abcdeZ", 6, 6, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(scatteredScope),
-    });
-    const scatEntry = winScattered.ctrl.getOrphanedPending()[0];
-    assert.equal(winScattered.ctrl.resolveOrphanedPendingInsert(scatEntry.entryId, 6, 6), true);
-    assert.equal(
-      winScattered.getState().doc.textContent,
-      "aXbcYdeZ",
-      "scattered multi-hunk 3-way recovery must produce aXbcYdeZ preserving newer Z!",
-    );
-    winScattered.ctrl.destroy();
-
-    // (e) Codex #121-1 client-side partial deletion guard:
-    //     Reinsert "你好世界", then delete ONLY "世界" -> collectActiveRecoveryOpIds MUST become [] & entry reverts to pending!
-    const partialScope = { userId: "u1", spaceId: "s1", blockKey: "ch1:blk-partial-del" };
-    const revokedOps = [];
-    const winPartial = createPmEnvelopeHarness("abcdef", 2, 4, {
-      orphanedPendingStore: createScopedOrphanedPendingStore(partialScope),
-      onRecoveryOpRevoked: (opId) => revokedOps.push(opId),
-    });
-    triggerConflict(winPartial, "你好世界");
-    const partEntry = winPartial.ctrl.getOrphanedPending()[0];
-    assert.equal(winPartial.ctrl.resolveOrphanedPendingInsert(partEntry.entryId, 1, 1), true);
-    assert.equal(winPartial.getState().doc.textContent, "a你好世界bef");
-    assert.deepEqual(winPartial.ctrl.collectActiveRecoveryOpIds(), [partEntry.recoveryOpId]);
-    // Delete only "世界" (PM positions 4..6 inside paragraph starting at 1: "a"=1..2, "你好"=2..4, "世界"=4..6)
-    winPartial.applyTr(winPartial.bridge.sealKernelTransaction(winPartial.getState().tr.delete(4, 6)));
-    assert.equal(winPartial.getState().doc.textContent, "a你好bef");
-    assert.deepEqual(
-      winPartial.ctrl.collectActiveRecoveryOpIds(),
-      [],
-      "partially deleted recovered text must NOT remain in active recoveryOpIds",
-    );
-    assert.deepEqual(revokedOps, [partEntry.recoveryOpId]);
-    const revertedEntry = winPartial.ctrl.getOrphanedPending()[0];
-    assert.equal(revertedEntry.state, "pending");
-    // #129: Full cycle "recover -> undo/revoke -> explicit re-recover -> server settle":
-    // Revocation MUST rotate `recoveryOpId` while preserving `entryId`, so the second explicit
-    // recovery mints a fresh settleable ID instead of reusing the permanently tombstoned old ID!
-    assert.equal(revertedEntry.entryId, partEntry.entryId, "revoked draft must stay bound to the same entryId");
-    assert.notEqual(revertedEntry.recoveryOpId, partEntry.recoveryOpId, "revocation must rotate recoveryOpId for next explicit recovery (#129)");
-    assert.equal(winPartial.ctrl.resolveOrphanedPendingInsert(revertedEntry.entryId, 1, 1), true);
-    assert.deepEqual(winPartial.ctrl.collectActiveRecoveryOpIds(), [revertedEntry.recoveryOpId]);
-    winPartial.ctrl.confirmOrphanedPendingCommitted([revertedEntry.recoveryOpId]);
-    assert.equal(winPartial.ctrl.getOrphanedPending().length, 0, "settling fresh re-recovery opId must cleanly clear the preserved draft");
-    winPartial.ctrl.destroy();
-
-    // (e2) Codex #127-2: Formatted whole-doc recovery MUST feed Markdown (not plain textContent)
-    //      into 3-way merge so bold/formatting is preserved across BOTH untouched and concurrent edits!
-    const { EditorState } = await import(
-      pathToFileURL(path.join(rootDir, "apps/web/node_modules/prosemirror-state/dist/index.js")).href
-    );
-    const { markdownToPageDoc, pageDocToMarkdown } = webRequire("@xmatrix/protocol/page-document");
-    const bridgeMod = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
-    const runFormattedRecovery = (blockKey, baseMd, liveMd, rejectedMd, expectedFinalMd) => {
-      const fmtScope = { userId: "u1", spaceId: "s1", blockKey };
-      const preserved = preserveRejectedEditDraft(fmtScope, {
-        text: rejectedMd,
-        baseBody: baseMd,
-        currentBody: liveMd,
-      });
-      assert.equal(preserved.persisted, true);
-      let fmtState = EditorState.create({
-        doc: markdownToPageDoc(liveMd),
-      });
-      const { fakeDom: fmtDom } = createFakeDom(() => fmtState.doc.textContent, null);
-      const fmtCtrl = bridgeMod.attachTcbDomInputEnvelope(fmtDom, {
-        readAuthoritativeText: () => fmtState.doc.textContent,
-        readAuthoritativeMarkdown: () => pageDocToMarkdown(fmtState.doc).trim(),
-        applyTrustedInsert(from, to, text, txToken, recoveryOpId) {
-          const pmFrom = bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, from, from < to);
-          const pmTo = to === from ? pmFrom : bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, to, false);
-          const tr = bridgeMod.sealKernelTransaction(
-            fmtState.tr.insertText(text, pmFrom, pmTo),
-            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
-          );
-          fmtState = fmtState.apply(tr);
-          fmtCtrl.markTransactionApplied(tr);
-        },
-        applyTrustedReplace(fullMd, txToken, recoveryOpId) {
-          const nextDoc = markdownToPageDoc(fullMd);
-          const tr = bridgeMod.sealKernelTransaction(
-            fmtState.tr.replaceWith(0, fmtState.doc.content.size, nextDoc.content),
-            { txToken, ...(recoveryOpId ? { recoveryOpId } : {}) },
-          );
-          fmtState = fmtState.apply(tr);
-          fmtCtrl.markTransactionApplied(tr);
-        },
-        applyHistoryIntent() {},
-        reconcileDomFromAuthoritative() {},
-        orphanedPendingStore: createScopedOrphanedPendingStore(fmtScope),
-      });
-      const fmtEntry = fmtCtrl.getOrphanedPending()[0];
-      assert.equal(fmtCtrl.resolveOrphanedPendingInsert(fmtEntry.entryId), true);
-      assert.equal(
-        pageDocToMarkdown(fmtState.doc).trim(),
-        expectedFinalMd,
-        `formatted recovery for ${blockKey} must preserve Markdown formatting`,
-      );
-      assert.deepEqual(fmtCtrl.collectActiveRecoveryOpIds(), [fmtEntry.recoveryOpId]);
-      // Subsequent typing after formatted recovery MUST NOT falsely revoke the active recoveryOpId!
-      const endPm = bridgeMod.proseMirrorPosOfFlatTextOffset(fmtState.doc, fmtState.doc.textContent.length, false);
-      const appendTr = bridgeMod.sealKernelTransaction(fmtState.tr.insertText("!", endPm, endPm));
-      fmtState = fmtState.apply(appendTr);
-      fmtCtrl.markTransactionApplied(appendTr);
-      assert.deepEqual(
-        fmtCtrl.collectActiveRecoveryOpIds(),
-        [fmtEntry.recoveryOpId],
-        "subsequent typing after formatted whole-doc recovery must keep recoveryOpId active",
-      );
-      fmtCtrl.destroy();
-    };
-    runFormattedRecovery("ch1:blk-fmt-untouched", "**abc**de", "**abc**de", "**aXbc**Yde", "**aXbc**Yde");
-    runFormattedRecovery("ch1:blk-fmt-concurrent", "**abc**de", "**abc**deZ", "**aXbc**Yde", "**aXbc**YdeZ");
-
-    // (f) Codex #115-2 + #3097 + Z3 streaming lock guard: workspace-message-row.tsx MUST route
-    //     edit entry & surface switching through Z3-proved `channelEditSeedPlan` and
-    //     `channelEditStreamSurfaceMode` so unclosed streaming AI previews can NEVER seed LiveBlockEditor.
     const msgRowSrc = fs.readFileSync(
       path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"),
       "utf8",

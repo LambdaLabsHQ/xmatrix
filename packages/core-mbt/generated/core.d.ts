@@ -1539,6 +1539,10 @@ export function ifc_validate_live_token_pin(item_deleted: MoonBit.Bool,
                                             first_item_matches: MoonBit.Bool,
                                             trigger_text_matches: MoonBit.Bool): MoonBit.Int;
 
+export function ifc_live_anchor_rebase_mode(is_selection: MoonBit.Bool,
+                                            anchor_intact: MoonBit.Bool,
+                                            text_unchanged: MoonBit.Bool): MoonBit.Int;
+
 export function ifc_resolve_anchor_decision(predecessor_discarded: MoonBit.Bool,
                                             anchor_item_live: MoonBit.Bool,
                                             has_causal_diff: MoonBit.Bool,

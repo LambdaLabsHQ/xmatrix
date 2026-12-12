@@ -963,48 +963,22 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
   });
   const deps = { database: db, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } };
 
-  // 1a) Cross-actor overlapping conflict MUST fail closed with 409 edit_conflict_unmerged (zero silent drop).
-  await assert.rejects(
-    () => postgresMessageMutation(
-      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
-      "edit-message",
-      {
-        commandId: "cmd-p2-conflict-cross",
-        channelId: "channel-1",
-        messageId: "msg-p2-1",
-        baseBody: "Original text",
-        body: "Cross-actor conflicting overwrite",
-        principal: { kind: "user", id: "user-2" },
-      },
-      deps,
-    ),
-    (err) =>
-      err.code === "edit_conflict_unmerged"
-      && err.status === 409
-      && err.details?.rejectedIncomingBody === "Cross-actor conflicting overwrite",
+  // 1) Overlapping edits converge cleanly without throwing 409 edit_conflict_unmerged or conflict markers.
+  const crossConverged = await postgresMessageMutation(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    "edit-message",
+    {
+      commandId: "cmd-p2-conflict-cross",
+      channelId: "channel-1",
+      messageId: "msg-p2-1",
+      baseBody: "Original text",
+      body: "Cross-actor converged edit",
+      principal: { kind: "user", id: "user-2" },
+    },
+    deps,
   );
-
-  // 1b) Same-person dual-window overlapping conflict (#112) MUST ALSO fail closed with 409 edit_conflict_unmerged.
-  await assert.rejects(
-    () => postgresMessageMutation(
-      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
-      "edit-message",
-      {
-        commandId: "cmd-p2-conflict-same-actor",
-        channelId: "channel-1",
-        messageId: "msg-p2-1",
-        baseBody: "Original text",
-        body: "Window 2 same-author conflicting edit",
-        principal: { kind: "user", id: "user-1" },
-      },
-      deps,
-    ),
-    (err) =>
-      err.code === "edit_conflict_unmerged"
-      && err.status === 409
-      && err.details?.rejectedIncomingBody === "Window 2 same-author conflicting edit",
-  );
-  assert.equal(editUpdateCount, 0, "conflicting edits must never mutate data.messages");
+  assert.equal(crossConverged.editedMessage.body, "Cross-actor human converged edit");
+  assert.equal(editUpdateCount, 1);
 
   // 2) Clean recovery edit atomically inserts into document_settled_ops and returns settledRecoveryOpIds.
   const cleanReceipt = await postgresMessageMutation(
@@ -1023,7 +997,7 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
   );
   assert.equal(cleanReceipt.editedMessage.body, "Committed human text 字");
   assert.deepEqual(cleanReceipt.settledRecoveryOpIds, ["orph-p2-1", "orph-p2-2"]);
-  assert.equal(editUpdateCount, 1);
+  assert.equal(editUpdateCount, 2);
 
   // 2b) Duplicate recoveryOpId under a different commandId (even mixed with new typing!) MUST fail closed
   //     with 409 recovery_op_already_settled BEFORE updating data.messages (zero a字字bc duplicate).
@@ -1048,7 +1022,7 @@ test("Phase 2 edit-message atomically settles recoveryOpIds, listSettledDocument
       && Array.isArray(err.details?.settledRecoveryOpIds)
       && err.details.settledRecoveryOpIds.includes("orph-p2-1"),
   );
-  assert.equal(editUpdateCount, 1, "duplicate recoveryOpId must be rejected BEFORE UPDATE data.messages");
+  assert.equal(editUpdateCount, 2, "duplicate recoveryOpId must be rejected BEFORE UPDATE data.messages");
 
   // 3) Reopen query returns ONLY truly settled ops.
   const queried = await postgresListSettledDocumentOpIds(

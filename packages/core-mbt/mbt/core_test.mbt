@@ -2203,6 +2203,12 @@ test "unidirectional ifc dsl non-interference, op ledger, rebase, pin, ime, hist
   assert_eq(@core.ifc_resolve_anchor_decision(true, true, true, true, false), 2)
   assert_eq(@core.ifc_resolve_anchor_decision(false, false, true, true, false), 2)
   assert_eq(@core.ifc_resolve_anchor_decision(false, true, true, true, false), 0)
+  // Live CRDT collaborative anchor rebase: never quarantines; collapses touched selections to caret
+  assert_eq(@core.ifc_live_anchor_rebase_mode(false, true, true), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(false, false, false), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(true, false, true), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(true, true, false), 0)
+  assert_eq(@core.ifc_live_anchor_rebase_mode(true, true, true), 1)
 
   // U3: 4-part LiveTokenPin rejects deleted token collapse (0..0)
   assert_eq(@core.ifc_validate_live_token_pin(true, 0, 0, true, true), 1)

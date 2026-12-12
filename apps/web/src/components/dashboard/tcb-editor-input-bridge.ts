@@ -26,12 +26,10 @@ import {
   ySyncPluginKey,
   yUndoPluginKey,
 } from "y-prosemirror";
-import { ifcResolveAnchorDecision } from "@xmatrix/core-mbt";
+import { ifcLiveAnchorRebaseMode } from "@xmatrix/core-mbt";
 import {
   listScopedStorageKeys,
-  readScopedStorage,
   tryRemoveScopedStorage,
-  tryWriteScopedStorage,
 } from "@/lib/user-space-local-state";
 import {
   applySemanticInsertWithLedger,
@@ -56,7 +54,6 @@ export interface TcbInputIdentity {
   readonly txToken?: number;
   readonly imeSessionId?: number;
   readonly imeUpdateSeq?: number;
-  readonly recoveryOpId?: string;
 }
 
 interface TcbInputIdentityMeta extends TcbInputIdentity {
@@ -406,17 +403,10 @@ function matchBoundedDictationReplacementStart(
   return replaceStart;
 }
 
-/**
- * Fallback span mapper when `y-prosemirror` represents a remote Yjs edit as a
- * whole-document ProseMirror replacement step: computes the single changed
- * `[lcp, prevText.length - lcs]` region and shifts `span` iff the remote edit
- * did not touch inside `[span.start, span.end]`.
- */
-function mapSpanAcrossWholeDocDiff(
+function computeWholeDocDiffBounds(
   prevText: string,
   nextText: string,
-  span: { readonly start: number; readonly end: number; readonly text: string },
-): { readonly start: number; readonly end: number } | null {
+): { readonly lcp: number; readonly lcs: number; readonly prevChangeEnd: number; readonly delta: number } {
   const minLen = Math.min(prevText.length, nextText.length);
   let lcp = 0;
   while (lcp < minLen && prevText.charCodeAt(lcp) === nextText.charCodeAt(lcp)) {
@@ -430,8 +420,26 @@ function mapSpanAcrossWholeDocDiff(
   ) {
     lcs += 1;
   }
-  const prevChangeEnd = prevText.length - lcs;
-  const delta = nextText.length - prevText.length;
+  return {
+    lcp,
+    lcs,
+    prevChangeEnd: prevText.length - lcs,
+    delta: nextText.length - prevText.length,
+  };
+}
+
+/**
+ * Fallback span mapper when `y-prosemirror` represents a remote Yjs edit as a
+ * whole-document ProseMirror replacement step: computes the single changed
+ * `[lcp, prevText.length - lcs]` region and shifts `span` iff the remote edit
+ * did not touch inside `[span.start, span.end]`.
+ */
+function mapSpanAcrossWholeDocDiff(
+  prevText: string,
+  nextText: string,
+  span: { readonly start: number; readonly end: number; readonly text: string },
+): { readonly start: number; readonly end: number } | null {
+  const { lcp, prevChangeEnd, delta } = computeWholeDocDiffBounds(prevText, nextText);
   if (span.end <= lcp) {
     return nextText.slice(span.start, span.end) === span.text
       ? { start: span.start, end: span.end }
@@ -445,6 +453,26 @@ function mapSpanAcrossWholeDocDiff(
       : null;
   }
   return null;
+}
+
+/**
+ * Maps a single caret offset across a whole-document diff: positions before the
+ * changed region stay put, positions after shift by `delta`, and positions inside
+ * a concurrently replaced/deleted region collapse cleanly onto the end of the
+ * remote change (`lcp` for pure deletion, `nextText.length - lcs` for replacement).
+ */
+function mapCaretAcrossWholeDocDiff(
+  prevText: string,
+  nextText: string,
+  pos: number,
+): number {
+  const clamped = Math.max(0, Math.min(pos, prevText.length));
+  const { lcp, lcs, prevChangeEnd, delta } = computeWholeDocDiffBounds(prevText, nextText);
+  if (clamped <= lcp) return clamped;
+  if (clamped >= prevChangeEnd) {
+    return Math.max(0, Math.min(nextText.length, clamped + delta));
+  }
+  return Math.max(0, Math.min(nextText.length, nextText.length - lcs));
 }
 
 /**
@@ -903,9 +931,17 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         // session identity so `markTransactionApplied(tr)` NEVER mistakes unrelated
         // transactions for confirmation of local input or IME candidates.
         if (tracker) {
-          const isComp = tr.getMeta("composition") !== undefined || trusted?.inputType === "insertCompositionText";
+          const activeIme = tracker.getActiveImeSession();
+          const isComp =
+            tr.getMeta("composition") !== undefined
+            || trusted?.inputType === "insertCompositionText"
+            || (activeIme !== null && (
+              Boolean(trusted?.isComposing)
+              || trusted?.inputType === "compositionupdate"
+              || trusted?.inputType === "compositionend"
+              || trusted?.inputType === "input"
+            ));
           if (isComp) {
-            const activeIme = tracker.getActiveImeSession();
             if (activeIme) {
               tr.setMeta(tcbInputIdentityMetaKey, {
                 seal: KERNEL_WRITE_PLAN_TOKEN,
@@ -1019,483 +1055,45 @@ export interface TrustedDomEnvelope {
   readonly preEditText: string;
   readonly selectionStart: number;
   readonly selectionEnd: number;
-  readonly anchorOrphaned: boolean;
-}
-
-export interface OrphanedPendingInput {
-  readonly entryId: string;
-  /** Stable per-recovery operation ID sent to the server and matched on receipt/reopen reconciliation. */
-  readonly recoveryOpId: string;
-  readonly text: string;
-  readonly txToken: number;
-  readonly sessionId?: number;
-  readonly reason: "anchor_deleted" | "save_conflict_rejected";
-  /**
-   * Three-phase recovery state:
-   *   - "pending": awaiting user decision to place or discard
-   *   - "inserting_unconfirmed": inserted into current EditorState, awaiting server ack of `recoveryOpId`
-   *   - "awaiting_server_verification": hydrated after an unconfirmed close; MUST be reconciled against
-   *     server-settled `recoveryOpId`s before re-enabling insertion (preventing duplicate `a字字bc`)
-   */
-  readonly state: "pending" | "inserting_unconfirmed" | "awaiting_server_verification";
-  readonly createdAt?: number;
-  readonly storageStatus: "persisted" | "unpersisted_storage_failed";
-  /** Full rejected draft snapshot preserved verbatim when `reason === "save_conflict_rejected"`. */
-  readonly rejectedFullBody?: string;
-  /** Authoritative server baseline observed when the save was rejected. */
-  readonly rejectedBaseBody?: string;
-  /** `"insert_at_cursor"` for unambiguous single-span insertions; `"replace_document"` for scattered/overlapping drafts. */
-  readonly applyMode?: "insert_at_cursor" | "replace_document";
-}
-
-export interface OrphanedPendingStore {
-  readonly load: () => readonly OrphanedPendingInput[];
-  /** Per-entry disjoint write (`<prefix><entryId>`) — mathematically commutative across overlapping tabs! */
-  readonly putEntry?: (entry: OrphanedPendingInput) => boolean;
-  /** Per-entry disjoint delete (`<prefix><entryId>`) — never touches entries owned by sibling tabs! */
-  readonly removeEntry?: (entryId: string) => boolean;
-  /** Legacy whole-list fallback for simple in-memory test stores. */
-  readonly save?: (entries: readonly OrphanedPendingInput[]) => boolean | void;
-}
-
-function makeOrphanedEntryId(txToken: number): string {
-  if (typeof globalThis.crypto?.randomUUID === "function") {
-    return globalThis.crypto.randomUUID();
-  }
-  return `orphan-${Date.now()}-${txToken}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function mergeOrphanedEntriesById(
-  latest: readonly OrphanedPendingInput[],
-  additions: readonly OrphanedPendingInput[],
-): readonly OrphanedPendingInput[] {
-  const byId = new Map<string, OrphanedPendingInput>();
-  for (const item of latest) {
-    byId.set(item.entryId, item);
-  }
-  for (const item of additions) {
-    byId.set(item.entryId, item);
-  }
-  return Array.from(byId.values());
-}
-
-function parseOrphanedEntry(item: unknown): OrphanedPendingInput | null {
-  const rawReason = item && typeof item === "object" ? (item as { reason?: unknown }).reason : undefined;
-  const reason: OrphanedPendingInput["reason"] | null =
-    rawReason === "anchor_deleted" || rawReason === "save_conflict_rejected" ? rawReason : null;
-  if (
-    !item
-    || typeof item !== "object"
-    || typeof (item as { text?: unknown }).text !== "string"
-    || typeof (item as { txToken?: unknown }).txToken !== "number"
-    || reason === null
-  ) {
-    return null;
-  }
-  const rec = item as {
-    entryId?: unknown;
-    recoveryOpId?: unknown;
-    text: string;
-    txToken: number;
-    sessionId?: unknown;
-    reason: OrphanedPendingInput["reason"];
-    state?: unknown;
-    createdAt?: unknown;
-    rejectedFullBody?: unknown;
-    rejectedBaseBody?: unknown;
-    applyMode?: unknown;
-  };
-  const entryId = typeof rec.entryId === "string" && rec.entryId.length > 0 ? rec.entryId : `legacy-${rec.txToken}`;
-  const recoveryOpId =
-    typeof rec.recoveryOpId === "string" && rec.recoveryOpId.length > 0 ? rec.recoveryOpId : entryId;
-  const state: OrphanedPendingInput["state"] =
-    rec.state === "inserting_unconfirmed" || rec.state === "awaiting_server_verification"
-      ? rec.state
-      : "pending";
-  const applyMode: OrphanedPendingInput["applyMode"] | undefined =
-    rec.applyMode === "insert_at_cursor" || rec.applyMode === "replace_document"
-      ? rec.applyMode
-      : undefined;
-  return {
-    entryId,
-    recoveryOpId,
-    text: rec.text,
-    txToken: rec.txToken,
-    ...(typeof rec.sessionId === "number" ? { sessionId: rec.sessionId } : {}),
-    reason,
-    state,
-    ...(typeof rec.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
-    ...(typeof rec.rejectedFullBody === "string" ? { rejectedFullBody: rec.rejectedFullBody } : {}),
-    ...(typeof rec.rejectedBaseBody === "string" ? { rejectedBaseBody: rec.rejectedBaseBody } : {}),
-    ...(applyMode !== undefined ? { applyMode } : {}),
-    storageStatus: "persisted",
-  };
 }
 
 /**
- * Owner-and-block-scoped durable store for `OrphanedPending` user inputs, backed by
- * per-entry disjoint keys (`<prefix><entryId>`) via `@/lib/user-space-local-state`.
- * Because each conflict entry owns its own key, even truly overlapping read/write
- * interleavings across sibling windows can NEVER overwrite each other.
+ * One-shot cleanup for any legacy `tcb-orphaned-entry` keys persisted in
+ * `localStorage` by pre-CRDT-convergence builds so stale conflict banners never
+ * linger in user storage.
  */
-export function createScopedOrphanedPendingStore(scope: {
+export function purgeLegacyOrphanedPendingEntries(scope: {
   readonly userId: string | null | undefined;
   readonly spaceId: string | null | undefined;
   readonly blockKey: string;
-}): OrphanedPendingStore {
+}): void {
   const entryPrefix =
     scope.userId && scope.spaceId && scope.blockKey
       ? `xmatrix:user-space:${JSON.stringify(["tcb-orphaned-entry", scope.userId, scope.spaceId, scope.blockKey])}:`
       : null;
-
-  const entryKeyOf = (entryId: string): string | null =>
-    entryPrefix && entryId.length > 0 ? `${entryPrefix}${entryId}` : null;
-
-  const load = (): readonly OrphanedPendingInput[] => {
-    const keys = listScopedStorageKeys(entryPrefix);
-    const out: OrphanedPendingInput[] = [];
-    for (const key of keys) {
-      const raw = readScopedStorage(key);
-      if (!raw) continue;
-      try {
-        const parsed = parseOrphanedEntry(JSON.parse(raw));
-        if (parsed) out.push(parsed);
-      } catch {
-        // Ignore corrupted entry without dropping sibling entries.
-      }
-    }
-    out.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.txToken - b.txToken || a.entryId.localeCompare(b.entryId));
-    return out;
-  };
-
-  return {
-    load,
-    putEntry(entry) {
-      return tryWriteScopedStorage(entryKeyOf(entry.entryId), JSON.stringify(entry));
-    },
-    removeEntry(entryId) {
-      return tryRemoveScopedStorage(entryKeyOf(entryId));
-    },
-  };
-}
-
-/**
- * Durably preserves unsaved text from a rejected HTTP save (e.g. `409 edit_conflict_unmerged`
- * or `409 recovery_op_already_settled` arriving after blur-close) while removing any
- * server-confirmed settled `recoveryOpId`s so neither new typing nor overlapping edits are lost.
- */
-export function extractRejectedEditDetails(error: unknown): {
-  readonly settledRecoveryOpIds: readonly string[];
-  readonly rejectedIncomingBody?: string;
-  readonly currentBody?: string;
-} {
-  const errDetails = error && typeof error === "object" && "details" in error
-    ? (error as { details?: Record<string, unknown> }).details
-    : undefined;
-  const settledRecoveryOpIds = Array.isArray(errDetails?.settledRecoveryOpIds)
-    ? errDetails.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
-    : [];
-  const rejectedIncomingBody = typeof errDetails?.rejectedIncomingBody === "string"
-    ? errDetails.rejectedIncomingBody
-    : undefined;
-  const currentBody = typeof errDetails?.currentBody === "string"
-    ? errDetails.currentBody
-    : undefined;
-  return {
-    settledRecoveryOpIds,
-    ...(rejectedIncomingBody !== undefined ? { rejectedIncomingBody } : {}),
-    ...(currentBody !== undefined ? { currentBody } : {}),
-  };
-}
-
-/**
- * Pure, zero-guessing delta classifier: compares a rejected full-document draft
- * against the authoritative baseline.
- *
- * - `"noop"` ONLY on exact string equality (NEVER guesses duplicate characters!).
- * - `"insert_delta"` ONLY when the rejected draft is a mathematically unambiguous
- *   single contiguous insertion over `authoritativeText` (e.g. `ab字ef` -> `ab字ef新输入`
- *   yields `新输入`; `a字bc` -> `a字字bc` yields `字`).
- * - `"replace_document"` for multi-hunk scattered insertions (e.g. `abcde` -> `aXbcYde`)
- *   or overlapping edits (e.g. `alpha\nA` -> `alpha\nB`), preserving the full snapshot +
- *   baseline so recovery replaces cleanly instead of duplicating the whole line at cursor.
- */
-interface CharEditOp {
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
-
-const MAX_CHAR_LCS_CELLS = 262_144;
-
-/**
- * Computes minimal character-level edit operations transforming `base` -> `target`
- * using prefix/suffix trimming + exact LCS DP (bounded to avoid O(n*m) blowup on huge docs).
- */
-function computeCharEditOps(base: string, target: string): CharEditOp[] | null {
-  if (base === target) return [];
-  let p = 0;
-  const minLen = Math.min(base.length, target.length);
-  while (p < minLen && base[p] === target[p]) p += 1;
-  let s = 0;
-  while (s < minLen - p && base[base.length - 1 - s] === target[target.length - 1 - s]) s += 1;
-  const a = base.slice(p, base.length - s);
-  const b = target.slice(p, target.length - s);
-  const m = a.length;
-  const n = b.length;
-  if (m === 0 || n === 0) {
-    return [{ start: p, end: p + m, text: b }];
+  if (!entryPrefix) return;
+  for (const key of listScopedStorageKeys(entryPrefix)) {
+    tryRemoveScopedStorage(key);
   }
-  if ((m + 1) * (n + 1) > MAX_CHAR_LCS_CELLS) {
-    return null;
-  }
-  const cols = n + 1;
-  const dp = new Uint32Array((m + 1) * cols);
-  for (let i = m - 1; i >= 0; i -= 1) {
-    for (let j = n - 1; j >= 0; j -= 1) {
-      dp[i * cols + j] = a[i] === b[j]
-        ? dp[(i + 1) * cols + (j + 1)]! + 1
-        : Math.max(dp[(i + 1) * cols + j]!, dp[i * cols + (j + 1)]!);
-    }
-  }
-  const ops: CharEditOp[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m || j < n) {
-    if (i < m && j < n && a[i] === b[j]) {
-      i += 1;
-      j += 1;
-      continue;
-    }
-    const startI = i;
-    const startJ = j;
-    while (i < m || j < n) {
-      if (i < m && j < n && a[i] === b[j]) break;
-      if (i < m && (j >= n || dp[(i + 1) * cols + j]! >= dp[i * cols + (j + 1)]!)) {
-        i += 1;
-      } else {
-        j += 1;
-      }
-    }
-    ops.push({ start: p + startI, end: p + i, text: b.slice(startJ, j) });
-  }
-  return ops;
-}
-
-function charOpsOverlap(opA: CharEditOp, opB: CharEditOp): boolean {
-  if (opA.start === opA.end && opB.start === opB.end) {
-    return opA.start === opB.start && opA.text !== opB.text;
-  }
-  if (opA.start === opA.end) {
-    return opA.start > opB.start && opA.start < opB.end;
-  }
-  if (opB.start === opB.end) {
-    return opB.start > opA.start && opB.start < opA.end;
-  }
-  return opA.start < opB.end && opB.start < opA.end;
-}
-
-/**
- * Pure 3-way merge for recovering a preserved full-document draft (`rejected`)
- * against the live editor text (`live`) relative to the saved baseline (`base`).
- *
- * - Non-overlapping concurrent edits (e.g. `base="abcde"`, `live="abcdeZ"`,
- *   `rejected="aXbcYde"`) merge cleanly to `"aXbcYdeZ"` (preserving BOTH scattered
- *   insertions AND newer `"Z"`!).
- * - Any overlapping edit fails closed (`kind: "conflict"`) so recovery NEVER
- *   silently overwrites newer live text!
- */
-export function mergeThreeWayRejectedDraft(
-  baseText: string,
-  liveText: string,
-  rejectedText: string,
-): { readonly kind: "merged"; readonly text: string } | { readonly kind: "conflict" } {
-  const base = baseText.replace(/\r\n?/gu, "\n");
-  const live = liveText.replace(/\r\n?/gu, "\n");
-  const rejected = rejectedText.replace(/\r\n?/gu, "\n");
-  if (live === rejected) return { kind: "merged", text: live };
-  if (live === base) return { kind: "merged", text: rejected };
-  if (rejected === base) return { kind: "merged", text: live };
-
-  const opsLive = computeCharEditOps(base, live);
-  const opsRejected = computeCharEditOps(base, rejected);
-  if (!opsLive || !opsRejected) return { kind: "conflict" };
-
-  const combined: CharEditOp[] = [...opsLive];
-  for (const opR of opsRejected) {
-    let identicalInLive = false;
-    for (const opL of opsLive) {
-      if (opL.start === opR.start && opL.end === opR.end && opL.text === opR.text) {
-        identicalInLive = true;
-        break;
-      }
-      if (charOpsOverlap(opL, opR)) {
-        return { kind: "conflict" };
-      }
-    }
-    if (!identicalInLive) combined.push(opR);
-  }
-  combined.sort((x, y) => y.start - x.start || y.end - x.end);
-  let out = base;
-  for (const op of combined) {
-    out = out.slice(0, op.start) + op.text + out.slice(op.end);
-  }
-  return { kind: "merged", text: out };
-}
-
-export function extractIncrementalUnsavedDelta(
-  authoritativeText: string,
-  rejectedDraftText: string,
-): {
-  readonly kind: "noop" | "insert_delta" | "replace_document";
-  readonly text: string;
-} {
-  const auth = authoritativeText.replace(/\r\n?/gu, "\n");
-  const draft = rejectedDraftText.replace(/\r\n?/gu, "\n");
-  if (!draft.trim() || draft === auth) return { kind: "noop", text: "" };
-  if (!auth) return { kind: "insert_delta", text: draft };
-
-  let prefix = 0;
-  const minLen = Math.min(auth.length, draft.length);
-  while (prefix < minLen && auth[prefix] === draft[prefix]) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < minLen - prefix
-    && auth[auth.length - 1 - suffix] === draft[draft.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-  if (prefix + suffix === auth.length && draft.length > auth.length) {
-    const added = draft.slice(prefix, draft.length - suffix);
-    return added.length > 0 ? { kind: "insert_delta", text: added } : { kind: "noop", text: "" };
-  }
-
-  return { kind: "replace_document", text: draft };
-}
-
-export function preserveRejectedEditDraft(
-  scope: {
-    readonly userId: string | null | undefined;
-    readonly spaceId: string | null | undefined;
-    readonly blockKey: string;
-  },
-  input: {
-    readonly text: string;
-    /** User's ORIGINAL edit-start baseline (used for 3-way merge; NEVER substitute a newer `currentBody`!). */
-    readonly baseBody?: string;
-    /** Newer authoritative server body at 409 time (used ONLY to detect unambiguous pure single-hunk insertions). */
-    readonly currentBody?: string;
-    readonly settledRecoveryOpIds?: readonly string[];
-  },
-): { readonly persisted: boolean; readonly entry?: OrphanedPendingInput } {
-  const store = createScopedOrphanedPendingStore(scope);
-  const existing = store.load();
-  if (input.settledRecoveryOpIds && input.settledRecoveryOpIds.length > 0) {
-    const settledSet = new Set(input.settledRecoveryOpIds);
-    for (const item of existing) {
-      if (settledSet.has(item.recoveryOpId)) {
-        store.removeEntry?.(item.entryId);
-      }
-    }
-  }
-  const compareTarget = input.currentBody ?? input.baseBody;
-  const classified = compareTarget !== undefined
-    ? extractIncrementalUnsavedDelta(compareTarget, input.text)
-    : { kind: "replace_document" as const, text: input.text };
-  if (classified.kind === "noop") return { persisted: true };
-  const preservedText = classified.text;
-  const applyMode: OrphanedPendingInput["applyMode"] =
-    classified.kind === "insert_delta" ? "insert_at_cursor" : "replace_document";
-  const trimmed = preservedText.trim();
-  if (!trimmed) return { persisted: true };
-  // Avoid duplicating an identical already-preserved rejected draft.
-  const duplicate = existing.find(
-    (item) =>
-      item.reason === "save_conflict_rejected"
-      && item.text.trim() === trimmed
-      && item.applyMode === applyMode
-      && item.state === "pending",
-  );
-  if (duplicate) return { persisted: true, entry: duplicate };
-  const entryId = makeOrphanedEntryId(0);
-  const entry: OrphanedPendingInput = {
-    entryId,
-    recoveryOpId: entryId,
-    text: preservedText,
-    rejectedFullBody: input.text,
-    // Store ONLY the user's true edit-start `baseBody` for 3-way merge (#125-2),
-    // NEVER a newer `currentBody` that arrived concurrently before the 409!
-    ...(input.baseBody !== undefined ? { rejectedBaseBody: input.baseBody } : {}),
-    applyMode,
-    txToken: 0,
-    reason: "save_conflict_rejected",
-    state: "pending",
-    createdAt: Date.now(),
-    storageStatus: "persisted",
-  };
-  const ok = store.putEntry ? store.putEntry(entry) : false;
-  return {
-    persisted: ok,
-    entry: { ...entry, storageStatus: ok ? "persisted" : "unpersisted_storage_failed" },
-  };
 }
 
 export interface DomBridgeCallbacks {
   readonly readAuthoritativeText: () => string;
-  /** Optional canonical Markdown view of the live doc (same representation as `rejectedBaseBody`/`rejectedFullBody`) for lossless 3-way merge of formatted drafts (#127-2). */
-  readonly readAuthoritativeMarkdown?: () => string;
   readonly applyTrustedInsert: (
     from: number,
     to: number,
     text: string,
     txToken: number,
-    recoveryOpId?: string,
   ) => void;
-  /** Optional whole-document replacement for multi-hunk/overlapping rejected drafts (falls back to `applyTrustedInsert(0, liveLen, ...)`). */
-  readonly applyTrustedReplace?: (
-    fullText: string,
-    txToken: number,
-    recoveryOpId?: string,
-  ) => void;
-  /** Called whenever a reinserted recovery op's text is undone or partially deleted in `EditorState`. */
-  readonly onRecoveryOpRevoked?: (recoveryOpId: string) => void;
   readonly applyHistoryIntent: (direction: "undo" | "redo") => void;
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
-  readonly onOrphanedPending?: (entry: OrphanedPendingInput) => void;
-  readonly onOrphanedPendingChange?: (entries: readonly OrphanedPendingInput[]) => void;
-  readonly onOrphanedStorageError?: (error: "local_storage_write_failed" | null) => void;
-  readonly orphanedPendingStore?: OrphanedPendingStore;
-  /**
-   * Authoritative server-settled recovery `opId`s known at mount time:
-   *   - Any hydrated `inserting_unconfirmed` / `awaiting_server_verification` entry whose
-   *     `recoveryOpId` IS in this list is auto-cleared (preventing duplicate `a字字bc`).
-   *   - Any such entry NOT in this list is safely unlocked back to `pending` (retaining
-   *     its same `recoveryOpId` for idempotent retry).
-   */
-  readonly settledRecoveryOpIds?: readonly string[];
-  /** Optional async server query to reconcile hydrated unconfirmed `recoveryOpId`s on reopen. */
-  readonly querySettledRecoveryOpIds?: (opIds: readonly string[]) => Promise<readonly string[]>;
   readonly onImeEffect?: (effect: ImeEffect) => void;
 }
 
 export interface DomEnvelopeController {
   readonly getImeState: () => ImeEnvelopeState;
   readonly getPendingInputIdentity: () => TcbInputIdentity | null;
-  readonly getOrphanedPending: () => readonly OrphanedPendingInput[];
-  readonly getOrphanedStorageError: () => "local_storage_write_failed" | null;
-  readonly resolveOrphanedPendingInsert: (txTokenOrEntryId: number | string, from?: number, to?: number) => boolean;
-  /** Exact `recoveryOpId`s whose reinserted text is currently LIVE (not undone/deleted) in EditorState. */
-  readonly collectActiveRecoveryOpIds: () => readonly string[];
-  /** Clear ONLY the exact `recoveryOpId`s confirmed persisted by the server! */
-  readonly confirmOrphanedPendingCommitted: (confirmedRecoveryOpIds: readonly string[]) => void;
-  /** Reconcile hydrated unconfirmed entries against the server's authoritative settled `recoveryOpId` set. */
-  readonly reconcileSettledRecoveryOpIds: (settledRecoveryOpIds: readonly string[]) => void;
-  /** Explicit user-initiated unlock when server opId verification is not yet connected (never called automatically). */
-  readonly unlockUnverifiedOrphanedPending: (txTokenOrEntryId: number | string) => boolean;
-  readonly discardOrphanedPending: (txTokenOrEntryId: number | string) => boolean;
   readonly markTransactionApplied: (tr: Transaction) => void;
   readonly isTransactionApplied: (txToken: number) => boolean;
   readonly verifyDomBatchOrRecover: (observedDomText: string) => {
@@ -1506,92 +1104,99 @@ export interface DomEnvelopeController {
   readonly destroy: () => void;
 }
 
-function assessUnrelatedAnchorConflict(
+/**
+ * Real-time CRDT collaborative anchor rebasing across an unrelated/remote
+ * ProseMirror transaction (e.g. Yjs sync from a collaborator or Agent).
+ *
+ * Delegates to Z3-verified `ifcLiveAnchorRebaseMode`:
+ *   - Collapsed caret (`prevFrom === prevTo`) ALWAYS maps cleanly to the
+ *     surviving caret offset (`insert_at_mapped_caret`).
+ *   - Non-empty selection (`prevFrom < prevTo`) stays `[mappedFrom, mappedTo]`
+ *     ONLY when completely untouched (`replace_intact_selection`); if a
+ *     collaborator modified or deleted any part of it, the range collapses
+ *     cleanly to `[mappedFrom, mappedFrom]` so the user's confirmed input lands
+ *     directly in the live document without overwriting remote edits and without
+ *     ever quarantining keystrokes into a conflict banner.
+ */
+function rebaseLiveAnchorAcrossTransaction(
   tr: Transaction,
   prevFrom: number,
   prevTo: number,
 ): {
-  readonly anchorItemLive: boolean;
-  readonly targetSpanOverlapped: boolean;
-  readonly decision: "apply_at_anchor" | "orphaned_pending";
   readonly from: number;
   readonly to: number;
+  readonly collapsed: boolean;
 } {
   const prevDoc = tr.docs[0];
-  const isNonEmptySelection = prevFrom < prevTo;
-  const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, prevFrom, isNonEmptySelection);
+  const prevText = prevDoc.textContent;
+  const nextText = tr.doc.textContent;
+  const isSelection = prevFrom < prevTo;
+  const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, prevFrom, isSelection);
   const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, prevTo, false);
   const startRes = tr.mapping.mapResult(oldPmFrom, 1);
   const endRes = tr.mapping.mapResult(oldPmTo, -1);
 
-  let anchorItemLive = true;
-  let targetSpanOverlapped = false;
-  if (isNonEmptySelection) {
-    if (startRes.deleted || endRes.deleted || startRes.pos >= endRes.pos) {
-      anchorItemLive = false;
-      targetSpanOverlapped = true;
-    } else {
-      const prevSlice = prevDoc.textBetween(oldPmFrom, oldPmTo, "\n", "\n");
-      const nextSlice = tr.doc.textBetween(startRes.pos, endRes.pos, "\n", "\n");
-      if (nextSlice !== prevSlice) {
-        targetSpanOverlapped = true;
-      }
-    }
+  if (!isSelection) {
+    const mappedFrom = startRes.deleted
+      ? mapCaretAcrossWholeDocDiff(prevText, nextText, prevFrom)
+      : flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
+    // Z3-verified invariant: collapsed carets ALWAYS resolve to `insert_at_mapped_caret`.
+    ifcLiveAnchorRebaseMode({
+      isSelection: false,
+      anchorIntact: !startRes.deleted,
+      textUnchanged: !startRes.deleted,
+    });
+    return { from: mappedFrom, to: mappedFrom, collapsed: true };
+  }
+
+  let anchorIntact = !startRes.deleted && !endRes.deleted && startRes.pos < endRes.pos;
+  let textUnchanged = false;
+  let mappedFrom = flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
+  let mappedTo = Math.max(mappedFrom, flatTextOffsetOfProseMirrorPos(tr.doc, endRes.pos));
+
+  if (anchorIntact) {
+    const prevSlice = prevDoc.textBetween(oldPmFrom, oldPmTo, "\n", "\n");
+    const nextSlice = tr.doc.textBetween(startRes.pos, endRes.pos, "\n", "\n");
+    textUnchanged = nextSlice === prevSlice;
   } else {
-    const leftRes = tr.mapping.mapResult(oldPmFrom, -1);
-    if (startRes.deleted && leftRes.deleted) {
-      anchorItemLive = false;
-      targetSpanOverlapped = true;
+    // Whole-document ReplaceStep fallback (e.g. `y-prosemirror` syncing a full paragraph/doc):
+    // preserve the exact selection span if the diff proves the selected text is untouched.
+    const prevSliceText = prevText.slice(prevFrom, prevTo);
+    const diffSpan = mapSpanAcrossWholeDocDiff(prevText, nextText, {
+      start: prevFrom,
+      end: prevTo,
+      text: prevSliceText,
+    });
+    if (diffSpan) {
+      anchorIntact = true;
+      textUnchanged = true;
+      mappedFrom = diffSpan.start;
+      mappedTo = diffSpan.end;
+    } else {
+      mappedFrom = mapCaretAcrossWholeDocDiff(prevText, nextText, prevFrom);
+      mappedTo = mappedFrom;
     }
   }
 
-  const verdict = ifcResolveAnchorDecision({
-    predecessorDiscarded: false,
-    anchorItemLive,
-    hasCausalDiff: true,
-    contextUniqueAndMatched: anchorItemLive && !targetSpanOverlapped,
-    targetSpanOverlapped,
+  const mode = ifcLiveAnchorRebaseMode({
+    isSelection: true,
+    anchorIntact,
+    textUnchanged,
   });
-
-  const mappedFrom = flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
-  const mappedTo = Math.max(mappedFrom, flatTextOffsetOfProseMirrorPos(tr.doc, endRes.pos));
-  return {
-    anchorItemLive,
-    targetSpanOverlapped,
-    decision: verdict === "apply_at_anchor" ? "apply_at_anchor" : "orphaned_pending",
-    from: mappedFrom,
-    to: mappedTo,
-  };
+  if (mode === "replace_intact_selection") {
+    return { from: mappedFrom, to: mappedTo, collapsed: false };
+  }
+  const caretPos = anchorIntact
+    ? mappedFrom
+    : mapCaretAcrossWholeDocDiff(prevText, nextText, prevFrom);
+  return { from: caretPos, to: caretPos, collapsed: true };
 }
 
 export function attachTcbDomInputEnvelope(
   dom: HTMLElement,
   callbacks: DomBridgeCallbacks,
 ): DomEnvelopeController {
-  // On mount, hydrate any durable orphaned entries. Any entry left in `inserting_unconfirmed`
-  // from a previous session that closed before receipt MUST NOT blindly revert to `pending`
-  // until reconciled against server-settled `recoveryOpId`s (preventing duplicate `a字字bc`
-  // when the server DID save `a字bc` and only the receipt was lost!).
-  const rawHydrated = callbacks.orphanedPendingStore?.load() ?? [];
-  const initialOrphaned = rawHydrated.map((entry): OrphanedPendingInput => {
-    const entryId = entry.entryId || makeOrphanedEntryId(entry.txToken);
-    const recoveryOpId = entry.recoveryOpId || entryId;
-    const state: OrphanedPendingInput["state"] =
-      entry.state === "inserting_unconfirmed" || entry.state === "awaiting_server_verification"
-        ? "awaiting_server_verification"
-        : "pending";
-    return {
-      ...entry,
-      entryId,
-      recoveryOpId,
-      state,
-      storageStatus: "persisted",
-    };
-  });
-  let orphanedPendingQueue: OrphanedPendingInput[] = [...initialOrphaned];
-  let orphanedStorageError: "local_storage_write_failed" | null = null;
-  let destroyed = false;
-  let nextDomTxToken = orphanedPendingQueue.reduce((max, entry) => Math.max(max, entry.txToken), 0) + 1;
+  let nextDomTxToken = 1;
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let kernelDocState = createInitialIfcDocState();
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
@@ -1603,142 +1208,6 @@ export function attachTcbDomInputEnvelope(
     number,
     { readonly updateSeq: number; readonly from: number; readonly to: number }
   >();
-  // Tracks the exact ProseMirror flat-text span of each reinserted `recoveryOpId` currently
-  // alive in `EditorState`. If the user undoes or deletes that reinserted text before saving,
-  // `markTransactionApplied(tr)` removes it from this map and reverts the entry to `pending`
-  // so a subsequent save of unrelated edits (`abc.`) NEVER clears the undone recovery entry!
-  const liveReinsertSpans = new Map<
-    string,
-    { readonly from: number; readonly to: number; readonly text: string; readonly structuralMarkdown?: string }
-  >();
-  const pendingReinsertTargetByOpId = new Map<
-    string,
-    { readonly from: number; readonly to: number; readonly text: string; readonly isWholeDocReplace?: boolean }
-  >();
-
-  function finishOrphanedMutation(ok: boolean) {
-    if (!ok) {
-      orphanedStorageError = "local_storage_write_failed";
-      callbacks.onOrphanedStorageError?.("local_storage_write_failed");
-    } else if (!orphanedPendingQueue.some((e) => e.storageStatus === "unpersisted_storage_failed")) {
-      orphanedStorageError = null;
-      callbacks.onOrphanedStorageError?.(null);
-    }
-    callbacks.onOrphanedPendingChange?.([...orphanedPendingQueue]);
-  }
-
-  function putDurableEntry(entry: OrphanedPendingInput): boolean {
-    const store = callbacks.orphanedPendingStore;
-    if (!store) {
-      orphanedPendingQueue = [...mergeOrphanedEntriesById(orphanedPendingQueue, [entry])];
-      callbacks.onOrphanedPendingChange?.([...orphanedPendingQueue]);
-      return true;
-    }
-    let ok: boolean;
-    if (store.putEntry) {
-      // Disjoint per-entry write: ZERO read-modify-write over a shared list!
-      ok = store.putEntry(entry);
-    } else if (store.save) {
-      const merged = mergeOrphanedEntriesById(store.load(), [entry]);
-      ok = store.save(merged) !== false;
-    } else {
-      ok = true;
-    }
-    const storedEntry: OrphanedPendingInput = {
-      ...entry,
-      storageStatus: ok ? "persisted" : "unpersisted_storage_failed",
-    };
-    const latestFromStore = store.load();
-    orphanedPendingQueue = [...mergeOrphanedEntriesById(
-      mergeOrphanedEntriesById(latestFromStore, orphanedPendingQueue),
-      [storedEntry],
-    )];
-    finishOrphanedMutation(ok);
-    return ok;
-  }
-
-  function removeDurableEntries(entryIds: ReadonlySet<string>): boolean {
-    if (entryIds.size === 0) return true;
-    const store = callbacks.orphanedPendingStore;
-    let ok = true;
-    if (store?.removeEntry) {
-      for (const id of entryIds) {
-        if (!store.removeEntry(id)) ok = false;
-      }
-    } else if (store?.save) {
-      const next = store.load().filter((item) => !entryIds.has(item.entryId));
-      ok = store.save(next) !== false;
-    }
-    orphanedPendingQueue = orphanedPendingQueue.filter((item) => !entryIds.has(item.entryId));
-    finishOrphanedMutation(ok);
-    return ok;
-  }
-
-  function recordOrphanedPending(entry: {
-    readonly text: string;
-    readonly txToken: number;
-    readonly sessionId?: number;
-    readonly reason: "anchor_deleted";
-  }) {
-    // NEVER silently evict user-authored conflict inputs, and write each entry under its
-    // own unique key (`putEntry`) so even overlapping dual-window writes NEVER clobber!
-    const entryId = makeOrphanedEntryId(entry.txToken);
-    const created: OrphanedPendingInput = {
-      entryId,
-      recoveryOpId: entryId,
-      text: entry.text,
-      txToken: entry.txToken,
-      ...(entry.sessionId !== undefined ? { sessionId: entry.sessionId } : {}),
-      reason: entry.reason,
-      state: "pending",
-      createdAt: Date.now(),
-      storageStatus: "persisted",
-    };
-    const ok = putDurableEntry(created);
-    callbacks.onOrphanedPending?.({
-      ...created,
-      storageStatus: ok ? "persisted" : "unpersisted_storage_failed",
-    });
-  }
-
-  function reconcileSettledOpIdsInternal(settledRecoveryOpIds: readonly string[]) {
-    const settledSet = new Set(settledRecoveryOpIds);
-    const toRemove = new Set<string>();
-    const toUnlock: OrphanedPendingInput[] = [];
-    for (const entry of orphanedPendingQueue) {
-      if (settledSet.has(entry.recoveryOpId)) {
-        toRemove.add(entry.entryId);
-        liveReinsertSpans.delete(entry.recoveryOpId);
-      } else if (entry.state === "awaiting_server_verification") {
-        toUnlock.push({ ...entry, state: "pending" });
-      }
-    }
-    if (toRemove.size > 0) {
-      removeDurableEntries(toRemove);
-    }
-    for (const unlocked of toUnlock) {
-      putDurableEntry(unlocked);
-    }
-  }
-
-  // Immediately reconcile hydrated unconfirmed entries when authoritative server-settled
-  // `recoveryOpId`s are supplied synchronously or via async query on reopen.
-  if (callbacks.settledRecoveryOpIds !== undefined) {
-    reconcileSettledOpIdsInternal(callbacks.settledRecoveryOpIds);
-  } else if (callbacks.querySettledRecoveryOpIds) {
-    const unverifiedOpIds = orphanedPendingQueue
-      .filter((entry) => entry.state === "awaiting_server_verification")
-      .map((entry) => entry.recoveryOpId);
-    if (unverifiedOpIds.length > 0) {
-      void callbacks.querySettledRecoveryOpIds(unverifiedOpIds).then((settledIds) => {
-        if (!destroyed) {
-          reconcileSettledOpIdsInternal(settledIds);
-        }
-      }).catch(() => {
-        // Leave in `awaiting_server_verification` if server query fails (fail-closed, no duplicate).
-      });
-    }
-  }
 
   function recordAppliedToken(txToken: number) {
     if (!appliedTxTokens.has(txToken)) {
@@ -1763,7 +1232,6 @@ export function attachTcbDomInputEnvelope(
     to: number,
     text: string,
     txToken: number,
-    recoveryOpId?: string,
   ) {
     if (appliedTxTokens.has(txToken)) return;
     const step = stepUnidirectionalKernel(kernelDocState, {
@@ -1774,7 +1242,7 @@ export function attachTcbDomInputEnvelope(
     kernelDocState = step.next;
     if (step.writePlanKind !== "atomic_commit_plan") return;
     recordAppliedToken(txToken);
-    callbacks.applyTrustedInsert(from, to, text, txToken, recoveryOpId);
+    callbacks.applyTrustedInsert(from, to, text, txToken);
   }
 
   function transitionImeState(nextState: ImeEnvelopeState, alreadyCountedCandidate?: string) {
@@ -1820,15 +1288,6 @@ export function attachTcbDomInputEnvelope(
         } else {
           recordAppliedToken(txToken);
         }
-      } else if (effect.kind === "emit_orphaned_pending") {
-        const txToken = lastImeSessionTxToken ?? nextDomTxToken++;
-        lastImeSessionTxToken = null;
-        recordOrphanedPending({
-          text: effect.text,
-          txToken,
-          sessionId: effect.sessionId,
-          reason: effect.reason,
-        });
       } else if (effect.kind === "emit_history_intent") {
         callbacks.applyHistoryIntent(effect.direction);
       }
@@ -2021,7 +1480,6 @@ export function attachTcbDomInputEnvelope(
         preEditText: callbacks.readAuthoritativeText(),
         selectionStart: sel.from,
         selectionEnd: sel.to,
-        anchorOrphaned: false,
       };
       lastTrustedEnvelope = captured;
     } else {
@@ -2108,172 +1566,8 @@ export function attachTcbDomInputEnvelope(
   dom.addEventListener("blur", onBlur, true);
   dom.ownerDocument?.addEventListener("pointerdown", onDocumentPointerDown, true);
 
-  const findOrphanedIndex = (txTokenOrEntryId: number | string): number =>
-    typeof txTokenOrEntryId === "string"
-      ? orphanedPendingQueue.findIndex((entry) => entry.entryId === txTokenOrEntryId)
-      : orphanedPendingQueue.findIndex((entry) => entry.txToken === txTokenOrEntryId);
-
   return {
     getImeState: () => imeState,
-    getOrphanedPending: () => [...orphanedPendingQueue],
-    getOrphanedStorageError: () => orphanedStorageError,
-    resolveOrphanedPendingInsert(txTokenOrEntryId: number | string, from?: number, to?: number): boolean {
-      const idx = findOrphanedIndex(txTokenOrEntryId);
-      if (idx === -1) return false;
-      const entry = orphanedPendingQueue[idx];
-      if (!entry || entry.state !== "pending") return false;
-      const marked: OrphanedPendingInput = {
-        ...entry,
-        state: "inserting_unconfirmed",
-      };
-      // Three-phase recovery: KEEP entry durable under its own key as `inserting_unconfirmed`
-      // carrying its stable `recoveryOpId` until server confirms that EXACT `recoveryOpId`!
-      putDurableEntry(marked);
-      const sel = currentSelectionOffsets();
-      const targetFrom = from ?? sel.from;
-      const targetTo = to ?? sel.to;
-      const resolveToken = nextDomTxToken++;
-      const liveAuth = callbacks.readAuthoritativeText();
-      const liveAuthDoc = callbacks.readAuthoritativeMarkdown?.() ?? liveAuth;
-
-      // For rejected multi-hunk or overlapping full drafts (`applyMode === "replace_document"`),
-      // ALWAYS 3-way merge against `rejectedBaseBody` + `liveAuthDoc` (same Markdown
-      // representation as `rejectedBaseBody` & `rejectedFullBody`, #127-2) so formatting
-      // (e.g. `**abc**de` -> `**aXbc**Yde`) and newer concurrent edits (`Z`) are BOTH preserved,
-      // and overlapping conflicts fail closed keeping the draft!
-      let replaceWholeDoc = false;
-      let textToInsert = entry.text;
-      if (entry.reason === "save_conflict_rejected") {
-        const candidateFull = entry.rejectedFullBody ?? entry.text;
-        const computed = liveAuthDoc.length > 0
-          ? extractIncrementalUnsavedDelta(liveAuthDoc, candidateFull)
-          : { kind: "insert_delta" as const, text: candidateFull };
-        if (computed.kind === "noop") {
-          removeDurableEntries(new Set([entry.entryId]));
-          return true;
-        }
-        const deltaNeedsMarkdownParse = computed.kind === "insert_delta"
-          && Boolean(callbacks.applyTrustedReplace)
-          && entry.rejectedBaseBody !== undefined
-          && /[*_`~[\]#>\n]/u.test(computed.text);
-        if (computed.kind === "insert_delta" && !deltaNeedsMarkdownParse) {
-          textToInsert = computed.text;
-          replaceWholeDoc = false;
-        } else if (entry.applyMode === "replace_document" || deltaNeedsMarkdownParse) {
-          if (entry.rejectedBaseBody !== undefined) {
-            const merged = mergeThreeWayRejectedDraft(entry.rejectedBaseBody, liveAuthDoc, candidateFull);
-            if (merged.kind === "conflict") {
-              // Fail closed: newer live text overlaps the preserved draft, so keep BOTH safe!
-              putDurableEntry(entry);
-              return false;
-            }
-            if (merged.text === liveAuthDoc) {
-              removeDurableEntries(new Set([entry.entryId]));
-              return true;
-            }
-            textToInsert = merged.text;
-            replaceWholeDoc = true;
-          } else {
-            // No recorded baseline -> fail closed instead of blindly overwriting live text!
-            putDurableEntry(entry);
-            return false;
-          }
-        }
-      }
-
-      if (replaceWholeDoc) {
-        pendingReinsertTargetByOpId.set(entry.recoveryOpId, {
-          from: 0,
-          to: liveAuth.length,
-          text: textToInsert,
-          isWholeDocReplace: true,
-        });
-        if (callbacks.applyTrustedReplace) {
-          const step = stepUnidirectionalKernel(kernelDocState, {
-            kind: "authored_op",
-            opBodyHash: BigInt(textToInsert.length + resolveToken * 31),
-            opCommitNow: true,
-          });
-          kernelDocState = step.next;
-          if (step.writePlanKind === "atomic_commit_plan") {
-            recordAppliedToken(resolveToken);
-            callbacks.applyTrustedReplace(textToInsert, resolveToken, entry.recoveryOpId);
-          }
-        } else {
-          applyInsertOnce(0, liveAuth.length, textToInsert, resolveToken, entry.recoveryOpId);
-        }
-        if (pendingReinsertTargetByOpId.has(entry.recoveryOpId)) {
-          pendingReinsertTargetByOpId.delete(entry.recoveryOpId);
-          const appliedPlain = callbacks.readAuthoritativeText();
-          liveReinsertSpans.set(entry.recoveryOpId, {
-            from: 0,
-            to: appliedPlain.length,
-            text: appliedPlain,
-          });
-        }
-        return true;
-      }
-
-      pendingReinsertTargetByOpId.set(entry.recoveryOpId, {
-        from: targetFrom,
-        to: targetTo,
-        text: textToInsert,
-      });
-      applyInsertOnce(targetFrom, targetTo, textToInsert, resolveToken, entry.recoveryOpId);
-      // If callback applied synchronously without calling `markTransactionApplied(tr)`,
-      // register the live span directly as a fallback so `collectActiveRecoveryOpIds` tracks it.
-      if (pendingReinsertTargetByOpId.has(entry.recoveryOpId)) {
-        pendingReinsertTargetByOpId.delete(entry.recoveryOpId);
-        liveReinsertSpans.set(entry.recoveryOpId, {
-          from: targetFrom,
-          to: targetFrom + textToInsert.length,
-          text: textToInsert,
-        });
-      }
-      return true;
-    },
-    collectActiveRecoveryOpIds(): readonly string[] {
-      return orphanedPendingQueue
-        .filter(
-          (entry) =>
-            entry.state === "inserting_unconfirmed" && liveReinsertSpans.has(entry.recoveryOpId),
-        )
-        .map((entry) => entry.recoveryOpId);
-    },
-    confirmOrphanedPendingCommitted(confirmedRecoveryOpIds: readonly string[]) {
-      if (confirmedRecoveryOpIds.length === 0) return;
-      const confirmedSet = new Set(confirmedRecoveryOpIds);
-      const toRemove = new Set(
-        orphanedPendingQueue
-          .filter((entry) => confirmedSet.has(entry.recoveryOpId))
-          .map((entry) => entry.entryId),
-      );
-      for (const opId of confirmedSet) {
-        liveReinsertSpans.delete(opId);
-      }
-      if (toRemove.size === 0) return;
-      removeDurableEntries(toRemove);
-    },
-    reconcileSettledRecoveryOpIds(settledRecoveryOpIds: readonly string[]) {
-      reconcileSettledOpIdsInternal(settledRecoveryOpIds);
-    },
-    unlockUnverifiedOrphanedPending(txTokenOrEntryId: number | string): boolean {
-      const idx = findOrphanedIndex(txTokenOrEntryId);
-      if (idx === -1) return false;
-      const entry = orphanedPendingQueue[idx];
-      if (!entry || entry.state === "pending") return false;
-      liveReinsertSpans.delete(entry.recoveryOpId);
-      putDurableEntry({ ...entry, state: "pending" });
-      return true;
-    },
-    discardOrphanedPending(txTokenOrEntryId: number | string): boolean {
-      const idx = findOrphanedIndex(txTokenOrEntryId);
-      if (idx === -1) return false;
-      const entry = orphanedPendingQueue[idx];
-      if (!entry) return false;
-      removeDurableEntries(new Set([entry.entryId]));
-      return true;
-    },
     getPendingInputIdentity() {
       if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
         return {
@@ -2289,98 +1583,13 @@ export function attachTcbDomInputEnvelope(
     },
     markTransactionApplied(tr: Transaction) {
       const idMeta = tr.getMeta(tcbInputIdentityMetaKey) as TcbInputIdentityMeta | undefined;
-      const appliedRecoveryOpId =
-        idMeta && idMeta.seal === KERNEL_WRITE_PLAN_TOKEN ? idMeta.recoveryOpId : undefined;
-
-      // Track liveness of all previously reinserted `recoveryOpId` spans across ANY subsequent
-      // document mutation (including Undo or manual deletion!). If a reinserted span is undone/deleted,
-      // remove it from `liveReinsertSpans` and revert its entry from `inserting_unconfirmed` -> `pending`
-      // so a later unrelated save (e.g. `abc.`) NEVER clears the undone conflict entry!
-      if (tr.docChanged && tr.docs.length > 0 && liveReinsertSpans.size > 0) {
-        const prevDoc = tr.docs[0];
-        const undoneOpIds: string[] = [];
-        for (const [opId, span] of liveReinsertSpans.entries()) {
-          if (opId === appliedRecoveryOpId) continue;
-          if (span.structuralMarkdown !== undefined && span.from === 0 && span.to === 0) {
-            // Structural-only recovery draft (e.g. `---` with 0 plain text, #163):
-            // track liveness by checking whether the serialized Markdown still contains it.
-            const liveMd = callbacks.readAuthoritativeMarkdown?.().trim() ?? "";
-            if (!liveMd || !liveMd.includes(span.structuralMarkdown)) {
-              undoneOpIds.push(opId);
-            }
-            continue;
-          }
-          const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, span.from, span.from < span.to);
-          const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, span.to, false);
-          const startRes = tr.mapping.mapResult(oldPmFrom, 1);
-          const endRes = tr.mapping.mapResult(oldPmTo, -1);
-          const liveSpanText = !startRes.deleted && !endRes.deleted && startRes.pos < endRes.pos
-            ? tr.doc.textBetween(startRes.pos, endRes.pos, "\n", "\n")
-            : "";
-          // Require FULL intact text equality (#121): deleting even part of a recovered
-          // snippet revokes its recoveryOpId so the partial save never clears the original entry!
-          if (startRes.deleted || endRes.deleted || startRes.pos >= endRes.pos || liveSpanText !== span.text) {
-            undoneOpIds.push(opId);
-          } else {
-            const nextFrom = flatTextOffsetOfProseMirrorPos(tr.doc, startRes.pos);
-            const nextTo = Math.max(nextFrom, flatTextOffsetOfProseMirrorPos(tr.doc, endRes.pos));
-            liveReinsertSpans.set(opId, { from: nextFrom, to: nextTo, text: span.text });
-          }
-        }
-        for (const opId of undoneOpIds) {
-          liveReinsertSpans.delete(opId);
-          callbacks.onRecoveryOpRevoked?.(opId);
-          const entry = orphanedPendingQueue.find(
-            (item) => item.recoveryOpId === opId && item.state === "inserting_unconfirmed",
-          );
-          if (entry) {
-            // Rotate `recoveryOpId` while preserving `entryId` (#129): the revoked attempt's ID
-            // stays permanently tombstoned so no late FLUSH can resurrect it, while the user's
-            // next explicit recovery on this same preserved draft mints a fresh settleable ID.
-            let nextRecoveryOpId = makeOrphanedEntryId(nextDomTxToken++);
-            if (nextRecoveryOpId === opId) nextRecoveryOpId = `${opId}-r${nextDomTxToken++}`;
-            putDurableEntry({ ...entry, state: "pending", recoveryOpId: nextRecoveryOpId });
-          }
-        }
-      }
-
-      if (appliedRecoveryOpId && tr.docChanged && tr.docs.length > 0) {
-        const pendingTarget = pendingReinsertTargetByOpId.get(appliedRecoveryOpId);
-        pendingReinsertTargetByOpId.delete(appliedRecoveryOpId);
-        if (pendingTarget) {
-          if (pendingTarget.isWholeDocReplace) {
-            const totalPlainLen = tr.doc.textContent.length;
-            const livePmFrom = proseMirrorPosOfFlatTextOffset(tr.doc, 0, totalPlainLen > 0);
-            const livePmTo = proseMirrorPosOfFlatTextOffset(tr.doc, totalPlainLen, false);
-            liveReinsertSpans.set(appliedRecoveryOpId, {
-              from: 0,
-              to: totalPlainLen,
-              text: totalPlainLen > 0 ? tr.doc.textBetween(livePmFrom, livePmTo, "\n", "\n") : "",
-              ...(totalPlainLen === 0 ? { structuralMarkdown: pendingTarget.text.trim() } : {}),
-            });
-          } else {
-            const prevDoc = tr.docs[0];
-            const oldPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.from, pendingTarget.from < pendingTarget.to);
-            const oldPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, pendingTarget.to, false);
-            const newPmFrom = tr.mapping.map(oldPmFrom, -1);
-            const newPmTo = Math.max(newPmFrom, tr.mapping.map(oldPmTo, 1));
-            liveReinsertSpans.set(appliedRecoveryOpId, {
-              from: flatTextOffsetOfProseMirrorPos(tr.doc, newPmFrom),
-              to: flatTextOffsetOfProseMirrorPos(tr.doc, newPmTo),
-              text: pendingTarget.text,
-            });
-          }
-        }
-      }
-
       if (!idMeta || idMeta.seal !== KERNEL_WRITE_PLAN_TOKEN) {
         // Unrelated transaction (concurrent remote Yjs CRDT edit, another local edit,
         // completion, undo, etc.): NEVER consume `lastTrustedEnvelope` or mark any IME
-        // candidate as applied! Instead, rebase any pending local offsets through `tr.mapping`.
+        // candidate as applied! Rebase any pending live offsets cleanly through CRDT / `tr.mapping`.
         if (tr.docChanged && tr.docs.length > 0) {
-          const prevDoc = tr.docs[0];
           if (lastTrustedEnvelope) {
-            const assessed = assessUnrelatedAnchorConflict(
+            const rebased = rebaseLiveAnchorAcrossTransaction(
               tr,
               lastTrustedEnvelope.selectionStart,
               lastTrustedEnvelope.selectionEnd,
@@ -2388,40 +1597,40 @@ export function attachTcbDomInputEnvelope(
             lastTrustedEnvelope = {
               ...lastTrustedEnvelope,
               preEditText: tr.doc.textContent,
-              selectionStart: assessed.from,
-              selectionEnd: assessed.to,
-              anchorOrphaned:
-                lastTrustedEnvelope.anchorOrphaned || assessed.decision !== "apply_at_anchor",
+              selectionStart: rebased.from,
+              selectionEnd: rebased.to,
             };
           }
           if (imeState.core.phase === "composing" || imeState.core.phase === "uncertain_candidate") {
-            const assessed = assessUnrelatedAnchorConflict(
+            const rebased = rebaseLiveAnchorAcrossTransaction(
               tr,
               imeState.targetFrom,
               imeState.targetTo,
             );
-            const conflictRes = reduceImeEnvelope(imeState, {
-              kind: "anchor_conflict",
+            const rebasedRes = reduceImeEnvelope(imeState, {
+              kind: "rebase_anchor",
               isTrusted: true,
               isComposing: imeState.core.phase === "composing",
               data: null,
-              targetFrom: assessed.from,
-              targetTo: assessed.to,
-              anchorItemLive: assessed.anchorItemLive,
-              targetSpanOverlapped: assessed.targetSpanOverlapped,
+              targetFrom: rebased.from,
+              targetTo: rebased.to,
             });
-            imeState = conflictRes.next;
+            imeState = rebasedRes.next;
             const appliedSpan = imeAppliedBySession.get(imeState.core.sessionId);
             if (appliedSpan) {
-              const spanPmFrom = proseMirrorPosOfFlatTextOffset(prevDoc, appliedSpan.from, appliedSpan.from < appliedSpan.to);
-              const spanPmTo = proseMirrorPosOfFlatTextOffset(prevDoc, appliedSpan.to, false);
-              const mappedSpanFrom = tr.mapping.map(spanPmFrom, 1);
-              const mappedSpanTo = Math.max(mappedSpanFrom, tr.mapping.map(spanPmTo, -1));
-              imeAppliedBySession.set(imeState.core.sessionId, {
-                updateSeq: appliedSpan.updateSeq,
-                from: flatTextOffsetOfProseMirrorPos(tr.doc, mappedSpanFrom),
-                to: flatTextOffsetOfProseMirrorPos(tr.doc, mappedSpanTo),
-              });
+              const rebasedSpan = rebaseLiveAnchorAcrossTransaction(tr, appliedSpan.from, appliedSpan.to);
+              if (appliedSpan.from < appliedSpan.to && rebasedSpan.collapsed) {
+                // The remote edit modified or deleted the previously applied pre-edit candidate:
+                // drop the stale applied span so confirmation inserts cleanly at the collapsed caret
+                // without overwriting remote text.
+                imeAppliedBySession.delete(imeState.core.sessionId);
+              } else {
+                imeAppliedBySession.set(imeState.core.sessionId, {
+                  updateSeq: appliedSpan.updateSeq,
+                  from: rebasedSpan.from,
+                  to: rebasedSpan.to,
+                });
+              }
             }
           }
         }
@@ -2467,20 +1676,6 @@ export function attachTcbDomInputEnvelope(
       lastTrustedEnvelope = null;
       const authText = callbacks.readAuthoritativeText();
 
-      if (env && env.anchorOrphaned && !appliedTxTokens.has(env.txToken)) {
-        if (env.data) {
-          recordOrphanedPending({
-            text: env.data,
-            txToken: env.txToken,
-            reason: "anchor_deleted",
-          });
-        }
-        if (observedDomText !== authText) {
-          callbacks.reconcileDomFromAuthoritative(authText);
-        }
-        return { accepted: false, tampered: false, resultingText: authText };
-      }
-
       // If DOM already equals the authoritative editor document (e.g. after Undo/Backspace/normal
       // ProseMirror flush), there is zero DOM tamper and zero un-flushed text to replay!
       if (normalizeDomSpaces(observedDomText) === normalizeDomSpaces(authText)) {
@@ -2510,11 +1705,11 @@ export function attachTcbDomInputEnvelope(
             insertText: insertStr,
             leftCtx: "",
             rightCtx: "",
-            anchorItemLive: !env.anchorOrphaned,
+            anchorItemLive: true,
           },
           remoteDiffsSinceBase: [],
           hasCausalDiff: true,
-          targetSpanOverlapped: env.anchorOrphaned,
+          targetSpanOverlapped: false,
           undoOccurredLater: false,
         });
         if (ledgerCheck.status === "idempotent_skip") {
@@ -2541,18 +1736,6 @@ export function attachTcbDomInputEnvelope(
       return { accepted: false, tampered: true, resultingText: expectedText };
     },
     destroy() {
-      destroyed = true;
-      // NEVER overwrite storage with a stale whole-list snapshot on destroy (which would
-      // clobber entries persisted by sibling windows). Only retry writing any individual
-      // entry that previously failed to persist.
-      const unpersisted = orphanedPendingQueue.filter(
-        (entry) => entry.storageStatus === "unpersisted_storage_failed",
-      );
-      for (const entry of unpersisted) {
-        if (callbacks.orphanedPendingStore?.putEntry) {
-          callbacks.orphanedPendingStore.putEntry(entry);
-        }
-      }
       lastTrustedEnvelope = null;
       domInputTrackers.delete(dom);
       dom.removeEventListener("compositionstart", onCompositionStart, true);
