@@ -32,6 +32,8 @@ const summaryManifest = (app: string, kinds: readonly string[]): ConnectorManife
   events: kinds.map(summaryEvent),
 });
 const GITHUB_BRANCH_FIELDS = [field("branch", "string"), field("defaultBranch", "string"), field("url", "string")];
+const ASC_SUMMARY_FIELDS = [field("summary", "string"), field("url", "string", false), field("app", "string")];
+const ASC_TRANSITION_FIELDS = [...ASC_SUMMARY_FIELDS, field("previous", "string"), field("next", "string")];
 
 /** What every action answers: the receipt's words, and the link it gave when it gave one. */
 const ACTION_OUTPUT: readonly ConnectorFieldSpec[] = [field("summary", "string"), field("url", "string", false)];
@@ -120,7 +122,27 @@ const EVENT_MANIFESTS: readonly ConnectorManifest[] = [
   summaryManifest("stripe", ["invoice.payment_failed", "charge.succeeded"]),
   summaryManifest("vercel", ["deployment.error", "deployment.succeeded"]),
   summaryManifest("linear", ["issue.created", "issue.updated"]),
-  summaryManifest("appstoreconnect", ["review.created"]),
+  {
+    app: "appstoreconnect",
+    events: [
+      {
+        kind: "feedback",
+        fields: [
+          ...ASC_SUMMARY_FIELDS,
+          field("feedbackKind", "string"),
+          field("feedbackId", "string"),
+          field("build", "string"),
+          field("device", "string"),
+          field("os", "string"),
+          field("comment", "string"),
+        ],
+      },
+      { kind: "version", fields: ASC_TRANSITION_FIELDS },
+      { kind: "build", fields: [...ASC_SUMMARY_FIELDS, field("next", "string")] },
+      { kind: "beta", fields: ASC_TRANSITION_FIELDS },
+      summaryEvent("commerce"),
+    ],
+  },
 ];
 /** What a program can hear from and ask of each connected app: its event kinds and its actions. */
 export const NORN_CONNECTOR_EVENT_MANIFESTS: readonly ConnectorManifest[] = [
@@ -239,10 +261,59 @@ pub let prepareVideo = (account: string, video: string, text: string) =>
 pub let publish = ready => Actions.perform(ready)
 `;
 
+/**
+ * Built-in `AppStoreConnect` application library built on the `Events` standard
+ * capability for real-time TestFlight tester feedback and crash reports.
+ */
+export const NORN_APP_STORE_CONNECT_LIBRARY = `/** App Store Connect & TestFlight events built on the standard Events capability. */
+pub type feedback = {
+  summary: string,
+  feedbackKind: string,
+  feedbackId: string,
+  app: string,
+  build: string,
+  device: string,
+  os: string,
+  comment: string,
+}
+
+let feedbackKind: Events.kind<feedback> = Events.kind("appstoreconnect", "feedback")
+
+let feedbackStream = (bundleId: string) =>
+  if bundleId == "*" {
+    Events.events(feedbackKind)
+  } else {
+    Events.events(feedbackKind, ~source="appstoreconnect:" ++ String.toLowerCase(bundleId))
+  }
+
+/** Stream of TestFlight tester feedback (both crash reports and screenshot feedback) for \`bundleId\` (or \`"*"\` for all apps). */
+pub let testflightFeedback = (bundleId: string) =>
+  feedbackStream(bundleId)->map(env => env.data)
+
+/** Stream of TestFlight crash reports for \`bundleId\` (or \`"*"\` for all apps). */
+pub let testflightCrash = (bundleId: string) =>
+  feedbackStream(bundleId)->filterMap(env =>
+    if env.data.feedbackKind == "crash" {
+      Some(env.data)
+    } else {
+      None
+    })
+
+/** Stream of TestFlight screenshot feedback for \`bundleId\` (or \`"*"\` for all apps). */
+pub let testflightScreenshot = (bundleId: string) =>
+  feedbackStream(bundleId)->filterMap(env =>
+    if env.data.feedbackKind == "screenshot" {
+      Some(env.data)
+    } else {
+      None
+    })
+`;
+
 export const BUILTIN_NORN_LIBRARY_SOURCES: Readonly<Record<string, string>> = {
   GitHub: NORN_GITHUB_LIBRARY,
   Gmail: NORN_GMAIL_LIBRARY,
   X: NORN_X_LIBRARY,
+  AppStoreConnect: NORN_APP_STORE_CONNECT_LIBRARY,
 };
 
 /** Checks and returns all built-in application libraries against `host` and `NORN_CONNECTOR_EVENT_MANIFESTS`. */

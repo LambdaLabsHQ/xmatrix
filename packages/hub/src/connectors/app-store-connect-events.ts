@@ -1,6 +1,8 @@
 import { appStoreConnectEventCard, sha256Hex, type EventCard } from "@xmatrix/protocol";
+import { appStoreConnect, appleResource, relatedId } from "./app-store-connect-api";
 import { createSignedJsonReceiver } from "./delivery-proof";
-import { connectorEvent, record, text } from "./event-format";
+import { connectorEvent, excerpt, oneLine, record, text } from "./event-format";
+import { isPublicHttpsUrl } from "./http";
 
 /*
  * App Store Connect webhooks: `x-apple-signature: hmacsha256=<hex>` is the
@@ -13,6 +15,8 @@ import { connectorEvent, record, text } from "./event-format";
 
 const BUNDLE = /^[a-z0-9][a-z0-9.-]{0,154}$/u;
 const STATE = /^[A-Z][A-Z0-9_]{0,63}$/u;
+const FEEDBACK_ID = /^[A-Za-z0-9._-]{1,128}$/u;
+const FEEDBACK_ENRICH_TIMEOUT_MS = 4_000;
 
 /* What a state means for whoever is waiting on it; unknown states are shown as Apple names them. */
 const VERSION_NOTES: Record<string, string> = {
@@ -32,46 +36,186 @@ const VERSION_NOTES: Record<string, string> = {
 
 const state = (value: unknown) => STATE.test(text(value)) ? text(value) : "";
 
+interface FeedbackContext {
+  build: string;
+  device: string;
+  os: string;
+  comment: string;
+  screenshots: string[];
+}
+
+/**
+ * Best-effort, bounded, PII-free enrichment for a TestFlight feedback webhook:
+ * fetches build, device, OS, comment and (for screenshots) signed image links
+ * without ever requesting tester email or name. Fails open so webhook delivery
+ * never stalls or drops if Apple's read API is unavailable.
+ */
+async function fetchFeedbackContext(
+  credentials: Readonly<Record<string, string>>,
+  feedbackKind: "crash" | "screenshot",
+  feedbackId: string,
+): Promise<FeedbackContext | undefined> {
+  if (!feedbackId || !credentials.keyId?.trim() || !credentials.privateKey?.trim()) return undefined;
+  const resourceType = feedbackKind === "crash" ? "betaFeedbackCrashSubmissions" : "betaFeedbackScreenshotSubmissions";
+  const fields = `createdDate,comment,deviceModel,osVersion,appPlatform,build${feedbackKind === "screenshot" ? ",screenshots" : ""}`;
+  try {
+    const response = await appStoreConnect(credentials).request(`/v1/${resourceType}/${encodeURIComponent(feedbackId)}`, {
+      query: { include: "build", [`fields[${resourceType}]`]: fields, "fields[builds]": "version" },
+      timeoutMs: FEEDBACK_ENRICH_TIMEOUT_MS,
+    });
+    const row = appleResource(response.data);
+    if (!row) return undefined;
+    const included = (Array.isArray(response.included) ? response.included : []).flatMap((item) => appleResource(item) ?? []);
+    const buildId = relatedId(row, "build");
+    const buildRow = buildId ? included.find((item) => item.type === "builds" && item.id === buildId) : undefined;
+    const screenshots = feedbackKind === "screenshot" && Array.isArray(row.attributes.screenshots)
+      ? row.attributes.screenshots.map(record).map((image) => text(image.url))
+        .filter((raw) => URL.canParse(raw) && isPublicHttpsUrl(new URL(raw)) && !/\s/u.test(raw)).slice(0, 5)
+      : [];
+    return {
+      build: oneLine(text(buildRow?.attributes.version), 64),
+      device: oneLine(text(row.attributes.deviceModel), 64),
+      os: oneLine([text(row.attributes.appPlatform), text(row.attributes.osVersion)].filter(Boolean).join(" "), 64),
+      comment: text(row.attributes.comment),
+      screenshots,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export const receiveAppStoreConnectDelivery = createSignedJsonReceiver({
   name: "App Store Connect", secretField: "webhookSecret", proof: { header: "x-apple-signature", prefix: "hmacsha256=" },
 }, async (delivery, payload) => {
   const data = record(payload.data);
   const type = text(data.type);
   const attributes = record(data.attributes);
+  const relationships = record(data.relationships);
   const named = (delivery.url.searchParams.get("app") ?? "").trim().toLowerCase();
   const app = BUNDLE.test(named) ? named : "";
   const appId = delivery.url.searchParams.get("id") ?? "";
-  const url = /^\d{1,20}$/u.test(appId) ? `https://appstoreconnect.apple.com/apps/${appId}/distribution` : undefined;
+  const hasAppId = /^\d{1,20}$/u.test(appId);
+  const url = hasAppId ? `https://appstoreconnect.apple.com/apps/${appId}/distribution` : undefined;
   const id = /^[A-Za-z0-9._:-]{1,120}$/u.test(text(data.id)) ? text(data.id)
     : `sha256:${(await sha256Hex(`${app}\0${delivery.rawBody}`)).slice(0, 40)}`;
-  const event = (feature: string, title: string, details: (string | undefined)[] = [], card?: EventCard) => ({ ok: true as const, events: [connectorEvent({
-    eventId: `appstoreconnect:${id}`, sourceRef: `appstoreconnect:${app || "*"}`, feature,
-    summary: `${app || "App Store Connect"}: ${title}`, provider: `App Store Connect · ${app || "app"}`, title, url, details,
-    ...(card ? { card } : {}),
-  })] });
+  const event = (
+    feature: string,
+    title: string,
+    details: (string | undefined)[] = [],
+    card?: EventCard,
+    options?: { url?: string; summary?: string; data?: Record<string, unknown> },
+  ) => {
+    const eventUrl = options?.url !== undefined ? options.url : url;
+    const summary = options?.summary ?? `${app || "App Store Connect"}: ${title}`;
+    return {
+      ok: true as const,
+      events: [connectorEvent({
+        eventId: `appstoreconnect:${id}`,
+        sourceRef: `appstoreconnect:${app || "*"}`,
+        feature,
+        summary,
+        provider: `App Store Connect · ${app || "app"}`,
+        title,
+        url: eventUrl,
+        details,
+        ...(options?.data ? { data: options.data } : {}),
+        ...(card ? { card } : {}),
+      })],
+    };
+  };
   if (type === "appStoreVersionAppVersionStateUpdated") {
     const next = state(attributes.newValue), previous = state(attributes.oldValue);
     if (!next) return { ok: true, events: [] };
-    return event("version", `Version state ${previous ? `${previous} → ` : ""}${next}`, [VERSION_NOTES[next]],
-      appStoreConnectEventCard({ kind: "version", ...(app ? { app } : {}), ...(previous ? { previous } : {}), next, ...(url ? { url } : {}) }));
+    const title = `Version state ${previous ? `${previous} → ` : ""}${next}`;
+    const summary = `${app || "App Store Connect"}: ${title}`;
+    return event("version", title, [VERSION_NOTES[next]],
+      appStoreConnectEventCard({ kind: "version", ...(app ? { app } : {}), ...(previous ? { previous } : {}), next, ...(url ? { url } : {}) }),
+      { data: { summary, ...(url ? { url } : {}), app, previous, next } });
   }
   if (type === "buildUploadStateUpdated") {
     const next = state(attributes.newState);
     if (!next) return { ok: true, events: [] };
-    return event("build", `Build upload ${next}`, [next === "COMPLETE" ? "The build is processed and can be attached to a version."
+    const title = `Build upload ${next}`;
+    const summary = `${app || "App Store Connect"}: ${title}`;
+    return event("build", title, [next === "COMPLETE" ? "The build is processed and can be attached to a version."
       : next === "FAILED" ? "Apple could not process the upload; read the reason in App Store Connect." : undefined],
-      appStoreConnectEventCard({ kind: "build", ...(app ? { app } : {}), next, ...(url ? { url } : {}) }));
+      appStoreConnectEventCard({ kind: "build", ...(app ? { app } : {}), next, ...(url ? { url } : {}) }),
+      { data: { summary, ...(url ? { url } : {}), app, next } });
   }
   if (type === "buildBetaDetailExternalBuildStateUpdated") {
     const next = state(attributes.newExternalBuildState), previous = state(attributes.oldExternalBuildState);
-    return next ? event("beta", `TestFlight external build state ${previous ? `${previous} → ` : ""}${next}`, [],
-      appStoreConnectEventCard({ kind: "beta", ...(app ? { app } : {}), ...(previous ? { previous } : {}), next, ...(url ? { url } : {}) }))
-      : { ok: true, events: [] };
+    if (!next) return { ok: true, events: [] };
+    const title = `TestFlight external build state ${previous ? `${previous} → ` : ""}${next}`;
+    const summary = `${app || "App Store Connect"}: ${title}`;
+    return event("beta", title, [],
+      appStoreConnectEventCard({ kind: "beta", ...(app ? { app } : {}), ...(previous ? { previous } : {}), next, ...(url ? { url } : {}) }),
+      { data: { summary, ...(url ? { url } : {}), app, previous, next } });
   }
   if (type === "betaFeedbackScreenshotSubmissionCreated" || type === "betaFeedbackCrashSubmissionCreated") {
     const feedbackKind = type === "betaFeedbackCrashSubmissionCreated" ? "crash" : "screenshot";
-    return event("feedback", `TestFlight ${feedbackKind} feedback received`, [],
-      appStoreConnectEventCard({ kind: "feedback", ...(app ? { app } : {}), feedbackKind, ...(url ? { url } : {}) }));
+    const instanceId = text(record(record(relationships.instance).data).id);
+    const feedbackId = FEEDBACK_ID.test(instanceId) ? instanceId : "";
+    const feedbackUrl = hasAppId
+      ? `https://appstoreconnect.apple.com/apps/${appId}/testflight/${feedbackKind === "crash" ? "crashes" : "screenshots"}`
+      : undefined;
+    const context = await fetchFeedbackContext(delivery.credentials, feedbackKind, feedbackId);
+    const title = feedbackKind === "crash" ? "TestFlight crash report" : "TestFlight screenshot feedback received";
+    const contextTags = [
+      context?.build ? `build ${context.build}` : "",
+      context?.device ?? "",
+      context?.os ?? "",
+    ].filter(Boolean);
+    const shortComment = context?.comment ? oneLine(context.comment, 280) : "";
+    const summary = oneLine(
+      `${app || "App Store Connect"}: ${title}`
+        + (contextTags.length ? ` (${contextTags.join(", ")})` : feedbackId ? ` (${feedbackId})` : "")
+        + (shortComment ? ` — ${shortComment}` : ""),
+      200,
+    );
+    const metaLine = [
+      feedbackId ? `Feedback ID: \`${feedbackId}\`` : "",
+      context?.build ? `Build: ${context.build}` : "",
+      context?.device ? `Device: ${context.device}` : "",
+      context?.os ? `OS: ${context.os}` : "",
+    ].filter(Boolean).join(" · ");
+    const details = [
+      metaLine || undefined,
+      context?.comment ? excerpt(context.comment, 600) : undefined,
+      ...(context?.screenshots ?? []).map((imageUrl) => `Screenshot: ${imageUrl}`),
+      feedbackKind === "crash" && feedbackId ? `Crash log action: appstoreconnect crash_log ${feedbackId}` : undefined,
+    ];
+    return event(
+      "feedback",
+      title,
+      details,
+      appStoreConnectEventCard({
+        kind: "feedback",
+        ...(app ? { app } : {}),
+        feedbackKind,
+        ...(feedbackId ? { feedbackId } : {}),
+        ...(context?.build ? { build: context.build } : {}),
+        ...(context?.device ? { device: context.device } : {}),
+        ...(context?.os ? { os: context.os } : {}),
+        ...(shortComment ? { comment: shortComment } : {}),
+        ...(context?.screenshots.length ? { screenshotCount: context.screenshots.length } : {}),
+        ...(feedbackUrl ? { url: feedbackUrl } : {}),
+      }),
+      {
+        ...(feedbackUrl ? { url: feedbackUrl } : { url: undefined }),
+        summary,
+        data: {
+          summary,
+          ...(feedbackUrl ? { url: feedbackUrl } : {}),
+          feedbackKind,
+          feedbackId,
+          app,
+          build: context?.build ?? "",
+          device: context?.device ?? "",
+          os: context?.os ?? "",
+          comment: context?.comment ? oneLine(context.comment, 500) : "",
+        },
+      },
+    );
   }
   /* Pings and event types no Channel can subscribe to are acknowledged and dropped. */
   return { ok: true, events: [] };

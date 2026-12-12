@@ -197,7 +197,18 @@ export type AppStoreConnectCardInput =
   | { kind: "version"; app?: string; previous?: string; next: string; url?: string }
   | { kind: "build"; app?: string; next: string; url?: string }
   | { kind: "beta"; app?: string; previous?: string; next: string; url?: string }
-  | { kind: "feedback"; app?: string; feedbackKind: "crash" | "screenshot"; url?: string }
+  | {
+      kind: "feedback";
+      app?: string;
+      feedbackKind: "crash" | "screenshot";
+      feedbackId?: string;
+      build?: string;
+      device?: string;
+      os?: string;
+      comment?: string;
+      screenshotCount?: number;
+      url?: string;
+    }
   | { kind: "commerce"; app?: string; productKind: "subscription" | "inAppPurchase"; previous?: string; next: string; productId?: string; url?: string };
 
 /** Builds a bilingual, semantic `EventCard` for any App Store Connect webhook or commerce event. */
@@ -239,13 +250,26 @@ export function appStoreConnectEventCard(input: AppStoreConnectCardInput): Event
   }
   if (input.kind === "feedback") {
     const isCrash = input.feedbackKind === "crash";
+    const meta: EventCardWords[] = [...appMeta, { en: "TestFlight", zh: "TestFlight" }];
+    if (input.build) meta.push({ en: `Build ${input.build}`, zh: `构建 ${input.build}` });
+    if (input.device) meta.push(same(input.device));
+    if (input.os) meta.push(same(input.os));
+    if (input.screenshotCount && input.screenshotCount > 0) {
+      meta.push({
+        en: `${input.screenshotCount} ${input.screenshotCount === 1 ? "screenshot" : "screenshots"}`,
+        zh: `${input.screenshotCount} 张截图`,
+      });
+    }
+    if (input.feedbackId) meta.push(same(input.feedbackId));
+    const excerpt = input.comment?.trim() ? input.comment.trim().slice(0, 280) : undefined;
     return {
       tone: isCrash ? "bad" : "plain",
       provider: "appstoreconnect",
       title: isCrash
-        ? { en: "TestFlight crash feedback", zh: "收到 TestFlight 崩溃反馈" }
+        ? { en: "TestFlight crash report", zh: "收到 TestFlight 崩溃报告" }
         : { en: "TestFlight screenshot feedback", zh: "收到 TestFlight 截图反馈" },
-      meta: [...appMeta, { en: "TestFlight", zh: "TestFlight" }],
+      ...(excerpt ? { excerpt } : {}),
+      meta,
       ...(link ? { link } : {}),
     };
   }
@@ -412,7 +436,7 @@ const LEGACY_EVENT_HEAD = /^\*\*([^*\n]{1,120})\*\*(?:\s+—\s+(\S[^\n\r\u2028\u
 const ASC_VERSION_TITLE = /^Version state (?:([A-Z][A-Z0-9_]*) → )?([A-Z][A-Z0-9_]*)$/u;
 const ASC_BUILD_TITLE = /^Build upload ([A-Z][A-Z0-9_]*)$/u;
 const ASC_BETA_TITLE = /^TestFlight external build state (?:([A-Z][A-Z0-9_]*) → )?([A-Z][A-Z0-9_]*)$/u;
-const ASC_FEEDBACK_TITLE = /^TestFlight (crash|screenshot) feedback received$/u;
+const ASC_FEEDBACK_TITLE = /^TestFlight (crash|screenshot) (?:feedback received|report)$/u;
 const ASC_COMMERCE_TITLE = /^(subscription|inAppPurchase) review state ([A-Z][A-Z0-9_]*) → ([A-Z][A-Z0-9_]*)$/u;
 const ASC_PRODUCT_ID = /^Apple product id:\s*([A-Za-z0-9-]+)\./u;
 
@@ -731,6 +755,7 @@ export function legacyConnectorEventCard(senderId: string | undefined, body: str
           kind: "feedback",
           ...(app ? { app } : {}),
           feedbackKind: feedbackMatch[1] as "crash" | "screenshot",
+          ...(excerpt ? { comment: excerpt } : {}),
           ...(url ? { url } : {}),
         });
       }

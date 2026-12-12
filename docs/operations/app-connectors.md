@@ -196,9 +196,13 @@ authority for which apps report to xMatrix:
 
 Features are `version` (App Store version state), `build` (upload processed or
 failed), `beta` (external TestFlight state) and `feedback` (tester screenshot
-or crash); the default is `version build`. A delivery is deduplicated by
-Apple's event id, so an Automation can use
-`--on appstoreconnect:version:com.example.app`.
+or crash); the default is `version build feedback`. Incoming TestFlight
+`feedback` webhooks extract the Apple submission ID (`relationships.instance`),
+best-effort enrich build/device/OS/comment/screenshots without requesting tester
+PII, and emit typed CloudEvents for Norn (`AppStoreConnect.testflightFeedback`,
+`AppStoreConnect.testflightCrash`, `AppStoreConnect.testflightScreenshot`). A
+delivery is deduplicated by Apple's event id, so a Norn program can drive
+real-time fixes directly from TestFlight reports.
 
 Apple gives no API for creating the app record, answering App Privacy,
 accepting agreements, or replying to App Review. App records, privacy and
