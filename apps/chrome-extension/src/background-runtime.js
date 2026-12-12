@@ -156,8 +156,8 @@ export function initBackgroundRuntime({
   const storageQueues = new Map();
   function serializeKey(key, fn) {
     const prev = storageQueues.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(fn);
-    const tail = next.finally(() => {
+    const next = prev.then(fn);
+    const tail = next.then(() => undefined, () => undefined).finally(() => {
       if (storageQueues.get(key) === tail) storageQueues.delete(key);
     });
     storageQueues.set(key, tail);

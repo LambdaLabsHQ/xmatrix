@@ -281,13 +281,30 @@ function createChromeHarness({
 
   const timers = new Map();
   let nextTimerId = 1;
+  let timerNow = 0;
   const setTimeoutFn = (fn, ms) => {
     const id = nextTimerId++;
-    timers.set(id, { fn, ms });
+    timers.set(id, { fn, ms, dueAt: timerNow + Math.max(0, Number(ms) || 0) });
     return id;
   };
   const clearTimeoutFn = (id) => {
     timers.delete(id);
+  };
+  const advanceTimers = (deltaMs) => {
+    const target = timerNow + deltaMs;
+    while (true) {
+      let next = null;
+      for (const [id, entry] of timers.entries()) {
+        if (entry.dueAt <= target && (!next || entry.dueAt < next.entry.dueAt)) {
+          next = { id, entry };
+        }
+      }
+      if (!next) break;
+      timers.delete(next.id);
+      timerNow = next.entry.dueAt;
+      next.entry.fn();
+    }
+    timerNow = target;
   };
 
   return {
@@ -307,6 +324,7 @@ function createChromeHarness({
     timers,
     setTimeoutFn,
     clearTimeoutFn,
+    advanceTimers,
     sendRuntime,
     sendExternal,
     connectPort,
@@ -826,25 +844,31 @@ test("MV3 lifecycle events wire menus, permissions, tab replacement/removal, nav
   assert.equal(stillOpen.response.value.panelOpen, true);
   freshPort.disconnect();
 
-  // Without panelReady, the 10s fallback release timer targets the replacement tab (71), not the old tab (70).
+  // Without panelReady, the 10s fallback release timer stays quiet at 9,999ms and releases replacement tab 71 at 10,000ms.
   const port70 = h.connectPort("sidepanel:70");
-  const timer70Entry = [...h.timers.entries()].at(-1);
+  h.advanceTimers(4_000);
   h.events.onTabReplaced.fire(71, 70);
-  h.timers.delete(timer70Entry[0]);
-  timer70Entry[1].fn();
+  h.advanceTimers(5_999);
+  assert.deepEqual(
+    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && (m.tabId === 70 || m.tabId === 71)),
+    [],
+  );
+  h.advanceTimers(1);
   assert.deepEqual(
     h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && (m.tabId === 70 || m.tabId === 71)),
     [{ tabId: 71, msg: { type: "panel-release" } }],
   );
   port70.disconnect();
 
-  // panelReady with either original or replacement tab ID releases the replacement tab and clears its fallback timer.
+  // panelReady with either original or replacement tab ID releases the replacement tab once and suppresses the 10s fallback.
   const port80 = h.connectPort("sidepanel:80");
-  const timer80Id = [...h.timers.keys()].at(-1);
   h.events.onTabReplaced.fire(81, 80);
   await h.sendRuntime({ type: "panelReady", args: { tabId: 80 } }, h.extSender());
-  assert.equal(h.timers.has(timer80Id), false);
-  assert.ok(h.sentTabMessages.some((m) => m.tabId === 81 && m.msg.type === "panel-release"));
+  h.advanceTimers(10_000);
+  assert.deepEqual(
+    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && (m.tabId === 80 || m.tabId === 81)),
+    [{ tabId: 81, msg: { type: "panel-release" } }],
+  );
   port80.disconnect();
 
   // Closing a tab clears its thread and session keys.
@@ -908,6 +932,34 @@ test("concurrent panel handoffs serialize per-tab openPath and bounded passage q
   for (const label of ["a", "b", "c", "d", "e", "f"]) await enqueue(label);
   const capped = await drain();
   assert.deepEqual(capped.response.value.map((p) => p.text), ["b", "c", "d", "e", "f"]);
+
+  // A transient storage failure rejects only that call without unhandled rejections or wedging later operations.
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  const origSet = h.storageSession.set;
+  let failNextSet = true;
+  h.storageSession.set = async (patch) => {
+    if (failNextSet) {
+      failNextSet = false;
+      throw new Error("Simulated quota error");
+    }
+    return origSet.call(h.storageSession, patch);
+  };
+  try {
+    const failedEnqueue = await enqueue("boom");
+    assert.equal(failedEnqueue.response.ok, false);
+    assert.match(failedEnqueue.response.error, /Simulated quota error/);
+    const recoveredEnqueue = await enqueue("after-failure");
+    assert.equal(recoveredEnqueue.response.ok, true);
+    const recovered = await drain();
+    assert.deepEqual(recovered.response.value.map((p) => p.text), ["after-failure"]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    h.storageSession.set = origSet;
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 test("shipped manifest service worker entry boots background runtime and handles toolbar clicks", async () => {
