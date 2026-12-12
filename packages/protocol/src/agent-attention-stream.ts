@@ -185,6 +185,26 @@ function samePhaseObject(
   return false;
 }
 
+function resolveLocusCharSpan(
+  prev: AttentionLocus | null,
+  sameTarget: boolean,
+  blockId: string | undefined,
+  inputOffset: number | undefined,
+  inputEnd: number | undefined,
+): { readonly charOffset?: number; readonly charEnd?: number } {
+  const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
+  const charOffset = inputOffset !== undefined
+    ? inputOffset
+    : (sameResolvedBlock ? prev.charOffset : undefined);
+  const charEnd = inputEnd !== undefined
+    ? inputEnd
+    : (inputOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
+  return {
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(charEnd !== undefined ? { charEnd } : {}),
+  };
+}
+
 /**
  * Pure fold step computing the single authoritative `AttentionLocus | null` for
  * one Agent Instance via the Z3-proved `@xmatrix/core-mbt` attention algebra.
@@ -215,19 +235,11 @@ function reduceAgentLocus(
     });
     if (decision === "keep_prev") return prev;
     if (decision === "clear") return null;
-    const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
-    const charOffset = input.charOffset !== undefined
-      ? input.charOffset
-      : (sameResolvedBlock ? prev.charOffset : undefined);
-    const charEnd = input.charEnd !== undefined
-      ? input.charEnd
-      : (input.charOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
     return {
       actor: actor!,
       container: container!,
       blockId: blockId!,
-      ...(charOffset !== undefined ? { charOffset } : {}),
-      ...(charEnd !== undefined ? { charEnd } : {}),
+      ...resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd),
       verb: "idle",
       since: input.at,
     };
@@ -252,20 +264,13 @@ function reduceAgentLocus(
   });
   if (decision.action === "keep_prev") return prev;
   if (decision.action === "clear") return null;
-  const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
-  const charOffset = input.charOffset !== undefined
-    ? input.charOffset
-    : (sameResolvedBlock ? prev.charOffset : undefined);
-  const charEnd = input.charEnd !== undefined
-    ? input.charEnd
-    : (input.charOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
+  const charSpan = resolveLocusCharSpan(prev, sameTarget, blockId, input.charOffset, input.charEnd);
   if (decision.action === "emit_idle") {
     return {
       actor,
       container: input.container,
       blockId: blockId!,
-      ...(charOffset !== undefined ? { charOffset } : {}),
-      ...(charEnd !== undefined ? { charEnd } : {}),
+      ...charSpan,
       verb: "idle",
       since: decision.since,
     };
@@ -274,8 +279,7 @@ function reduceAgentLocus(
     actor,
     container: input.container,
     ...(blockId ? { blockId } : {}),
-    ...(charOffset !== undefined ? { charOffset } : {}),
-    ...(charEnd !== undefined ? { charEnd } : {}),
+    ...charSpan,
     verb: input.verb,
     ...(input.object ? { object: input.object } : {}),
     ...(decision.keepWaitingOn && input.waitingOn ? { waitingOn: input.waitingOn } : {}),

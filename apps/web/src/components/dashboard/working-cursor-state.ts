@@ -908,8 +908,6 @@ interface WorkingCursorStoreOptions {
  * authoritative `working_presence` frames (`createChannelFrameStream`).
  * Zero dual-track `receiveLive`, zero debounce timer state machine, zero mutable Map state.
  */
-const EMPTY_EVICTED_AGENT_IDS: ReadonlySet<string> = new Set();
-
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
   let live: { channelId: string | null; ids: ReadonlySet<string>; rosterKnown: boolean } = {
     channelId: null,
@@ -917,7 +915,8 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     rosterKnown: false,
   };
   let knownNames = new Map<string, string>();
-  let evictedAgents: ReadonlySet<string> = EMPTY_EVICTED_AGENT_IDS;
+  const emptyEvictedAgents: ReadonlySet<string> = new Set();
+  let evictedAgents: ReadonlySet<string> = emptyEvictedAgents;
 
   function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
     if (record.actor.kind !== "agent" || cleanActorNameCandidate(record.actor.name)) return record;
@@ -947,7 +946,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     if (!evictedAgents.has(record.actor.id)) return false;
     const next = new Set(evictedAgents);
     next.delete(record.actor.id);
-    evictedAgents = next.size === 0 ? EMPTY_EVICTED_AGENT_IDS : next;
+    evictedAgents = next.size === 0 ? emptyEvictedAgents : next;
     return true;
   }
 
@@ -982,7 +981,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
         live = { channelId: null, ids: new Set(), rosterKnown: false };
       }
       knownNames = new Map();
-      evictedAgents = EMPTY_EVICTED_AGENT_IDS;
+      evictedAgents = emptyEvictedAgents;
       stream.focus(channelId);
     },
     instances(
@@ -1007,7 +1006,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
           }
         }
         if (changedEviction) {
-          evictedAgents = nextEvicted.size === 0 ? EMPTY_EVICTED_AGENT_IDS : nextEvicted;
+          evictedAgents = nextEvicted.size === 0 ? emptyEvictedAgents : nextEvicted;
         }
       }
       if (names) {
@@ -1034,7 +1033,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     clear(): void {
       live = { channelId: null, ids: new Set(), rosterKnown: false };
       knownNames = new Map();
-      evictedAgents = EMPTY_EVICTED_AGENT_IDS;
+      evictedAgents = emptyEvictedAgents;
       stream.clear();
     },
     records: stream.records,

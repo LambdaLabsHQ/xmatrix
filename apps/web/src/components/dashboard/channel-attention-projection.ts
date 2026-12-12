@@ -394,7 +394,7 @@ export function projectChannelAttention(params: {
   readonly workingCursors: readonly WorkingPresenceRecord[];
   readonly onlineInstances: readonly AgentInstancePresence[];
   /** Agent instance IDs explicitly evicted from this Channel via unanchored `verb: "idle"` (cross-channel move / disconnect). */
-  readonly evictedAgentIds?: ReadonlySet<string>;
+  readonly evictedAgentIds?: ReadonlySet<string> | readonly string[];
   /**
    * True when the Channel's authoritative presence roster has hydrated (so an empty
    * `onlineInstances` means zero live Agents rather than "roster not loaded yet").
@@ -716,9 +716,14 @@ export function projectChannelAttention(params: {
   // Exact-1 Permanence: every live online Agent Instance in this Channel MUST have a
   // visible cursor as soon as it exists (resting at its last authored/active block or
   // latest host block, or the tail slot on an empty channel) until explicitly stopped/offline.
+  const evictedSet = evictedAgentIds instanceof Set
+    ? evictedAgentIds
+    : Array.isArray(evictedAgentIds) && evictedAgentIds.length > 0
+      ? new Set(evictedAgentIds)
+      : undefined;
   for (const inst of onlineInstances) {
     const instanceId = String(inst.id);
-    if (!instanceId || seenAgentIds.has(instanceId) || evictedAgentIds?.has(instanceId)) continue;
+    if (!instanceId || seenAgentIds.has(instanceId) || evictedSet?.has(instanceId)) continue;
     seenAgentIds.add(instanceId);
 
     const activeMsgId = inst.runtimeState?.activeMessageId;
