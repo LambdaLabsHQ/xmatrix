@@ -1,3 +1,4 @@
+export * from "./agent-problem.js";
 export { agentFailureEvidence, safeAgentFailureDetail } from "./agent-failure-detail.js";
 export type { AgentFailureEvidence } from "./agent-failure-detail.js";
 export {

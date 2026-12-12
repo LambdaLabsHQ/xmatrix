@@ -467,6 +467,8 @@ export interface CommandResultReusedInstance {
  * finds it there (docs/design/message-interaction-protocol.md).
  */
 export interface CommandResult {
+  /** Live updates to a runtime failure. Preserve its immutable action source. */
+  problem?: { count: number; references?: string[]; retryId?: string };
   /** `/model` and `/effort`: one outcome per statement, in statement order. */
   controls?: import("./agent-control-command.js").AgentControlOutcomeRecord[];
   notes?: CommandResultNote[];
@@ -489,7 +491,7 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
     result = mergeCommandResult(result,
       typeof annotation.id === "string" ? annotation.id : "", annotation.payload);
   }
-  return result.controls || result.notes?.length || result.interrupts?.length || result.connectorReceipts?.length || result.reusedInstances?.length
+  return result.problem || result.controls || result.notes?.length || result.interrupts?.length || result.connectorReceipts?.length || result.reusedInstances?.length
     ? result : undefined;
 }
 
@@ -501,6 +503,11 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
  */
 export function mergeCommandResults(held: CommandResult | undefined, incoming: CommandResult): CommandResult {
   const result = { ...held, ...incoming };
+  if (held?.problem && incoming.problem) {
+    const later = incoming.problem.count >= held.problem.count ? incoming.problem : held.problem;
+    const retryId = held.problem.retryId ?? incoming.problem.retryId;
+    result.problem = { ...later, ...(retryId ? { retryId } : {}) };
+  }
   if (held?.notes || incoming.notes) {
     const notes = new Map<string, CommandResultNote>();
     for (const note of [...(held?.notes ?? []), ...(incoming.notes ?? [])]) {
@@ -573,6 +580,13 @@ function parseCommandResultConnectorReceipt(raw: unknown): CommandResultConnecto
 export function mergeCommandResult(result: CommandResult | undefined, annotationId: string, payload: unknown): CommandResult {
   const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
   const next: CommandResult = {};
+  const problem = value.problem && typeof value.problem === "object" ? value.problem as Record<string, unknown> : undefined;
+  if (problem && typeof problem.count === "number" && Number.isSafeInteger(problem.count) && problem.count > 0) {
+    next.problem = { count: problem.count,
+      ...(Array.isArray(problem.references) ? { references: problem.references.slice(-16)
+        .filter((id): id is string => typeof id === "string" && id.length <= 200) } : {}),
+      ...(typeof problem.retryId === "string" && /^[a-f0-9]{64}$/u.test(problem.retryId) ? { retryId: problem.retryId } : {}) };
+  }
   if (Array.isArray(value.controls) && value.controls.every((item) =>
     item && typeof item === "object" && typeof (item as { status?: unknown }).status === "string")) {
     next.controls = value.controls as NonNullable<CommandResult["controls"]>;

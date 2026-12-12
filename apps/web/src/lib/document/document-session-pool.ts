@@ -5,6 +5,8 @@ import { LazyFactorySlot, WarmSessionLruPool } from "./warm-session-lru-pool";
 const DEFAULT_MAX_PARKED_DOCUMENTS = 6;
 const DEFAULT_IDLE_TTL_MS = 120_000;
 const MAX_PARSED_PREVIEW_DOCS = 32;
+const MAX_LIVE_BLOCK_DOCS = 512;
+const MAX_CACHED_LIVE_BLOCK_CHARS = 65_536;
 
 export interface DocumentSessionUser {
   readonly id?: string;
@@ -54,6 +56,7 @@ export class DocumentSessionPool {
   private scope: { readonly spaceId: string; readonly userId: string; token: string } | null = null;
   private readonly store: WarmSessionLruPool<PageLiveSession, undefined>;
   private readonly parsedDocs = new Map<string, DocNode>();
+  private readonly liveBlockDocs = new Map<string, DocNode>();
 
   constructor(options: DocumentSessionPoolOptions = {}) {
     this.sessionFactory = new LazyFactorySlot(
@@ -98,6 +101,7 @@ export class DocumentSessionPool {
     if (!spaceId || !userId || !token) {
       this.scope = null;
       this.parsedDocs.clear();
+      this.liveBlockDocs.clear();
       this.store.clearActive();
       this.store.clearParked();
       return;
@@ -112,6 +116,7 @@ export class DocumentSessionPool {
     }
     this.scope = { spaceId, userId, token };
     this.parsedDocs.clear();
+    this.liveBlockDocs.clear();
     this.store.clearActive();
     this.store.clearParked();
   }
@@ -134,6 +139,28 @@ export class DocumentSessionPool {
       if (oldest !== undefined) this.parsedDocs.delete(oldest);
     }
     this.parsedDocs.set(markdown, doc);
+    return doc;
+  }
+
+  /**
+   * Returns a Space/user-scoped, bounded-LRU immutable ProseMirror `DocNode` for a Flow
+   * `LiveBlockEditor` block so scrolling and Flow switching reuse parsed docs and downstream
+   * WeakMap caches (`editableMarkdownOf`, `page-code-highlight`) without leaking across scopes.
+   */
+  getOrBuildLiveDoc(markdown: string, builder: (source: string) => DocNode): DocNode {
+    if (markdown.length > MAX_CACHED_LIVE_BLOCK_CHARS) return builder(markdown);
+    const hit = this.liveBlockDocs.get(markdown);
+    if (hit) {
+      this.liveBlockDocs.delete(markdown);
+      this.liveBlockDocs.set(markdown, hit);
+      return hit;
+    }
+    const doc = builder(markdown);
+    if (this.liveBlockDocs.size >= MAX_LIVE_BLOCK_DOCS) {
+      const oldest = this.liveBlockDocs.keys().next().value;
+      if (oldest !== undefined) this.liveBlockDocs.delete(oldest);
+    }
+    this.liveBlockDocs.set(markdown, doc);
     return doc;
   }
 

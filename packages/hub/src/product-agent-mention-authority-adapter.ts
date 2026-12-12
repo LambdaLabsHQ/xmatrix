@@ -58,6 +58,7 @@ export async function dispatchProductAgentSystemNotice(input: {
   channelId: string;
   body: string;
   metadata?: Record<string, unknown>;
+  receiptTarget?: string;
   /** The message this notice answers, when a message asked for the work. */
   replyToMessageId?: string;
   append?: typeof appendChannelMessage;
@@ -65,7 +66,7 @@ export async function dispatchProductAgentSystemNotice(input: {
   const messageId = await productAgentSystemNoticeId(
     input.sourceMessageId,
     input.channelId,
-    input.body,
+    input.receiptTarget ? JSON.stringify([input.body, input.receiptTarget]) : input.body,
   );
   const noticeCommand = {
     commandId: commandId("system-notice", messageId),

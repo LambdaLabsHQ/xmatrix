@@ -252,6 +252,7 @@ attachmentCopyLabel,messageCopyText
 } from "./timeline-view-model";
 import { isUpstreamTurnProblem,stalledTurnNoticeInfoOf,turnFailureEvidenceOf } from "./turn-failure";
 import { StalledTurnNotice } from "./stalled-turn-notice";
+import { ProblemHistory } from "./problem-history";
 import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
@@ -813,10 +814,10 @@ export const MessageRow = memo(function MessageRow({
   onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onLiveFocusChange?: (blockId: string, focused: boolean) => void;
-  onMergeBlockWithPrevious?: (currentBody: string) => boolean;
-  onMergeBlockWithNext?: (currentBody: string) => boolean;
+  onMergeBlockWithPrevious?: (message: TimelineItem, currentBody: string) => boolean;
+  onMergeBlockWithNext?: (message: TimelineItem, currentBody: string) => boolean;
   onSelectAllFlowDocument?: () => boolean;
-  onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
+  onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
@@ -998,7 +999,8 @@ export const MessageRow = memo(function MessageRow({
   const offlineNotice = signedOutNotice ? null : machineOfflineNoticeOf(hubMetadata);
   const turnFailure = signedOutNotice ? null : turnFailureEvidenceOf(message.metadata);
   const stalledTurn = signedOutNotice || turnFailure ? null : stalledTurnNoticeInfoOf(message.metadata);
-  const quotaRetryId = quotaRetryOfferId(message.metadata);
+  const quotaRetryId = (message.problem?.latest ?? message).problemUpdate?.retryId
+    ?? quotaRetryOfferId(message.problem?.retry?.metadata) ?? quotaRetryOfferId(message.metadata);
   const launchRejection = signedOutNotice || offlineNotice || turnFailure || quotaRetryId
     ? null : launchRejectionNoticeOf(hubMetadata, displayBody);
   const crossSpaceRead = crossSpaceReadMetadata(hubMetadata);
@@ -1402,6 +1404,37 @@ export const MessageRow = memo(function MessageRow({
     [onCursorFlagClick],
   );
   const cursorBlockId = message.messageId ?? message.id;
+  const renderRecovery = (entry: TimelineItem, body: string, retryId?: string): ReactNode => {
+    const metadata = entry.provenance === "system_fact" ? entry.metadata : undefined;
+    const signedOut = harnessSignedOutNoticeOf(metadata);
+    const offline = machineOfflineNoticeOf(metadata);
+    const rejection = launchRejectionNoticeOf(metadata, body);
+    if (retryId && channel) {
+      return <QuotaRetryNotice key={retryId} id={retryId} channelId={channel.id} body={body} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={entry.id === message.problem?.latest.id || entry === message ? subtleSupportOffer : undefined} />;
+    } else if (signedOut) {
+      return (
+        <HarnessSignedOutNotice signedOut={signedOut.signedOut} requestedBy={signedOut.requestedBy}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={onHandleApprovalInSidePanel ? () => onHandleApprovalInSidePanel(entry.messageId) : undefined}
+          onSignedIn={signedOut.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOut.summon!.sourceMessageId, signedOut.summon!.sourceMention))}
+          notice={<RichMessageContent body={body} onOpenInternalAppLink={onOpenInternalAppLink} />} />
+      );
+    } else if (offline) {
+      return (
+        <MachineOfflineNotice offline={offline.offline} sourceMention={offline.summon?.sourceMention}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+          onResend={offline.summon && onResendRefusedSummon && ownsRefusedSummon?.(offline.summon.sourceMessageId)
+            ? () => onResendRefusedSummon(offline.summon!.sourceMessageId, offline.summon!.sourceMention) : undefined} />
+      );
+    } else if (rejection) {
+      return (
+        <LaunchRejectionNotice code={rejection.code} hubBody={rejection.hubBody}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+          onResend={rejection.summon && onResendRefusedSummon && ownsRefusedSummon?.(rejection.summon.sourceMessageId)
+            ? () => onResendRefusedSummon(rejection.summon!.sourceMessageId, rejection.summon!.sourceMention) : undefined} />
+      );
+    }
+    return null;
+  };
   let baseCardBody: ReactNode = null;
   let supportOfferInCard = false;
   if (onboardingStage) {
@@ -1477,30 +1510,9 @@ export const MessageRow = memo(function MessageRow({
         </div>
       </details>
     );
-  } else if (quotaRetryId && channel) {
-    supportOfferInCard = true;
-    baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={subtleSupportOffer} />;
-  } else if (signedOutNotice) {
-    baseCardBody = (
-      <HarnessSignedOutNotice signedOut={signedOutNotice.signedOut} requestedBy={signedOutNotice.requestedBy}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
-        onSignedIn={signedOutNotice.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOutNotice.summon!.sourceMessageId, signedOutNotice.summon!.sourceMention))}
-        notice={<RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />} />
-    );
-  } else if (offlineNotice) {
-    baseCardBody = (
-      <MachineOfflineNotice offline={offlineNotice.offline} sourceMention={offlineNotice.summon?.sourceMention}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-        onResend={offlineNotice.summon && onResendRefusedSummon && ownsRefusedSummon?.(offlineNotice.summon.sourceMessageId)
-          ? () => onResendRefusedSummon(offlineNotice.summon!.sourceMessageId, offlineNotice.summon!.sourceMention) : undefined} />
-    );
-  } else if (launchRejection) {
-    baseCardBody = (
-      <LaunchRejectionNotice code={launchRejection.code} hubBody={launchRejection.hubBody}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-        onResend={launchRejection.summon && onResendRefusedSummon && ownsRefusedSummon?.(launchRejection.summon.sourceMessageId)
-          ? () => onResendRefusedSummon(launchRejection.summon!.sourceMessageId, launchRejection.summon!.sourceMention) : undefined} />
-    );
+  } else if ((quotaRetryId && channel) || signedOutNotice || offlineNotice || launchRejection) {
+    supportOfferInCard = Boolean(quotaRetryId && channel);
+    baseCardBody = renderRecovery(message.problem?.latest ?? message, displayBody, quotaRetryId);
   } else if (turnFailure) {
     supportOfferInCard = true;
     const upstreamFailure = isUpstreamTurnProblem(turnFailure);
@@ -1559,6 +1571,11 @@ export const MessageRow = memo(function MessageRow({
   } else if (isMachineRunFailureNotice(message)) {
     supportOfferInCard = true;
     baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} actions={supportOffer} />;
+  }
+
+  if (baseCardBody && message.problem && message.problem.count > 1) {
+    baseCardBody = <ProblemHistory item={message} renderAction={renderRecovery} standalone={Boolean(signedOutNotice)}
+      spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}>{baseCardBody}</ProblemHistory>;
   }
 
   const cardBody = supportOffer && !supportOfferInCard ? (
@@ -2360,11 +2377,15 @@ export const MessageRow = memo(function MessageRow({
                 onRecall(message, meta);
               } : undefined}
               onCancel={cancelEdit}
-              onMergeWithPrevious={onMergeBlockWithPrevious}
-              onMergeWithNext={onMergeBlockWithNext}
+              onMergeWithPrevious={onMergeBlockWithPrevious
+                ? (currentBody) => onMergeBlockWithPrevious(message, currentBody)
+                : undefined}
+              onMergeWithNext={onMergeBlockWithNext
+                ? (currentBody) => onMergeBlockWithNext(message, currentBody)
+                : undefined}
               onSelectAllDocument={onSelectAllFlowDocument}
               onNavigateAdjacent={onNavigateAdjacentBlock
-                ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
+                ? (direction, goalX) => onNavigateAdjacentBlock(message, direction, goalX)
                 : undefined}
             />
           </div>

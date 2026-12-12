@@ -264,7 +264,7 @@ async function publishLaunchRejectionNotices(
     rejected.some(item => item.code === "registration_not_found") &&
     await agentlessGuide(input.env, { channelId: input.channelId,
       messageId: input.messageId, body: input.body, actorUserId: input.actorUserId, summon: true });
-  const notices = new Map<string, Record<string, unknown> | undefined>();
+  const notices = new Map<string, { body: string; metadata?: Record<string, unknown> }>();
   for (const item of rejected) {
     if (isMentionOnlyRejection(item.code)) continue;
     if (agentless && item.code === "registration_not_found") continue;
@@ -281,18 +281,25 @@ async function publishLaunchRejectionNotices(
     const body = `Agent launch failed: ${reason} (${code})`;
     const noticeBody = item.quotaRetryId ? `${body}\n\n${item.sourceMention}\nRequest ${(item.selectionIndex ?? 0) + 1}` : body;
     const specializedNoticeCode = code === "registration_daemon_offline" || code === "registration_quota_exhausted";
-    if (!notices.has(noticeBody)) notices.set(noticeBody, item.quotaRetryId
-      ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId }
-      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline,
-        ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) }
+    const key = JSON.stringify([noticeBody, item.sourceMention]);
+    const target = item.sourceMention ? { sourceMention: item.sourceMention } : {};
+    const metadata = item.quotaRetryId
+      ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId, ...target }
+      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline, ...target }
       : specializedNoticeCode ? undefined
-      : { kind: LAUNCH_REJECTION_NOTICE_KIND, code,
-        ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) });
+      : { kind: LAUNCH_REJECTION_NOTICE_KIND, code, ...target };
+    if (!notices.has(key)) notices.set(key, { body: noticeBody, metadata });
   }
-  for (const [body, metadata] of notices) {
+  const issued = new Set<string>();
+  for (const { body, metadata } of notices.values()) {
+    // Preserve historical receipt ids for the first target. A second target
+    // with the same rejection needs an independent resend binding.
+    const disambiguate = issued.has(body) ? metadata?.sourceMention : undefined;
+    issued.add(body);
     // xMatrix's first-message summon is a system message, which is not a
     // Human/Agent reply target. Keep it as the idempotent receipt's source.
     await notice({ ...input, sourceMessageId: input.messageId, body,
+      ...(typeof disambiguate === "string" ? { receiptTarget: disambiguate } : {}),
       ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
       ...(metadata ? { metadata } : {}),
     }).catch(error => {

@@ -396,8 +396,14 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
     };
 
-    const settleBaseline = () => {
+    const settleBaseline = (measured?: { readonly viewportDocTop: number }) => {
       if (!state) return;
+      if (measured) {
+        state.heldScrollTop = root.scrollTop;
+        state.heldViewportDocTop = measured.viewportDocTop;
+        syncBackupBaseline();
+        return;
+      }
       const content = resolveContent();
       if (!content) {
         if (!isPrepend) captureCurrent();
@@ -490,7 +496,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           }
           return;
         case "capture_current":
-          settleBaseline();
+          settleBaseline(sample);
           if (blockWriteDuringScroll) scheduleIdleRecapture(now);
           return;
         case "apply_layout":
@@ -498,12 +504,13 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           if (plan.captureAfter) scheduleIdleRecapture(now);
           return;
         case "update_baseline":
-          settleBaseline();
+          settleBaseline(sample);
           return;
       }
     };
 
-    const onScroll = () => {
+    const onScroll = (event?: Event) => {
+      if (event && event.target && event.target !== root) return;
       if (activeModeRef.current !== mode) return;
       if (releaseIfIosPrependScrolled()) return;
       const now = performance.now();
@@ -533,11 +540,11 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           applyLayoutCorrection(plan.correction);
           return;
         case "settle_held":
-          settleBaseline();
+          settleBaseline(sample);
           return;
         case "capture_current":
           // Advance baseline in O(1) without ever writing scrollTop or scanning DOM per frame.
-          settleBaseline();
+          settleBaseline(sample);
           if (!isPrepend) scheduleIdleRecapture(now);
           return;
       }
