@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./fixtures";
 import { fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import {
+  CHANNEL_HISTORY_PAGES_RULE,
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
   E2E_NOW,
@@ -43,13 +44,26 @@ async function sampleReaderAcrossPrepend(
   page: Page,
   options: { startScrollTop: number; step: number; frames: number; cpuRate?: number },
 ): Promise<Frame[]> {
-  await openGeneralChannelWithPagedHistory(page, HISTORY);
   const timeline = page.locator(".app-message-timeline");
-  await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
-  // Wait for the opening tail to hand over to the virtual list before throttling
-  // CPU and scrolling; otherwise Virtuoso's initial landing and the handover's
-  // bottom alignment (#1893) can overwrite the single scroll back to the end.
-  await conversationOpened(page);
+  if (options.step === 0) {
+    // A slow handover can auto-fill the older page before the very first
+    // sample. Deliver it with the positioning wheel so the stationary case
+    // always has a real before frame. Moving readers keep the warm page.
+    const tailSize = 10;
+    await openHeldOlderHistoryTail(page, {
+      tailRuleId: "stationary-history-tail",
+      tailSize,
+      olderRuleId: CHANNEL_HISTORY_PAGES_RULE,
+      olderMessages: HISTORY.slice(0, -tailSize),
+    });
+    await releaseFixture(page, CHANNEL_HISTORY_PAGES_RULE, "wheel");
+  } else {
+    await openGeneralChannelWithPagedHistory(page, HISTORY);
+    await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+    // Let the virtual list take over before throttling and scrolling. Its
+    // initial bottom alignment (#1893) can otherwise undo the first scroll.
+    await conversationOpened(page);
+  }
 
   // A constrained renderer exposes delayed virtualizer measurements that
   // otherwise finish between our scroll and the next painted frame.
@@ -158,9 +172,9 @@ for (const { direction, step, startScrollTop, frames: frameCount } of [
 
 async function openHeldOlderHistoryTail(
   page: Page,
-  options: { tailRuleId: string; olderRuleId: string; olderMessages: typeof HISTORY },
+  options: { tailRuleId: string; tailSize?: number; olderRuleId: string; olderMessages: typeof HISTORY },
 ) {
-  const tail = HISTORY.slice(-16);
+  const tail = HISTORY.slice(-(options.tailSize ?? 16));
   const channel = {
     ...E2E_CHANNEL,
     messageCount: HISTORY.length,

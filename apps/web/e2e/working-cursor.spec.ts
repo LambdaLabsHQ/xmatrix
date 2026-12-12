@@ -95,7 +95,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const send = await openWorkingAgentsSpace(page, space, history, "Document section 26:", {
     routeSocket: (target, onFrame) => routeHumanSocket(target, (frame, reply, connection) => {
       sent.push(frame as ClientFrame);
-      onFrame(frame, reply, connection);
+      onFrame?.(frame, reply, connection);
     }),
   });
 
@@ -176,21 +176,32 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("Alice");
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("正在写");
 
-  // Once off-viewport blocks have measured their in-document X, further scrolling must keep pills horizontally steady.
-  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 420); });
-  await page.waitForTimeout(160);
-  const agentPillAfterFirstScroll = await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).boundingBox();
-  expect(agentPillAfterFirstScroll).not.toBeNull();
-  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = el.scrollTop + 240; });
-  await page.waitForTimeout(160);
-  const agentPillAfterSecondScroll = await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).boundingBox();
-  expect(agentPillAfterSecondScroll).not.toBeNull();
-  expect(Math.abs(agentPillAfterSecondScroll!.x - agentPillAfterFirstScroll!.x)).toBeLessThanOrEqual(1);
+  // The first scroll mounts more rows. Their throttled measurement can start
+  // a transform transition well after the scroll itself. Compare resting Xs.
+  const agentPill = aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`);
+  const settledPillXAfterScroll = async (delta: number) => {
+    await page.locator(".app-message-timeline").evaluate((el, dy) => { el.scrollTop += dy; }, delta);
+    let lastX: number | null = null;
+    await expect.poll(async () => {
+      const x = await agentPill.evaluate((pill) => {
+        const box = pill.getBoundingClientRect();
+        const moving = pill.getAnimations().some((a) => a instanceof CSSTransition && a.transitionProperty === "transform");
+        return moving || !box.width ? null : box.x;
+      });
+      const settled = x !== null && x === lastX;
+      lastX = x;
+      return settled;
+    }, { intervals: [160] }).toBe(true);
+    return lastX!;
+  };
+  const firstX = await settledPillXAfterScroll(-420);
+  const secondX = await settledPillXAfterScroll(240);
+  expect(Math.abs(secondX - firstX)).toBeLessThanOrEqual(1);
 
   await page.screenshot({ path: testInfo.outputPath("working-cursor-offscreen-counter.png") });
 
   // 3. One click on the Agent's sliding edge avatar jumps directly to the old block being edited!
-  await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).click();
+  await agentPill.click();
   const targetRow = page.locator(`[id="message:${targetOldId}"]`);
   await expect(targetRow).toBeVisible();
   await expectInTimelineViewport(targetRow);
@@ -743,7 +754,7 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
     hostname: "devbox-1",
   };
   const baseChannel = baseSpace.channels[0]!;
-  const basePresence = (baseChannel.memberPresence as Record<string, Record<string, unknown>>)[baseAgent.id]!;
+  const basePresence = baseChannel.memberPresence[baseAgent.id]!;
   const space = {
     ...baseSpace,
     agents: [
