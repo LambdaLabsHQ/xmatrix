@@ -95,7 +95,11 @@ test("video uploads skip main-thread mobile transcoding, release video decoders 
   assert.match(nodeViews, /releaseMediaElement\(this\.mediaEl\)/u, "LiveBlockImageNodeView must release video decoders on reset/destroy");
 
   const rowFrames = read("components/dashboard/row-frames.ts");
-  assert.match(rowFrames, /max-md:backdrop-blur-none/u, "message meta pills must disable backdrop-blur on mobile");
+  assert.doesNotMatch(
+    rowFrames,
+    /\bbackdrop-blur-(?!none)/u,
+    "message meta pills must not allocate backdrop-blur compositor layers on desktop or mobile",
+  );
 });
 
 test("mobile GPU/thermal boundaries stay off Android SVG lens, 24px mobile blur override, universal inert restyle, and hidden mobile details rail", () => {

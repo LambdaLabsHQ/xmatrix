@@ -2332,6 +2332,66 @@ export const MessageTimeline = memo(function MessageTimeline({
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
 
+  const handleMergeBlockWithPrevious = useStableCallback((message: TimelineItem, currentBody: string): boolean => {
+    if (!message.messageId || (!message.own && !isCoEditableFlowRow(message, isRowStreaming))) return false;
+    if (message.recalledAt) return false;
+    const prev = findAdjacentCoEditableRow(rows, message.messageId, "up", isRowStreaming);
+    if (!prev?.messageId) {
+      if (currentBody.trim().length > 0) return false;
+      if (channel?.id) crdtSessionPool.evict(channel.id, message.messageId);
+      closeLiveEditBlock(message.messageId);
+      stableOnRecall(message);
+      return true;
+    }
+    const hasCurrentText = currentBody.trim().length > 0;
+    const { merged, joinOffset } = computeMergedBlockBody(prev.body, currentBody);
+    if (channel?.id) {
+      if (hasCurrentText) crdtSessionPool.evict(channel.id, prev.messageId);
+      crdtSessionPool.evict(channel.id, message.messageId);
+    }
+    if (hasCurrentText) void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
+    stableOnRecall(message);
+    if (hasCurrentText) {
+      openLiveEditBlock(prev.messageId, { kind: "offset", offset: joinOffset }, merged, prev.body);
+    } else {
+      openLiveEditBlock(prev.messageId, { kind: "end" });
+    }
+    return true;
+  });
+  const handleMergeBlockWithNext = useStableCallback((message: TimelineItem, currentBody: string): boolean => {
+    if (!message.messageId) return false;
+    const next = findAdjacentCoEditableRow(rows, message.messageId, "down", isRowStreaming);
+    if (!next?.messageId || next.recalledAt || (!next.own && !isCoEditableFlowRow(next, isRowStreaming))) return false;
+    const hasNextText = next.body.trim().length > 0;
+    const { merged, joinOffset } = computeMergedBlockBody(currentBody, next.body);
+    if (channel?.id) {
+      if (hasNextText) crdtSessionPool.evict(channel.id, message.messageId);
+      crdtSessionPool.evict(channel.id, next.messageId);
+    }
+    if (hasNextText) void stableOnEdit(message, merged, { notifyAgents: true, baseBody: message.body });
+    stableOnRecall(next);
+    if (hasNextText) {
+      openLiveEditBlock(message.messageId, { kind: "offset", offset: joinOffset }, merged, message.body);
+    } else {
+      openLiveEditBlock(message.messageId, { kind: "end" });
+    }
+    return true;
+  });
+  const handleNavigateAdjacentBlock = useStableCallback((message: TimelineItem, direction: "up" | "down", goalX: number): boolean => {
+    if (!message.messageId) return false;
+    const target = findAdjacentCoEditableRow(rows, message.messageId, direction, isRowStreaming);
+    if (!target?.messageId) {
+      if (direction === "down" && hasEditorAtEnd && onFocusTailComposer) {
+        closeLiveEditBlock(message.messageId);
+        onFocusTailComposer();
+        return true;
+      }
+      return false;
+    }
+    openLiveEditBlock(target.messageId, { kind: "edge", edge: direction === "up" ? "bottom" : "top", goalX });
+    return true;
+  });
+
   const renderLeafTimelineRow = (
     _index: number,
     message: TimelineItem,
@@ -2600,64 +2660,10 @@ export const MessageTimeline = memo(function MessageTimeline({
           onPrewarmLiveEdit={prewarmBlockCrdt}
           onCancelLiveEdit={closeLiveEditBlock}
           onLiveFocusChange={handleLiveBlockFocusChange}
-          onMergeBlockWithPrevious={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
-            if (!message.own && !isCoEditableFlowRow(message, isRowStreaming)) return false;
-            if (message.recalledAt) return false;
-            const prev = findAdjacentCoEditableRow(rows, message.messageId!, "up", isRowStreaming);
-            if (!prev?.messageId) {
-              if (currentBody.trim().length > 0) return false;
-              if (channel?.id) crdtSessionPool.evict(channel.id, message.messageId!);
-              closeLiveEditBlock(message.messageId);
-              stableOnRecall(message);
-              return true;
-            }
-            const hasCurrentText = currentBody.trim().length > 0;
-            const { merged, joinOffset } = computeMergedBlockBody(prev.body, currentBody);
-            if (channel?.id) {
-              if (hasCurrentText) crdtSessionPool.evict(channel.id, prev.messageId);
-              crdtSessionPool.evict(channel.id, message.messageId!);
-            }
-            if (hasCurrentText) void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
-            stableOnRecall(message);
-            if (hasCurrentText) {
-              openLiveEditBlock(prev.messageId, { kind: "offset", offset: joinOffset }, merged, prev.body);
-            } else {
-              openLiveEditBlock(prev.messageId, { kind: "end" });
-            }
-            return true;
-          } : undefined}
-          onMergeBlockWithNext={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
-            const next = findAdjacentCoEditableRow(rows, message.messageId!, "down", isRowStreaming);
-            if (!next?.messageId || next.recalledAt || (!next.own && !isCoEditableFlowRow(next, isRowStreaming))) return false;
-            const hasNextText = next.body.trim().length > 0;
-            const { merged, joinOffset } = computeMergedBlockBody(currentBody, next.body);
-            if (channel?.id) {
-              if (hasNextText) crdtSessionPool.evict(channel.id, message.messageId!);
-              crdtSessionPool.evict(channel.id, next.messageId);
-            }
-            if (hasNextText) void stableOnEdit(message, merged, { notifyAgents: true, baseBody: message.body });
-            stableOnRecall(next);
-            if (hasNextText) {
-              openLiveEditBlock(message.messageId!, { kind: "offset", offset: joinOffset }, merged, message.body);
-            } else {
-              openLiveEditBlock(message.messageId!, { kind: "end" });
-            }
-            return true;
-          } : undefined}
+          onMergeBlockWithPrevious={message.messageId && !inPageMargin ? handleMergeBlockWithPrevious : undefined}
+          onMergeBlockWithNext={message.messageId && !inPageMargin ? handleMergeBlockWithNext : undefined}
           onSelectAllFlowDocument={!inPageMargin ? selectAllFlow : undefined}
-          onNavigateAdjacentBlock={message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
-            const target = findAdjacentCoEditableRow(rows, message.messageId!, direction, isRowStreaming);
-            if (!target?.messageId) {
-              if (direction === "down" && hasEditorAtEnd && onFocusTailComposer) {
-                closeLiveEditBlock(message.messageId);
-                onFocusTailComposer();
-                return true;
-              }
-              return false;
-            }
-            openLiveEditBlock(target.messageId, { kind: "edge", edge: direction === "up" ? "bottom" : "top", goalX });
-            return true;
-          } : undefined}
+          onNavigateAdjacentBlock={message.messageId && !inPageMargin ? handleNavigateAdjacentBlock : undefined}
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
         />

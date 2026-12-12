@@ -101,7 +101,7 @@ export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onL
         <span aria-hidden="true" className="hidden" />
       ) : (
         <button type="button" aria-label={open ? "Collapse" : "Expand"}
-          className={`app-page-row-chevron flex shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${compact ? "w-[14.5px] h-[18px]" : "size-5"} ${expandHidden ? "invisible" : ""}`}
+          className={`app-page-row-chevron flex shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground ${compact ? "w-[14.5px] h-[18px]" : "size-5"} ${expandHidden ? "invisible" : ""}`}
           onClick={onToggle}>
           {open ? <ChevronDown className={compact ? "size-3.5" : "size-4"} /> : <ChevronRight className={compact ? "size-3.5" : "size-4"} />}
         </button>
