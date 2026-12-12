@@ -1,0 +1,1 @@
+- **Unified `auth.xmatrix.page` authentication origin.** Aligns production Hub `AUTH_URL`, `APP_URL`, and `AUTH_COOKIE_DOMAIN` with `https://auth.xmatrix.page` and `.xmatrix.page`, while retaining `noreply@xmatrix.sh` for transactional emails and legacy `.sh` MCP edge policy compatibility.
