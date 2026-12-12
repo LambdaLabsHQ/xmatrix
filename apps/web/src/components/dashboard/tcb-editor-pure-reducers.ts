@@ -314,27 +314,21 @@ export interface StaleSafeCompletionPatch {
   readonly nextText: string;
 }
 
-function commonPrefixLen(a: string, b: string, idx: number): number {
-  const limit = Math.min(a.length, b.length);
-  if (idx >= limit || a[idx] !== b[idx]) return idx;
-  return commonPrefixLen(a, b, idx + 1);
-}
-
-function commonSuffixLen(a: string, b: string, prefixLen: number, suffix: number): number {
-  const maxSuffix = Math.min(a.length - prefixLen, b.length - prefixLen);
-  if (suffix >= maxSuffix) return suffix;
-  if (a[a.length - 1 - suffix] !== b[b.length - 1 - suffix]) return suffix;
-  return commonSuffixLen(a, b, prefixLen, suffix + 1);
-}
-
-function tokenStartBackward(text: string, idx: number): number {
-  if (idx <= 0 || /\s/u.test(text[idx - 1] ?? "")) return idx;
-  return tokenStartBackward(text, idx - 1);
-}
-
-function tokenEndForward(text: string, idx: number): number {
-  if (idx >= text.length || /\s/u.test(text[idx] ?? "")) return idx;
-  return tokenEndForward(text, idx + 1);
+/**
+ * Count consecutive matching UTF-16 units from a boundary. Each probe checks
+ * half the remaining range, skipping the already matched part. This keeps
+ * total work linear and stack depth logarithmic even on very long drafts.
+ */
+function matchingLength(
+  limit: number,
+  matches: (from: number, to: number) => boolean,
+  matched = 0,
+): number {
+  if (matched === limit) return matched;
+  const mid = Math.ceil((matched + limit) / 2);
+  return matches(matched, mid)
+    ? matchingLength(limit, matches, mid)
+    : matchingLength(mid - 1, matches, matched);
 }
 
 /**
@@ -365,11 +359,17 @@ export function planStaleSafeCompletionPatch(
       nextText: currentDoc,
     };
   }
-  const rawPrefix = commonPrefixLen(baseDraft, proposedNext, 0);
-  const rawSuffix = commonSuffixLen(baseDraft, proposedNext, rawPrefix, 0);
+  const limit = Math.min(baseDraft.length, proposedNext.length);
+  const rawPrefix = matchingLength(limit, (from, to) =>
+    baseDraft.slice(from, to) === proposedNext.slice(from, to));
+  const rawSuffix = matchingLength(limit - rawPrefix, (from, to) =>
+    baseDraft.slice(baseDraft.length - to, baseDraft.length - from)
+      === proposedNext.slice(proposedNext.length - to, proposedNext.length - from));
   const rawBaseOldEnd = baseDraft.length - rawSuffix;
-  const tokenStart = tokenStartBackward(baseDraft, rawPrefix);
-  const tokenEnd = tokenEndForward(baseDraft, rawBaseOldEnd);
+  const tokenStart = rawPrefix - matchingLength(rawPrefix, (from, to) =>
+    !/\s/u.test(baseDraft.slice(rawPrefix - to, rawPrefix - from)));
+  const tokenEnd = rawBaseOldEnd + matchingLength(rawSuffix, (from, to) =>
+    !/\s/u.test(baseDraft.slice(rawBaseOldEnd + from, rawBaseOldEnd + to)));
   const nextTokenEnd = proposedNext.length - (baseDraft.length - tokenEnd);
   const triggerToken = baseDraft.slice(tokenStart, tokenEnd);
   const replacement = proposedNext.slice(tokenStart, Math.max(tokenStart, nextTokenEnd));
@@ -421,8 +421,8 @@ export function planStaleSafeCompletionPatch(
     };
   }
   const firstIdx = currentDoc.indexOf(triggerToken);
-  const lastIdx = currentDoc.lastIndexOf(triggerToken);
-  const uniquelyMatched = firstIdx >= 0 && firstIdx === lastIdx;
+  // Keep the search forward on long repetitive drafts. A second match can overlap the first.
+  const uniquelyMatched = firstIdx >= 0 && currentDoc.indexOf(triggerToken, firstIdx + 1) === -1;
   const startPos = uniquelyMatched ? firstIdx : 0;
   const endPos = uniquelyMatched ? firstIdx + triggerToken.length : 0;
   const pinned = planPinnedCompletion(
