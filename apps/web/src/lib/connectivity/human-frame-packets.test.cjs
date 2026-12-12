@@ -4,10 +4,10 @@ require("../../components/dashboard/typescript-require.cjs").installTypeScriptRe
 
 const { createHumanFramePackets, isDeferredHumanFrame } = require("./human-frame-packets.ts");
 
-function packets(t) {
+function packets(t, packetMs) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const received = [];
-  const buffer = createHumanFramePackets({ deliver: (frames) => received.push(frames) });
+  const buffer = createHumanFramePackets({ deliver: (frames) => received.push(frames), packetMs });
   t.after(() => buffer.dispose());
   return { buffer, received, push: (value) => buffer.push(JSON.stringify(value)) };
 }
@@ -66,10 +66,7 @@ test("iOS thermal packet window coalesces deferred state to 100ms while keeping 
   const { IOS_HUMAN_PACKET_MS, resolveHumanPacketMs } = require("./human-frame-packets.ts");
   assert.equal(IOS_HUMAN_PACKET_MS, 100);
   assert.equal(resolveHumanPacketMs(100), 100);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const received = [];
-  const buffer = createHumanFramePackets({ deliver: (frames) => received.push(frames), packetMs: IOS_HUMAN_PACKET_MS });
-  t.after(() => buffer.dispose());
+  const { buffer, received } = packets(t, IOS_HUMAN_PACKET_MS);
   buffer.push(JSON.stringify({ type: "presence", sequence: 1 }));
   buffer.push(JSON.stringify({ type: "instance_live", sequence: 2 }));
   t.mock.timers.tick(99);
@@ -83,10 +80,7 @@ test("iOS thermal packet window coalesces deferred state to 100ms while keeping 
 
 test("channel_block_state flushes first visible text and terminal states at 0ms without wasting fast path on empty open", (t) => {
   const { IOS_HUMAN_PACKET_MS } = require("./human-frame-packets.ts");
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const received = [];
-  const buffer = createHumanFramePackets({ deliver: (frames) => received.push(frames), packetMs: IOS_HUMAN_PACKET_MS });
-  t.after(() => buffer.dispose());
+  const { buffer, received } = packets(t, IOS_HUMAN_PACKET_MS);
 
   // Empty open shell does not flush early and does not consume the block's first-visible-text fast path.
   buffer.push(JSON.stringify({
@@ -140,5 +134,17 @@ test("channel_block_state flushes first visible text and terminal states at 0ms 
     status: "persisted",
     body: "首行正文续写",
   }));
+  assert.equal(received.length, 3);
+});
+
+test("a visible open uses just one immediate packet, and the same block can stream again", (t) => {
+  const { received, push } = packets(t);
+  const base = { type: "channel_block_state", channelId: "ch", blockId: "blk", entityVersion: 1, status: "streaming" };
+  push({ ...base, liveRev: 1, body: "first" });
+  push({ ...base, liveRev: 2, baseLiveRev: 1, append: " next" });
+  assert.equal(received.length, 1);
+  push({ ...base, liveRev: 3, status: "abandoned" });
+  assert.deepEqual(received[1].map(({ value }) => value.liveRev), [2, 3]);
+  push({ ...base, liveRev: 4, body: "again" });
   assert.equal(received.length, 3);
 });

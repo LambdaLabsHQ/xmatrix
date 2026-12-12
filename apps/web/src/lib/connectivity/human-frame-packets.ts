@@ -123,9 +123,11 @@ export function createHumanFramePackets(options: {
       }
       frames.push(frame);
       characters += typeof data === "string" ? data.length : 0;
+      // Register visible opens and forget terminal blocks even if their frame
+      // already qualifies for immediate delivery on its own.
       const immediate = frame.kind !== "json"
-        || !isDeferredHumanFrame(frame.value)
-        || shouldFlushBlockStateImmediately(frame.value);
+        || shouldFlushBlockStateImmediately(frame.value)
+        || !isDeferredHumanFrame(frame.value);
       if (immediate || frames.length >= MAX_PACKET_FRAMES || characters >= MAX_PACKET_CHARACTERS) {
         flush();
       } else if (timer === null) {

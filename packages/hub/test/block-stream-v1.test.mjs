@@ -8,6 +8,7 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
+import { FakeSocket, agentInstanceAttachment, socketFrame } from "./support/runtime-transport.mjs";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import {
   parseHumanHibernationAttachment,
@@ -689,6 +690,8 @@ test("AgentInstanceRuntimeTransport fast-lanes block_stream and live_output ahea
     blockId: "blk-1",
     finalBody: "第一行续写",
   }));
+  await new Promise((resolve) => setImmediate(resolve));
+  const closeBeforeActivity = events.includes("start:block_stream_close");
   releaseActivity();
   await activityPromise;
   const socketClosePromise = transport.handleClose(ws, 1000, "done", true);
@@ -697,6 +700,7 @@ test("AgentInstanceRuntimeTransport fast-lanes block_stream and live_output ahea
   releaseCloseStream();
   await Promise.all([closeStreamPromise, socketClosePromise]);
   assert.ok(events.indexOf("end:block_stream_close") < events.indexOf("disconnected"));
+  assert.equal(closeBeforeActivity, false, "only previews bypass activity writes, the durable close must stay ordered");
 });
 
 test("ChannelLiveOutput flushes first visible channel_block_state immediately across cells without wasting fast path on empty open", () => {
@@ -767,4 +771,28 @@ test("ChannelLiveOutput flushes first visible channel_block_state immediately ac
   }, 1_040);
   assert.equal(immediateDeliveries.length, 2);
   assert.equal(immediateDeliveries[1].frames[0].status, "persisted");
+});
+
+test("a preview cannot overtake a pending session refresh or run after unregister", async () => {
+  const refreshing = Promise.withResolvers();
+  const seen = [];
+  const transport = new AgentInstanceRuntimeTransport({
+    async refresh(_token, session) {
+      seen.push("refresh");
+      await refreshing.promise;
+      return session.principal;
+    },
+    async execute(_session, message) { seen.push(message.type); },
+  });
+  const ws = new FakeSocket();
+  assert.equal(transport.rehydrate(ws, agentInstanceAttachment()), true);
+  const send = (type, extra) => transport.handleFrame(ws, socketFrame(type, extra));
+  const open = (blockId) => send("block_stream_open", { channelId: "channel-1", mode: "create", blockId, initialText: "Hello" });
+  const pending = [send("refresh_auth", { token: "fixture" }), open("first"), send("unregister"), open("late")];
+  await new Promise((resolve) => setImmediate(resolve));
+  const beforeRefresh = [...seen];
+  refreshing.resolve();
+  await Promise.all(pending);
+  assert.deepEqual(beforeRefresh, ["refresh"]);
+  assert.deepEqual(seen, ["refresh", "block_stream_open", "unregister"]);
 });

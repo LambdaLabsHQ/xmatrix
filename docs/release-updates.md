@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: show the first words of a Flow reply immediately
+
+The CLI sends the first nonblank text of a marked reply without waiting for trace batching or the next stream tick. Hub can process previews alongside activity and presence writes. The block session still accepts each change before publication, and a durable close waits for earlier writes. Remote viewers receive the first words without the cross-cell batch delay. Web paints them at full opacity and continues batching later updates. No wire format changes. Recovery is a CI-validated beta reverting the Hub, Web and CLI change.
+
 ## Unreleased: restrict GA4 connector report dimensions to live-verified Data API v1beta fields
 
 Removes two unexposed GA4 Data API v1beta dimension aliases (`by=query` / `organicGoogleSearchQuery` and `by=source_group` / `sessionSourceGroup`) caught during live production verification after #3188, keeping `metrics=search` scoped to live-verified `page`, `country`, and `device` dimensions and documenting joined `organicGoogleSearch*` + `sessions`/`engagementRate`/`keyEvents` queries via `POST:/v1beta/properties/{property}:runReport` in `packages/hub/src/connectors/actions/google-analytics.ts`, `packages/protocol/src/app-connector-event-manifests.ts`, `apps/web/src/lib/app-connectors.ts`, and `packages/hub/test/connector-google-analytics.test.mjs`. Protocol, Hub, and Web. Recovery is a CI-validated beta reverting this PR.

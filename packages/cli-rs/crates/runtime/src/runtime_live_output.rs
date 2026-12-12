@@ -1,7 +1,7 @@
 //! What an Instance is doing and writing right now, for the people watching
-//! its Channel. Nothing here is stored or traced: frames go out only while
-//! the Hub says someone watches (`live_output_wanted`), at most one every
-//! [`FRAME_EVERY`], and a frame that cannot be written is dropped.
+//! its Channel. Cursor frames are paced while the Hub requests them
+//! (`live_output_wanted`). A marked block opens as soon as there is text,
+//! independently of cursor demand. Later deltas are paced until close.
 //!
 //! The harness's text passes through the reply markers (`runtime_say_marker`).
 //! Only a marked reply's text is ever sent as text: it becomes a Channel
@@ -37,7 +37,7 @@ use crate::runtime_live_sync::{LiveSyncWatchdog, UnmarkedTurnSummary};
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
-/// Frames of one Instance are at least this far apart (matches Pages live co-writing cadence).
+/// Normal cadence for cursor frames and steady-state block deltas.
 const FRAME_EVERY: Duration = Duration::from_millis(80);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
@@ -161,6 +161,28 @@ struct ActiveBlockStream {
     opened: bool,
     sent_bytes: usize,
     seq: u64,
+}
+
+impl ActiveBlockStream {
+    /// First text, registration during a draft, retry and close must all agree
+    /// on the exact UTF-8 prefix consumed by the opening frame.
+    fn open_frame(&mut self, channel_id: &str, text: &str) -> Option<AgentInstanceClientMessage> {
+        if self.opened || text.is_empty() {
+            return None;
+        }
+        let initial = piece_max(text, BLOCK_STREAM_DELTA_MAX_CHARS);
+        self.sent_bytes = initial.len();
+        self.opened = true;
+        Some(AgentInstanceClientMessage::BlockStreamOpen {
+            request_id: None,
+            channel_id: channel_id.to_string(),
+            block_id: self.block_id.clone(),
+            mode: self.mode,
+            placement: self.placement.clone(),
+            initial_text: Some(initial.to_string()),
+            base_body: None,
+        })
+    }
 }
 
 struct Draft {
@@ -912,10 +934,9 @@ impl Reporter {
         if !enabled || self.shown {
             return;
         }
-        let channel_id = self.channel_id.clone();
         if let Some(draft) = self.draft.as_mut()
             && draft.block_stream.is_none()
-            && draft.attrs.targets_channel(&channel_id)
+            && draft.attrs.targets_channel(&self.channel_id)
             && draft.attrs.patch.is_none()
             && draft.attrs.control.is_none()
             && draft.attrs.attachments.is_empty()
@@ -927,22 +948,7 @@ impl Reporter {
         {
             draft.streamed = false;
             draft.streamed_edit = false;
-            if !draft.text.is_empty() {
-                let chunk = piece_max(&draft.text, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                bs.sent_bytes = chunk.len();
-                bs.opened = true;
-                self.block_stream_outbox.push_back(
-                    AgentInstanceClientMessage::BlockStreamOpen {
-                        request_id: None,
-                        channel_id,
-                        block_id: bs.block_id.clone(),
-                        mode: bs.mode,
-                        placement: bs.placement.clone(),
-                        initial_text: Some(chunk),
-                        base_body: None,
-                    },
-                );
-            }
+            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
             draft.block_stream = Some(bs);
         }
     }
@@ -965,24 +971,12 @@ impl Reporter {
     pub(crate) fn take_block_stream_frames(&mut self) -> Vec<AgentInstanceClientMessage> {
         let mut frames: Vec<AgentInstanceClientMessage> =
             self.block_stream_outbox.drain(..).collect();
-        let channel_id = self.channel_id.clone();
         if let Some(draft) = self.draft.as_mut()
             && let Some(bs) = draft.block_stream.as_mut()
         {
-            if !bs.opened && !draft.text.is_empty() {
-                let chunk = piece_max(&draft.text, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                bs.sent_bytes = chunk.len();
-                bs.opened = true;
-                frames.push(AgentInstanceClientMessage::BlockStreamOpen {
-                    request_id: None,
-                    channel_id,
-                    block_id: bs.block_id.clone(),
-                    mode: bs.mode,
-                    placement: bs.placement.clone(),
-                    initial_text: Some(chunk),
-                    base_body: None,
-                });
-            } else if bs.opened && draft.text.len() > bs.sent_bytes {
+            if !bs.opened {
+                frames.extend(bs.open_frame(&self.channel_id, &draft.text));
+            } else if draft.text.len() > bs.sent_bytes {
                 let chunk =
                     piece_max(&draft.text[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
                         .to_string();
@@ -990,7 +984,7 @@ impl Reporter {
                     bs.sent_bytes += chunk.len();
                     bs.seq += 1;
                     frames.push(AgentInstanceClientMessage::BlockStreamDelta {
-                        channel_id,
+                        channel_id: self.channel_id.clone(),
                         block_id: bs.block_id.clone(),
                         seq: bs.seq,
                         append: chunk,
@@ -1319,26 +1313,8 @@ impl Reporter {
                             &text
                         });
                         if let Some(bs) = draft.block_stream.as_mut() {
-                            if !bs.opened && !draft.text.is_empty() {
-                                // Emit `BlockStreamOpen` immediately on the very first non-empty
-                                // text chunk so the first line leaves the host at 0ms instead of
-                                // waiting for `FRAME_EVERY` (80ms) or `UNWATCHED_POLL` (250ms).
-                                let chunk = piece_max(&draft.text, BLOCK_STREAM_DELTA_MAX_CHARS)
-                                    .to_string();
-                                bs.sent_bytes = chunk.len();
-                                bs.opened = true;
-                                self.block_stream_outbox.push_back(
-                                    AgentInstanceClientMessage::BlockStreamOpen {
-                                        request_id: None,
-                                        channel_id: self.channel_id.clone(),
-                                        block_id: bs.block_id.clone(),
-                                        mode: bs.mode,
-                                        placement: bs.placement.clone(),
-                                        initial_text: Some(chunk),
-                                        base_body: None,
-                                    },
-                                );
-                            }
+                            // The first words bypass the paced delta timer.
+                            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
                         } else if draft.streamed || draft.streamed_edit {
                             self.dirty = true;
                         }
@@ -1452,22 +1428,7 @@ impl Reporter {
                     );
                 }
             } else {
-                if !bs.opened {
-                    let initial = piece_max(body, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                    bs.sent_bytes = initial.len();
-                    self.block_stream_outbox.push_back(
-                        AgentInstanceClientMessage::BlockStreamOpen {
-                            request_id: None,
-                            channel_id: self.channel_id.clone(),
-                            block_id: bs.block_id.clone(),
-                            mode: bs.mode,
-                            placement: bs.placement.clone(),
-                            initial_text: Some(initial),
-                            base_body: None,
-                        },
-                    );
-                    bs.opened = true;
-                }
+                self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, body));
                 while bs.sent_bytes < body.len() {
                     if !body.is_char_boundary(bs.sent_bytes) {
                         break;
@@ -2247,11 +2208,8 @@ fn report<T>(
         let changed = change(&mut live.reporter);
         let committed = live.reporter.take_committed_work();
         let frames = live.reporter.drain_block_stream_outbox();
-        if !frames.is_empty() {
-            enqueue_block_stream_frames(&mut live.reporter, relay, frames);
-        }
-        let has_pending_bs = live.reporter.has_pending_block_stream();
-        let wake_driver = live.driving && has_pending_bs;
+        enqueue_block_stream_frames(&mut live.reporter, relay, frames);
+        let wake_driver = live.driving && live.reporter.has_pending_block_stream();
         if live.reporter.active() && !live.driving {
             live.driving = true;
             tokio::spawn(drive(
@@ -2296,11 +2254,7 @@ async fn drive(
             };
             live.reporter.set_use_block_stream(block_stream_enabled);
             let block_stream_frames = live.reporter.take_block_stream_frames();
-            let sent_bs = if block_stream_frames.is_empty() {
-                false
-            } else {
-                enqueue_block_stream_frames(&mut live.reporter, &relay, block_stream_frames)
-            };
+            let sent_bs = enqueue_block_stream_frames(&mut live.reporter, &relay, block_stream_frames);
             if let Some(frame) = live.reporter.next_frame(wanted) {
                 live.last_frame = Some(tokio::time::Instant::now());
                 if !relay.send_live_output(frame) {
@@ -2312,7 +2266,9 @@ async fn drive(
             let checkpoint = live
                 .reporter
                 .take_due_work_checkpoint(std::time::Instant::now());
-            let more_block_stream = live.reporter.has_pending_block_stream();
+            // A token arriving just after a delta must not wake a sleeping
+            // unwatched driver for every token and bypass the normal frame rate.
+            let more_block_stream = sent_bs || live.reporter.has_pending_block_stream();
             let stop = !live.reporter.active();
             if stop {
                 live.driving = false;
