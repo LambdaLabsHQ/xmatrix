@@ -15,7 +15,10 @@ export function oauthStateDiagnostic(): { plugin: BetterAuthPlugin; logger: NonN
         matcher: ctx => ctx.path === "/callback/:id" &&
           (ctx.params?.id === "google" || ctx.params?.id === "github"),
         handler: createAuthMiddleware(async ctx => {
-          const state = ctx.query?.state;
+          const body = ctx.body && typeof ctx.body === "object" ? ctx.body as Record<string, unknown> : undefined;
+          const state = ctx.query?.state || body?.state;
+          const code = ctx.query?.code || body?.code;
+          const providerError = ctx.query?.error || body?.error;
           let cookie: CookieResult = "unavailable";
           try {
             // Use the authentication library's own configured name and verifier.
@@ -30,20 +33,35 @@ export function oauthStateDiagnostic(): { plugin: BetterAuthPlugin; logger: NonN
             oauth_provider: ctx.params?.id === "github" ? "github" : "google",
             oauth_state_cookie: cookie,
             oauth_state_present: String(Boolean(state)),
-            oauth_code_present: String(Boolean(ctx.query?.code)),
-            oauth_error_present: String(Boolean(ctx.query?.error)),
+            oauth_code_present: String(Boolean(code)),
+            oauth_error_present: String(Boolean(providerError)),
           };
         }),
       }] },
     },
     logger: { log(level, message, ...args: unknown[]) {
       const error = args.find((arg): arg is Error => arg instanceof Error);
-      if (level === "error" && message === "Failed to parse state" && evidence &&
-          error?.message === "State mismatch: State not persisted correctly") {
-        // Preserve the original exception, with one report rather than a second console capture.
-        reportError(error, { operation: "auth.oauth-state", ids: evidence });
-        console.warn("OAuth browser state rejected", evidence);
-        return;
+      if (level === "error" && message === "Failed to parse state" && evidence) {
+        if (error?.message === "State mismatch: State not persisted correctly") {
+          // Preserve the original exception, with one report rather than a second console capture.
+          reportError(error, { operation: "auth.oauth-state", ids: evidence });
+          console.warn("OAuth browser state rejected", evidence);
+          return;
+        }
+        if (error?.message === "State not found in OAuth callback") {
+          if (evidence.oauth_state_present === "false" &&
+              evidence.oauth_code_present === "false" &&
+              evidence.oauth_error_present === "false") {
+            // A bare callback hit carries no OAuth parameters at all (direct navigation, crawler,
+            // or probe). Better Auth still redirects to /login?error=state_not_found and metrics
+            // count it, so warn without raising a server defect.
+            console.warn("OAuth callback missing parameters", evidence);
+            return;
+          }
+          reportError(error, { operation: "auth.oauth-state", ids: evidence });
+          console.warn("OAuth callback missing state", evidence);
+          return;
+        }
       }
       if (level === "error") console.error(message, ...args);
       else if (level === "warn") console.warn(message, ...args);
