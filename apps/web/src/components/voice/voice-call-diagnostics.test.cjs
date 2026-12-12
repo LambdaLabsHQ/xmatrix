@@ -252,18 +252,13 @@ test("sampleVoicePeerStats computes concealment deltas, jitter buffer delay, AEC
 test("collector attaches to peer/audio without AudioContext, tracks lifecycle/barge-in/playback/disconnects, and enforces ring caps", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
 
-  const originalAudioContext = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
-  Object.defineProperty(globalThis, "AudioContext", {
-    configurable: true,
-    value: class ForbiddenAudioContext {
-      constructor() {
-        throw new Error("AudioContext must never be created by voice diagnostics");
-      }
-    },
-  });
+  const previousAudioContext = globalThis.AudioContext;
+  globalThis.AudioContext = function ForbiddenVoiceDiagnosticsAudioContext() {
+    throw new Error("AudioContext must never be created by voice diagnostics");
+  };
   t.after(() => {
-    if (originalAudioContext) Object.defineProperty(globalThis, "AudioContext", originalAudioContext);
-    else delete globalThis.AudioContext;
+    if (previousAudioContext === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = previousAudioContext;
   });
 
   let clock = 1_000_000;

@@ -234,26 +234,22 @@ export type VoiceStatsCollectionLike =
   | Iterable<[string, VoiceStatsRecordLike]>
   | { forEach(cb: (value: VoiceStatsRecordLike, key?: string) => void): void };
 
-export interface VoicePeerConnectionLike {
+export interface VoiceAudioElementLike {
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+export interface VoicePeerConnectionLike extends Partial<VoiceAudioElementLike> {
   connectionState?: string;
   iceConnectionState?: string;
   getStats(): Promise<VoiceStatsCollectionLike>;
-  addEventListener?(type: string, listener: () => void): void;
-  removeEventListener?(type: string, listener: () => void): void;
 }
 
-export interface VoiceAudioTrackLike {
+export interface VoiceAudioTrackLike extends Partial<VoiceAudioElementLike> {
   id?: string;
   contentHint?: string;
   readyState?: string;
   getSettings?: () => Record<string, unknown>;
-  addEventListener?(type: string, listener: () => void): void;
-  removeEventListener?(type: string, listener: () => void): void;
-}
-
-export interface VoiceAudioElementLike {
-  addEventListener(type: string, listener: () => void): void;
-  removeEventListener(type: string, listener: () => void): void;
 }
 
 export interface VoiceCallDiagnosticsOptions {
@@ -1033,10 +1029,13 @@ export function createVoiceCallDiagnostics(
         );
       };
 
-      const onConnectionStateChange = () => {
+      const recordPeerState = (
+        eventKind: "peer_connection_state" | "ice_connection_state",
+        rawState: string | undefined,
+      ) => {
         if (detached || disposed) return;
-        const tag = normalizePeerStateTag(peerConnection.connectionState);
-        pushEvent("peer_connection_state", tag ? { tag } : undefined);
+        const tag = normalizePeerStateTag(rawState);
+        pushEvent(eventKind, tag ? { tag } : undefined);
         if (tag === "disconnected") {
           pushEvent("peer_disconnected", { tag });
         } else if (tag === "failed") {
@@ -1044,16 +1043,10 @@ export function createVoiceCallDiagnostics(
         }
       };
 
-      const onIceConnectionStateChange = () => {
-        if (detached || disposed) return;
-        const tag = normalizePeerStateTag(peerConnection.iceConnectionState);
-        pushEvent("ice_connection_state", tag ? { tag } : undefined);
-        if (tag === "disconnected") {
-          pushEvent("peer_disconnected", { tag });
-        } else if (tag === "failed") {
-          pushEvent("peer_failed", { tag });
-        }
-      };
+      const onConnectionStateChange = () =>
+        recordPeerState("peer_connection_state", peerConnection.connectionState);
+      const onIceConnectionStateChange = () =>
+        recordPeerState("ice_connection_state", peerConnection.iceConnectionState);
 
       const onTrackMute = () => {
         if (!detached && !disposed) pushEvent("mic_track_muted");
