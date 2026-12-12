@@ -457,3 +457,77 @@ test("reportScreenRenderError verifies delivery, falls back on transport/silent 
   assert.equal(reusedRef, "99998888777766665555444433332222");
   assert.equal(fallbackCount, 3);
 });
+
+test("captures first-party script/link resource load errors and SW_ERROR relays through privacy-safe clientErrorReport", async () => {
+  const target = createFakeEventTarget();
+  const swTarget = createFakeEventTarget();
+  const sentry = createFakeSentry({ eventId: "aaaa1111bbbb2222cccc3333dddd4444" });
+  let clock = 100_000;
+  const reporting = createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    release: () => "xmatrix-v4.16.1-beta.500",
+    isSignedInRoute: () => true,
+    isEnabled: () => true,
+    maySendNow: async () => true,
+    now: () => clock,
+    origin: () => "https://xmatrix.sh",
+    isOnline: () => true,
+    target,
+    serviceWorkerTarget: swTarget,
+    scheduleIdle: () => {},
+    loadSentry: async () => sentry.module,
+  });
+
+  reporting.init();
+
+  // First-party script failure before Sentry finishes loading is held and flushed cleanly.
+  target.emit("error", { target: { tagName: "SCRIPT", src: "https://xmatrix.sh/_next/static/chunks/app-1234.js?token=secret" } }, true);
+  // Duplicate within 60s cooldown is throttled; third-party script is ignored.
+  target.emit("error", { target: { tagName: "SCRIPT", src: "https://xmatrix.sh/_next/static/chunks/app-1234.js?token=other" } }, true);
+  target.emit("error", { target: { tagName: "SCRIPT", src: "https://cdn.thirdparty.example/widget.js" } }, true);
+
+  await reporting.ensureBrowserSentry();
+  assert.equal(sentry.state.captured.length, 1);
+  const first = sentry.state.captured[0];
+  assert.equal(first.error.name, "ResourceLoadError");
+  assert.equal(first.error.code, "resource_script_load_failed");
+  assert.equal(first.hint.captureContext.tags.operation, "resource.load");
+  assert.equal(first.hint.captureContext.extra.script, "https://xmatrix.sh/_next/static/chunks/app-1234.js");
+  assert.equal(first.hint.captureContext.extra.resourceTag, "SCRIPT");
+
+  // Service Worker error relay respects beforeSend/clientErrorReport and redacts /app/* paths.
+  const swRef = await reporting.reportServiceWorkerError({
+    kind: "static_asset_fetch_failed",
+    path: "/_next/static/chunks/broken-1234.js?secret=1",
+  });
+  assert.equal(swRef, "aaaa1111bbbb2222cccc3333dddd4444");
+  assert.equal(sentry.state.captured.length, 2);
+  const swCap = sentry.state.captured[1];
+  assert.equal(swCap.error.name, "ServiceWorkerError");
+  assert.equal(swCap.error.code, "static_asset_fetch_failed");
+  const processedSw = await sentry.state.initOptions.beforeSend({
+    event_id: swRef,
+    platform: "javascript",
+    level: "error",
+    tags: { component: "web", ...swCap.hint.captureContext.tags },
+    extra: { ...swCap.hint.captureContext.extra },
+    exception: { values: [{ type: swCap.error.name, value: "should-be-replaced-by-code" }] },
+  }, { originalException: swCap.error });
+  assert.ok(processedSw);
+  assert.equal(processedSw.exception.values[0].type, "ServiceWorkerError");
+  assert.equal(processedSw.exception.values[0].value, "static_asset_fetch_failed");
+  assert.equal(processedSw.tags.operation, "sw.fetch");
+  assert.equal(processedSw.extra.script, "/_next/static/chunks/broken-1234.js");
+
+  // Resource error after Sentry has loaded is captured immediately once cooldown advances.
+  clock += 61_000;
+  target.emit("error", { target: { tagName: "LINK", href: "https://xmatrix.sh/_next/static/css/main-9999.css" } }, true);
+  assert.equal(sentry.state.captured.length, 3);
+  assert.equal(sentry.state.captured[2].error.code, "resource_link_load_failed");
+
+  // SW_ERROR message posted to navigator.serviceWorker is also relayed cleanly.
+  swTarget.emit("message", { data: { type: "SW_ERROR", kind: "shell_navigation_failed", path: "/app" } }, false);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sentry.state.captured.length, 4);
+  assert.equal(sentry.state.captured[3].error.code, "shell_navigation_failed");
+});

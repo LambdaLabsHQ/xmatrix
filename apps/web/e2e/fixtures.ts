@@ -47,14 +47,28 @@ export const test = base.extend<BrowserCapabilities, WorkerFixtures>({
     // with the wrong shape; the real Hub never does. Fail here rather than
     // leave it to the Next dev overlay.
     const undefinedQueries: string[] = [];
+    const swErrors: string[] = [];
     page.on("console", (message) => {
-      if (message.type() === "error" && /Query data cannot be undefined|query resolved to undefined/u.test(message.text())) {
-        undefinedQueries.push(message.text());
+      if (message.type() !== "error") return;
+      const text = message.text();
+      if (/Query data cannot be undefined|query resolved to undefined/u.test(text)) {
+        undefinedQueries.push(text);
       }
+      if (/(?:The FetchEvent for .* resulted in a network error response|Cache\.put\(\) encountered a network error)/u.test(text)) {
+        swErrors.push(text);
+      }
+    });
+    page.context().on("serviceworker", (worker) => {
+      worker.on("console", (message) => {
+        if (message.type() === "error" || message.type() === "assert") {
+          swErrors.push(`${worker.url()}: ${message.text()}`);
+        }
+      });
     });
     await providePage(page);
     await dumpComputedStyles(page, testInfo);
     expect(undefinedQueries, "queries resolved to undefined (fixture shape mismatch)").toEqual([]);
+    expect(swErrors, "unexpected Service Worker FetchEvent / Cache.put error").toEqual([]);
   },
   browser: [
     async ({ playwright }, use) => {

@@ -9,6 +9,7 @@ import {
   isSignedInAppRoute,
   isStaleBuild,
   onErrorEventFacts,
+  redactAppShellLocation,
   rejectionEventFacts,
   screenFailureEventFacts,
 } from "./error-noise";
@@ -35,6 +36,32 @@ export type ScreenErrorBoundaryKind = "route" | "global";
 const MAX_EARLY_ERRORS = 20;
 const MAX_TRACKED_DELIVERIES = 50;
 const DEFAULT_DELIVERY_TIMEOUT_MS = 5_000;
+const RESOURCE_ERROR_COOLDOWN_MS = 60_000;
+const RESOURCE_ERROR_MAX_REPORTS = 5;
+const DIAGNOSTIC_CODE_RE = /^[a-z][a-z0-9_]{1,63}$/u;
+
+function extractFirstPartyResourceFailure(
+  target: EventTarget | null | undefined,
+  origin: string | null,
+): { tag: "SCRIPT" | "LINK"; script: string; code: "resource_script_load_failed" | "resource_link_load_failed" } | null {
+  if (!origin || !target || typeof target !== "object" || !("tagName" in target)) return null;
+  const tag = String((target as { tagName?: unknown }).tagName ?? "").toUpperCase();
+  if (tag !== "SCRIPT" && tag !== "LINK") return null;
+  const raw = tag === "SCRIPT" ? (target as { src?: unknown }).src : (target as { href?: unknown }).href;
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const parsed = new URL(raw, origin);
+    if (parsed.origin !== origin) return null;
+    const script = redactAppShellLocation(`${parsed.origin}${parsed.pathname}`);
+    return {
+      tag,
+      script,
+      code: tag === "SCRIPT" ? "resource_script_load_failed" : "resource_link_load_failed",
+    };
+  } catch {
+    return null;
+  }
+}
 
 function isScreenErrorBoundaryEvent(event: SentryBrowser.Event): boolean {
   if (event.exception?.values?.some((value) => value.mechanism?.type === "react.error_boundary")) {
@@ -79,6 +106,9 @@ export interface BrowserErrorReportingDeps {
   loadSentry?: () => Promise<BrowserSentryModule>;
   reportFallbackDefect?: (error: unknown) => Promise<string | null>;
   now?: () => number;
+  origin?: () => string | null;
+  isOnline?: () => boolean;
+  serviceWorkerTarget?: Pick<EventTarget, "addEventListener"> | null;
   target?: Pick<Window, "addEventListener" | "removeEventListener"> | null;
   scheduleIdle?: (callback: () => void) => void;
   deliveryTimeoutMs?: number;
@@ -102,6 +132,12 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   const reportFallbackDefect = deps.reportFallbackDefect
     ?? ((error: unknown) => reportClientDefectWithReference("Couldn't show this screen", error));
   const now = deps.now ?? Date.now;
+  const currentOrigin = deps.origin ?? (() => (typeof window === "undefined" ? null : window.location.origin));
+  const isOnline = deps.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
+  const serviceWorkerTarget = (): Pick<EventTarget, "addEventListener"> | null =>
+    deps.serviceWorkerTarget !== undefined
+      ? deps.serviceWorkerTarget
+      : (typeof navigator !== "undefined" && "serviceWorker" in navigator ? navigator.serviceWorker : null);
   const eventTarget = (): Pick<Window, "addEventListener" | "removeEventListener"> | null =>
     deps.target !== undefined ? deps.target : (typeof window === "undefined" ? null : window);
   const scheduleIdle = deps.scheduleIdle ?? ((load: () => void) => {
@@ -113,7 +149,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
 
   // Uncaught errors held before reporting loads, plus latest onerror/rejection for GlobalHandlers enrichment (XMATRIX-WEB-17, XMATRIX-WEB-19).
   const onErrorBuffer: {
-    early: { error: unknown; facts: HeldFacts }[];
+    early: { error: unknown; facts: HeldFacts; operation?: string; mechanismType?: string }[];
     latest: { at: number; error: unknown; facts: HeldFacts } | null;
     latestRejection: { at: number; error: unknown; facts: HeldFacts } | null;
   } = { early: [], latest: null, latestRejection: null };
@@ -123,10 +159,15 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   const deliveryTimeoutMs = deps.deliveryTimeoutMs ?? DEFAULT_DELIVERY_TIMEOUT_MS;
   const deliveryOutcomes = new Map<string, DeliveryOutcome>();
   const deliveryWaiters = new Map<string, Set<(outcome: DeliveryOutcome) => void>>();
+  const resourceErrorSentAt = new Map<string, number>();
 
   let earlyHoldInstalled = false;
+  let resourceListenerInstalled = false;
+  let swListenerInstalled = false;
+  let resourceErrorCount = 0;
   let idleScheduled = false;
   let booted = false;
+  let sentryLoaded: BrowserSentryModule | null = null;
   let sentryPromise: Promise<BrowserSentryModule | null> | null = null;
 
   const settleDelivery = (eventId: string, outcome: DeliveryOutcome) => {
@@ -183,13 +224,34 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     });
   };
 
-  const pushEarly = (error: unknown, facts: HeldFacts) => {
+  const pushEarly = (error: unknown, facts: HeldFacts, extra?: { operation?: string; mechanismType?: string }) => {
     if (onErrorBuffer.early.length >= MAX_EARLY_ERRORS) return;
-    onErrorBuffer.early.push({ error, facts });
+    onErrorBuffer.early.push({ error, facts, ...extra });
   };
 
   const holdError = (event: ErrorEvent) => {
     pushEarly(event.error ?? event.message, onErrorEventFacts(event));
+  };
+
+  const onResourceError = (event: Event) => {
+    if (!isSignedInRoute() || !isOnline() || resourceErrorCount >= RESOURCE_ERROR_MAX_REPORTS) return;
+    const failed = extractFirstPartyResourceFailure(event.target, currentOrigin());
+    if (!failed) return;
+    const key = `${failed.tag}|${failed.script}`;
+    const ts = now();
+    if (ts - (resourceErrorSentAt.get(key) ?? 0) < RESOURCE_ERROR_COOLDOWN_MS) return;
+    resourceErrorSentAt.set(key, ts);
+    resourceErrorCount += 1;
+    const err = Object.assign(new Error(), { name: "ResourceLoadError", code: failed.code });
+    const facts: HeldFacts = { script: failed.script, resourceTag: failed.tag, hasError: true, emptyMessage: true, messageLen: 0 };
+    if (sentryLoaded) {
+      sentryLoaded.captureException(err, {
+        mechanism: { type: "resource_load", handled: true },
+        captureContext: { tags: { operation: "resource.load" }, extra: facts },
+      });
+    } else {
+      pushEarly(err, facts, { operation: "resource.load", mechanismType: "resource_load" });
+    }
   };
 
   const holdRejection = (event: PromiseRejectionEvent) => {
@@ -214,10 +276,29 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     };
   };
 
+  const onServiceWorkerMessage = (event: Event) => {
+    const data: unknown = (event as MessageEvent).data;
+    if (!data || typeof data !== "object" || (data as { type?: unknown }).type !== "SW_ERROR") return;
+    const kind = typeof (data as { kind?: unknown }).kind === "string" ? (data as { kind: string }).kind : "sw_fetch_failed";
+    const path = typeof (data as { path?: unknown }).path === "string" ? (data as { path: string }).path : "";
+    void reportServiceWorkerError({ kind, path });
+  };
+
   const installEarlyHold = () => {
-    if (earlyHoldInstalled || sentryPromise) return;
     const target = eventTarget();
     if (!target) return;
+    if (!resourceListenerInstalled) {
+      resourceListenerInstalled = true;
+      target.addEventListener("error", onResourceError, true);
+    }
+    if (!swListenerInstalled) {
+      const sw = serviceWorkerTarget();
+      if (sw) {
+        swListenerInstalled = true;
+        sw.addEventListener("message", onServiceWorkerMessage);
+      }
+    }
+    if (earlyHoldInstalled || sentryPromise) return;
     earlyHoldInstalled = true;
     target.addEventListener("error", holdError);
     target.addEventListener("unhandledrejection", holdRejection);
@@ -295,12 +376,17 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
           const ok = typeof statusCode === "number" && statusCode >= 200 && statusCode < 300;
           settleDelivery(eventId, ok ? "sent" : "failed");
         });
+        sentryLoaded = sentry;
         const target = eventTarget();
         if (target) {
           if (earlyHoldInstalled) {
             target.removeEventListener("error", holdError);
             target.removeEventListener("unhandledrejection", holdRejection);
             earlyHoldInstalled = false;
+          }
+          if (!resourceListenerInstalled) {
+            resourceListenerInstalled = true;
+            target.addEventListener("error", onResourceError, true);
           }
           // Keep observing after init so GlobalHandlers reports get the same extras.
           target.addEventListener("error", rememberOnError, true);
@@ -309,9 +395,13 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
         for (const held of onErrorBuffer.early.splice(0)) {
           // `mechanism` and `extra` are exclusive on this capture call. The location
           // is capture context, which is what a later report shows.
+          const mechanismType = held.mechanismType ?? (held.facts.rejection ? "onunhandledrejection" : "onerror");
           sentry.captureException(held.error, {
-            mechanism: { type: held.facts.rejection ? "onunhandledrejection" : "onerror", handled: false },
-            ...(Object.keys(held.facts).length > 0 ? { captureContext: { extra: held.facts } } : {}),
+            mechanism: { type: mechanismType, handled: Boolean(held.mechanismType) },
+            captureContext: {
+              ...(held.operation ? { tags: { operation: held.operation } } : {}),
+              ...(Object.keys(held.facts).length > 0 ? { extra: held.facts } : {}),
+            },
           });
         }
         return sentry;
@@ -427,10 +517,35 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     return pending;
   };
 
+  /**
+   * Reports a persistent Service Worker fetch/navigation failure relayed from
+   * `/push-sw.js` through the privacy-preserving `clientErrorReport` contract.
+   */
+  const reportServiceWorkerError = async (input: { kind?: string; path?: string }): Promise<string | null> => {
+    if (!dsn || !isSignedInRoute() || !isOnline()) return null;
+    if (!await maySendNow()) return null;
+    const sentry = await ensureBrowserSentry();
+    if (!sentry) return null;
+    const rawKind = typeof input.kind === "string" ? input.kind : "";
+    const code = DIAGNOSTIC_CODE_RE.test(rawKind) ? rawKind : "sw_fetch_failed";
+    const rawPath = typeof input.path === "string" ? input.path.replace(/[?#].*$/su, "").slice(0, 300) : "";
+    const script = rawPath ? redactAppShellLocation(rawPath) : undefined;
+    const err = Object.assign(new Error(), { name: "ServiceWorkerError", code });
+    const eventId = sentry.captureException(err, {
+      mechanism: { type: "service_worker", handled: true },
+      captureContext: {
+        tags: { operation: "sw.fetch" },
+        ...(script ? { extra: { script } } : {}),
+      },
+    });
+    return typeof eventId === "string" && eventId.length > 0 ? eventId : null;
+  };
+
   return {
     init,
     ensureBrowserSentry,
     reportScreenRenderError,
+    reportServiceWorkerError,
   };
 }
 
@@ -438,3 +553,4 @@ const browserErrorReporting = createBrowserErrorReporting();
 
 export const initBrowserErrorReporting = browserErrorReporting.init;
 export const reportScreenRenderError = browserErrorReporting.reportScreenRenderError;
+export const reportServiceWorkerError = browserErrorReporting.reportServiceWorkerError;

@@ -14,7 +14,7 @@ export function registerAppShellServiceWorker(): void {
   if (!window.isSecureContext || extensionEmbedParent() || !("serviceWorker" in navigator)) return;
 
   const register = () => {
-    void navigator.serviceWorker.register(APP_SHELL_SW_PATH, { scope: "/" }).catch(() => undefined);
+    void navigator.serviceWorker.register(APP_SHELL_SW_PATH, { scope: "/", updateViaCache: "none" }).catch(() => undefined);
   };
   const schedule = () => {
     const win = window as Window & {
