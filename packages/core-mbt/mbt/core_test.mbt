@@ -1092,15 +1092,46 @@ test "table_scroll_and_cursor: scroll bounds, caret reveal idempotence, short ce
   assert_eq(@core.table_scroll_wrapper_tabindex(true), -1)
   assert_eq(@core.table_scroll_wrapper_tabindex(false), 0)
 
-  // 4) Short cell classifier: CJK counts 2, ASCII counts 1, trims outer whitespace
+  // 4) Short cell classifier: CJK/Hangul counts 2, ASCII counts 1, trims outer whitespace
   assert_eq(@core.table_cell_char_width(0x41), 1)
   assert_eq(@core.table_cell_char_width(0x4E2D), 2) // '中'
+  assert_eq(@core.table_cell_char_width(0xAC00), 2) // '가' (first Hangul syllable)
+  let hangul_over_14 : FixedArray[Int] = [
+    0xAC00, 0xB098, 0xB2E4, 0xB77C, 0xB9C8, 0xBC14, 0xC0AC, 0x61, // "가나다라마바사a" -> 7*2 + 1 = 15 > 14
+  ]
+  assert_eq(@core.table_cell_is_short_codes(hangul_over_14, 14), false)
   let short_cjk : FixedArray[Int] = [0x20, 0x31, 0x30, 0x2F, 0x32, 0x38, 0x20, 0x4E09, 0x20] // " 10/28 三 " -> 8 <= 14
   assert_eq(@core.table_cell_is_short_codes(short_cjk, 14), true)
+  // Exact inclusive boundary: 7 CJK chars = width 14 == max_width (14) MUST stay short (true).
+  let exact_14_cjk : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, // 7 CJK chars = 14 == 14
+  ]
+  assert_eq(@core.table_cell_is_short_codes(exact_14_cjk, 14), true)
+  assert_eq(@core.table_cell_is_short_codes(exact_14_cjk, 13), false)
   let long_cjk : FixedArray[Int] = [
     0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, // 8 CJK chars = 16 > 14
   ]
   assert_eq(@core.table_cell_is_short_codes(long_cjk, 14), false)
+  // Valid UTF-16 surrogate pair at exact low-surrogate lower bound (0xD83D 0xDC00 = "🐀")
+  // consumes 2 code units and contributes width 1: "一二三四五六a🐀" = 6*2 + 1 + 1 = 14.
+  let surrogate_exact_14 : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x61, 0xD83D, 0xDC00,
+  ]
+  assert_eq(@core.table_cell_is_short_codes(surrogate_exact_14, 13), false)
+  assert_eq(@core.table_cell_is_short_codes(surrogate_exact_14, 14), true)
+  assert_eq(@core.table_cell_is_short_codes(surrogate_exact_14, 15), true)
+  // Leading & trailing U+2000 (EN QUAD) are trimmed while interior U+2000 is preserved as width 1.
+  let en_quad_outer_14 : FixedArray[Int] = [
+    0x2000, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x2000,
+  ]
+  assert_eq(@core.table_cell_is_short_codes(en_quad_outer_14, 13), false)
+  assert_eq(@core.table_cell_is_short_codes(en_quad_outer_14, 14), true)
+  assert_eq(@core.table_cell_is_short_codes(en_quad_outer_14, 15), true)
+  let en_quad_inner_15 : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x2000, 0x4E03,
+  ]
+  assert_eq(@core.table_cell_is_short_codes(en_quad_inner_15, 14), false)
+  assert_eq(@core.table_cell_is_short_codes(en_quad_inner_15, 15), true)
 
   // 5) Local cursor layout parity + horizontal scrollport clipping
   assert_eq(@core.local_cursor_should_show(true, true), true)

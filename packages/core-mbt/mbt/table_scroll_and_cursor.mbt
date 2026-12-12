@@ -185,6 +185,12 @@ pub fn table_scroll_wrapper_tabindex(editable : Bool) -> Int where {
 pub fn table_cell_char_width(code : Int) -> Int where {
   proof_require: code >= 0,
   proof_ensure: res => res == 1 || res == 2,
+  proof_ensure: res => (res == 2) ==
+    (
+      (code >= 0x2E80 && code <= 0x9FFF) ||
+      (code >= 0xAC00 && code <= 0xD7AF) ||
+      (code >= 0xFF00 && code <= 0xFFEF)
+    ),
 } {
   if (code >= 0x2E80 && code <= 0x9FFF) ||
     (code >= 0xAC00 && code <= 0xD7AF) ||
@@ -193,6 +199,69 @@ pub fn table_cell_char_width(code : Int) -> Int where {
   } else {
     1
   }
+}
+
+///|
+/// Bounded wrapper exposing only `1 <= res <= 2` to loop callers so Z3 does not
+/// case-split the 3 character-class ranges inside `table_cell_is_short_codes`.
+fn table_cell_code_width(code : Int) -> Int where {
+  proof_ensure: res => res == 1 || res == 2,
+} {
+  if code >= 0 {
+    table_cell_char_width(code)
+  } else {
+    1
+  }
+}
+
+///|
+priv struct TableCellUnitStep {
+  code_units : Int
+  display_width : Int
+}
+
+///|
+/// Exact UTF-16 unit classification: a valid surrogate pair
+/// (`0xD800..0xDBFF` followed by `0xDC00..0xDFFF` when `has_next`) consumes
+/// exactly 2 code units and contributes display width 1; any other unit
+/// consumes 1 code unit and contributes `table_cell_code_width(code)`.
+fn table_cell_classify_unit(
+  code : Int,
+  next_code : Int,
+  has_next : Bool,
+) -> TableCellUnitStep where {
+  proof_ensure: res => res.code_units == 1 || res.code_units == 2,
+  proof_ensure: res => res.display_width == 1 || res.display_width == 2,
+  proof_ensure: res => (res.code_units == 2) ==
+    (
+      has_next &&
+      code >= 0xD800 &&
+      code <= 0xDBFF &&
+      next_code >= 0xDC00 &&
+      next_code <= 0xDFFF
+    ),
+  proof_ensure: res => res.code_units != 2 || res.display_width == 1,
+} {
+  if has_next &&
+    code >= 0xD800 &&
+    code <= 0xDBFF &&
+    next_code >= 0xDC00 &&
+    next_code <= 0xDFFF {
+    { code_units: 2, display_width: 1 }
+  } else {
+    { code_units: 1, display_width: table_cell_code_width(code) }
+  }
+}
+
+///|
+/// Exact inclusive display-width budget check for one character step:
+/// proves universally that a cell whose trimmed display width equals `max_width`
+/// stays short (`true`), and only strictly exceeding `max_width` overflows (`false`).
+fn table_cell_step_fits(width : Int, char_width : Int, max_width : Int) -> Bool where {
+  proof_require: width >= 0 && char_width >= 1 && char_width <= 2 && max_width >= 0,
+  proof_ensure: res => res == (width + char_width <= max_width),
+} {
+  width + char_width <= max_width
 }
 
 ///|
@@ -231,31 +300,20 @@ pub fn table_cell_is_short_codes(
   }
   for idx = span_start, width = 0; idx < span_end; {
     let c = codes[idx]
-    let step = if c >= 0xD800 &&
-      c <= 0xDBFF &&
-      idx + 1 < span_end &&
-      codes[idx + 1] >= 0xDC00 &&
-      codes[idx + 1] <= 0xDFFF {
-      2
-    } else {
-      1
-    }
-    let w = if step == 2 {
-      1
-    } else if c >= 0 {
-      table_cell_char_width(c)
-    } else {
-      1
-    }
-    let next_width = width + w
-    if next_width > max_width {
+    let has_next = idx + 1 < span_end
+    let next_c = if has_next { codes[idx + 1] } else { 0 }
+    let unit = table_cell_classify_unit(c, next_c, has_next)
+    if !table_cell_step_fits(width, unit.display_width, max_width) {
       break false
     }
-    continue idx + step, next_width
+    continue idx + unit.code_units, width + unit.display_width
   } nobreak {
     true
   } where {
-    proof_invariant: idx >= span_start && idx <= span_end && width >= 0 && width <= max_width,
+    proof_invariant: idx >= span_start &&
+    idx <= span_end &&
+    width >= 0 &&
+    width <= max_width,
     proof_yield: r => if span_start == span_end { r } else { true },
   }
 }
