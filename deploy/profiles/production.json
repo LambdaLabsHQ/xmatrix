@@ -10,6 +10,7 @@
   "hub": {
     "workerName": "xmatrix-hub",
     "origin": "https://xmatrix-hub.xmatrix.sh",
+    "authOrigin": "https://auth.xmatrix.page",
     "placementRegion": "aws:ap-southeast-1",
     "hyperdrive": {
       "RELAY_POSTGRES": {
@@ -22,7 +23,7 @@
     "vars": {
       "CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE": "1",
       "RELAY_POSTGRES_SHARD_1_ID": "shard-1",
-      "AUTH_COOKIE_DOMAIN": ".xmatrix.sh",
+      "AUTH_COOKIE_DOMAIN": ".xmatrix.page",
       "XMATRIX_EMAIL_FROM": "noreply@xmatrix.sh",
       "GITHUB_APP_CLIENT_ID": "Iv23limvMtfVQPAwswdX",
       "PLATFORM_ADMIN_EMAILS": {
@@ -38,14 +39,18 @@
   },
   "web": {
     "workerName": "xmatrix-web",
-    "origin": "https://xmatrix.sh",
-    "siteOrigin": "https://xmatrix.page",
+    "origin": "https://xmatrix.page",
+    "legacyOrigins": [
+      "https://xmatrix.sh"
+    ],
     "workersDev": true,
     "previewUrls": true,
     "beta": {
       "workerName": "xmatrix-web-beta",
-      "origin": "https://beta.xmatrix.sh",
-      "siteOrigin": "https://beta.xmatrix.page",
+      "origin": "https://beta.xmatrix.page",
+      "legacyOrigins": [
+        "https://beta.xmatrix.sh"
+      ],
       "workersDev": false,
       "previewUrls": false
     }
