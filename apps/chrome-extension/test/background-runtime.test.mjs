@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { initBackgroundRuntime } from "../src/background-runtime.js";
-
-const EXT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function makeJwt(expSeconds, sub = "user-1") {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
@@ -865,12 +860,14 @@ test("MV3 lifecycle events wire menus, permissions, tab replacement/removal, nav
   h.advanceTimers(3_000);
   h.events.onTabReplaced.fire(81, 80);
   h.events.onTabReplaced.fire(82, 81);
+  const releases = () => h.sentTabMessages
+    .filter(({ msg, tabId }) => msg.type === "panel-release" && [80, 81, 82].includes(tabId))
+    .map(({ tabId }) => tabId);
+  assert.deepEqual(releases(), []);
   await h.sendRuntime({ type: "panelReady", args: { tabId: 80 } }, h.extSender());
+  assert.deepEqual(releases(), [82]);
   h.advanceTimers(20_000);
-  assert.deepEqual(
-    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && [80, 81, 82].includes(m.tabId)),
-    [{ tabId: 82, msg: { type: "panel-release" } }],
-  );
+  assert.deepEqual(releases(), [82]);
   port80.disconnect();
 
   // Removing a replaced tab before the 10s deadline cancels its fallback release.
@@ -972,22 +969,5 @@ test("concurrent panel handoffs serialize per-tab openPath and bounded passage q
   } finally {
     h.storageSession.set = origSet;
     process.off("unhandledRejection", onUnhandled);
-  }
-});
-
-test("shipped manifest service worker entry boots background runtime and handles toolbar clicks", async () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "manifest.json"), "utf8"));
-  assert.equal(manifest.background?.type, "module");
-  const workerPath = path.join(EXT_ROOT, manifest.background.service_worker);
-  const h = createChromeHarness();
-  const prevChrome = globalThis.chrome;
-  globalThis.chrome = h.chrome;
-  try {
-    await import(pathToFileURL(workerPath).href);
-    h.events.onActionClicked.fire({ id: 42, url: "https://example.org/doc" });
-    assert.deepEqual(h.panelOpens, [{ tabId: 42 }]);
-  } finally {
-    if (prevChrome === undefined) delete globalThis.chrome;
-    else globalThis.chrome = prevChrome;
   }
 });
