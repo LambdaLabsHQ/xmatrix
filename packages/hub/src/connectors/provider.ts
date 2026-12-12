@@ -192,6 +192,8 @@ export interface ConnectorEvent {
   /** What the Web draws in place of `body` (EVENT_CARD_METADATA_KEY); required on every ConnectorEvent so inbound bypasses are unrepresentable. `body` stays what Agents, search and notifications read. */
   card: EventCard;
   url?: string;
+  /** Optional structured payload fields forwarded to Norn `Events` streams. */
+  data?: Record<string, unknown>;
   /**
    * The provider object the event is about, for a provider whose one delivery
    * serves several connections that may each read different things (Linear):

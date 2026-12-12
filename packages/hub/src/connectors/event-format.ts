@@ -87,9 +87,10 @@ export function connectorEvent(input: {
   eventId: string; factKey?: string; factRank?: number; sourceRef: string; feature: string; summary: string;
   provider: string; title: string; url?: string | undefined; details?: (string | undefined)[];
   subject?: ConnectorEvent["subject"];
+  data?: Record<string, unknown>;
   card?: EventCard;
 }): ConnectorEvent {
-  const { eventId, factKey, factRank, sourceRef, feature, summary, url, subject } = input;
+  const { eventId, factKey, factRank, sourceRef, feature, summary, url, subject, data } = input;
   const providerId = sourceRef.split(":")[0] || undefined;
   const card = input.card ?? genericConnectorEventCard({
     ...(providerId ? { providerId } : {}),
@@ -101,7 +102,8 @@ export function connectorEvent(input: {
   });
   return { eventId, ...(factKey ? { factKey } : {}), ...(factRank !== undefined ? { factRank } : {}),
     sourceRef, feature, summary: summary.slice(0, 200),
-    body: eventMessage(input), ...(url ? { url } : {}), ...(subject?.id ? { subject } : {}), card };
+    body: eventMessage(input), ...(url ? { url } : {}), ...(subject?.id ? { subject } : {}),
+    ...(data ? { data } : {}), card };
 }
 
 export function lowerHeader(headers: Headers, name: string): string {

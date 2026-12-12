@@ -133,6 +133,7 @@ const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
   appstoreconnect: [
     "Let an agent take an uploaded build to App Review: create the version, write the listing, attach the build and submit.",
     "Hear in the channel when App Review starts, rejects or approves, or when a build finishes processing.",
+    "Receive TestFlight tester feedback and crash reports in real time, read crash logs, and drive automated fixes.",
     "Read new App Store reviews and publish replies.",
   ],
   bitbucket: [
