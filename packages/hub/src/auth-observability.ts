@@ -77,7 +77,7 @@ export async function logBetterAuthHandlerMetrics(path: string, response: Respon
   // success alone says nothing about whether a sign-in completed. Read only
   // the presence of the error; callback URLs and provider text stay private.
   const location = response.headers.get("location");
-  const callbackRejected = oauthCallback && location !== null
+  const callbackRejected = path.startsWith("/api/auth/callback/") && location !== null
     && new URL(location, "https://auth.invalid").searchParams.has("error");
   await logAuthMetric({
     routeGroup,
