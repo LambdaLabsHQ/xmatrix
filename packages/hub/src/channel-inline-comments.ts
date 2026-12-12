@@ -1,10 +1,18 @@
-import { commentReplyPlacementDecision } from "@xmatrix/core-mbt";
+import {
+  commentCrystallizeTransition,
+  commentReplyPlacementDecision,
+  type CommentCrystallizeDecision,
+  type CommentCrystallizeRejectCode,
+} from "@xmatrix/core-mbt";
 import {
   compareInlineCommentReplyEntries,
   pageBlocks,
   parseInlineCommentBlock,
   sanitizeInlineCommentQuote,
+  type ClassifiedCrystallizeTarget,
+  type CommentAuthorMessageLike,
   type InlineCommentRange,
+  type InlineCommentStatus,
   type ParsedInlineCommentBlock,
 } from "@xmatrix/protocol";
 import { isVisibleDocumentChunk, locateUniqueTextSpan } from "./channel-document-adapter";
@@ -19,6 +27,124 @@ export interface ChannelInlineCommentMessageRow {
   readonly recalledAt?: string | null;
   readonly deletedAt?: string | null;
   readonly metadata?: Record<string, unknown> | null;
+  readonly from?: {
+    readonly kind?: string;
+    readonly label?: string;
+    readonly instanceId?: string;
+  } | null;
+}
+
+export function inlineCommentAuthorLike(
+  row: ChannelInlineCommentMessageRow | null | undefined,
+): CommentAuthorMessageLike {
+  return {
+    ...(row?.from?.kind ? { senderKind: row.from.kind } : {}),
+    ...(row?.from?.instanceId ? { senderInstanceId: row.from.instanceId } : {}),
+    ...(row?.from?.label ? { author: row.from.label } : {}),
+  };
+}
+
+/** Maps Z3-proved `commentCrystallizeTransition` reject codes to fail-closed HTTP responses. */
+export function crystallizeRejectionHttp(code: Exclude<CommentCrystallizeRejectCode, "ok">): {
+  readonly status: 400 | 409;
+  readonly code: Exclude<CommentCrystallizeRejectCode, "ok">;
+  readonly error: string;
+} {
+  switch (code) {
+    case "already_resolving":
+      return { status: 409, code, error: "Comment is already crystallizing (status: resolving)." };
+    case "already_resolved":
+      return { status: 409, code, error: "Comment is already resolved; reopen it before initiating crystallization." };
+    case "self_mode_requires_agent":
+      return { status: 400, code, error: "Target 'self' is only supported for Agent Runs." };
+    case "missing_target_channel":
+      return {
+        status: 400,
+        code,
+        error: "No target Channel found for crystallizing this Page comment; pass channelId or use to:self.",
+      };
+  }
+}
+
+export type CrystallizeExecutionPlan =
+  | {
+      readonly ok: true;
+      readonly decision: CommentCrystallizeDecision;
+      readonly resolverAgentName: string | null;
+      readonly effectiveLaunch: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 409;
+      readonly code: Exclude<CommentCrystallizeRejectCode, "ok">;
+      readonly error: string;
+    };
+
+/**
+ * Evaluates the Z3-proved `commentCrystallizeTransition` gate and computes the
+ * effective resolver mention and `launch` flag shared across Flow comments,
+ * Page comments, and Page discussions.
+ */
+export function evaluateCrystallizePlan(input: {
+  readonly currentStatus: InlineCommentStatus;
+  readonly callerIsAgent: boolean;
+  readonly targetSpec: Extract<ClassifiedCrystallizeTarget, { readonly ok: true }>;
+  readonly peerResolver: string | null;
+  readonly hasTargetChannel: boolean;
+  readonly explicitLaunch?: boolean;
+}): CrystallizeExecutionPlan {
+  const decision = commentCrystallizeTransition({
+    currentStatus: input.currentStatus,
+    callerIsAgent: input.callerIsAgent,
+    mode: input.targetSpec.mode,
+    hasPeerResolver: input.peerResolver !== null,
+    targetIsAutoOrUnaddressed: input.targetSpec.targetIsAutoOrUnaddressed,
+    hasTargetChannel: input.hasTargetChannel,
+  });
+  if (!decision.allowed && decision.rejectCode !== "ok") {
+    return { ok: false, ...crystallizeRejectionHttp(decision.rejectCode) };
+  }
+  const resolverAgentName = input.targetSpec.mode === "explicit_target"
+    ? input.targetSpec.resolverName
+    : decision.selectsPeerResolver
+      ? input.peerResolver
+      : null;
+  return {
+    ok: true,
+    decision,
+    resolverAgentName,
+    effectiveLaunch: Boolean(input.explicitLaunch || decision.needsLaunch),
+  };
+}
+
+/**
+ * Picks the target Channel for dispatching a Page inline comment crystallization request:
+ * explicit `channelId` -> promoted Channel -> caller's current Channel -> open linked discussion
+ * on the same block -> any open linked discussion on the Page -> `null`.
+ */
+export function pickPageCommentCrystallizeChannel(input: {
+  readonly explicitChannelId?: string | null;
+  readonly promotedConversationId?: string | null;
+  readonly callerChannelId?: string | null;
+  readonly blockId?: string | null;
+  readonly pageLinks?: ReadonlyArray<{
+    readonly conversationId: string;
+    readonly blockId?: string | null;
+    readonly resolvedAt?: string | null;
+  }>;
+}): string | null {
+  const direct = input.explicitChannelId?.trim()
+    || input.promotedConversationId?.trim()
+    || input.callerChannelId?.trim();
+  if (direct) return direct;
+  const openLinks = (input.pageLinks ?? []).filter((link) => !link.resolvedAt && link.conversationId.trim().length > 0);
+  if (openLinks.length === 0) return null;
+  const block = input.blockId?.trim();
+  if (block) {
+    const exactBlock = openLinks.find((link) => link.blockId?.trim() === block);
+    if (exactBlock) return exactBlock.conversationId.trim();
+  }
+  return openLinks[0]!.conversationId.trim();
 }
 
 export type InlineCommentPlacement =
