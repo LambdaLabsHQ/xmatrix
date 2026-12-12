@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { initBackgroundRuntime } from "../src/background-runtime.js";
+
+const EXT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function makeJwt(expSeconds, sub = "user-1") {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
@@ -9,20 +14,36 @@ function makeJwt(expSeconds, sub = "user-1") {
   return `${header}.${payload}.sig`;
 }
 
-function createStorageArea(initial = {}) {
+async function waitUntil(predicate, label, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for: ${label}`);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+function createStorageArea(initial = {}, { asyncYield = false } = {}) {
   const data = { ...initial };
   return {
     data,
     async get(keys) {
-      if (keys == null) return { ...data };
-      if (typeof keys === "string") return keys in data ? { [keys]: data[keys] } : {};
-      if (Array.isArray(keys)) {
-        const out = {};
+      let out;
+      if (keys == null) out = { ...data };
+      else if (typeof keys === "string") out = keys in data ? { [keys]: data[keys] } : {};
+      else if (Array.isArray(keys)) {
+        out = {};
         for (const k of keys) if (k in data) out[k] = data[k];
-        return out;
+      } else {
+        out = {};
+        for (const [k, def] of Object.entries(keys)) out[k] = k in data ? data[k] : def;
       }
-      const out = {};
-      for (const [k, def] of Object.entries(keys)) out[k] = k in data ? data[k] : def;
+      if (asyncYield) {
+        const snapshot = structuredClone(out);
+        await new Promise((resolve) => setImmediate(resolve));
+        return snapshot;
+      }
       return out;
     },
     async set(patch) {
@@ -52,6 +73,7 @@ function createChromeHarness({
   tabs: initialTabs = [],
   local = {},
   session = {},
+  asyncStorage = false,
   permissionsGranted = false,
   executeScriptImpl,
   manifestKey = "DEV_KEY",
@@ -86,8 +108,8 @@ function createChromeHarness({
     onPermRemoved: createEvent(),
   };
 
-  const storageLocal = createStorageArea(local);
-  const storageSession = createStorageArea(session);
+  const storageLocal = createStorageArea(local, { asyncYield: asyncStorage });
+  const storageSession = createStorageArea(session, { asyncYield: asyncStorage });
 
   const chrome = {
     runtime: {
@@ -478,14 +500,14 @@ test("session renewal serializes concurrent refreshes, pins account identity, an
   // Device sign-in opens verification tab, polls through 429 + pending -> approved, and stores session.
   const started = await h.sendRuntime({ type: "signIn" }, h.extSender());
   assert.deepEqual(started.response, { ok: true, value: { userCode: "ABCD-1234" } });
-  await new Promise((r) => setTimeout(r, 15));
+  await waitUntil(() => Boolean(h.storageLocal.data.session?.token === renewedToken), "device sign-in session stored");
   const state = await h.sendRuntime({ type: "state" }, h.extSender());
   assert.deepEqual(state.response, { ok: true, value: { signedIn: true, signIn: null } });
 
   // Cancel sign-in clears pending sign-in state and alarm.
   await h.storageSession.set({ signIn: { deviceCode: "d2", userCode: "WXYZ", expiresAt: clock - 1 } });
   h.events.onAlarm.fire({ name: "sign-in" });
-  await new Promise((r) => setTimeout(r, 15));
+  await waitUntil(() => Boolean(h.storageSession.data.signIn?.error), "expired sign-in error recorded");
   assert.match(h.storageSession.data.signIn.error, /expired/i);
   await h.sendRuntime({ type: "cancelSignIn" }, h.extSender());
   assert.equal(h.storageSession.data.signIn, undefined);
@@ -544,8 +566,10 @@ test("single-arbiter xmatrix browse enforces single claim, joined-tab direct rea
 
   // Disconnecting panel port notifies tab `panel-state` open=false.
   port.disconnect();
-  await new Promise((r) => setTimeout(r, 10));
-  assert.ok(h.sentTabMessages.some((m) => m.tabId === 1 && m.msg.type === "panel-state" && m.msg.open === false));
+  await waitUntil(
+    () => h.sentTabMessages.some((m) => m.tabId === 1 && m.msg.type === "panel-state" && m.msg.open === false),
+    "panel-state open=false sent to tab 1",
+  );
 });
 
 test("quick ask handles creation, 403/404 fallbacks for gone channels/spaces, dock handoff, and openPath TTL", async () => {
@@ -612,9 +636,16 @@ test("quick ask handles creation, 403/404 fallbacks for gone channels/spaces, do
   assert.equal(gone.response.code, "conversation_gone");
   assert.equal(h.storageLocal.data["askThread:30"], undefined);
 
-  // askDock encodes validated messageId anchor and respects 60s expiry in takeOpenPath.
+  // askDock encodes validated messageId anchor, delivers once at 59,999ms, and expires at 60,000ms.
   await h.sendRuntime({ type: "askDock", args: { spaceId: "sp-fresh", channelId: "ch-new", messageId: "msg_42" } }, h.extSender(tab));
-  clock += 61_000;
+  clock += 59_999;
+  const justInTime = await h.sendRuntime({ type: "takeOpenPath", args: { tabId: 30 } }, h.extSender());
+  assert.equal(justInTime.response.value?.path, "/app/sp-fresh/channels/ch-new#doc:msg_42");
+  const consumed = await h.sendRuntime({ type: "takeOpenPath", args: { tabId: 30 } }, h.extSender());
+  assert.equal(consumed.response.value, null);
+
+  await h.sendRuntime({ type: "askDock", args: { spaceId: "sp-fresh", channelId: "ch-new", messageId: "msg_42" } }, h.extSender(tab));
+  clock += 60_000;
   const expired = await h.sendRuntime({ type: "takeOpenPath", args: { tabId: 30 } }, h.extSender());
   assert.equal(expired.response.value, null);
 });
@@ -746,58 +777,152 @@ test("MV3 lifecycle events wire menus, permissions, tab replacement/removal, nav
 
   // Install sets up 3 context menus, clears legacy badge, registers selection content script.
   h.events.onInstalled.fire();
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(h.createdMenus.length, 3);
+  await waitUntil(() => h.createdMenus.length === 3 && h.registeredScripts.length === 1, "install menus and content script");
   assert.ok(h.badgeTexts.includes(""));
-  assert.equal(h.registeredScripts.length, 1);
 
   // Revoking host permission unregisters selection content script.
   h.chrome.permissions.setGranted(false);
   h.events.onPermRemoved.fire();
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(h.registeredScripts.length, 0);
+  await waitUntil(() => h.registeredScripts.length === 0, "selection script unregistered");
 
   // Re-granting re-registers selection script and reaches open pages.
   h.chrome.permissions.setGranted(true);
   h.events.onPermAdded.fire();
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(h.registeredScripts.length, 1);
+  await waitUntil(() => h.registeredScripts.length === 1, "selection script re-registered");
 
   // Context menu click on a restricted page falls back to opening the side panel and queuing the passage.
   failScript = true;
   h.events.onMenuClicked.fire({ menuItemId: "ask", selectionText: "Quoted PDF line", pageUrl: webTab.url }, webTab);
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(h.panelOpens.some((p) => p.tabId === 60));
+  await waitUntil(() => h.panelOpens.some((p) => p.tabId === 60) && (h.storageSession.data.passages?.length ?? 0) === 1, "restricted-page panel fallback");
   const passages = await h.sendRuntime({ type: "takePassages" }, h.extSender());
   assert.equal(passages.response.value.length, 1);
   assert.equal(passages.response.value[0].text, "Quoted PDF line");
 
   // Navigation inside a bound tab emits `page-updated`.
   h.events.onTabUpdated.fire(60, { url: "https://example.com/article/2" }, { ...webTab, url: "https://example.com/article/2" });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(h.sentTabMessages.some((m) => m.tabId === 60 && m.msg.type === "page-updated"));
+  await waitUntil(() => h.sentTabMessages.some((m) => m.tabId === 60 && m.msg.type === "page-updated"), "page-updated delivered to tab 60");
 
-  // Tab replacement migrates bound thread & open panel port to the new tab ID.
-  h.connectPort("sidepanel:60");
+  // Tab replacement migrates bound thread & open panel binding (disconnect, stale port, fallback timer, and panelReady).
+  const port60 = h.connectPort("sidepanel:60");
   h.events.onTabReplaced.fire(61, 60);
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(h.storageLocal.data["askThread:60"], undefined);
-  assert.equal(h.storageLocal.data["askThread:61"].channelId, "ch-1");
+  await waitUntil(() => h.storageLocal.data["askThread:60"] === undefined && h.storageLocal.data["askThread:61"]?.channelId === "ch-1", "tab 60 thread migrated to 61");
+  const openAfterReplace = await h.sendRuntime({ type: "askPageState" }, h.contentSender({ ...webTab, id: 61 }));
+  assert.equal(openAfterReplace.response.value.panelOpen, true);
 
-  // panelReady releases inline app for open panel tab.
-  await h.sendRuntime({ type: "panelReady", args: { tabId: 61 } }, h.extSender());
-  assert.ok(h.sentTabMessages.some((m) => m.tabId === 61 && m.msg.type === "panel-release"));
+  // Disconnecting the migrated port closes tab 61's panel state.
+  port60.disconnect();
+  const closedAfterDisconnect = await h.sendRuntime({ type: "askPageState" }, h.contentSender({ ...webTab, id: 61 }));
+  assert.equal(closedAfterDisconnect.response.value.panelOpen, false);
+  await waitUntil(
+    () => h.sentTabMessages.some((m) => m.tabId === 61 && m.msg.type === "panel-state" && m.msg.open === false),
+    "panel-state open=false delivered to tab 61",
+  );
+
+  // Reconnecting a newer port on tab 61 prevents an earlier stale port's disconnect from clearing it.
+  const stalePort = h.connectPort("sidepanel:61");
+  const freshPort = h.connectPort("sidepanel:61");
+  stalePort.disconnect();
+  const stillOpen = await h.sendRuntime({ type: "askPageState" }, h.contentSender({ ...webTab, id: 61 }));
+  assert.equal(stillOpen.response.value.panelOpen, true);
+  freshPort.disconnect();
+
+  // Without panelReady, the 10s fallback release timer targets the replacement tab (71), not the old tab (70).
+  const port70 = h.connectPort("sidepanel:70");
+  const timer70Entry = [...h.timers.entries()].at(-1);
+  h.events.onTabReplaced.fire(71, 70);
+  h.timers.delete(timer70Entry[0]);
+  timer70Entry[1].fn();
+  assert.deepEqual(
+    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && (m.tabId === 70 || m.tabId === 71)),
+    [{ tabId: 71, msg: { type: "panel-release" } }],
+  );
+  port70.disconnect();
+
+  // panelReady with either original or replacement tab ID releases the replacement tab and clears its fallback timer.
+  const port80 = h.connectPort("sidepanel:80");
+  const timer80Id = [...h.timers.keys()].at(-1);
+  h.events.onTabReplaced.fire(81, 80);
+  await h.sendRuntime({ type: "panelReady", args: { tabId: 80 } }, h.extSender());
+  assert.equal(h.timers.has(timer80Id), false);
+  assert.ok(h.sentTabMessages.some((m) => m.tabId === 81 && m.msg.type === "panel-release"));
+  port80.disconnect();
 
   // Closing a tab clears its thread and session keys.
   h.storageSession.data["ask:61"] = { text: "temp" };
   h.events.onTabRemoved.fire(61);
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(h.storageLocal.data["askThread:61"], undefined);
-  assert.equal(h.storageSession.data["ask:61"], undefined);
+  await waitUntil(
+    () => h.storageLocal.data["askThread:61"] === undefined && h.storageSession.data["ask:61"] === undefined,
+    "tab 61 thread and session cleared",
+  );
 
   // Startup clears leftover tab threads from prior browser session.
   h.storageLocal.data["askThread:77"] = { spaceId: "sp-1", channelId: "ch-old" };
   h.events.onStartup.fire();
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(h.storageLocal.data["askThread:77"], undefined);
+  await waitUntil(() => h.storageLocal.data["askThread:77"] === undefined, "startup cleared leftover tab threads");
+});
+
+test("concurrent panel handoffs serialize per-tab openPath and bounded passage queues without loss or duplication", async () => {
+  const clock = Date.now();
+  const h = createChromeHarness({ asyncStorage: true });
+  bootRuntime(h, { now: () => clock });
+  const page = (id) => ({ id, url: "https://example.org/article", title: "Article" });
+
+  // Concurrent takeOpenPath calls on the same tab deliver the pending navigation exactly once.
+  await h.sendRuntime({ type: "askDock", args: { spaceId: "sp", channelId: "ch", messageId: "msg_42" } }, h.extSender(page(51)));
+  const overlapping = await Promise.all([
+    h.sendRuntime({ type: "takeOpenPath", args: { tabId: 51 } }, h.extSender()),
+    h.sendRuntime({ type: "takeOpenPath", args: { tabId: 51 } }, h.extSender()),
+  ]);
+  assert.deepEqual(
+    overlapping.map((r) => r.response.value?.path).filter(Boolean),
+    ["/app/sp/channels/ch#doc:msg_42"],
+  );
+  assert.equal((await h.sendRuntime({ type: "takeOpenPath", args: { tabId: 51 } }, h.extSender())).response.value, null);
+
+  // Overlapping askDock + takeOpenPath never drops the newly queued handoff.
+  await h.sendRuntime({ type: "askDock", args: { spaceId: "sp", channelId: "ch", messageId: "msg_42" } }, h.extSender(page(53)));
+  const [docked, firstTake] = await Promise.all([
+    h.sendRuntime({ type: "askDock", args: { spaceId: "sp", channelId: "ch", messageId: "msg_43" } }, h.extSender(page(53))),
+    h.sendRuntime({ type: "takeOpenPath", args: { tabId: 53 } }, h.extSender()),
+  ]);
+  const secondTake = await h.sendRuntime({ type: "takeOpenPath", args: { tabId: 53 } }, h.extSender());
+  assert.equal(docked.response.ok, true);
+  const paths = [firstTake.response.value?.path, secondTake.response.value?.path].filter(Boolean);
+  assert.deepEqual(paths.filter((p) => p.endsWith("msg_43")), ["/app/sp/channels/ch#doc:msg_43"]);
+
+  // Concurrent queuePassage preserves all items below the 5-item cap and concurrent takePassages drains once.
+  const enqueue = (text) => h.sendRuntime({
+    type: "queuePassage",
+    args: { passage: { title: "A", url: "https://example.org/article", text, target: "new" } },
+  }, h.extSender());
+  const drain = () => h.sendRuntime({ type: "takePassages", args: {} }, h.extSender());
+
+  await Promise.all([enqueue("A"), enqueue("B")]);
+  const pair = await drain();
+  assert.deepEqual(pair.response.value.map((p) => p.text).sort(), ["A", "B"]);
+
+  await enqueue("C");
+  const drained = await Promise.all([drain(), drain()]);
+  assert.deepEqual(drained.flatMap((r) => r.response.value).map((p) => p.text), ["C"]);
+
+  for (const label of ["a", "b", "c", "d", "e", "f"]) await enqueue(label);
+  const capped = await drain();
+  assert.deepEqual(capped.response.value.map((p) => p.text), ["b", "c", "d", "e", "f"]);
+});
+
+test("shipped manifest service worker entry boots background runtime and handles toolbar clicks", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "manifest.json"), "utf8"));
+  assert.equal(manifest.background?.type, "module");
+  const workerPath = path.join(EXT_ROOT, manifest.background.service_worker);
+  const h = createChromeHarness();
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = h.chrome;
+  try {
+    await import(pathToFileURL(workerPath).href);
+    h.events.onActionClicked.fire({ id: 42, url: "https://example.org/doc" });
+    assert.deepEqual(h.panelOpens, [{ tabId: 42 }]);
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
 });

@@ -152,39 +152,62 @@ export function initBackgroundRuntime({
 
   // ---- Passages: picked on a page, waiting for the panel's app to take them.
 
+  /** Per-resource FIFO serializer so concurrent storage read-modify-write operations never interleave. */
+  const storageQueues = new Map();
+  function serializeKey(key, fn) {
+    const prev = storageQueues.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next.finally(() => {
+      if (storageQueues.get(key) === tail) storageQueues.delete(key);
+    });
+    storageQueues.set(key, tail);
+    return next;
+  }
+
+  function setOpenPath(tabId, value) {
+    const key = `openPath:${tabId}`;
+    return serializeKey(key, () => chrome.storage.session.set({ [key]: value }));
+  }
+
+  function clearOpenPath(tabId) {
+    const key = `openPath:${tabId}`;
+    return serializeKey(key, () => chrome.storage.session.remove(key).catch(() => undefined));
+  }
+
   async function queuePassage(passage) {
     if (!passage) return;
-    const { passages = [] } = await chrome.storage.session.get("passages");
-    await chrome.storage.session.set({ passages: [...passages.slice(-4), passage] });
+    return serializeKey("passages", async () => {
+      const { passages = [] } = await chrome.storage.session.get("passages");
+      await chrome.storage.session.set({ passages: [...passages.slice(-4), passage] });
+    });
   }
 
   async function takePassages() {
-    const { passages = [] } = await chrome.storage.session.get("passages");
-    await chrome.storage.session.remove("passages");
-    return passages;
+    return serializeKey("passages", async () => {
+      const { passages = [] } = await chrome.storage.session.get("passages");
+      if (passages.length > 0) await chrome.storage.session.remove("passages");
+      return passages;
+    });
   }
 
   function enablePanel(tabId) {
     return chrome.sidePanel.setOptions({ tabId, path: `src/sidepanel.html?tab=${tabId}`, enabled: true });
   }
 
-  /** Tabs whose side panel page currently holds an open port to this service worker (`tabId -> Port`). */
+  /** Tabs whose side panel page currently holds an open port (`tabId -> { tabId, initialTabId, port, releaseTimer }`). */
   const openPanels = new Map();
-  /** Safety fallback timers to release hidden inline Apps if a panel opens without displaying a channel. */
-  const panelReleaseTimers = new Map();
   /** In-memory index of tabs known to have a bound thread so `tabs.onUpdated` avoids storage reads for unbound tabs. */
   let boundThreadTabs = null;
 
-  function clearPanelReleaseTimer(tabId) {
-    const timer = panelReleaseTimers.get(tabId);
-    if (timer !== undefined) {
-      clearTimeoutFn(timer);
-      panelReleaseTimers.delete(tabId);
+  function clearPanelReleaseTimer(binding) {
+    if (binding?.releaseTimer !== undefined) {
+      clearTimeoutFn(binding.releaseTimer);
+      binding.releaseTimer = undefined;
     }
   }
 
   function releaseTabInlineApp(tabId) {
-    clearPanelReleaseTimer(tabId);
+    clearPanelReleaseTimer(openPanels.get(tabId));
     if (!Number.isInteger(tabId)) return;
     void chrome.tabs.sendMessage(tabId, { type: "panel-release" }).catch(() => undefined);
   }
@@ -217,19 +240,20 @@ export function initBackgroundRuntime({
   chrome.runtime.onConnect.addListener((port) => {
     const match = /^sidepanel:(\d+)$/u.exec(port.name);
     if (!match) return;
-    const tabId = Number(match[1]);
-    openPanels.set(tabId, port);
-    notifyTabPanelState(tabId, true).catch(() => undefined);
-    clearPanelReleaseTimer(tabId);
-    panelReleaseTimers.set(tabId, setTimeoutFn(() => {
-      panelReleaseTimers.delete(tabId);
-      if (openPanels.has(tabId)) releaseTabInlineApp(tabId);
-    }, 10_000));
+    const initialTabId = Number(match[1]);
+    clearPanelReleaseTimer(openPanels.get(initialTabId));
+    const binding = { tabId: initialTabId, initialTabId, port, releaseTimer: undefined };
+    openPanels.set(initialTabId, binding);
+    notifyTabPanelState(initialTabId, true).catch(() => undefined);
+    binding.releaseTimer = setTimeoutFn(() => {
+      binding.releaseTimer = undefined;
+      if (openPanels.get(binding.tabId) === binding) releaseTabInlineApp(binding.tabId);
+    }, 10_000);
     port.onDisconnect.addListener(() => {
-      if (openPanels.get(tabId) === port) {
-        openPanels.delete(tabId);
-        clearPanelReleaseTimer(tabId);
-        notifyTabPanelState(tabId, false).catch(() => undefined);
+      if (openPanels.get(binding.tabId) === binding) {
+        openPanels.delete(binding.tabId);
+        clearPanelReleaseTimer(binding);
+        notifyTabPanelState(binding.tabId, false).catch(() => undefined);
       }
     });
   });
@@ -301,9 +325,9 @@ export function initBackgroundRuntime({
   async function pickApprovalPanelPort(preferredTabId = null) {
     if (openPanels.size === 0) return null;
     const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
-    if (front?.id !== undefined && openPanels.has(front.id)) return openPanels.get(front.id);
-    if (Number.isInteger(preferredTabId) && openPanels.has(preferredTabId)) return openPanels.get(preferredTabId);
-    return openPanels.values().next().value ?? null;
+    if (front?.id !== undefined && openPanels.has(front.id)) return openPanels.get(front.id).port;
+    if (Number.isInteger(preferredTabId) && openPanels.has(preferredTabId)) return openPanels.get(preferredTabId).port;
+    return openPanels.values().next().value?.port ?? null;
   }
 
   async function rememberRecent({ spaceId, channelId, title, href }) {
@@ -453,12 +477,10 @@ export function initBackgroundRuntime({
     await enablePanel(tab.id).catch(() => undefined);
     if (resolvedSpaceId && resolvedChannelId) {
       const hash = cleanMessageId ? `#doc:${cleanMessageId}` : "";
-      await chrome.storage.session.set({
-        [`openPath:${tab.id}`]: {
-          channel: existing?.snapshot ?? null,
-          path: `/app/${encodeURIComponent(resolvedSpaceId)}/channels/${encodeURIComponent(resolvedChannelId)}${hash}`,
-          at: now(),
-        },
+      await setOpenPath(tab.id, {
+        channel: existing?.snapshot ?? null,
+        path: `/app/${encodeURIComponent(resolvedSpaceId)}/channels/${encodeURIComponent(resolvedChannelId)}${hash}`,
+        at: now(),
       });
     }
     return { ok: true };
@@ -496,13 +518,11 @@ export function initBackgroundRuntime({
       });
       boundThreadTabs?.add(tab.id);
       await chrome.storage.local.set({ lastSpace: { id: space.id, name: space.name } });
-      await chrome.storage.session.set({
-        [`openPath:${tab.id}`]: {
-          channel: channel.snapshot ?? null,
-          path: `/app/${encodeURIComponent(space.id)}/channels/${encodeURIComponent(channel.id)}`,
-          at: now(),
-          pending: { clientMessageId, body: text, metadata },
-        },
+      await setOpenPath(tab.id, {
+        channel: channel.snapshot ?? null,
+        path: `/app/${encodeURIComponent(space.id)}/channels/${encodeURIComponent(channel.id)}`,
+        at: now(),
+        pending: { clientMessageId, body: text, metadata },
       });
       void rememberRecent({ spaceId: space.id, channelId: channel.id, title: passage.label, href: passage.href });
     };
@@ -536,7 +556,7 @@ export function initBackgroundRuntime({
           if (error instanceof HubError && [403, 404].includes(error.status)) {
             await clearTabThread(chrome, tab.id);
             boundThreadTabs?.delete(tab.id);
-            await chrome.storage.session.remove(`openPath:${tab.id}`).catch(() => undefined);
+            await clearOpenPath(tab.id);
             throw Object.assign(new Error("That conversation is no longer available."), { code: "conversation_gone" });
           }
           throw error;
@@ -749,7 +769,10 @@ export function initBackgroundRuntime({
       await chrome.storage.local.set({ quickSelectAsked: true });
     },
     panelReady({ tabId }) {
-      if (Number.isInteger(tabId) && openPanels.has(tabId)) releaseTabInlineApp(tabId);
+      if (!Number.isInteger(tabId)) return { ok: true };
+      const binding = openPanels.get(tabId)
+        ?? [...openPanels.values()].find((entry) => entry.initialTabId === tabId);
+      if (binding) releaseTabInlineApp(binding.tabId);
       return { ok: true };
     },
     outboxRegister(args) {
@@ -770,10 +793,13 @@ export function initBackgroundRuntime({
     async takeOpenPath({ tabId }) {
       if (!Number.isInteger(tabId)) return null;
       const key = `openPath:${tabId}`;
-      const { [key]: openPath } = await chrome.storage.session.get(key);
-      if (!openPath || now() - openPath.at >= 60_000) return null;
-      await chrome.storage.session.remove(key);
-      return { path: openPath.path, channel: openPath.channel ?? null, pending: openPath.pending ?? null };
+      return serializeKey(key, async () => {
+        const { [key]: openPath } = await chrome.storage.session.get(key);
+        if (!openPath) return null;
+        await chrome.storage.session.remove(key);
+        if (now() - openPath.at >= 60_000) return null;
+        return { path: openPath.path, channel: openPath.channel ?? null, pending: openPath.pending ?? null };
+      });
     },
     queuePassage: ({ passage }) => queuePassage(pagePassage(passage ?? {})),
     quickSelect: () => chrome.permissions.contains({ origins: WEB_ORIGINS }),
@@ -990,19 +1016,22 @@ export function initBackgroundRuntime({
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
+    clearPanelReleaseTimer(openPanels.get(tabId));
     openPanels.delete(tabId);
-    clearPanelReleaseTimer(tabId);
     boundThreadTabs?.delete(tabId);
     outbox.flushForTab(tabId, { tabRemoved: true }).catch(() => undefined);
     clearTabThread(chrome, tabId).catch(() => undefined);
-    chrome.storage.session.remove([`ask:${tabId}`, `openPath:${tabId}`, `playBucketHint:${tabId}`]).catch(() => undefined);
+    void clearOpenPath(tabId);
+    chrome.storage.session.remove([`ask:${tabId}`, `playBucketHint:${tabId}`]).catch(() => undefined);
   });
 
   chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
-    const existingPort = openPanels.get(removedTabId);
-    if (existingPort) {
+    const existing = openPanels.get(removedTabId);
+    if (existing) {
       openPanels.delete(removedTabId);
-      openPanels.set(addedTabId, existingPort);
+      clearPanelReleaseTimer(openPanels.get(addedTabId));
+      existing.tabId = addedTabId;
+      openPanels.set(addedTabId, existing);
     }
     if (boundThreadTabs?.delete(removedTabId)) boundThreadTabs.add(addedTabId);
     migrateTabThread(chrome, removedTabId, addedTabId).catch(() => undefined);
