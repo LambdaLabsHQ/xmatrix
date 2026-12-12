@@ -182,11 +182,22 @@ function installInterceptor({
 
       /* The log outlives navigations: a spec sets its fixtures up, the helper
          navigates, and only then does the spec assert on what was requested. */
-      let restored: Store["log"] = [];
+      // Keep each append synchronous across navigations, but only serialize
+      // the open page. Rewriting all earlier requests made long runs quadratic.
+      const pageSize = 16;
+      const logKey = (start: number) => `${logStorageKey}:${start}`;
+      const restored: Store["log"] = [];
       try {
-        restored = JSON.parse(sessionStorage.getItem(logStorageKey) || "[]");
+        for (;;) {
+          const value = sessionStorage.getItem(logKey(restored.length));
+          if (!value) break;
+          const entries = JSON.parse(value);
+          if (!Array.isArray(entries) || entries.length > pageSize) break;
+          restored.push(...entries);
+          if (entries.length < pageSize) break;
+        }
       } catch {
-        restored = [];
+        // Keep the readable prefix if storage is unavailable or malformed.
       }
 
       const store: Store = {
@@ -211,7 +222,8 @@ function installInterceptor({
 
       function persistLog() {
         try {
-          sessionStorage.setItem(logStorageKey, JSON.stringify(store.log));
+          const start = Math.floor((store.log.length - 1) / pageSize) * pageSize;
+          sessionStorage.setItem(logKey(start), JSON.stringify(store.log.slice(start)));
         } catch {
           // A full or unavailable sessionStorage must not fail the request.
         }
