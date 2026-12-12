@@ -5,6 +5,10 @@ import {
 } from "@xmatrix/protocol";
 import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import type { DesktopContext } from "@/lib/desktop/bridge";
+import {
+  DESKTOP_BROKEN_UPDATER_DESCRIPTION,
+  desktopUpdaterNeedsManualReinstall,
+} from "@/lib/desktop/updater-recovery";
 import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 
 const LEGACY_HOST_QUERY_PARAM = "xmatrix_legacy_host";
@@ -26,6 +30,7 @@ type WorkspaceMigrationNotice =
       message: string;
       targetVersion?: string;
       legacyHost: string | null;
+      requiresManualReinstall?: boolean;
     }
   | {
       kind: "ios-update";
@@ -237,19 +242,29 @@ export function resolveWorkspaceMigrationNotice(
       && input.latestDesktopVersion
       && compareClientVersions(input.desktopContext.version, input.latestDesktopVersion) === -1,
     );
-    if (input.advisory || (legacyStartHost && (updaterHasUpdate || hasNewerChannelRelease))) {
+    const needsManualReinstall = desktopUpdaterNeedsManualReinstall({
+      version: input.desktopContext?.version,
+      status: input.desktopUpdateStatus,
+      latestVersion: input.latestDesktopVersion,
+    });
+    if (needsManualReinstall || input.advisory || (legacyStartHost && (updaterHasUpdate || hasNewerChannelRelease))) {
       const targetVersion = input.desktopUpdateStatus?.version
         || input.latestDesktopVersion
         || input.advisory?.recommendedVersion;
       const canonical = canonicalHostForLegacyHost(legacyStartHost) ?? "xmatrix.page";
       return {
         kind: "desktop-update",
-        id: `desktop-update:${targetVersion ?? "latest"}`,
+        id: needsManualReinstall
+          ? `desktop-reinstall:${targetVersion ?? "latest"}`
+          : `desktop-update:${targetVersion ?? "latest"}`,
         targetVersion,
         legacyHost: legacyStartHost,
-        message: legacyStartHost
-          ? `This desktop app still opens via ${legacyStartHost}. Update to connect directly to ${canonical}.`
-          : input.advisory!.message,
+        requiresManualReinstall: needsManualReinstall || undefined,
+        message: needsManualReinstall
+          ? DESKTOP_BROKEN_UPDATER_DESCRIPTION
+          : legacyStartHost
+            ? `This desktop app still opens via ${legacyStartHost}. Update to connect directly to ${canonical}.`
+            : input.advisory!.message,
       };
     }
     return null;
