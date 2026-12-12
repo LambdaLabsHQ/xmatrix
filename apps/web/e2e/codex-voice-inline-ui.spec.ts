@@ -78,7 +78,7 @@ async function installFakeVoiceWebRtc(page: import("@playwright/test").Page) {
       onopen: (() => void) | null = null;
       onmessage: ((ev: { data: string }) => void) | null = null;
       onclose: (() => void) | null = null;
-      send(_data: string) {}
+      send() {}
       close() {
         this.readyState = "closed";
         this.onclose?.();
@@ -115,6 +115,10 @@ async function installFakeVoiceWebRtc(page: import("@playwright/test").Page) {
         this.localDescription = desc;
       }
       async setRemoteDescription(desc: { type: string; sdp: string }) {
+        win.__voiceTransportChange = (state: string) => {
+          this.connectionState = state;
+          this.onconnectionstatechange?.();
+        };
         this.remoteDescription = desc;
         setTimeout(() => {
           this.connectionState = "connected";
@@ -334,6 +338,17 @@ test.describe("In-place Codex Voice UI — desktop", () => {
       .toBe(true);
     expect((await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(0);
 
+    const startup = await fixtureRequestBodies(page, "voice-action-post") as Array<{ action: string; initialItems?: unknown }>;
+    expect(startup.find((a) => a.action === "start")?.initialItems).toBeUndefined();
+
+    // A transient transport drop and recovery must not tear down the call.
+    await page.evaluate(() => {
+      const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
+      change("disconnected");
+      change("connected");
+    });
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+
     // Strip follows flat paper design: zero border, zero drop shadow, zero backdrop-blur.
     const stripStyle = await strip.evaluate((el) => {
       const s = getComputedStyle(el);
@@ -423,10 +438,26 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     const activeStrip = page.getByTestId("codex-voice-control");
     await expect(activeStrip).toContainText("Thinking…");
 
+    // Navigation, edits and transcript persistence must not feed unsolicited
+    // viewport or history updates back into the ongoing call.
+    const actions = await fixtureRequestBodies(page, "voice-action-post") as Array<{ action: string; text?: string }>;
+    expect(actions.filter((a) => a.action === "append_speech")).toHaveLength(1);
+    expect(actions.filter((a) => a.action === "append_context").map((a) => a.text).join(" "))
+      .not.toMatch(/View Switched|Live (Channel|Page) Update|xMatrix Viewport|Space Activity/u);
+
     // Clicking the strip reveals the anchored PaperPopover with the Voice channel jump row.
     await activeStrip.getByTestId("codex-voice-button").click();
     const voiceChannelLink = page.getByTestId("codex-voice-popover").getByTestId("codex-voice-channel-link");
     await expect(voiceChannelLink).toContainText("Voice channel · #voice-session");
+    const saving = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Save call diagnostics" }).click();
+    const saved = await saving;
+    expect(saved.suggestedFilename()).toBe("voice-diagnostics.json");
+    const metrics = await (await saved.createReadStream()).toArray();
+    const json = Buffer.concat(metrics).toString("utf8");
+    expect(JSON.parse(json).events.map((e: { kind: string }) => e.kind))
+      .toEqual(expect.arrayContaining(["session_live", "opening_greeting_sent", "delegation_dispatched"]));
+    expect(json).not.toMatch(/Voice UI is now live|Post an update|ch-voice-e2e|machine-studio|语音测试/u);
     await page.keyboard.press("Escape");
 
     // End call directly from the in-place strip.

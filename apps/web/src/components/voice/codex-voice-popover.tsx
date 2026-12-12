@@ -155,6 +155,7 @@ type VoiceStatusFields = Pick<
   | "surfaceLabel"
   | "transcripts"
   | "activeWatches"
+  | "saveVoiceDiagnostics"
   | "voiceChannel"
   | "pendingSend"
   | "sendingPending"
@@ -169,6 +170,7 @@ export function CodexVoiceStatusPopover({
   surfaceLabel,
   transcripts,
   activeWatches,
+  saveVoiceDiagnostics,
   voiceChannel,
   pendingSend,
   sendingPending,
@@ -350,6 +352,17 @@ export function CodexVoiceStatusPopover({
               </div>
             )}
           </div>
+        )}
+
+        {(uiState === "live" || uiState === "muted") && (
+          <button
+            type="button"
+            className={QUIET_BUTTON_CLASS}
+            onClick={saveVoiceDiagnostics}
+            title="Save connection and playback metrics locally. Excludes audio, transcripts and device names."
+          >
+            Save call diagnostics
+          </button>
         )}
 
         {uiState === "error" && (

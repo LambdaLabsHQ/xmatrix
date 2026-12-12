@@ -283,3 +283,21 @@ test("event-driven resource_changed triggers Page diff without periodic polling"
     watcher.dispose();
   }
 });
+
+test("removing a single watch cancels both debounced updates and queued speech", async () => {
+  const { watcher, announcements } = createHarness();
+  try {
+    const watch = await watcher.addWatch({ scope: "space", mode: "event" });
+    emitMessage(watcher, { message: { id: "a", author: "Bob", body: "First" } });
+    watcher.flushPendingUpdates();
+    await new Promise(setImmediate);
+    emitMessage(watcher, { message: { id: "b", author: "Bob", body: "Second" } });
+    watcher.removeWatch(watch.id);
+    watcher.flushPendingUpdates();
+    await new Promise(setImmediate);
+    assert.equal(announcements.length, 1);
+    assert.equal(announcements[0].signal.aborted, true);
+  } finally {
+    watcher.dispose();
+  }
+});
