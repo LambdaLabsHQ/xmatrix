@@ -69,6 +69,9 @@ pub(crate) fn harness_command(program: &Path, args: &[impl AsRef<OsStr>]) -> Com
     if let Some(home) = dirs::home_dir() {
         command.current_dir(home);
     }
+    if let Some(paths) = xmatrix_cli_agent::agent_spawn_path(None) {
+        command.env("PATH", paths);
+    }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     crate::process_tree::configure_tokio_process_tree(&mut command);
@@ -148,8 +151,18 @@ pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<P
     });
     match own_launcher {
         Some(preset) => resolve_launcher(preset),
-        None => which::which(command).ok(),
+        None => resolve_non_launcher_program(command),
     }
+}
+
+fn resolve_non_launcher_program(command: &str) -> Option<PathBuf> {
+    let paths = xmatrix_cli_agent::agent_spawn_path(None);
+    if let (Some(home), Some(paths)) = (dirs::home_dir(), paths.as_deref())
+        && let Ok(found) = which::which_in(command, Some(paths), home)
+    {
+        return Some(found);
+    }
+    which::which(command).ok()
 }
 
 fn resolve_version_launcher(
@@ -936,6 +949,33 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap_err(), expected);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn harness_command_propagates_agent_spawn_path_to_shell_recipes() {
+        let Some(expected_path) = xmatrix_cli_agent::agent_spawn_path(None) else {
+            return;
+        };
+        let expected_entries: Vec<String> = std::env::split_paths(&expected_path)
+            .map(|entry| entry.to_string_lossy().into_owned())
+            .collect();
+        let (program, args) = if cfg!(windows) {
+            (
+                which::which("powershell").unwrap(),
+                vec!["-NoProfile", "-Command", "Write-Output $env:PATH"],
+            )
+        } else {
+            (which::which("sh").unwrap(), vec!["-c", "printf '%s' \"$PATH\""])
+        };
+        let output = harness_command(&program, &args).output().await.unwrap();
+        assert!(output.status.success());
+        let observed = String::from_utf8_lossy(&output.stdout);
+        for entry in expected_entries.iter().take(4) {
+            assert!(
+                observed.contains(entry),
+                "expected PATH entry `{entry}` in `{observed}`"
+            );
         }
     }
 }

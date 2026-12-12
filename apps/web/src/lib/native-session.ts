@@ -131,8 +131,11 @@ export function isTransientHubStatus(status: number): boolean {
  * Trades a refresh token for a new session, or null when the Hub refuses it.
  * Throws TransientNativeSessionRefreshError when the Hub cannot answer now.
  */
-export async function refreshNativeSession(refreshToken: string): Promise<AuthResponse | null> {
-  const response = await postRefreshToken(HUB_ROUTES.refresh, refreshToken).catch((error) => {
+export async function refreshNativeSession(
+  refreshToken: string,
+  signal?: AbortSignal,
+): Promise<AuthResponse | null> {
+  const response = await postRefreshToken(HUB_ROUTES.refresh, refreshToken, signal).catch((error) => {
     console.warn("[auth] native session refresh unreachable", error);
     throw new TransientNativeSessionRefreshError("Native session refresh is temporarily unavailable");
   });
@@ -154,12 +157,13 @@ export async function revokeNativeSession(refreshToken: string): Promise<void> {
     .catch((error) => console.warn("[auth] native session revoke unreachable", error));
 }
 
-function postRefreshToken(route: string, refreshToken: string): Promise<Response> {
+function postRefreshToken(route: string, refreshToken: string, signal?: AbortSignal): Promise<Response> {
   return fetch(withRoute(getXMatrixHubUrl(), route), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ refreshToken }),
     cache: "no-store",
+    ...(signal ? { signal } : {}),
   });
 }
 
