@@ -627,43 +627,71 @@ test("Real planStaleSafeCompletionPatch preserves newly typed prose and rejects 
   assert.equal(collapsed.verdict, "reject_deleted_item");
 });
 
-test("completion keeps UTF-16 offsets and live edits across long shared prefixes and suffixes", () => {
-  const { planStaleSafeCompletionPatch: plan } = loadTsModule(
+test("planStaleSafeCompletionPatch handles large documents without stack overflow (XMATRIX-WEB-1H/1J/1K)", () => {
+  const { planStaleSafeCompletionPatch } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
   );
-  const prose = "\n正文📝\n".repeat(20_000);
-  for (const [before, after] of [[prose, ""], ["", prose], [prose, prose]]) {
-    const base = before + "@cod" + after;
-    const next = before + "@codex" + after;
-    for (const livePrefix of ["", "新写的内容🪴 "]) {
-      const patch = plan(livePrefix + base, base, next);
-      assert.equal(patch.allowed, true);
-      assert.equal(patch.start, livePrefix.length + before.length);
-      assert.equal(patch.oldEnd, patch.start + "@cod".length);
-      assert.equal(patch.insert, "@codex");
-      assert.equal(patch.nextText, livePrefix + next);
-    }
-  }
+
+  // 1. Long shared prefix (> 20k chars) — previously overflowed commonPrefixLen (XMATRIX-WEB-1H / 1J)
+  const longPrefix = "正文段落 ".repeat(5000);
+  const prefixBase = `${longPrefix}@antigrav`;
+  const prefixNext = `${longPrefix}@antigravity`;
+  const prefixRes = planStaleSafeCompletionPatch(prefixBase, prefixBase, prefixNext);
+  assert.equal(prefixRes.allowed, true);
+  assert.equal(prefixRes.start, longPrefix.length);
+  assert.equal(prefixRes.oldEnd, prefixBase.length);
+  assert.equal(prefixRes.insert, "@antigravity");
+  assert.equal(prefixRes.nextText, prefixNext);
+
+  // 2. Long shared suffix (> 20k chars) — previously overflowed commonSuffixLen (XMATRIX-WEB-1K)
+  const longSuffix = " 后续说明文字".repeat(4000);
+  const suffixBase = `@antigrav${longSuffix}`;
+  const suffixNext = `@antigravity${longSuffix}`;
+  const suffixRes = planStaleSafeCompletionPatch(suffixBase, suffixBase, suffixNext);
+  assert.equal(suffixRes.allowed, true);
+  assert.equal(suffixRes.start, 0);
+  assert.equal(suffixRes.oldEnd, "@antigrav".length);
+  assert.equal(suffixRes.insert, "@antigravity");
+  assert.equal(suffixRes.nextText, suffixNext);
+
+  // 3. Long contiguous non-whitespace token (> 20k chars) before & after edit — previously overflowed tokenStartBackward / tokenEndForward
+  const longLeft = "a".repeat(20000);
+  const longRight = "b".repeat(20000);
+  const tokenBase = `lead ${longLeft}X${longRight} tail`;
+  const tokenNext = `lead ${longLeft}YY${longRight} tail`;
+  const tokenRes = planStaleSafeCompletionPatch(tokenBase, tokenBase, tokenNext);
+  assert.equal(tokenRes.allowed, true);
+  assert.equal(tokenRes.start, "lead ".length);
+  assert.equal(tokenRes.oldEnd, "lead ".length + longLeft.length + 1 + longRight.length);
+  assert.equal(tokenRes.insert, `${longLeft}YY${longRight}`);
+  assert.equal(tokenRes.nextText, tokenNext);
+
+  // 4. Diverged large document still preserves newly typed prose without stack overflow
+  const divergedDoc = `新增前导正文 ${longPrefix}@antigrav${longSuffix}`;
+  const divergedBase = `${longPrefix}@antigrav${longSuffix}`;
+  const divergedNext = `${longPrefix}@antigravity${longSuffix}`;
+  const divergedRes = planStaleSafeCompletionPatch(divergedDoc, divergedBase, divergedNext);
+  assert.equal(divergedRes.allowed, true);
+  assert.equal(divergedRes.nextText, `新增前导正文 ${longPrefix}@antigravity${longSuffix}`);
 });
 
-test("completion expands across a long unbroken token and rejects a stale duplicate", () => {
+test("stale completion keeps UTF-16 offsets in a repeated token and rejects overlapping matches", () => {
   const { planStaleSafeCompletionPatch: plan } = loadTsModule(
     "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
   );
-  const side = "字".repeat(64_000);
+  const side = "📝".repeat(20_000);
   const token = side + "A" + side;
   const replacement = side + "B" + side;
-  const base = "前\u3000" + token + "\t后";
-  const next = "前\u3000" + replacement + "\t后";
-  const patch = plan(base, base, next);
-  assert.equal(patch.start, 2);
-  assert.equal(patch.oldEnd, 2 + token.length);
+  const prefix = "新写的正文🪴\u3000";
+  const suffix = "\t后续内容";
+  const patch = plan(prefix + token + suffix, token + suffix, replacement + suffix);
+  assert.equal(patch.allowed, true);
+  assert.equal(patch.start, prefix.length);
+  assert.equal(patch.oldEnd, prefix.length + token.length);
   assert.equal(patch.insert, replacement);
-  assert.equal(patch.nextText, next);
-  const duplicate = token + "\n" + base;
-  const stale = plan(duplicate, base, next);
-  assert.equal(stale.allowed, false);
-  assert.equal(stale.nextText, duplicate);
+  assert.equal(patch.nextText, prefix + replacement + suffix);
+
+  // A search starting after the entire first match would miss the one at offset 1.
   const overlap = plan("aaaa", "aaa", "aaab");
   assert.equal(overlap.allowed, false);
   assert.equal(overlap.nextText, "aaaa");

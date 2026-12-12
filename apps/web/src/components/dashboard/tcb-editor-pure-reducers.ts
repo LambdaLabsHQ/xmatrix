@@ -314,21 +314,59 @@ export interface StaleSafeCompletionPatch {
   readonly nextText: string;
 }
 
-/**
- * Count consecutive matching UTF-16 units from a boundary. Each probe checks
- * half the remaining range, skipping the already matched part. This keeps
- * total work linear and stack depth logarithmic even on very long drafts.
- */
-function matchingLength(
-  limit: number,
-  matches: (from: number, to: number) => boolean,
-  matched = 0,
-): number {
-  if (matched === limit) return matched;
-  const mid = Math.ceil((matched + limit) / 2);
-  return matches(matched, mid)
-    ? matchingLength(limit, matches, mid)
-    : matchingLength(mid - 1, matches, matched);
+function commonPrefixLenRange(a: string, b: string, lo: number, hi: number): number {
+  if (lo >= hi) return lo;
+  const mid = Math.floor((lo + hi + 1) / 2);
+  if (a.slice(lo, mid) === b.slice(lo, mid)) {
+    return commonPrefixLenRange(a, b, mid, hi);
+  }
+  return commonPrefixLenRange(a, b, lo, mid - 1);
+}
+
+function commonPrefixLen(a: string, b: string): number {
+  return commonPrefixLenRange(a, b, 0, Math.min(a.length, b.length));
+}
+
+function commonSuffixLenRange(a: string, b: string, lo: number, hi: number): number {
+  if (lo >= hi) return lo;
+  const mid = Math.floor((lo + hi + 1) / 2);
+  if (a.slice(a.length - mid, a.length - lo) === b.slice(b.length - mid, b.length - lo)) {
+    return commonSuffixLenRange(a, b, mid, hi);
+  }
+  return commonSuffixLenRange(a, b, lo, mid - 1);
+}
+
+function commonSuffixLen(a: string, b: string, prefixLen: number): number {
+  const maxSuffix = Math.max(0, Math.min(a.length - prefixLen, b.length - prefixLen));
+  return commonSuffixLenRange(a, b, 0, maxSuffix);
+}
+
+function tokenStartBackwardRange(text: string, lo: number, hi: number): number {
+  if (lo >= hi) return hi;
+  const mid = Math.floor((lo + hi) / 2);
+  if (!/\s/u.test(text.slice(mid, hi))) {
+    return tokenStartBackwardRange(text, lo, mid);
+  }
+  return tokenStartBackwardRange(text, mid + 1, hi);
+}
+
+function tokenStartBackward(text: string, idx: number): number {
+  if (idx <= 0 || /\s/u.test(text[idx - 1] ?? "")) return idx;
+  return tokenStartBackwardRange(text, 0, Math.min(idx, text.length));
+}
+
+function tokenEndForwardRange(text: string, lo: number, hi: number): number {
+  if (lo >= hi) return lo;
+  const mid = Math.floor((lo + hi + 1) / 2);
+  if (!/\s/u.test(text.slice(lo, mid))) {
+    return tokenEndForwardRange(text, mid, hi);
+  }
+  return tokenEndForwardRange(text, lo, mid - 1);
+}
+
+function tokenEndForward(text: string, idx: number): number {
+  if (idx >= text.length || /\s/u.test(text[idx] ?? "")) return idx;
+  return tokenEndForwardRange(text, Math.max(0, idx), text.length);
 }
 
 /**
@@ -359,17 +397,11 @@ export function planStaleSafeCompletionPatch(
       nextText: currentDoc,
     };
   }
-  const limit = Math.min(baseDraft.length, proposedNext.length);
-  const rawPrefix = matchingLength(limit, (from, to) =>
-    baseDraft.slice(from, to) === proposedNext.slice(from, to));
-  const rawSuffix = matchingLength(limit - rawPrefix, (from, to) =>
-    baseDraft.slice(baseDraft.length - to, baseDraft.length - from)
-      === proposedNext.slice(proposedNext.length - to, proposedNext.length - from));
+  const rawPrefix = commonPrefixLen(baseDraft, proposedNext);
+  const rawSuffix = commonSuffixLen(baseDraft, proposedNext, rawPrefix);
   const rawBaseOldEnd = baseDraft.length - rawSuffix;
-  const tokenStart = rawPrefix - matchingLength(rawPrefix, (from, to) =>
-    !/\s/u.test(baseDraft.slice(rawPrefix - to, rawPrefix - from)));
-  const tokenEnd = rawBaseOldEnd + matchingLength(rawSuffix, (from, to) =>
-    !/\s/u.test(baseDraft.slice(rawBaseOldEnd + from, rawBaseOldEnd + to)));
+  const tokenStart = tokenStartBackward(baseDraft, rawPrefix);
+  const tokenEnd = tokenEndForward(baseDraft, rawBaseOldEnd);
   const nextTokenEnd = proposedNext.length - (baseDraft.length - tokenEnd);
   const triggerToken = baseDraft.slice(tokenStart, tokenEnd);
   const replacement = proposedNext.slice(tokenStart, Math.max(tokenStart, nextTokenEnd));
