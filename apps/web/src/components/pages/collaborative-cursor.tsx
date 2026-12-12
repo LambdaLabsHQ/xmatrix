@@ -186,10 +186,10 @@ export function PageCollaborativeCursor({
   const resolvedAriaLabel = statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined;
   useLayoutEffect(() => {
     if (!portalHost) return;
+    // The registry installs the editing boundary and marker attributes on
+    // the detached widget. Reapplying contenteditable to a live widget can
+    // synchronously recalculate style even when its value is unchanged.
     portalHost.className = rootClassName;
-    portalHost.setAttribute("contenteditable", "false");
-    portalHost.dataset.workingCursorCaret = "true";
-    portalHost.dataset.inlineCaretFlag = "true";
     portalHost.dataset.cursorState = cursorState;
     portalHost.dataset.workingCursorActorKind = actorKind;
     if (resolvedActorKey) portalHost.dataset.cursorActorKey = resolvedActorKey;
