@@ -202,4 +202,49 @@ test("resolveDocumentOpeningAnchor lands on non-tail open Redex or active cursor
     }),
     { index: "LAST", align: "end", useTailOpening: true },
   );
+
+  // 5. Explicit jump target row (Flow row line-2 preview click) paints directly at that row on frame 1,
+  // taking precedence over earlier open redexes / active cursors.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [{ blockId: "b-0", rowIndex: 0, kind: "norn_request", label: "待定" }],
+      activeCursorBlockIds: new Set(["b-1"]),
+      targetRowIndex: 2,
+    }),
+    { index: 2, align: "center", useTailOpening: false },
+  );
+
+  // 6. Explicit jump target on the tail row keeps instant tail opening.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [{ blockId: "b-0", rowIndex: 0, kind: "norn_request", label: "待定" }],
+      targetRowIndex: 3,
+      targetSource: "explicit",
+    }),
+    { index: "LAST", align: "end", useTailOpening: true },
+  );
+
+  // 7. Preview jump target on the tail row yields to a mid-document open Redex,
+  // while still beating a stray earlier working cursor when no Redex is open.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [{ blockId: "b-1", rowIndex: 1, kind: "norn_request", label: "待定" }],
+      targetRowIndex: 3,
+      targetSource: "preview",
+    }),
+    { index: 1, align: "center", useTailOpening: false },
+  );
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [],
+      activeCursorBlockIds: new Set(["b-1"]),
+      targetRowIndex: 3,
+      targetSource: "preview",
+    }),
+    { index: "LAST", align: "end", useTailOpening: true },
+  );
 });
