@@ -98,6 +98,16 @@ export function HumanAvatarPicker({
       await onSelect(prepared.blob, prepared.mimeType);
     } catch {
       onError("Could not update your photo.");
+    } finally {
+      // Clear the local blob once the upload settles so a failed write or a
+      // re-upload with the same hash never masks the real persisted face until reload.
+      if (mountedRef.current) {
+        setPreview((current) => {
+          if (current !== prepared.previewUrl) return current;
+          URL.revokeObjectURL(current);
+          return null;
+        });
+      }
     }
   }
 

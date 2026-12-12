@@ -82,6 +82,27 @@ test("rail avatar opens your own profile page", async ({ page }) => {
   await expect(page.getByLabel("Display name")).toBeVisible();
 });
 
+async function pickAvatarFile(page: Page, width = 800, height = 500) {
+  const dataUrl = await page.evaluate(([w, h]) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("no 2d context");
+    const gradient = context.createLinearGradient(0, 0, w, 0);
+    gradient.addColorStop(0, "#1d4ed8");
+    gradient.addColorStop(1, "#f59e0b");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, w, h);
+    return canvas.toDataURL("image/png");
+  }, [width, height] as const);
+  await page.setInputFiles('input[type="file"]', {
+    name: "photo.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(dataUrl.slice("data:image/png;base64,".length), "base64"),
+  });
+}
+
 /* Slack's crop step: the photo moves under a fixed circle. The person frames
    the square; the automatic centre crop this replaced chose for them. */
 test("picking a photo opens the crop step: drag reframes, save uploads", async ({ page }) => {
@@ -101,24 +122,7 @@ test("picking a photo opens the crop step: drag reframes, save uploads", async (
   await expect(page.getByRole("button", { name: "Change your photo" })).toBeVisible();
 
   // Wide, not square, so off-centre framing is possible and X has slack.
-  const dataUrl = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 800;
-    canvas.height = 500;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("no 2d context");
-    const gradient = context.createLinearGradient(0, 0, 800, 0);
-    gradient.addColorStop(0, "#1d4ed8");
-    gradient.addColorStop(1, "#f59e0b");
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, 800, 500);
-    return canvas.toDataURL("image/png");
-  });
-  await page.setInputFiles('input[type="file"]', {
-    name: "photo.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(dataUrl.slice("data:image/png;base64,".length), "base64"),
-  });
+  await pickAvatarFile(page, 800, 500);
 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Crop your photo" })).toBeVisible();
@@ -143,6 +147,25 @@ test("picking a photo opens the crop step: drag reframes, save uploads", async (
   await expect
     .poll(async () => (await fixtureRequestRecords(page, "me-avatar")).filter((r) => r.method === "POST").length)
     .toBeGreaterThan(0);
+});
+
+test("failed avatar upload clears the optimistic preview and shows an alert without opening Edit profile", async ({ page }) => {
+  await openWorkspace(page);
+  await fixtureJson(page, "me-avatar-fail", "**/api/xmatrix/me/avatar", {
+    code: "avatar_update_failed",
+    message: "Avatar storage unavailable",
+  }, { status: 500 });
+  await page.getByRole("button", { name: "Your profile" }).click();
+  const changePhoto = page.getByRole("button", { name: "Change your photo" });
+  await expect(changePhoto).toBeVisible();
+
+  await pickAvatarFile(page, 256, 256);
+
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(changePhoto.locator('img[src^="blob:"]')).toHaveCount(0);
 });
 
 test("message author opens that member's profile page, and the timeline does not move", async ({ page }) => {
