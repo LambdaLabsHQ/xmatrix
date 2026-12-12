@@ -1573,16 +1573,8 @@ export class PostgresMessageRepository {
     return placement;
   }
 
-  /** Runs `work` in one transaction on the Space's placement. */
-  private async inSpace<T>(requestId: string, operation: string, spaceId: string,
-    work: (transaction: DatabaseTransaction) => Promise<T>,
-    supplied?: PostgresMessagePlacement): Promise<T> {
-    const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
-    return this.database.transaction({ requestId, operation, placement: { spaceId, shardId, placementEpoch } }, work);
-  }
-
   /** Runs `work` in one database-only transaction on the Space's placement, replaying once before COMMIT. */
-  private async retryInSpace<T>(requestId: string, operation: string, spaceId: string,
+  private async inSpace<T>(requestId: string, operation: string, spaceId: string,
     work: (transaction: DatabaseTransaction) => Promise<T>,
     supplied?: PostgresMessagePlacement): Promise<T> {
     const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
@@ -1591,6 +1583,13 @@ export class PostgresMessageRepository {
       { requestId, operation, placement: { spaceId, shardId, placementEpoch } },
       work,
     );
+  }
+
+  /** Alias retained for clarity at mutation call sites; shares pre-COMMIT replay on a fresh session. */
+  private retryInSpace<T>(requestId: string, operation: string, spaceId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+    supplied?: PostgresMessagePlacement): Promise<T> {
+    return this.inSpace(requestId, operation, spaceId, work, supplied);
   }
 
   /**
@@ -1654,13 +1653,7 @@ export class PostgresMessageRepository {
     const senderPrincipal = input.senderPrincipal
       ? { kind: input.senderPrincipal.kind, id: bounded(input.senderPrincipal.id, "senderPrincipal.id") }
       : undefined;
-    const placement = await this.placement(
-      requestId, "message.prepare-append", spaceId, input.placement,
-    );
-    return this.database.transaction({
-      requestId, operation: "message.prepare-append",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
+    return this.retryInSpace(requestId, "message.prepare-append", spaceId, async (transaction) => {
       if (!input.runProof && senderPrincipal &&
           senderPrincipal.kind === principal.kind && senderPrincipal.id === principal.id) {
         const row = (await transaction.query<PreparedAppendContextRow>({
@@ -1756,7 +1749,7 @@ export class PostgresMessageRepository {
           : {}),
         ...(workTarget ? { workTarget } : {}),
       };
-    });
+    }, input.placement);
   }
 
   async reserveAppendSequence(input: {
@@ -1770,13 +1763,7 @@ export class PostgresMessageRepository {
     const { requestId, spaceId, channelId } = channelRequest(input);
     const commandId = bounded(input.commandId, "commandId");
     const observedPostgresHead = nonnegative(input.observedPostgresHead, "observedPostgresHead");
-    const placement = await this.placement(
-      requestId, "message.reserve-sequence", spaceId, input.placement,
-    );
-    return this.database.transaction({
-      requestId, operation: "message.reserve-sequence",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
+    return this.retryInSpace(requestId, "message.reserve-sequence", spaceId, async (transaction) => {
       const existing = (await transaction.query<QueryResultRow & {
         channel_id: string; sequence: string | number; state: "reserved" | "committed";
       }>({
@@ -1865,7 +1852,7 @@ export class PostgresMessageRepository {
         "idempotency_conflict", 409, "Command id was reused",
       );
       return { sequence: Number(raced.sequence), state: raced.state };
-    });
+    }, input.placement);
   }
 
   private async senderIdentityTransaction(
@@ -2650,7 +2637,7 @@ export class PostgresMessageRepository {
     const requestDigest = digest(input.requestDigest, "requestDigest");
     const spaceId = bounded(input.spaceId, "spaceId");
     const placement=await this.placement(requestId,"message.reconcile-append",spaceId);
-    return this.database.transaction({ requestId,operation: "message.reconcile-append",placement: {
+    return retryTransactionBeforeCommit(this.database,{ requestId,operation: "message.reconcile-append",placement: {
       spaceId,shardId: placement.shardId,placementEpoch: placement.placementEpoch } }, async transaction => {
       if (dingtalkEffect) await authorizeDingTalkEffect(transaction,dingtalkEffect.authority,{
         kind: "channel",id: dingtalkEffect.authority.destination.id,channelId: dingtalkEffect.authority.destination.channelId,
@@ -2680,9 +2667,7 @@ export class PostgresMessageRepository {
       "forbidden", 403, "Message receipts require a Human or Agent principal");
     if (principal.kind === "agent" && !input.runProof) throw new MessageAuthorityError(
       "agent_run_forbidden", 403, "An Agent receipt requires its exact active Run", false, "proof_missing");
-    const placement = await this.placement(requestId, "message.http-append-receipt", spaceId);
-    return this.database.transaction({ requestId, operation: "message.http-append-receipt",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, async (tx) => {
+    return this.retryInSpace(requestId, "message.http-append-receipt", spaceId, async (tx) => {
       const effective = await effectiveAppendPrincipal(tx, { spaceId, channelId, principal, runProof: input.runProof },
         "message_active_command_preflight");
       await messageChannelCapability(tx, { spaceId, channelId, principal: effective.principal },

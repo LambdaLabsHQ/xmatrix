@@ -200,6 +200,73 @@ integration("OAuth cookie refusals retain a private, request-local diagnosis in 
   } finally { await f.close(); }
 });
 
+// HUB-G3: bare OAuth callback hits without any parameters warn without firing a
+// server exception; missing state alongside a provider code/error still reports once.
+integration("OAuth callbacks missing all parameters warn without reporting; missing state with code reports once (HUB-G3)", async t => {
+  const f = await fixture();
+  const envelopes = captureErrorReports(t);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  try {
+    for (const provider of ["google", "github"]) {
+      warnings.mock.resetCalls();
+      errors.mock.resetCalls();
+      const bare = await f.call(`/callback/${provider}`);
+      assert.equal(bare.status, 302);
+      assert.equal(bare.headers.get("location"), `${f.env.APP_URL}/login?error=state_not_found`);
+      const logged = await metrics(t, `/api/auth/callback/${provider}`, bare);
+      assert.equal(logged[0].outcome, "error");
+      assert.equal(logged.some(({ routeGroup }) => routeGroup === "session_created"), false);
+      assert.equal(errors.mock.callCount(), 0, `${provider}: bare callback must not console.error`);
+      assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[
+        "OAuth callback missing parameters",
+        {
+          oauth_provider: provider,
+          oauth_state_cookie: "missing",
+          oauth_state_present: "false",
+          oauth_code_present: "false",
+          oauth_error_present: "false",
+        },
+      ]]);
+    }
+    await sendErrorReports();
+    assert.equal(exceptionEvents(envelopes.splice(0)).length, 0, "bare callback hits must not report to Sentry");
+
+    warnings.mock.resetCalls();
+    errors.mock.resetCalls();
+    const withCode = await f.call("/callback/google?code=private-stateless-code");
+    assert.equal(withCode.status, 302);
+    assert.equal(withCode.headers.get("location"), `${f.env.APP_URL}/login?error=state_not_found`);
+    assert.equal(errors.mock.callCount(), 0, "structured report must not duplicate via console.error");
+    assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[
+      "OAuth callback missing state",
+      {
+        oauth_provider: "google",
+        oauth_state_cookie: "missing",
+        oauth_state_present: "false",
+        oauth_code_present: "true",
+        oauth_error_present: "false",
+      },
+    ]]);
+    await sendErrorReports();
+    const events = exceptionEvents(envelopes.splice(0));
+    assert.equal(events.length, 1);
+    assert.equal(events[0].exception.values[0].value, "State not found in OAuth callback");
+    assert.deepEqual(events[0].extra, {
+      oauth_provider: "google",
+      oauth_state_cookie: "missing",
+      oauth_state_present: "false",
+      oauth_code_present: "true",
+      oauth_error_present: "false",
+    });
+    assert.deepEqual(sentryEventMetadata({ context: events[0].extra }), [
+      "OAuth browser state: google · cookie=missing · state=false · code=true · error=false",
+    ]);
+    assert.equal(JSON.stringify(events[0]).includes("private-stateless-code"), false);
+    assert.equal((await f.run("SELECT count(*)::int n FROM control.auth_sessions"))[0].n, 0);
+  } finally { await f.close(); }
+});
+
 integration("GitHub private verified email signs in to one stable account; unverified matching email cannot link", async (t) => {
   const f = await fixture();
   let profile = { id: 1234, login: "github-person", name: "GitHub Person", email: null };
