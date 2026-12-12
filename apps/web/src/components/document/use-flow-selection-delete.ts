@@ -120,7 +120,34 @@ function resolveMarkdownOffsetAtCoords(
     const md = editableMarkdownOf(view.state.doc);
     return clientY < rect.top + rect.height / 2 ? 0 : md.length;
   }
-  const rect = rowEl.getBoundingClientRect();
+  const bodyHost = rowEl.querySelector<HTMLElement>(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? rowEl;
+  const doc = rowEl.ownerDocument as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node | null; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  let hitNode: Node | null = null;
+  let hitOffset = 0;
+  try {
+    if (typeof doc.caretPositionFromPoint === "function") {
+      const pos = doc.caretPositionFromPoint(clientX, clientY);
+      if (pos?.offsetNode) {
+        hitNode = pos.offsetNode;
+        hitOffset = pos.offset;
+      }
+    } else if (typeof doc.caretRangeFromPoint === "function") {
+      const range = doc.caretRangeFromPoint(clientX, clientY);
+      if (range?.startContainer) {
+        hitNode = range.startContainer;
+        hitOffset = range.startOffset;
+      }
+    }
+  } catch {
+    // Fall through to vertical midpoint fallback.
+  }
+  if (hitNode && bodyHost.contains(hitNode)) {
+    return resolveFallbackOffsetInBody(bodyHost, body, hitNode, hitOffset);
+  }
+  const rect = bodyHost.getBoundingClientRect();
   return clientY < rect.top + rect.height / 2 ? 0 : body.length;
 }
 

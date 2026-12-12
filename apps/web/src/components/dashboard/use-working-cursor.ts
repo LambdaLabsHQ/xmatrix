@@ -5,13 +5,10 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import {
   workingPresenceActorKey,
   type LiveBlockDraftInput,
@@ -231,11 +228,11 @@ function measureBlockSide(
   hostRect: DOMRect,
   blockId: string,
   indexByBlockId: ReadonlyMap<string, number>,
-  minVisibleIdx: number,
-  maxVisibleIdx: number,
+  getVisibleRange: () => { minVisibleIdx: number; maxVisibleIdx: number },
   assumeUnloadedAbove = false,
+  preFoundEl?: HTMLElement | null,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
-  const el = findBlockElement(scrollRoot, blockId);
+  const el = preFoundEl !== undefined ? preFoundEl : findBlockElement(scrollRoot, blockId);
   if (el) {
     const rect = el.getBoundingClientRect();
     const bounds = { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
@@ -243,6 +240,7 @@ function measureBlockSide(
     if (bounds.top > hostRect.height) return { side: "below", bounds };
     return { side: "inView", bounds };
   }
+  const { minVisibleIdx, maxVisibleIdx } = getVisibleRange();
   const idx = indexByBlockId.get(blockId);
   if (idx !== undefined && maxVisibleIdx >= 0) {
     if (idx < minVisibleIdx) return { side: "above", bounds: { top: -100, bottom: -50 } };
@@ -269,7 +267,8 @@ function visibleRowIndexRange(
     const idx = indexByBlockId.get(rowId);
     if (idx === undefined) continue;
     const rect = node.getBoundingClientRect();
-    if (rect.bottom >= hostRect.top && rect.top <= hostRect.bottom) {
+    if (rect.top > hostRect.bottom) break;
+    if (rect.bottom >= hostRect.top) {
       if (idx < minVisibleIdx) minVisibleIdx = idx;
       if (idx > maxVisibleIdx) maxVisibleIdx = idx;
     }
@@ -315,7 +314,7 @@ export function useWorkingCursorViewportPartition(
   const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
   const cachedScrollRootRef = useRef<HTMLElement | null>(null);
 
-  useIsomorphicLayoutEffect(() => {
+  useEffect(() => {
     if (cachedScrollRootRef.current !== scrollRoot) {
       cachedScrollRootRef.current = scrollRoot;
       anchorCacheRef.current.clear();
@@ -344,23 +343,34 @@ export function useWorkingCursorViewportPartition(
     }
 
     let rafId: number | null = null;
+    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
     let throttleTimer: ReturnType<typeof setTimeout> | null = null;
     let lastMeasuredAt = 0;
     let portalRetryCount = 0;
     const paddingCache: RowPaddingCache = { width: -1, paddingLeft: 0 };
     const measure = () => {
       rafId = null;
+      postPaintTimer = null;
       lastMeasuredAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
       const actorBounds = new Map<string, BlockVerticalBounds>();
       const seen = new Set<string>();
-      const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
+      // Compute mounted visible row range lazily — only if at least one cursor's
+      // target block is unmounted (virtualized offscreen).
+      let cachedVisibleRange: { minVisibleIdx: number; maxVisibleIdx: number } | null = null;
+      const getVisibleRange = () => {
+        if (cachedVisibleRange === null) {
+          cachedVisibleRange = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
+        }
+        return cachedVisibleRange;
+      };
       const anchorXByActor = new Map<string, number>();
       let needsPortalRetry = false;
 
       for (const record of relevant) {
         if (!record.blockId) continue;
+        const blockEl = findBlockElement(scrollRoot, record.blockId);
         if (!seen.has(record.blockId)) {
           seen.add(record.blockId);
           const assumeUnloadedAbove = hasOlderMessages && record.verb !== "writing";
@@ -369,9 +379,9 @@ export function useWorkingCursorViewportPartition(
             hostRect,
             record.blockId,
             indexByBlockId,
-            minVisibleIdx,
-            maxVisibleIdx,
+            getVisibleRange,
             assumeUnloadedAbove,
+            blockEl,
           );
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
@@ -383,7 +393,7 @@ export function useWorkingCursorViewportPartition(
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
           anchorXByActor.set(actorKey, measuredX);
         } else {
-          if (findBlockElement(scrollRoot, record.blockId) !== null) {
+          if (blockEl !== null) {
             needsPortalRetry = true;
           }
           const cached = anchorCacheRef.current.get(actorKey);
@@ -407,15 +417,22 @@ export function useWorkingCursorViewportPartition(
       setPartition((prev) => (partitionSignature(prev) === partitionSignature(next) ? prev : next));
       if (needsPortalRetry && portalRetryCount < 3) {
         portalRetryCount += 1;
-        enqueueRaf();
+        enqueuePostPaint();
       }
     };
 
-    const enqueueRaf = () => {
-      if (rafId !== null) return;
-      rafId = typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(measure)
-        : (setTimeout(measure, 16) as unknown as number);
+    // Schedule strictly post-paint (`rAF -> setTimeout(0)`) so reading layout
+    // during scroll never forces a synchronous reflow before Blink's natural layout.
+    const enqueuePostPaint = () => {
+      if (rafId !== null || postPaintTimer !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          postPaintTimer = setTimeout(measure, 0);
+        });
+      } else {
+        postPaintTimer = setTimeout(measure, 16);
+      }
     };
     const schedule = () => {
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -425,29 +442,31 @@ export function useWorkingCursorViewportPartition(
           clearTimeout(throttleTimer);
           throttleTimer = null;
         }
-        enqueueRaf();
+        enqueuePostPaint();
         return;
       }
       if (throttleTimer === null) {
         throttleTimer = setTimeout(() => {
           throttleTimer = null;
-          enqueueRaf();
+          enqueuePostPaint();
         }, SCROLL_MEASURE_MIN_INTERVAL_MS - elapsed);
       }
     };
 
     if (typeof requestAnimationFrame === "function") {
-      enqueueRaf();
+      enqueuePostPaint();
     } else {
       measure();
     }
     scrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(enqueueRaf) : null;
+    // ResizeObserver already runs strictly post-layout before paint (0ms cached read).
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(scrollRoot);
     return () => {
       scrollRoot.removeEventListener("scroll", schedule);
       observer?.disconnect();
       if (throttleTimer !== null) clearTimeout(throttleTimer);
+      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
     };
   }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages, blockAliases]);
@@ -506,10 +525,16 @@ export function useRecentOffscreenUpdates(params: {
       if (row.messageId) indexByBlockId.set(row.messageId, i);
     }
     const hostRect = root.getBoundingClientRect();
-    const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(root, hostRect, indexByBlockId);
+    let cachedVisibleRange: { minVisibleIdx: number; maxVisibleIdx: number } | null = null;
+    const getVisibleRange = () => {
+      if (cachedVisibleRange === null) {
+        cachedVisibleRange = visibleRowIndexRange(root, hostRect, indexByBlockId);
+      }
+      return cachedVisibleRange;
+    };
     const next: RecentOffscreenUpdate[] = [];
     for (const [key, pulse] of pulsesRef.current) {
-      const measured = measureBlockSide(root, hostRect, pulse.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+      const measured = measureBlockSide(root, hostRect, pulse.blockId, indexByBlockId, getVisibleRange);
       if (measured.side === "inView") {
         pulsesRef.current.delete(key);
         continue;

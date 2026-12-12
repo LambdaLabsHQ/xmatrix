@@ -1284,7 +1284,7 @@ export function StartupShell({
       {desktopFrameClass === "xmatrix-desktop-windows" && (
         <div className="app-windows-caption-band" aria-hidden="true" />
       )}
-      <div className="app-ambient pointer-events-none fixed inset-0" />
+      <div className="app-ambient pointer-events-none absolute inset-0" />
       {showMobileTabDock && <MobileTabDock activeView={dockView} disabled onChangeView={inert} />}
       {/* Rail and sidebar keep the desktop silhouette so the signed-in
           shell drops in without a layout jump. */}

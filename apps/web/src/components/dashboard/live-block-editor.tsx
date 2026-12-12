@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   channelEditFocusPreventScroll,
   liveInsertAcceptsDraftChange,
@@ -233,6 +233,7 @@ import {
   resolveLiveBlockTaskPlanState,
 } from "./live-block-collaborative-decorations";
 import { registerLiveBlockEditorView } from "./live-block-view-registry";
+import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
 import {
   BlockHistory,
   buildInitialDoc,
@@ -312,6 +313,7 @@ export type LiveBlockCaretTarget =
   | { readonly kind: "coords"; readonly left: number; readonly top: number }
   | { readonly kind: "edge"; readonly edge: "top" | "bottom"; readonly goalX: number }
   | { readonly kind: "offset"; readonly offset: number; readonly anchorViewportTop?: number }
+  | { readonly kind: "range"; readonly start: number; readonly end: number }
   | { readonly kind: "start" }
   | { readonly kind: "end" };
 
@@ -571,6 +573,38 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
  *   or completion is open), on blur, or immediately on `⌘/Ctrl+Enter`.
  */
 export function LiveBlockEditor(props: LiveBlockEditorProps) {
+  const [promoted, setPromoted] = useState<{
+    readonly draftId: string;
+    readonly caret?: LiveBlockCaretTarget;
+  } | null>(null);
+  const promotedForDraft = promoted && promoted.draftId === props.draftId ? promoted : null;
+  if (!promotedForDraft && canUseRestingLiveBlockSurface(props)) {
+    return (
+      <RestingLiveBlockSurface
+        blockId={props.blockId}
+        initialBody={props.initialBody}
+        ariaLabel={props.ariaLabel}
+        className={cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME)}
+        onCommit={props.onCommit}
+        onOpenInternalAppLink={props.onOpenInternalAppLink}
+        onPromote={(caret) => {
+          flushSync(() => {
+            setPromoted({ draftId: props.draftId, caret });
+          });
+        }}
+      />
+    );
+  }
+  return (
+    <LiveBlockEditorActive
+      {...props}
+      initialCaret={promotedForDraft?.caret ?? props.initialCaret}
+      autoFocus={promotedForDraft ? true : props.autoFocus}
+    />
+  );
+}
+
+function LiveBlockEditorActive(props: LiveBlockEditorProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
 

@@ -223,8 +223,35 @@ function followTimelineLayout(
       } else {
         observer.observe(list, { box: "border-box" });
       }
-      mutations = new MutationObserver(onLayout);
+      // Only react when `paddingTop` actually changed (changes to `paddingBottom`
+      // below the viewport never move visible rows). Trigger a one-shot
+      // ResizeObserver probe on `list` so `onLayout()` runs strictly AFTER the
+      // browser's natural frame layout and BEFORE paint (0ms cached geometry,
+      // zero forced reflows, 0px visual jitter).
+      let lastPaddingTop = list.style.paddingTop;
+      let probeArmed = false;
+      const postLayoutProbe = new ResizeObserver(() => {
+        if (!probeArmed) return;
+        probeArmed = false;
+        postLayoutProbe.unobserve(list);
+        onLayout();
+      });
+      const onStyleMutation = () => {
+        const nextPaddingTop = list.style.paddingTop;
+        if (nextPaddingTop === lastPaddingTop) return;
+        lastPaddingTop = nextPaddingTop;
+        if (probeArmed) return;
+        probeArmed = true;
+        postLayoutProbe.observe(list, { box: "border-box" });
+      };
+      mutations = new MutationObserver(onStyleMutation);
       mutations.observe(list, { attributes: true, attributeFilter: ["style"] });
+      const originalDisconnect = mutations.disconnect.bind(mutations);
+      mutations.disconnect = () => {
+        probeArmed = false;
+        postLayoutProbe.disconnect();
+        originalDisconnect();
+      };
     } else {
       observer.observe(root, { box: "border-box" });
       observeTimelineBoxes(root, observer);
@@ -396,12 +423,16 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
     };
 
-    const settleBaseline = (measured?: { readonly viewportDocTop: number }) => {
+    const settleBaseline = (measured?: { readonly viewportDocTop: number; readonly layoutDelta?: number }) => {
       if (!state) return;
       if (measured) {
         state.heldScrollTop = root.scrollTop;
         state.heldViewportDocTop = measured.viewportDocTop;
-        syncBackupBaseline();
+        // During pure scroll (`|layoutDelta| < 0.5`), `scrollTop + backupTop` is
+        // algebraically invariant — skip redundant `backupEl.getBoundingClientRect()`.
+        if (measured.layoutDelta === undefined || Math.abs(measured.layoutDelta) >= 0.5) {
+          syncBackupBaseline();
+        }
         return;
       }
       const content = resolveContent();
@@ -521,6 +552,10 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         scheduleIdleRecapture(now);
         return;
       }
+      // Sub-0.5px scroll deltas are always a no-op (`scroll_plan_reading_scroll_event_x10`).
+      if (!isPrepend && state && Math.abs(root.scrollTop - state.heldScrollTop) < 0.5) {
+        return;
+      }
       const sample = inspectAnchor();
       if (!sample || !state) return;
       if (isPrepend && Math.abs(sample.scrollDelta) >= 0.5) {
@@ -605,8 +640,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       captureCurrent();
     }
 
-    const stopFollowing = followTimelineLayout(root, state?.rowId ?? "", reconcileLayout, "reading");
-    root.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    const stopFollowing = followTimelineLayout(root, state?.rowId ?? "", reconcileLayout, isPrepend ? "full" : "reading");
+    // Attach scroll listener in capture phase on `root.parentElement` (when present) so
+    // `onScroll` runs strictly BEFORE Virtuoso's target-phase scroll listener mutates the
+    // DOM via `flushSync` — keeping `getBoundingClientRect()` a 0ms cached layout read.
+    const scrollListenTarget: HTMLElement = root.parentElement ?? root;
+    scrollListenTarget.addEventListener("scroll", onScroll, { passive: true, capture: true });
     const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointerdown"] as const;
     for (const event of inputEvents) root.addEventListener(event, onUserInput, { passive: true });
     const ownerWindow = root.ownerDocument?.defaultView;
@@ -674,7 +713,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (deadlineTimer !== null) clearTimeout(deadlineTimer);
       gateway.dispose();
       stopFollowing();
-      root.removeEventListener("scroll", onScroll, true);
+      scrollListenTarget.removeEventListener("scroll", onScroll, true);
       for (const event of inputEvents) root.removeEventListener(event, onUserInput);
       ownerWindow?.removeEventListener("pointerup", onPointerRelease);
       ownerWindow?.removeEventListener("pointercancel", onPointerRelease);

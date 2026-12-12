@@ -120,18 +120,49 @@ export function useDocumentOutlineScrollSpy({
     }
 
     let rafId: number | null = null;
-    const scheduleSync = () => {
-      if (rafId !== null) return;
+    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastSyncedAt = 0;
+    const SCROLL_SYNC_MIN_INTERVAL_MS = 48;
+
+    // Schedule strictly post-paint (`rAF -> setTimeout(0)`) so reading heading
+    // geometry during timeline scroll never forces a synchronous layout before
+    // Blink's natural frame layout.
+    const enqueuePostPaint = () => {
+      if (rafId !== null || postPaintTimer !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        syncFromViewport();
+        postPaintTimer = setTimeout(() => {
+          postPaintTimer = null;
+          lastSyncedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+          syncFromViewport();
+        }, 0);
       });
+    };
+
+    const scheduleSync = () => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsed = now - lastSyncedAt;
+      if (elapsed >= SCROLL_SYNC_MIN_INTERVAL_MS) {
+        if (throttleTimer !== null) {
+          clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        enqueuePostPaint();
+        return;
+      }
+      if (throttleTimer === null) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          enqueuePostPaint();
+        }, SCROLL_SYNC_MIN_INTERVAL_MS - elapsed);
+      }
     };
 
     const onUserScrollGesture = () => {
       if (clickHoldRef.current) {
         clickHoldRef.current = null;
-        scheduleSync();
+        enqueuePostPaint();
       }
     };
 
@@ -160,9 +191,10 @@ export function useDocumentOutlineScrollSpy({
       container.addEventListener("touchstart", onUserScrollGesture, { passive: true });
       container.addEventListener("pointerdown", onUserScrollGesture, { passive: true });
       container.addEventListener("keydown", onKeyDown, { passive: true });
-      resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+      // ResizeObserver already runs strictly post-layout before paint (0ms cached read).
+      resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncFromViewport) : null;
       resizeObserver?.observe(container);
-      scheduleSync();
+      enqueuePostPaint();
     };
 
     const initialContainer = getScrollContainerRef.current();
@@ -178,6 +210,8 @@ export function useDocumentOutlineScrollSpy({
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
+      if (throttleTimer !== null) clearTimeout(throttleTimer);
       if (attachRafId !== null) window.cancelAnimationFrame(attachRafId);
       if (boundContainer) {
         boundContainer.removeEventListener("scroll", scheduleSync);

@@ -43,18 +43,38 @@ export function DocumentHeadingOutline({
     : null;
 
   // Keep the active TOC item visible inside the scrollable TOC list without
-  // scrolling any outer document viewport.
+  // scrolling any outer document viewport. Schedule strictly post-paint so
+  // reading geometry during timeline scroll or Flow switch never forces a
+  // synchronous layout before the browser's natural frame layout.
   useEffect(() => {
-    const list = listRef.current;
-    const item = activeId ? itemRefs.current.get(activeId) : null;
-    if (!list || !item) return;
-    const listRect = list.getBoundingClientRect();
-    const itemRect = item.getBoundingClientRect();
-    if (itemRect.top < listRect.top) {
-      list.scrollTop = Math.max(0, list.scrollTop - (listRect.top - itemRect.top + 8));
-    } else if (itemRect.bottom > listRect.bottom) {
-      list.scrollTop += itemRect.bottom - listRect.bottom + 8;
+    if (!activeId) return;
+    let rafId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const sync = () => {
+      timerId = null;
+      const list = listRef.current;
+      const item = itemRefs.current.get(activeId);
+      if (!list || !item) return;
+      const listRect = list.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < listRect.top) {
+        list.scrollTop = Math.max(0, list.scrollTop - (listRect.top - itemRect.top + 8));
+      } else if (itemRect.bottom > listRect.bottom) {
+        list.scrollTop += itemRect.bottom - listRect.bottom + 8;
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        timerId = setTimeout(sync, 0);
+      });
+    } else {
+      sync();
     }
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      if (timerId !== null) clearTimeout(timerId);
+    };
   }, [activeId]);
 
   if (entries.length < MIN_OUTLINE_HEADINGS) return null;
