@@ -48,6 +48,7 @@ import {
   type TaskCardHeaderRefs,
 } from "./task-card-dom";
 import { taskListFoldKey, type DocumentBlockFoldStore } from "./block-fold-store";
+import { attributedQuotePlugin } from "./attributed-quote-dom";
 import { BlockquoteCalloutView, calloutMarkerPlugin } from "./callout-dom";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
@@ -508,6 +509,7 @@ export function buildSharedMarkdownPlugins(options: {
     pasteLink,
     codeHighlight(),
     calloutMarkerPlugin(),
+    attributedQuotePlugin(),
     tableEditing(),
     tableCells(),
     tableHorizontalScrollPlugin(),

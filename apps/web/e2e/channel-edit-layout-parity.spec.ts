@@ -577,6 +577,154 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
     await expect(row.locator('[data-task-card="true"][data-collapsed="true"]')).toBeVisible();
     await assertZeroJumpClick("collapsed-memory-and-task");
   });
+
+  test("renders Chrome extension attributed quotes as one flat warm-paper slip with 0px Read <-> Edit parity and deduplicated browserPage footer", async ({ page }) => {
+    const tweetUrl = "https://x.com/seboliver/status/1912345678901234567";
+    const tweetTitle =
+      "X 上的 Sebastian Oliver：“What if your day streamed into a unified inbox... Chat with work your agents bring, 1 click to complete, tracked across places and tasks. All day, proactively https://t.co/KuGnMX4sFt” / X";
+    const history = [
+      {
+        messageId: "m-chrome-attributed-quote",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: [
+          "> Chat with work your agents bring, 1 click to complete, tracked across places and tasks. All day, proactively",
+          "",
+          `— [${tweetTitle}](${tweetUrl})`,
+          "",
+          "看起来很不错，这是什么产品？",
+        ].join("\n"),
+        metadata: {
+          browserPage: {
+            title: tweetTitle,
+            href: tweetUrl,
+          },
+        },
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "m-chrome-page-only",
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: "整页提问但未划词引用的消息，底部应保留网页来源行。",
+        metadata: {
+          browserPage: {
+            title: "xMatrix Docs",
+            href: "https://docs.example.com/guide",
+          },
+        },
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+    ];
+
+    await openParityChannel(page, history);
+    const quoteRow = page.locator('[id="message:m-chrome-attributed-quote"]');
+    const pageOnlyRow = page.locator('[id="message:m-chrome-page-only"]');
+    await expect(quoteRow).toBeVisible();
+    await expect(pageOnlyRow).toBeVisible();
+    await page.evaluate(() => document.fonts?.ready);
+    await page.waitForTimeout(150);
+
+    // Duplicate browserPage footer is suppressed when the attributed quote already links to the same URL,
+    // while a page-only message without a quote keeps its browserPage footer.
+    await expect(quoteRow.locator(".message-browser-page")).toHaveCount(0);
+    await expect(pageOnlyRow.locator(".message-browser-page")).toHaveCount(1);
+
+    const readSnap = await page.evaluate(() => {
+      const rowEl = document.getElementById("message:m-chrome-attributed-quote")!;
+      const bodyEl = rowEl.querySelector<HTMLElement>('blockquote[data-attributed-quote="body"]')!;
+      const sourceEl = rowEl.querySelector<HTMLElement>('p[data-attributed-quote="source"]')!;
+      const linkEl = sourceEl.querySelector<HTMLAnchorElement>("a")!;
+      const titleEl = sourceEl.querySelector<HTMLElement>("a > span")!;
+      const questionEl = Array.from(rowEl.querySelectorAll<HTMLElement>(".rich-message p")).find((p) =>
+        p.textContent?.includes("看起来很不错"),
+      )!;
+      const bodyCs = getComputedStyle(bodyEl);
+      const sourceCs = getComputedStyle(sourceEl);
+      const linkCs = getComputedStyle(linkEl);
+      const bodyBox = bodyEl.getBoundingClientRect();
+      const sourceBox = sourceEl.getBoundingClientRect();
+      return {
+        rowHeight: rowEl.getBoundingClientRect().height,
+        bodyTop: bodyBox.top,
+        bodyBottom: bodyBox.bottom,
+        bodyHeight: bodyBox.height,
+        bodyBg: bodyCs.backgroundColor,
+        bodyBorderTop: bodyCs.borderTopWidth,
+        bodyShadow: bodyCs.boxShadow,
+        bodyRadiusTopLeft: bodyCs.borderTopLeftRadius,
+        bodyRadiusBottomLeft: bodyCs.borderBottomLeftRadius,
+        sourceTop: sourceBox.top,
+        sourceHeight: sourceBox.height,
+        sourceBg: sourceCs.backgroundColor,
+        sourceBorderTop: sourceCs.borderTopWidth,
+        sourceShadow: sourceCs.boxShadow,
+        sourceRadiusTopLeft: sourceCs.borderTopLeftRadius,
+        sourceRadiusBottomLeft: sourceCs.borderBottomLeftRadius,
+        sourceKind: sourceEl.dataset.attributedQuoteKind,
+        sourceText: sourceEl.textContent ?? "",
+        linkFontSize: linkCs.fontSize,
+        linkUnderline: linkCs.textDecorationLine,
+        titleOverflow: getComputedStyle(titleEl).textOverflow,
+        questionTop: questionEl.getBoundingClientRect().top,
+      };
+    });
+
+    expect(readSnap.sourceKind).toBe("web");
+    expect(Math.abs(readSnap.sourceTop - readSnap.bodyBottom), "quote body and source footer must fuse flush").toBeLessThanOrEqual(1);
+    expect(readSnap.bodyBg).toBe(readSnap.sourceBg);
+    expect(readSnap.bodyBorderTop).toBe("0px");
+    expect(readSnap.sourceBorderTop).toBe("0px");
+    expect(readSnap.bodyShadow).toBe("none");
+    expect(readSnap.sourceShadow).toBe("none");
+    expect(readSnap.bodyRadiusTopLeft).toBe("10px");
+    expect(readSnap.bodyRadiusBottomLeft).toBe("0px");
+    expect(readSnap.sourceRadiusTopLeft).toBe("0px");
+    expect(readSnap.sourceRadiusBottomLeft).toBe("10px");
+    expect(readSnap.sourceHeight, "source caption must stay a compact single line even for long X titles").toBeLessThanOrEqual(42);
+    expect(readSnap.linkFontSize).toBe("12px");
+    expect(readSnap.linkUnderline).not.toContain("underline");
+    expect(readSnap.titleOverflow).toBe("ellipsis");
+    expect(readSnap.sourceText).toContain("x.com");
+    expect(readSnap.sourceText).not.toContain("— ");
+
+    // Click the question paragraph to enter Edit mode and verify 0px layout parity.
+    const questionPara = quoteRow.locator(".rich-message p", { hasText: "看起来很不错" });
+    await questionPara.click({ position: { x: 32, y: 10 } });
+    await expect(quoteRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await page.waitForTimeout(120);
+
+    const editSnap = await page.evaluate(() => {
+      const rowEl = document.getElementById("message:m-chrome-attributed-quote")!;
+      const editor = rowEl.querySelector<HTMLElement>('[data-live-block-editor="edit"]')!;
+      const bodyEl = editor.querySelector<HTMLElement>('blockquote[data-attributed-quote="body"]')!;
+      const sourceEl = editor.querySelector<HTMLElement>('p[data-attributed-quote="source"]')!;
+      const questionEl = Array.from(editor.querySelectorAll<HTMLElement>("p")).find((p) =>
+        p.textContent?.includes("看起来很不错"),
+      )!;
+      const bodyBox = bodyEl.getBoundingClientRect();
+      const sourceBox = sourceEl.getBoundingClientRect();
+      return {
+        rowHeight: rowEl.getBoundingClientRect().height,
+        bodyHeight: bodyBox.height,
+        bodyBottom: bodyBox.bottom,
+        sourceTop: sourceBox.top,
+        sourceHeight: sourceBox.height,
+        questionTop: questionEl.getBoundingClientRect().top,
+      };
+    });
+
+    expect(Math.abs(editSnap.sourceTop - editSnap.bodyBottom), "Edit mode quote + source must stay fused").toBeLessThanOrEqual(1);
+    expect(Math.abs(editSnap.bodyHeight - readSnap.bodyHeight), "Read <-> Edit quote body height parity").toBeLessThanOrEqual(1);
+    expect(Math.abs(editSnap.sourceHeight - readSnap.sourceHeight), "Read <-> Edit source caption height parity").toBeLessThanOrEqual(1);
+    expect(Math.abs(editSnap.questionTop - readSnap.questionTop), "Read <-> Edit question top parity").toBeLessThanOrEqual(1);
+    expect(Math.abs(editSnap.rowHeight - readSnap.rowHeight), "Read <-> Edit row height parity").toBeLessThanOrEqual(1);
+
+    await page.keyboard.press("Escape");
+    await expect(quoteRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+  });
 });
 
 test.describe("Channel read vs edit zero-shift layout parity (mobile viewport)", () => {

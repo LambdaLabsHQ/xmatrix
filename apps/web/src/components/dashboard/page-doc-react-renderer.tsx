@@ -25,7 +25,21 @@ import {
   loneMessageReference,
   parseGitHubFileReference,
 } from "@xmatrix/protocol";
-import { Braces, Check, ChevronDown, Copy, FileCode2, Terminal, WrapText } from "lucide-react";
+import {
+  ArrowUpRight,
+  Braces,
+  Check,
+  ChevronDown,
+  Copy,
+  FileCode2,
+  FileText,
+  Globe,
+  Link2,
+  MessageSquare,
+  Terminal,
+  WrapText,
+} from "lucide-react";
+import { openWebPageLink } from "@/lib/extension-embed";
 import { isShortCell } from "../pages/page-table-cells";
 import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
@@ -77,6 +91,17 @@ import {
 } from "../document/code-block-frame";
 import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
 import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
+import {
+  ATTRIBUTED_QUOTE_BODY_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_ARROW_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_HOST_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_ICON_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS,
+  extractAttributedQuoteFromHastPair,
+  type AttributedQuoteSourceKind,
+} from "../document/attributed-quote-model";
 import { STREAM_CHUNK_CLASS, taskCheckboxClass } from "../document/task-card-classes";
 import type { TaskStepState } from "../document/task-list-model";
 
@@ -93,6 +118,12 @@ export interface PageHastRenderOptions {
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
 const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, source: FileCode2 };
+const ATTRIBUTED_QUOTE_ICONS: Record<AttributedQuoteSourceKind, typeof Globe> = {
+  web: Globe,
+  page: FileText,
+  channel: MessageSquare,
+  link: Link2,
+};
 
 type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";
 
@@ -558,7 +589,95 @@ function renderHastChildren(
   if (children.length === 1) {
     return renderHastNode(children[0]!, 0, options, mentionsActive, inListItem);
   }
-  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive, inListItem));
+  const rendered: ReactNode[] = [];
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    const attributed =
+      index + 1 < children.length
+        ? extractAttributedQuoteFromHastPair(child, children[index + 1], PAGE_DOC_COLLABORATIVE_CURSOR_TAG)
+        : null;
+    if (attributed) {
+      const pNode = children[index + 1]!;
+      const { source, linkNode, trailingCursorNodes } = attributed;
+      const SourceIcon = ATTRIBUTED_QUOTE_ICONS[source.kind];
+      const onOpenInternalAppLink = options.onOpenInternalAppLink;
+      const handleAttributionClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+        if (
+          event.defaultPrevented
+          || event.button !== 0
+          || event.metaKey
+          || event.ctrlKey
+          || event.shiftKey
+          || event.altKey
+        ) {
+          return;
+        }
+        if ((source.kind === "page" || source.kind === "channel") && onOpenInternalAppLink) {
+          if (onOpenInternalAppLink(source.href)) {
+            event.preventDefault();
+          }
+          return;
+        }
+        if (source.kind === "web") {
+          openWebPageLink(event, source.href);
+        }
+      };
+      rendered.push(
+        <Fragment key={index}>
+          <blockquote
+            data-attributed-quote="body"
+            className={ATTRIBUTED_QUOTE_BODY_CLASS}
+          >
+            <NonOperationalMentions>
+              {renderHastChildren(child.children, options, true)}
+            </NonOperationalMentions>
+          </blockquote>
+          <CommentPassage
+            as="p"
+            node={pNode}
+            data-attributed-quote="source"
+            data-attributed-quote-kind={source.kind}
+            className={ATTRIBUTED_QUOTE_SOURCE_CLASS}
+          >
+            <a
+              href={source.href}
+              title={source.tooltip}
+              target="_blank"
+              rel="noreferrer"
+              onClick={handleAttributionClick}
+              className={ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS}
+            >
+              <SourceIcon aria-hidden="true" className={ATTRIBUTED_QUOTE_SOURCE_ICON_CLASS} />
+              <span className={ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS}>
+                {renderHastChildren(linkNode.children, options, false)}
+              </span>
+              {source.kind === "web" ? (
+                <span aria-hidden="true" className={ATTRIBUTED_QUOTE_SOURCE_HOST_CLASS}>
+                  {source.showHost && source.host ? (
+                    <>
+                      <span>·</span>
+                      <span>{source.host}</span>
+                    </>
+                  ) : null}
+                  <ArrowUpRight className={ATTRIBUTED_QUOTE_SOURCE_ARROW_CLASS} />
+                </span>
+              ) : null}
+            </a>
+            {trailingCursorNodes.length > 0
+              ? trailingCursorNodes.map((cursorNode, cursorIdx) =>
+                  renderHastNode(cursorNode, cursorIdx, options, false, inListItem),
+                )
+              : null}
+          </CommentPassage>
+          <FlowParagraphInlineEmbeds node={pNode} />
+        </Fragment>,
+      );
+      index += 1;
+      continue;
+    }
+    rendered.push(renderHastNode(child, index, options, mentionsActive, inListItem));
+  }
+  return rendered;
 }
 
 function renderHastNode(

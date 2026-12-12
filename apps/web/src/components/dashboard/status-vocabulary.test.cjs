@@ -490,4 +490,15 @@ test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderl
     assert.doesNotMatch(line, /\[border:1px_solid_/u, "MarkdownCodeBlock must stay borderless warm paper");
     assert.doesNotMatch(line, /\[box-shadow:0_1px_/u, "MarkdownCodeBlock must stay shadowless warm paper");
   }
+
+  const attributedQuoteFile = tree.files(/attributed-quote-model\.ts$/);
+  assert.equal(attributedQuoteFile.length, 1, "expected attributed-quote-model.ts");
+  const attributedQuoteSrc = strippedOfComments(tree.read(attributedQuoteFile[0]));
+  assert.match(attributedQuoteSrc, /rounded-t-\[10px\]!/u, "Attributed quote body must use 10px warm-paper slip top corners");
+  assert.match(attributedQuoteSrc, /rounded-b-\[10px\]!/u, "Attributed quote source footer must use 10px warm-paper slip bottom corners");
+  assert.match(attributedQuoteSrc, /border-0!/u, "Attributed quote slip must remain borderless");
+  assert.match(attributedQuoteSrc, /shadow-none!/u, "Attributed quote slip must remain shadowless");
+  assert.doesNotMatch(attributedQuoteSrc, /inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "Attributed quote slip must never draw a left vertical highlight rail");
+  assert.doesNotMatch(attributedQuoteSrc, /inset_0_1px_0/u, "Attributed quote slip must use inset before: hairline rather than box-shadow divider");
+  assert.doesNotMatch(attributedQuoteSrc, /\bdark:/u, "Attributed quote slip must stay single-theme Wood light");
 });

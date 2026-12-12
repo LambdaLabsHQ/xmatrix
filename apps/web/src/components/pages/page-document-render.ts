@@ -7,6 +7,19 @@ import {
   summarizeTaskItems,
 } from "@/components/document/task-list-model";
 import {
+  ATTRIBUTED_QUOTE_BODY_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS,
+  classifyAttributedQuoteSource,
+  isSafeAttributionHref,
+  matchAttributionPrefix,
+} from "@/components/document/attributed-quote-model";
+import {
+  createAttributedQuoteIconDom,
+  createAttributedQuoteSuffixDom,
+} from "@/components/document/attributed-quote-dom";
+import {
   CALLOUT_CARD_BASE_CLASS,
   CALLOUT_CARD_TONE_CLASS,
   CALLOUT_HEADER_BASE_CLASS,
@@ -120,6 +133,57 @@ function decorateStaticCallouts(target: HTMLElement): void {
   }
 }
 
+function decorateStaticAttributedQuotes(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const bq of Array.from(target.querySelectorAll("blockquote"))) {
+    const next = bq.nextElementSibling;
+    if (!next || next.tagName !== "P") continue;
+    const nodes = Array.from(next.childNodes);
+    if (nodes.length < 2) continue;
+    const first = nodes[0];
+    const second = nodes[1];
+    if (!first || first.nodeType !== 3 || matchAttributionPrefix(first.textContent ?? "") === null) continue;
+    if (!second || !(second instanceof HTMLAnchorElement)) continue;
+    const href = second.getAttribute("href") ?? "";
+    if (!isSafeAttributionHref(href)) continue;
+    let extraContent = false;
+    for (let i = 2; i < nodes.length; i += 1) {
+      const tail = nodes[i]!;
+      if (tail.nodeType === 3 && !(tail.textContent ?? "").trim()) continue;
+      extraContent = true;
+      break;
+    }
+    if (extraContent) continue;
+    const label = (second.textContent ?? "").replace(/\s+/gu, " ").trim();
+    if (!label) continue;
+
+    const source = classifyAttributedQuoteSource(href, label);
+    bq.dataset.attributedQuote = "body";
+    bq.className = bq.className ? `${bq.className} ${ATTRIBUTED_QUOTE_BODY_CLASS}` : ATTRIBUTED_QUOTE_BODY_CLASS;
+    (next as HTMLElement).dataset.attributedQuote = "source";
+    (next as HTMLElement).dataset.attributedQuoteKind = source.kind;
+    next.className = ATTRIBUTED_QUOTE_SOURCE_CLASS;
+
+    const anchor = doc.createElement("a");
+    anchor.href = source.href;
+    anchor.title = source.tooltip;
+    anchor.target = "_blank";
+    anchor.rel = "noreferrer";
+    anchor.className = ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS;
+    anchor.append(createAttributedQuoteIconDom(doc, source.kind));
+
+    const titleSpan = doc.createElement("span");
+    titleSpan.className = ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS;
+    while (second.firstChild) titleSpan.append(second.firstChild);
+    anchor.append(titleSpan);
+
+    const suffix = createAttributedQuoteSuffixDom(doc, source);
+    if (suffix) anchor.append(suffix);
+
+    next.replaceChildren(anchor);
+  }
+}
+
 /** Draws a document into `target`, each of its top-level blocks one child, as the editor draws a page. */
 function draw(
   doc: DocNode,
@@ -150,6 +214,7 @@ function draw(
   if (!options?.compactTasks) {
     decorateStaticTaskLists(target);
     decorateStaticCallouts(target);
+    decorateStaticAttributedQuotes(target);
   }
   markShortCells(target);
   if (options?.deferCodeHighlight && typeof requestAnimationFrame === "function") {
