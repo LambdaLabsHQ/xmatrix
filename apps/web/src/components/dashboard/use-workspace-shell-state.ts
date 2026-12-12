@@ -1444,7 +1444,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setChannelReadCountsBaselineReady(false);
     setChannelReadCounts(readChannelReadCounts(authenticatedUserId));
     setChannelMentionClearedAt(readChannelMentionClearedAt(authenticatedUserId));
-  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
+  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setChannelReadCounts, setEvents]);
 
   /* A deleted Channel leaves every place that still holds it: the list, its
      history, and the address. An address left naming it kept the reader on a
@@ -1733,6 +1733,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannels,
     authenticatedUserId,
     setChannels,
+    setChannelReadCounts,
     setEvents,
     eventsQuery.data,
     mobileListFixture,
