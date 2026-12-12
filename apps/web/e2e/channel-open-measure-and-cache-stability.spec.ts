@@ -2,17 +2,9 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { paintedRowMoves, paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
-  E2E_CHANNEL,
-  E2E_DESKTOP_CONTEXT,
-  E2E_NOW,
-  E2E_SPACE,
-  E2E_USER_SENDER,
-  conversationOpened,
-  fixtureJson,
-  fixtureRule,
-  installWorkspaceStubs,
-  releaseFixture,
-  routeHumanSocket,
+  conversationOpened, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE,
+  E2E_USER_SENDER, fixtureJson, fixtureRule, installWorkspaceStubs,
+  releaseFixture, routeHumanSocket,
 } from "./workspace-fixtures";
 
 type StabilityFrame = {
