@@ -72,6 +72,7 @@ function timeline({ userAgent = DESKTOP } = {}) {
   let contentTop = 100;
   let rootTop = 0;
   const observers = [];
+  const frames = new Set();
   const microtasks = [];
   const flushInput = () => { while (microtasks.length) microtasks.shift()(); };
   class LayoutObserver {
@@ -121,6 +122,8 @@ function timeline({ userAgent = DESKTOP } = {}) {
     performance: { now: clock.now },
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
+    requestAnimationFrame: (callback) => { frames.add(callback); return callback; },
+    cancelAnimationFrame: (callback) => frames.delete(callback),
     queueMicrotask: (callback) => microtasks.push(callback),
     MutationObserver: LayoutObserver,
     ResizeObserver: LayoutObserver,
@@ -151,9 +154,14 @@ function timeline({ userAgent = DESKTOP } = {}) {
     compensate(delta) { contentTop += delta; root.scrollTop += delta; },
     textTop: () => content.getBoundingClientRect().top - rootTop,
     scrollTop: () => root.scrollTop,
+    paint() {
+      // Nested callbacks belong to the next frame, even if queued during this paint.
+      const ready = [...frames];
+      for (const frame of ready) if (frames.delete(frame)) frame(clock.now());
+    },
     advance: clock.advance,
     active: () => observers.some((observer) => observer.connected) || listeners.size > 0,
-    pendingTimers: clock.pending,
+    pendingTimers: () => clock.pending() + frames.size,
   };
 }
 
@@ -221,6 +229,51 @@ test("continued reader input renews the deadline, passive drift cannot renew it"
     assert.equal(view.active(), true);
   }
   view.advance(22_000);
+  assert.equal(view.active(), false);
+  assert.equal(view.pendingTimers(), 0);
+});
+
+test("a long wheel frame cannot retire the prepend anchor before the next row measurement", () => {
+  const view = timeline();
+  view.compensate(5_000);
+  view.start();
+  view.resize();
+  view.advance(10);
+  view.scrollBy(-40, { input: true, deltaY: -40, emit: false });
+  // The input microtask credited the wheel. Its scroll event and the settle
+  // timer run before the busy renderer has painted the next gesture step.
+  view.advance(590);
+  view.scrollBy(0);
+  view.advance(800);
+  view.paint();
+  view.scrollBy(-40, { input: true, deltaY: -40 });
+  view.paint();
+  view.growAbove(-85);
+  view.resize();
+  assert.equal(view.textTop(), 180);
+  view.virtuosoScrollBy(-85);
+  assert.equal(view.textTop(), 180);
+
+  view.advance(1_600);
+  view.paint();
+  view.paint();
+  view.advance(1_650);
+  assert.equal(view.active(), false);
+  assert.equal(view.pendingTimers(), 0);
+});
+
+test("a background tab with suspended frames still releases at the last input deadline", () => {
+  const view = timeline();
+  view.start();
+  view.resize();
+  view.advance(100);
+  view.scrollBy(-40, { input: true, deltaY: -40 });
+  view.advance(850);
+  view.paint();
+  // The tab goes into the background before the second frame.
+  view.advance(10_099);
+  assert.equal(view.active(), true);
+  view.advance(10_100);
   assert.equal(view.active(), false);
   assert.equal(view.pendingTimers(), 0);
 });
