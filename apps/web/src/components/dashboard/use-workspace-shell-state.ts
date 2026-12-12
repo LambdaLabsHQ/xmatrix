@@ -398,7 +398,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
-        [channelId, queryScopeHead, options.limit, options.before ?? null,
+        [channelId, queryScopeHead, contentRevision, options.limit, options.before ?? null,
           options.beforeSequence ?? null, options.afterSequence ?? null,
           options.beforePosition ?? null, options.beforeMessageId ?? null],
       ),
@@ -849,18 +849,32 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       tailContiguity.forget();
       authoritativeHistoryHeadRef.current.clear();
       olderHistoryPrefetcher.invalidateAll();
+      void queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: authenticatedUserId || "anonymous" },
+          "message-history",
+          [],
+        ),
+      });
     } else {
       historyBook.delete(channelId);
       tailContiguity.forget(channelId);
       authoritativeHistoryHeadRef.current.delete(channelId);
       olderHistoryPrefetcher.invalidateChannel(channelId);
+      void queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: authenticatedUserId || "anonymous" },
+          "message-history",
+          [channelId],
+        ),
+      });
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyBook]);
+  }, [authenticatedUserId, historyBook, queryClient]);
 
   const invalidateStaleChannelHistory = useCallback((
     channelId: string,
@@ -878,6 +892,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     olderHistoryPrefetcher.invalidateChannel(channelId);
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
+    void queryClient.invalidateQueries({
+      queryKey: xmatrixQueryKeys.domain(
+        { userId: authenticatedUserId || "anonymous" },
+        "message-history",
+        [channelId],
+      ),
+    });
     if (options?.removeMessageId) {
       const held = historyBook.get(channelId);
       if (held) {
@@ -893,7 +914,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     // `tailContiguity` and `purgeProductTailCacheChannel` are declared in the tail
     // cache hook below (same stable closure pattern as `clearChannelHistory`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clearChannelHistory, historyBook, openChannelRevalidation]);
+  }, [authenticatedUserId, clearChannelHistory, historyBook, openChannelRevalidation, queryClient]);
 
   const syncChannelSummaryFromHistory = useCallback((channelId: string, messages: ChannelMessage[]) => {
     const messageCount = historyMessageCountEstimate(messages);

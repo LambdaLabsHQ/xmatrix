@@ -174,3 +174,36 @@ test("explicit window eviction enters loading state immediately instead of expos
     restore();
   }
 });
+
+test("incremental catch-up that detects contentRevision drift rebuilds atomically via replaceChannelHistoryWindow so hard-deleted rows vanish", async () => {
+  const restore = installWindowStubs();
+  const { noteChannelContentRevision, clearChannelContentRevision } = require("../../lib/relay-v2/channel-content-revision.ts");
+  try {
+    noteChannelContentRevision("ch-1", 1);
+    const harness = makeReadHarness({
+      initialMessages: [row("ch-1", 1, "keep"), row("ch-1", 2, "deleted-on-server")],
+      fetchChannelHistoryQuery: async (_tok, _cid, opts) => {
+        if (opts.afterSequence !== undefined) {
+          return { messages: [], hasMore: false, contentRevision: 2 };
+        }
+        return {
+          messages: [row("ch-1", 1, "keep")],
+          hasMore: false,
+          contentRevision: 2,
+        };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(harness.replacedCalls.length, 1, "heldRowsChanged triggers authoritative window replacement");
+    assert.deepEqual(
+      harness.historyBook.messages("ch-1").map((m) => m.messageId),
+      ["ch-1-1"],
+      "hard-deleted row is removed without emptying the window",
+    );
+    assert.ok(!harness.loadingEvents.includes(true));
+    harness.cleanup?.();
+  } finally {
+    clearChannelContentRevision("ch-1");
+    restore();
+  }
+});

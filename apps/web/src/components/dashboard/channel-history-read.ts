@@ -284,9 +284,11 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             adoptIncrementalHistory(channelId, caughtUpRows, markIncrementalTailRead);
             return true;
           }
-          if (stillHasMore) {
-            // Too many missed rows for incremental catch-up: drop partial batch
-            // and rebuild a clean contiguous tail window from the server.
+          if (stillHasMore || heldRowsChanged) {
+            // Too many missed rows for incremental catch-up, or a held row was
+            // edited/hard-deleted (contentRevision moved): drop the partial
+            // incremental batch and rebuild a clean authoritative tail window
+            // so deleted rows never linger in a merged window.
             caughtUpRows = [];
             rebuildAuthoritativeWindow = true;
           }

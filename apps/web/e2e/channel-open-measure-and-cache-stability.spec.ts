@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { paintedRowMoves, paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -185,13 +186,19 @@ test.describe("channel open measurement and cache invalidation stability", () =>
     const afterReveal = shortFrames.slice(firstNonEmptyIdx);
     expect(afterReveal.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
     expect(afterReveal.filter((frame) => frame.emptyVisible)).toEqual([]);
-    // Opening frames with the underfilled spacer must stay exact (no 2x oversized spacer overflow).
+    // Opening frames with the underfilled spacer must stay constant (no overlay-coordinate
+    // oscillation), and once the list hands over before autoFill prepends, the spacer must
+    // fit the viewport exactly (no ~2x oversized spacer overflow from pre-EditorView measurement).
     const openingWithSpacer = afterReveal.filter((frame) => frame.opening && frame.topSpacerHeight > 0);
-    for (const frame of openingWithSpacer) {
-      expect(frame.scrollHeight).toBeLessThanOrEqual(frame.clientHeight + 4);
-    }
+    expect(openingWithSpacer.length).toBeGreaterThan(0);
     const distinctOpeningSpacers = new Set(openingWithSpacer.map((frame) => frame.topSpacerHeight));
-    expect(distinctOpeningSpacers.size).toBeLessThanOrEqual(1);
+    expect(distinctOpeningSpacers.size).toBe(1);
+    const handoverWithSpacer = afterReveal.filter((frame) => !frame.opening && frame.topSpacerHeight > 0);
+    expect(handoverWithSpacer.length).toBeGreaterThan(0);
+    for (const frame of handoverWithSpacer) {
+      expect(frame.scrollHeight).toBeLessThanOrEqual(frame.clientHeight + 4);
+      expect(frame.scrollTop).toBeLessThanOrEqual(2);
+    }
   });
 
   test("open channel never flashes empty when disk-cache contentRevision advances or a message is hard-deleted", async ({ page }) => {
@@ -212,7 +219,7 @@ test.describe("channel open measurement and cache invalidation stability", () =>
         { ...E2E_CHANNEL, id: "channel-general", name: "general", updatedAt: E2E_NOW, messageCount: 10, lastMessageSequence: 10, historyHeadSequence: 10, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
       ],
     });
-    await fixtureJson(page, "hist-v1", "**/api/xmatrix/channels/channel-general/history**", {
+    await fixtureJson(page, "hist-general", "**/api/xmatrix/channels/channel-general/history**", {
       messages: msgsV1,
       hasMore: false,
       historyHeadSequence: 10,
@@ -227,7 +234,7 @@ test.describe("channel open measurement and cache invalidation stability", () =>
 
     // Visit 2: hold the HTTP history read so disk hydration is active when contentRevision advances 1 -> 2.
     await fixtureRule(page, {
-      id: "hist-v2-held",
+      id: "hist-general",
       pattern: "**/api/xmatrix/channels/channel-general/history**",
       responder: {
         kind: "deferred",
@@ -258,15 +265,16 @@ test.describe("channel open measurement and cache invalidation stability", () =>
       },
     });
     await page.waitForTimeout(150);
-    await releaseFixture(page, "hist-v2-held");
+    await releaseFixture(page, "hist-general");
     await expect(page.locator(".app-message-timeline").getByText("Edited message 10 in channel")).toBeVisible();
     const revFrames = (await readFrames(page)).filter((frame) => frame.open);
     expect(revFrames.length).toBeGreaterThan(0);
     expect(revFrames.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
     expect(revFrames.filter((frame) => frame.emptyVisible)).toEqual([]);
 
-    // Hard-delete on the open channel: must remove only the deleted row and rebuild in place with 0 empty frames.
-    await fixtureJson(page, "hist-after-del", "**/api/xmatrix/channels/channel-general/history**", {
+    // Hard-delete immediately (<1s staleTime window, same historyHeadSequence=10):
+    // must bypass the 1s query cache, remove rev-10 cleanly, and produce 0 empty frames.
+    await fixtureJson(page, "hist-general", "**/api/xmatrix/channels/channel-general/history**", {
       messages: msgsV2.slice(0, 9),
       hasMore: false,
       historyHeadSequence: 10,
@@ -285,9 +293,98 @@ test.describe("channel open measurement and cache invalidation stability", () =>
     await expect(page.locator('[id="message:rev-10"]')).toHaveCount(0);
     await expect(page.locator('[id="message:rev-9"]')).toBeVisible();
     await page.waitForTimeout(350);
-    const delFrames = (await readFrames(page)).filter((frame) => frame.open);
-    expect(delFrames.length).toBeGreaterThan(0);
-    expect(delFrames.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
-    expect(delFrames.filter((frame) => frame.emptyVisible)).toEqual([]);
+    // Confirm rev-10 was never resurrected by the HTTP rebuild.
+    await expect(page.locator('[id="message:rev-10"]')).toHaveCount(0);
+    const immediateDelFrames = (await readFrames(page)).filter((frame) => frame.open);
+    expect(immediateDelFrames.length).toBeGreaterThan(0);
+    expect(immediateDelFrames.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
+    expect(immediateDelFrames.filter((frame) => frame.emptyVisible)).toEqual([]);
+
+    // Hard-delete after >1.2s (past query staleTime) with a slow 400ms HTTP rebuild:
+    // must remove rev-2 cleanly in place with 0 empty frames.
+    await page.waitForTimeout(1_200);
+    await fixtureJson(page, "hist-general", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: msgsV2.slice(0, 9).filter((m) => m.messageId !== "rev-2"),
+      hasMore: false,
+      historyHeadSequence: 10,
+      contentAuthority: { protocolVersion: 1, contentRevision: 4 },
+    }, { delayMs: 400 });
+    await startFrameRecorder(page, '[data-channel-row-id="channel-general"].app-channel-row-active');
+    socket.send({
+      type: "channel_message_updated",
+      channelId: "channel-general",
+      contentAuthority: { protocolVersion: 1, contentRevision: 4 },
+      message: {
+        ...msgsV2[1],
+        deletedAt: new Date(Date.parse(E2E_NOW) + 1_200_000).toISOString(),
+      },
+    });
+    await expect(page.locator('[id="message:rev-2"]')).toHaveCount(0);
+    await expect(page.locator('[id="message:rev-9"]')).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.locator('[id="message:rev-2"]')).toHaveCount(0);
+    const delayedDelFrames = (await readFrames(page)).filter((frame) => frame.open);
+    expect(delayedDelFrames.length).toBeGreaterThan(0);
+    expect(delayedDelFrames.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
+    expect(delayedDelFrames.filter((frame) => frame.emptyVisible)).toEqual([]);
+  });
+
+  test("combined: hasMore=true tail with near-end pending question and tall paragraphs has zero fake top spacer and zero handover drift", async ({ page }) => {
+    const tail10 = Array.from({ length: 10 }, (_, i) => {
+      const seq = 81 + i;
+      const base = {
+        messageId: `combo-${seq}`,
+        channelId: "channel-general",
+        sequence: seq,
+        body: `## Section ${seq}\n\n${"Detailed discussion paragraph about architecture and timeline rendering. ".repeat(6)}`,
+        sentAt: new Date(Date.parse(E2E_NOW) + i * 660_000).toISOString(),
+        from: E2E_USER_SENDER,
+      };
+      if (seq === 89) {
+        return {
+          ...base,
+          body: "Please confirm the release target.",
+          metadata: { kind: "xmatrix.questionnaire.v1", questions: [{ label: "Confirm release target?" }] },
+        };
+      }
+      return base;
+    });
+
+    await installWorkspaceStubs(page, {
+      spaces: [E2E_SPACE],
+      channels: [
+        { ...E2E_CHANNEL, id: "channel-general", name: "general", updatedAt: E2E_NOW, messageCount: 90, lastMessageSequence: 90, historyHeadSequence: 90, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+        { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", updatedAt: E2E_NOW },
+      ],
+    });
+    await fixtureJson(page, "combo-tail", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: tail10,
+      hasMore: true,
+      historyHeadSequence: 90,
+      contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+    });
+
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Confirm release target?", exact: true })).toBeVisible();
+    await conversationOpened(page);
+
+    await clickChannel(page, "channel-quiet");
+    await expect(page.locator('[data-channel-row-id="channel-quiet"].app-channel-row-active')).toBeVisible();
+
+    await recordPaintedTimelineFrames(page, '[data-channel-row-id="channel-general"].app-channel-row-active');
+    await startFrameRecorder(page, '[data-channel-row-id="channel-general"].app-channel-row-active');
+    await clickChannel(page, "channel-general");
+    await expect(page.getByRole("heading", { name: "Confirm release target?", exact: true })).toBeInViewport();
+    await conversationOpened(page);
+
+    const rowId = "message:combo-89";
+    const painted = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+    expect(painted.some((frame) => !frame.opening)).toBe(true);
+    expect(painted.filter((frame) => frame.tops[rowId] === undefined)).toEqual([]);
+    expect(paintedRowMoves(painted).filter((move) => move.row === rowId)).toEqual([]);
+
+    const stability = (await readFrames(page)).filter((frame) => frame.open);
+    expect(stability.filter((frame) => frame.topSpacerHeight > 0)).toEqual([]);
+    expect(stability.filter((frame) => frame.visibleRowCount === 0 || frame.visibleTextLen === 0)).toEqual([]);
   });
 });
