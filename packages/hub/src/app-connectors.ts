@@ -1021,6 +1021,7 @@ export interface GitHubWorkflowRunState {
   headBranch?: string;
   event?: string;
   pullRequestNumbers?: number[];
+  startedAt?: string;
 }
 
 export async function readGitHubWorkflowRun(
@@ -1041,6 +1042,7 @@ function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState 
   const headSha = githubString(run.head_sha);
   const headBranch = githubString(run.head_branch);
   const event = githubString(run.event);
+  const startedAt = githubString(run.run_started_at) || githubString(run.created_at);
   const pullRequestNumbers = Array.isArray(run.pull_requests)
     ? run.pull_requests
       .map((item) => Number((item as { number?: unknown } | null)?.number))
@@ -1056,6 +1058,7 @@ function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState 
     ...(headBranch ? { headBranch } : {}),
     ...(event ? { event } : {}),
     ...(pullRequestNumbers.length > 0 ? { pullRequestNumbers } : {}),
+    ...(startedAt ? { startedAt } : {}),
   };
 }
 

@@ -5,7 +5,8 @@ import {
   channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf,
   isRetiredPlanActivity, legacyConnectorEventFactIdentity, messageExternalAppSource, NORN_ASK_MESSAGE_PREFIX,
   parseConnectorInvocation, parseConnectorReceipt, parseNornRequestCardMetadata,
-  type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
+  type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact,
+  type GitHubPullRequestLatestCi, type GitHubWorkflowRunFact, type GitHubWorkflowRunGroupEntry,
 } from "@xmatrix/protocol";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import {
@@ -17,6 +18,7 @@ import {
 } from "./flow-inline-embeds-model";
 import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import { stalledTurnNoticeInfoOf } from "./turn-failure";
+import { formatWorkingCursorElapsed } from "./working-cursor-state";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
@@ -84,6 +86,41 @@ export function timelineItemPullRequest(item: TimelineItem): PullRequestRef | un
  */
 export function timelineItemWorkflowRun(item: TimelineItem): GitHubWorkflowRunFact | undefined {
   return resolveWorkflowRunFact(item);
+}
+
+function validIsoTimestamp(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && Number.isFinite(Date.parse(trimmed)) ? trimmed : undefined;
+}
+
+/**
+ * Effective ISO start timestamp for a running workflow run entry: prefers
+ * GitHub's `startedAt` (`run_started_at ?? created_at`), and falls back to the
+ * fact block's own timestamp (`sentAt` for a single-run block, `editedAt ?? sentAt`
+ * when earlier runs already occupied the same commit block).
+ */
+export function workflowRunEntryStartedAt(
+  entry: Pick<GitHubWorkflowRunGroupEntry, "startedAt">,
+  item: Pick<TimelineItem, "sentAt" | "editedAt">,
+  totalRuns: number,
+): string | undefined {
+  return validIsoTimestamp(entry.startedAt)
+    ?? (totalRuns <= 1 ? validIsoTimestamp(item.sentAt) : validIsoTimestamp(item.editedAt) ?? validIsoTimestamp(item.sentAt));
+}
+
+/** Effective ISO start timestamp for a running PR CI check on a status fact block. */
+export function pullRequestRunningCiStartedAt(
+  latestCi: Pick<GitHubPullRequestLatestCi, "startedAt"> | undefined,
+  item: Pick<TimelineItem, "sentAt" | "editedAt">,
+): string | undefined {
+  return validIsoTimestamp(latestCi?.startedAt) ?? validIsoTimestamp(item.editedAt) ?? validIsoTimestamp(item.sentAt);
+}
+
+/** Formats how long a running GitHub workflow or PR CI has been active (`12s` / `3m 15s` / `1h 5m`). */
+export function formatGitHubRunningElapsed(startedAt: string | undefined, nowMs: number): string | undefined {
+  const valid = validIsoTimestamp(startedAt);
+  if (!valid) return undefined;
+  return formatWorkingCursorElapsed(Date.parse(valid), nowMs);
 }
 
 function pullRequestKey(ref: PullRequestRef): string {

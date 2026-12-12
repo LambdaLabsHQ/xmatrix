@@ -5,7 +5,10 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   buildConversationRows,
   foldSummary,
+  formatGitHubRunningElapsed,
+  pullRequestRunningCiStartedAt,
   timelineItemWorkflowRun,
+  workflowRunEntryStartedAt,
 } = require("./conversation-activity-rows.ts");
 const {
   PR_SLIP_DEFAULT_VISIBLE_TAIL,
@@ -712,4 +715,38 @@ test("contiguous duplicate app fact events coalesce by entity key keeping highes
   assert.equal(rows[1].messageId, "app:github:d13-pub:c-1", "out-of-order prereleased never overrides published");
   assert.equal(rows[1].sequence, 16);
   assert.equal(rows[1].folded?.length, 3);
+});
+
+test("running GitHub workflow and PR CI elapsed helpers prefer explicit startedAt and fall back cleanly", () => {
+  const item = { sentAt: "2026-12-12T20:50:00Z", editedAt: "2026-12-12T20:58:00Z" };
+  assert.equal(
+    workflowRunEntryStartedAt({ startedAt: "2026-12-12T20:59:10Z" }, item, 2),
+    "2026-12-12T20:59:10Z",
+  );
+  assert.equal(
+    workflowRunEntryStartedAt({}, item, 1),
+    "2026-12-12T20:50:00Z",
+    "single-run legacy block falls back to sentAt",
+  );
+  assert.equal(
+    workflowRunEntryStartedAt({}, item, 2),
+    "2026-12-12T20:58:00Z",
+    "multi-run legacy block falls back to editedAt before sentAt",
+  );
+  assert.equal(
+    pullRequestRunningCiStartedAt({ startedAt: "2026-12-12T20:59:30Z" }, item),
+    "2026-12-12T20:59:30Z",
+  );
+  assert.equal(
+    pullRequestRunningCiStartedAt({}, item),
+    "2026-12-12T20:58:00Z",
+  );
+
+  const nowMs = Date.parse("2026-12-12T21:03:25Z");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T21:03:10Z", nowMs), "15s");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T20:59:10Z", nowMs), "4m 15s");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T19:58:25Z", nowMs), "1h 5m");
+  assert.equal(formatGitHubRunningElapsed("2026-12-12T21:03:30Z", nowMs), "0s", "future clock skew clamps to 0s");
+  assert.equal(formatGitHubRunningElapsed("not-a-date", nowMs), undefined);
+  assert.equal(formatGitHubRunningElapsed(undefined, nowMs), undefined);
 });
