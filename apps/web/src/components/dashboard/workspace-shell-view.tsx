@@ -266,6 +266,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [pageConversationDocked, setPageConversationDocked] = useState(false);
   const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
   const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
+  const openChannelHistory = useCallback(() => setChannelHistoryOpen(true), []);
   const [channelShareAnchor, setChannelShareAnchor] = useState<HTMLElement | null>(null);
   const [dreamRulesAnchor, setDreamRulesAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -2817,6 +2818,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const renderConversationSurface = (placement: "main" | "beside-page") => {
     const canDockDesktopDetails = !companion && placement === "main" && isDesktopDetailsRailViewport;
     const isDraftSurface = placement === "main" && isMainDraftChannel;
+    const openHistory = placement === "main" && token ? openChannelHistory : undefined;
     const showingChannelHistory = Boolean(!companion && placement === "main" && !isDraftSurface && channelHistoryOpen && selectedChannel && token);
     const draftHeadingLabel = newConversationTitleBody.trim()
       ? automaticConversationName(newConversationTitleBody)
@@ -2873,6 +2875,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onVisibilityChange={currentSpace && deferredDetailsChannel && (deferredDetailsChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
           updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
           onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
+          onOpenHistory={deferredDetailsChannel.id === selectedChannel?.id ? openHistory : undefined}
           onOpenSearch={openWorkspaceSearch}
           mobileOverlayOpen={mobileChannelDetailsOpen}
           mobileOverlayMode={mobileDetailsOverlayMode}
@@ -2934,6 +2937,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {showingChannelHistory && selectedChannel && token ? (
         <FlowHistoryView
           channelId={selectedChannel.id}
+          spaceId={selectedChannel.spaceId}
           token={token}
           revisionKey={timeline.length}
           phone={isMobileViewport}
@@ -2946,7 +2950,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           channel={selectedChannel}
           spaces={spaces}
           currentUserId={user.id}
-          onOpenHistory={placement === "main" && token ? () => setChannelHistoryOpen(true) : undefined}
+          onOpenHistory={openHistory}
           shareOpen={placement === "main" && Boolean(channelShareAnchor)}
           onToggleShare={placement === "main" && token
             ? (anchor) => setChannelShareAnchor((current) => (current ? null : anchor))
