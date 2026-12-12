@@ -57,6 +57,9 @@ test("the side panel keeps the first question focused until a click below the re
   });
   const now = new Date().toISOString();
   const question = "Can you read this page?";
+  // Some sites use the entire post as the tab title. A 314-character
+  // title used to discard even a short, valid URL before the first save.
+  const pageTitle = "文".repeat(314);
   let channel;
   let first;
   const posts = [];
@@ -65,7 +68,7 @@ test("the side panel keeps the first question focused until a click below the re
     const req = route.request();
     const url = new URL(req.url()).pathname;
     let json = {};
-    if (url === "/") return route.fulfill({ contentType: "text/html", body: "<title>Example page</title>" });
+    if (url === "/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `<title>${pageTitle}</title>` });
     if (url === "/api/auth/refresh") json = session;
     if (url === "/api/client-compatibility") json = { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: hubUrl };
     if (url === "/api/auth/me") json = { user };
@@ -79,7 +82,7 @@ test("the side panel keeps the first question focused until a click below the re
       const sent = { ...req.postDataJSON(), messageId: first ? "follow-up" : "first", channelId: channel.id,
         sequence: first ? 4 : 1, entityVersion: 1,
         from: { kind: "user", userId: user.id, label: user.name, email: user.email }, sentAt: now };
-      posts.push(sent.body);
+      posts.push({ body: sent.body, page: sent.metadata?.browserPage });
       first ??= sent;
       json = { message: sent };
     }
@@ -103,6 +106,12 @@ test("the side panel keeps the first question focused until a click below the re
 
   // Wait for the save at the Hub boundary, never for a blur or navigation.
   await expect.poll(() => first?.body).toBe(question);
+  const firstPage = { title: pageTitle.slice(0, 299) + "…", href: hubUrl + "/" };
+  assert.deepEqual(first.metadata?.browserPage, firstPage);
+  await expect.poll(() => worker.evaluate(async (key) => {
+    const stored = await chrome.storage.local.get([key, "recentThreads"]);
+    return [stored[key]?.page, stored.recentThreads?.[0]?.href];
+  }, `askThread:${tabId}`)).toEqual([firstPage.href, firstPage.href]);
   await expect.poll(() => clients.size).toBeGreaterThan(0);
   const message = {
     messageId: "agent-reply", channelId: channel.id, sequence: 2, entityVersion: 1,
@@ -121,6 +130,23 @@ test("the side panel keeps the first question focused until a click below the re
   assert.ok((await reply.boundingBox()).y > (await original.boundingBox()).y);
   await panel.keyboard.type(" More");
   assert.match(await original.innerText(), /More/u);
+
+  // SPA navigation in the same tab must replace the source for the next
+  // message, even if the new title is also longer than the display limit.
+  const tab = context.pages()[0];
+  const source = app.getByTestId("companion-page-context-strip").getByRole("link");
+  await tab.evaluate(() => {
+    history.pushState({}, "", "/untitled");
+    document.title = "";
+  });
+  await expect(source).toHaveAttribute("href", hubUrl + "/untitled");
+  await tab.evaluate((title) => {
+    history.pushState({}, "", "/second?q=1#part");
+    document.title = "Next " + title;
+  }, pageTitle);
+  const nextPage = { title: "Next " + pageTitle.slice(0, 294) + "…", href: hubUrl + "/second?q=1#part" };
+  await expect(source).toHaveAttribute("href", nextPage.href);
+  await expect(source).toContainText(nextPage.title);
 
   // The saved question still owns the original editor above the replies.
   // A click on the paper below a long reply must not re-focus that editor.
@@ -151,7 +177,7 @@ test("the side panel keeps the first question focused until a click below the re
   await expect(flag).toBeHidden();
   await panel.keyboard.type("A separate question");
   await expect(flag).toBeVisible();
-  await expect.poll(() => posts).toEqual([question, "A separate question"]);
+  await expect.poll(() => posts).toEqual([{ body: question, page: firstPage }, { body: "A separate question", page: nextPage }]);
   await expect.poll(() => first.body).toMatch(/More$/u);
   await expect(end).toBeInViewport();
 });

@@ -60,3 +60,14 @@ test("a source label drops the unread counts sites put before their title", () =
   assert.equal(pagePassage({ text: "", title: "(5) Home / X", url: "https://x.com/home", target: "new" }).label, "Home / X");
 });
 
+test("a whole tab and a selected passage share a bounded title without breaking an emoji", () => {
+  assert.equal(pageTitle({}), "");
+  assert.equal(pagePassage({ url: "https://example.test/", target: "new" }).href, "https://example.test/");
+  const exact = "文".repeat(300);
+  assert.equal(pageTitle(exact), exact);
+  const prefix = "文".repeat(298);
+  const title = `(42) ${prefix}📷 and more`;
+  assert.equal(pageTitle(title), prefix + "…");
+  assert.equal(pagePassage({ title, url: "https://example.test/", target: "new" }).label, pageTitle(title));
+});
+
