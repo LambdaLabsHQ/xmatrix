@@ -1818,7 +1818,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const readActiveTailDraftBody = useStableCallback((channelId: string): string => {
     const el = timelineScrollRef.current?.querySelector<HTMLElement & { composerField?: { value: string } }>(
-      '[data-testid="document-tail-slot"] [data-live-block-editor]',
+      '[data-testid="document-tail-slot"] [data-live-block-editor="insert"]',
     );
     if (el?.composerField) return el.composerField.value;
     return composerDraftAtom.read(channelKey(channelId)).text;
@@ -1843,6 +1843,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       );
     }
     flushSync(() => {
+      // An explicit new draft hands any parked first editor back to its
+      // timeline row. Drop its session key in the same render so the new
+      // editor mounts at the footer, with its own block and focus.
+      if (suppressedTailClientIds.size > 0) {
+        releaseTailInsertClientId();
+        setDraftChannelSession(null);
+      }
       timelineEditBridgeRef.current?.closeInlineDrafts();
       setInlineDraftState({ editOpen: false, insertOpen: false });
       setTailDraftState({
@@ -1875,17 +1882,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         focusEndWithoutCompletion?: () => void;
       };
     }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
-    if (!el) return;
+    if (!el) return false;
     const field = el.composerField;
     if (field?.focusEndWithoutCompletion) {
       field.focusEndWithoutCompletion();
-      return;
+      return true;
     }
     el.focus();
     if (field) {
       const end = field.value.length;
       field.setSelectionRange(end, end);
     }
+    return true;
   });
   const tailUploadHandleRef = useRef<LiveBlockUploadHandle | null>(null);
   const attachFilesToDraftFlow = useStableCallback((files: readonly File[]) => {
@@ -2343,11 +2351,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [searchChannelId, searchChannelLabel],
   );
 
-  const handleOpenSelectedTailDraft = useStableCallback(() => {
-    if (selectedChannel?.id) openTailDraft({ channelId: selectedChannel.id });
-  });
-  const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
-    if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
+  const handleOpenSelectedTailDraft = useStableCallback((files?: readonly File[]) => {
+    if (selectedChannel?.id) openTailDraft({ channelId: selectedChannel.id, initialFiles: files });
   });
   const unifiedDocumentTail = Boolean(
     mainSurfaceTarget.kind === "draft_new_flow"
@@ -3078,7 +3083,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         suppressedClientMessageIds={suppressedTailClientIds}
         tailSlot={mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleOpenSelectedTailDraft : undefined}
-        onAttachTailFiles={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleAttachSelectedTailFiles : undefined}
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
         onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}

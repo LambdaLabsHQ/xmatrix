@@ -346,7 +346,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   suppressedClientMessageIds,
   tailSlot,
   onOpenTailDraft,
-  onAttachTailFiles,
   onInlineDraftOpenChange,
   onInlineDraftStateChange,
   onFocusTailComposer,
@@ -411,11 +410,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   draftChannelMode?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
-  onOpenTailDraft?: () => void;
-  onAttachTailFiles?: (files: readonly File[]) => void;
+  onOpenTailDraft?: (files?: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
-  onFocusTailComposer?: () => void;
+  onFocusTailComposer?: () => boolean;
   timelineEditBridgeRef?: React.MutableRefObject<TimelineEditBridge | null>;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   onMarkDone?: (channelId: string) => void;
@@ -1149,6 +1147,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     ],
   );
 
+  // The first auto-saved editor stays mounted above incoming replies. It still
+  // owns that block, but it is no longer the place to write at the end.
+  const editorAboveReplies = leadingSuppressedTail && rows.length > 0;
+  const hasEditorAtEnd = Boolean(effectiveTailSlot && !editorAboveReplies);
   const timelineListKey = channel?.id || "channel";
   // Once a channel has settled at 0 visible rows (either genuinely empty or
   // hosting a bound first-block draft while `<Virtuoso>` is already mounted),
@@ -2586,7 +2588,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onNavigateAdjacentBlock={isLiveEditingRow && message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
             const target = findAdjacentCoEditableRow(rows, message.messageId!, direction, isRowStreaming);
             if (!target?.messageId) {
-              if (direction === "down" && effectiveTailSlot && onFocusTailComposer) {
+              if (direction === "down" && hasEditorAtEnd && onFocusTailComposer) {
                 closeLiveEditBlock(message.messageId);
                 onFocusTailComposer();
                 return true;
@@ -2803,14 +2805,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [opening, parkedInEmpty, tailDraftHost, tailInList, tailMounted, timelineListKey]);
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
-  const stableOnOpenTailDraft = useStableCallback(() => onOpenTailDraft?.());
   const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => {
-    if (files.length > 0) onAttachTailFiles?.(files);
+    if (files.length > 0) onOpenTailDraft?.(files);
   });
   const tailAttachInputRef = useRef<HTMLInputElement | null>(null);
   const [tailAttachOwnerId] = useState(() => `tail-attach:${crypto.randomUUID()}`);
   const openTailMediaPicker = useStableCallback(() => {
-    if (!onAttachTailFiles) return;
+    if (!onOpenTailDraft) return;
     if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
       openNativeAttachmentPanel({
         multiple: true,
@@ -2824,7 +2825,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     openBrowserFileInput(tailAttachInputRef.current);
   });
   const stableOnFocusTailComposer = useStableCallback(() => {
-    if (effectiveTailSlot) onFocusTailComposer?.();
+    if (hasEditorAtEnd) onFocusTailComposer?.();
   });
   const prevTailFollowRowCountRef = useRef<{ channelId: string | null; count: number; lastRowId?: string }>({
     channelId: channel?.id ?? null,
@@ -2908,9 +2909,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       scrollTimelineToBottom(scrollRoot, messagesEndRef.current);
       stableOnScrollPositionChange(true, scrollRoot.scrollTop);
     }
-    if (effectiveTailSlot) {
-      stableOnFocusTailComposer();
-    }
+    stableOnFocusTailComposer();
     if (typeof window !== "undefined") {
       const settleTailBottom = (withIndex: boolean) => {
         const currentRoot = timelineScrollRef.current;
@@ -2922,7 +2921,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         }
         currentRoot.scrollTop = currentRoot.scrollHeight;
         scrollTimelineToBottom(currentRoot, messagesEndRef.current);
-        if (effectiveTailSlot) {
+        if (hasEditorAtEnd) {
           currentRoot.querySelector<HTMLElement>('[data-testid="document-tail-slot"]')?.scrollIntoView({ block: "end" });
           currentRoot.scrollTop = currentRoot.scrollHeight;
         }
@@ -2956,7 +2955,7 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const [tailDraftBelowViewport, setTailDraftBelowViewport] = useState(false);
   useEffect(() => {
-    const anchor = tailDraftHost ?? messagesEndRef.current;
+    const anchor = editorAboveReplies ? messagesEndRef.current : tailDraftHost ?? messagesEndRef.current;
     if (!hasDesktopTailDraftFlow || !anchor || !timelineScrollRoot || opening || settling) {
       setTailDraftBelowViewport(false);
       return;
@@ -2986,7 +2985,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       timelineScrollRoot.removeEventListener("scroll", schedule);
       resize.disconnect();
     };
-  }, [hasDesktopTailDraftFlow, messagesEndRef, opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);
+  }, [editorAboveReplies, hasDesktopTailDraftFlow, messagesEndRef, opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);
 
   const openingFooterMinHeight = opening && !tailHandedOver && tailDraftHost && openingMeasure?.listKey === timelineListKey
     ? openingMeasure.footerHeight
@@ -3045,37 +3044,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
   }, [channel?.id, crdtSessionPool, isRowStreaming, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
-  const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
-  const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
+  const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
+  const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
   const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined);
   const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
   const openOrFocusTailDraft = useStableCallback(() => {
     if (!desktopDocumentFlow || !onOpenTailDraft || !channel || !isJoined) return;
     if (hasNonEmptyDocumentSelection()) return;
-    if (effectiveTailSlot) {
-      const editor = timelineScrollRoot?.querySelector<HTMLElement & {
-        composerField?: {
-          focus: () => void;
-          value: string;
-          setSelectionRange: (start: number, end: number) => void;
-          focusEndWithoutCompletion?: () => void;
-        };
-      }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
-      if (editor) {
-        const field = editor.composerField;
-        if (field?.focusEndWithoutCompletion) {
-          field.focusEndWithoutCompletion();
-          return;
-        }
-        editor.focus();
-        if (field) {
-          const end = field.value.length;
-          field.setSelectionRange(end, end);
-        }
-        return;
-      }
-    }
-    stableOnOpenTailDraft();
+    if (hasEditorAtEnd && onFocusTailComposer?.()) return;
+    onOpenTailDraft();
   });
   const handleTimelineCanvasClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!desktopDocumentFlow || !isJoined) return;
@@ -3164,7 +3141,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         <div
           className={cn(
             !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            compactLayout ? "px-4 pt-2" : "px-[var(--mobile-content-inset,1.75rem)] pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            compactLayout ? "px-5 pt-2" : "px-[var(--mobile-content-inset,1.75rem)] pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
             "flex items-center justify-between gap-2",
           )}
         >
@@ -3176,7 +3153,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           >
             Write, or @agent…
           </span>
-          {onAttachTailFiles && (
+          {onOpenTailDraft && (
             <>
               <input
                 ref={tailAttachInputRef}
@@ -3215,11 +3192,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     ) : showDesktopTailRefocusSpacer ? (
       <div
         aria-hidden="true"
-        onClick={() => openOrFocusTailDraft()}
         className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text")}
       />
     ) : null
-  ), [compactLayout, inPageMargin, onAttachTailFiles, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
+  ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingComplete
