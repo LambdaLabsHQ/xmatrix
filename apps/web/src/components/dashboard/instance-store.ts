@@ -370,7 +370,21 @@ export function createRealtimeChannels(initial: ChannelSnapshot[] = []) {
     },
     receive(incoming, capture) {
       const before = getSnapshot();
-      metadata.receive(ingest(incoming, true), () => capture?.(getSnapshot(), before));
+      const updates = ingest(incoming, true);
+      metadata.receive(updates, (current, previous) => {
+        // The unsorted collection replaces existing keys in insertion order.
+        // Reuse the projection only for that exact basis. Inserts, reorders
+        // and intervening catalog writes take the full snapshot path.
+        if (updates.length && basis === previous && current.length === previous.length) {
+          positions ??= new Map(previous.map((channel, index) => [channel.id, index]));
+          if (positions.size === previous.length) {
+            basis = current;
+            // Ingest may also have dirtied other Channels sharing an account.
+            for (const channel of updates) dirty.add(channel.id);
+          }
+        }
+        capture?.(getSnapshot(), before);
+      });
     },
     commit(commit, kind = "catalog") {
       const items = ingest(commit.items);

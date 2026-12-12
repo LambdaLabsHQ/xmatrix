@@ -1,5 +1,6 @@
 import { registrationQuotaKey } from "@xmatrix/db";
 import type { AgentRegistrationKey, LlmUsage } from "@xmatrix/protocol";
+import { transientDurableObjectFailure } from "../durable-object-failure";
 
 /**
  * What a live Instance's last Channel read gave that its status reports reuse.
@@ -43,20 +44,38 @@ export class PresenceAudiences {
 
   constructor(private readonly storage?: PresenceStorage) {}
 
+  private async runStorage<T>(operation: string, work: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await work();
+    } catch (error: unknown) {
+      if (!transientDurableObjectFailure(error)) throw error;
+      console.warn("Presence audience cache storage skipped during transient Durable Object failure", {
+        operation,
+        errorCode: error instanceof Error ? error.name : "unknown",
+      });
+      return undefined;
+    }
+  }
+
   async audience(instanceId: string): Promise<PresenceAudience | undefined> {
-    const held = this.audiences.get(instanceId) ?? await this.storage?.get<PresenceAudience>(AUDIENCE + instanceId);
+    const held = this.audiences.get(instanceId)
+      ?? (this.storage ? await this.runStorage("audience.get", () => this.storage!.get<PresenceAudience>(AUDIENCE + instanceId)) : undefined);
     if (held) hold(this.audiences, instanceId, held);
     return held;
   }
 
   async remember(instanceId: string, audience: PresenceAudience): Promise<void> {
     hold(this.audiences, instanceId, audience);
-    await this.storage?.put(AUDIENCE + instanceId, audience);
+    if (this.storage) {
+      await this.runStorage("audience.put", () => this.storage!.put(AUDIENCE + instanceId, audience));
+    }
   }
 
   async forget(instanceId: string): Promise<void> {
     this.audiences.delete(instanceId);
-    await this.storage?.delete(AUDIENCE + instanceId);
+    if (this.storage) {
+      await this.runStorage("audience.delete", () => this.storage!.delete(AUDIENCE + instanceId));
+    }
   }
 
   /** Who may see this Space's Channels may have changed. Audiences past their
@@ -68,14 +87,18 @@ export class PresenceAudiences {
       if (stale(audience)) this.audiences.delete(instanceId);
     }
     if (!this.storage) return;
-    const stored = await this.storage.list<PresenceAudience>({ prefix: AUDIENCE });
+    const stored = await this.runStorage("audience.list", () => this.storage!.list<PresenceAudience>({ prefix: AUDIENCE }));
+    if (!stored) return;
     const keys = [...stored].filter(([, audience]) => stale(audience)).map(([key]) => key);
-    if (keys.length) await this.storage.delete(keys);
+    if (keys.length) {
+      await this.runStorage("audience.delete_space", () => this.storage!.delete(keys));
+    }
   }
 
   async quota(registration: AgentRegistrationKey): Promise<HeldQuota | undefined> {
     const key = registrationQuotaKey(registration);
-    const held = this.quotas.get(key) ?? await this.storage?.get<HeldQuota>(QUOTA + key);
+    const held = this.quotas.get(key)
+      ?? (this.storage ? await this.runStorage("quota.get", () => this.storage!.get<HeldQuota>(QUOTA + key)) : undefined);
     if (held) hold(this.quotas, key, held);
     return held;
   }
@@ -84,7 +107,9 @@ export class PresenceAudiences {
     const key = registrationQuotaKey(registration);
     const held = { quota, readAt: now };
     hold(this.quotas, key, held);
-    await this.storage?.put(QUOTA + key, held);
+    if (this.storage) {
+      await this.runStorage("quota.put", () => this.storage!.put(QUOTA + key, held));
+    }
   }
 }
 

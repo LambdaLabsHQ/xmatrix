@@ -242,7 +242,7 @@ test("opening an old channel pre-warms older history, shows an explicit earlier-
     .toBe(1);
   await timeline.evaluate((el) => { el.scrollTop = 0; });
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(11))
+    .poll(async () => (await requestedHistoryCursors(page)).includes(21))
     .toBe(true);
   await expect.poll(async () => {
     await timeline.evaluate((el) => { el.scrollTop = 0; });

@@ -516,7 +516,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
     <div
       ref={trackRef}
       data-offscreen-edge-track={direction}
-      className={cn("group/edge-track app-offscreen-edge-track relative flex h-8 min-w-0 flex-1 items-center overflow-hidden", className)}
+      className={cn("group/edge-track app-offscreen-edge-track pointer-events-none relative flex h-8 min-w-0 flex-1 items-center overflow-hidden [&_button]:pointer-events-auto", className)}
     >
       {carriage}
     </div>

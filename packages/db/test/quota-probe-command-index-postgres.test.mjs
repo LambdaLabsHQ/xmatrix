@@ -1,32 +1,7 @@
 import assert from "node:assert/strict";
-import { explainPlanNodes, isolatedPostgres, integration } from "./postgres-database.fixture.mjs";
+import { captureQuery, explainPlanNodes, isolatedPostgres, integration } from "./postgres-database.fixture.mjs";
 import { createAuthorityDatabase } from "../dist/index.js";
 import { registrationQuotaProbeTargets } from "../dist/agent-registration-quota-probe.js";
-
-function captureQuery(database, targetName) {
-  let captured = null;
-  const wrapTx = (tx) => ({
-    ...tx,
-    async query(spec) {
-      if (spec.name === targetName) captured = { text: spec.text, values: spec.values };
-      return tx.query(spec);
-    },
-  });
-  return {
-    get captured() { return captured; },
-    database: {
-      ...database,
-      openSession() {
-        const session = database.openSession();
-        return {
-          ...session,
-          transaction: (ctx, fn) => session.transaction(ctx, (tx) => fn(wrapTx(tx))),
-        };
-      },
-      transaction: (ctx, fn) => database.transaction(ctx, (tx) => fn(wrapTx(tx))),
-    },
-  };
-}
 
 integration("quota probe recent-command throttle stays bounded by its partial index as command history grows", async () => {
   const isolated = await isolatedPostgres("quota_probe_cmd_index");
