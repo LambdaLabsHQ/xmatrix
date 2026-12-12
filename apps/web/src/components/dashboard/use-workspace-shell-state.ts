@@ -844,12 +844,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, []);
 
   const clearChannelHistory = useCallback((channelId?: string): void => {
+    // Clear stale watermarks, revisions, disk cache, and query entries BEFORE
+    // `historyBook.delete(...)`, because `delete()` synchronously notifies
+    // `stopWindowWatch` to start the replacement history read.
     if (channelId === undefined) {
-      historyBook.delete();
       tailContiguity.forget();
       authoritativeHistoryHeadRef.current.clear();
       olderHistoryPrefetcher.invalidateAll();
-      void queryClient.invalidateQueries({
+      queryClient.removeQueries({
         queryKey: xmatrixQueryKeys.domain(
           { userId: authenticatedUserId || "anonymous" },
           "message-history",
@@ -857,11 +859,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         ),
       });
     } else {
-      historyBook.delete(channelId);
       tailContiguity.forget(channelId);
       authoritativeHistoryHeadRef.current.delete(channelId);
       olderHistoryPrefetcher.invalidateChannel(channelId);
-      void queryClient.invalidateQueries({
+      queryClient.removeQueries({
         queryKey: xmatrixQueryKeys.domain(
           { userId: authenticatedUserId || "anonymous" },
           "message-history",
@@ -871,6 +872,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
+    if (channelId === undefined) {
+      historyBook.delete();
+    } else {
+      historyBook.delete(channelId);
+    }
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -892,7 +898,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     olderHistoryPrefetcher.invalidateChannel(channelId);
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
-    void queryClient.invalidateQueries({
+    queryClient.removeQueries({
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
