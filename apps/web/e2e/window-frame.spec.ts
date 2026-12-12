@@ -11,26 +11,27 @@ import { E2E_CHANNEL, channelHistoryFixture, openGeneralChannelWithHistory } fro
 const VIEWPORT = { width: 1440, height: 900 };
 const BAND = 52;
 const LIGHTS = { x: 12, y: 19, width: 14 * 3 + 7 * 2, height: 14 };
+const UPDATE = { currentVersion: "5.1.1", version: "9.9.9" };
 
 type FullScreenListener = (fullScreen: boolean) => void;
 
 async function openAsMacDesktop(page: Page, { fullScreen = false } = {}) {
   await page.setViewportSize(VIEWPORT);
-  await page.addInitScript((initial) => {
+  await page.addInitScript(({ initial, update }) => {
     const listeners = new Set<FullScreenListener>();
     const state = window as unknown as Record<string, unknown>;
     state.__setFullScreen = (next: boolean) => listeners.forEach((listener) => listener(next));
     state.xmatrixDesktop = {
       client: "desktop", platform: "darwin",
-      getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.1.1" }),
+      getContext: async () => ({ client: "desktop", platform: "darwin", version: update.currentVersion }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: true }),
       checkForUpdates: async () => undefined,
-      getUpdateStatus: async () => ({ state: "downloaded", enabled: true, currentVersion: "5.1.1", version: "9.9.9" }),
+      getUpdateStatus: async () => ({ state: "downloaded", enabled: true, ...update }),
       installUpdate: async () => {
         state.__installs = Number(state.__installs ?? 0) + 1;
-        return { state: "installing", enabled: true, version: "9.9.9" };
+        return { state: "installing", enabled: true, version: update.version };
       },
       getFullScreen: async () => initial,
       onFullScreenChange: (listener: FullScreenListener) => {
@@ -38,7 +39,7 @@ async function openAsMacDesktop(page: Page, { fullScreen = false } = {}) {
         return () => listeners.delete(listener);
       },
     };
-  }, fullScreen);
+  }, { initial: fullScreen, update: UPDATE });
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, channelHistoryFixture(6, "frame"));
   await expect(page.locator(".xmatrix-app.xmatrix-desktop-macos .app-workspace-panel")).toBeVisible();
   await expectConversationOpen(page);
@@ -121,7 +122,7 @@ test("on macOS the traffic lights sit centred on the rail and cover nothing", as
      the rail: centred on it, above the bottom actions, clear of the others. */
   await expect(page.locator(".app-rail .app-rail-update")).toHaveAttribute(
     "aria-label",
-    "Restart to update to xMatrix 9.9.9",
+    `Restart to update to xMatrix ${UPDATE.version}`,
   );
   const update = await box(page, ".app-rail .app-rail-update");
   expect(Math.abs(update.x + update.width / 2 - rail.width / 2)).toBeLessThanOrEqual(1);
@@ -137,7 +138,7 @@ test("on macOS the traffic lights sit centred on the rail and cover nothing", as
   const installs = () => page.evaluate(() => Number((window as unknown as Record<string, unknown>).__installs ?? 0));
   const confirm = page.getByRole("dialog", { name: "Restart to update?" });
   await page.locator(".app-rail .app-rail-update").click();
-  await expect(confirm).toContainText("0.16.600 → 9.9.9");
+  await expect(confirm).toContainText(`${UPDATE.currentVersion} → ${UPDATE.version}`);
   await confirm.getByRole("button", { name: "Later" }).click();
   await expect(confirm).toBeHidden();
   expect(await installs()).toBe(0);

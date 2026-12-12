@@ -164,7 +164,7 @@ test("failed avatar upload clears the optimistic preview and shows an alert with
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't update your photo" })).toBeVisible();
   await expect(changePhoto.locator('img[src^="blob:"]')).toHaveCount(0);
 });
 
