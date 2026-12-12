@@ -14,7 +14,7 @@
  *   released automatically when the side panel opens, the tab goes to background,
  *   or after idle.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, PanelRightOpen, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
 import { browserPageMetadata, discussionHead, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
@@ -86,7 +86,7 @@ export function InlineThreadCard({
   onPendingSendsChange?: (count: number) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const composing = () => earlyInput.dataset.composing === "true";
+  const composing = useCallback(() => earlyInput.dataset.composing === "true", [earlyInput]);
   const earlySentOffsetRef = useRef(0);
   const earlyHandoffTimerRef = useRef<number | null>(null);
   const handoffRequestedRef = useRef(false);
@@ -156,16 +156,16 @@ export function InlineThreadCard({
 
   // Leave focus on the input until the destination editor takes it. Focusing the
   // child window first would send any intervening keystrokes to its empty body.
-  const postToComposer = (message: Record<string, unknown>) => {
+  const postToComposer = useCallback((message: Record<string, unknown>) => {
     iframeRef.current?.contentWindow?.postMessage({ protocol: EMBED_PROTOCOL, ...message }, window.location.origin);
-  };
-  const clearEarlyHandoffTimer = () => {
+  }, []);
+  const clearEarlyHandoffTimer = useCallback(() => {
     if (earlyHandoffTimerRef.current !== null) {
       window.clearTimeout(earlyHandoffTimerRef.current);
       earlyHandoffTimerRef.current = null;
     }
-  };
-  const flushEarlyDeltaAndFocus = (requestFocus: boolean) => {
+  }, []);
+  const flushEarlyDeltaAndFocus = useCallback((requestFocus: boolean) => {
     if (!composerReadyRef.current || composing() || !visibleRef.current) return;
     clearEarlyHandoffTimer();
     const el = earlyInput;
@@ -185,15 +185,15 @@ export function InlineThreadCard({
       handoffRequestedRef.current = true;
       postToComposer({ type: "focus-composer" });
     }
-  };
-  const scheduleEarlyHandoff = (delayMs = 120) => {
+  }, [composing, clearEarlyHandoffTimer, earlyInput, postToComposer]);
+  const scheduleEarlyHandoff = useCallback((delayMs = 120) => {
     clearEarlyHandoffTimer();
     if (!composerReadyRef.current || composing() || !visibleRef.current) return;
     earlyHandoffTimerRef.current = window.setTimeout(() => {
       earlyHandoffTimerRef.current = null;
       flushEarlyDeltaAndFocus(true);
     }, delayMs);
-  };
+  }, [clearEarlyHandoffTimer, composing, flushEarlyDeltaAndFocus]);
 
   // Speak `xmatrix-embed/1` with the embedded `./index.html` frame (same protocol as sidepanel.js).
   useEffect(() => {
@@ -388,7 +388,7 @@ export function InlineThreadCard({
       window.removeEventListener("message", onMessage);
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, []);
+  }, [earlyInput, postToComposer, composing, clearEarlyHandoffTimer, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
 
   // Always sync the active page URL/title to the embedded App whenever the user navigates
   // to another tweet/page inside the same tab, even while the card stays open (Item 2).
@@ -548,13 +548,13 @@ export function InlineThreadCard({
       earlyInput.removeEventListener("compositionend", onCompositionEnd);
       earlyInput.removeEventListener("keydown", onKey);
     };
-  }, [earlyInput]);
+  }, [earlyInput, composing, clearEarlyHandoffTimer, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
 
   // Reclaim focus once per new selection, never on ordinary renders or while
   // the browser is still composing a character.
   useEffect(() => {
-    if (visible && stagedQuote && !composing()) handoffRequestedRef.current = false;
-  }, [visible, stagedQuote?.id, shownSeq]);
+    if (visible && stagedQuote?.id && !composing()) handoffRequestedRef.current = false;
+  }, [visible, stagedQuote?.id, shownSeq, composing]);
 
   // Keep the visually-hidden early-input catcher mounted & focused until the nested
   // App explicitly confirms `composer-focused`, and NEVER interrupt an active IME
@@ -580,7 +580,7 @@ export function InlineThreadCard({
     } else {
       flushEarlyDeltaAndFocus(true);
     }
-  }, [visible, composerReady, composerFocused, shownSeq, stagedQuote?.id]);
+  }, [visible, composerReady, composerFocused, shownSeq, stagedQuote?.id, earlyInput, composing, scheduleEarlyHandoff, flushEarlyDeltaAndFocus]);
 
   const cardTitle = thread?.title || passage?.label || "xMatrix";
 

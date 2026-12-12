@@ -1077,13 +1077,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     mentionQuery, fallbackMentionPopoverPos, applyMentionRef, mentionIndex,
   } = bindings;
 
-  useLayoutEffect(() => mountLiveBlockEditor(bindings), [attachmentPortals, collabCursorRegistry, invocationPortals, mentionFacePortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
+  // Only a change of document identity or portal owner may recreate the editor.
+  const mountBindings = useRef(bindings);
+  mountBindings.current = bindings;
+  useLayoutEffect(() => mountLiveBlockEditor(mountBindings.current), [attachmentPortals, collabCursorRegistry, invocationPortals, mentionFacePortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useLayoutEffect(() => {
     if (props.commentAnchors?.length && !editorView && viewRef.current && !viewRef.current.isDestroyed) {
       setEditorView(viewRef.current);
     }
-  }, [props.commentAnchors?.length, editorView]);
+  }, [props.commentAnchors?.length, editorView, setEditorView, viewRef]);
 
   useEffect(() => {
     const current = viewRef.current;
@@ -1091,7 +1094,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (syncedProgramsRef.current === props.programs) return;
     syncedProgramsRef.current = props.programs;
     current.dispatch(current.state.tr.setMeta(programsKey, buildProgramsMap(props.programs)));
-  }, [props.programs]);
+  }, [props.programs, syncedProgramsRef, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -1125,7 +1128,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
     decorationInputsRef.current = latestDecorationInputsRef.current;
     view.setProps({});
-  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken, invocationCandidateSignature]);
+  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken, invocationCandidateSignature, imeGuardRef, syncedMentionDecorationsRef, decorationInputsRef, latestDecorationInputsRef, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -1134,7 +1137,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     syncedReferenceTargetsRef.current = referenceTargets;
     // Routed through dispatchTransaction -> imeGuard.deferTransaction so IME never drops a refresh.
     view.dispatch(view.state.tr.setMeta(referencesKey, true));
-  }, [referenceTargets]);
+  }, [referenceTargets, syncedReferenceTargetsRef, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -1142,7 +1145,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (syncedInlineEmbedsRef.current === props.inlineEmbeds) return;
     syncedInlineEmbedsRef.current = props.inlineEmbeds;
     view.dispatch(view.state.tr.setMeta(flowInlineEmbedsKey, true));
-  }, [props.inlineEmbeds]);
+  }, [props.inlineEmbeds, syncedInlineEmbedsRef, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -1166,7 +1169,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           resolveLiveBlockTaskPlanState(view.state.doc, props.collaborativeCursor, propsRef.current.externalCursors),
         ),
     );
-  }, [props.collaborativeCursor, props.collaborativeSelections]);
+  }, [props.collaborativeCursor, props.collaborativeSelections, syncedCollabCursorRef, syncedCollabSelectionsRef, propsRef, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -1181,31 +1184,31 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           resolveLiveBlockTaskPlanState(view.state.doc, propsRef.current.collaborativeCursor, props.externalCursors),
         ),
     );
-  }, [props.externalCursors]);
+  }, [props.externalCursors, propsRef, syncedExternalCursorsRef, viewRef]);
 
   useEffect(() => {
     if (!props.persistent || props.mode !== "edit") return;
     if (syncedExternalBodyRef.current === props.initialBody) return;
     syncedExternalBodyRef.current = props.initialBody;
     syncExternalBodyRef.current(props.initialBody);
-  }, [props.initialBody, props.persistent, props.mode]);
+  }, [props.initialBody, props.persistent, props.mode, syncedExternalBodyRef, syncExternalBodyRef]);
 
   useEffect(() => {
     const req = props.focusRequest;
     if (!req || req.seed === lastAppliedFocusSeedRef.current) return;
     lastAppliedFocusSeedRef.current = req.seed;
     focusEditorAtRef.current(req.caret, req.bodyOverride, req.baselineBody);
-  }, [props.focusRequest, editorView]);
+  }, [props.focusRequest, editorView, lastAppliedFocusSeedRef, focusEditorAtRef]);
 
   useEffect(() => {
     if (!completion.isCompletionOpen && !completion.isCompletionLoading) {
       resumeAutoCommitRef.current();
     }
-  }, [completion.isCompletionLoading, completion.isCompletionOpen]);
+  }, [completion.isCompletionLoading, completion.isCompletionOpen, resumeAutoCommitRef]);
 
   useEffect(() => {
     setMentionIndex((index) => (filteredMentions.length === 0 ? 0 : Math.min(index, filteredMentions.length - 1)));
-  }, [filteredMentions.length]);
+  }, [filteredMentions.length, setMentionIndex]);
 
   const selectedAgents = useMemo(
     () => picks?.bindings.filter(isAgentBinding) ?? [],
