@@ -5,7 +5,7 @@ import {
   setupIntentAttachStatus,
 } from "@xmatrix/core-mbt";
 import { ControlError } from "@xmatrix/db";
-import { deriveHumanConnectionUrl, type AuthUser } from "@xmatrix/protocol";
+import { deriveHumanConnectionUrl, trimEnd, type AuthUser } from "@xmatrix/protocol";
 import { appOrigin } from "./deployment-origins";
 import type { Env } from "./types";
 import {
@@ -920,7 +920,7 @@ export class DeviceAuthBroker extends DurableObject<Env> {
 
 
 function hubOrigin(input: string, configuredHubUrl?: string): string {
-  const configured = configuredHubUrl?.trim().replace(/\/+$/u, "");
+  const configured = trimEnd(configuredHubUrl?.trim() ?? "", "/");
   if (configured) return configured;
   const url = new URL(input);
   return `${url.protocol}//${url.host}`;
