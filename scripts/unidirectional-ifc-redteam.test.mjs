@@ -627,6 +627,54 @@ test("Real planStaleSafeCompletionPatch preserves newly typed prose and rejects 
   assert.equal(collapsed.verdict, "reject_deleted_item");
 });
 
+test("planStaleSafeCompletionPatch handles large documents without stack overflow (XMATRIX-WEB-1H/1J/1K)", () => {
+  const { planStaleSafeCompletionPatch } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+
+  // 1. Long shared prefix (> 20k chars) — previously overflowed commonPrefixLen (XMATRIX-WEB-1H / 1J)
+  const longPrefix = "正文段落 ".repeat(5000);
+  const prefixBase = `${longPrefix}@antigrav`;
+  const prefixNext = `${longPrefix}@antigravity`;
+  const prefixRes = planStaleSafeCompletionPatch(prefixBase, prefixBase, prefixNext);
+  assert.equal(prefixRes.allowed, true);
+  assert.equal(prefixRes.start, longPrefix.length);
+  assert.equal(prefixRes.oldEnd, prefixBase.length);
+  assert.equal(prefixRes.insert, "@antigravity");
+  assert.equal(prefixRes.nextText, prefixNext);
+
+  // 2. Long shared suffix (> 20k chars) — previously overflowed commonSuffixLen (XMATRIX-WEB-1K)
+  const longSuffix = " 后续说明文字".repeat(4000);
+  const suffixBase = `@antigrav${longSuffix}`;
+  const suffixNext = `@antigravity${longSuffix}`;
+  const suffixRes = planStaleSafeCompletionPatch(suffixBase, suffixBase, suffixNext);
+  assert.equal(suffixRes.allowed, true);
+  assert.equal(suffixRes.start, 0);
+  assert.equal(suffixRes.oldEnd, "@antigrav".length);
+  assert.equal(suffixRes.insert, "@antigravity");
+  assert.equal(suffixRes.nextText, suffixNext);
+
+  // 3. Long contiguous non-whitespace token (> 20k chars) before & after edit — previously overflowed tokenStartBackward / tokenEndForward
+  const longLeft = "a".repeat(20000);
+  const longRight = "b".repeat(20000);
+  const tokenBase = `lead ${longLeft}X${longRight} tail`;
+  const tokenNext = `lead ${longLeft}YY${longRight} tail`;
+  const tokenRes = planStaleSafeCompletionPatch(tokenBase, tokenBase, tokenNext);
+  assert.equal(tokenRes.allowed, true);
+  assert.equal(tokenRes.start, "lead ".length);
+  assert.equal(tokenRes.oldEnd, "lead ".length + longLeft.length + 1 + longRight.length);
+  assert.equal(tokenRes.insert, `${longLeft}YY${longRight}`);
+  assert.equal(tokenRes.nextText, tokenNext);
+
+  // 4. Diverged large document still preserves newly typed prose without stack overflow
+  const divergedDoc = `新增前导正文 ${longPrefix}@antigrav${longSuffix}`;
+  const divergedBase = `${longPrefix}@antigrav${longSuffix}`;
+  const divergedNext = `${longPrefix}@antigravity${longSuffix}`;
+  const divergedRes = planStaleSafeCompletionPatch(divergedDoc, divergedBase, divergedNext);
+  assert.equal(divergedRes.allowed, true);
+  assert.equal(divergedRes.nextText, `新增前导正文 ${longPrefix}@antigravity${longSuffix}`);
+});
+
 // ============================================================================
 // 15-17. OpId Ledger + FIFO + Crash Recovery + Undo Replay + OT Rebase + Orphaned Successor
 // ============================================================================
