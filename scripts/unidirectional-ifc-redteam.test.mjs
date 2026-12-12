@@ -675,6 +675,28 @@ test("planStaleSafeCompletionPatch handles large documents without stack overflo
   assert.equal(divergedRes.nextText, `新增前导正文 ${longPrefix}@antigravity${longSuffix}`);
 });
 
+test("stale completion keeps UTF-16 offsets in a repeated token and rejects overlapping matches", () => {
+  const { planStaleSafeCompletionPatch: plan } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+  const side = "📝".repeat(20_000);
+  const token = side + "A" + side;
+  const replacement = side + "B" + side;
+  const prefix = "新写的正文🪴\u3000";
+  const suffix = "\t后续内容";
+  const patch = plan(prefix + token + suffix, token + suffix, replacement + suffix);
+  assert.equal(patch.allowed, true);
+  assert.equal(patch.start, prefix.length);
+  assert.equal(patch.oldEnd, prefix.length + token.length);
+  assert.equal(patch.insert, replacement);
+  assert.equal(patch.nextText, prefix + replacement + suffix);
+
+  // A search starting after the entire first match would miss the one at offset 1.
+  const overlap = plan("aaaa", "aaa", "aaab");
+  assert.equal(overlap.allowed, false);
+  assert.equal(overlap.nextText, "aaaa");
+});
+
 // ============================================================================
 // 15-17. OpId Ledger + FIFO + Crash Recovery + Undo Replay + OT Rebase + Orphaned Successor
 // ============================================================================

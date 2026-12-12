@@ -156,9 +156,14 @@ for (const [name, body, expected] of [
     await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
       { message: { id: "source-id" } }, { method: "POST" });
     const input = page.locator('[data-live-block-editor="insert"]').first();
+    // Exercise an explicit send before the idle save can post just the prose.
+    await expectDraft(input, "");
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
     await input.fill(body);
     await input.press("Escape");
     await input.press("ControlOrMeta+Enter");
+    await page.clock.resume();
     await expect.poll(async () => (await fixtureRequestBodies(page, "source")).length).toBe(1);
     expect((await fixtureRequestBodies(page, "source"))[0].body).toBe(expected);
   });

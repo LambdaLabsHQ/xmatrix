@@ -453,8 +453,8 @@ export function planStaleSafeCompletionPatch(
     };
   }
   const firstIdx = currentDoc.indexOf(triggerToken);
-  const lastIdx = currentDoc.lastIndexOf(triggerToken);
-  const uniquelyMatched = firstIdx >= 0 && firstIdx === lastIdx;
+  // Keep the search forward on long repetitive drafts. A second match can overlap the first.
+  const uniquelyMatched = firstIdx >= 0 && currentDoc.indexOf(triggerToken, firstIdx + 1) === -1;
   const startPos = uniquelyMatched ? firstIdx : 0;
   const endPos = uniquelyMatched ? firstIdx + triggerToken.length : 0;
   const pinned = planPinnedCompletion(
