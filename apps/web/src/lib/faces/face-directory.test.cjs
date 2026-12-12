@@ -90,6 +90,18 @@ test("what was read survives a reload, and the reader's own new picture shows at
   assert.equal(reads.length, 1, "kept faces are drawn on reload without a read");
 });
 
+test("explicit own-face updates flush to storage synchronously before any debounce timer", () => {
+  const slow = createFaceDirectory({ saveDelayMs: 60_000 });
+  slow.set("user:me", "https://hub.example/api/avatars/me/initial.webp");
+  slow.set("user:me", "https://hub.example/api/avatars/me/updated.webp");
+  const immediatelyReloaded = createFaceDirectory({ saveDelayMs: 60_000 });
+  assert.equal(immediatelyReloaded.get("user:me")?.imageUrl, "https://hub.example/api/avatars/me/updated.webp");
+
+  slow.set("user:me", null);
+  const reloadedAfterRemove = createFaceDirectory({ saveDelayMs: 60_000 });
+  assert.equal(reloadedAfterRemove.get("user:me")?.imageUrl, null);
+});
+
 test("more faces than one read carries are read in several", async () => {
   const directory = newDirectory();
   for (let index = 0; index < 120; index++) directory.want(`user:u${index}`, "space-1", "token");

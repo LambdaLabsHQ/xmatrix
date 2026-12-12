@@ -1,0 +1,2 @@
+- **Split-origin auth & session stability.** Keeps browser session JWT audiences anchored on the Hub across `auth.xmatrix.page`, returns canonical `HUB_URL` metadata on auth-origin requests, separates Google sign-in credentials from Google Picker, and handles bare or unconfigured OAuth probes without 500 errors.
+- **Message preflight resilience.** Replays pre-commit PostgreSQL connection drops on message mutation preflights against a fresh session while keeping commit uncertainty fail-closed.

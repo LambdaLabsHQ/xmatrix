@@ -268,11 +268,13 @@ export class HumanRuntimeTransport {
       watchChannelLive: (ws, message) => this.sockets.ordered.schedule(this.watchChannelLive(ws, message)),
       workingPresence: (ws, message) => this.sockets.ordered.schedule(this.workingPresence(ws, message)),
       liveBlockDraft: (ws, message) => this.sockets.ordered.schedule(this.liveBlockDraft(ws, message)),
-      ping: (ws, requestId) => this.sockets.send(ws, {
-        type: "pong",
-        requestId,
-        ts: new Date().toISOString(),
-      }),
+      ping: (ws, requestId) => {
+        this.sockets.sendOutput(ws, {
+          type: "pong",
+          requestId,
+          ts: new Date().toISOString(),
+        });
+      },
     };
     this.controller = new HumanConnectionController(port);
   }
@@ -504,7 +506,7 @@ export class HumanRuntimeTransport {
     const compatibility = humanMessageCompatibility(message);
     if (!compatibility.compatible) {
       const upgradeMessage = compatibility.error || "Client upgrade required";
-      this.sockets.send(ws, { type: "error", requestId: message.requestId, message: upgradeMessage });
+      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: upgradeMessage });
       this.sockets.remove(ws);
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return;
@@ -602,39 +604,44 @@ export class HumanRuntimeTransport {
     const session = this.sockets.get(ws);
     if (!session) return this.sockets.sendUnauthenticated(ws, message.requestId, "Human");
     if (message.channelId !== null && (typeof message.channelId !== "string" || !message.channelId.trim())) {
-      return this.sockets.send(ws, { type: "error", requestId: message.requestId, message: "channelId must be a non-empty string or null" });
+      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: "channelId must be a non-empty string or null" });
+      return;
     }
     if (message.historyLimit !== undefined &&
         (!Number.isSafeInteger(message.historyLimit) ||
           message.historyLimit < 1 || message.historyLimit > 50)) {
-      return this.sockets.send(ws, {
+      this.sockets.sendOutput(ws, {
         type: "error",
         requestId: message.requestId,
         message: "historyLimit must be an integer between 1 and 50",
       });
+      return;
     }
     if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
-      return this.sockets.send(ws, {
+      this.sockets.sendOutput(ws, {
         type: "error",
         requestId: message.requestId,
         message: "order must be sequence or position",
       });
+      return;
     }
     if (message.knownContentRevision !== undefined &&
         (!Number.isSafeInteger(message.knownContentRevision) || message.knownContentRevision < 0)) {
-      return this.sockets.send(ws, {
+      this.sockets.sendOutput(ws, {
         type: "error",
         requestId: message.requestId,
         message: "knownContentRevision must be a non-negative safe integer",
       });
+      return;
     }
     if (message.knownHeadSequence !== undefined &&
         (!Number.isSafeInteger(message.knownHeadSequence) || message.knownHeadSequence < 0)) {
-      return this.sockets.send(ws, {
+      this.sockets.sendOutput(ws, {
         type: "error",
         requestId: message.requestId,
         message: "knownHeadSequence must be a non-negative safe integer",
       });
+      return;
     }
     const nextFocusedChannelId = message.channelId;
     const focus = {};

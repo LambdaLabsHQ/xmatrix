@@ -360,7 +360,7 @@ type PageRow = QueryResultRow & {
   storage_mode?: "legacy" | "blocks" | null;
   has_mirrored_body?: boolean | null;
   updated_at: Date | string; version: string | number; published_at: Date | string | null;
-  public_id?: string | null; public_slug?: string | null;
+  public_id?: string | null; public_slug?: string | null; public_history_enabled?: boolean | null;
   summary?: string | null; summary_revision?: string | number | null; summary_at?: Date | string | null;
 };
 
@@ -553,7 +553,7 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
   const detailed = (expression: string) =>
     `CASE WHEN $3::text[] IS NULL OR p.page_id=ANY($3::text[]) THEN ${expression} END`;
   const rows = await tx.query<PageRow & { actor_access: "read" | "edit" | null; is_governance: boolean }>({
-    name: chainIds ? "page_chain_access_v5" : "page_tree_access_v6",
+    name: chainIds ? "page_chain_access_v6" : "page_tree_access_v7",
     text: `${chainIds ? `WITH RECURSIVE chain AS (
         SELECT page.page_id,page.parent_page_id FROM data.pages page
         WHERE page.space_id=$1 AND page.page_id=ANY($4::text[])
@@ -566,6 +566,7 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
         ${detailed("p.position")} AS position,${detailed("p.updated_at")} AS updated_at,
         ${detailed("p.version")} AS version,${detailed("p.published_at")} AS published_at,
         ${detailed("p.public_id")} AS public_id,${detailed("p.public_slug")} AS public_slug,
+        ${detailed("p.public_history_enabled")} AS public_history_enabled,
         ${detailed("p.summary")} AS summary,${detailed("p.summary_revision")} AS summary_revision,
         ${detailed("p.summary_at")} AS summary_at,
         (SELECT a.access FROM data.page_access a WHERE a.space_id=p.space_id AND a.page_id=p.page_id
@@ -785,6 +786,7 @@ export class PostgresPageRepository {
       publishedAt: row.published_at !== null && row.openToAll ? iso(row.published_at) : null,
       publicId: row.public_id ?? null,
       publicSlug: row.public_slug ?? null,
+      publicHistoryEnabled: row.published_at !== null && row.openToAll && row.public_history_enabled === true,
       governance: row.governance,
       summary: row.summary && row.summary_revision && row.summary_at
         ? { text: row.summary, revision: Number(row.summary_revision), at: iso(row.summary_at) } : null,
@@ -2225,7 +2227,31 @@ export class PostgresPageRepository {
             values: [spaceId, pageId, bounded(subject.userId, "userId"), subject.access, now], maxRows: 0 });
         }
       }
-      const updated = await this.page(tx, spaceId, actor, pageId, "read");
+      let updated = await this.page(tx, spaceId, actor, pageId, "read");
+      if (!updated.openToAll) {
+        // Any publication interruption (restricting self or moving under a restricted ancestor)
+        // resets public history across this page and its entire subtree so lifting the restriction
+        // later never silently exposes drafts edited while private.
+        await tx.query({
+          name: "page_reset_subtree_public_history_v1",
+          text: `WITH RECURSIVE subtree(page_id, depth) AS (
+              SELECT page_id, 0 FROM data.pages WHERE space_id=$1 AND page_id=$2
+              UNION ALL
+              SELECT p.page_id, s.depth + 1
+              FROM data.pages p
+              JOIN subtree s ON p.parent_page_id = s.page_id
+              WHERE p.space_id=$1 AND s.depth < ${MAX_DEPTH}
+            )
+            UPDATE data.pages
+            SET public_history_enabled=FALSE, version=version+1, updated_at=$3
+            WHERE space_id=$1
+              AND page_id IN (SELECT page_id FROM subtree)
+              AND public_history_enabled=TRUE`,
+          values: [spaceId, pageId, now],
+          maxRows: 0,
+        });
+        updated = { ...updated, public_history_enabled: false };
+      }
       return { page: this.summary(updated) };
     });
   }
@@ -2265,7 +2291,7 @@ export class PostgresPageRepository {
    * public: a restricted page, or one below a restricted page, stays private.
    */
   async publish(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
-    published?: boolean; publicSlug?: string | null }): Promise<{ page: PageSummary }> {
+    published?: boolean; publicSlug?: string | null; publicHistoryEnabled?: boolean }): Promise<{ page: PageSummary }> {
     const requestId = bounded(input.requestId, "requestId");
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
@@ -2294,6 +2320,15 @@ export class PostgresPageRepository {
         throw new PageControlError("page_not_publishable", 409,
           "Only a page every member may read can be public; it or a page above it is restricted");
       }
+      if (input.publicHistoryEnabled === true && !nextPublished) {
+        throw new PageControlError("page_history_requires_publication", 409,
+          "Publish the page before making its version history public");
+      }
+      const nextPublicHistory = !nextPublished
+        ? false
+        : input.publicHistoryEnabled !== undefined
+          ? input.publicHistoryEnabled
+          : row?.public_history_enabled === true;
       // Lock the initial slug on first publication so later title edits keep the URL stable:
       // Latin titles lock their derived ASCII slug; non-Latin titles lock `""` (bare `<publicId>`).
       const lockInitialSlug = row !== undefined && row.published_at === null && nextPublished && !hasSlugUpdate && row.public_slug === null;
@@ -2304,11 +2339,12 @@ export class PostgresPageRepository {
           ? (derivePublicSlugFromTitle(resolvedPageTitle(row.title)) ?? "")
           : null;
       await tx.query({
-        name: "page_publish_v2",
+        name: "page_publish_v3",
         text: `UPDATE data.pages SET published_at=CASE WHEN $3 THEN COALESCE(published_at, now()) END,
             public_slug=CASE WHEN $4 THEN $5 ELSE public_slug END,
+            public_history_enabled=$6,
             version=version+1, updated_at=now() WHERE space_id=$1 AND page_id=$2`,
-        values: [spaceId, pageId, nextPublished, writeSlug, effectiveSlug], maxRows: 0,
+        values: [spaceId, pageId, nextPublished, writeSlug, effectiveSlug, nextPublicHistory], maxRows: 0,
       });
       return { page: this.summary(await this.page(tx, spaceId, actor, pageId, "read")) };
     });
@@ -3098,6 +3134,7 @@ export class PostgresPageRepository {
         pageId,
         publicId: target.public_id ?? null,
         publicSlug: target.public_slug ?? null,
+        publicHistoryEnabled: target.public_history_enabled === true,
         title,
         body,
         headRevision,
@@ -3159,6 +3196,7 @@ export class PostgresPageRepository {
       updatedAt: page.updatedAt,
       spaceName: page.spaceName,
       openToJoin: page.openToJoin,
+      publicHistoryEnabled: page.publicHistoryEnabled === true,
       children: childMeta,
     });
     const canonicalSegment = page.publicId
@@ -3241,6 +3279,7 @@ export class PostgresPageRepository {
         updatedAt: iso(target.updated_at),
         spaceName: target.space_name,
         openToJoin: target.open_to_join === true,
+        publicHistoryEnabled: target.public_history_enabled === true,
         children: mapPublicChildMeta(children),
       });
       const canonicalSegment = canonicalPublicShareSegment({
@@ -3249,6 +3288,156 @@ export class PostgresPageRepository {
         title: resolvedTitle,
       });
       return { publicId: target.public_id, canonicalSegment, etag };
+    });
+  }
+
+  private async resolvePublicHistoryRoute(
+    requestId: string,
+    publicId: string,
+    operation: string,
+  ): Promise<PublicShareRoute> {
+    const route = await this.publicShareRoutes.resolve(
+      { requestId, operation: `${operation}.resolve` },
+      "page",
+      publicId,
+    );
+    if (!route) throw new PageControlError("page_not_found", 404);
+    await this.readInSpace(requestId, `${operation}.gate`, route.spaceId, async (tx) => {
+      const row = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false);
+      if (!row || row.public_id !== route.publicId || row.public_history_enabled !== true) {
+        throw new PageControlError("page_not_found", 404);
+      }
+    });
+    return route;
+  }
+
+  private async readPublicHistoryTarget<T>(
+    requestId: string,
+    operation: string,
+    spaceId: string,
+    pageId: string,
+    reader: (tx: DatabaseTransaction, target: PublicTargetRow) => Promise<T>,
+  ): Promise<T> {
+    return this.readInSpace(requestId, operation, spaceId, async (tx) => {
+      const target = await loadPublicTargetRow(tx, spaceId, pageId, false);
+      if (!target || target.public_history_enabled !== true) {
+        throw new PageControlError("page_not_found", 404);
+      }
+      return reader(tx, target);
+    });
+  }
+
+  /**
+   * Lists non-suggestion version history for a published page ONLY when the author explicitly
+   * opted in (`public_history_enabled = TRUE`) and the full ancestor chain is open. Fails closed
+   * with 404 otherwise, and strips internal `conversationIds` and `ownerUserId`.
+   */
+  async publicHistory(input: {
+    requestId: string;
+    spaceId: string;
+    pageId: string;
+    before?: number;
+    limit?: number;
+  }): Promise<{ headRevision: number; revisions: PageRevision[] }> {
+    const requestId = bounded(input.requestId, "requestId");
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const limit = Math.min(Math.max(Math.trunc(input.limit ?? 50), 1), MAX_HISTORY);
+    return this.readPublicHistoryTarget(requestId, "page.public.history", spaceId, pageId, async (tx, target) => {
+      const rows = await tx.query<RevisionRow>({
+        name: "page_public_history_v1",
+        text: `SELECT revision,kind,authors_json,based_on_revision,created_at
+          FROM data.page_revisions
+          WHERE space_id=$1 AND page_id=$2
+            AND kind <> 'suggestion'
+            AND ($3::bigint IS NULL OR revision < $3)
+          ORDER BY revision DESC LIMIT ${limit}`,
+        values: [spaceId, pageId, input.before ?? null],
+        maxRows: limit,
+      });
+      return {
+        headRevision: Number(target.head_revision),
+        revisions: rows.map((row) => ({
+          revision: Number(row.revision),
+          kind: row.kind,
+          authors: (Array.isArray(row.authors_json) ? row.authors_json : []).map((author) => ({
+            kind: author.kind,
+            id: `${author.kind}:${author.label}`,
+            label: author.label,
+          })),
+          conversationIds: [],
+          basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision),
+          createdAt: iso(row.created_at),
+        })),
+      };
+    });
+  }
+
+  async publicHistoryByPublicId(
+    input: { requestId: string; publicId: string; before?: number; limit?: number },
+  ): Promise<{ headRevision: number; revisions: PageRevision[] }> {
+    const requestId = bounded(input.requestId, "requestId");
+    const route = await this.resolvePublicHistoryRoute(requestId, input.publicId, "page.public.history");
+    return this.publicHistory({ requestId, spaceId: route.spaceId, pageId: route.targetId, before: input.before, limit: input.limit });
+  }
+
+  /**
+   * Reads one non-suggestion historical revision body for a published page ONLY when
+   * `public_history_enabled = TRUE` and the full ancestor chain is open. Fails closed with 404 otherwise.
+   */
+  async publicRevision(input: {
+    requestId: string;
+    spaceId: string;
+    pageId: string;
+    revision: number;
+  }): Promise<{ revision: number; body: string; createdAt: string }> {
+    const requestId = bounded(input.requestId, "requestId");
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const revision = Math.trunc(input.revision);
+    if (!Number.isSafeInteger(revision) || revision < 1) {
+      throw new PageControlError("invalid_request", 400, "revision must be a positive integer");
+    }
+    return this.readPublicHistoryTarget(requestId, "page.public.revision", spaceId, pageId, async (tx, target) => {
+      const [rev] = await tx.query<RevisionRow>({
+        name: "page_public_revision_read_v1",
+        text: `SELECT revision,kind,body,created_at
+          FROM data.page_revisions
+          WHERE space_id=$1 AND page_id=$2 AND revision=$3 AND kind <> 'suggestion'
+          LIMIT 1`,
+        values: [spaceId, pageId, revision],
+        maxRows: 1,
+      });
+      if (!rev) throw new PageControlError("page_not_found", 404);
+      let body = rev.body ?? "";
+      if (target.storage_mode === "blocks") {
+        if (revision === Number(target.head_revision)) {
+          body = reassemblePageMarkdownFromBlocks(await readActivePageBlocks(tx, spaceId, pageId));
+        } else {
+          const assembled = await assemblePageRevisionBody(tx, spaceId, pageId, revision);
+          if (assembled !== null) body = assembled;
+        }
+      }
+      return {
+        revision: Number(rev.revision),
+        body,
+        createdAt: iso(rev.created_at),
+      };
+    });
+  }
+
+  async publicRevisionByPublicId(input: {
+    requestId: string;
+    publicId: string;
+    revision: number;
+  }): Promise<{ revision: number; body: string; createdAt: string }> {
+    const requestId = bounded(input.requestId, "requestId");
+    const route = await this.resolvePublicHistoryRoute(requestId, input.publicId, "page.public.revision");
+    return this.publicRevision({
+      requestId,
+      spaceId: route.spaceId,
+      pageId: route.targetId,
+      revision: input.revision,
     });
   }
 
@@ -3519,6 +3708,7 @@ export class PostgresPageRepository {
       published: row.published_at !== null && row.openToAll,
       publicId: row.public_id ?? null,
       publicSlug: row.public_slug ?? null,
+      publicHistoryEnabled: row.published_at !== null && row.openToAll && row.public_history_enabled === true,
     };
   }
 
@@ -4176,6 +4366,7 @@ type PublicTargetRow = QueryResultRow & {
   updated_at: Date | string;
   public_id: string | null;
   public_slug: string | null;
+  public_history_enabled: boolean | null;
   space_name: string;
   open_to_join: boolean | null;
   body?: string | null;
@@ -4199,7 +4390,7 @@ async function loadPublicTargetRow(
   includeBody: boolean,
 ): Promise<PublicTargetRow | undefined> {
   const rows = await tx.query<PublicTargetRow>({
-    name: includeBody ? "page_public_read_target_v1" : "page_public_head_target_v1",
+    name: includeBody ? "page_public_read_target_v2" : "page_public_head_target_v2",
     text: `WITH RECURSIVE chain AS (
         SELECT p.page_id, p.parent_page_id, p.access_mode, p.published_at, 0 AS depth
         FROM data.pages p
@@ -4219,6 +4410,7 @@ async function loadPublicTargetRow(
       SELECT p.page_id, data.page_title(r.body) AS title,
         COALESCE(r.body <> '', false) AS has_mirrored_body,
         p.head_revision, p.version, p.storage_mode, p.updated_at, p.public_id, p.public_slug,
+        p.public_history_enabled,
         s.name AS space_name,
         (s.metadata_json->>'openParticipation')::boolean AS open_to_join${includeBody ? `,
         r.body, r.revision AS rev_revision, r.kind AS rev_kind,
@@ -4237,15 +4429,16 @@ async function loadPublicTargetRow(
 }
 
 type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_mode" | "head_revision" | "storage_mode" | "has_mirrored_body" | "updated_at" |
-  "published_at" | "public_id" | "public_slug">;
+  "published_at" | "public_id" | "public_slug" | "public_history_enabled">;
 
 /** Every page of a Space as its reader address needs them: where each stands, and whether it is public. */
 export async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<readonly ReaderRow[]> {
   const rows = await tx.query<QueryResultRow & ReaderRow>({
-    name: "page_reader_tree_v4",
+    name: "page_reader_tree_v5",
     text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,
         COALESCE(r.body <> '', false) AS has_mirrored_body,
-        p.access_mode,p.head_revision,p.storage_mode,p.updated_at,p.published_at,p.public_id,p.public_slug
+        p.access_mode,p.head_revision,p.storage_mode,p.updated_at,p.published_at,p.public_id,p.public_slug,
+        p.public_history_enabled
       FROM data.pages p ${HEAD_REVISION}
       WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
     values: [spaceId], maxRows: MAX_PAGES + 1,
@@ -4316,6 +4509,7 @@ async function readerPage(tx: DatabaseTransaction, spaceId: string, pageId: stri
     spaceId, spaceName: space[0]?.name ?? "", pageId,
     publicId: row.public_id ?? null,
     publicSlug: row.public_slug ?? null,
+    publicHistoryEnabled: isPublic(rows, pageId) && row.public_history_enabled === true,
     title, body,
     headRevision: Number(row.head_revision), updatedAt: iso(row.updated_at),
     authors: revisionOf(revision).authors.map((author) => ({ kind: author.kind, label: author.label })),

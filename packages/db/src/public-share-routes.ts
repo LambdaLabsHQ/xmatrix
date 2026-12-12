@@ -86,6 +86,7 @@ export interface PublicPageEtagInput {
   readonly updatedAt: string;
   readonly spaceName: string;
   readonly openToJoin: boolean;
+  readonly publicHistoryEnabled?: boolean;
   readonly children: readonly {
     readonly pageId: string;
     readonly publicId: string | null;
@@ -102,6 +103,7 @@ export interface PublicChannelEtagInput {
   readonly version: number;
   readonly updatedAt: string;
   readonly spaceName: string;
+  readonly publicHistoryEnabled?: boolean;
   readonly messageCount: number;
   readonly versionSum: string;
   readonly maxSequence: number;
@@ -111,7 +113,7 @@ export interface PublicChannelEtagInput {
 /** Deterministic strong ETag shared by public page `GET` and `HEAD` responses. */
 export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<string> {
   const digest = await sha256Hex(JSON.stringify([
-    1,
+    2,
     input.publicId ?? "",
     input.publicSlug,
     input.title,
@@ -120,6 +122,7 @@ export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<s
     input.updatedAt,
     input.spaceName,
     input.openToJoin,
+    Boolean(input.publicHistoryEnabled),
     input.children.map((child) => [
       child.pageId,
       child.publicId ?? "",
@@ -134,13 +137,14 @@ export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<s
 /** Deterministic strong ETag shared by public channel `GET` and `HEAD` responses. */
 export async function buildPublicChannelEtag(input: PublicChannelEtagInput): Promise<string> {
   const digest = await sha256Hex(JSON.stringify([
-    1,
+    2,
     input.publicId ?? "",
     input.publicSlug,
     input.title,
     input.version,
     input.updatedAt,
     input.spaceName,
+    Boolean(input.publicHistoryEnabled),
     input.messageCount,
     input.versionSum,
     input.maxSequence,

@@ -20,11 +20,18 @@ export async function POST(request: Request) {
   return proxyXMatrixRequest({
     route: HUB_ROUTES.me_avatar,
     method: "POST",
+    authorization: request.headers.get("authorization") || undefined,
     headers: { "content-type": mimeType },
     body,
+    signal: request.signal,
   });
 }
 
-export async function DELETE() {
-  return proxyXMatrixRequest({ route: HUB_ROUTES.me_avatar, method: "DELETE" });
+export async function DELETE(request: Request) {
+  return proxyXMatrixRequest({
+    route: HUB_ROUTES.me_avatar,
+    method: "DELETE",
+    authorization: request.headers.get("authorization") || undefined,
+    signal: request.signal,
+  });
 }

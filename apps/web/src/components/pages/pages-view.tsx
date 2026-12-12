@@ -1829,6 +1829,7 @@ function PagesView({
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
                     publicId={resolvedPagePublicId} publicSlug={resolvedPagePublicSlug}
                     published={resolvedPagePublished}
+                    publicHistoryEnabled={Boolean(page.publicHistoryEnabled)}
                     loadingPublicId={document.isPending && !resolvedPagePublicId}
                     onChanged={invalidateTree} />
                 )} />

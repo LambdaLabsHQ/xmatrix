@@ -25,6 +25,21 @@ import {
   type PreparedBlobHash,
 } from "@/lib/relay-v2/message-attachment-upload-client";
 
+function publicHistoryEndpoint(
+  kind: "pages" | "channels",
+  publicId: string | null | undefined,
+  spaceId: string,
+  targetId: string,
+  revision?: number,
+): string {
+  const base = publicId
+    ? `/api/xmatrix/public/${kind}/${encodeURIComponent(publicId)}`
+    : `/api/xmatrix/public/spaces/${encodeURIComponent(spaceId)}/${kind}/${encodeURIComponent(targetId)}`;
+  return revision === undefined
+    ? `${base}/history`
+    : `${base}/revisions/${encodeURIComponent(String(revision))}`;
+}
+
 /** A request that waits on the reader, as the Hub lists it: `card` is what its card in `channelId` carries. */
 export interface WaitingRequest {
   channelId: string;
@@ -163,6 +178,9 @@ export const pageApi = {
   setPublicSlug: (spaceId: string, pageId: string, token: string, publicSlug: string | null) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
       token, method: "PUT", body: { publicSlug } }),
+  setPublicHistory: (spaceId: string, pageId: string, token: string, publicHistoryEnabled: boolean) =>
+    xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
+      token, method: "PUT", body: { publicHistoryEnabled } }),
   /** Who reads the page, for a Space owner's or admin's Share panel (pages-and-conversations.md §5.5). */
   sharing: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixApiRequest<{ sharing: PageSharing }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/sharing`,
@@ -267,6 +285,41 @@ export const pageApi = {
       token,
       method: "PUT",
       body: { publicSlug },
+    }),
+  channelSetPublicHistory: (channelId: string, token: string, publicHistoryEnabled: boolean) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/publication`,
+      token,
+      method: "PUT",
+      body: { publicHistoryEnabled },
+    }),
+  publicPageHistory: (ref: { publicId?: string | null; spaceId: string; pageId: string }, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ headRevision: number; revisions: PageRevision[] }>({
+      url: publicHistoryEndpoint("pages", ref.publicId, ref.spaceId, ref.pageId),
+      signal,
+    }),
+  publicPageRevision: (
+    ref: { publicId?: string | null; spaceId: string; pageId: string },
+    revision: number,
+    signal?: AbortSignal,
+  ) =>
+    xmatrixApiRequest<{ revision: number; body: string; createdAt: string }>({
+      url: publicHistoryEndpoint("pages", ref.publicId, ref.spaceId, ref.pageId, revision),
+      signal,
+    }),
+  publicChannelHistory: (ref: { publicId?: string | null; spaceId: string; channelId: string }, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ headRevision: number; revisions: PageRevision[] }>({
+      url: publicHistoryEndpoint("channels", ref.publicId, ref.spaceId, ref.channelId),
+      signal,
+    }),
+  publicChannelRevision: (
+    ref: { publicId?: string | null; spaceId: string; channelId: string },
+    revision: number,
+    signal?: AbortSignal,
+  ) =>
+    xmatrixApiRequest<{ revision: number; body: string; createdAt: string }>({
+      url: publicHistoryEndpoint("channels", ref.publicId, ref.spaceId, ref.channelId, revision),
+      signal,
     }),
   channelSuggestOnly: (channelId: string, token: string, agentSuggestOnly: boolean) =>
     xmatrixApiRequest<{ sharing: ChannelSharingState }>({
