@@ -1,2 +1,2 @@
-- **Release scope.** This stable release promotes **Web** from verified beta candidate `xmatrix-v5.1.3-beta.9`; Hub improvements listed above are already live in production.
+- **Release scope.** This stable release promotes **Web** from a verified `5.1.3` beta candidate; Hub improvements listed above are already live in production.
 - **Legacy `xmatrix.sh` browsers.** Browsers with an older `xmatrix.sh` Service Worker automatically unregister the stale cache on next check and transition to `https://xmatrix.page/app`.

@@ -811,9 +811,13 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await expect(browser.getByTestId("page-migration-review")).toBeHidden();
   await expect(browser.getByTestId("pages-view")).toContainText("First document");
   // An owner publishes the page for anyone with the link.
+  const firstPublicId = "firstdoc1234";
   await fixtureJson(browser, "page-publish", /\/pages\/p-first\/publication$/u,
-    { page: { ...page("p-first", null, "First document", "V"), publishedAt: NOW } }, { method: "PUT" });
-  const sharing = { accessMode: "open", restrictedBy: null, people: [], guests: [], published: false };
+    { page: { ...page("p-first", null, "First document", "V"), publicId: firstPublicId, publicSlug: null, publishedAt: NOW } },
+    { method: "PUT" });
+  const sharing = {
+    accessMode: "open", restrictedBy: null, people: [], guests: [], published: false, publicId: firstPublicId, publicSlug: null,
+  };
   await fixtureJson(browser, "page-sharing", /\/pages\/p-first\/sharing$/u, { sharing }, { method: "GET" });
   await browser.getByTestId("pages-view").getByRole("button", { name: "Share" }).click();
   // Share drops from its button and says who reads the page now, the Space's own link beside them.
@@ -833,11 +837,12 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await fixtureJson(browser, "page-sharing", /\/pages\/p-first\/sharing$/u, { sharing: { ...sharing, published: true,
     guests: [{ email: "maya@acme.example", invitedAt: NOW, openedAt: null }] } }, { method: "GET" });
   await fixtureJson(browser, "page-tree-published", pageTree,
-    { pages: [{ ...page("p-first", null, "First document", "V"), publishedAt: NOW }] }, { method: "GET" });
+    { pages: [{ ...page("p-first", null, "First document", "V"), publicId: firstPublicId, publicSlug: null, publishedAt: NOW }] },
+    { method: "GET" });
   await browser.getByRole("switch", { name: "Anyone with the link can read this page" }).click();
   await expect.poll(async () => fixtureRequestBodies(browser, "page-publish")).toEqual([{ published: true }]);
   // Once public, the public link stands under the switch that made it, with what that means said plainly.
-  await expect(share.getByRole("link", { name: /\/p\/[^/]+\/p-first$/u })).toBeVisible();
+  await expect(share.getByRole("link", { name: /\/p\/first-document-firstdoc1234$/u })).toBeVisible();
   await expect(share.getByTestId("page-share-public-warning")).toContainText("anyone with the link sees this page");
   await expect(browser.getByRole("switch", { name: "Anyone with the link can read this page" })).toBeChecked();
   await browser.keyboard.press("Escape");
