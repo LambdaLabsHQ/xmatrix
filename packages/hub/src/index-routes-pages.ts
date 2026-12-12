@@ -681,8 +681,9 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const publicSlug = "publicSlug" in body
       ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
       : undefined;
-    if (published === undefined && publicSlug === undefined) {
-      throw new PageControlError("invalid_request", 400, "published or publicSlug is required");
+    const publicHistoryEnabled = typeof body.publicHistoryEnabled === "boolean" ? body.publicHistoryEnabled : undefined;
+    if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) {
+      throw new PageControlError("invalid_request", 400, "published, publicSlug, or publicHistoryEnabled is required");
     }
     return repository(c.env).publish({
       requestId: crypto.randomUUID(),
@@ -691,6 +692,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       principal: await principal(c),
       ...(published !== undefined ? { published } : {}),
       ...(publicSlug !== undefined ? { publicSlug } : {}),
+      ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
     });
   }));
 
@@ -1042,6 +1044,61 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     handleShortIdPublicPageHead,
   );
   servePublicPage("/api/public/pages/:publicId/media/:file", (c) => loadShortIdPublicPage(c, false), publicPageMedia);
+
+  const publicHistoryHeaders = { "cache-control": "private, no-store", "x-robots-tag": "noindex, nofollow" };
+  const servePublicPageHistory = (
+    route: string,
+    load: (c: Context<{ Bindings: Env }>) => Promise<Record<string, unknown>>,
+  ) => app.get(route, async (c) => {
+    try {
+      return c.json(await load(c), 200, publicHistoryHeaders);
+    } catch (error) {
+      if (error instanceof PageControlError && error.status === 404) {
+        return c.json({ error: error.message, code: error.code }, 404, publicHistoryHeaders);
+      }
+      return failure(c, error);
+    }
+  });
+  const parseRevisionParam = (raw: string | undefined): number => {
+    const rev = Number.parseInt(raw ?? "", 10);
+    if (!Number.isSafeInteger(rev) || rev < 1) {
+      throw new PageControlError("invalid_request", 400, "revision must be a positive integer");
+    }
+    return rev;
+  };
+  const publicHistoryQuery = (c: Context<{ Bindings: Env }>) => {
+    const before = c.req.query("before");
+    const limit = c.req.query("limit");
+    return {
+      requestId: crypto.randomUUID(),
+      ...(before ? { before: Number(before) } : {}),
+      ...(limit ? { limit: Number(limit) } : {}),
+    };
+  };
+  servePublicPageHistory("/api/public/pages/:publicId/history", (c) =>
+    repository(c.env).publicHistoryByPublicId({
+      ...publicHistoryQuery(c),
+      publicId: c.req.param("publicId")!,
+    }));
+  servePublicPageHistory("/api/public/pages/:publicId/revisions/:revision", (c) =>
+    repository(c.env).publicRevisionByPublicId({
+      requestId: crypto.randomUUID(),
+      publicId: c.req.param("publicId")!,
+      revision: parseRevisionParam(c.req.param("revision")),
+    }));
+  servePublicPageHistory("/api/public/spaces/:spaceId/pages/:pageId/history", (c) =>
+    repository(c.env).publicHistory({
+      ...publicHistoryQuery(c),
+      spaceId: c.req.param("spaceId")!,
+      pageId: c.req.param("pageId")!,
+    }));
+  servePublicPageHistory("/api/public/spaces/:spaceId/pages/:pageId/revisions/:revision", (c) =>
+    repository(c.env).publicRevision({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId")!,
+      pageId: c.req.param("pageId")!,
+      revision: parseRevisionParam(c.req.param("revision")),
+    }));
 
   app.get(`${base}/:pageId/media/:file`, async (c) => {
     try {

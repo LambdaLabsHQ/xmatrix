@@ -90,6 +90,7 @@ export async function renderCanonicalPublicRoute(
       page={loaded.page}
       present={loaded.present}
       live={<PublicPageRefresh />}
+      kind={kind}
       jsonLd={buildPublicPageJsonLd(loaded.page, kind)}
       publicEtag={options?.preview ? undefined : (loaded.etag ?? undefined)}
       canonicalSegment={canonicalSegment}
@@ -135,6 +136,7 @@ export async function renderLegacyPublicRoute(
         page={loaded.page}
         present={loaded.present}
         live={<PublicPageRefresh />}
+        kind={kind}
         jsonLd={buildPublicPageJsonLd(loaded.page, kind)}
       />
     );

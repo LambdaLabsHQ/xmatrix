@@ -2023,6 +2023,111 @@ integration("pages: bare-ID public_slug locking preserves CJK, cleared, and lega
     });
     const childEntry = guestView.page.children.find((item) => item.pageId === guestLegacyChild.pageId);
     assert.ok(childEntry?.publicId && /^[a-z0-9]{12}$/u.test(childEntry.publicId));
+
+    // 9) PR 3: Public version history is default OFF, requires explicit opt-in, updates strong ETag,
+    // strips private conversationIds, and resets to OFF on unpublish, parent restriction, or moving under a restricted parent.
+    const { page: histParent } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "History Parent", body: "# History Parent\n\nRoot.\n",
+    });
+    const { page: histChild } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, parentPageId: histParent.pageId,
+      title: "History Child", body: "# History Child\n\nRevision 1 text.\n",
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, baseRevision: 1,
+      body: "# History Child\n\nRevision 2 text.\n",
+    });
+    // Cannot opt into public history while unpublished.
+    await assert.rejects(
+      pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true }),
+      /Publish the page before making its version history public/,
+    );
+    const pubHistDefault = (await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, published: true,
+    })).page;
+    const expectHistory404 = async (publicId, revision = 1) => {
+      await assert.rejects(
+        pages.publicHistoryByPublicId({ requestId: r(), publicId }),
+        (err) => err?.status === 404,
+      );
+      await assert.rejects(
+        pages.publicRevisionByPublicId({ requestId: r(), publicId, revision }),
+        (err) => err?.status === 404,
+      );
+    };
+    assert.equal(pubHistDefault.publicHistoryEnabled, false);
+    const publicBeforeOptIn = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(publicBeforeOptIn.page.publicHistoryEnabled, false);
+    await expectHistory404(pubHistDefault.publicId, 1);
+    await assert.rejects(
+      pages.publicHistory({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId }),
+      (err) => err?.status === 404,
+    );
+
+    // Explicit opt-in enables public history and busts strong ETag consistently across GET and HEAD.
+    const pubHistOn = (await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true,
+    })).page;
+    assert.equal(pubHistOn.publicHistoryEnabled, true);
+    const publicAfterOptIn = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    const headAfterOptIn = await pages.publicHeadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(publicAfterOptIn.page.publicHistoryEnabled, true);
+    assert.notEqual(publicAfterOptIn.etag, publicBeforeOptIn.etag);
+    assert.equal(publicAfterOptIn.etag, headAfterOptIn.etag);
+    const histFeed = await pages.publicHistoryByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(histFeed.revisions.length, 2);
+    assert.deepEqual(histFeed.revisions[0].conversationIds, []);
+    const rev1 = await pages.publicRevisionByPublicId({ requestId: r(), publicId: pubHistDefault.publicId, revision: 1 });
+    assert.match(rev1.body, /Revision 1 text/);
+
+    // Restricting ancestor resets child's public_history_enabled while preserving published_at & public_slug.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: histParent.pageId, principal: owner, accessMode: "restricted",
+    });
+    await expectHistory404(pubHistDefault.publicId, 1);
+    // Edit a draft while hidden under the restricted parent.
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, baseRevision: 2,
+      body: "# History Child\n\nSecret draft while restricted.\n",
+    });
+    await pages.edit({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, baseRevision: 3,
+      body: "# History Child\n\nClean public revision 4.\n",
+    });
+    // Lifting parent restriction restores live publication + slug, but history MUST stay OFF until re-confirmed.
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: histParent.pageId, principal: owner, accessMode: "open",
+    });
+    const reopened = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(reopened.page.publicHistoryEnabled, false);
+    assert.equal(reopened.page.publicSlug, "history-child");
+    assert.match(reopened.page.body, /Clean public revision 4/);
+    await expectHistory404(pubHistDefault.publicId, 3);
+
+    // Re-enabling history then unpublishing resets public_history_enabled to FALSE on re-publish.
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true });
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, published: false });
+    const republished = (await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, published: true,
+    })).page;
+    assert.equal(republished.publicHistoryEnabled, false);
+    await expectHistory404(pubHistDefault.publicId, 1);
+
+    // Moving a published page with public history under a restricted parent also resets its subtree.
+    const { page: restrictedFolder } = await pages.create({
+      requestId: r(), spaceId: ids.space, principal: owner, title: "Restricted Folder", body: "# Restricted Folder\n",
+      accessMode: "restricted",
+    });
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, publicHistoryEnabled: true });
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: histChild.pageId, principal: owner, parentPageId: restrictedFolder.pageId,
+    });
+    await pages.update({
+      requestId: r(), spaceId: ids.space, pageId: restrictedFolder.pageId, principal: owner, accessMode: "open",
+    });
+    const afterMoveOpen = await pages.publicReadByPublicId({ requestId: r(), publicId: pubHistDefault.publicId });
+    assert.equal(afterMoveOpen.page.publicHistoryEnabled, false);
+    await expectHistory404(pubHistDefault.publicId, 1);
   } finally {
     await cleanup(client, ids);
     await client.end();

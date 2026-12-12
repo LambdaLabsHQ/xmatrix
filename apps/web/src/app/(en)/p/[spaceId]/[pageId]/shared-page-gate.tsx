@@ -97,7 +97,7 @@ export function SharedPageGate(props: SharedPageGateProps) {
   }, [workspaceTarget]);
 
   if (read.data && !redirectToWorkspace) {
-    return <PublicPageDocument page={read.data.page} present={read.data.present} live={null} signedIn />;
+    return <PublicPageDocument page={read.data.page} present={read.data.present} live={null} signedIn kind={kind} />;
   }
   const notShared = read.error instanceof XMatrixApiError && read.error.status === 404;
   const waiting = loading || redirectToWorkspace || (Boolean(token) && read.isPending);
