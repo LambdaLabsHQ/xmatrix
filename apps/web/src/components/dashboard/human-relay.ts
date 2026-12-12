@@ -11,7 +11,7 @@ import type { HistoryBook } from "./channel-history-book";
 import type { ComposerDraftAtom } from "./composer-draft-atom";
 import type { RealtimeChannels } from "./instance-store";
 import type { RealtimeCollection } from "./realtime-collection";
-import type { HumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
+import type { ApplyFocusHistory, HumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
 import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
@@ -32,11 +32,9 @@ import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
 import { applyMemberReadEvent } from "./mention-read-state";
 import {
   commandResultHistoryMessage,
-  earliestPositionCursor,
   editedHistoryMessage,
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
-  type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import {
@@ -93,12 +91,8 @@ export interface HumanRelayContext {
   productTailCacheGapRef: React.RefObject<Map<string, number>>;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
-  applyChannelHistory: (
-    channelId: string,
-    messages: ChannelMessage[],
-    nextHasOlderMessages: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
-  ) => void;
+  applyFocusHistory: ApplyFocusHistory;
+  applyChannelHistory: (channelId: string, messages: ChannelMessage[], hasMore: boolean) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
@@ -173,7 +167,7 @@ export interface HumanRelayContext {
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
     productTailCacheGapRef, productTailCacheHydratedStampsRef,
-    agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
+    agentTraceTargetRef, applyChannelHistory, applyFocusHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
@@ -817,10 +811,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.channelId,
             message.messages.filter(isValidChannelMessage),
           );
+          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
+          const heldRevision = latestChannelContentRevision(message.channelId);
+          if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
           if (message.openBundle) {
             applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle);
           }
-          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
           if (message.unchanged === true && historyBook.has(message.channelId)) {
             if (socketContentRevision !== undefined) {
               noteChannelContentRevision(message.channelId, socketContentRevision);
@@ -878,17 +874,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               // channel's sequence head establishes the pre-disconnect watermark.
               noteAuthoritativeHistoryHead?.(message.channelId, onlineMaxSequence);
             }
-            applyChannelHistory(
-              message.channelId,
-              onlineMessages,
-              message.hasMore,
-              earliestPositionCursor(onlineMessages),
-            );
+            applyFocusHistory(message.channelId, {
+              messages: onlineMessages,
+              hasMore: message.hasMore,
+              historyHeadSequence: message.historyHeadSequence,
+              contentRevision: socketContentRevision,
+            }, heldRevision);
             channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
-            productTailCacheGapRef.current.delete(message.channelId);
-            // This window is now network-authoritative; the hydration stamp
-            // barrier only guards windows still made of disk bytes.
-            productTailCacheHydratedStampsRef.current.delete(message.channelId);
             if (!hasConfirmedGap && (provesSequenceHead || !historyBook.get(message.channelId)?.hasOlderMessages)) {
               recordHistoryTailBase(message.channelId);
             }
