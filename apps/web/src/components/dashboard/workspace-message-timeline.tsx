@@ -940,7 +940,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     const color = resolveWorkingCursorColor({ kind: "user", id: draft.actor.id, name: label }, workingCursorColors);
     return { label, face, color };
   }, [cursorDirectory, workingCursorColors]);
-  const resolveCrdtCursorFace = useCallback(
+  // Yjs asks for a face when it draws a peer cursor. A new timeline row
+  // rebuilds the directory but must not invalidate every editor's config.
+  const resolveCrdtCursorFace = useStableCallback(
     (peerUser: PageCursorAwarenessUser): PageCursorRenderOptions | undefined => {
       const actorKind = peerUser.kind === "agent" ? "agent" : "user";
       const storedFace = peerUser.id ? cursorDirectory.faces.get(`${actorKind}:${peerUser.id}`) : undefined;
@@ -959,7 +961,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             : null);
       return { face, imageUrl };
     },
-    [cursorDirectory.faces],
   );
   const localCrdtUserColor = useMemo(
     () =>
@@ -1451,9 +1452,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!current.revealed) {
       let rawContentHeightPx: number;
       if (opening) {
-        if (openingMeasure?.listKey !== timelineListKey) return;
+        // Only compute initial underfill from the opening preview when the preview
+        // covers every row in the window (matching `openingRows.length === rows.length`,
+        // not merely `openingIncludesHeader`) and every row has been measured.
+        const openingCoversAllRows = openingRows.length === rows.length;
+        if (!openingCoversAllRows || openingMeasure?.listKey !== timelineListKey) return;
         let rowsSum = 0;
-        for (const h of openingMeasure.rowHeights.values()) rowsSum += h;
+        for (const row of rows) {
+          const measuredRowHeight = openingMeasure.rowHeights.get(row.id);
+          if (measuredRowHeight === undefined) return;
+          rowsSum += measuredRowHeight;
+        }
         rawContentHeightPx = Math.max(0, openingMeasure.headerHeight - renderedSpacerPx + rowsSum + openingMeasure.footerHeight);
       } else {
         rawContentHeightPx = Math.max(0, timelineScrollRoot.scrollHeight - renderedSpacerPx);
@@ -1470,8 +1479,9 @@ export const MessageTimeline = memo(function MessageTimeline({
         userDrivingScroll: timelineUserGestureRef.current,
       });
       const anchorDomId = rows[0] ? messageAnchorId(rows[0]) : undefined;
-      const anchorEl = anchorDomId ? document.getElementById(anchorDomId) : null;
-      const initialHeightAboveAnchor = anchorEl
+      const anchorEl = !opening && anchorDomId ? document.getElementById(anchorDomId) : null;
+      const anchorInOpeningOverlay = Boolean(anchorEl?.closest(".app-message-timeline-opening-tail"));
+      const initialHeightAboveAnchor = anchorEl && !anchorInOpeningOverlay
         ? Math.max(0, (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx)
         : null;
       topSpacerTrackerRef.current = {
@@ -1495,9 +1505,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       return;
     }
 
-    if (current.initialPx <= 0 || !current.anchorRowId) return;
+    if (opening || current.initialPx <= 0 || !current.anchorRowId) return;
     const anchorEl = document.getElementById(current.anchorRowId);
-    if (!anchorEl || !timelineScrollRoot.contains(anchorEl)) return;
+    if (!anchorEl || !timelineScrollRoot.contains(anchorEl) || anchorEl.closest(".app-message-timeline-opening-tail")) return;
     const heightAboveAnchorNow = Math.max(
       0,
       (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx,
@@ -3185,11 +3195,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     onApplyPlan: applyFlowSelectionDeletePlan,
   });
 
-  const { flowAllSelected, selectAllFlow } = useFlowAllSelection(rows, channel?.id, () => {
+  const { flowAllSelected, selectAllFlow: selectCurrentFlow } = useFlowAllSelection(rows, channel?.id, () => {
     setActiveLiveEdit(null);
     setFocusedLiveBlockId(null);
     setActiveLiveInsert(null);
   });
+
+  // All mounted blocks share this key binding. Read the latest rows on
+  // Mod-A without sending a new handler through the whole list on arrival.
+  const selectAllFlow = useStableCallback(selectCurrentFlow);
 
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
@@ -3585,6 +3599,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                     )}
                   />
                 )}
+                {/* Mount row & tail portals BEFORE TimelineOpeningTail so every persistent
+                    LiveBlockEditor creates its ProseMirror EditorView in useLayoutEffect
+                    before TimelineOpeningTail adopts hosts and measures first-frame heights. */}
+                {openingHosts.size > 0 && rows.map((message, index) => {
+                  const host = openingHosts.get(message.id);
+                  return host ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + index, message), host, message.id) : null;
+                })}
+                {tailDraftHost && effectiveTailSlot ? createPortal(effectiveTailSlot, tailDraftHost, "document-tail-slot") : null}
                 {(tailMounted || (keepListForTailHandover && heldOpeningForHandover)) && timelineScrollRoot && (
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
@@ -3616,11 +3638,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                     })}
                   </TimelineOpeningTail>
                 )}
-                {openingHosts.size > 0 && rows.map((message, index) => {
-                  const host = openingHosts.get(message.id);
-                  return host ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + index, message), host, message.id) : null;
-                })}
-                {tailDraftHost && effectiveTailSlot ? createPortal(effectiveTailSlot, tailDraftHost, "document-tail-slot") : null}
                 {(hasTimelineContent || keepListForTailHandover) && timelineScrollRoot && (
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}

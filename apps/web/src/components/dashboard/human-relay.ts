@@ -11,7 +11,7 @@ import type { HistoryBook } from "./channel-history-book";
 import type { ComposerDraftAtom } from "./composer-draft-atom";
 import type { RealtimeChannels } from "./instance-store";
 import type { RealtimeCollection } from "./realtime-collection";
-import type { HumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
+import type { ApplyFocusHistory, HumanFocusHistoryHttpFallback } from "./use-human-focus-history-http-fallback";
 import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
@@ -32,11 +32,9 @@ import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
 import { applyMemberReadEvent } from "./mention-read-state";
 import {
   commandResultHistoryMessage,
-  earliestPositionCursor,
   editedHistoryMessage,
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
-  type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import {
@@ -93,18 +91,15 @@ export interface HumanRelayContext {
   productTailCacheGapRef: React.RefObject<Map<string, number>>;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
-  applyChannelHistory: (
-    channelId: string,
-    messages: ChannelMessage[],
-    nextHasOlderMessages: boolean,
-    olderPositionCursor?: HistoryPositionCursor,
-  ) => void;
+  applyFocusHistory: ApplyFocusHistory;
+  applyChannelHistory: (channelId: string, messages: ChannelMessage[], hasMore: boolean) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
   channelReadStateUserIdRef: React.RefObject<string | null>;
   channelsRef: React.RefObject<LiveChannel[]>;
   clearChannelHistory: (channelId?: string | undefined) => void;
+  invalidateStaleChannelHistory?: (channelId: string, options?: { readonly removeMessageId?: string }) => void;
   composerDraftAtom: ComposerDraftAtom;
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
@@ -172,9 +167,9 @@ export interface HumanRelayContext {
  */
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
-    productTailCacheGapRef, productTailCacheHydratedStampsRef,
+    applyFocusHistory, productTailCacheGapRef, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
-    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
+    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, invalidateStaleChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
@@ -817,10 +812,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.channelId,
             message.messages.filter(isValidChannelMessage),
           );
+          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
+          const heldRevision = latestChannelContentRevision(message.channelId);
+          if (heldRevision !== undefined && socketContentRevision !== undefined && socketContentRevision < heldRevision) break;
           if (message.openBundle) {
             applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle);
           }
-          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
           if (message.unchanged === true && historyBook.has(message.channelId)) {
             if (socketContentRevision !== undefined) {
               noteChannelContentRevision(message.channelId, socketContentRevision);
@@ -878,17 +875,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               // channel's sequence head establishes the pre-disconnect watermark.
               noteAuthoritativeHistoryHead?.(message.channelId, onlineMaxSequence);
             }
-            applyChannelHistory(
-              message.channelId,
-              onlineMessages,
-              message.hasMore,
-              earliestPositionCursor(onlineMessages),
-            );
+            applyFocusHistory(message.channelId, {
+              messages: onlineMessages,
+              hasMore: message.hasMore,
+              historyHeadSequence: message.historyHeadSequence,
+              contentRevision: socketContentRevision,
+            }, heldRevision);
             channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
-            productTailCacheGapRef.current.delete(message.channelId);
-            // This window is now network-authoritative; the hydration stamp
-            // barrier only guards windows still made of disk bytes.
-            productTailCacheHydratedStampsRef.current.delete(message.channelId);
             if (!hasConfirmedGap && (provesSequenceHead || !historyBook.get(message.channelId)?.hasOlderMessages)) {
               recordHistoryTailBase(message.channelId);
             }
@@ -1140,7 +1133,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               } else if (advanced && historyBook.has(message.channelId)) {
                 scheduleProductTailCachePersist?.(message.channelId);
               }
-            } else clearChannelHistory(message.channelId);
+            } else if (invalidateStaleChannelHistory) {
+              invalidateStaleChannelHistory(message.channelId, { removeMessageId: message.message.messageId });
+            } else {
+              clearChannelHistory(message.channelId);
+            }
             channelLive.blockStream.committed(message.message);
             announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
