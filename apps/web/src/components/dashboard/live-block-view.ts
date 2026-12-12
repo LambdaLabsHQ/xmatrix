@@ -1314,14 +1314,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     },
     handleDOMEvents: {
       ...imeGuard.domEvents,
-      compositionstart: (inputView, event) => {
-        if (event.isTrusted) session.trackQuotePreedit(inputView);
-        return imeGuard.domEvents.compositionstart();
-      },
-      compositionend: (inputView, event) => {
-        session.cancelQuotePreedit(inputView, event);
-        return imeGuard.domEvents.compositionend();
-      },
       touchstart: (touchView, event) => {
         if (!isPersistentEdit()) return false;
         const target = event.target instanceof Element ? event.target : null;

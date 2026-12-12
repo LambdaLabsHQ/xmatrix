@@ -1236,8 +1236,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
+  // Moving an already focused editable from the temporary opening footer
+  // into Virtuoso cancels Chromium's native IME range, even with moveBefore.
+  // Inline selections always open at the tail. Mount its final host directly.
   const skipTailOpening =
-    leadingSuppressedTail
+    (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
+    || leadingSuppressedTail
     || settledEmptyListKeyRef.current === timelineListKey;
   const opening = rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
@@ -3603,6 +3607,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <section
                     ref={emptyTailSlotRef}
                     data-tail-empty-slot=""
+                    data-pending-inline-host={loading || tailInList ? "" : undefined}
                     className={cn(
                       (draftChannelMode || hasSuppressedTailBlock)
                         && !tailInList

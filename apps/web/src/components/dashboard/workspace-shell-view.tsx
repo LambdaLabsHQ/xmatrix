@@ -2605,7 +2605,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     let cancelled = false;
     const flushPendingAndAnnounce = () => {
       if (cancelled) return;
-      if (!tailSeedEarlyInputRef.current) {
+      const slot = timelineScrollRef.current?.querySelector('[data-testid="document-tail-slot"]');
+      if (!tailSeedEarlyInputRef.current || !slot || slot.closest("[data-pending-inline-host]")) {
         window.requestAnimationFrame(flushPendingAndAnnounce);
         return;
       }
@@ -2622,7 +2623,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       cancelled = true;
       announceEmbedComposerReady(false);
     };
-  }, [inlinePopover, inlineTailEditorMounted, tailDraftKey]);
+  }, [inlinePopover, inlineTailEditorMounted, tailDraftKey, timelineScrollRef]);
 
   // Report natural content height to InlineThreadCard (independent of clientHeight) so the card
   // fits short conversations without empty stretch, and keep the staged quote visible while streaming.
