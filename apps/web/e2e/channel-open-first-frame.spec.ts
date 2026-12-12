@@ -129,19 +129,44 @@ test("a conversation slides in over the list with its newest message already in 
 test.describe("desktop", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
-  test("switching to a conversation shows its newest message in the frame that switches", async ({ page }) => {
-    // The focus socket stays open but its history page is delayed; the HTTP
-    // fallback answers the empty Channel while the prior rows are still held.
-    await routeHumanSocket(page, () => {});
-    await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen");
-    await expect(page.locator(`[id="${NEWEST_ROW_ID}"]`)).toBeVisible();
+  async function recordReopeningGeneral(page: Page) {
     await conversationOpened(page);
     await openQuietConversation(page);
     await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
 
     await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
     await clickConversationRow(page, "channel-general");
+  }
+
+  test("switching to a conversation shows its newest message in the frame that switches", async ({ page }) => {
+    // The focus socket stays open but its history page is delayed; the HTTP
+    // fallback answers the empty Channel while the prior rows are still held.
+    await routeHumanSocket(page, () => {});
+    await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen");
+    await expect(page.locator(`[id="${NEWEST_ROW_ID}"]`)).toBeVisible();
+    await recordReopeningGeneral(page);
     await expectNewestMessageInEveryOpenFrame(page);
+  });
+
+  test("a pending question in the middle of a conversation stays in view from the first frame", async ({ page }) => {
+    // The ordinary newest-message checks never exercise an opening away from
+    // the tail. Use a question far enough up that a bottom landing hides it.
+    const history = channelHistoryFixture(60, "question");
+    const question = history[24]!;
+    Object.assign(question, {
+      metadata: { kind: "xmatrix.questionnaire.v1", questions: [{ label: "Which version?" }] },
+    });
+    await routeHumanSocket(page, () => {});
+    await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen", history);
+    await expect(page.getByTestId("open-redex-jump-pill")).toBeVisible();
+    await recordReopeningGeneral(page);
+    await expect(page.getByRole("heading", { name: "Which version?", exact: true })).toBeInViewport();
+    await conversationOpened(page);
+    const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+    const rowId = `message:${question.messageId}`;
+    expect(frames.some((frame) => !frame.opening)).toBe(true);
+    expect(frames.filter((frame) => frame.tops[rowId] === undefined)).toEqual([]);
+    expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
   });
 
   test("a populated conversation still opening after the scroll grace keeps its rows in place", async ({ page }) => {

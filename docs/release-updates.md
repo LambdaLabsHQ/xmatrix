@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: keep a pending question or active cursor visible as a Flow opens
+
+Web now shows the first screen around the selected block while the virtual list measures its rows. The shell leaves that position to the list, so it no longer scrolls to the end on the way there. Ordinary openings still show the latest messages. The browser regression in `channel-open-first-frame.spec.ts` checks the question's visibility and position on every painted frame. Recovery is a CI-validated Web beta reverting this change.
+
 ## Unreleased: keep a streaming Agent block on screen across socket reconnects and self-heal missed stream frames
 
 Fixes a reply being written vanishing mid-stream and reappearing seconds later only when it committed. (1) `apps/web/src/components/dashboard/channel-live.ts` no longer clears the `block_stream_v1` lattice store when the human WebSocket drops: `ChannelBlockStreamStore.suspend()` keeps every block's last known live body on screen and resumes from it when the same Channel is refocused, retiring a retained stream only if no newer frame arrives within `RETAINED_STREAM_RESUME_MS` (its persisted body already arrives via history catch-up). (2) `ChannelBlockSession.applyAgentStreamDelta` in `packages/hub/src/channel-block-session.ts` now emits a full-body keyframe at least every `BLOCK_STREAM_KEYFRAME_MS` (1s) or `BLOCK_STREAM_KEYFRAME_REVS` deltas, so a viewer that missed frames (reconnect, cross-cell hop, backpressure) and drops later appends as a gap heals within a second instead of waiting for close. Covered by `channel-block-stream-store.test.cjs`, `channel-live-watch.test.cjs`, and `packages/hub/test/block-stream-v1.test.mjs`. Hub and Web. Recovery is a CI-validated beta reverting this PR.
