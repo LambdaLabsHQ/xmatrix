@@ -84,7 +84,7 @@ export function CompanionHeader({
     <div ref={headerRef} className="relative z-20 shrink-0 bg-transparent text-foreground">
     <header
       data-testid="companion-header"
-      className="relative flex h-10 items-center justify-between gap-2 px-4"
+      className="relative flex h-10 items-center justify-between gap-2 px-5"
     >
       <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
         {showConversationTitle ? (
@@ -243,7 +243,7 @@ export function CompanionHeader({
     {showContextStrip && (
       <div
         data-testid="companion-page-context-strip"
-        className="relative flex h-7 items-center justify-between gap-2 px-4 pb-1 text-[11.5px] text-muted-foreground"
+        className="relative flex h-7 items-center justify-between gap-2 px-5 pb-1 text-[11.5px] text-muted-foreground"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {pageContext.page ? (

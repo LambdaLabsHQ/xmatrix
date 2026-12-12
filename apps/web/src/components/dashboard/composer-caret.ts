@@ -39,18 +39,6 @@ export function stripEmptyPasteSentinel(value: string): string {
   return value.replaceAll(EMPTY_COMPOSER_PASTE_SENTINEL, "");
 }
 
-export function composerDraftCursor(value: string, selectionStart: number | null): number {
-  const boundedSelection = Math.max(0, Math.min(selectionStart ?? 0, value.length));
-  return stripEmptyPasteSentinel(value.slice(0, boundedSelection)).length;
-}
-
-export function isComposerImeBeforeInput(input: {
-  inputType?: string | null;
-  isComposing?: boolean;
-}): boolean {
-  return Boolean(input.isComposing) || input.inputType === "insertCompositionText";
-}
-
 /**
  * Whether the mention/launch-target list owns this keydown. It must not take an
  * IME keystroke: accepting a candidate on the Enter that commits composition
@@ -66,18 +54,6 @@ export function composerCompletionHandlesKeyDown(input: {
   if (isImeKeyDown(input)) return false;
   if (!input.open) return false;
   return input.optionCount > 0;
-}
-
-export function emptyPasteAnchorSelection(draftLength: number): ComposerSelectionRange {
-  return draftLength > 0 ? { start: draftLength, end: draftLength } : { start: 0, end: 0 };
-}
-
-export function composerPointerFocusSelection(input: {
-  draftLength: number;
-  textareaValueLength: number;
-}): ComposerSelectionRange {
-  const cursor = input.draftLength === 0 ? 0 : input.textareaValueLength;
-  return { start: cursor, end: cursor };
 }
 
 /**

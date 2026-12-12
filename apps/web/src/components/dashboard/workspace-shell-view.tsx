@@ -32,6 +32,7 @@ import {
 } from "./workspace-shell-helpers";
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
 import { CompanionHeader } from "./companion-header";
+import { MessageTimelineSkeleton } from "./message-row-chrome";
 import { useExtensionCompanion } from "./use-extension-companion";
 import { channelAppPath } from "./channel-links";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
@@ -2517,7 +2518,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           data-testid="document-tail-slot"
           className={cn(
             !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
+            companion ? "px-5 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
@@ -3153,9 +3154,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {inlinePopover && selectedChannel && !historyError && (loadingHistory || !historyRenderAuthorized) && timeline.length === 0 && (
         <div
           aria-label="Loading conversation"
-          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white"
+          className="pointer-events-none absolute inset-0 z-10 bg-white"
         >
-          <Loader2 className="size-5 animate-spin text-muted-foreground/60" />
+          <MessageTimelineSkeleton compactLayout messageCount={3} />
         </div>
       )}
       </>

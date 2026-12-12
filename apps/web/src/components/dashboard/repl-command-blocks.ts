@@ -114,18 +114,6 @@ export function isReplCommandBlock(body: string): boolean {
   return parseReplCommandStatements(body).length > 0;
 }
 
-/**
- * Single-line conversational drafts evaluate on `Enter` (zero chat friction),
- * whereas multi-line drafts, fenced code / Norn blocks, and command blocks keep
- * `Edit != Eval` (plain `Enter` edits, explicit `Eval` / `Mod+Enter` evaluates).
- */
-export function requiresExplicitEval(draftText: string): boolean {
-  const trimmed = draftText.trim();
-  if (!trimmed) return false;
-  if (draftText.includes("\n") || /^```/m.test(trimmed)) return true;
-  return isReplCommandBlock(trimmed);
-}
-
 export type BlockDraftPlacement =
   | Readonly<{ kind: "tail" }>
   | Readonly<{ kind: "after"; anchorMessageId: string }>

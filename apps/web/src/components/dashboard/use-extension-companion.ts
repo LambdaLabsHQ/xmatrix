@@ -59,14 +59,6 @@ export function useExtensionCompanion(): ExtensionCompanion | null {
 }
 
 /**
- * The page that goes with what the person writes in the side panel: the page beside
- * it, until they take it off. Null outside the side panel.
- */
-export function useEmbedBrowserPage(): { title: string; href: string } | null {
-  return useSyncExternalStore(subscribeEmbedBrowserPage, embedBrowserPage, () => null);
-}
-
-/**
  * Full page-attachment state for the side panel's context strip: exposes the active
  * webpage beside the panel even when temporarily omitted so the person can re-include it.
  */

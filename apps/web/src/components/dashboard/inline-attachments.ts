@@ -48,34 +48,6 @@ export function pictureLine(name: string, ref: string): string {
 }
 
 /**
- * The draft with a block's lines put on the line after the caret's, or in place of the caret's line when that is
- * empty, and the caret on the line after them, where writing goes on; one is made when none follows.
- */
-export function putBlockInDraft(draft: string, cursor: number, block: string[],
-  apartFrom?: (lineAbove: string) => boolean): { value: string; cursor: number } {
-  if (!block.length) return { value: draft, cursor };
-  const lines = draft.split("\n");
-  const at = Math.max(0, draft.slice(0, Math.max(0, Math.min(cursor, draft.length))).split("\n").length - 1);
-  // The empty-paste anchor (\u200B) holds an empty line; it is still empty.
-  const blank = !lines[at]?.replaceAll("\u200B", "");
-  const index = blank ? at : at + 1;
-  // A block that would read as one with the line above it (a quote under a quoted line) gets a blank line between.
-  const above = index > 0 ? lines[index - 1]!.replaceAll("\u200B", "") : "";
-  const lead = above && apartFrom?.(above) ? [""] : [];
-  const tail = blank || index >= lines.length ? [""] : [];
-  lines.splice(index, blank ? 1 : 0, ...lead, ...block, ...tail);
-  const value = lines.join("\n");
-  const offset = lines.slice(0, index + lead.length + block.length).reduce((sum, line) => sum + line.length + 1, 0);
-  return { value, cursor: Math.min(offset, value.length) };
-}
-
-/** The draft with pictures put after the caret's line, as one row; put beside a row, they join it. */
-export function insertPicturesIntoDraft(draft: string, cursor: number, pictures: { name: string; ref: string }[]):
-  { value: string; cursor: number } {
-  return putBlockInDraft(draft, cursor, pictures.map((picture) => pictureLine(picture.name, picture.ref)));
-}
-
-/**
  * The draft as it is sent: each picture by its place among the message's attachments, a picture whose file is no
  * longer there dropped, and each row of pictures a paragraph of its own. Selections keep pointing at the same text.
  */

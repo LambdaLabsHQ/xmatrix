@@ -73,7 +73,7 @@ function renderMessageSkeletonRows(
   inPageMargin = false,
 ) {
   const frameClassName = compactLayout
-    ? "app-message-row group relative block px-4"
+    ? "app-message-row group relative block px-5"
     : inPageMargin
       ? MESSAGE_ROW_CLASS_NAME
       : cn(DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME);

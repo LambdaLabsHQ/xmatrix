@@ -44,7 +44,7 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
       className={cn(
         !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
-        compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+        compactLayout ? "px-5" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
         "group/row relative py-1",
       )}
     >

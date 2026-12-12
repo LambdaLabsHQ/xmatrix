@@ -1,5 +1,4 @@
 "use client";
-import { compressImageSourceToJpegBlob, encodeJpegLadder } from "./image-canvas";
 export { compressImageSourceToJpegBlob, loadImage, canvasToBlob } from "./image-canvas";
 import { prepareVideoAttachmentFile } from "./video-attachment-compression";
 import { meterTone, type MachineGlanceReading } from "./machine-load";
@@ -73,8 +72,6 @@ import {
 import {
   AGENT_SPAWN_HANDOFF_GRACE_MS,
   AGENT_SPAWN_PENDING_MAX_AGE_MS,
-  MAX_COMPRESSED_IMAGE_DIMENSION,
-  MAX_IMAGE_ATTACHMENT_BYTES,
 } from "./workspace-shell-constants";
 
 import {
@@ -98,23 +95,7 @@ import {
 } from "./workspace-shell-helpers-extra";
 export { eventMetadataString } from "./workspace-shell-helpers-extra";
 
-import {
-  encodedImageDimensions,
-  fitImageDimensions,
-} from "./image-attachment-compression";
-import type { ImageDimensions } from "./image-attachment-compression";
-
-import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import {
-  formatFileSize,
-  MESSAGE_IMAGE_ATTACHMENT_CLASS,
-  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
-  MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
-  MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS,
-  MESSAGE_MEDIA_UPLOAD_PILL_CLASS,
-  MESSAGE_MEDIA_UPLOAD_TRACK_CLASS,
-  MESSAGE_VIDEO_ATTACHMENT_CLASS,
-} from "./message-media-frame";
+import { formatFileSize } from "./message-media-frame";
 import { threadReplyPreviews } from "./thread-reply-preview";
 
 import {
@@ -132,18 +113,13 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   AtSign,
-  Check,
   Cpu,
-  FileText,
   FolderOpen,
   Gauge,
   Monitor,
-  Paperclip,
   Pin,
   KeyRound,
   UserRound,
-  Video,
-  X,
   Zap,
 } from "lucide-react";
 
@@ -207,190 +183,6 @@ import { UserFacingProblem } from "@/lib/user-facing-error";
 // Recovered monofile top-level declarations missing from split modules
 // (inMemoryRelayClientProfileId lives in workspace-shell-helpers.tsx)
 
-export type PendingAttachment = {
-  id: string;
-  kind: ChannelAttachment["kind"];
-  name: string;
-  size: number;
-  status: "reading" | "compressing" | "uploading" | "failed";
-  progress: number;
-  error?: string;
-  /** A local object URL for an image, so it can be seen before it is uploaded. */
-  previewUrl?: string;
-  /** Keep the existing draft in its slot until a quality change succeeds. */
-  replacesId?: string;
-  original?: boolean;
-  sourceFile?: File;
-};
-
-export function PendingAttachmentCard({
-  attachment,
-  onOpen,
-  onOriginalChange,
-  onRemove,
-}: {
-  attachment: PendingAttachment;
-  onOpen?: () => void;
-  onOriginalChange?: (original: boolean) => void;
-  onRemove: () => void;
-}) {
-  const Icon =
-    attachment.kind === "video"
-      ? Video
-      : attachment.kind === "markdown"
-        ? FileText
-        : Paperclip;
-  const failed = attachment.status === "failed";
-  const progress = Math.max(0, Math.min(100, Math.round(attachment.progress)));
-  const statusLabel = failed
-    ? "Failed"
-    : attachment.status === "uploading"
-      ? progress >= 95
-        ? "Verifying upload"
-        : `Uploading ${progress}%`
-      : attachment.status === "compressing"
-        ? `Compressing ${progress}%`
-        : "Preparing";
-  if (attachment.kind === "image" || attachment.kind === "video") {
-    const isVideo = attachment.kind === "video";
-    return (
-      <div
-        className={cn(
-          "group/img",
-          isVideo ? MESSAGE_VIDEO_ATTACHMENT_CLASS : MESSAGE_IMAGE_ATTACHMENT_CLASS,
-        )}
-        data-testid="live-block-upload-placeholder"
-      >
-        {attachment.previewUrl && onOpen ? (
-          <button
-            type="button"
-            aria-label={`Open ${attachment.name}`}
-            className={cn("block cursor-zoom-in", isVideo ? "absolute inset-0" : "h-full w-full")}
-            data-lightbox-origin={attachment.id}
-            onClick={onOpen}
-          >
-            {isVideo ? (
-              <video
-                src={attachment.previewUrl}
-                muted
-                playsInline
-                preload="metadata"
-                className="absolute inset-0 block h-full w-full bg-black object-contain"
-              />
-            ) : (
-              <LoadingImage
-                src={attachment.previewUrl}
-                alt={attachment.name}
-                className="block aspect-square w-full rounded-[inherit] object-cover"
-              />
-            )}
-          </button>
-        ) : isVideo ? (
-          <div className="absolute inset-0 flex items-center justify-center bg-black text-white"><Icon className="size-6" /></div>
-        ) : (
-          <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />
-        )}
-        <AttachmentOriginalOption name={attachment.name} checked={attachment.original ?? false} onChange={onOriginalChange} />
-        {!failed && (
-          <div
-            role="progressbar"
-            aria-label={`${statusLabel} ${attachment.name}`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progress}
-            className={MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS}
-          >
-            <span className={MESSAGE_MEDIA_UPLOAD_PILL_CLASS}>{statusLabel}</span>
-            <div className={MESSAGE_MEDIA_UPLOAD_TRACK_CLASS}>
-              <div className={MESSAGE_MEDIA_UPLOAD_BAR_CLASS} style={{ width: `${Math.max(4, progress)}%` }} />
-            </div>
-          </div>
-        )}
-        {failed && (
-          <div className="absolute inset-x-0 bottom-0 z-10 bg-destructive/90 px-2 py-1 text-[11px] text-white" title={attachment.error}>
-            {attachment.error || "Upload failed"}
-          </div>
-        )}
-        <button
-          type="button"
-          title={failed ? "Remove failed upload" : "Cancel upload"}
-          aria-label={failed ? `Remove ${attachment.name}` : `Cancel ${attachment.name}`}
-          onClick={onRemove}
-          className={MESSAGE_MEDIA_REMOVE_BUTTON_CLASS}
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-      <div className="relative size-20 shrink-0">
-        <div className="flex size-20 shrink-0 items-center justify-center bg-background text-muted-foreground">
-          <Icon className="size-6" />
-        </div>
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 px-2 py-2">
-        <div className="truncate text-xs font-bold text-foreground" title={attachment.name}>
-          {attachment.name}
-        </div>
-        <div className="text-[11px] text-muted-foreground">
-          {statusLabel} · {formatFileSize(attachment.size)}
-        </div>
-        {failed ? (
-          <div className="line-clamp-1 text-[11px] text-destructive" title={attachment.error}>
-            {attachment.error || "Upload failed"}
-          </div>
-        ) : (
-          <div className="h-1.5 overflow-hidden rounded-full bg-background">
-            <div
-              className="h-full rounded-full bg-primary transition-[width]"
-              style={{ width: `${Math.max(4, progress)}%` }}
-            />
-          </div>
-        )}
-      </div>
-      <button
-        type="button"
-        title={failed ? "Remove failed upload" : "Cancel upload"}
-        aria-label={failed ? `Remove ${attachment.name}` : `Cancel ${attachment.name}`}
-        onClick={onRemove}
-        className="absolute right-1 top-1 flex size-6 items-center justify-center rounded-full bg-background text-foreground shadow ring-1 ring-border hover:bg-muted"
-      >
-        <X className="size-3.5" />
-      </button>
-    </div>
-  );
-}
-
-export function AttachmentOriginalOption({ name, checked, onChange }: {
-  name: string;
-  checked: boolean;
-  onChange?: (original: boolean) => void;
-}) {
-  // A media-badge toggle on the thumbnail itself: a dark scrim pill reads on
-  // both light screenshots and dark photos without covering the preview.
-  return (
-    <label className={cn(
-      "absolute bottom-1 left-1 z-10 inline-flex h-[18px] select-none items-center gap-[3px] rounded-full pl-[3px] pr-1.5 text-[10px] font-medium leading-none backdrop-blur-md max-md:backdrop-blur-none pointer-coarse:backdrop-blur-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white",
-      checked ? "bg-black/60 text-white" : "bg-black/40 text-white/90",
-      onChange ? "cursor-pointer" : "cursor-default opacity-70",
-    )}>
-      <input type="checkbox" checked={checked} disabled={!onChange}
-        aria-label={`Upload original ${name}`} onChange={(event) => onChange?.(event.target.checked)}
-        className="absolute inset-0 m-0 cursor-[inherit] appearance-none rounded-full opacity-0" />
-      <span aria-hidden className={cn(
-        "flex size-3 items-center justify-center rounded-full",
-        checked ? "bg-white text-black" : "ring-[1.25px] ring-inset ring-white/85",
-      )}>
-        {checked && <Check className="size-2.5" strokeWidth={3} />}
-      </span>
-      Original
-    </label>
-  );
-}
-
 export { formatFileSize };
 
 /** A Markdown file by its stated type or its name: browsers often state none, or plain text, for `.md`. */
@@ -406,13 +198,6 @@ export function attachmentMimeTypeForFile(file: File): string {
 export function channelAttachmentKindForFile(file: File): ChannelAttachment["kind"] {
   if (isMarkdownAttachmentFile(file)) return "markdown";
   return attachmentKind(file.type, file.name);
-}
-
-export function defaultAttachmentName(kind: ChannelAttachment["kind"]): string {
-  if (kind === "image") return "image";
-  if (kind === "video") return "video";
-  if (kind === "markdown") return "document.md";
-  return "attachment";
 }
 
 export /**
@@ -626,107 +411,6 @@ export async function readVideoAttachmentMetadata(file: File): Promise<VideoAtta
     video.load();
     URL.revokeObjectURL(objectUrl);
   }
-}
-
-export async function prepareImageAttachmentFile(file: File): Promise<File | null> {
-  if (file.size <= MAX_IMAGE_ATTACHMENT_BYTES || file.type === "image/gif") {
-    return file;
-  }
-
-  const compressed = await compressImageFileForUpload(file).catch(() => null);
-  const uploadFile = compressed && compressed.size < file.size ? compressed : file;
-  return uploadFile.size <= MAX_IMAGE_ATTACHMENT_BYTES ? uploadFile : null;
-}
-
-export async function compressImageFileForUpload(file: File): Promise<File | null> {
-  if (typeof document === "undefined" || file.type === "image/gif") return null;
-
-  const blob =
-    (await compressImageBitmapToJpegBlob(file).catch(() => null)) ??
-    (await compressImageElementToJpegBlob(file, MAX_IMAGE_ATTACHMENT_BYTES));
-  if (!blob) return null;
-
-  const baseName = (file.name || "image").replace(/\.[^.]+$/, "") || "image";
-  return new File([blob], `${baseName}.jpg`, { type: "image/jpeg", lastModified: file.lastModified });
-}
-
-/**
- * Preferred path: `createImageBitmap` decodes without blocking the main thread
- * and `OffscreenCanvas.convertToBlob` encodes asynchronously. A lightweight
- * header read supplies dimensions so the bitmap is resized while decoding,
- * rather than decoding a full-resolution source only to shrink it on canvas.
- */
-async function compressImageBitmapToJpegBlob(file: File): Promise<Blob | null> {
-  if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") return null;
-
-  const resize = await imageBitmapResizeDimensions(file).catch(() => null);
-  const bitmap = resize
-    ? await createImageBitmap(file, {
-      resizeWidth: resize.width,
-      resizeHeight: resize.height,
-      resizeQuality: "high",
-    })
-    : await createImageBitmap(file);
-  try {
-    return await encodeJpegLadder({
-      sourceWidth: bitmap.width,
-      sourceHeight: bitmap.height,
-      targetBytes: MAX_IMAGE_ATTACHMENT_BYTES,
-      encode: async (width, height, quality) => {
-        const canvas = new OffscreenCanvas(width, height);
-        const context = canvas.getContext("2d");
-        if (!context) return null;
-        context.clearRect(0, 0, width, height);
-        context.drawImage(bitmap, 0, 0, width, height);
-        return canvas.convertToBlob({ type: "image/jpeg", quality });
-      },
-    });
-  } finally {
-    bitmap.close?.();
-  }
-}
-
-const IMAGE_DIMENSION_HEADER_BYTES = 256 * 1024;
-
-async function imageBitmapResizeDimensions(file: File): Promise<ImageDimensions | null> {
-  const header = new Uint8Array(await file.slice(0, IMAGE_DIMENSION_HEADER_BYTES).arrayBuffer());
-  const source = encodedImageDimensions(header);
-  if (!source) return null;
-  const resize = fitImageDimensions(source, MAX_COMPRESSED_IMAGE_DIMENSION);
-  return resize.width < source.width || resize.height < source.height ? resize : null;
-}
-
-async function compressImageElementToJpegBlob(file: File, targetBytes: number): Promise<Blob | null> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    return await compressImageSourceToJpegBlob(objectUrl, targetBytes);
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-export function pastedImageFiles(data: DataTransfer | null): File[] {
-  if (!data) return [];
-
-  const itemFiles = Array.from(data.items || [])
-    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => !!file);
-
-  if (itemFiles.length > 0) {
-    return itemFiles;
-  }
-
-  return Array.from(data.files || []).filter((file) => file.type.startsWith("image/"));
-}
-
-export function clipboardHasTextPayload(data: DataTransfer): boolean {
-  const types = Array.from(data.types || []);
-  if (types.some((type) => type === "text/plain" || type === "text" || type.startsWith("text/"))) {
-    return true;
-  }
-
-  return Boolean(data.getData("text/plain") || data.getData("text"));
 }
 
 export function isValidMessageSender(sender: unknown): sender is MessageSender {
