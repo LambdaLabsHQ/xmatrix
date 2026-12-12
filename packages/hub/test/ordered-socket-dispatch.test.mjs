@@ -11,6 +11,13 @@ import { HumanConnectionController } from "../src/connections/human/controller.t
 
 const socket = () => ({});
 const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const captureConsole = (t) => {
+  const errors = [];
+  const warnings = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  t.mock.method(console, "warn", (...args) => { warnings.push(args); });
+  return { errors, warnings };
+};
 
 test("frames on one socket keep their order", async () => {
   const dispatch = new OrderedSocketDispatch("test", 1_000);
@@ -61,10 +68,7 @@ test("a failing operation still releases the next frame", async () => {
 // XMATRIX-HUB-AX: a peer socket closing while an async operation finishes
 // must not turn reply delivery into an unclassified runtime.session_failed error.
 test("RuntimeSocketState.sendOutput warns when the caller socket closed mid-operation (XMATRIX-HUB-AX)", async (t) => {
-  const errors = [];
-  const warnings = [];
-  t.mock.method(console, "error", (...args) => { errors.push(args); });
-  t.mock.method(console, "warn", (...args) => { warnings.push(args); });
+  const { errors, warnings } = captureConsole(t);
   const sockets = new RuntimeSocketState("machine_daemon", (requestId, message, failure) => ({ requestId, message, failure }), () => {});
 
   // 1. Cloudflare workerd throws TypeError("Can't call WebSocket send() after close().") even before readyState flips.
@@ -117,11 +121,7 @@ test("RuntimeSocketState.sendOutput warns when the caller socket closed mid-oper
 });
 
 test("endpointPort().sendError and refuseConnect warn instead of throwing when a peer socket already closed", async (t) => {
-  const errors = [];
-  const warnings = [];
-  t.mock.method(console, "error", (...args) => { errors.push(args); });
-  t.mock.method(console, "warn", (...args) => { warnings.push(args); });
-
+  const { errors, warnings } = captureConsole(t);
   const sockets = new RuntimeSocketState(
     "agent_instance",
     (requestId, message, failure) => ({ type: "error", requestId, message, failure }),
