@@ -540,7 +540,12 @@ async function runDeployCli(argv) {
           if (secrets.STRIPE_SECRET_KEY) assertSecretPolicy(liveNames, SECRET_POLICIES["production-hub-billing"]);
         })(),
         runAsync(process.execPath, ["scripts/mcp-edge-policy.mjs"], {
-          env: { ...env, XMATRIX_HUB_ORIGIN: hubOrigin, XMATRIX_APP_ORIGIN: profile.web.origin },
+          env: {
+            ...env,
+            XMATRIX_HUB_ORIGIN: hubOrigin,
+            XMATRIX_APP_ORIGIN: profile.web.origin,
+            XMATRIX_LEGACY_ORIGINS: (profile.web.legacyOrigins ?? []).map((entry) => entry.origin).join(","),
+          },
         }),
         runAsync(process.execPath, [
           "scripts/https-postdeploy-smoke.mjs",
