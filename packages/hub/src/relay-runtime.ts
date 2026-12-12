@@ -4,6 +4,8 @@ import { MACHINE_DAEMON_RUN_WATCH_MS } from "./runtime-transport/machine-daemon-
 import { TURN_RETRY_RUNTIME_PATH } from "./agent-turn-retry-policy";
 import { plainDeliveryRecord as plainObject } from "./runtime-transport/delivery-record";
 import { reportError, sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import { transientDurableObjectFailure } from "./durable-object-failure";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import {
   HUMAN_HEARTBEAT_PING,
   HUMAN_HEARTBEAT_PONG,
@@ -764,6 +766,15 @@ export class RelayRuntimeLive extends DurableObject<Env> {
     });
   }
 
+  private reportCellDiagnostic(event: string, error: unknown): void {
+    try {
+      captureServerErrorDiagnostic(event, error);
+      this.ctx?.waitUntil?.(sendErrorReports());
+    } catch {
+      // Diagnostic reporting must never disrupt the event that woke the cell.
+    }
+  }
+
   /**
    * Machine daemons are not watched on a timer: their heartbeat is answered at
    * the edge and timestamped by the platform, and any event that wakes this
@@ -774,7 +785,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       this.productAdapter?.evictSilentMachineDaemons(except);
     } catch (error) {
       // A liveness sweep must never fail the event that woke the cell.
-      console.error("Machine Daemon silence sweep failed", error);
+      this.reportCellDiagnostic("relay_runtime.machine_daemon_silence_sweep", error);
     }
   }
 
@@ -789,7 +800,16 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       if (await this.ctx.storage.getAlarm() !== null) return;
       await this.ctx.storage.setAlarm(Date.now() + MACHINE_DAEMON_RUN_WATCH_MS);
     } catch (error) {
-      console.error("Machine Daemon Run watch could not be armed", error);
+      if (transientDurableObjectFailure(error)) {
+        console.warn("Machine Daemon Run watch could not be armed", {
+          event: "relay_runtime.machine_daemon_watch",
+          transient: true,
+          name: error instanceof Error ? error.name : typeof error,
+          message: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240),
+        });
+        return;
+      }
+      this.reportCellDiagnostic("relay_runtime.machine_daemon_watch", error);
     }
   }
 
