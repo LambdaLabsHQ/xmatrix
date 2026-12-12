@@ -1048,3 +1048,52 @@ test("boundTabs, detachTab, attachTabToThread, and panel-pending-send push optim
   assert.equal(pendingPush.pending.clientMessageId, "msg-12345678");
   assert.equal(pendingPush.pending.body, "> Usage-based billing\n\nCheck proration rules");
 });
+
+test("askPrepare keeps rich HTML strictly in memory and askClearPassage enforces monotonic seq ordering", async () => {
+  const clock = Date.now();
+  const freshToken = makeJwt(Math.floor(clock / 1000) + 3600);
+  const tab = { id: 55, url: "https://docs.example.com/paper", title: "Paper", active: true };
+  const h = createChromeHarness({
+    tabs: [tab],
+    local: { session: { token: freshToken, refreshToken: "rt", user: { id: "u1", name: "Alice" } } },
+  });
+  bootRuntime(h, { now: () => clock });
+
+  // Selection A (seq 1) with rich HTML.
+  await h.sendRuntime({
+    type: "askPrepare",
+    text: "First quote",
+    html: "<b>First</b> <i>quote</i>",
+    title: "Paper",
+    url: tab.url,
+    seq: 1,
+  }, h.contentSender(tab));
+  assert.equal(h.storageSession.data["ask:55"].text, "First quote");
+  assert.equal("html" in h.storageSession.data["ask:55"], false, "rich HTML must never be written to chrome.storage.session");
+
+  const readA = await h.sendRuntime({ type: "askPassage" }, h.extSender(tab));
+  assert.equal(readA.response.ok, true);
+  assert.equal(readA.response.value.text, "First quote");
+  assert.equal(readA.response.value.html, "<b>First</b> <i>quote</i>");
+
+  // Selection B (seq 2) replaces A; a late clear for seq 1 MUST NOT wipe seq 2.
+  await h.sendRuntime({
+    type: "askPrepare",
+    text: "Second quote",
+    html: "<a href=\"https://docs.example.com\">Second</a> quote",
+    title: "Paper",
+    url: tab.url,
+    seq: 2,
+  }, h.contentSender(tab));
+  await h.sendRuntime({ type: "askClearPassage", seq: 1 }, h.contentSender(tab));
+  assert.equal(h.storageSession.data["ask:55"]?.text, "Second quote", "stale seq 1 clear must not delete seq 2");
+  const readB = await h.sendRuntime({ type: "askPassage" }, h.extSender(tab));
+  assert.equal(readB.response.value.text, "Second quote");
+  assert.equal(readB.response.value.html, "<a href=\"https://docs.example.com\">Second</a> quote");
+
+  // Clearing seq 2 removes both chrome.storage.session['ask:55'] and in-memory HTML cleanly.
+  await h.sendRuntime({ type: "askClearPassage", seq: 2 }, h.contentSender(tab));
+  assert.equal(h.storageSession.data["ask:55"], undefined);
+  const readAfterClear = await h.sendRuntime({ type: "askPassage" }, h.extSender(tab));
+  assert.equal(readAfterClear.response.value, null);
+});

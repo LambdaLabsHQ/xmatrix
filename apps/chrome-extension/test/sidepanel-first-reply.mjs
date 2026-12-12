@@ -267,10 +267,12 @@ test("the selection picker and question share one paper margin, even in a narrow
   await expect(field).toHaveText("Follow up");
 });
 
-test("selecting again on a page with an active Flow stays in that Flow without showing the picker", async (t) => {
+test("selecting on a bound-Flow page opens the inline live document with zero-leak staged quote, rich copy, IME cancel, and unified commit", async (t) => {
   const now = new Date().toISOString();
   const createdChannels = [];
   const postedMessages = [];
+  const patchedMessages = [];
+  const draftFrames = [];
   const boundChannel = {
     id: "tab-flow",
     spaceId: "test-space",
@@ -279,15 +281,43 @@ test("selecting again on a page with an active Flow stays in that Flow without s
     createdBy: "reader",
     createdAt: now,
     updatedAt: now,
-    historyHeadSequence: 1,
+    historyHeadSequence: 2,
   };
+  const historyMessages = [
+    {
+      messageId: "hist-1",
+      channelId: boundChannel.id,
+      sequence: 1,
+      entityVersion: 1,
+      from: { kind: "user", userId: "reader", label: "Reader", email: "reader@example.test" },
+      body: "Initial question about this paper",
+      sentAt: now,
+    },
+    {
+      messageId: "hist-2",
+      channelId: boundChannel.id,
+      sequence: 2,
+      entityVersion: 1,
+      from: { kind: "agent", userId: "agent", instanceId: "agent:1", label: "codex", email: "codex@agent.test" },
+      afterMessageId: "hist-1",
+      body: "Here is the prior Agent answer in this Flow.",
+      sentAt: now,
+    },
+  ];
   const { worker, context, hub, hubUrl, user, space } = await launchExtension(t, {
     viewport: { width: 1280, height: 800 },
     onRequest(req, res, ctx) {
       const url = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       if (url === "/") {
         res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        res.end("<title>Article</title><p>First quoted sentence</p><p>Second quoted sentence</p>");
+        res.end(
+          "<title>Article</title><div style='height:1800px;padding:40px'>"
+          + "<p id='p1'>First <b>quoted</b> <a href='https://example.test/ref'>sentence</a> here</p>"
+          + "<p id='p2'>Second highlighted paragraph for re-selection</p>"
+          + "<p id='p3'>Third quote for Enter-only commit</p>"
+          + "<p id='p4'>Fourth quote for multi-quote flow</p>"
+          + "</div>",
+        );
         return;
       }
       const chunks = [];
@@ -303,20 +333,29 @@ test("selecting again on a page with an active Flow stays in that Flow without s
           createdChannels.push(body);
           json = { channel: { ...boundChannel, id: "unexpected-new-flow" } };
         } else if (url === "/api/channels/resolve") json = { channels: [boundChannel] };
-        else if (url === `/api/channels/${boundChannel.id}/history`) json = { messages: [], hasMore: false };
+        else if (url === `/api/channels/${boundChannel.id}/history`) json = { messages: historyMessages, hasMore: false };
         else if (url === `/api/channels/${boundChannel.id}/messages` && req.method === "POST") {
-          postedMessages.push(body);
-          json = {
-            message: {
-              ...body,
-              messageId: `m-${postedMessages.length}`,
-              channelId: boundChannel.id,
-              sequence: postedMessages.length + 1,
-              entityVersion: 1,
-              from: { kind: "user", userId: ctx.user.id, label: ctx.user.name, email: ctx.user.email },
-              sentAt: now,
-            },
+          const msg = {
+            ...body,
+            messageId: `m-${postedMessages.length + 1}`,
+            channelId: boundChannel.id,
+            sequence: historyMessages.length + postedMessages.length + 1,
+            entityVersion: 1,
+            from: { kind: "user", userId: ctx.user.id, label: ctx.user.name, email: ctx.user.email },
+            sentAt: now,
           };
+          postedMessages.push(msg);
+          historyMessages.push(msg);
+          json = { message: msg };
+        } else if (url.startsWith(`/api/channels/${boundChannel.id}/messages/`) && req.method === "PATCH") {
+          const messageId = url.split("/").pop();
+          const existing = historyMessages.find((m) => m.messageId === messageId);
+          if (existing) {
+            existing.body = body.body;
+            existing.entityVersion += 1;
+          }
+          patchedMessages.push({ messageId, body: body.body });
+          json = { message: existing ?? { messageId, body: body.body, entityVersion: 2 } };
         }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(json));
@@ -325,14 +364,146 @@ test("selecting again on a page with an active Flow stays in that Flow without s
   });
   hub.on("connection", (socket) => {
     socket.on("message", (raw) => {
-      const { type, requestId } = JSON.parse(raw);
-      if (type === "human_connect") socket.send(JSON.stringify({ type: "human_connected", user, requestId }));
+      const frame = JSON.parse(raw);
+      if (frame.type === "human_connect") {
+        socket.send(JSON.stringify({ type: "human_connected", user, requestId: frame.requestId }));
+      } else if (frame.type === "user_live_block_draft") {
+        draftFrames.push(frame);
+      }
     });
   });
 
-  // Bind an existing Flow to this tab and verify selecting text does not show the "Ask in" picker.
+  // Bind an existing Flow to this tab and verify selecting text opens the inline live document directly.
   const [page] = context.pages();
   await page.goto(hubUrl);
+  const tabId = await worker.evaluate(async ({ spaceId, channelId, title, href }) => {
+    const [tab] = await chrome.tabs.query({ active: true });
+    await chrome.storage.local.set({
+      [`askThread:${tab.id}`]: { spaceId, channelId, title, page: href },
+    });
+    return tab.id;
+  }, { spaceId: space.id, channelId: boundChannel.id, title: boundChannel.name, href: `${hubUrl}/` });
+  await injectSelection(worker);
+
+  // 1) Selecting text on bound-Flow page opens InlineThreadCard directly (no Ask bar, no Ask in picker).
+  await page.locator("#p1").click({ clickCount: 3 });
+  const outer = page.frameLocator('iframe[title="Ask xMatrix"]');
+  await expect(outer.getByLabel("Ask about this")).toHaveCount(0);
+  await expect(outer.getByRole("listbox", { name: "Ask in" })).toHaveCount(0);
+  const app = outer.frameLocator('iframe[title="xMatrix conversation"]');
+  const slip = app.getByTestId("staged-quote-slip");
+  await expect(slip).toBeVisible({ timeout: 10_000 });
+  await expect(slip).toContainText("First quoted sentence here");
+  const tailEditor = app.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  await expect(tailEditor).toBeVisible();
+  await expect(tailEditor).toBeFocused();
+
+  // Wait > 600ms (> LIVE_BLOCK_AUTOCOMMIT_MS = 450ms) and assert ZERO Hub writes and ZERO live_block_draft broadcasts!
+  await page.waitForTimeout(650);
+  assert.equal(postedMessages.length, 0, "staging a quote must never POST to Hub");
+  assert.equal(patchedMessages.length, 0, "staging a quote must never PATCH to Hub");
+  assert.equal(draftFrames.length, 0, "opening history and staging a quote must emit 0 user_live_block_draft frames");
+
+  // 2) Synchronous Cmd+C while focused inside the card copies BOTH plain text and rich HTML of the host selection.
+  const copied = await app.locator("body").evaluate(() => {
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: dt });
+    document.activeElement?.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented, text: dt.getData("text/plain"), html: dt.getData("text/html") };
+  });
+  assert.equal(copied.prevented, true);
+  assert.equal(copied.text, "First quoted sentence here");
+  assert.match(copied.html, /<b>quoted<\/b>/u);
+  assert.match(copied.html, /href="https:\/\/example\.test\/ref"/u);
+
+  // 3) Re-selecting a second paragraph updates the staged quote in place WITHOUT jumping the card or writing.
+  const boxBefore = await page.locator('iframe[title="Ask xMatrix"]').boundingBox();
+  await page.locator("#p2").click({ clickCount: 3 });
+  await expect(slip).toContainText("Second highlighted paragraph for re-selection");
+  const boxAfter = await page.locator('iframe[title="Ask xMatrix"]').boundingBox();
+  assert.equal(Math.round(boxAfter.x), Math.round(boxBefore.x), "card x must not jump on re-selection");
+  assert.equal(Math.round(boxAfter.y), Math.round(boxBefore.y), "card y must not jump on re-selection");
+  assert.equal(postedMessages.length, 0);
+  assert.equal(draftFrames.length, 0);
+
+  // 4) Pressing Escape in unengaged Peek state dismisses to right-edge dock and clears chrome.storage.session['ask:<tabId>'].
+  await page.keyboard.press("Escape");
+  await expect(outer.locator(".ask-edge-dock")).toBeVisible();
+  await expect.poll(() => worker.evaluate(async (key) => (await chrome.storage.session.get(key))[key] ?? null, `ask:${tabId}`)).toBeNull();
+  assert.equal(postedMessages.length, 0);
+
+  // 5) Re-open by selecting #p1, simulate Chinese IME composition pause (>500ms) + Esc cancel -> 0 writes!
+  await page.locator("#p1").click({ clickCount: 3 });
+  await expect(slip).toContainText("First quoted sentence here");
+  await expect(tailEditor).toBeFocused();
+  await tailEditor.evaluate((el) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "nihao" }));
+  });
+  await page.waitForTimeout(550);
+  await tailEditor.evaluate((el) => {
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+  });
+  await page.waitForTimeout(550);
+  assert.equal(postedMessages.length, 0, "cancelled IME composition must not commit staged quote");
+  await expect(slip).toBeVisible();
+
+  // 6) Now type real prose: commits ONE unified block with attributed quote + prose + browserPage,
+  // and subsequent typing edits the bound block in place WITHOUT losing the quote.
+  await page.keyboard.type("Why does it work this way?");
+  await expect.poll(() => postedMessages.length, { timeout: 5_000 }).toBe(1);
+  assert.equal(createdChannels.length, 0);
+  assert.match(postedMessages[0].body, /^> First quoted sentence here\n\n— \[Article\]\(/u);
+  assert.match(postedMessages[0].body, /Why does it work this way\?/u);
+  assert.equal(postedMessages[0].metadata?.browserPage?.href, `${hubUrl}/`);
+  await expect(slip).toHaveCount(0);
+
+  // Continue typing in the same bound editor -> PATCH keeps the attributed quote intact.
+  await page.keyboard.type(" More details.");
+  await expect.poll(() => patchedMessages.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
+  assert.match(patchedMessages.at(-1).body, /^> First quoted sentence here\n\n— \[Article\]\(/u);
+  assert.match(patchedMessages.at(-1).body, /Why does it work this way\? More details\./u);
+
+  // 7) Multi-quote in the same open session: select #p4 while bound block is active -> stages in position="after",
+  // zero premature write, then typing appends quote + prose into the SAME block!
+  const patchCountBeforeMulti = patchedMessages.length;
+  await page.locator("#p4").click({ clickCount: 3 });
+  await expect(slip).toBeVisible();
+  await expect(slip).toHaveAttribute("data-staged-quote-position", "after");
+  await expect(slip).toContainText("Fourth quote for multi-quote flow");
+  await page.waitForTimeout(550);
+  assert.equal(patchedMessages.length, patchCountBeforeMulti, "staging follow-up quote must not write before typing");
+  await page.keyboard.type("Compare this too");
+  await expect.poll(() => patchedMessages.length, { timeout: 5_000 }).toBeGreaterThan(patchCountBeforeMulti);
+  assert.match(patchedMessages.at(-1).body, /First quoted sentence here/u);
+  assert.match(patchedMessages.at(-1).body, /Fourth quote for multi-quote flow/u);
+  assert.match(patchedMessages.at(-1).body, /Compare this too/u);
+
+  // 8) Minimize to dock, reopen with #p3, scroll in unengaged Peek -> dismisses cleanly to dock,
+  // then reopen with #p3 and press Enter with empty prose -> starts a NEW block with quote only!
+  await outer.getByRole("button", { name: "Minimize to right edge" }).click();
+  await expect(outer.locator(".ask-edge-dock")).toBeVisible();
+  await page.locator("#p3").click({ clickCount: 3 });
+  await expect(slip).toBeVisible();
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.scrollBy(0, 120));
+  await expect(outer.locator(".ask-edge-dock")).toBeVisible();
+  assert.equal(postedMessages.length, 1, "scroll-dismiss in Peek must never commit");
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.locator("#p3").click({ clickCount: 3 });
+  await expect(slip).toBeVisible();
+  await expect(slip).toHaveAttribute("data-staged-quote-position", "before");
+  await expect(slip).toContainText("Third quote for Enter-only commit");
+  await expect(tailEditor).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => postedMessages.length, { timeout: 5_000 }).toBe(2);
+  assert.match(postedMessages[1].body, /^> Third quote for Enter-only commit\n\n— \[Article\]\(/u);
+
+  // 8b) Cold-open 20-character rapid typing (starting ~60ms after selection before nested editor finishes mounting):
+  // every character arrives in exact order with zero drops or duplicates.
+  const fastTab = await context.newPage();
+  await fastTab.goto(hubUrl);
   await worker.evaluate(async ({ spaceId, channelId, title, href }) => {
     const [tab] = await chrome.tabs.query({ active: true });
     await chrome.storage.local.set({
@@ -340,26 +511,19 @@ test("selecting again on a page with an active Flow stays in that Flow without s
     });
   }, { spaceId: space.id, channelId: boundChannel.id, title: boundChannel.name, href: `${hubUrl}/` });
   await injectSelection(worker);
+  await fastTab.locator("#p2").click({ clickCount: 3 });
+  await fastTab.waitForTimeout(60);
+  const rapidText = "0123456789abcdefghij";
+  await fastTab.keyboard.type(rapidText, { delay: 15 });
+  await expect.poll(() => postedMessages.length, { timeout: 10_000 }).toBe(3);
+  assert.match(postedMessages[2].body, /^> Second highlighted paragraph for re-selection\n\n— \[Article\]\(/u);
+  assert.ok(postedMessages[2].body.endsWith(rapidText), `expected exact rapid typing tail "${rapidText}", got: ${JSON.stringify(postedMessages[2].body)}`);
 
-  await page.locator("p").first().click({ clickCount: 3 });
-  const frame = page.frameLocator('iframe[title="Ask xMatrix"]');
-  const field = frame.getByLabel("Ask about this");
-  await expect(field).toBeVisible();
-  await expect(frame.getByRole("listbox", { name: "Ask in" })).toHaveCount(0);
-
-  // Sending appends straight into the tab's existing Flow rather than creating a new Flow.
-  await field.fill("Follow up in same Flow");
-  await field.press("Enter");
-  await expect.poll(() => postedMessages.length).toBe(1);
-  assert.equal(createdChannels.length, 0);
-  assert.match(postedMessages[0].body, /First quoted sentence/u);
-  assert.match(postedMessages[0].body, /Follow up in same Flow/u);
-
-  // Opening a brand-new tab and selecting text there still offers the "Ask in" picker.
+  // 9) Opening a brand-new tab and selecting text there still offers the "Ask in" picker.
   const freshPage = await context.newPage();
   await freshPage.goto(hubUrl);
   await injectSelection(worker);
-  await freshPage.locator("p").nth(1).click({ clickCount: 3 });
+  await freshPage.locator("#p2").click({ clickCount: 3 });
   const freshFrame = freshPage.frameLocator('iframe[title="Ask xMatrix"]');
   const picker = freshFrame.getByRole("listbox", { name: "Ask in" });
   await expect(picker).toBeVisible();

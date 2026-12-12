@@ -37,7 +37,26 @@ import { useExtensionCompanion } from "./use-extension-companion";
 import { channelAppPath } from "./channel-links";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { currentWebBuildId } from "@/lib/web-release-meta";
-import { announceEmbedClearPageThread, announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
+import {
+  announceEmbedClearPageThread,
+  announceEmbedComposerFocused,
+  announceEmbedComposerReady,
+  announceEmbedContentHeight,
+  announceEmbedEngaged,
+  announceEmbedMinimize,
+  announceEmbedPageThread,
+  announceEmbedQuoteState,
+  embedBrowserPage,
+  isExtensionInlinePopover,
+  openEmbedAddress,
+  openEmbedInTab,
+  openEmbedSidePanel,
+  subscribeEmbedEarlyInput,
+  subscribeEmbedFocusComposer,
+  subscribeEmbedStageQuote,
+  type EmbedStagedQuote,
+} from "@/lib/extension-embed";
+import { StagedQuoteSlip } from "./staged-quote-slip";
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
 import { InvocationInspectorProvider } from "./invocation-inspector-context";
 import { channelRecentActivityMs } from "./workspace-shell-helpers-extra";
@@ -96,7 +115,7 @@ import {
 } from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
-import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, discussionHead, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import type { HandoffActionResult } from "./handoff-candidates";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
@@ -1435,6 +1454,45 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [companionIdle, startNewConversation]);
   // In the inline popover card, pressing Escape when focus is anywhere in the card
   // (empty editor, timeline, header) and no overlay handled it minimizes the card to dock.
+  const [stagedQuote, setStagedQuote] = useState<(EmbedStagedQuote & {
+    readonly position: "before" | "after";
+    readonly hostSelectionActive: boolean;
+  }) | null>(null);
+  const stagedQuoteRef = useRef(stagedQuote);
+  stagedQuoteRef.current = stagedQuote;
+  const [inlineEngaged, setInlineEngaged] = useState(false);
+  const inlineEngagedRef = useRef(false);
+  inlineEngagedRef.current = inlineEngaged;
+  const tailMaterializeLeadRef = useRef<(() => boolean) | null>(null);
+  const tailSeedEarlyInputRef = useRef<((text: string, focus?: boolean) => void) | null>(null);
+  const tailActiveBoundBlockIdRef = useRef<string | null>(null);
+  const pendingEarlyInputRef = useRef<{ text: string; focus: boolean }[]>([]);
+  const tailFocusSeedRef = useRef(0);
+  const [tailFocusRequest, setTailFocusRequest] = useState<{
+    readonly seed: number;
+    readonly caret: { readonly kind: "end" };
+  } | null>(null);
+  const markInlineEngaged = useCallback(() => {
+    if (!inlinePopover) return;
+    if (!inlineEngagedRef.current) {
+      inlineEngagedRef.current = true;
+      setInlineEngaged(true);
+    }
+    announceEmbedEngaged();
+  }, [inlinePopover]);
+  const dismissStagedQuote = useCallback(() => {
+    const id = stagedQuoteRef.current?.id;
+    setStagedQuote(null);
+    announceEmbedQuoteState("none", id);
+    markInlineEngaged();
+  }, [markInlineEngaged]);
+  const handleStagedQuoteConsumed = useCallback(() => {
+    const id = stagedQuoteRef.current?.id;
+    setStagedQuote(null);
+    announceEmbedQuoteState("latched", id);
+    markInlineEngaged();
+  }, [markInlineEngaged]);
+
   useEffect(() => {
     if (!inlinePopover) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1444,11 +1502,60 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       const liveEditor = target?.closest("[data-live-block-editor]");
       if (liveEditor && (liveEditor.textContent ?? "").trim().length > 0) return;
       event.preventDefault();
+      if (stagedQuoteRef.current) {
+        const id = stagedQuoteRef.current.id;
+        setStagedQuote(null);
+        announceEmbedQuoteState("none", id);
+      }
       announceEmbedMinimize();
     };
+    const onPointerDown = () => {
+      markInlineEngaged();
+    };
+    const onCopy = (event: ClipboardEvent) => {
+      const sq = stagedQuoteRef.current;
+      if (!sq?.hostSelectionActive || !sq.text) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+        if ((active.selectionStart ?? 0) !== (active.selectionEnd ?? 0)) return;
+      }
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
+      if (!event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", sq.text);
+      if (sq.html) event.clipboardData.setData("text/html", sq.html);
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [inlinePopover]);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("copy", onCopy);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("copy", onCopy);
+    };
+  }, [inlinePopover, markInlineEngaged]);
+
+  useEffect(() => {
+    if (!inlinePopover) return;
+    const stopEarly = subscribeEmbedEarlyInput(({ text, focus }) => {
+      markInlineEngaged();
+      if (tailSeedEarlyInputRef.current) {
+        tailSeedEarlyInputRef.current(text, Boolean(focus));
+        if (focus) scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+      } else {
+        pendingEarlyInputRef.current.push({ text, focus: Boolean(focus) });
+      }
+    });
+    const stopFocus = subscribeEmbedFocusComposer(() => {
+      setTailFocusRequest({ seed: (tailFocusSeedRef.current += 1), caret: { kind: "end" } });
+      scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+    });
+    return () => {
+      stopEarly();
+      stopFocus();
+    };
+  }, [inlinePopover, markInlineEngaged, messagesEndRef, timelineScrollRef]);
   // The web pages this reader wrote from in the Chrome side panel (their messages' browserPage), latest first: the
   // conversation's details link back to them, for this reader only (Daniel 2026-11-24).
   const ownWebPages = useMemo(() => {
@@ -2368,6 +2475,180 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
   const activeTailDraft = activeSurfaceChannel && tailDraftState?.channelId === activeSurfaceChannel.id ? tailDraftState : null;
   const tailDraftKey = surfaceTailDraftKey(mainSurfaceTarget, activeTailDraft?.seed ?? 0);
+
+  // Clear active-session bound tail tracking when the channel changes or another message arrives below,
+  // so selecting text on a webpage after a reply or card reopen always starts a fresh tail block.
+  const latestTimelineMessageId = timeline.length > 0 ? timeline[timeline.length - 1]?.messageId ?? null : null;
+  useEffect(() => {
+    if (!tailActiveBoundBlockIdRef.current) return;
+    if (latestTimelineMessageId && latestTimelineMessageId !== tailActiveBoundBlockIdRef.current) {
+      tailActiveBoundBlockIdRef.current = null;
+    }
+  }, [latestTimelineMessageId]);
+  useEffect(() => {
+    tailActiveBoundBlockIdRef.current = null;
+  }, [selectedChannel?.id]);
+
+  // Subscribe to transient in-memory staged quotes from the inline card shell.
+  useEffect(() => {
+    if (!inlinePopover) return;
+    return subscribeEmbedStageQuote({
+      onStage: (quote) => {
+        const channelId = selectedChannelIdRef.current;
+        const hasTypedText = Boolean(channelId && readActiveTailDraftBody(channelId).trim().length > 0);
+        const boundId = tailActiveBoundBlockIdRef.current;
+        const lastRowId = timeline.length > 0 ? timeline[timeline.length - 1]?.messageId ?? null : null;
+        const hasActiveSameSessionTail = Boolean(
+          channelId
+          && (
+            (boundId && (!lastRowId || lastRowId === boundId))
+            || hasTypedText
+          ),
+        );
+        if (hasActiveSameSessionTail) {
+          if (stagedQuoteRef.current?.position === "before" && hasTypedText) {
+            tailMaterializeLeadRef.current?.();
+          }
+          setStagedQuote({ ...quote, position: "after", hostSelectionActive: true });
+          announceEmbedQuoteState("staged", quote.id);
+          scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+          return;
+        }
+        setStagedQuote({ ...quote, position: "before", hostSelectionActive: true });
+        announceEmbedQuoteState("staged", quote.id);
+        if (channelId && canUseSelectedChannel) {
+          if (tailDraftState?.channelId !== channelId || suppressedTailClientIds.size > 0) {
+            openTailDraft({ channelId });
+          } else {
+            scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+          }
+        }
+      },
+      onUnstage: () => {
+        // Shell explicitly requested unstage (e.g. dock/hide): reset local state quietly
+        // without echoing `quote-state: "none"` back, so a rapid re-selection never races.
+        setStagedQuote(null);
+        inlineEngagedRef.current = false;
+        setInlineEngaged(false);
+        tailActiveBoundBlockIdRef.current = null;
+        const channelId = selectedChannelIdRef.current;
+        if (channelId && suppressedTailClientIds.size === 0 && !readActiveTailDraftBody(channelId).trim()) {
+          dismissTailDraft(channelId);
+        }
+      },
+      onHostSelectionCleared: () => {
+        setStagedQuote((current) => (current ? { ...current, hostSelectionActive: false } : null));
+      },
+    });
+  }, [
+    canUseSelectedChannel,
+    dismissTailDraft,
+    inlinePopover,
+    messagesEndRef,
+    openTailDraft,
+    readActiveTailDraftBody,
+    selectedChannelIdRef,
+    suppressedTailClientIds.size,
+    tailDraftState?.channelId,
+    timeline,
+    timelineScrollRef,
+  ]);
+
+  // Hydrate the tail slot when `stage-quote` arrived before `selectedChannel` finished loading.
+  useEffect(() => {
+    if (!inlinePopover || !stagedQuote || stagedQuote.position !== "before") return;
+    if (!selectedChannel?.id || !canUseSelectedChannel) return;
+    if (tailDraftState?.channelId !== selectedChannel.id && suppressedTailClientIds.size === 0) {
+      openTailDraft({ channelId: selectedChannel.id });
+    } else {
+      scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+    }
+  }, [
+    canUseSelectedChannel,
+    inlinePopover,
+    messagesEndRef,
+    openTailDraft,
+    selectedChannel?.id,
+    stagedQuote,
+    suppressedTailClientIds.size,
+    tailDraftState?.channelId,
+    timelineScrollRef,
+  ]);
+
+  // Notify the inline card shell when the tail LiveBlockEditor is ready for focus/early-input handoff,
+  // and flush any buffered early keystrokes once mounted.
+  const inlineTailEditorMounted = Boolean(inlinePopover && showTailSlot && mainSurfaceTarget.kind !== "empty" && mainSurfaceTarget.kind !== "draft_new_flow");
+  useEffect(() => {
+    if (!inlinePopover) return;
+    if (!inlineTailEditorMounted) {
+      announceEmbedComposerReady(false);
+      return;
+    }
+    let cancelled = false;
+    const flushPendingAndAnnounce = () => {
+      if (cancelled) return;
+      if (!tailSeedEarlyInputRef.current) {
+        window.requestAnimationFrame(flushPendingAndAnnounce);
+        return;
+      }
+      if (pendingEarlyInputRef.current.length > 0) {
+        const queued = pendingEarlyInputRef.current.map((item) => item.text).join("");
+        const shouldFocus = pendingEarlyInputRef.current.some((item) => item.focus);
+        pendingEarlyInputRef.current = [];
+        tailSeedEarlyInputRef.current(queued, shouldFocus);
+      }
+      announceEmbedComposerReady(true);
+    };
+    flushPendingAndAnnounce();
+    return () => {
+      cancelled = true;
+      announceEmbedComposerReady(false);
+    };
+  }, [inlinePopover, inlineTailEditorMounted, tailDraftKey]);
+
+  // Report natural content height to InlineThreadCard (independent of clientHeight) so the card
+  // fits short conversations without empty stretch, and keep the staged quote visible while streaming.
+  useEffect(() => {
+    if (!inlinePopover) return;
+    const scrollRoot = timelineScrollRef.current;
+    if (!scrollRoot) return;
+    let rafId = 0;
+    let lastReported = 0;
+    const report = () => {
+      rafId = 0;
+      const root = timelineScrollRef.current;
+      const endEl = messagesEndRef.current;
+      if (!root || !endEl) return;
+      const rootRect = root.getBoundingClientRect();
+      const tailSlot = root.querySelector<HTMLElement>('[data-testid="document-tail-slot"]');
+      const bottomEdge = tailSlot
+        ? tailSlot.getBoundingClientRect().bottom + 12
+        : endEl.getBoundingClientRect().bottom;
+      const naturalHeight = Math.ceil(bottomEdge - rootRect.top + root.scrollTop);
+      if (naturalHeight > 0 && Math.abs(naturalHeight - lastReported) >= 2) {
+        lastReported = naturalHeight;
+        announceEmbedContentHeight(naturalHeight);
+      }
+      const nearBottom = root.scrollHeight - root.scrollTop - root.clientHeight <= 80;
+      if (stagedQuoteRef.current && nearBottom) {
+        scrollTimelineToBottom(root, endEl);
+      }
+    };
+    const schedule = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(report);
+    };
+    schedule();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    ro?.observe(scrollRoot);
+    if (messagesEndRef.current) ro?.observe(messagesEndRef.current);
+    const mo = typeof MutationObserver === "function" ? new MutationObserver(schedule) : null;
+    mo?.observe(scrollRoot, { childList: true, subtree: true, characterData: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [inlinePopover, messagesEndRef, selectedChannel?.id, showTailSlot, stagedQuote?.id, timeline.length, timelineScrollRef]);
   const selectedChannelSummary = selectedChannel?.summary;
   const hasSelectedChannel = Boolean(selectedChannel);
   const handleOpenFlowOverview = useStableCallback(() => openPage(OVERVIEW_PAGE_ID));
@@ -2501,6 +2782,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const initialDraft = boundChannelId
       ? composerDraftAtom.read(channelKey(boundChannelId))
       : { text: newConversationDraft, invocationDraft: undefined };
+    const activeStagedQuote = inlinePopover && !isDraftTarget ? stagedQuote : null;
+    const stagedLeadMarkdown = activeStagedQuote?.position === "before"
+      ? discussionHead(activeStagedQuote.text, { label: activeStagedQuote.label, href: activeStagedQuote.href })
+      : null;
+    const stagedAppendMarkdown = activeStagedQuote?.position === "after"
+      ? discussionHead(activeStagedQuote.text, { label: activeStagedQuote.label, href: activeStagedQuote.href })
+      : null;
+    const suppressInlineTailPresence = Boolean(
+      inlinePopover
+      && (!inlineEngaged || (stagedLeadMarkdown !== null && tailActiveBoundBlockIdRef.current === null)),
+    );
     return (
       <div className="pb-3">
         <div
@@ -2514,6 +2806,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             {isDraftTarget && newConversationError && (
               <p className="mb-3 text-sm font-medium text-destructive">{newConversationError}</p>
             )}
+            {activeStagedQuote && activeStagedQuote.position === "before" ? (
+              <StagedQuoteSlip
+                text={activeStagedQuote.text}
+                label={activeStagedQuote.label}
+                href={activeStagedQuote.href}
+                position="before"
+                onDismiss={dismissStagedQuote}
+              />
+            ) : null}
             <LiveBlockEditor
               key={tailDraftKey}
               draftId={tailDraftKey}
@@ -2522,10 +2823,48 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
               placeholder="Write, or @agent…"
               autoFocus={
-                isDraftTarget || (!isMobileViewport && !desktopTailHasHistory)
-                  ? !isMobileViewport
-                  : Boolean(activeTailDraft)
+                inlinePopover
+                  ? false
+                  : isDraftTarget || (!isMobileViewport && !desktopTailHasHistory)
+                    ? !isMobileViewport
+                    : Boolean(activeTailDraft)
               }
+              focusRequest={inlinePopover ? tailFocusRequest : undefined}
+              onFocusChange={inlinePopover ? (focused) => {
+                if (focused) announceEmbedComposerFocused();
+              } : undefined}
+              suppressChannelPresence={suppressInlineTailPresence}
+              stagedLeadMarkdown={stagedLeadMarkdown}
+              onStagedLeadConsumed={inlinePopover ? handleStagedQuoteConsumed : undefined}
+              stagedAppendMarkdown={stagedAppendMarkdown}
+              onStagedAppendConsumed={inlinePopover ? handleStagedQuoteConsumed : undefined}
+              onUserInputEngaged={inlinePopover ? markInlineEngaged : undefined}
+              materializeLeadRef={inlinePopover ? tailMaterializeLeadRef : undefined}
+              seedEarlyInputRef={inlinePopover ? tailSeedEarlyInputRef : undefined}
+              onEmptyEnter={inlinePopover && boundChannelId !== null && stagedLeadMarkdown
+                ? () => {
+                    const sq = stagedQuoteRef.current;
+                    if (!sq || sq.position !== "before") return false;
+                    const quoteBody = discussionHead(sq.text, { label: sq.label, href: sq.href }).trimEnd();
+                    handleStagedQuoteConsumed();
+                    void runTailInsertCommit(
+                      false,
+                      () => dismissTailDraft(boundChannelId),
+                      ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
+                        buildInlineBlockCommitInput(
+                          quoteBody,
+                          {},
+                          {
+                            channelId: boundChannelId,
+                            ...(clientMessageId ? { clientMessageId } : {}),
+                            ...(silentPending ? { silentPending: true } : {}),
+                          },
+                        ),
+                      ),
+                    );
+                    return true;
+                  }
+                : undefined}
               initialBody={initialDraft.text}
               initialInvocationDraft={initialDraft.invocationDraft}
               initialCaret={isDraftTarget && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
@@ -2597,6 +2936,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     activateCreatedConversation(createdChannel);
                   }
                 : (blockId) => {
+                    tailActiveBoundBlockIdRef.current = blockId;
                     bindTailInsertBlock(blockId);
                     rememberBoundTailChannel(blockId, boundChannelId);
                     clearTailDraftText(boundChannelId);
@@ -2604,6 +2944,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onEditBoundBlock={handleEditTailBoundBlock}
               onDeleteBoundBlock={handleDeleteTailBoundBlock}
               onReleaseBoundBlock={(blockId) => {
+                if (tailActiveBoundBlockIdRef.current === blockId) {
+                  tailActiveBoundBlockIdRef.current = null;
+                }
                 releaseTailInsertClientId(blockId);
                 newConversationCreatedChannelRef.current = null;
                 newConversationCreateRef.current = null;
@@ -2611,6 +2954,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               }}
               onCancel={boundChannelId === null
                 ? () => {
+                    tailActiveBoundBlockIdRef.current = null;
                     releaseTailInsertClientId();
                     const createdChannel = newConversationCreatedChannelRef.current;
                     newConversationCreatedChannelRef.current = null;
@@ -2623,11 +2967,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     setComposingConversation(false);
                   }
                 : () => {
+                    tailActiveBoundBlockIdRef.current = null;
                     releaseTailInsertClientId();
                     newConversationCreatedChannelRef.current = null;
                     newConversationCreateRef.current = null;
                     setDraftChannelSession(null);
                     if (inlinePopover && !composerDraftAtom.read(channelKey(boundChannelId)).text.trim()) {
+                      if (stagedQuoteRef.current) {
+                        const id = stagedQuoteRef.current.id;
+                        setStagedQuote(null);
+                        announceEmbedQuoteState("none", id);
+                      }
+                      dismissTailDraft(boundChannelId);
                       announceEmbedMinimize();
                       return;
                     }
@@ -2653,6 +3004,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     return moved;
                   }}
             />
+            {activeStagedQuote && activeStagedQuote.position === "after" ? (
+              <StagedQuoteSlip
+                text={activeStagedQuote.text}
+                label={activeStagedQuote.label}
+                href={activeStagedQuote.href}
+                position="after"
+                onDismiss={dismissStagedQuote}
+              />
+            ) : null}
           </div>
         </div>
       </div>
@@ -2667,14 +3027,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     companion,
     composerDraftAtom,
     desktopTailHasHistory,
+    dismissStagedQuote,
     dismissTailDraft,
     handleDeleteTailBoundBlock,
     handleEditTailBoundBlock,
+    handleStagedQuoteConsumed,
+    inlineEngaged,
     inlineMentionCandidates,
     inlinePopover,
     isMobileViewport,
     liveBlockCompletionContext,
     mainSurfaceTarget,
+    markInlineEngaged,
     newConversationDraft,
     newConversationError,
     pendingDraftFiles,
@@ -2683,7 +3047,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     runTailInsertCommit,
     setComposingConversation,
     showTailSlot,
+    stagedQuote,
     tailDraftKey,
+    tailFocusRequest,
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
