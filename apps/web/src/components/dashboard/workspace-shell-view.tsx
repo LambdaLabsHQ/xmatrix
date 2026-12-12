@@ -31,7 +31,7 @@ import {
   useStableCallback,
 } from "./workspace-shell-helpers";
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
-import { CompanionHeader } from "./companion-header";
+import { CompanionDraftHeader, CompanionHeader } from "./companion-header";
 import { MessageTimelineSkeleton } from "./message-row-chrome";
 import { useExtensionCompanion } from "./use-extension-companion";
 import { channelAppPath } from "./channel-links";
@@ -215,10 +215,6 @@ import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 const ToolSurface = dynamic(() => import("./workspace-tool-surface").then((module) => module.ToolSurface), {
   ssr: false,
   loading: () => <ActiveToolSurfaceLoading />,
-});
-const NewConversation = dynamic(() => import("./new-conversation").then((module) => module.NewConversation), {
-  ssr: false,
-  loading: () => null,
 });
 const AgentConfigPage = dynamic(() => import("./agent-config-page").then((module) => module.AgentConfigPage), {
   ssr: false,
@@ -1285,7 +1281,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       && pageTree.data?.length === 0 && canMovePages,
   );
   const mobileDockCovered = mobileDockCoveredBeforePages || mobilePagesEmptyMigration;
-  // Both clients lead to the same action; each controls where it is visible.
+  // The extension's side panel: the companion of the page beside it (Daniel 2026-11-23). It shows that page's
+  // conversation and nothing else of the workspace; with none, a new conversation about the page.
+  const companion = useExtensionCompanion();
+  const companionPage = companion?.page ?? null;
   // What New conversation's composer opens holding: a welcome card's draft, else nothing.
   const [newConversationDraft, setNewConversationDraft] = useState("");
   const [newConversationError, setNewConversationError] = useState<string | null>(null);
@@ -1341,16 +1340,27 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return newConversationCreateRef.current;
   });
   // It opens with its first message at once; if it could not be made, its composer comes back holding that message.
-  const createConversationFromComposer = useStableCallback((
+  const createConversationFromComposer = useStableCallback(async (
     body: string,
     mode: "open" | "closed",
     customName?: string,
-  ) =>
-    createNewConversation(body, mode, (error) => {
+  ) => {
+    const channel = await createNewConversation(body, mode, (error) => {
       setNewConversationDraft(body);
       setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
       openNewConversation();
-    }, customName));
+    }, customName);
+    if (companion) {
+      // Remember this tab once, independently of the editor's first save and any retries.
+      const page = embedBrowserPage();
+      announceEmbedPageThread({
+        path: `/app/${channel.spaceId}/channels/${channel.id}`,
+        title: page?.title ?? channel.name ?? "",
+        href: page?.href ?? "",
+      });
+    }
+    return channel;
+  });
   const promoteCommentToChannel = useStableCallback(async (input: { readonly openingBody: string }) => {
     const mode = selectedChannel?.mode === "closed" ? "closed" : "open";
     const created = await createNewConversation(input.openingBody, mode);
@@ -1369,10 +1379,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       open: () => activateCreatedConversation(created),
     };
   });
-  // The extension's side panel: the companion of the page beside it (Daniel 2026-11-23). It shows that page's
-  // conversation and nothing else of the workspace; with none, a new conversation about the page.
-  const companion = useExtensionCompanion();
-  const companionPage = companion?.page ?? null;
   // A conversation, a new one, an open page and open search replace the dock
   // and + FAB. All Web vs. iOS native dock visibility decisions flow through
   // the single Z3-proved `resolveMobileDockVisibility` boundary so native
@@ -1413,18 +1419,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       if (!workspaceSearchOpen) setSearchSurfaceMounted(false);
     }
   }, [searchInMessageColumn, workspaceSearchOpen]);
-  // The page the open new conversation is about. The composer shows it as its page chip, and the message carries
-  // it; an Agent reads the page itself with `xmatrix browse` (Daniel 2026-11-24: a web page is not a file).
-  const [companionAsk, setCompanionAsk] = useState<string | null>(null);
-  const askAboutPage = useStableCallback(() => {
-    const targetKey = companionPage?.href ?? "tab";
-    // Already asking in a fresh conversation for this tab: + keeps what is written there.
-    if (composingConversation && companionAsk === targetKey) return;
-    setNewConversationDraft("");
-    setNewConversationError(null);
-    setCompanionAsk(targetKey);
-    openNewConversation();
-  });
   // With no conversation open, the side panel offers one about the page beside it.
   // An inline popover iframe pre-warmed at `/app` stays on a clean blank canvas until `open` arrives (A7).
   const inlinePopover = isExtensionInlinePopover();
@@ -1436,8 +1430,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     companion && !inlinePopover && !selectedChannel && !composingConversation && !companionBoundChannelRoute
   );
   useEffect(() => {
-    if (companionIdle && companionPage) askAboutPage();
-  }, [companionIdle, companionPage, askAboutPage]);
+    if (companionIdle) startNewConversation();
+  }, [companionIdle, startNewConversation]);
   // In the inline popover card, pressing Escape when focus is anywhere in the card
   // (empty editor, timeline, header) and no overlay handled it minimizes the card to dock.
   useEffect(() => {
@@ -1454,22 +1448,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [inlinePopover]);
-  const createCompanionConversation = useStableCallback(async (
-    body: string,
-    mode: "open" | "closed",
-    customName?: string,
-  ) => {
-    const channel = await createConversationFromComposer(body, mode, customName);
-    // Started in this tab's side panel: bind this tab to the new conversation.
-    const page = companionAsk ? embedBrowserPage() : null;
-    announceEmbedPageThread({
-      path: `/app/${channel.spaceId}/channels/${channel.id}`,
-      title: page?.title ?? channel.name ?? "",
-      href: page?.href ?? "",
-    });
-    setCompanionAsk(null);
-    return channel;
-  });
   // The web pages this reader wrote from in the Chrome side panel (their messages' browserPage), latest first: the
   // conversation's details link back to them, for this reader only (Daniel 2026-11-24).
   const ownWebPages = useMemo(() => {
@@ -1515,11 +1493,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       void openEmbedAddress(path);
     },
     onAskPage: () => {
-      askAboutPage();
+      if (!composingConversation) startNewConversation();
     },
     onOpenInApp: () => openEmbedInTab(selectedChannel && !composingConversation
       ? new URL(channelAppPath(selectedChannel, spaces), appAddressOrigin()).toString() : appAddressHref()),
-  } : undefined, [companion, companionPage, askAboutPage, selectedChannel, composingConversation, spaces]);
+  } : undefined, [companion, companionPage, startNewConversation, selectedChannel, composingConversation, spaces]);
   const createActionForView = useCallback((targetView: AppView): CreateAction | null => (
     (targetView === "messages" || targetView === "pages") && canCreateChannel
       ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
@@ -1772,7 +1750,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     insertOpen: false,
   });
   const inlineDraftActive = inlineDraftState.editOpen || inlineDraftState.insertOpen;
-  const isMainDraftChannel = Boolean(!companion && view === "messages" && composingConversation);
+  // The side panel needs the same mounted timeline as the full app. Once the
+  // first save binds the draft, replies can land below the still-focused editor.
+  const isMainDraftChannel = view === "messages" && composingConversation;
   const mainSurfaceTarget = useMemo(
     () => resolveConversationSurfaceTarget({ isMainDraftChannel, draftSession: draftChannelSession, selectedChannel }),
     [isMainDraftChannel, draftChannelSession, selectedChannel],
@@ -2787,32 +2767,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
   const pendingCrossSpaceReads = canUseSelectedChannel ? pendingCrossSpaceReadRequests : [];
   const channelHasPendingApprovals = pendingCrossSpaceReads.length > 0 || pendingConnectorActions.length > 0;
-  const newConversationSurface = (
-    <NewConversation
-      key={newConversationDraft}
-      initialDraft={newConversationDraft}
-      space={currentSpace}
-      token={token ?? null}
-      workspaces={projects}
-      localContext={localMentionContext}
-      // As an opened conversation: a phone raises the keyboard when the field is tapped.
-      autoFocus={!isMobileViewport}
-      error={newConversationError}
-      onCreate={createCompanionConversation}
-      onSend={sendNewConversationMessage}
-      onEditBoundBlock={(channel, blockId, body, meta) => handleTimelineEdit(
-        resolveBoundTimelineItem(timeline, blockId, channel.id, `user:${user?.id ?? ""}`),
-        body,
-        buildBoundEditOptions(meta),
-      )}
-      onActivateCreatedChannel={activateCreatedConversation}
-      onCancel={() => setComposingConversation(false)}
-      onOpenAppsForSpace={openAppsForSpace}
-      onEditHarnessProfile={openHarnessProfile}
-      allowance={composerAllowance}
-    />
-  );
-
   const handleInlineApprovalInSidePanel = inlinePopover && selectedChannel
     ? (messageId?: string) => {
       openEmbedSidePanel({ spaceId: selectedChannel.spaceId, channelId: selectedChannel.id, messageId });
@@ -2946,6 +2900,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ["owner", "admin"].includes(transferSpaceRole(space, user.id) || ""))} />}
       {/* In a page's margin the card is the header: the page draws its title, passage and actions.
           In the Chrome side panel, CompanionHeader draws the single quiet bar above this surface. */}
+      {companion && isDraftSurface && (
+        <CompanionDraftHeader
+          mode={newConversationMode}
+          modeLabel={draftModeLabel}
+          disabled={newConversationLocked}
+          onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
+        />
+      )}
       {!companion && isDraftSurface && (
         <DraftChannelHeaderBar
           mode={newConversationMode}
@@ -3606,7 +3568,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 >
                   <Loader2 className="size-5 animate-spin text-muted-foreground/60" />
                 </div>
-              ) : composingConversation || !selectedChannel ? newConversationSurface : channelConversationSurface}
+              ) : channelConversationSurface}
               {!inlinePopover && <BrowserReadApprovalDialog />}
             </>
           ) : agentConfigDialog ? (

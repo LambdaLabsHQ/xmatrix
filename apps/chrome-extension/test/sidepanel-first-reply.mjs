@@ -1,0 +1,107 @@
+// Run with node --test test/sidepanel-first-reply.mjs after building @xmatrix/protocol.
+// Only an actual extension frame exercises companion mode. The Web's new-flow
+// test already passed while the side panel was still showing a draft forever.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { CHANNEL_CREATE_KEY_HEADER, channelCreateId } from "../../../packages/protocol/dist/index.js";
+import { packageExtension } from "../scripts/package.mjs";
+
+const web = createRequire(new URL("../../web/package.json", import.meta.url));
+const { chromium, expect } = web("@playwright/test");
+const { WebSocketServer } = web("ws");
+
+test("the first Agent reply appears below the focused question in the Chrome side panel", async (t) => {
+  const user = { id: "reader", name: "Reader", email: "reader@example.test" };
+  const space = { id: "test-space", name: "Test", ownerId: user.id, members: [{ userId: user.id, role: "owner" }] };
+  const session = { token: "local-test", refreshToken: "local-test", user };
+  const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  t.after(() => hub.close());
+  await once(hub, "listening");
+  const hubUrl = `http://127.0.0.1:${hub.address().port}`;
+  const out = await mkdtemp(path.join(os.tmpdir(), "xmatrix-panel-"));
+  let context;
+  t.after(async () => {
+    await context?.close();
+    await rm(out, { recursive: true, force: true });
+  });
+  await packageExtension({ out, unpacked: true, hubUrl });
+  context = await chromium.launchPersistentContext("", {
+    channel: "chromium", headless: true, viewport: { width: 390, height: 740 },
+    args: [`--disable-extensions-except=${out}`, `--load-extension=${out}`],
+  });
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+  const clients = new Set();
+  hub.on("connection", (socket) => {
+    socket.on("close", () => clients.delete(socket));
+    socket.on("message", (data) => {
+      const { type, requestId } = JSON.parse(data);
+      if (type === "human_connect") {
+        clients.add(socket);
+        socket.send(JSON.stringify({ type: "human_connected", user, requestId }));
+      }
+    });
+  });
+  const now = new Date().toISOString();
+  const question = "Can you read this page?";
+  let channel;
+  let first;
+  await context.route(hubUrl + "/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url()).pathname;
+    let json = {};
+    if (url === "/") return route.fulfill({ contentType: "text/html", body: "<title>Example page</title>" });
+    if (url === "/api/auth/refresh") json = session;
+    if (url === "/api/client-compatibility") json = { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: hubUrl };
+    if (url === "/api/auth/me") json = { user };
+    if (url === "/api/spaces") json = { spaces: [space] };
+    if (url === "/api/channels" && req.method() === "POST") {
+      const id = await channelCreateId(user.id, await req.headerValue(CHANNEL_CREATE_KEY_HEADER));
+      channel = { ...req.postDataJSON(), id, createdBy: user.id, createdAt: now, updatedAt: now, historyHeadSequence: 0 };
+      json = { channel };
+    }
+    if (channel && url === `/api/channels/${channel.id}/messages` && req.method() === "POST") {
+      first = { ...req.postDataJSON(), messageId: "first", channelId: channel.id, sequence: 1, entityVersion: 1,
+        from: { kind: "user", userId: user.id, label: user.name, email: user.email }, sentAt: now };
+      json = { message: first };
+    }
+    if (channel && url === "/api/channels/resolve") json = { channels: [channel] };
+    if (first && url.endsWith("/history")) json = { messages: [first], hasMore: false };
+    if (first && url.endsWith("/messages/first")) json = { message: first };
+    return route.fulfill({ json });
+  });
+  await worker.evaluate(({ session, space }) => chrome.storage.local.set({
+    session, lastSpace: space, quickSelectAsked: true,
+  }), { session, space });
+  await context.pages()[0].goto(hubUrl);
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const panel = await context.newPage();
+  await panel.goto(new URL(`/src/sidepanel.html?tab=${tabId}`, worker.url()).href);
+  const app = panel.frameLocator("#app");
+  const field = app.getByLabel("What should happen");
+  await expect(field).toBeVisible();
+  const original = await field.elementHandle();
+  await field.fill(`@codex ${question}`);
+
+  // Wait for the save at the Hub boundary, never for a blur or navigation.
+  await expect.poll(() => first?.body).toBe(question);
+  await expect.poll(() => clients.size).toBeGreaterThan(0);
+  const message = {
+    messageId: "agent-reply", channelId: channel.id, sequence: 2, entityVersion: 1,
+    from: { kind: "agent", userId: "agent", instanceId: "agent:1", label: "codex", email: "codex@agent.test" },
+    afterMessageId: first.messageId, body: "Yes, I can read this page.", sentAt: new Date().toISOString(),
+  };
+  for (const client of clients) client.send(JSON.stringify({ type: "channel_message_received", message }));
+  const reply = app.getByText(message.body, { exact: true });
+  await expect(reply).toBeVisible();
+  await expect(reply).toBeInViewport();
+  assert.ok(await original.evaluate((node) => node.isConnected && document.activeElement === node));
+  assert.ok((await reply.boundingBox()).y > (await original.boundingBox()).y);
+  await panel.keyboard.type(" More");
+  assert.match(await original.innerText(), /More/u);
+});
