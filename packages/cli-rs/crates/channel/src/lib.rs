@@ -3,7 +3,7 @@
 mod cross_space_access;
 pub use cross_space_access::cmd_access;
 mod document;
-pub use document::cmd_channel_doc;
+pub use document::{cmd_channel_doc, cmd_channel_inline_comment};
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
@@ -1699,6 +1699,9 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             cmd_channel_chat(hub_url, token, &channel_id, limit).await
         }
         ChannelCommand::Doc { command } => cmd_channel_doc(hub_url, token, command).await,
+        ChannelCommand::Comment { command } => {
+            cmd_channel_inline_comment(hub_url, token, command).await
+        }
     }
 }
 

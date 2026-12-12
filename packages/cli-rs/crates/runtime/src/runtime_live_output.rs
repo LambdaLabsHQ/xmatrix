@@ -1326,7 +1326,11 @@ impl Reporter {
                         if let ReplyEnd::Closed(ref reply) = end
                             && reply.targets_channel(&self.channel_id)
                         {
-                            let is_prose_doc = reply.control.is_none();
+                            let is_prose_doc = reply.control.is_none()
+                                || reply
+                                    .control
+                                    .as_deref()
+                                    .is_some_and(MarkedControl::counts_as_doc_contribution);
                             let yields_turn = reply.wait
                                 || reply.launch
                                 || reply
