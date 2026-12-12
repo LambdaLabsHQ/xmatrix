@@ -56,6 +56,35 @@ for (const delivery of ["cards", "digest"] as const) test(`Agents in other conve
   expect(counts.navRows).toBeLessThanOrEqual(reports * 2);
 });
 
+test("select all from an unchanged block includes a reply received since it mounted", async ({ page }) => {
+  await installRenderCounter(page);
+  const send = await openWorkingAgentsSpace(page, space, messages, "Load row 40:");
+  await conversationOpened(page);
+  await page.evaluate(() => {
+    (window as unknown as { __renderCounts: { counting: boolean } }).__renderCounts.counting = true;
+  });
+  const last = messages.at(-1)!;
+  const reply = { ...last, sequence: 41, messageId: "new-reply", body: "Reply after mount", sentAt: new Date().toISOString() };
+  send({ type: "channel_message_received", message: reply });
+  await expect(page.locator('[id="message:new-reply"]')).toBeVisible();
+  const rendered = await page.evaluate(() =>
+    (window as unknown as { __renderCounts: { messageRows: number } }).__renderCounts.messageRows);
+  expect(rendered).toBe(1);
+
+  await page.locator(`[id="message:${last.messageId}"] .rich-message`).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.locator('[id="message:new-reply"][data-flow-all-selected="true"]')).toBeVisible();
+  const copied = await page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    window.dispatchEvent(new ClipboardEvent("copy", { clipboardData, cancelable: true }));
+    return clipboardData.getData("text/plain");
+  });
+  expect(copied).toBe([...messages, reply].map(row => row.body).join("\n\n"));
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-flow-all-selected]")).toHaveCount(0);
+});
+
 test("current-Channel activity leaves Markdown alone and opens the latest owned trace from the Agents rail", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const current = workingAgentsSpace(1, "current", { intent: "Verify current work" });

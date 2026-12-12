@@ -937,7 +937,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     const color = resolveWorkingCursorColor({ kind: "user", id: draft.actor.id, name: label }, workingCursorColors);
     return { label, face, color };
   }, [cursorDirectory, workingCursorColors]);
-  const resolveCrdtCursorFace = useCallback(
+  // Yjs asks for a face when it draws a peer cursor. A new timeline row
+  // rebuilds the directory but must not invalidate every editor's config.
+  const resolveCrdtCursorFace = useStableCallback(
     (peerUser: PageCursorAwarenessUser): PageCursorRenderOptions | undefined => {
       const actorKind = peerUser.kind === "agent" ? "agent" : "user";
       const storedFace = peerUser.id ? cursorDirectory.faces.get(`${actorKind}:${peerUser.id}`) : undefined;
@@ -956,7 +958,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             : null);
       return { face, imageUrl };
     },
-    [cursorDirectory.faces],
   );
   const localCrdtUserColor = useMemo(
     () =>
@@ -3143,11 +3144,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     onApplyPlan: applyFlowSelectionDeletePlan,
   });
 
-  const { flowAllSelected, selectAllFlow } = useFlowAllSelection(rows, channel?.id, () => {
+  const { flowAllSelected, selectAllFlow: selectCurrentFlow } = useFlowAllSelection(rows, channel?.id, () => {
     setActiveLiveEdit(null);
     setFocusedLiveBlockId(null);
     setActiveLiveInsert(null);
   });
+
+  // All mounted blocks share this key binding. Read the latest rows on
+  // Mod-A without sending a new handler through the whole list on arrival.
+  const selectAllFlow = useStableCallback(selectCurrentFlow);
 
   useEffect(() => {
     if (!timelineEditBridgeRef) return;

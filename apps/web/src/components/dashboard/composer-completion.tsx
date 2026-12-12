@@ -313,7 +313,6 @@ export function useComposerCompletion({
     enabled ? token : null,
     enabled ? user?.id : undefined,
   )];
-  const referenceCatalog = useMessageReferenceCatalog();
   const mentionListRef = useRef<HTMLDivElement | null>(null);
   const mentionOptionRefs = useRef<Array<HTMLElement | null>>([]);
   const emptyExpandedKinds = useMemo<ReadonlySet<MentionCandidateSection["kind"]>>(() => new Set(), []);
@@ -541,6 +540,7 @@ export function useComposerCompletion({
     () => !enabled || !draft || slashActive || activeMention ? null : findActiveReference(draft, cursor),
     [activeMention, cursor, draft, enabled, slashActive],
   );
+  const referenceCatalog = useMessageReferenceCatalog(activeReference?.kind === "channel");
   const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
   const dismissalContext = useMemo(
     () => ({

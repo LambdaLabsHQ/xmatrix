@@ -16,7 +16,7 @@
  * against. Neither forces the memoized markdown body to re-render.
  */
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, memo, use, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { ConnectorInvocation, FaceOf, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
 import {
@@ -111,8 +111,12 @@ export function useChannelBlockInvocationScope(
   body: string,
   localLandedAt?: string,
 ): MentionReadMessageScope | null {
-  const source = useContext(ChannelBlockInvocationContext);
+  // Only bodies that can draw invocation spans need the timeline's live
+  // launch receipts. React re-subscribes on the first typed or remote @.
+  const hasMention = /[@＠]/u.test(body);
+  const source = hasMention ? use(ChannelBlockInvocationContext) : null;
   return useMemo(() => {
+    if (!hasMention) return null;
     if (source) {
       return source.resolveScope({ blockId, body, localLandedAt });
     }
@@ -121,7 +125,7 @@ export function useChannelBlockInvocationScope(
       displayBody: body,
       localLandedAt,
     });
-  }, [source, blockId, body, localLandedAt]);
+  }, [hasMention, source, blockId, body, localLandedAt]);
 }
 
 /** True while a just-sent or just-landed summon is within its starting window; flips off on its own. */
