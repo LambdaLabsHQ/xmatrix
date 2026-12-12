@@ -1,9 +1,9 @@
 import { assert, spawnSync, fs, os, path, test, rootDir, finishDaemonHarness, assertExistingDaemonLogin } from "./script-test-fixture.mjs";
 import { createHash } from "node:crypto";
-const installScript = fs.readFileSync(
+const installScriptBytes = fs.readFileSync(
   path.join(rootDir, "apps/web/public/install.ps1"),
-  "utf8",
 );
+const installScript = installScriptBytes.toString("utf8").replace(/^\uFEFF/u, "");
 const mainMarker = "# ── Main ──────────────────────────────────────────────";
 const mainMarkerIndex = installScript.indexOf(mainMarker);
 assert.notEqual(mainMarkerIndex, -1, "install.ps1 no longer marks its main entrypoint");
@@ -11,6 +11,15 @@ const installPrelude = installScript.slice(0, mainMarkerIndex);
 const windowsOnly = process.platform === "win32"
   ? {}
   : { skip: "install.ps1 runs only on Windows" };
+
+test("install.ps1 is saved as UTF-8 without a BOM", () => {
+  assert.notDeepEqual(
+    [...installScriptBytes.subarray(0, 3)],
+    [0xef, 0xbb, 0xbf],
+    "apps/web/public/install.ps1 must not start with a UTF-8 BOM",
+  );
+  assert.ok(installScript.startsWith("param("), "install.ps1 should start directly with param(");
+});
 
 function powerShellLiteral(value) {
   return `'${value.replaceAll("'", "''")}'`;
