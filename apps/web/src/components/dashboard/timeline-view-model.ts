@@ -103,6 +103,56 @@ export function heldScope(
 export const MAX_VISIBLE_INVOCATION_SCOPE_IDS = 1_000;
 /** Trailing invocation sources prefetched in one page (`pageSize: 100`) to avoid cascading per-viewport auto-fold shrinks. */
 export const INVOCATION_PREFETCH_PAGE_SIZE = 100;
+/** Trailing Agent messages included synchronously on Frame 0 so bundled `PageEditCard`s paint with zero `itemsRendered` delay. */
+export const PAGE_EDITS_PREFETCH_PAGE_SIZE = 40;
+
+/**
+ * Expands the channel's page-edits query scope symmetrically to `expandInvocationScope`:
+ * covers currently visible Agent rows, trailing loaded Agent rows (so Frame 0 and newly
+ * prepended bundled regions hit React Query cache synchronously with zero 150ms debounce),
+ * and previously queried rows still in the timeline (monotonic retention).
+ */
+function selectPrioritizedScopeIds(
+  allIds: readonly string[],
+  validSet: ReadonlySet<string>,
+  visibleIds: readonly string[] | undefined,
+  previousIds: readonly string[] | undefined,
+  prefetchPageSize: number,
+  limit: number,
+): string[] {
+  if (allIds.length === 0 || limit <= 0) return [];
+  const seen = new Set<string>();
+  const add = (id: string) => {
+    if (seen.size >= limit || seen.has(id) || !validSet.has(id)) return;
+    seen.add(id);
+  };
+  for (const id of visibleIds ?? []) add(id);
+  const prefetchStart = Math.max(0, allIds.length - prefetchPageSize);
+  for (let i = allIds.length - 1; i >= prefetchStart; i -= 1) {
+    add(allIds[i]!);
+  }
+  for (const id of previousIds ?? []) add(id);
+  return allIds.filter((id) => seen.has(id));
+}
+
+export function expandPageEditsScope(
+  timeline: readonly TimelineItem[],
+  visibleIds: readonly string[] | undefined,
+  previousIds: readonly string[] | undefined,
+  maxAgentIds = 100,
+): string[] {
+  const limit = Math.max(0, maxAgentIds);
+  if (limit === 0 || timeline.length === 0) return [];
+  const validAgentIds = new Set<string>();
+  const allAgentIds: string[] = [];
+  for (const item of timeline) {
+    if (item.senderKind !== "agent" || !item.messageId || item.writing) continue;
+    if (validAgentIds.has(item.messageId)) continue;
+    validAgentIds.add(item.messageId);
+    allAgentIds.push(item.messageId);
+  }
+  return selectPrioritizedScopeIds(allAgentIds, validAgentIds, visibleIds, previousIds, PAGE_EDITS_PREFETCH_PAGE_SIZE, limit);
+}
 
 /**
  * Expands the channel's invocation query scope to cover all visible items,
@@ -119,36 +169,15 @@ export function expandInvocationScope(
 ): string[] {
   const limit = Math.max(0, maxInvocationIds);
   if (limit === 0 || timeline.length === 0) return [];
-  const validSources = new Map<string, TimelineItem>();
+  const validSourceIds = new Set<string>();
   const allSourceIds: string[] = [];
   for (const item of timeline) {
     const id = item.messageId || item.id;
-    if (!id || validSources.has(id) || !isInvocationSource(item)) continue;
-    validSources.set(id, item);
+    if (!id || validSourceIds.has(id) || !isInvocationSource(item)) continue;
+    validSourceIds.add(id);
     allSourceIds.push(id);
   }
-  if (allSourceIds.length === 0) return [];
-
-  const result: string[] = [];
-  const seen = new Set<string>();
-  const add = (id: string) => {
-    if (result.length >= limit || seen.has(id) || !validSources.has(id)) return;
-    seen.add(id);
-    result.push(id);
-  };
-
-  // Priority 1: currently visible rows so what is on screen is always included.
-  for (const id of visibleIds ?? []) add(id);
-  // Priority 2: trailing prefetch page (newest first) so the whole initial history page folds in one round trip.
-  const prefetchStart = Math.max(0, allSourceIds.length - INVOCATION_PREFETCH_PAGE_SIZE);
-  for (let i = allSourceIds.length - 1; i >= prefetchStart; i -= 1) {
-    add(allSourceIds[i]!);
-  }
-  // Priority 3: previously fetched ids still in timeline (monotonic retention prevents oscillation on scroll).
-  for (const id of previousIds ?? []) add(id);
-
-  // Preserve chronological timeline order for deterministic React Query cache keys.
-  return allSourceIds.filter((id) => seen.has(id));
+  return selectPrioritizedScopeIds(allSourceIds, validSourceIds, visibleIds, previousIds, INVOCATION_PREFETCH_PAGE_SIZE, limit);
 }
 
 /**

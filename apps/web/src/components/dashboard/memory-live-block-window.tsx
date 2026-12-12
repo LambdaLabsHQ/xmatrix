@@ -14,6 +14,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ChevronDown, FileDiff, FileText, Lock, X } from "lucide-react";
 import {
+  channelBlockRevealPolicy,
   memoryTransclusionEditAuthority,
   memoryTransclusionSliceMode,
   memoryTransclusionUnplaceEffect,
@@ -44,7 +45,13 @@ import {
   type LiveBlockCaretTarget,
   type LiveBlockCommitMeta,
 } from "./lazy-live-block-editor";
-import { hasNonEmptyDocumentSelection, isInlineEditBypassTarget } from "./live-block-dom-helpers";
+import {
+  armPointerDownEditIntent,
+  captureReadCaretAnchor,
+  resolveClickEditCaretTarget,
+  hasNonEmptyDocumentSelection,
+  isInlineEditBypassTarget,
+} from "./live-block-dom-helpers";
 import { captureTableScrollOffsets, toggleMarkdownTaskCheckbox } from "./live-block-node-views";
 import {
   MemoryChangeResultBanner,
@@ -555,7 +562,7 @@ export function MemoryLiveBlockWindow({
   });
 
   const diffLoadedEmpty = Boolean(previousBody !== null && (!latestDiff || latestDiff.glimpses.length === 0));
-  const diffOpen = resolveMemoryWindowDefaultDiff({
+  const rawDiffOpen = resolveMemoryWindowDefaultDiff({
     embeddedInEditCard,
     placedBlock: Boolean(placedBlock),
     previousRevision,
@@ -565,6 +572,47 @@ export function MemoryLiveBlockWindow({
     diffLoadFailed: previousPageQuery.isError,
     diffLoadedEmpty,
   });
+  // Z3-proved per-block reveal isolation: when the region bundle already hydrated
+  // both `page-document` and `previousPageQuery`, this window paints directly in
+  // its final prose/diff state on Frame 0. Once revealed at `headRevision`, a late
+  // `previousPageQuery` resolution under the same revision never rewrites prose into
+  // diff in place unless the reader clicks Diff or a real new page revision arrives.
+  const revealSnapshotRef = useRef<{
+    key: string;
+    revealed: boolean;
+    revealedRevision: number;
+    frozenDiffOpen: boolean;
+  }>({ key: targetKey, revealed: false, revealedRevision: 0, frozenDiffOpen: false });
+  if (revealSnapshotRef.current.key !== targetKey) {
+    revealSnapshotRef.current = { key: targetKey, revealed: false, revealedRevision: 0, frozenDiffOpen: false };
+  }
+  const incomingRevision = headRevision ?? (placedBlock?.entityVersion ?? 0);
+  const diffDepsNeeded = Boolean(previousRevision !== null && diffOverride === null && wantsAutoDiffFetch);
+  const diffDepsReady = !diffDepsNeeded || previousBody !== null;
+  const revealDecision = channelBlockRevealPolicy({
+    alreadyRevealed: revealSnapshotRef.current.revealed,
+    layoutDepsReady: Boolean((placedBlock || pageQuery.data) && diffDepsReady),
+    depFailedOrTimedOut: Boolean(pageQuery.isError || (diffDepsNeeded && previousPageQuery.isError)),
+    isCollapsedDetail: collapsed || !diffDepsNeeded,
+    revealedBlockVersion: revealSnapshotRef.current.revealedRevision,
+    incomingBlockVersion: incomingRevision,
+    revealedStreamProgress: 0,
+    incomingStreamProgress: 0,
+    isManualRetry: diffOverride !== null || editing,
+  });
+  if (revealDecision.allowLayoutMutation && (placedBlock || pageQuery.data)) {
+    revealSnapshotRef.current = {
+      key: targetKey,
+      revealed: revealDecision.nextRevealed,
+      revealedRevision: incomingRevision,
+      frozenDiffOpen: rawDiffOpen,
+    };
+  }
+  const diffOpen = diffOverride !== null || editing
+    ? rawDiffOpen
+    : revealSnapshotRef.current.revealed
+      ? revealSnapshotRef.current.frozenDiffOpen
+      : (diffDepsReady ? rawDiffOpen : false);
 
   const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
   const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
@@ -604,6 +652,21 @@ export function MemoryLiveBlockWindow({
     setEditing(true);
   }, [displayMarkdown, editAuthority, editSeed, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, saveMutation, slice]);
 
+  const memoryEditIntentKey = `memory:${hostContainerId}:${pageId}:${blockId ?? ""}`;
+
+  const handleBodyPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.stopPropagation();
+    if (editAuthority !== "direct_edit" || editing || !slice || event.button !== 0) return;
+    if (isInlineEditBypassTarget(event.target)) return;
+    const anchor = captureReadCaretAnchor(event.currentTarget, displayMarkdown, event.clientX, event.clientY);
+    armPointerDownEditIntent({
+      targetKey: memoryEditIntentKey,
+      anchor,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    }, event.currentTarget.ownerDocument);
+  }, [displayMarkdown, editAuthority, editing, memoryEditIntentKey, slice]);
+
   const handleBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
     if (editAuthority !== "direct_edit" || editing || !slice || event.button !== 0) return;
@@ -635,9 +698,18 @@ export function MemoryLiveBlockWindow({
       return;
     }
 
+    const resolution = resolveClickEditCaretTarget(
+      memoryEditIntentKey,
+      event.currentTarget,
+      displayMarkdown,
+      event.clientX,
+      event.clientY,
+    );
+    if (resolution.action === "abort") return;
+
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
-    openInlineEdit({ kind: "coords", left: event.clientX, top: event.clientY });
-  }, [displayMarkdown, editAuthority, editing, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
+    openInlineEdit(resolution.caret);
+  }, [displayMarkdown, editAuthority, editing, memoryEditIntentKey, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
 
   const handleLiveCommit = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     // Skip mid-sentence keepup ticks so Memory history only records coherent pause/blur/shortcut edits
@@ -1009,6 +1081,7 @@ export function MemoryLiveBlockWindow({
                 <div
                   data-testid="memory-live-window-body"
                   data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
+                  onPointerDown={handleBodyPointerDown}
                   onClick={handleBodyClick}
                   className={cn(
                     "overflow-x-clip overflow-y-visible pt-2.5",

@@ -101,8 +101,11 @@ import {
 DocumentComposeContext,GoalCommandReceiptBar
 } from "./document-block-controls";
 import {
-hasNonEmptyDocumentSelection,
-isInlineEditBypassTarget,
+  armPointerDownEditIntent,
+  captureReadCaretAnchor,
+  resolveClickEditCaretTarget,
+  hasNonEmptyDocumentSelection,
+  isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
 import { useBlockEditPrewarmHandlers } from "./use-channel-block-yjs-pool";
 import {
@@ -1319,6 +1322,25 @@ export const MessageRow = memo(function MessageRow({
     restoreTableScrollOffsets(viewBodyRef.current, tableScrollOffsetsRef.current);
   }, [editing, displayBody]);
 
+  const flowEditIntentKey = message.messageId ? `flow:${message.messageId}` : "";
+
+  const handleProsePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
+    if (
+      isInlineEditBypassTarget(event.target)
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot], [data-memory-embed='true']")))
+    ) {
+      return;
+    }
+    const anchor = captureReadCaretAnchor(event.currentTarget, displayBody, event.clientX, event.clientY);
+    armPointerDownEditIntent({
+      targetKey: flowEditIntentKey,
+      anchor,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    }, event.currentTarget.ownerDocument);
+  };
+
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
@@ -1341,10 +1363,18 @@ export const MessageRow = memo(function MessageRow({
       isInlineEditBypassTarget(event.target)
       || hasNonEmptyDocumentSelection()
       || Boolean(openReductionAnchors?.some((anchor) => anchor.commentMessageId === "__draft__"))
-      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot], [data-memory-embed='true']")))
     ) return;
+    const resolution = resolveClickEditCaretTarget(
+      flowEditIntentKey,
+      event.currentTarget,
+      displayBody,
+      event.clientX,
+      event.clientY,
+    );
+    if (resolution.action === "abort") return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
-    openLiveEditAt({ kind: "coords", left: event.clientX, top: event.clientY });
+    openLiveEditAt(resolution.caret);
   };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
@@ -2229,6 +2259,7 @@ export const MessageRow = memo(function MessageRow({
           <div
             ref={viewBodyRef}
             {...prewarmHandlers}
+            onPointerDown={handleProsePointerDown}
             onClick={handleProseClick}
             onTouchStart={canSwipeComment ? handleProseTouchStart : undefined}
             onTouchMove={canSwipeComment ? handleProseTouchMove : undefined}

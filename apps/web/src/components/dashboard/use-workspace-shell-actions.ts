@@ -2647,6 +2647,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
       : undefined;
     if (stagedPage && (!SCROLLING_MOVES_NO_ROWS || !s.timelineScrollRef.current)) {
+      if (stagedPage.openBundle && s.authenticatedUserId) {
+        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle);
+      }
       const noProgress = Boolean(
         olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
       );
@@ -2686,6 +2689,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
                 limit: OLDER_HISTORY_LIMIT,
                 beforePosition: cursor.beforePosition,
                 ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
+                includeOpenBundle: true,
                 timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
                 signal: fetchSignal,
               }),
@@ -2693,9 +2697,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
             )
           : await fetchChannelHistory(accessToken, channelId, {
               limit: OLDER_HISTORY_LIMIT,
+              includeOpenBundle: true,
               timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
               signal: controller.signal,
             });
+      if ("openBundle" in olderPage && olderPage.openBundle && s.authenticatedUserId) {
+        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle);
+      }
       if (
         controller.signal.aborted ||
         olderHistoryGenerationRef.current !== generation ||
