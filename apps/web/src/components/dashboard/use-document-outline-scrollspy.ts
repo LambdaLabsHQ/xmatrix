@@ -7,6 +7,7 @@ import {
   type DocumentOutlineEntry,
   type OutlineHeadingSample,
 } from "./document-heading-outline-model";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 
 const CLICK_HOLD_SETTLE_MS = 750;
 const BOTTOM_CLAMP_TOLERANCE_PX = 2;
@@ -119,19 +120,12 @@ export function useDocumentOutlineScrollSpy({
       return;
     }
 
-    let rafId: number | null = null;
-    const scheduleSync = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        syncFromViewport();
-      });
-    };
+    const scheduler = createPostPaintScheduler(syncFromViewport, 48);
 
     const onUserScrollGesture = () => {
       if (clickHoldRef.current) {
         clickHoldRef.current = null;
-        scheduleSync();
+        scheduler.enqueue();
       }
     };
 
@@ -153,16 +147,22 @@ export function useDocumentOutlineScrollSpy({
     let resizeObserver: ResizeObserver | null = null;
     let attachRafId: number | null = null;
 
+    const onResize = () => {
+      scheduler.markRan();
+      syncFromViewport();
+    };
+
     const attach = (container: HTMLElement) => {
       boundContainer = container;
-      container.addEventListener("scroll", scheduleSync, { passive: true });
+      container.addEventListener("scroll", scheduler.schedule, { passive: true });
       container.addEventListener("wheel", onUserScrollGesture, { passive: true });
       container.addEventListener("touchstart", onUserScrollGesture, { passive: true });
       container.addEventListener("pointerdown", onUserScrollGesture, { passive: true });
       container.addEventListener("keydown", onKeyDown, { passive: true });
-      resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+      // ResizeObserver already runs strictly post-layout before paint (0ms cached read).
+      resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
       resizeObserver?.observe(container);
-      scheduleSync();
+      scheduler.enqueue();
     };
 
     const initialContainer = getScrollContainerRef.current();
@@ -177,10 +177,10 @@ export function useDocumentOutlineScrollSpy({
     }
 
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      scheduler.cancel();
       if (attachRafId !== null) window.cancelAnimationFrame(attachRafId);
       if (boundContainer) {
-        boundContainer.removeEventListener("scroll", scheduleSync);
+        boundContainer.removeEventListener("scroll", scheduler.schedule);
         boundContainer.removeEventListener("wheel", onUserScrollGesture);
         boundContainer.removeEventListener("touchstart", onUserScrollGesture);
         boundContainer.removeEventListener("pointerdown", onUserScrollGesture);
