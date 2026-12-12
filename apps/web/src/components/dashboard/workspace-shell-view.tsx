@@ -3536,6 +3536,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 currentSpaceId={currentSpaceId}
                 onSelectSpace={selectSpace}
                 companion={companionBar}
+                boundTabs={
+                  selectedChannel && companion.boundTabsChannelId === selectedChannel.id
+                    ? companion.boundTabs
+                    : undefined
+                }
               />
             ) : null
           ) : (

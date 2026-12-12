@@ -382,6 +382,7 @@ export function initBackgroundRuntime({
         channelId: resolvedChannelId,
         body: entry.body,
         clientMessageId: entry.clientMessageId,
+        ...(entry.launch === false ? { launch: false } : {}),
         invocationSelections: entry.invocationSelections,
         metadata: entry.metadata,
         replyToMessageId: entry.replyToMessageId,
@@ -489,6 +490,7 @@ export function initBackgroundRuntime({
   async function askSend(tab, {
     body,
     invocationSelections,
+    launch,
     channelId: explicitChannelId,
     spaceId: explicitSpaceId,
     page: explicitPage,
@@ -518,12 +520,26 @@ export function initBackgroundRuntime({
       });
       boundThreadTabs?.add(tab.id);
       await chrome.storage.local.set({ lastSpace: { id: space.id, name: space.name } });
-      await setOpenPath(tab.id, {
+      const openPathPayload = {
         channel: channel.snapshot ?? null,
         path: `/app/${encodeURIComponent(space.id)}/channels/${encodeURIComponent(channel.id)}`,
         at: now(),
         pending: { clientMessageId, body: text, metadata },
-      });
+      };
+      await setOpenPath(tab.id, openPathPayload);
+      const panelBinding = openPanels.get(tab.id);
+      if (panelBinding?.port) {
+        try {
+          panelBinding.port.postMessage({
+            type: "panel-pending-send",
+            path: openPathPayload.path,
+            channel: openPathPayload.channel,
+            pending: openPathPayload.pending,
+          });
+        } catch {
+          // Port disconnected mid-send; openPath in storage.session remains the fallback.
+        }
+      }
       void rememberRecent({ spaceId: space.id, channelId: channel.id, title: passage.label, href: passage.href });
     };
     const result = await authed(async (scoped, token) => {
@@ -537,6 +553,7 @@ export function initBackgroundRuntime({
         channelId,
         body: text,
         clientMessageId,
+        ...(launch === false ? { launch: false } : {}),
         metadata,
         ...(inSpace === remembered && invocationSelections && typeof invocationSelections === "object"
           ? { invocationSelections } : {}),
@@ -736,6 +753,48 @@ export function initBackgroundRuntime({
       await clearTabThread(chrome, tabId);
       boundThreadTabs?.delete(tabId);
       await notifyTabPanelState(tabId, openPanels.has(tabId)).catch(() => undefined);
+    },
+    async boundTabs({ channelId, panelTabId } = {}) {
+      const cleanChannelId = typeof channelId === "string" ? channelId.trim() : "";
+      if (!cleanChannelId) return { channelId: "", tabs: [] };
+      const tabs = await conversationTabs(chrome, cleanChannelId).catch(() => []);
+      return {
+        channelId: cleanChannelId,
+        tabs: tabs
+          .map((tab) => {
+            const href = capturableUrl(tab?.url ?? "");
+            if (!Number.isInteger(tab?.id) || !href) return null;
+            return {
+              tabId: tab.id,
+              title: pageTitle(tab.title) || new URL(href).host,
+              href,
+              ...(Number.isInteger(panelTabId) && tab.id === panelTabId ? { current: true } : {}),
+              ...(tab.active ? { active: true } : {}),
+            };
+          })
+          .filter(Boolean),
+      };
+    },
+    async detachTab({ tabId } = {}) {
+      if (!Number.isInteger(tabId)) return { ok: false };
+      await panelHandlers.clearPageThread({ tabId });
+      return { ok: true };
+    },
+    async attachTabToThread({ tabId, spaceId, channelId, title } = {}) {
+      if (!Number.isInteger(tabId) || typeof spaceId !== "string" || !spaceId || typeof channelId !== "string" || !channelId) {
+        return { ok: false };
+      }
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const href = capturableUrl(tab?.url ?? "");
+      if (!href) return { ok: false };
+      await panelHandlers.rememberPageThread({
+        tabId,
+        path: `/app/${encodeURIComponent(spaceId)}/channels/${encodeURIComponent(channelId)}`,
+        title: (typeof title === "string" && title.trim()) || pageTitle(tab?.title) || new URL(href).host,
+        href,
+        recordRecent: false,
+      });
+      return { ok: true };
     },
     claimBrowserRead({ requestId }) {
       if (typeof requestId !== "string" || !requestId || browserReadClaims.has(requestId)) return false;

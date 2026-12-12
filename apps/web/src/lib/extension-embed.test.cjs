@@ -239,13 +239,57 @@ test("the person can leave the page beside the panel off, until they move to ano
   assert.deepEqual(embed.embedBrowserPage(), { title: "One", href: "https://a.example/one" });
   embed.leaveOutEmbedBrowserPage();
   assert.equal(embed.embedBrowserPage(), null);
+  assert.deepEqual(embed.embedRawBrowserPage(), { title: "One", href: "https://a.example/one" });
   show("https://a.example/two", "Two");
   assert.deepEqual(embed.embedBrowserPage(), { title: "Two", href: "https://a.example/two" });
   show("https://a.example/one", "One");
   assert.equal(embed.embedBrowserPage(), null);
-  assert.ok(changes >= 3);
+  embed.restoreEmbedBrowserPage();
+  assert.deepEqual(embed.embedBrowserPage(), { title: "One", href: "https://a.example/one" });
+  assert.ok(changes >= 4);
   unsubscribe();
   stop();
+});
+
+test("bound tabs validate, deduplicate, and announce detach/attach actions to the extension host", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  let received = null;
+  const stop = embed.subscribeEmbedBoundTabs((update) => { received = update; });
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: {
+      protocol: "xmatrix-embed/1",
+      type: "bound-tabs",
+      channelId: "ch-42",
+      tabs: [
+        { tabId: 7, title: "Stripe Docs", href: "https://stripe.com/docs", current: true, active: true },
+        { tabId: 7, title: "Duplicate", href: "https://stripe.com/dup" },
+        { tabId: 9, title: "Bad scheme", href: "javascript:alert(1)" },
+        { tabId: 12, title: "Pricing", href: "https://stripe.com/pricing" },
+      ],
+    },
+  });
+  stop();
+  assert.deepEqual(received, {
+    channelId: "ch-42",
+    tabs: [
+      { tabId: 7, title: "Stripe Docs", href: "https://stripe.com/docs", current: true, active: true },
+      { tabId: 12, title: "Pricing", href: "https://stripe.com/pricing" },
+    ],
+  });
+
+  embed.announceEmbedDetachTab(12);
+  assert.deepEqual(win.parent.posted.at(-1)?.message, { protocol: "xmatrix-embed/1", type: "detach-tab", tabId: 12 });
+
+  embed.announceEmbedAttachCurrentTab({ spaceId: "sp-1", channelId: "ch-42", title: "Compare pricing" });
+  assert.deepEqual(win.parent.posted.at(-1)?.message, {
+    protocol: "xmatrix-embed/1",
+    type: "attach-current-tab",
+    spaceId: "sp-1",
+    channelId: "ch-42",
+    title: "Compare pricing",
+  });
 });
 
 // A question asked in the box on a page is shown in the panel as sending at once (Daniel 2026-11-24: too slow).

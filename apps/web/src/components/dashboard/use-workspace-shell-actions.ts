@@ -1857,6 +1857,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       await sendNewConversationMessage(channel, {
         body: start.body,
         attachments: [],
+        ...(start.launch === false ? { launch: false } : {}),
         invocationSelections: start.invocationSelections,
       }, start.clientMessageId ? { clientMessageId: start.clientMessageId } : undefined);
       composerDraftAtom.focusChannel(channelKey(channel.id));

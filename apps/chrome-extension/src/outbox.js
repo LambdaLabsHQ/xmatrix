@@ -97,6 +97,7 @@ function sanitizeEntry(raw, now, fallbackDelayMs) {
     ...(channelCreate ? { channelCreate } : {}),
     ...(raw.channelCreated === true ? { channelCreated: true } : {}),
     body,
+    ...(raw.launch === false ? { launch: false } : {}),
     ...(invocationSelections ? { invocationSelections } : {}),
     ...(metadata ? { metadata } : {}),
     ...(replyToMessageId ? { replyToMessageId } : {}),
