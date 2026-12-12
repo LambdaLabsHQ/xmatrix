@@ -5,6 +5,7 @@ import type { NextConfig } from "next";
 import CssSubjectBucketsPlugin from "./css-subject-buckets-webpack.mjs";
 import {
   configuredHubConnectSources,
+  configuredHubImageSources,
   configuredHubOrigin,
 } from "./next-config-environment.mjs";
 
@@ -118,7 +119,7 @@ const nextConfig: NextConfig = {
       // Google Identity Services and the Docs Picker use their official provider frames.
       "frame-src 'self' https://accounts.google.com/gsi/ https://docs.google.com",
       // Uploaded avatars are served by the environment-specific Hub.
-      `img-src 'self' data: blob: https://lh3.googleusercontent.com ${hubOrigin}`,
+      `img-src 'self' data: blob: https://lh3.googleusercontent.com ${configuredHubImageSources().join(" ")}`,
       // Direct Internet audio/video previews load only after a reader clicks Preview.
       `media-src 'self' blob: https: ${hubOrigin}`,
       "font-src 'self' data:",

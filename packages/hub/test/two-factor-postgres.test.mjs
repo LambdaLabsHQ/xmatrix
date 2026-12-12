@@ -108,28 +108,50 @@ integration("a login code signs in only after the authenticator code once two-st
   } finally { await f.close(); }
 });
 
+async function googleCallback(t, f, email, picture) {
+  const started = await f.call("/sign-in/social", { body: { provider: "google", callbackURL: `${f.env.APP_URL}/app` } });
+  assert.equal(started.status, 200);
+  const state = new URL((await started.json()).url).searchParams.get("state");
+  const idToken = [{ alg: "none", typ: "JWT" }, {
+    sub: "google-reviewer", email, picture, email_verified: true, name: "Reviewer",
+    iss: "https://accounts.google.com", aud: "fixture", exp: Math.floor(Date.now() / 1000) + 600,
+  }].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".") + ".";
+  const realFetch = globalThis.fetch;
+  const mock = t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith("https://oauth2.googleapis.com/token")) {
+      return Response.json({ access_token: "fixture-access", id_token: idToken, token_type: "Bearer", expires_in: 3600 });
+    }
+    return realFetch(input, init);
+  });
+  const callback = await f.call(`/callback/google?state=${state}&code=fixture-code`, { cookie: cookiesOf(started) });
+  mock.mock.restore();
+  assert.equal(callback.status, 302);
+  return callback;
+}
+
+integration("Google supplies the initial photo and respects a replacement or removal on later sign-ins", async (t) => {
+  const f = await fixture();
+  try {
+    const email = "new-user@example.test";
+    const photo = "https://lh3.googleusercontent.com/initial";
+    const savedPhoto = async () => (await f.run("SELECT image FROM control.auth_users WHERE email=$1", [email]))[0].image;
+    await googleCallback(t, f, email, photo);
+    assert.equal(await savedPhoto(), photo);
+    for (const choice of ["https://hub.two-factor.test/api/avatars/custom.jpg", null]) {
+      await f.run("UPDATE control.auth_users SET image=$1 WHERE email=$2", [choice, email]);
+      await googleCallback(t, f, email, photo);
+      assert.equal(await savedPhoto(), choice);
+    }
+  } finally { await f.close(); }
+});
+
 integration("a Google sign-in returns to the login page for the code instead of issuing a session", async (t) => {
   const f = await fixture();
   try {
     await turnOn(f);
     const before = await f.sessions();
-    const started = await f.call("/sign-in/social", { body: { provider: "google", callbackURL: `${f.env.APP_URL}/app` } });
-    assert.equal(started.status, 200);
-    const state = new URL((await started.json()).url).searchParams.get("state");
-    const idToken = [{ alg: "none", typ: "JWT" }, {
-      sub: "google-reviewer", email: EMAIL, email_verified: true, name: "Reviewer",
-      iss: "https://accounts.google.com", aud: "fixture", exp: Math.floor(Date.now() / 1000) + 600,
-    }].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".") + ".";
-    const realFetch = globalThis.fetch;
-    t.mock.method(globalThis, "fetch", async (input, init) => {
-      const url = String(input instanceof Request ? input.url : input);
-      if (url.startsWith("https://oauth2.googleapis.com/token")) {
-        return Response.json({ access_token: "fixture-access", id_token: idToken, token_type: "Bearer", expires_in: 3600 });
-      }
-      return realFetch(input, init);
-    });
-    const callback = await f.call(`/callback/google?state=${state}&code=fixture-code`, { cookie: cookiesOf(started) });
-    assert.equal(callback.status, 302);
+    const callback = await googleCallback(t, f, EMAIL);
     assert.equal(callback.headers.get("location"), `${f.env.APP_URL}/login?two_factor=1&next=%2Fapp`);
     assert.equal(await f.sessions(), before);
     assert.match(cookiesOf(callback), /two_factor=/u);
