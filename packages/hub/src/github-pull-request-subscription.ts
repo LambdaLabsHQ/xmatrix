@@ -92,6 +92,20 @@ export function githubPullRequestRunningCiSha(event: string, payload: Record<str
   return undefined;
 }
 
+/** ISO-8601 UTC start time reported by GitHub when CI begins running on a pull request. */
+export function githubPullRequestRunningCiStartedAt(
+  event: string,
+  payload: Record<string, unknown>,
+): string | undefined {
+  if (event === "check_suite" && (payload.action === "requested" || payload.action === "rerequested")) {
+    return text(record(payload.check_suite).created_at) || text(record(payload.check_suite).updated_at) || undefined;
+  }
+  if (event === "pull_request" && payload.action === "synchronize") {
+    return text(record(payload.pull_request).updated_at) || undefined;
+  }
+  return undefined;
+}
+
 function positiveSafeInt(value: unknown): number | undefined {
   const num = typeof value === "number" ? value : typeof value === "string" && /^\d+$/u.test(value.trim()) ? Number(value.trim()) : NaN;
   return Number.isSafeInteger(num) && num > 0 ? num : undefined;

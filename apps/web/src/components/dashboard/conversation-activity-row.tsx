@@ -10,6 +10,7 @@ import {
 import { cn } from "@/lib/utils";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
+import { useNow } from "./agent-work-intent";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import {
   CONNECTOR_RECEIPT_CLASS,
@@ -20,7 +21,14 @@ import {
 } from "./connector-receipt-card";
 import { RichMessageContent, WorkingCursorCaret } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
-import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import {
+  formatGitHubRunningElapsed,
+  pullRequestRunningCiStartedAt,
+  timelineItemActivity,
+  timelineItemGitHubFact,
+  timelineItemWorkflowRun,
+  workflowRunEntryStartedAt,
+} from "./conversation-activity-rows";
 import {
   buildProofTermActorGroups,
   formatActorProofLine,
@@ -148,8 +156,13 @@ function PullRequestStep({ item, superseded }: {
   /** A later CI verdict replaced this one: a failure that was fixed is history, not an alarm. */
   superseded?: boolean;
 }) {
-  if (timelineItemActivity(item)?.kind === "pull_request") return <>opened by {item.author}</>;
+  const activity = timelineItemActivity(item);
   const fact = timelineItemGitHubFact(item);
+  const runningCiStartedAt = activity?.kind !== "pull_request" && fact?.event === "status" && fact.latestCi?.state === "running"
+    ? pullRequestRunningCiStartedAt(fact.latestCi, item)
+    : undefined;
+  const now = useNow(1_000, Boolean(runningCiStartedAt));
+  if (activity?.kind === "pull_request") return <>opened by {item.author}</>;
   if (!fact) return null;
   switch (fact.event) {
     case "ci_passed":
@@ -165,7 +178,17 @@ function PullRequestStep({ item, superseded }: {
       if (ci) {
         const sha = ci.sha.slice(0, 7);
         if (ci.state === "running") {
-          parts.push(<span key="ci" className={statusInkClass("attention")}>CI ({sha}) 运行中</span>);
+          const elapsed = formatGitHubRunningElapsed(runningCiStartedAt, now);
+          parts.push(
+            <span
+              key="ci"
+              data-ci-elapsed={elapsed}
+              title={runningCiStartedAt ? formatMessageDateTime(runningCiStartedAt) : undefined}
+              className={statusInkClass("attention", "tabular-nums")}
+            >
+              CI ({sha}) 运行中{elapsed ? ` · ${elapsed}` : ""}
+            </span>,
+          );
         } else if (ci.state === "passed") {
           parts.push(<span key="ci">CI ({sha}) 通过</span>);
         } else {
@@ -582,6 +605,8 @@ function workflowRunPresentation(fact: Exclude<GitHubWorkflowRunFact, { kind: "g
  */
 function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; timed: boolean; className?: string }) {
   const fact = timelineItemWorkflowRun(item);
+  const isGroupRunning = fact?.kind === "group" && fact.state === "running";
+  const now = useNow(1_000, isGroupRunning);
   if (!fact) return null;
   if (fact.kind === "group") {
     const passed = fact.state === "passed";
@@ -592,6 +617,10 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
     const stateText = githubWorkflowRunGroupStateLabel(fact.state);
     const primary = fact.runs[fact.runs.length - 1];
     const showRuns = (fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0;
+    const headStartedAt = running && !showRuns && primary
+      ? workflowRunEntryStartedAt(primary, item, fact.runs.length)
+      : undefined;
+    const headElapsed = headStartedAt ? formatGitHubRunningElapsed(headStartedAt, now) : undefined;
     return (
       <div id={entryAnchorId(item)} className={cn("app-connector-receipt-entry", className)} data-workflow-run={fact.state}>
         <SlipHead icon={icon} tone={tone} passed={passed} spinning={running} {...(timed ? { time: item.sentAt } : {})}>
@@ -608,8 +637,12 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
             <span>工作流</span>
           )}
           {running ? (
-            <span className="ml-1.5 inline-flex items-center rounded-[5px] bg-[color-mix(in_oklch,oklch(0.66_0.13_78)_14%,transparent)] px-1.5 py-[1px] align-baseline text-[11.5px] font-medium leading-[1.35] text-[var(--m-ink-attention,var(--accent))]">
-              {stateText}
+            <span
+              data-workflow-elapsed={headElapsed}
+              title={headStartedAt ? formatMessageDateTime(headStartedAt) : undefined}
+              className="ml-1.5 inline-flex items-center rounded-[5px] bg-[color-mix(in_oklch,oklch(0.66_0.13_78)_14%,transparent)] px-1.5 py-[1px] align-baseline text-[11.5px] font-medium leading-[1.35] tabular-nums text-[var(--m-ink-attention,var(--accent))]"
+            >
+              {headElapsed ? `${stateText} · ${headElapsed}` : stateText}
             </span>
           ) : failed ? (
             <span className="ml-1.5 inline-flex items-center rounded-[5px] bg-[color-mix(in_oklch,var(--m-ink-alert,var(--destructive))_10%,transparent)] px-1.5 py-[1px] align-baseline text-[11.5px] font-medium leading-[1.35] text-[var(--m-ink-alert,var(--destructive))]">
@@ -629,6 +662,10 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
               const isPassed = entry.status === "passed";
               const isFailed = entry.status === "failed";
               const statusLabel = githubWorkflowRunEntryStatusLabel(entry);
+              const entryStartedAt = isRunning
+                ? workflowRunEntryStartedAt(entry, item, fact.runs.length)
+                : undefined;
+              const entryElapsed = entryStartedAt ? formatGitHubRunningElapsed(entryStartedAt, now) : undefined;
               const fullTitle = `${fact.repository}: ${entry.name}${entry.number ? ` #${entry.number}` : ""}`;
               return (
                 <div
@@ -664,6 +701,8 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
                     )}
                   </div>
                   <span
+                    data-workflow-elapsed={entryElapsed}
+                    title={entryStartedAt ? formatMessageDateTime(entryStartedAt) : undefined}
                     className={cn(
                       "ml-2 shrink-0 text-[12px] tabular-nums",
                       isRunning
@@ -673,7 +712,7 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
                           : "text-muted-foreground/80",
                     )}
                   >
-                    {statusLabel}
+                    {entryElapsed ? `${statusLabel} · ${entryElapsed}` : statusLabel}
                   </span>
                 </div>
               );
