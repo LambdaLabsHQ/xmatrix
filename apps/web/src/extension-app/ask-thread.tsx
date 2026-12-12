@@ -17,7 +17,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, PanelRightOpen, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
-import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
+import { browserPageMetadata, discussionHead, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStagedQuote, EmbedStartConversation } from "@/lib/extension-embed";
 
 const EMBED_PROTOCOL = "xmatrix-embed/1";
@@ -350,10 +350,47 @@ export function InlineThreadCard({
     };
 
     window.addEventListener("message", onMessage);
+    // If the tab closes while confirmed prose is still buffered in the early-input catcher
+    // (before handoff to the nested editor), register it directly with the SW outbox so
+    // closing 50ms after confirming Chinese never drops it, while ignoring uncommitted IME.
+    const onPageHide = () => {
+      if (composing()) return;
+      const el = earlyInput;
+      const delta = (el?.value ?? "").slice(earlySentOffsetRef.current).trim();
+      if (!delta) return;
+      const { thread: t, stagedQuote: sq, passage: p, user: u, tabId: tid, askExtension: rpc } = latestRef.current;
+      if (!t?.channelId) return;
+      earlySentOffsetRef.current = el?.value.length ?? 0;
+      const lead = sq ? discussionHead(sq.text, { label: sq.label, href: sq.href }) : "";
+      const fullBody = `${lead}${delta}`;
+      const href = sq?.href || p?.href || "";
+      const label = sq?.label || p?.label || "";
+      const metadata = href ? browserPageMetadata({ title: label, href }) : undefined;
+      const clientMessageId = (
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `out-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      );
+      void rpc("outboxRegister", {
+        clientMessageId,
+        userId: u.id,
+        ...(typeof tid === "number" ? { tabId: tid } : {}),
+        source: "inline",
+        channelId: t.channelId,
+        spaceId: t.spaceId,
+        body: fullBody,
+        ...(metadata ? { metadata } : {}),
+        ...(t.title ? { title: t.title } : {}),
+        ...(href ? { href } : {}),
+      }).catch(() => undefined);
+      void rpc("outboxFlushTab", { source: "inline" }).catch(() => undefined);
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       clearEarlyHandoffTimer();
       appReadyRef.current = false;
       window.removeEventListener("message", onMessage);
+      window.removeEventListener("pagehide", onPageHide);
     };
   }, []);
 

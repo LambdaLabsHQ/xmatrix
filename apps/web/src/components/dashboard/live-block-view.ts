@@ -1596,6 +1596,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         updateMentionMenu(this);
         if (!isImeBusy(this)) {
           emitDraft(true, false, this);
+          session.reportConfirmedDraft(this);
           if (transaction.getMeta("liveBlockTaskToggle") && !this.hasFocus()) {
             commitIfDirty("pause", false);
           } else {

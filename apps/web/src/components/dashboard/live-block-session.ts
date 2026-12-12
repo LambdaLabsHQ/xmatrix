@@ -363,17 +363,40 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     return lead;
   };
 
-  if (propsRef.current.materializeLeadRef) {
-    propsRef.current.materializeLeadRef.current = () => {
+  const materializeLeadRef = propsRef.current.materializeLeadRef;
+  if (materializeLeadRef) {
+    materializeLeadRef.current = () => {
       if (dismissed || view.isDestroyed) return false;
       return materializeStagedLeadInView(view) !== null;
     };
   }
 
+  const reportConfirmedDraft = (targetView: EditorView = view) => {
+    if (
+      dismissed
+      || targetView.isDestroyed
+      || propsRef.current.mode !== "insert"
+      || boundBlockId !== null
+      || committedOnce
+      || isImeBusy(targetView)
+      || !propsRef.current.onConfirmedDraftChange
+    ) {
+      return;
+    }
+    const rawMd = currentMarkdown(targetView).trim();
+    if (!rawMd) {
+      propsRef.current.onConfirmedDraftChange("");
+      return;
+    }
+    const lead = propsRef.current.stagedLeadMarkdown ?? "";
+    propsRef.current.onConfirmedDraftChange(lead ? `${lead}${rawMd}` : rawMd);
+  };
+
   let earlyInsertedCount = 0;
 
-  if (propsRef.current.seedEarlyInputRef) {
-    propsRef.current.seedEarlyInputRef.current = (text: string, shouldFocus = false) => {
+  const seedEarlyInputRef = propsRef.current.seedEarlyInputRef;
+  if (seedEarlyInputRef) {
+    seedEarlyInputRef.current = (text: string, shouldFocus = false) => {
       if (dismissed || view.isDestroyed || !text) return;
       ensureStagedAppendAnchor(view);
       if (propsRef.current.stagedAppendMarkdown && insertStagedAppendAtEnd(view, text)) {
@@ -401,6 +424,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         view.dom.focus({ preventScroll: true });
         view.focus();
       }
+      reportConfirmedDraft(view);
       scheduleAutoCommit(view);
     };
   }
@@ -446,6 +470,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     updateMentionMenu(activeView);
     syncSelectionBarRef.current(activeView);
     emitDraft(true, false, activeView);
+    reportConfirmedDraft(activeView);
     scheduleAutoCommit(activeView);
   };
   const imeGuard = createDocumentImeGuard({
@@ -1346,7 +1371,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
   // Transactions and delayed commits must see the same mutable cells.
   const session = {
-    scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
+    reportConfirmedDraft, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
     clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership,
     landedMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,
     landBaseline, initialOpenBody, canPublishDraft, initialDoc, imeGuard, ensureStagedAppendAnchor,
@@ -1421,11 +1446,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   const destroy = () => {
     if (propsRef.current.focusComposerRef) propsRef.current.focusComposerRef.current = null;
     const { focusRaf, crdtPoolRef, crdtChannelId, crdtBlockId, crdtToken } = readViewResources();
-    if (propsRef.current.materializeLeadRef) {
-      propsRef.current.materializeLeadRef.current = null;
+    if (materializeLeadRef) {
+      materializeLeadRef.current = null;
     }
-    if (propsRef.current.seedEarlyInputRef) {
-      propsRef.current.seedEarlyInputRef.current = null;
+    if (seedEarlyInputRef) {
+      seedEarlyInputRef.current = null;
     }
     if (propsRef.current.onCaptureTableScrollOffsets && docHasTable(view.state.doc)) {
       propsRef.current.onCaptureTableScrollOffsets(captureTableScrollOffsets(view.dom));

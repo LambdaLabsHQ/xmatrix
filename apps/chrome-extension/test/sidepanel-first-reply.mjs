@@ -535,6 +535,54 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await expect.poll(() => postedMessages.length, { timeout: 10_000 }).toBe(3);
   assert.match(postedMessages[2].body, /^> Second highlighted paragraph for re-selection\n\n— \[Article\]\(/u);
   assert.ok(postedMessages[2].body.endsWith(rapidText), `expected exact rapid typing tail "${rapidText}", got: ${JSON.stringify(postedMessages[2].body)}`);
+  await fastTab.close();
+
+  // 8c) Closing the tab 50ms after confirming Chinese (before 450ms auto-commit) flushes via SW outbox,
+  // while closing after highlight-only or uncommitted Pinyin sends 0 messages.
+  const openBoundTab = async () => {
+    const tabPage = await context.newPage();
+    await tabPage.goto(hubUrl);
+    await bindActiveTab();
+    await injectSelection(worker);
+    return tabPage;
+  };
+  const countBeforeCloseTests = postedMessages.length;
+
+  // Highlight-only + close tab -> 0 messages.
+  const highlightOnlyTab = await openBoundTab();
+  await highlightOnlyTab.locator("#p1").click({ clickCount: 3 });
+  const hoApp = highlightOnlyTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
+  await expect(hoApp.getByTestId("staged-quote-slip")).toBeVisible({ timeout: 10_000 });
+  await highlightOnlyTab.close();
+  await page.waitForTimeout(300);
+  assert.equal(postedMessages.length, countBeforeCloseTests, "closing tab after highlight-only must send 0 messages");
+
+  // Uncommitted IME Pinyin + close tab -> 0 messages.
+  const imeCloseTab = await openBoundTab();
+  await imeCloseTab.locator("#p1").click({ clickCount: 3 });
+  const imeApp = imeCloseTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
+  const imeEditor = imeApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  await expect(imeEditor).toBeFocused({ timeout: 10_000 });
+  await imeEditor.evaluate((el) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "nihao" }));
+  });
+  await imeCloseTab.close();
+  await page.waitForTimeout(300);
+  assert.equal(postedMessages.length, countBeforeCloseTests, "closing tab during uncommitted IME must send 0 messages");
+
+  // Confirmed Chinese + close tab 50ms later (well before 450ms auto-commit) -> 1 message delivered via SW outbox!
+  const closeFastTab = await openBoundTab();
+  await closeFastTab.locator("#p1").click({ clickCount: 3 });
+  const cfApp = closeFastTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
+  const cfEditor = cfApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  await expect(cfEditor).toBeFocused({ timeout: 10_000 });
+  await closeFastTab.keyboard.insertText("关标签前确认的中文");
+  await closeFastTab.waitForTimeout(50);
+  await closeFastTab.close();
+  await expect.poll(() => postedMessages.length, { timeout: 10_000 }).toBe(countBeforeCloseTests + 1);
+  assert.match(postedMessages.at(-1).body, /^> First quoted sentence here\n\n— \[Article\]\(/u);
+  assert.match(postedMessages.at(-1).body, /关标签前确认的中文/u);
 
   // 9) Opening a brand-new tab and selecting text there still offers the "Ask in" picker.
   const freshPage = await context.newPage();

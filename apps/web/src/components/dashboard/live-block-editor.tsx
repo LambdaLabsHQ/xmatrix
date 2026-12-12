@@ -300,6 +300,12 @@ export interface LiveBlockEditorProps {
   /** Imperative hook letting the host inject early keystrokes captured before mount into the live editor. */
   readonly focusComposerRef?: MutableRefObject<(() => void) | null>;
   readonly seedEarlyInputRef?: MutableRefObject<((text: string, focus?: boolean) => void) | null>;
+  /**
+   * Notifies the host whenever an unbound `insert` editor's confirmed (non-IME)
+   * body changes before its first commit — empty string clears any staged outbox guard.
+   * Never fires during active IME composition or for highlight-only empty states.
+   */
+  readonly onConfirmedDraftChange?: (fullBody: string) => void;
   /** Intercepts internal app links on single click (dragging across a link selects text instead). */
   readonly onOpenInternalAppLink?: (href: string) => boolean;
   /** Non-Yjs collaborative cursor (Agent working/reading/parked or remote edit draft) rendered in-place. */

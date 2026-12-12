@@ -46,6 +46,8 @@ import {
   announceEmbedContentHeight,
   announceEmbedEngaged,
   announceEmbedMinimize,
+  announceEmbedOutboxAck,
+  announceEmbedOutboxRegister,
   announceEmbedPageThread,
   announceEmbedQuoteState,
   embedBrowserPage,
@@ -117,7 +119,7 @@ import {
 } from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
-import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, discussionHead, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import { automaticConversationName, browserPageMetadata, channelPresenceInstances, channelVisibilityScope, discussionHead, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import type { HandoffActionResult } from "./handoff-candidates";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
@@ -1469,6 +1471,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const tailFocusRef = useRef<(() => void) | null>(null);
   const tailSeedEarlyInputRef = useRef<((text: string, focus?: boolean) => void) | null>(null);
   const tailActiveBoundBlockIdRef = useRef<string | null>(null);
+  const tailDraftOutboxIdRef = useRef<string | null>(null);
+  const clearTailDraftOutbox = useCallback(() => {
+    const id = tailDraftOutboxIdRef.current;
+    if (!id) return;
+    tailDraftOutboxIdRef.current = null;
+    announceEmbedOutboxAck(id);
+  }, []);
   const pendingEarlyInputRef = useRef<{ text: string; focus: boolean }[]>([]);
   const markInlineEngaged = useCallback(() => {
     if (!inlinePopover) return;
@@ -2476,7 +2485,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [latestTimelineMessageId]);
   useEffect(() => {
     tailActiveBoundBlockIdRef.current = null;
-  }, [selectedChannel?.id]);
+    clearTailDraftOutbox();
+  }, [clearTailDraftOutbox, selectedChannel?.id]);
 
   // Subscribe to transient in-memory staged quotes from the inline card shell.
   useEffect(() => {
@@ -2520,6 +2530,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         inlineEngagedRef.current = false;
         setInlineEngaged(false);
         tailActiveBoundBlockIdRef.current = null;
+        clearTailDraftOutbox();
         const channelId = selectedChannelIdRef.current;
         if (channelId && suppressedTailClientIds.size === 0 && !readActiveTailDraftBody(channelId).trim()) {
           dismissTailDraft(channelId);
@@ -2531,6 +2542,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     });
   }, [
     canUseSelectedChannel,
+    clearTailDraftOutbox,
     dismissTailDraft,
     inlinePopover,
     messagesEndRef,
@@ -2772,7 +2784,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     // while keeping the exact same `<LiveBlockEditor key={tailDraftKey}>` DOM node
     // across `draft_new_flow -> adopted_new_flow` promotion.
     const isDraftTarget = mainSurfaceTarget.kind === "draft_new_flow";
-    const boundChannelId = isDraftTarget ? null : mainSurfaceTarget.channel.id;
+    const boundChannel = isDraftTarget ? null : mainSurfaceTarget.channel;
+    const boundChannelId = boundChannel?.id ?? null;
     const initialDraft = boundChannelId
       ? composerDraftAtom.read(channelKey(boundChannelId))
       : { text: newConversationDraft, invocationDraft: undefined };
@@ -2835,6 +2848,33 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               materializeLeadRef={inlinePopover ? tailMaterializeLeadRef : undefined}
               focusComposerRef={inlinePopover ? tailFocusRef : undefined}
               seedEarlyInputRef={inlinePopover ? tailSeedEarlyInputRef : undefined}
+              onConfirmedDraftChange={inlinePopover && boundChannel !== null
+                ? (fullBody) => {
+                    if (!fullBody.trim()) {
+                      clearTailDraftOutbox();
+                      return;
+                    }
+                    const clientMessageId = tailDraftOutboxIdRef.current ?? (
+                      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                        ? crypto.randomUUID()
+                        : `out-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+                    );
+                    tailDraftOutboxIdRef.current = clientMessageId;
+                    const browserPage = embedBrowserPage();
+                    const metadata = browserPage ? browserPageMetadata(browserPage) : undefined;
+                    announceEmbedOutboxRegister({
+                      clientMessageId,
+                      ...(user?.id ? { userId: user.id } : {}),
+                      channelId: boundChannel.id,
+                      spaceId: boundChannel.spaceId,
+                      body: fullBody,
+                      draftMutable: true,
+                      ...(metadata ? { metadata } : {}),
+                      ...(boundChannel.name ? { title: boundChannel.name } : {}),
+                      ...(browserPage?.href ? { href: browserPage.href } : {}),
+                    });
+                  }
+                : undefined}
               onEmptyEnter={inlinePopover && boundChannelId !== null && stagedLeadMarkdown
                 ? () => {
                     const sq = stagedQuoteRef.current;
@@ -2900,6 +2940,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 ? async (body, meta) => await commitDraftChannelFirstBlock(body, meta)
                 : async (body, meta) => {
                     const replyTarget = composerDraftAtom.read(channelKey(boundChannelId)).replyTarget ?? undefined;
+                    const preferredClientId = tailDraftOutboxIdRef.current;
+                    tailDraftOutboxIdRef.current = null;
                     const committedId = await runTailInsertCommit(
                       meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
                       () => dismissTailDraft(boundChannelId),
@@ -2911,6 +2953,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                           ...(silentPending ? { silentPending: true } : {}),
                         }),
                       ),
+                      false,
+                      preferredClientId,
                     );
                     if (committedId) rememberBoundTailChannel(committedId, boundChannelId);
                     return committedId;
@@ -2962,6 +3006,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   }
                 : () => {
                     tailActiveBoundBlockIdRef.current = null;
+                    clearTailDraftOutbox();
                     releaseTailInsertClientId();
                     newConversationCreatedChannelRef.current = null;
                     newConversationCreateRef.current = null;
@@ -3015,6 +3060,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     activateCreatedConversation,
     activeTailDraft,
     bindTailInsertBlock,
+    clearTailDraftOutbox,
     clearTailDraftText,
     commitDraftChannelFirstBlock,
     commitInlineDocumentBlock,
@@ -3044,6 +3090,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     stagedQuote,
     tailDraftKey,
     uploadInlineDocumentImage,
+    user?.id,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
   const mobileOverviewSection = useMemo(
