@@ -994,6 +994,9 @@ impl AgentInstanceConnectionClient {
         }
 
         io.install(write, read, generation_id)?;
+        // Wake any live-output / block-stream driver that was waiting for the
+        // relay socket to finish connecting during parallel launch.
+        self.live_output_notify.notify_waiters();
 
         Ok(registration)
     }

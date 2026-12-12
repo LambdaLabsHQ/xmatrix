@@ -1,7 +1,7 @@
 //! What an Instance is doing and writing right now, for the people watching
-//! its Channel. Nothing here is stored or traced: frames go out only while
-//! the Hub says someone watches (`live_output_wanted`), at most one every
-//! [`FRAME_EVERY`], and a frame that cannot be written is dropped.
+//! its Channel. Cursor frames are paced while the Hub requests them
+//! (`live_output_wanted`). A marked block opens as soon as there is text,
+//! independently of cursor demand. Later deltas are paced until close.
 //!
 //! The harness's text passes through the reply markers (`runtime_say_marker`).
 //! Only a marked reply's text is ever sent as text: it becomes a Channel
@@ -37,7 +37,7 @@ use crate::runtime_live_sync::{LiveSyncWatchdog, UnmarkedTurnSummary};
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
-/// Frames of one Instance are at least this far apart (matches Pages live co-writing cadence).
+/// Normal cadence for cursor frames and steady-state block deltas.
 const FRAME_EVERY: Duration = Duration::from_millis(80);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
@@ -161,6 +161,28 @@ struct ActiveBlockStream {
     opened: bool,
     sent_bytes: usize,
     seq: u64,
+}
+
+impl ActiveBlockStream {
+    /// First text, registration during a draft, retry and close must all agree
+    /// on the exact UTF-8 prefix consumed by the opening frame.
+    fn open_frame(&mut self, channel_id: &str, text: &str) -> Option<AgentInstanceClientMessage> {
+        if self.opened || text.is_empty() {
+            return None;
+        }
+        let initial = piece_max(text, BLOCK_STREAM_DELTA_MAX_CHARS);
+        self.sent_bytes = initial.len();
+        self.opened = true;
+        Some(AgentInstanceClientMessage::BlockStreamOpen {
+            request_id: None,
+            channel_id: channel_id.to_string(),
+            block_id: self.block_id.clone(),
+            mode: self.mode,
+            placement: self.placement.clone(),
+            initial_text: Some(initial.to_string()),
+            base_body: None,
+        })
+    }
 }
 
 struct Draft {
@@ -904,8 +926,31 @@ impl Reporter {
     }
 
     /// Configures whether eligible drafts use unified single-writer `block_stream_v1`.
+    /// When the relay finishes registering mid-turn after a draft already opened (parallel
+    /// launch), upgrades any unshown eligible draft immediately so its first line streams
+    /// over `block_stream_v1` without waiting for the entire reply to close.
     pub(crate) fn set_use_block_stream(&mut self, enabled: bool) {
         self.use_block_stream = enabled;
+        if !enabled || self.shown {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut()
+            && draft.block_stream.is_none()
+            && draft.attrs.targets_channel(&self.channel_id)
+            && draft.attrs.patch.is_none()
+            && draft.attrs.control.is_none()
+            && draft.attrs.attachments.is_empty()
+            && let Some(mut bs) = build_active_block_stream(
+                &draft.message_id,
+                &draft.placement,
+                draft.attrs.reply_to.as_deref(),
+            )
+        {
+            draft.streamed = false;
+            draft.streamed_edit = false;
+            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
+            draft.block_stream = Some(bs);
+        }
     }
 
     pub(crate) fn has_pending_block_stream(&self) -> bool {
@@ -926,24 +971,12 @@ impl Reporter {
     pub(crate) fn take_block_stream_frames(&mut self) -> Vec<AgentInstanceClientMessage> {
         let mut frames: Vec<AgentInstanceClientMessage> =
             self.block_stream_outbox.drain(..).collect();
-        let channel_id = self.channel_id.clone();
         if let Some(draft) = self.draft.as_mut()
             && let Some(bs) = draft.block_stream.as_mut()
         {
-            if !bs.opened && !draft.text.is_empty() {
-                let chunk = piece_max(&draft.text, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                bs.sent_bytes = chunk.len();
-                bs.opened = true;
-                frames.push(AgentInstanceClientMessage::BlockStreamOpen {
-                    request_id: None,
-                    channel_id,
-                    block_id: bs.block_id.clone(),
-                    mode: bs.mode,
-                    placement: bs.placement.clone(),
-                    initial_text: Some(chunk),
-                    base_body: None,
-                });
-            } else if bs.opened && draft.text.len() > bs.sent_bytes {
+            if !bs.opened {
+                frames.extend(bs.open_frame(&self.channel_id, &draft.text));
+            } else if draft.text.len() > bs.sent_bytes {
                 let chunk =
                     piece_max(&draft.text[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
                         .to_string();
@@ -951,7 +984,7 @@ impl Reporter {
                     bs.sent_bytes += chunk.len();
                     bs.seq += 1;
                     frames.push(AgentInstanceClientMessage::BlockStreamDelta {
-                        channel_id,
+                        channel_id: self.channel_id.clone(),
                         block_id: bs.block_id.clone(),
                         seq: bs.seq,
                         append: chunk,
@@ -1279,7 +1312,10 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if draft.streamed || draft.streamed_edit {
+                        if let Some(bs) = draft.block_stream.as_mut() {
+                            // The first words bypass the paced delta timer.
+                            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
+                        } else if draft.streamed || draft.streamed_edit {
                             self.dirty = true;
                         }
                     }
@@ -1392,22 +1428,7 @@ impl Reporter {
                     );
                 }
             } else {
-                if !bs.opened {
-                    let initial = piece_max(body, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
-                    bs.sent_bytes = initial.len();
-                    self.block_stream_outbox.push_back(
-                        AgentInstanceClientMessage::BlockStreamOpen {
-                            request_id: None,
-                            channel_id: self.channel_id.clone(),
-                            block_id: bs.block_id.clone(),
-                            mode: bs.mode,
-                            placement: bs.placement.clone(),
-                            initial_text: Some(initial),
-                            base_body: None,
-                        },
-                    );
-                    bs.opened = true;
-                }
+                self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, body));
                 while bs.sent_bytes < body.len() {
                     if !body.is_char_boundary(bs.sent_bytes) {
                         break;
@@ -2143,6 +2164,29 @@ pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&
     );
 }
 
+/// Keep stream progress and the non-blocking writer enqueue under the same LIVE
+/// lock. Otherwise the timer can enqueue a delta before report enqueues its open,
+/// or a close can overtake the timer's last delta. No network I/O is awaited.
+fn enqueue_block_stream_frames(
+    reporter: &mut Reporter,
+    relay: &AgentInstanceConnectionClient,
+    frames: Vec<AgentInstanceClientMessage>,
+) -> bool {
+    let mut sent_any = false;
+    for frame in frames {
+        let open_block_id = match &frame {
+            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => Some(block_id.clone()),
+            _ => None,
+        };
+        if relay.send_block_stream_frame(frame) {
+            sent_any = true;
+        } else if let Some(block_id) = open_block_id {
+            reporter.block_stream_open_dropped(&block_id);
+        }
+    }
+    sent_any
+}
+
 /// Change what `channel_id` reports, see that its frames go out, and publish
 /// any finished work spans to the Channel activity timeline.
 fn report<T>(
@@ -2151,7 +2195,7 @@ fn report<T>(
     change: impl FnOnce(&mut Reporter) -> T,
 ) -> T {
     let block_stream_enabled = relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY);
-    let (changed, committed, immediate_block_stream_frames) = {
+    let (changed, committed, wake_driver) = {
         let mut all = locked(&LIVE);
         let live = all.entry(channel_id.to_string()).or_insert_with(|| Live {
             reporter: Reporter::new(channel_id),
@@ -2163,7 +2207,9 @@ fn report<T>(
         live.reporter.set_use_block_stream(block_stream_enabled);
         let changed = change(&mut live.reporter);
         let committed = live.reporter.take_committed_work();
-        let immediate_block_stream_frames = live.reporter.drain_block_stream_outbox();
+        let frames = live.reporter.drain_block_stream_outbox();
+        enqueue_block_stream_frames(&mut live.reporter, relay, frames);
+        let wake_driver = live.driving && live.reporter.has_pending_block_stream();
         if live.reporter.active() && !live.driving {
             live.driving = true;
             tokio::spawn(drive(
@@ -2172,19 +2218,10 @@ fn report<T>(
                 live.last_frame,
             ));
         }
-        (changed, committed, immediate_block_stream_frames)
+        (changed, committed, wake_driver)
     };
-    for frame in immediate_block_stream_frames {
-        let open_block_id = match &frame {
-            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => Some(block_id.clone()),
-            _ => None,
-        };
-        if !relay.send_block_stream_frame(frame)
-            && let Some(block_id) = open_block_id
-            && let Some(live) = locked(&LIVE).get_mut(channel_id)
-        {
-            live.reporter.block_stream_open_dropped(&block_id);
-        }
+    if wake_driver {
+        relay.live_output_wanted_notify().notify_one();
     }
     for work in committed {
         publish_work_activity(relay, channel_id, work.message_id, work.activity);
@@ -2210,45 +2247,34 @@ async fn drive(
         notified.as_mut().enable();
         let wanted = relay.live_output_wanted(&channel_id);
         let block_stream_enabled = relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY);
-        let (checkpoint, block_stream_frames, more_block_stream, stop) = {
+        let (checkpoint, more_block_stream, stop) = {
             let mut all = locked(&LIVE);
             let Some(live) = all.get_mut(&channel_id) else {
                 return;
             };
             live.reporter.set_use_block_stream(block_stream_enabled);
             let block_stream_frames = live.reporter.take_block_stream_frames();
+            let sent_bs = enqueue_block_stream_frames(&mut live.reporter, &relay, block_stream_frames);
             if let Some(frame) = live.reporter.next_frame(wanted) {
                 live.last_frame = Some(tokio::time::Instant::now());
                 if !relay.send_live_output(frame) {
                     live.reporter.frame_dropped();
                 }
-            } else if !block_stream_frames.is_empty() {
+            } else if sent_bs {
                 live.last_frame = Some(tokio::time::Instant::now());
             }
             let checkpoint = live
                 .reporter
                 .take_due_work_checkpoint(std::time::Instant::now());
-            let more_block_stream = live.reporter.has_pending_block_stream();
+            // A token arriving just after a delta must not wake a sleeping
+            // unwatched driver for every token and bypass the normal frame rate.
+            let more_block_stream = sent_bs || live.reporter.has_pending_block_stream();
             let stop = !live.reporter.active();
             if stop {
                 live.driving = false;
             }
-            (checkpoint, block_stream_frames, more_block_stream, stop)
+            (checkpoint, more_block_stream, stop)
         };
-        for frame in block_stream_frames {
-            let open_block_id = match &frame {
-                AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
-                    Some(block_id.clone())
-                }
-                _ => None,
-            };
-            if !relay.send_block_stream_frame(frame)
-                && let Some(block_id) = open_block_id
-                && let Some(live) = locked(&LIVE).get_mut(&channel_id)
-            {
-                live.reporter.block_stream_open_dropped(&block_id);
-            }
-        }
         if let Some(work) = checkpoint {
             publish_work_activity(&relay, &channel_id, work.message_id, work.activity);
         }
@@ -2462,7 +2488,10 @@ pub(crate) fn observe_trace(
 ) -> bool {
     let field = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str);
     match phase {
-        "assistant_delta" if source != CLAUDE_SOURCE => {
+        "assistant_delta"
+            if source != CLAUDE_SOURCE
+                && payload.get("liveStreamed") != Some(&Value::Bool(true)) =>
+        {
             if let Some(delta) = field("/delta") {
                 text_with_message_id(relay, agent, channel_id, field("/messageId"), delta);
             }
@@ -4467,5 +4496,115 @@ mod tests {
                 ..
             } if block_id == &bs.block_id && append.len() == 42
         ));
+    }
+
+    #[test]
+    fn block_stream_v1_marker_only_chunk_waits_for_first_visible_text_then_opens_immediately() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+
+        // Opening marker alone and whitespace-only text must not emit an empty BlockStreamOpen.
+        assert!(reporter.text("⟦doc append⟧").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+        assert!(reporter.text("   \n\t").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+
+        // First non-empty visible text enqueues BlockStreamOpen immediately in outbox (0ms).
+        assert!(reporter.text("第一行").is_empty());
+        let opened = reporter.drain_block_stream_outbox();
+        let opened_block_id = match &opened[..] {
+            [
+                AgentInstanceClientMessage::BlockStreamOpen {
+                    block_id,
+                    mode: BlockStreamMode::Create,
+                    initial_text: Some(text),
+                    ..
+                },
+            ] => {
+                assert_eq!(text, "第一行");
+                block_id.clone()
+            }
+            other => panic!("expected immediate BlockStreamOpen in outbox, got {other:?}"),
+        };
+
+        // Subsequent text does not re-open; paced deltas follow in strict sequence.
+        assert!(reporter.text("续写").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+        let deltas = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &deltas[..],
+            [AgentInstanceClientMessage::BlockStreamDelta {
+                block_id,
+                seq: 1,
+                append,
+                ..
+            }] if block_id == &opened_block_id && append == "续写"
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_upgrades_pre_connect_unshown_draft_when_capability_arrives() {
+        let mut reporter = reporter();
+        // Parallel launch: turn starts and emits first line before relay_registered advertises block_stream_v1.
+        reporter.set_use_block_stream(false);
+        reporter.turn_started();
+        assert!(reporter.text("⟦doc append⟧先吐出的第一行").is_empty());
+        assert!(reporter.drain_block_stream_outbox().is_empty());
+
+        // Once relay finishes connecting and advertises block_stream_v1, the unshown draft upgrades immediately.
+        reporter.set_use_block_stream(true);
+        let opened = reporter.drain_block_stream_outbox();
+        assert!(matches!(
+            &opened[..],
+            [AgentInstanceClientMessage::BlockStreamOpen {
+                mode: BlockStreamMode::Create,
+                initial_text: Some(text),
+                ..
+            }] if text == "先吐出的第一行"
+        ));
+    }
+
+    #[tokio::test]
+    async fn observe_trace_skips_live_streamed_codex_deltas() {
+        const CH: &str = "chan-codex-live-dedup";
+        let relay = Arc::new(AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1".into(),
+            "token".into(),
+            "codex".into(),
+            "codex".into(),
+            None,
+        ));
+        let agent: SerializedAgent = serde_json::from_value(serde_json::json!({
+            "id": "agent-codex",
+            "userId": "user:1",
+            "name": "codex",
+            "type": "codex",
+            "email": "",
+            "metadata": {},
+            "connectedAt": "",
+            "lastSeenAt": "",
+            "status": "busy",
+        }))
+        .unwrap();
+        observe_trace(&relay, &agent, CH, "turn_started", "codex_app_server", &serde_json::json!({}));
+        text_with_message_id(&relay, &agent, CH, Some("item-1"), "⟦doc append⟧实时首行");
+        // Coalesced trace marked liveStreamed must not duplicate the text already fed directly.
+        observe_trace(
+            &relay,
+            &agent,
+            CH,
+            "assistant_delta",
+            "codex_app_server",
+            &serde_json::json!({ "delta": "⟦doc append⟧实时首行", "messageId": "item-1", "liveStreamed": true }),
+        );
+        let text = {
+            let all = locked(&LIVE);
+            all.get(CH)
+                .and_then(|live| live.reporter.draft.as_ref())
+                .map(|draft| draft.text.clone())
+        };
+        assert_eq!(text.as_deref(), Some("实时首行"));
+        observe_trace(&relay, &agent, CH, "turn_interrupted", "codex_app_server", &serde_json::json!({}));
     }
 }
