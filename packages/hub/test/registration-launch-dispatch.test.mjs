@@ -265,3 +265,104 @@ test('decideNewConversationLaunch records decision evidence under the real sourc
     invocationId: 'new-conversation:m1',
   }]);
 });
+
+test('dispatchRegistrationLaunchesAfterMessage records reuse only after delivery/wake succeeds and falls back to a fresh launch when wake fails', async () => {
+  const launchCalls = [];
+  const dispatchedLaunchIds = [];
+  const recordedReuse = [];
+  const res = await dispatchRegistrationLaunchesAfterMessage({
+    env: {},
+    channelId: 'ch-1',
+    messageId: 'm-reuse-fallback',
+    body: '@auto? check status',
+    actorUserId: 'u-1',
+  }, {
+    launch: async (input) => {
+      launchCalls.push({
+        onlySelectionIndex: input.onlySelectionIndex,
+        excluded: input.excludeReuseInstanceIds ? [...input.excludeReuseInstanceIds] : undefined,
+      });
+      if (!input.excludeReuseInstanceIds) {
+        return {
+          selectionCount: 1,
+          prepared: [],
+          reused: [{
+            selectionIndex: 0,
+            sourceMention: '@auto?',
+            mode: 'resting',
+            instanceId: 'ch-1:1',
+            runId: 'ch-1:1#1',
+            ownerUserId: 'u-1',
+            harness: 'antigravity',
+            agentName: 'antigravity',
+            channelInstanceId: 1,
+          }],
+          rejected: [],
+        };
+      }
+      return {
+        selectionCount: 1,
+        prepared: [{ launchId: 'launch-fresh-1' }],
+        reused: [],
+        rejected: [],
+      };
+    },
+    wakeRestingReuse: async () => ({ woken: [], refused: [{ instanceId: 'ch-1:1', code: 'machine_offline', permanent: false }] }),
+    dispatchPrepared: async ({ launchIds }) => { dispatchedLaunchIds.push(...launchIds); },
+    recordReuseResult: async (_env, input) => { recordedReuse.push(input); },
+    refreshQuota: async () => undefined,
+  });
+
+  assert.deepEqual(launchCalls, [
+    { onlySelectionIndex: undefined, excluded: undefined },
+    { onlySelectionIndex: 0, excluded: ['ch-1:1'] },
+  ]);
+  assert.deepEqual(dispatchedLaunchIds, ['launch-fresh-1']);
+  assert.equal(recordedReuse.length, 0, 'failed reuse must not record a false reusedInstances receipt');
+  assert.deepEqual(res.prepared, [{ launchId: 'launch-fresh-1' }]);
+});
+
+test('dispatchRegistrationLaunchesAfterMessage records confirmed live reuse without spawning a fresh launch', async () => {
+  const recordedReuse = [];
+  const delivered = [];
+  await dispatchRegistrationLaunchesAfterMessage({
+    env: {},
+    channelId: 'ch-1',
+    messageId: 'm-reuse-live',
+    body: '@antigravity? check status',
+    actorUserId: 'u-1',
+  }, {
+    launch: async () => ({
+      selectionCount: 1,
+      prepared: [],
+      reused: [{
+        selectionIndex: 0,
+        sourceMention: '@antigravity?',
+        mode: 'live',
+        instanceId: 'ch-1:3',
+        runId: 'ch-1:3#1',
+        ownerUserId: 'u-1',
+        harness: 'antigravity',
+        agentName: 'antigravity',
+        channelInstanceId: 3,
+      }],
+      rejected: [],
+    }),
+    readReuseEnvelope: async () => ({
+      sequence: 10,
+      from: { kind: 'user', userId: 'u-1', label: 'Daniel' },
+      sentAt: '2026-12-12T21:00:00.000Z',
+    }),
+    deliverLiveReuse: async (_env, input) => {
+      delivered.push(input.instanceId);
+      return { delivered: true };
+    },
+    recordReuseResult: async (_env, input) => { recordedReuse.push(input.entry); },
+    refreshQuota: async () => undefined,
+  });
+
+  assert.deepEqual(delivered, ['ch-1:3']);
+  assert.equal(recordedReuse.length, 1);
+  assert.equal(recordedReuse[0].reusedInstances[0].instanceId, 'ch-1:3');
+  assert.equal(recordedReuse[0].reusedInstances[0].mode, 'live');
+});

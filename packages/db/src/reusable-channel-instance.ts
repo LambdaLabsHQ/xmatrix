@@ -20,6 +20,7 @@ export interface ReusableInstanceCandidateRow {
   readonly agentName: string;
   readonly workspaceCanonicalCwd: string | null;
   readonly repo: string | null;
+  readonly checkedOutRepos?: readonly string[];
   readonly model: string | null;
   readonly effort: string | null;
   readonly bindingSpaceId: string | null;
@@ -124,7 +125,6 @@ LEFT JOIN LATERAL (
 ) exec_stats ON TRUE
 WHERE i.channel_id = $1
   AND c.space_id = $2
-  AND c.archived_at IS NULL
   AND (${channelCapabilityPredicate({
     capability: "runtime_new_work",
     channelAlias: "c",
@@ -180,11 +180,33 @@ function firstNonEmptyString(...values: unknown[]): string | null {
   return null;
 }
 
+function stringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const items: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) items.push(trimmed);
+    }
+  }
+  return items;
+}
+
 function normalizedRepo(value: string | null | undefined): string | null {
   if (!value) return null;
   const raw = value.startsWith("repo:") ? value.slice("repo:".length) : value;
   const ref = repoSummonReference(raw) ?? raw.trim();
   return ref ? ref.toLowerCase() : null;
+}
+
+function canonicalHarnessOrLower(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return canonicalRegistrationHarness(raw);
+  } catch {
+    const trimmed = raw.trim().toLowerCase();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
 }
 
 /** Parses one SQL row from {@link REUSABLE_CHANNEL_INSTANCES_SQL} into a typed candidate. */
@@ -196,27 +218,45 @@ export function parseReusableInstanceRow(raw: Record<string, unknown>): Reusable
   const presentation = recordOf(raw.presentation_json);
   const metadata = recordOf(raw.metadata_json);
   const launchConditions = recordOf(metadata?.launchConditions);
+  const routingDecision = recordOf(metadata?.routingDecision);
+  const routingParameters = recordOf(routingDecision?.parameters);
+  const routingSelections = recordOf(routingParameters?.selections);
   const requested = recordOf(raw.requested_json);
+  const requestedWorkspaces = stringArray(requested?.workspaces);
+  const requestedModels = stringArray(requested?.models);
+  const checkedOutRepos = stringArray(metadata?.checkedOutRepos);
   const harness = firstNonEmptyString(raw.harness, metadata?.harness);
   const agentName = firstNonEmptyString(raw.display_name, metadata?.agentName, harness) ?? instanceId;
   const machineId = firstNonEmptyString(raw.machine_id, raw.workspace_machine_id);
   const repo = firstNonEmptyString(
+    presentation?.repository,
     presentation?.repo,
+    metadata?.remoteRepo,
+    metadata?.checkoutRepo,
+    checkedOutRepos[checkedOutRepos.length - 1],
     metadata?.repo,
     launchConditions?.repo,
     requested?.repo,
     typeof requested?.workspaceReference === "string" && requested.workspaceReference.startsWith("repo:")
       ? requested.workspaceReference
       : undefined,
+    requestedWorkspaces.find(entry => entry.startsWith("repo:")),
   );
   const model = firstNonEmptyString(
     presentation?.model,
+    metadata?.wakeRuntimeModel,
+    metadata?.preferredRuntimeModel,
+    metadata?.requestedRuntimeModel,
+    metadata?.modelResource,
     metadata?.model,
     launchConditions?.model,
     requested?.model,
+    requestedModels[0],
   );
   const effort = firstNonEmptyString(
     presentation?.effort,
+    metadata?.wakeRuntimeEffort,
+    routingSelections?.effort,
     metadata?.effort,
     launchConditions?.effort,
     requested?.effort,
@@ -239,6 +279,7 @@ export function parseReusableInstanceRow(raw: Record<string, unknown>): Reusable
     agentName,
     workspaceCanonicalCwd: firstNonEmptyString(raw.workspace_canonical_cwd),
     repo,
+    ...(checkedOutRepos.length > 0 ? { checkedOutRepos } : {}),
     model,
     effort,
     bindingSpaceId: firstNonEmptyString(raw.binding_space_id),
@@ -278,15 +319,7 @@ export function selectReusableChannelInstance(
     readonly machineMatches?: (ownerUserId: string, machineId: string) => boolean;
   },
 ): ReusableChannelInstanceMatch | undefined {
-  const targetHarness = (() => {
-    const raw = criteria.target?.harness ?? criteria.tags?.harness;
-    if (!raw) return undefined;
-    try {
-      return canonicalRegistrationHarness(raw);
-    } catch {
-      return raw.trim().toLowerCase();
-    }
-  })();
+  const targetHarness = canonicalHarnessOrLower(criteria.target?.harness ?? criteria.tags?.harness);
   const requestedRepo = normalizedRepo(criteria.tags?.repo);
   const requestedPwd = criteria.tags?.pwd?.trim();
   const requestedModel = criteria.tags?.model?.trim().toLowerCase();
@@ -317,7 +350,7 @@ export function selectReusableChannelInstance(
     if (criteria.target?.ownerUserId && row.ownerUserId !== criteria.target.ownerUserId) continue;
     if (criteria.target?.machineId && row.machineId !== criteria.target.machineId) continue;
     if (targetHarness) {
-      const rowHarness = row.harness?.trim().toLowerCase();
+      const rowHarness = canonicalHarnessOrLower(row.harness);
       if (!rowHarness || rowHarness !== targetHarness) continue;
     }
     if (criteria.tags?.machine) {
@@ -329,7 +362,9 @@ export function selectReusableChannelInstance(
       }
     }
     if (requestedRepo) {
-      if (normalizedRepo(row.repo) !== requestedRepo) continue;
+      const matchesPrimary = normalizedRepo(row.repo) === requestedRepo;
+      const matchesCheckedOut = row.checkedOutRepos?.some(entry => normalizedRepo(entry) === requestedRepo) ?? false;
+      if (!matchesPrimary && !matchesCheckedOut) continue;
     }
     if (requestedPwd) {
       if (!row.workspaceCanonicalCwd || row.workspaceCanonicalCwd !== requestedPwd) continue;
