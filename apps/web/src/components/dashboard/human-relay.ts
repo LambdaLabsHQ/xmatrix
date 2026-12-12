@@ -46,6 +46,8 @@ import {
 } from "./registration-quota-patch";
 import {
   applyChannelOpenBundleToCaches,
+  hasMissingWindowLayoutDeps,
+  hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
 } from "./channel-open-bundle-cache";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
@@ -819,6 +821,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.channelId,
             message.messages.filter(isValidChannelMessage),
           );
+          if (message.openBundle) {
+            applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle);
+          }
           const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
           if (message.unchanged === true && historyBook.has(message.channelId)) {
             if (socketContentRevision !== undefined) {
@@ -902,12 +907,40 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             };
           };
           const activeToken = tokenRef.current;
-          commitChannelHistory();
-          if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
-            void prefetchChannelPrivateConnectorResults(queryClient, {
-              userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
-              timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+          const channelSpaceId = message.openBundle?.spaceId
+            ?? channelsRef.current.find((c) => c.id === message.channelId)?.spaceId;
+          const needsWindowDeps = Boolean(
+            activeToken
+            && !historyBook.has(message.channelId)
+            && hasMissingWindowLayoutDeps({
+              queryClient,
+              userId,
+              spaceId: channelSpaceId,
+              channelId: message.channelId,
+              messages: onlineMessages,
+            }),
+          );
+          if (needsWindowDeps && activeToken) {
+            const targetChannelId = message.channelId;
+            void hydrateMissingWindowLayoutDeps({
+              queryClient,
+              userId,
+              spaceId: channelSpaceId,
+              channelId: targetChannelId,
+              token: activeToken,
+              messages: onlineMessages,
+            }).finally(() => {
+              if (socketHistoryGeneration.get(targetChannelId) !== generation) return;
+              commitChannelHistory();
             });
+          } else {
+            commitChannelHistory();
+            if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
+              void prefetchChannelPrivateConnectorResults(queryClient, {
+                userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
+                timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+              });
+            }
           }
           break;
         }

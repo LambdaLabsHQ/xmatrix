@@ -277,7 +277,7 @@ export interface LiveBlockCompletionContext {
 export type LiveBlockCaretTarget =
   | { readonly kind: "coords"; readonly left: number; readonly top: number }
   | { readonly kind: "edge"; readonly edge: "top" | "bottom"; readonly goalX: number }
-  | { readonly kind: "offset"; readonly offset: number }
+  | { readonly kind: "offset"; readonly offset: number; readonly anchorViewportTop?: number }
   | { readonly kind: "start" }
   | { readonly kind: "end" };
 
@@ -3267,7 +3267,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         );
       }
       if (hadFocus) {
-        if (channelEditFocusPreventScroll(propsRef.current.mode === "edit", propsRef.current.initialCaret?.kind === "coords")) {
+        if (channelEditFocusPreventScroll(
+          propsRef.current.mode === "edit",
+          propsRef.current.initialCaret?.kind === "coords"
+            || (propsRef.current.initialCaret?.kind === "offset"
+              && typeof propsRef.current.initialCaret.anchorViewportTop === "number"),
+        )) {
           view.dom.focus({ preventScroll: true });
         }
         view.focus();
@@ -3893,17 +3898,35 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const focusEditorView = () => {
       const preventScroll = channelEditFocusPreventScroll(
         propsRef.current.mode === "edit",
-        propsRef.current.initialCaret?.kind === "coords",
+        propsRef.current.initialCaret?.kind === "coords"
+          || (propsRef.current.initialCaret?.kind === "offset"
+            && typeof propsRef.current.initialCaret.anchorViewportTop === "number"),
       );
       if (preventScroll) {
         view.dom.focus({ preventScroll: true });
       }
       view.focus();
     };
+    const alignAnchoredCaretViewportTop = () => {
+      const caret = propsRef.current.initialCaret;
+      if (caret?.kind !== "offset" || typeof caret.anchorViewportTop !== "number") return;
+      const scrollHost = view.dom.closest<HTMLElement>(".app-message-timeline, [data-virtuoso-scroller]");
+      if (!scrollHost) return;
+      try {
+        const landed = view.coordsAtPos(view.state.selection.from);
+        const residualDelta = landed.top - caret.anchorViewportTop;
+        if (Math.abs(residualDelta) >= 0.5 && Math.abs(residualDelta) < 2000) {
+          scrollHost.scrollTop = Math.max(0, scrollHost.scrollTop + residualDelta);
+        }
+      } catch {
+        // Ignore coordsAtPos errors on detached/mocked DOM nodes.
+      }
+    };
     let focusRaf = 0;
     if (propsRef.current.autoFocus !== false) {
       focusEditorView();
       recommitFocusedSelection(view.dom);
+      alignAnchoredCaretViewportTop();
       focusRaf = window.requestAnimationFrame(() => {
         focusRaf = 0;
         if (dismissed || view.isDestroyed || propsRef.current.autoFocus === false) return;

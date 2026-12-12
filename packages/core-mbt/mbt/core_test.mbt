@@ -2365,3 +2365,107 @@ test "desktop_updater_lifecycle covers singleflight, failure recovery, check adm
   let install_noop = @core.desktop_updater_event_step(4, false, false, 0)
   assert_eq(install_noop.next_status, 0)
 }
+
+test "region window render: top spacer conservation and per-block reveal isolation" {
+  // 1) Initial under-filled screen with older history anchors tail at bottom via top spacer
+  let init_under = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 0, true, false, false,
+  )
+  assert_eq(init_under.top_spacer_after_x10, 5000)
+  assert_eq(init_under.scroll_top_after_x10, 0)
+  assert_eq(init_under.spacer_retained, true)
+
+  // 2) Short conversation confirmed no older history before first reveal stays top-aligned
+  let init_short = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 0, false, false, false,
+  )
+  assert_eq(init_short.top_spacer_after_x10, 0)
+  assert_eq(init_short.spacer_retained, false)
+
+  // 3) Counterexample `hasOlder: true -> false`: 800px viewport, 300px initial (500px spacer),
+  //    last older page prepends 420px => 80px spacer retained, 0px anchor drift!
+  let last_page_under = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 0, 1000, 4200, false, true, false,
+  )
+  assert_eq(last_page_under.top_spacer_after_x10, 800)
+  assert_eq(last_page_under.scroll_top_after_x10, 0)
+  assert_eq(last_page_under.anchor_viewport_y_before_x10, 6000)
+  assert_eq(last_page_under.anchor_viewport_y_after_x10, 6000)
+  assert_eq(last_page_under.spacer_retained, true)
+
+  // 4) Cross-threshold overflow from under-filled (500px spacer, 700px prepend => 0 spacer + 200px scrollTop, 0px drift)
+  let cross_overflow = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 0, 1000, 7000, true, true, false,
+  )
+  assert_eq(cross_overflow.top_spacer_after_x10, 0)
+  assert_eq(cross_overflow.scroll_top_after_x10, 2000)
+  assert_eq(cross_overflow.anchor_viewport_y_after_x10, cross_overflow.anchor_viewport_y_before_x10)
+  assert_eq(cross_overflow.spacer_retained, false)
+
+  // 5) Full-height prepend: pure scrollTop compensation, 0px drift
+  let full_prepend = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 12000, 0, 1500, 2500, 4200, true, true, false,
+  )
+  assert_eq(full_prepend.top_spacer_after_x10, 0)
+  assert_eq(full_prepend.scroll_top_after_x10, 5700)
+  assert_eq(full_prepend.anchor_viewport_y_after_x10, full_prepend.anchor_viewport_y_before_x10)
+
+  // 6) User scrolling yields scrollTop (both with spacer and without)
+  let user_scroll_spacer = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 5000, 100, 1000, 7000, true, true, true,
+  )
+  assert_eq(user_scroll_spacer.scroll_top_after_x10, 100)
+  let user_scroll_full = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 12000, 0, 1500, 2500, 4200, true, true, true,
+  )
+  assert_eq(user_scroll_full.scroll_top_after_x10, 1500)
+
+  // 7) Short revealed conversation with no spacer growing past vs under viewport
+  let short_overflow = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 6000, false, true, false,
+  )
+  assert_eq(short_overflow.scroll_top_after_x10, 1000)
+  let short_still_under = @core.timeline_top_spacer_anchor_step_x10(
+    8000, 3000, 0, 0, 1000, 2000, false, true, false,
+  )
+  assert_eq(short_still_under.scroll_top_after_x10, 0)
+
+  // 8) Per-block reveal policy: hold -> reveal_final / reveal_failed / collapsed
+  let hold = @core.channel_block_reveal_policy(false, false, false, false, 1, 1, 0, 0, false)
+  assert_eq(hold.action, 0)
+  assert_eq(hold.allow_layout_mutation, false)
+  assert_eq(hold.next_revealed, false)
+
+  let ready = @core.channel_block_reveal_policy(false, true, false, false, 1, 1, 0, 0, false)
+  assert_eq(ready.action, 1)
+  assert_eq(ready.allow_layout_mutation, true)
+  assert_eq(ready.next_revealed, true)
+
+  let collapsed = @core.channel_block_reveal_policy(false, false, false, true, 1, 1, 0, 0, false)
+  assert_eq(collapsed.action, 1)
+
+  let failed = @core.channel_block_reveal_policy(false, false, true, false, 1, 1, 0, 0, false)
+  assert_eq(failed.action, 2)
+  assert_eq(failed.next_revealed, true)
+
+  // 9) Late async arrival for Block A while Block B streams (same version & stream progress on A) => frozen!
+  let late_a = @core.channel_block_reveal_policy(true, true, false, false, 3, 3, 120, 120, false)
+  assert_eq(late_a.action, 3)
+  assert_eq(late_a.allow_layout_mutation, false)
+  assert_eq(late_a.is_real_block_write, false)
+
+  // 10) Real AI stream progress on Block B (same version, higher stream_progress) => allowed!
+  let stream_b = @core.channel_block_reveal_policy(true, true, false, false, 3, 3, 120, 165, false)
+  assert_eq(stream_b.action, 1)
+  assert_eq(stream_b.allow_layout_mutation, true)
+  assert_eq(stream_b.is_real_block_write, true)
+
+  // 11) Real version bump with failed/pending dep & manual retry exit
+  let bump_failed = @core.channel_block_reveal_policy(true, false, true, false, 3, 4, 0, 0, false)
+  assert_eq(bump_failed.action, 2)
+  let bump_pending = @core.channel_block_reveal_policy(true, false, false, false, 3, 4, 0, 0, false)
+  assert_eq(bump_pending.action, 3)
+  let manual_retry = @core.channel_block_reveal_policy(true, true, false, false, 3, 3, 0, 0, true)
+  assert_eq(manual_retry.action, 1)
+  assert_eq(manual_retry.allow_layout_mutation, true)
+}
