@@ -98,24 +98,20 @@ export interface ImeEnvelopeState {
   readonly targetFrom: number;
   readonly targetTo: number;
   readonly userFocusGesturePending: boolean;
-  readonly anchorOrphaned: boolean;
 }
 
 export type ImeEffect =
   | { readonly kind: "emit_authored_insert"; readonly from: number; readonly to: number; readonly text: string; readonly sessionId: number }
-  | { readonly kind: "emit_orphaned_pending"; readonly text: string; readonly sessionId: number; readonly reason: "anchor_deleted" }
   | { readonly kind: "emit_history_intent"; readonly direction: "undo" | "redo" };
 
 export interface ImeInputEvent {
-  readonly kind: IfcImeEventKind | "user_focus_leave_gesture" | "history_intent" | "anchor_conflict";
+  readonly kind: IfcImeEventKind | "user_focus_leave_gesture" | "history_intent" | "rebase_anchor";
   readonly isTrusted: boolean;
   readonly isComposing: boolean;
   readonly data: string | null;
   readonly targetFrom: number;
   readonly targetTo: number;
   readonly historyDirection?: "undo" | "redo";
-  readonly anchorItemLive?: boolean;
-  readonly targetSpanOverlapped?: boolean;
 }
 
 export interface ImeReduceOutput {
@@ -135,7 +131,6 @@ export function createInitialImeEnvelopeState(): ImeEnvelopeState {
     targetFrom: 0,
     targetTo: 0,
     userFocusGesturePending: false,
-    anchorOrphaned: false,
   };
 }
 
@@ -153,25 +148,15 @@ export function reduceImeEnvelope(
     };
   }
 
-  if (event.kind === "anchor_conflict") {
+  if (event.kind === "rebase_anchor") {
     if (prev.core.phase === "idle") {
       return { next: prev, effects: [] };
     }
-    const anchorItemLive = event.anchorItemLive === true;
-    const targetSpanOverlapped = event.targetSpanOverlapped === true;
-    const decision = ifcResolveAnchorDecision({
-      predecessorDiscarded: false,
-      anchorItemLive,
-      hasCausalDiff: true,
-      contextUniqueAndMatched: anchorItemLive && !targetSpanOverlapped,
-      targetSpanOverlapped,
-    });
     return {
       next: {
         ...prev,
         targetFrom: event.targetFrom,
         targetTo: event.targetTo,
-        anchorOrphaned: prev.anchorOrphaned || decision !== "apply_at_anchor",
       },
       effects: [],
     };
@@ -211,8 +196,6 @@ export function reduceImeEnvelope(
     (event.kind === "composition_start" || prev.core.phase === "idle") && event.isTrusted;
   const nextTargetFrom = startsNewSession ? event.targetFrom : prev.targetFrom;
   const nextTargetTo = startsNewSession ? event.targetTo : prev.targetTo;
-  const nextAnchorOrphaned =
-    startsNewSession || reduced.next.phase === "idle" ? false : prev.anchorOrphaned;
 
   const committedText =
     event.kind === "composition_end" && event.isTrusted && hasData
@@ -221,24 +204,15 @@ export function reduceImeEnvelope(
 
   const effects: readonly ImeEffect[] =
     reduced.emitWrite && committedText.length > 0
-      ? prev.anchorOrphaned
-        ? [
-            {
-              kind: "emit_orphaned_pending",
-              text: committedText,
-              sessionId: prev.core.sessionId,
-              reason: "anchor_deleted",
-            },
-          ]
-        : [
-            {
-              kind: "emit_authored_insert",
-              from: prev.targetFrom,
-              to: prev.targetTo,
-              text: committedText,
-              sessionId: prev.core.sessionId,
-            },
-          ]
+      ? [
+          {
+            kind: "emit_authored_insert",
+            from: prev.targetFrom,
+            to: prev.targetTo,
+            text: committedText,
+            sessionId: prev.core.sessionId,
+          },
+        ]
       : [];
 
   return {
@@ -248,7 +222,6 @@ export function reduceImeEnvelope(
       targetFrom: nextTargetFrom,
       targetTo: nextTargetTo,
       userFocusGesturePending: event.kind === "blur" ? false : prev.userFocusGesturePending,
-      anchorOrphaned: nextAnchorOrphaned,
     },
     effects,
   };

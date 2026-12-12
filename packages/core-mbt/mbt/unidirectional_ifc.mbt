@@ -154,6 +154,35 @@ pub fn ifc_resolve_anchor_decision(
   }
 }
 
+///|
+/// Live CRDT collaborative anchor rebase mode (`0 = insert_at_mapped_caret`, `1 = replace_intact_selection`):
+/// In a real-time collaborative document (Yjs CRDT + ProseMirror), concurrent edits NEVER
+/// quarantine live typing or IME input into a manual OrphanedPending banner:
+///   - A collapsed caret (`!is_selection`) ALWAYS maps to `0` (`insert_at_mapped_caret`).
+///   - A non-empty selection touched or deleted by a concurrent edit (`!anchor_intact || !text_unchanged`)
+///     collapses cleanly to `0` (`insert_at_mapped_caret`) at the CRDT-mapped boundary so neither
+///     the collaborator's edit nor the user's input is lost or overwritten.
+///   - Only an untouched non-empty selection (`is_selection && anchor_intact && text_unchanged`)
+///     returns `1` (`replace_intact_selection`).
+#export_name("ifc_live_anchor_rebase_mode")
+pub fn ifc_live_anchor_rebase_mode(
+  is_selection : Bool,
+  anchor_intact : Bool,
+  text_unchanged : Bool,
+) -> Int where {
+  proof_ensure: res => res == 0 || res == 1,
+  proof_ensure: res => is_selection || res == 0,
+  proof_ensure: res => (anchor_intact && text_unchanged) || res == 0,
+  proof_ensure: res => !(res == 1) || (is_selection && anchor_intact && text_unchanged),
+  proof_ensure: res => !(is_selection && anchor_intact && text_unchanged) || res == 1,
+} {
+  if is_selection && anchor_intact && text_unchanged {
+    1
+  } else {
+    0
+  }
+}
+
 // --- U3: 4-Part LiveTokenPin Completion Gate ---
 
 ///|

@@ -843,28 +843,6 @@ export async function updateChannelMessage(
   return requireMessageResponse(res) as Promise<ChannelMessageEditReceipt>;
 }
 
-export async function fetchChannelMessageSettledOps(
-  token: string,
-  channelId: string,
-  messageId: string,
-  opIds: readonly string[],
-): Promise<readonly string[]> {
-  const normalized = opIds.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
-  if (normalized.length === 0) return [];
-  const query = `opIds=${encodeURIComponent(normalized.join(","))}`;
-  const res = await hubReadResponse({
-    hubPath: `${HUB_ROUTES.channel_message_settled_ops(channelId, messageId)}?${query}`,
-    webUrl: `${WEB_PROXY_ROUTES.channel_message_settled_ops(channelId, messageId)}?${query}`,
-    token,
-    method: "GET",
-  });
-  if (!res.ok) throw await errorFromResponse(res);
-  const payload = (await res.json()) as { settledRecoveryOpIds?: unknown };
-  return Array.isArray(payload.settledRecoveryOpIds)
-    ? payload.settledRecoveryOpIds.filter((entry): entry is string => typeof entry === "string")
-    : [];
-}
-
 export async function recallChannelMessage(
   token: string,
   channelId: string,

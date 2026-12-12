@@ -4397,6 +4397,21 @@ export const ifcResolveAnchorDecision = (i: {
     )
   ] ?? "orphaned_pending";
 
+const LIVE_ANCHOR_REBASE_MODES = ["insert_at_mapped_caret", "replace_intact_selection"] as const;
+
+export const ifcLiveAnchorRebaseMode = (i: {
+  readonly isSelection: boolean;
+  readonly anchorIntact: boolean;
+  readonly textUnchanged: boolean;
+}): (typeof LIVE_ANCHOR_REBASE_MODES)[number] =>
+  LIVE_ANCHOR_REBASE_MODES[
+    mbt.ifc_live_anchor_rebase_mode(
+      i.isSelection,
+      i.anchorIntact,
+      i.textUnchanged,
+    )
+  ] ?? "insert_at_mapped_caret";
+
 const LIVE_TOKEN_PIN_VERDICTS = [
   "allow_pinned_replace",
   "reject_deleted_item",
