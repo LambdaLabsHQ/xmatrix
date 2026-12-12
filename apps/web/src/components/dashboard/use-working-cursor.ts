@@ -43,6 +43,7 @@ interface WorkingCursorContextValue {
 export const WorkingCursorContext = createContext<WorkingCursorContextValue | null>(null);
 
 const NO_CURSORS: readonly WorkingPresenceRecord[] = [];
+const NO_EVICTED_AGENT_IDS: readonly string[] = [];
 const NO_LIVE_DRAFTS: readonly LiveBlockDraftRecord[] = [];
 const NO_PARTITION: WorkingCursorViewportPartition = {
   above: [],
@@ -69,6 +70,14 @@ export function useWorkingCursors(): readonly WorkingPresenceRecord[] {
   return useWorkingCursorStoreValue(
     useCallback((store: WorkingCursorStore) => store.records(), []),
     NO_CURSORS,
+  );
+}
+
+/** Agent instance IDs explicitly evicted from the focused Channel via unanchored `verb: "idle"` (e.g. moved to another Channel). */
+export function useEvictedWorkingAgentIds(): ReadonlySet<string> | readonly string[] {
+  return useWorkingCursorStoreValue<ReadonlySet<string> | readonly string[]>(
+    useCallback((store: WorkingCursorStore) => store.evictedAgentIds(), []),
+    NO_EVICTED_AGENT_IDS,
   );
 }
 
@@ -512,7 +521,7 @@ export function useRecentOffscreenUpdates(params: {
 
   useEffect(() => {
     const normalizedChannel = channelId ?? null;
-    if (seenRef.current.channelId !== normalizedChannel) {
+    if (opening || seenRef.current.channelId !== normalizedChannel) {
       seenRef.current = { channelId: normalizedChannel, initialized: false, firstRowId: undefined, byId: new Map() };
       pulsesRef.current.clear();
       setUpdates(NO_RECENT_OFFSCREEN_UPDATES);
@@ -560,23 +569,29 @@ export function useRecentOffscreenUpdates(params: {
       });
     }
     seen.firstRowId = rows[0]?.id;
-    projectPulses(scrollRoot, rows);
+    // Virtuoso receives a row before it mounts it. Wait one frame to check
+    // the viewport so a visible reply never needs a temporary "below" pill.
+    // Rows still outside the virtual window use the existing index fallback.
+    if (!scrollRoot || !pulsesRef.current.size || typeof requestAnimationFrame !== "function") {
+      projectPulses(scrollRoot, rows);
+      return;
+    }
+    const frame = requestAnimationFrame(() => projectPulses(scrollRoot, rows));
+    return () => cancelAnimationFrame(frame);
   }, [channelId, opening, rows, scrollRoot, currentUserIdentityId, projectPulses]);
 
   useEffect(() => {
-    if (!scrollRoot || updates.length === 0) return;
+    if (!channelId || opening || !scrollRoot || updates.length === 0) return;
     let rafId: number | null = null;
     const schedule = () => {
       if (rafId !== null) return;
+      const flush = () => {
+        rafId = null;
+        projectPulses(scrollRoot, rows);
+      };
       rafId = typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => {
-            rafId = null;
-            projectPulses(scrollRoot, rows);
-          })
-        : (setTimeout(() => {
-            rafId = null;
-            projectPulses(scrollRoot, rows);
-          }, 16) as unknown as number);
+        ? requestAnimationFrame(flush)
+        : window.setTimeout(flush, 16);
     };
     const nextExpiryMs = Math.max(
       250,
@@ -586,12 +601,20 @@ export function useRecentOffscreenUpdates(params: {
     );
     const timer = window.setTimeout(() => projectPulses(scrollRoot, rows), nextExpiryMs);
     scrollRoot.addEventListener("scroll", schedule, { passive: true });
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    const list = scrollRoot.querySelector('[data-testid="virtuoso-item-list"]');
+    resize?.observe(scrollRoot);
+    if (list) resize?.observe(list);
     return () => {
       window.clearTimeout(timer);
+      resize?.disconnect();
       scrollRoot.removeEventListener("scroll", schedule);
-      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      if (rafId !== null) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        else window.clearTimeout(rafId);
+      }
     };
-  }, [scrollRoot, rows, updates, projectPulses]);
+  }, [channelId, opening, scrollRoot, rows, updates, projectPulses]);
 
   return updates;
 }

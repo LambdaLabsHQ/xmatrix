@@ -56,6 +56,7 @@ export function attention_leave_keeps_prev(has_prev: MoonBit.Bool,
 export function attention_decide_rest(has_prev: MoonBit.Bool,
                                       has_input_container: MoonBit.Bool,
                                       same_container: MoonBit.Bool,
+                                      allow_cross_container_return: MoonBit.Bool,
                                       has_resolved_actor: MoonBit.Bool,
                                       has_resolved_container: MoonBit.Bool,
                                       has_resolved_block: MoonBit.Bool): MoonBit.Int;
@@ -554,6 +555,14 @@ export function comment_ast_run_map_range(raw_start: MoonBit.Int64,
                                           run_raw_end: MoonBit.Int64,
                                           run_rendered_start: MoonBit.Int64,
                                           run_rendered_end: MoonBit.Int64): any;
+
+export function cursor_agent_placement_slot(is_online: MoonBit.Bool,
+                                            is_active: MoonBit.Bool,
+                                            has_target_page: MoonBit.Bool,
+                                            has_comment_host: MoonBit.Bool,
+                                            has_resolved_host_block: MoonBit.Bool,
+                                            is_unloaded_older_block: MoonBit.Bool,
+                                            has_last_host_block: MoonBit.Bool): MoonBit.Int;
 
 export function cursor_clamp_anchor_x(desired: MoonBit.Int,
                                       width: MoonBit.Int,

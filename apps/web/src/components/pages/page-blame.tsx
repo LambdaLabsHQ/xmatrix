@@ -144,7 +144,19 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
         const firstLineOffset = measureFirstLineAvatarOffset(dom);
         nextTops.set(item.pos, Math.round(rect.top - frameRect.top + firstLineOffset));
       }
-      setLayout({ availableLeftPx, tops: nextTops });
+      setLayout((prev) => {
+        if (prev.availableLeftPx === availableLeftPx && prev.tops.size === nextTops.size) {
+          let unchanged = true;
+          for (const [pos, top] of nextTops) {
+            if (prev.tops.get(pos) !== top) {
+              unchanged = false;
+              break;
+            }
+          }
+          if (unchanged) return prev;
+        }
+        return { availableLeftPx, tops: nextTops };
+      });
     };
     const schedule = () => {
       if (!raf) raf = window.requestAnimationFrame(measure);
@@ -154,13 +166,10 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
     sizes.observe(box);
     const article = box.closest("article");
     if (article) sizes.observe(article);
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(view.dom, { childList: true, subtree: true });
     measure();
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
       sizes.disconnect();
-      mutations.disconnect();
     };
   }, [blocks, frame, view]);
 

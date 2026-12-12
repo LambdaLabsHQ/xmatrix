@@ -12,7 +12,7 @@ pub fn attention_classify_locus_diff(Bool, Bool, Bool) -> Int32
 
 pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
 
-pub fn attention_decide_rest(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+pub fn attention_decide_rest(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn attention_is_active_verb(Int32) -> Bool
 
@@ -185,6 +185,8 @@ pub fn css_cascade_priority(Int32, Bool, Int32, Int32) -> Int32
 pub fn css_edit_override_beats_prosemirror(Int32, Int32, Int32, Int32) -> Bool
 
 pub fn css_utilities_beat_base_prosemirror(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn cursor_agent_placement_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
 

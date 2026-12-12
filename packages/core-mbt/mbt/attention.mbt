@@ -215,20 +215,29 @@ pub fn attention_decide_rest(
   has_prev : Bool,
   has_input_container : Bool,
   same_container : Bool,
+  allow_cross_container_return : Bool,
   has_resolved_actor : Bool,
   has_resolved_container : Bool,
   has_resolved_block : Bool,
 ) -> Int where {
   proof_ensure: res => res >= 0 && res <= 2,
-  proof_ensure: res => if has_input_container && has_prev && !same_container {
+  proof_ensure: res => if has_input_container &&
+    has_prev &&
+    !same_container &&
+    !allow_cross_container_return {
     res == 1
-  } else if !has_resolved_actor || !has_resolved_container || !has_resolved_block {
+  } else if !has_resolved_actor ||
+    !has_resolved_container ||
+    !has_resolved_block {
     res == 0
   } else {
     res == 2
   },
 } {
-  if has_input_container && has_prev && !same_container {
+  if has_input_container &&
+    has_prev &&
+    !same_container &&
+    !allow_cross_container_return {
     1
   } else if !has_resolved_actor ||
     !has_resolved_container ||
