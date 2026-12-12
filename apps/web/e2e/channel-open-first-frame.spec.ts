@@ -169,6 +169,59 @@ test.describe("desktop", () => {
     expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
   });
 
+  for (const source of ["socket", "HTTP fallback"]) {
+    test(`a revised focus page over ${source} removes a missed deletion without blanking the conversation`, async ({ page }) => {
+      // The newest sequence stayed at five. Only the content revision tells
+      // a returning reader that the second message was removed while away.
+      const history = channelHistoryFixture(5, "revised");
+      const initial = {
+        messages: history, hasMore: false, historyHeadSequence: 5,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      };
+      const revised = {
+        ...initial,
+        messages: history.filter((row) => row.sequence !== 2).map((row) =>
+          row.sequence === 3 ? { ...row, body: "Edited while away", entityVersion: 2 } : row),
+        contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+      };
+      let returning = false;
+      const socket = await routeHumanSocket(page, (frame, reply) => {
+        if (frame.type !== "user_focus_channel" || frame.channelId !== E2E_CHANNEL.id) return;
+        // A short nonterminal page makes the socket defer to HTTP.
+        const result = !returning ? initial : source === "socket" ? revised : { ...revised, hasMore: true };
+        reply({ type: "channel_history", channelId: frame.channelId, requestId: frame.requestId, ...result });
+      });
+      await openWorkspace(page, "/app/personal-sspaceperso/channels/general-cchannelgen", history);
+      const deleted = page.locator('[id="message:revised-2"]');
+      await expect(deleted).toBeVisible();
+      await conversationOpened(page);
+      await openQuietConversation(page);
+      await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+      returning = true;
+      await fixtureJson(page, "revised-focus", "**/api/xmatrix/channels/channel-general/history**", revised);
+      await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
+      await clickConversationRow(page, "channel-general");
+      await expect(page.locator('[id="message:revised-3"]')).toContainText("Edited while away");
+      await conversationOpened(page);
+      await expect(deleted).toHaveCount(0);
+      const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+      expect(frames.length).toBeGreaterThan(0);
+      expect(frames.every((frame) => frame.tops["message:revised-5"] !== undefined)).toBe(true);
+
+      // A late reply to the first focus cannot restore the deleted row.
+      // A following append at the current revision still extends the window.
+      const focus = { type: "channel_history", channelId: E2E_CHANNEL.id };
+      socket.send({ ...focus, ...initial });
+      socket.send({
+        ...focus, ...revised, unchanged: true, historyHeadSequence: 6,
+        messages: channelHistoryFixture(6, "revised").slice(5),
+      });
+      await expect(page.locator('[id="message:revised-6"]')).toBeVisible();
+      await expect(deleted).toHaveCount(0);
+      await expect(page.locator('[id="message:revised-3"]')).toContainText("Edited while away");
+    });
+  }
+
   test("a populated conversation still opening after the scroll grace keeps its rows in place", async ({ page }) => {
     let clock = Date.now();
     await page.clock.setFixedTime(new Date(clock));
