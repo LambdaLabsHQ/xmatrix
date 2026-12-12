@@ -63,5 +63,5 @@ export const TASK_SUBLIST_CLASS =
 
 export function taskCheckboxClass(stepState: TaskStepState): string | undefined {
   if (stepState !== "active") return undefined;
-  return "border-0! bg-[color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_18%,transparent)]! [background-image:radial-gradient(circle,var(--m-ink-attention,oklch(0.42_0.11_66))_0_32%,transparent_36%)]! animate-pulse motion-reduce:animate-none";
+  return "[--task-disc-bg:color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_18%,transparent)] [--task-disc-img:radial-gradient(circle,var(--m-ink-attention,oklch(0.42_0.11_66))_0_32%,transparent_36%)] [--task-disc-size:100%] animate-pulse motion-reduce:animate-none";
 }
