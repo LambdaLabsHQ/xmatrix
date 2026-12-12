@@ -206,7 +206,7 @@ test.describe("desktop app", () => {
       const now = new Date().toISOString();
       (window as unknown as Record<string, unknown>).xmatrixDesktop = {
         client: "desktop", platform: "darwin",
-        getContext: async () => ({ client: "desktop", platform: "darwin", version: "0.16.600", hostId: "Laptop",
+        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2", hostId: "Laptop",
           hostName: "Laptop", isPackaged: true, startUrl: "" }),
         setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
         openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),

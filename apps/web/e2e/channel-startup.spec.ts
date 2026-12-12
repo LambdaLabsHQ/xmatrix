@@ -193,7 +193,7 @@ test.describe("Native startup", () => {
           getContext: async () => {
             // A native round trip completes on a later task, not an in-page microtask.
             await new Promise((resolve) => setTimeout(resolve, 50));
-            return { client: platform, platform, version: "0.16.301" };
+            return { client: platform, platform, version: "5.0.2" };
           },
           setMobileTabState: async (state: unknown) => {
             ((window as unknown as Record<string, unknown>).__nativeTabStates as unknown[]).push(state);
@@ -449,7 +449,7 @@ test("Electron reads history from the Hub", async ({ page }) => {
   await page.addInitScript(() => {
     (window as unknown as Record<string, unknown>).xmatrixDesktop = {
       client: "desktop", platform: "darwin",
-      getContext: async () => ({ client: "desktop", platform: "darwin", version: "0.16.315" }),
+      getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2" }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: false }),

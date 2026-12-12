@@ -13,7 +13,7 @@ async function openAsWindowsDesktop(page: Page, width: number) {
   await page.addInitScript((caption) => {
     (window as unknown as Record<string, unknown>).xmatrixDesktop = {
       client: "desktop", platform: "win32",
-      getContext: async () => ({ client: "desktop", platform: "win32", version: "0.16.600" }),
+      getContext: async () => ({ client: "desktop", platform: "win32", version: "5.0.2" }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: true }),

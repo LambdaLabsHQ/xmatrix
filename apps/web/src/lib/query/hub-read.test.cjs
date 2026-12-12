@@ -41,7 +41,7 @@ test("before the app is admitted, a read goes through the Web", async (t) => {
 
 test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, falling back cleanly to direct Hub and Web", async (t) => {
   freshWindow();
-  const identity = { component: "app", version: "1.1.1", protocolVersion: 2, platform: "web" };
+  const identity = { component: "app", version: "5.0.2", protocolVersion: 2, platform: "web" };
   serve(t, () => Response.json(evaluateClientCompatibility(identity)));
   await admitAppCompatibility(identity);
 
@@ -58,7 +58,7 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
   assert.deepEqual(await read(), { pages: ["from the Edge Hub proxy"] });
   assert.equal(requests[0].url, "/_hub/api/spaces/s1/pages");
   assert.equal(requests[0].headers.get("authorization"), "Bearer token-1");
-  assert.equal(requests[0].headers.get("x-xmatrix-client-version"), "1.1.1");
+  assert.equal(requests[0].headers.get("x-xmatrix-client-version"), "5.0.2");
   assert.equal(requests[0].credentials, "omit");
   assert.equal(requests[0].cache, "default");
 
