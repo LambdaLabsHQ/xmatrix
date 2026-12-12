@@ -829,7 +829,7 @@ test("an owner may start a Space's pages from a repository or a first page, and 
     guests: [{ email: "maya@acme.example", invitedAt: NOW, openedAt: null }] }, sent: ["maya@acme.example"], failed: [] },
   { method: "POST" });
   await share.getByLabel("Share with an email address").fill("Maya@Acme.example");
-  await share.getByRole("button", { name: "Share", exact: true }).click();
+  await share.getByRole("button", { name: "Invite", exact: true }).click();
   await expect.poll(async () => (await fixtureRequestBodies(browser, "page-guests-add")).map((body) => body.emails))
     .toEqual([["Maya@Acme.example"]]);
   await expect(share.getByTestId("page-share-guests")).toContainText("maya@acme.example");
