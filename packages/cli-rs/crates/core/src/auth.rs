@@ -124,7 +124,7 @@ async fn login_with_browser_device_flow(
     println!("  {}", device_login.verification_uri_complete);
     println!("Verification code: {}", device_login.user_code);
     println!("Only approve the browser prompt if it shows the same code.\n");
-    println!("Waiting for approval on xmatrix.sh...");
+    println!("Waiting for approval on xmatrix.page...");
 
     poll_device_login(hub_url, device_login).await
 }

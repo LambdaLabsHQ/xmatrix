@@ -4,7 +4,7 @@ use std::collections::HashMap;
 // ── Constants ────────────────────────────────────────────────────────────────
 
 pub const DEFAULT_HUB_URL: &str = "https://xmatrix-hub.xmatrix.sh";
-pub(crate) const DEFAULT_WEB_URL: &str = "https://xmatrix.sh";
+pub(crate) const DEFAULT_WEB_URL: &str = "https://xmatrix.page";
 pub struct HubRoutes;
 impl HubRoutes {
     pub const NORN_REQUEST_ASK: &str = "/api/norn/requests/ask";
