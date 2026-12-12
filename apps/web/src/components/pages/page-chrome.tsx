@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import {
   CenteredDialogShell, DialogButton, DialogPanelFooter, DialogPanelHeader,
+  type DialogButtonTone,
 } from "@/components/dashboard/centered-dialog-shell";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
@@ -233,9 +234,10 @@ export function ShareSwitch({ label, checked, disabled, failure, onChange }: {
 }
 
 /** Copies a link and says so on the button itself, where the reader is looking. */
-export function CopyButton({ text, label, className, disabled, busy, onResolveText }: {
+export function CopyButton({ text, label, tone = "secondary", className, disabled, busy, onResolveText }: {
   text: string;
   label: string;
+  tone?: DialogButtonTone;
   className?: string;
   disabled?: boolean;
   busy?: boolean;
@@ -276,6 +278,7 @@ export function CopyButton({ text, label, className, disabled, busy, onResolveTe
   };
   return (
     <DialogButton
+      tone={tone}
       className={className}
       icon={copied ? Check : Link2}
       busy={Boolean(busy || resolving)}
@@ -284,6 +287,53 @@ export function CopyButton({ text, label, className, disabled, busy, onResolveTe
     >
       {copied ? "Copied" : failed ? "Retry" : label}
     </DialogButton>
+  );
+}
+
+/** Global header bar for the unified Share panel: title on the left, the single Copy link action on the right. */
+export function ShareLinkHeader({
+  title = "Share",
+  text,
+  disabled,
+  busy,
+  onResolveText,
+}: {
+  readonly title?: string;
+  readonly text: string;
+  readonly disabled?: boolean;
+  readonly busy?: boolean;
+  readonly onResolveText?: () => Promise<string | null>;
+}) {
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3 pb-3">
+        <h2 id="page-share-title" className="text-[15px] font-semibold tracking-tight text-foreground">
+          {title}
+        </h2>
+        <CopyButton
+          tone="primary"
+          text={text}
+          label="Copy link"
+          busy={busy}
+          disabled={disabled}
+          onResolveText={onResolveText}
+          className="h-8 min-w-0 px-3 text-[13px]"
+        />
+      </div>
+      <div role="separator" className="mb-2.5 h-px bg-[var(--border)]" />
+    </>
+  );
+}
+
+/** Compact section heading inside the Share panel (`Access`, `Editing`). */
+export function ShareSectionHeading({ children, className }: {
+  readonly children: ReactNode;
+  readonly className?: string;
+}) {
+  return (
+    <p className={cn("page-share-heading pb-0.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground/80", className)}>
+      {children}
+    </p>
   );
 }
 
@@ -339,23 +389,26 @@ export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdi
     <div ref={panel} className={cn("xmatrix-app fixed z-[var(--z-popover)]", !place && "invisible")}
       style={place ?? undefined}>
       <LiquidGlassCard role="dialog" aria-labelledby="page-share-title" data-testid="page-share"
-        className="app-dialog-panel page-share-panel origin-top-right animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-4 text-foreground">
-        <h2 id="page-share-title" className="sr-only">Share this page</h2>
-        <p className="page-share-heading pt-1 pb-0.5 text-xs font-semibold text-muted-foreground">Who can read</p>
-        {readers}
-        {editing && <p className="page-share-heading pt-1 pb-0.5 text-xs font-semibold text-muted-foreground mt-3">Who changes it</p>}
-        {canEdit && suggestOnly !== undefined && (
-          <ShareRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
-            <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}
-              failure="Couldn't change who edits this page" onChange={onToggleSuggestOnly} />
-          </ShareRow>
-        )}
-        {canPublish && rulesPage !== undefined && (
-          <ShareRow icon={ShieldCheck} title="Space rules"
-            detail="Only owners and admins edit it; every Agent in the Space follows it.">
-            <ShareSwitch label="Space rules: only owners and admins edit this page" checked={rulesPage}
-              failure="Couldn't change who edits this page" onChange={onToggleRulesPage} />
-          </ShareRow>
+        className="app-dialog-panel page-share-panel origin-top-right animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-3.5 text-foreground">
+        {readers ?? <h2 id="page-share-title" className="sr-only">Share</h2>}
+        {editing && (
+          <>
+            <div role="separator" className="my-2.5 h-px bg-[var(--border)]" />
+            <ShareSectionHeading>Editing</ShareSectionHeading>
+            {canEdit && suggestOnly !== undefined && (
+              <ShareRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
+                <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}
+                  failure="Couldn't change who edits this page" onChange={onToggleSuggestOnly} />
+              </ShareRow>
+            )}
+            {canPublish && rulesPage !== undefined && (
+              <ShareRow icon={ShieldCheck} title="Space rules"
+                detail="Only owners and admins edit it; every Agent in the Space follows it.">
+                <ShareSwitch label="Space rules: only owners and admins edit this page" checked={rulesPage}
+                  failure="Couldn't change who edits this page" onChange={onToggleRulesPage} />
+              </ShareRow>
+            )}
+          </>
         )}
       </LiquidGlassCard>
     </div>,

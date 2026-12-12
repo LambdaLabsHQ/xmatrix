@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Users } from "lucide-react";
 import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
-import { CopyButton, ShareDialog, ShareRow } from "@/components/pages/page-chrome";
+import { ShareDialog, ShareLinkHeader, ShareRow, ShareSectionHeading } from "@/components/pages/page-chrome";
 import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-share-readers";
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
@@ -174,43 +174,22 @@ export function FlowShareDialog({
 
   const readers = (
     <>
+      <ShareLinkHeader
+        text={shareLink}
+        busy={waitingForPublicId}
+        disabled={waitingForPublicId}
+        onResolveText={resolveCopyLink}
+      />
+      <ShareSectionHeading>Access</ShareSectionHeading>
       <ShareRow
         icon={restricted ? Lock : Users}
         title={restricted ? "Private channel" : "Everyone in this Space"}
         detail={restricted
           ? "Only members added to this channel."
           : `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`}
-      >
-        <CopyButton
-          text={shareLink}
-          label="Copy link"
-          busy={waitingForPublicId}
-          disabled={waitingForPublicId}
-          onResolveText={resolveCopyLink}
-          className="h-8 min-w-0 px-3 text-[13px]"
-        />
-      </ShareRow>
+      />
       {admin && (
         <>
-          <ShareGuestSection
-            guests={state?.guests ?? []}
-            ready={Boolean(state)}
-            onAdd={(emails) => {
-              const targetChannel = channel;
-              return pageApi.channelAddGuests(targetChannel.id, token, emails).then((result) => {
-                settle(targetChannel, result.sharing);
-                return result;
-              });
-            }}
-            onRemove={(email) => {
-              const targetChannel = channel;
-              return pageApi.channelRemoveGuest(targetChannel.id, token, email).then((result) => {
-                settle(targetChannel, result.sharing);
-              });
-            }}
-            addErrorAction="Couldn't share this page"
-            removeErrorAction="Couldn't stop sharing this page"
-          />
           <SharePublicSection
             published={published}
             restricted={restricted}
@@ -241,6 +220,25 @@ export function FlowShareDialog({
                 settle(targetChannel, result.sharing);
               });
             }}
+          />
+          <ShareGuestSection
+            guests={state?.guests ?? []}
+            ready={Boolean(state)}
+            onAdd={(emails) => {
+              const targetChannel = channel;
+              return pageApi.channelAddGuests(targetChannel.id, token, emails).then((result) => {
+                settle(targetChannel, result.sharing);
+                return result;
+              });
+            }}
+            onRemove={(email) => {
+              const targetChannel = channel;
+              return pageApi.channelRemoveGuest(targetChannel.id, token, email).then((result) => {
+                settle(targetChannel, result.sharing);
+              });
+            }}
+            addErrorAction="Couldn't share this page"
+            removeErrorAction="Couldn't stop sharing this page"
           />
         </>
       )}
