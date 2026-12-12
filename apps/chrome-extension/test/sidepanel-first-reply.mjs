@@ -400,6 +400,10 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
 
   // Wait > 600ms (> LIVE_BLOCK_AUTOCOMMIT_MS = 450ms) and assert ZERO Hub writes and ZERO live_block_draft broadcasts!
   await page.waitForTimeout(650);
+  // A mounted editor can be clipped by its own scrollport. Exercise the
+  // actual nested iframe geometry, including the transition from preview.
+  await expect(slip).toBeInViewport({ ratio: 1 });
+  await expect(tailEditor).toBeInViewport({ ratio: 1 });
   assert.equal(postedMessages.length, 0, "staging a quote must never POST to Hub");
   assert.equal(patchedMessages.length, 0, "staging a quote must never PATCH to Hub");
   assert.equal(draftFrames.length, 0, "opening history and staging a quote must emit 0 user_live_block_draft frames");
@@ -450,6 +454,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
 
   // 6) Now type real prose: commits ONE unified block with attributed quote + prose + browserPage,
   // and subsequent typing edits the bound block in place WITHOUT losing the quote.
+  const previewY = (await slip.boundingBox()).y;
   await page.keyboard.type("Why does it work this way?");
   await expect.poll(() => postedMessages.length, { timeout: 5_000 }).toBe(1);
   assert.equal(createdChannels.length, 0);
@@ -457,6 +462,10 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   assert.match(postedMessages[0].body, /Why does it work this way\?/u);
   assert.equal(postedMessages[0].metadata?.browserPage?.href, `${hubUrl}/`);
   await expect(slip).toHaveCount(0);
+
+  const landed = tailEditor.locator("blockquote").first();
+  await expect(landed).toBeInViewport({ ratio: 1 });
+  await expect.poll(async () => Math.abs((await landed.boundingBox()).y - previewY)).toBeLessThan(12);
 
   // Continue typing in the same bound editor -> PATCH keeps the attributed quote intact.
   await page.keyboard.type(" More details.");
@@ -496,6 +505,18 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await expect(slip).toHaveAttribute("data-staged-quote-position", "before");
   await expect(slip).toContainText("Third quote for Enter-only commit");
   await expect(tailEditor).toBeFocused();
+
+  // Simulate one large incoming reply while the selection is still local.
+  const reply = {
+    ...historyMessages[1], messageId: "long-reply", sequence: historyMessages.length + 1,
+    afterMessageId: postedMessages[0].messageId, body: "A new paragraph.\n\n".repeat(36) + "Last line of the reply.",
+  };
+  historyMessages.push(reply);
+  for (const socket of hub.clients) socket.send(JSON.stringify({ type: "channel_message_received", message: reply }));
+  await expect(app.getByText("Last line of the reply.", { exact: true }).first()).toBeVisible();
+  await expect(slip).toBeInViewport({ ratio: 1 });
+  await expect(tailEditor).toBeInViewport({ ratio: 1 });
+  assert.equal(postedMessages.length, 1, "a reply must not publish the staged quote");
   await page.keyboard.press("Enter");
   await expect.poll(() => postedMessages.length, { timeout: 5_000 }).toBe(2);
   assert.match(postedMessages[1].body, /^> Third quote for Enter-only commit\n\n— \[Article\]\(/u);

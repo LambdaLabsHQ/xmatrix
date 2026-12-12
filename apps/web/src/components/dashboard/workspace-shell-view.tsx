@@ -27,6 +27,7 @@ import {
   liveInsertWindowKeydownEligible,
 } from "@xmatrix/core-mbt";
 import {
+  isTimelineNearBottom,
   scrollTimelineToBottom,
   useStableCallback,
 } from "./workspace-shell-helpers";
@@ -2614,23 +2615,26 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (!scrollRoot) return;
     let rafId = 0;
     let lastReported = 0;
+    // Track the reader's position before content grows. A single reply can
+    // add more than a screenful, so testing proximity after layout is too late.
+    let followQuote = true;
+    const onScroll = () => {
+      followQuote = isTimelineNearBottom(scrollRoot);
+    };
     const report = () => {
       rafId = 0;
       const root = timelineScrollRef.current;
       const endEl = messagesEndRef.current;
       if (!root || !endEl) return;
-      const rootRect = root.getBoundingClientRect();
-      const tailSlot = root.querySelector<HTMLElement>('[data-testid="document-tail-slot"]');
-      const bottomEdge = tailSlot
-        ? tailSlot.getBoundingClientRect().bottom + 12
-        : endEl.getBoundingClientRect().bottom;
-      const naturalHeight = Math.ceil(bottomEdge - rootRect.top + root.scrollTop);
+      // The sticky opening preview is not in document coordinates. Measure
+      // the real footer (including its padding) once the portal moves there.
+      if (root.querySelector(".app-message-timeline-opening-tail")) return;
+      const naturalHeight = Math.ceil(endEl.getBoundingClientRect().bottom - root.getBoundingClientRect().top + root.scrollTop);
       if (naturalHeight > 0 && Math.abs(naturalHeight - lastReported) >= 2) {
         lastReported = naturalHeight;
         announceEmbedContentHeight(naturalHeight);
       }
-      const nearBottom = root.scrollHeight - root.scrollTop - root.clientHeight <= 80;
-      if (stagedQuoteRef.current && nearBottom) {
+      if (stagedQuoteRef.current && followQuote && root.scrollHeight > root.scrollTop + root.clientHeight + 1) {
         scrollTimelineToBottom(root, endEl);
       }
     };
@@ -2643,12 +2647,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (messagesEndRef.current) ro?.observe(messagesEndRef.current);
     const mo = typeof MutationObserver === "function" ? new MutationObserver(schedule) : null;
     mo?.observe(scrollRoot, { childList: true, subtree: true, characterData: true });
+    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      scrollRoot.removeEventListener("scroll", onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [inlinePopover, messagesEndRef, selectedChannel?.id, showTailSlot, stagedQuote?.id, timeline.length, timelineScrollRef]);
+  }, [inlinePopover, messagesEndRef, selectedChannel?.id, showTailSlot, stagedQuote?.id, timelineScrollRef]);
   const selectedChannelSummary = selectedChannel?.summary;
   const hasSelectedChannel = Boolean(selectedChannel);
   const handleOpenFlowOverview = useStableCallback(() => openPage(OVERVIEW_PAGE_ID));
