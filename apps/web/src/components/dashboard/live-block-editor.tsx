@@ -231,6 +231,11 @@ import {
   type FlowEditInlineEmbedsConfig,
 } from "./flow-inline-embeds";
 import {
+  externalWorkingCursorsKey,
+  externalWorkingCursorsPlugin,
+} from "./live-block-external-cursors";
+import type { BlockAttachedCursorItem } from "./working-cursor-row";
+import {
   attachmentIdFromImageSrc,
   captureTableScrollOffsets,
   inlineImageAttachmentIdsOfDoc,
@@ -344,6 +349,9 @@ export interface LiveBlockEditorProps {
   readonly initialBaselineBody?: string;
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
+  /** Working-presence cursors (e.g. Agent cursors) anchored to this block so they stay visible inline while editing. */
+  readonly externalCursors?: readonly BlockAttachedCursorItem[];
+  readonly onExternalCursorClick?: (cursor: BlockAttachedCursorItem, event: MouseEvent) => void;
   readonly commentAnchors?: readonly ReductionAnchorReference[];
   readonly renderCommentSlot?: (
     ids: readonly string[],
@@ -3136,6 +3144,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           liveBlockPictureRowDecorations(),
           githubFileEmbeds(() => propsRef.current.readGitHubFile),
           flowInlineEmbedsPlugin(() => propsRef.current.inlineEmbeds),
+          externalWorkingCursorsPlugin({
+            getCursors: () => propsRef.current.externalCursors,
+            getMarkdown: (doc) => editableMarkdownOf(doc),
+            getOnClick: () => propsRef.current.onExternalCursorClick,
+            getYjsAwareness: () => crdtSession?.awareness,
+          }),
           programChips(
             (conversationId) => propsRef.current.onOpenConversation?.(conversationId),
             () => {},
@@ -3583,7 +3597,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
       // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
       dispatchTransaction(this: EditorView, transaction: Transaction) {
-        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey, flowInlineEmbedsKey])) {
+        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey, flowInlineEmbedsKey, externalWorkingCursorsKey])) {
           return;
         }
         const applied = applyLiveBlockTransaction(this, transaction);
@@ -4266,6 +4280,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!view || view.isDestroyed) return;
     view.dispatch(view.state.tr.setMeta(flowInlineEmbedsKey, true));
   }, [props.inlineEmbeds]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.isDestroyed) return;
+    view.dispatch(view.state.tr.setMeta(externalWorkingCursorsKey, true));
+  }, [props.externalCursors]);
 
   useEffect(() => {
     if (!completion.isCompletionOpen && !completion.isCompletionLoading) {
