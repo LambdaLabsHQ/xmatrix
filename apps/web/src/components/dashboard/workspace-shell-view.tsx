@@ -155,6 +155,7 @@ import {
   usePendingChannelNavigation,
   CONVERSATION_QUERY,
   useChannelCatalogPaging,
+  useConversationCatalogStatus,
   StartupShell,
 } from "./workspace-shell-modules";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
@@ -258,6 +259,21 @@ function ChannelAttachmentDropBridge({
     },
   });
   return null;
+}
+
+/** The rail can catch up after the timeline paints without scheduling
+ * another render of the entire workspace on every incoming message. */
+function DeferredDetails({ channel, timeline, history, children }: {
+  channel: WorkspaceShellModel["selectedChannel"];
+  timeline: WorkspaceShellModel["timeline"];
+  history: WorkspaceShellModel["renderableHistory"];
+  children: (channel: NonNullable<WorkspaceShellModel["selectedChannel"]>,
+    timeline: WorkspaceShellModel["timeline"], history: WorkspaceShellModel["renderableHistory"]) => ReactNode;
+}) {
+  const shown = useDeferredValue(channel);
+  const rows = useDeferredValue(timeline);
+  const messages = useDeferredValue(history);
+  return shown ? children(shown, rows, messages) : null;
 }
 
 export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
@@ -425,13 +441,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     cachedCatalogChannels,
     composerDraftAtom,
   } = model;
-  // Keep main-thread channel switching under 1 frame (< 10 ms): paint the
-  // header + MessageTimeline synchronously, and defer the heavy secondary
-  // ChannelDetails rail by 1 React deferred commit so React yields to the
-  // browser paint first.
-  const deferredDetailsChannel = useDeferredValue(selectedChannel);
-  const deferredDetailsTimeline = useDeferredValue(timeline);
-  const deferredDetailsRenderableHistory = useDeferredValue(renderableHistory);
   const workingCursorContextValue = useMemo(
     () => ({
       store: model.channelLive.presence,
@@ -475,7 +484,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setSelectedChannelId,
   });
   const currentSpaceCatalog = channelCatalogPaging.forSpace(currentSpaceId);
-  const startupRootPage = currentSpaceCatalog.page(CONVERSATION_QUERY);
+  const startupRootPage = useConversationCatalogStatus(currentSpaceCatalog);
   useEffect(() => {
     // Explicit list loads remain foreground work while catalog counts, branch
     // speculation and other domains wait. Empty/error results must also release.
@@ -500,10 +509,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // actions continue to use `channels`; only the list surfaces receive these
   // fallbacks. The scoped response wins over disk because it is fresh for the
   // current Space, but it still cannot prove another Space's channel is absent.
-  const onboardingCatalog = currentSpaceCatalog.page(CONVERSATION_QUERY);
   const channelsLoaded = Boolean(token && currentSpaceId) && !loadingWorkspace &&
-    onboardingCatalog.loaded && !onboardingCatalog.loading && !onboardingCatalog.error;
-  const catalogPending = !channelsLoaded && !onboardingCatalog.error;
+    startupRootPage.loaded && !startupRootPage.loading && !startupRootPage.error;
+  const catalogPending = !channelsLoaded && !startupRootPage.error;
   const registrationCatalog = useAgentRegistrationCatalog(currentSpaceId ?? "", token ?? "",
     Boolean(token && currentSpaceId));
   const spaceAgents = useMemo(
@@ -568,7 +576,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ]
   );
   const spaceChannelCount = currentSpaceId
-    ? Math.max(onboardingCatalog.rows.length,
+    ? Math.max(startupRootPage.size,
       channels.filter((channel) => channel.spaceId === currentSpaceId).length)
     : channels.length;
   // Once an agent is bound the shell would fall back to "No conversations yet",
@@ -2860,44 +2868,50 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
           />
         )}
-        {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
-          channel={deferredDetailsChannel}
-          space={currentSpace}
-          workspaces={projects}
-          token={token}
-          connectorRevision={latestChannelConnectorStateMessageId(deferredDetailsRenderableHistory)}
-          currentUserMemberId={humanMemberId}
-          currentUserId={user.id}
-          timeline={deferredDetailsTimeline}
-          timelineScrollRef={timelineScrollRef}
-          events={events}
-          stoppingAgentInstanceIds={stoppingAgentInstanceIds}
-          reborningAgentInstanceIds={reborningAgentInstanceIds}
-          onStopAgentInstance={stopDockInstance}
-          onInterruptAgentInstance={interruptDockInstance}
-          onRebornAgentInstance={rebornDockInstance}
-          onHandoffAgentInstance={handoffDockInstance}
-          onOpenAgentTrace={openAgentTraceStable}
-          onJumpToMessage={handleTimelineJumpToMessage}
-          onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
-          onPrefillCommand={canUseSelectedChannel ? handleDocumentPrefillCommand : undefined}
-          onManageApps={manageSelectedApps}
-          onRenameChannel={currentSpace && deferredDetailsChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
-          renamingChannel={renamingChannelId === deferredDetailsChannel.id}
-          onVisibilityChange={currentSpace && deferredDetailsChannel && (deferredDetailsChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
-          updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
-          onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
-          onOpenHistory={deferredDetailsChannel.id === selectedChannel?.id ? openHistory : undefined}
-          onOpenSearch={openWorkspaceSearch}
-          mobileOverlayOpen={mobileChannelDetailsOpen}
-          mobileOverlayMode={mobileDetailsOverlayMode}
-          onCloseMobileOverlay={closeDetailsOverlay}
-          canEditCollaborators={canUseSelectedChannel}
-          collaboratorMachines={machines}
-          webPages={ownWebPages}
-          channelCreating={deferredDetailsChannel.id === selectedChannel?.id ? selectedChannelCreating : false}
-          hasOlderMessages={!isDraftSurface && historyRenderAuthorized && deferredDetailsChannel.id === selectedChannel?.id && hasOlderMessages}
-        />}
+        {!companion && !isDraftSurface && (canDockDesktopDetails || mobileChannelDetailsOpen) && (
+          <DeferredDetails channel={selectedChannel} timeline={timeline} history={renderableHistory}>
+            {(deferredDetailsChannel, deferredDetailsTimeline, deferredDetailsRenderableHistory) => (
+              <ChannelDetails
+                channel={deferredDetailsChannel}
+                space={currentSpace}
+                workspaces={projects}
+                token={token}
+                connectorRevision={latestChannelConnectorStateMessageId(deferredDetailsRenderableHistory)}
+                currentUserMemberId={humanMemberId}
+                currentUserId={user.id}
+                timeline={deferredDetailsTimeline}
+                timelineScrollRef={timelineScrollRef}
+                events={events}
+                stoppingAgentInstanceIds={stoppingAgentInstanceIds}
+                reborningAgentInstanceIds={reborningAgentInstanceIds}
+                onStopAgentInstance={stopDockInstance}
+                onInterruptAgentInstance={interruptDockInstance}
+                onRebornAgentInstance={rebornDockInstance}
+                onHandoffAgentInstance={handoffDockInstance}
+                onOpenAgentTrace={openAgentTraceStable}
+                onJumpToMessage={handleTimelineJumpToMessage}
+                onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
+                onPrefillCommand={canUseSelectedChannel ? handleDocumentPrefillCommand : undefined}
+                onManageApps={manageSelectedApps}
+                onRenameChannel={currentSpace && deferredDetailsChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
+                renamingChannel={renamingChannelId === deferredDetailsChannel.id}
+                onVisibilityChange={currentSpace && deferredDetailsChannel && (deferredDetailsChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
+                updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
+                onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
+                onOpenHistory={deferredDetailsChannel.id === selectedChannel?.id ? openHistory : undefined}
+                onOpenSearch={openWorkspaceSearch}
+                mobileOverlayOpen={mobileChannelDetailsOpen}
+                mobileOverlayMode={mobileDetailsOverlayMode}
+                onCloseMobileOverlay={closeDetailsOverlay}
+                canEditCollaborators={canUseSelectedChannel}
+                collaboratorMachines={machines}
+                webPages={ownWebPages}
+                channelCreating={deferredDetailsChannel.id === selectedChannel?.id ? selectedChannelCreating : false}
+                hasOlderMessages={!isDraftSurface && historyRenderAuthorized && deferredDetailsChannel.id === selectedChannel?.id && hasOlderMessages}
+              />
+            )}
+          </DeferredDetails>
+        )}
       </>
     }
   >
