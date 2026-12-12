@@ -499,6 +499,14 @@ async fn send_inline_comment_json(
     .await
 }
 
+fn print_comment_message_ref(prefix: &str, node: &serde_json::Value) {
+    println!(
+        "{prefix} [#{} ({})]",
+        node["sequence"].as_u64().unwrap_or(0),
+        node["messageId"].as_str().unwrap_or("")
+    );
+}
+
 pub async fn cmd_channel_inline_comment(
     hub_url: &str,
     token: &str,
@@ -535,13 +543,8 @@ pub async fn cmd_channel_inline_comment(
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
-                let c = &res["comment"];
-                println!(
-                    "Commented on \"{}\" [#{} ({})]",
-                    c["quote"].as_str().unwrap_or(""),
-                    c["sequence"].as_u64().unwrap_or(0),
-                    c["messageId"].as_str().unwrap_or("")
-                );
+                let quote = res["comment"]["quote"].as_str().unwrap_or("");
+                print_comment_message_ref(&format!("Commented on \"{quote}\""), &res["comment"]);
             }
             Ok(())
         }
@@ -564,12 +567,7 @@ pub async fn cmd_channel_inline_comment(
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
-                let r = &res["reply"];
-                println!(
-                    "Replied to comment {comment_id} [#{} ({})]",
-                    r["sequence"].as_u64().unwrap_or(0),
-                    r["messageId"].as_str().unwrap_or("")
-                );
+                print_comment_message_ref(&format!("Replied to comment {comment_id}"), &res["reply"]);
             }
             Ok(())
         }
@@ -599,6 +597,36 @@ pub async fn cmd_channel_inline_comment(
             } else {
                 let verb = if reopen { "Reopened" } else { "Resolved" };
                 println!("{verb} inline comment {comment_id}");
+            }
+            Ok(())
+        }
+        ChannelInlineCommentCommand::Crystallize {
+            channel_id,
+            comment_id,
+            delivery,
+        } => {
+            let mut body = serde_json::Map::new();
+            if let Some(target) = delivery.to {
+                body.insert("to".into(), serde_json::Value::String(target));
+            }
+            if let Some(note_text) = delivery.note {
+                body.insert("note".into(), serde_json::Value::String(note_text));
+            }
+            insert_inline_comment_flags(&mut body, delivery.launch, delivery.wait, delivery.final_for);
+            let suffix = format!("/{}/crystallize", urlencoding::encode(&comment_id));
+            let res =
+                send_inline_comment_json(hub_url, token, &channel_id, "POST", &suffix, body)
+                    .await?;
+            if delivery.json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res["mode"].as_str() == Some("self") {
+                println!("Marked inline comment {comment_id} as resolving (self)");
+            } else {
+                let resolver = res["resolver"].as_str().unwrap_or("auto");
+                print_comment_message_ref(
+                    &format!("Initiated crystallization on comment {comment_id} via @{resolver}"),
+                    &res["triggerMessage"],
+                );
             }
             Ok(())
         }

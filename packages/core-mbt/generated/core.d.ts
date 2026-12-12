@@ -441,6 +441,13 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_crystallize_transition(current_status: MoonBit.Int,
+                                               caller_is_agent: MoonBit.Bool,
+                                               mode: MoonBit.Int,
+                                               has_peer_resolver: MoonBit.Bool,
+                                               target_is_auto_or_unaddressed: MoonBit.Bool,
+                                               has_target_channel: MoonBit.Bool): any;
+
 export function comment_thread_visible_window(total_entries: MoonBit.Int,
                                               max_collapsed: MoonBit.Int,
                                               expanded: MoonBit.Bool): any;

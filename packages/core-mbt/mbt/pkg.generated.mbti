@@ -146,6 +146,8 @@ pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> Co
 
 pub fn comment_composer_handoff_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentComposerHandoffDecision
 
+pub fn comment_crystallize_transition(Int32, Bool, Int32, Bool, Bool, Bool) -> CommentCrystallizeDecision
+
 pub fn comment_host_ownership_step(Int32, Int32, Bool, Bool, Int32) -> CommentHostOwnership
 
 pub fn comment_inline_anchor_alignment(Bool, Int32, Int32, Int32, Int32, Int32) -> CommentInlineAnchorAlignment
@@ -738,6 +740,15 @@ pub(all) struct CommentComposerHandoffDecision {
   show_reply_bar : Bool
   enable_server_actions : Bool
   enable_reply_submit : Bool
+}
+
+pub(all) struct CommentCrystallizeDecision {
+  allowed : Bool
+  reject_code : Int32
+  next_status : Int32
+  posts_trigger_message : Bool
+  needs_launch : Bool
+  selects_peer_resolver : Bool
 }
 
 pub(all) struct CommentHostOwnership {
