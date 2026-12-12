@@ -208,3 +208,69 @@ test("Law 7 (Complete Row Lookup): findTimelineJumpRowIndex matches direct id, a
   assert.equal(findTimelineJumpRowIndex(rows, "comment-1", aliases), 1);
   assert.equal(findTimelineJumpRowIndex(rows, "missing", aliases), -1);
 });
+
+test("Law 9 (Hosted Inline Comment Subtarget): resolveTimelineJumpTarget focuses the exact inline comment card inside a tall host block", () => {
+  const commentCardEl = {
+    getBoundingClientRect: () => ({ top: 420, bottom: 500, width: 320, height: 80 }),
+  };
+  const commentSpanEl = {
+    getBoundingClientRect: () => ({ top: 380, bottom: 400, width: 120, height: 20 }),
+  };
+  const rowEl = {
+    id: "message:host-1",
+    querySelector: (selector) => {
+      if (selector === '[data-comment-card-id="comment-root-1"]') return commentCardEl;
+      if (selector === '[data-comment-id="comment-span-only"]') return commentSpanEl;
+      return null;
+    },
+    getBoundingClientRect: () => ({ top: 100, bottom: 1400, width: 600, height: 1300 }),
+  };
+  const container = {
+    contains: (el) => el === rowEl || el === commentCardEl || el === commentSpanEl,
+    querySelector: () => null,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600 }),
+  };
+
+  const prevDocument = globalThis.document;
+  globalThis.document = {
+    getElementById: (id) => (id === "message:host-1" ? rowEl : null),
+  };
+  try {
+    const cardTarget = resolveTimelineJumpTarget(
+      container,
+      { id: "message:host-1", messageId: "host-1" },
+      "comment-reply-9",
+      { kind: "message" },
+      "comment-root-1",
+    );
+    assert.equal(cardTarget.rowEl, rowEl);
+    assert.equal(cardTarget.focusEl, commentCardEl);
+    assert.equal(cardTarget.hasCommentEl, true);
+
+    const spanTarget = resolveTimelineJumpTarget(
+      container,
+      { id: "message:host-1", messageId: "host-1" },
+      "comment-span-only",
+      { kind: "message" },
+      "comment-span-only",
+    );
+    assert.equal(spanTarget.focusEl, commentSpanEl);
+    assert.equal(spanTarget.hasCommentEl, true);
+
+    const fallbackTarget = resolveTimelineJumpTarget(
+      container,
+      { id: "message:host-1", messageId: "host-1" },
+      "comment-unmounted",
+      { kind: "message" },
+      "comment-unmounted",
+    );
+    assert.equal(fallbackTarget.focusEl, rowEl);
+    assert.equal(fallbackTarget.hasCommentEl, undefined);
+  } finally {
+    if (prevDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDocument;
+    }
+  }
+});

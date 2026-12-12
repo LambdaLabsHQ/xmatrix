@@ -11,7 +11,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import {
-  createElement, Fragment, useCallback, useEffect, useMemo, useReducer, useRef,
+  createElement, Fragment, useCallback, useEffect, useMemo, useRef, useSyncExternalStore,
   type Dispatch, type ReactNode, type SetStateAction,
 } from "react";
 import {
@@ -78,6 +78,7 @@ export interface ChannelCatalogClientPage {
  */
 export interface SpaceChannelCatalog {
   spaceId: string | null;
+  subscribe(notify: () => void): () => void;
   page(query: ChannelCatalogQuery): ChannelCatalogClientPage;
   load(query: ChannelCatalogQuery, options?: { append?: boolean; force?: boolean }): Promise<void>;
   resolve(channelIds: string[], routeToken?: string): Promise<ChannelSnapshotCatalogResolveResult>;
@@ -102,12 +103,6 @@ export interface ChannelCatalogPagingModel {
    * sidebar empties until something reloads it.
    */
   roots: ReactNode;
-  /**
-   * Which state of the catalog cache these catalogs read. It moves with every
-   * change of it, and so do the catalogs: a memoized view handed one of them
-   * reads it again.
-   */
-  cacheRevision: number;
 }
 
 /** The most Channels one resolve asks the Hub for. */
@@ -120,6 +115,7 @@ const EMPTY_PAGE: ChannelCatalogClientPage = Object.freeze({
 /** Answers for a Space this shell is not loading: every read empty, every write a no-op. */
 const INERT_SPACE_CATALOG: SpaceChannelCatalog = Object.freeze({
   spaceId: null,
+  subscribe: () => () => {},
   page: () => EMPTY_PAGE,
   load: async () => undefined,
   resolve: async () => ({ protocolVersion: 1 as const, channels: [], pathsByChannelId: {} }),
@@ -257,6 +253,30 @@ export const CONVERSATION_QUERY = { view: "flat", filter: "all" } as const;
 /** An open project's intake (open-project-governance.md §3). */
 export const INTAKE_QUERY = { view: "intake", filter: "all" } as const;
 
+/** Ordering, paging and badge changes belong to the list showing them. */
+export function useCatalogPage(catalog: SpaceChannelCatalog, query: ChannelCatalogQuery) {
+  const read = () => catalog.page(query);
+  return useSyncExternalStore(catalog.subscribe, read, read);
+}
+
+// Startup and onboarding need readiness and size, including an authoritative
+// empty page. Reordering conversations never changes that answer.
+function catalogStatusReader(catalog: SpaceChannelCatalog) {
+  let held: { loaded: boolean; loading: boolean; error: string | null; size: number } | undefined;
+  return () => {
+    const { loaded, loading, error, rows } = catalog.page(CONVERSATION_QUERY);
+    if (held && held.loaded === loaded && held.loading === loading && held.error === error &&
+        held.size === rows.length) return held;
+    held = { loaded, loading, error, size: rows.length };
+    return held;
+  };
+}
+
+export function useConversationCatalogStatus(catalog: SpaceChannelCatalog) {
+  const read = useMemo(() => catalogStatusReader(catalog), [catalog]);
+  return useSyncExternalStore(catalog.subscribe, read, read);
+}
+
 /**
  * Holds one Space's conversation list and counts open. Rendering nothing is the point:
  * it exists so each Space has its own live QueryObserver. Counts land in the
@@ -328,8 +348,6 @@ export function useChannelCatalogPaging(input: {
   const auth = useAuth();
   const userId = auth.user?.id ?? "";
   const client = useQueryClient();
-  // Counts the catalog cache's changes (ChannelCatalogPagingModel.cacheRevision).
-  const [cacheVersion, rerender] = useReducer((value) => value + 1, 0);
   // Identity, not just contents: a new array of the same ids must not remount
   // every Space's root subscription and refetch its whole tree.
   const spaceIdKey = [...spaceIds].join("\u0000");
@@ -338,13 +356,22 @@ export function useChannelCatalogPaging(input: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [spaceIdKey, token, userId],
   );
-  const loadedSpaceIdSet = useMemo(() => new Set(loadedSpaceIds), [loadedSpaceIds]);
   /* A read is good for the authorization it was asked under: this account, on
      this Hub, with this Space loaded. Losing it ends every read asked before,
      for good. The same token and Space coming back are a new authorization,
      and an answer to the old one must not rebuild its list or its read state
      in the new. A token renewed without a gap keeps its reads. */
   const session = xmatrixQueryKeys.all({ userId }).join("\u0000");
+  const readers = useMemo(() => new Map(loadedSpaceIds.map((id) => {
+    const listeners = new Set<() => void>();
+    return [id, {
+      subscribe(notify: () => void) {
+        listeners.add(notify);
+        return () => { listeners.delete(notify); };
+      },
+      publish() { for (const notify of listeners) notify(); },
+    }];
+  })), [loadedSpaceIds]);
   const leasesRef = useRef(NO_CATALOG_LEASES);
   const leases = useMemo(
     () => (leasesRef.current = nextCatalogLeases(leasesRef.current, session, loadedSpaceIds)),
@@ -386,7 +413,7 @@ export function useChannelCatalogPaging(input: {
     if (event.type !== "added" && event.type !== "removed" && event.type !== "updated") return;
     const key = event.query.queryKey;
     if (key[0] !== "xmatrix" || key[3] !== "channels") return;
-    if (typeof key[4] !== "string" || !loadedSpaceIdSet.has(key[4])) return;
+    if (typeof key[4] !== "string" || !readers.has(key[4])) return;
     // Another account's or Hub's cache entry for the same Space is not this reader's.
     if (`${key[0]}\u0000${String(key[1])}\u0000${String(key[2])}` !== session) return;
     // The model below reads the lists and their counts from the cache. A
@@ -408,8 +435,8 @@ export function useChannelCatalogPaging(input: {
         });
       }
     }
-    rerender();
-  }), [client, commitRows, loadedSpaceIdSet, session, userId]);
+    readers.get(key[4])?.publish();
+  }), [client, commitRows, readers, session, userId]);
 
   const queryKey = useCallback((spaceId: string, query: ChannelCatalogQuery) => {
     if (!spaceId || !userId) return null;
@@ -563,7 +590,7 @@ export function useChannelCatalogPaging(input: {
       // An event that names a Space refreshes that one; an unnamed event cannot
       // say which Space moved, so every loaded Space has to re-read.
       const targets = detail?.spaceId
-        ? (loadedSpaceIdSet.has(detail.spaceId) ? [detail.spaceId] : [])
+        ? (readers.has(detail.spaceId) ? [detail.spaceId] : [])
         : loadedSpaceIds;
       for (const spaceId of targets) throttle.push(spaceId, detail);
     };
@@ -572,7 +599,7 @@ export function useChannelCatalogPaging(input: {
       window.removeEventListener("xmatrix:channel-catalog-change", onChange);
       throttle.dispose();
     };
-  }, [loadedSpaceIdSet, loadedSpaceIds, userId]);
+  }, [readers, loadedSpaceIds, userId]);
 
   return useMemo(() => {
     // Live entities, shared by every Space: catalog snapshots select the rows,
@@ -583,25 +610,32 @@ export function useChannelCatalogPaging(input: {
     });
 
     const catalogFor = (spaceId: string): SpaceChannelCatalog => {
-      const counts = client.getQueryData<ChannelSnapshotCatalogPage["counts"]>(
-        xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
-      );
-      const pageCache = new Map<string, ChannelCatalogClientPage>();
+      const countsKey = xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId });
+      // React may read a snapshot before the first subscription and again
+      // after a write. Cache by the actual Query state, never a render counter.
+      const pageCache = new Map<string, {
+        state: ReturnType<QueryClient["getQueryState"]>;
+        counts: ChannelSnapshotCatalogPage["counts"] | undefined;
+        page: ChannelCatalogClientPage;
+      }>();
       return {
         spaceId,
+        subscribe: readers.get(spaceId)!.subscribe,
         page: (query: ChannelCatalogQuery) => {
           const key = queryKey(spaceId, query);
           if (!key) return EMPTY_PAGE;
           const cacheId = JSON.stringify(key);
           const cached = pageCache.get(cacheId);
-          if (cached) return cached;
+          const state = client.getQueryState(key);
+          const counts = client.getQueryData<ChannelSnapshotCatalogPage["counts"]>(countsKey);
+          if (cached && cached.state === state && cached.counts === counts) return cached.page;
           const page = pageFromCache(client, key);
           const result: ChannelCatalogClientPage = {
             ...page,
             counts: counts ?? page.counts,
             rows: page.rows.map(liveRow),
           };
-          pageCache.set(cacheId, result);
+          pageCache.set(cacheId, { state, counts, page: result });
           return result;
         },
         load: (query, options) => load(spaceId, query, options),
@@ -615,7 +649,6 @@ export function useChannelCatalogPaging(input: {
       forSpace: (spaceId: string | null) =>
         (spaceId ? catalogs.get(spaceId) : undefined) ?? INERT_SPACE_CATALOG,
       roots,
-      cacheRevision: cacheVersion,
     };
-  }, [cacheVersion, channels, client, load, loadedSpaceIds, queryKey, resolve, roots, userId]);
+  }, [channels, client, load, loadedSpaceIds, queryKey, readers, resolve, roots, userId]);
 }

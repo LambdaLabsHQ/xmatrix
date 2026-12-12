@@ -732,8 +732,12 @@ export function channelLastMessagePreviewFromEntry(
     : entry.attachments && entry.attachments.length > 0
       ? "Attachment"
       : "";
+  const sequence = typeof entry.sequence === "number" && Number.isSafeInteger(entry.sequence) && entry.sequence > 0
+    ? entry.sequence
+    : undefined;
   return {
     messageId: entry.messageId,
+    ...(sequence !== undefined ? { sequence } : {}),
     from: entry.from,
     bodyPreview,
     sentAt: entry.sentAt,

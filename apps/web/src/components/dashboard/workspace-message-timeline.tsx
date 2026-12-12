@@ -192,6 +192,7 @@ TimelineRowSlot,
 type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { beginTimelineSendRise,isJustSentRow,playSentRowEntrance } from "./timeline-send-rise";
 import {
@@ -238,6 +239,7 @@ export type TimelineJumpOptions = {
 };
 export type TimelineJumpHandle = {
   scrollToMessage: (messageId: string, options?: TimelineJumpOptions) => TimelineJumpOutcome;
+  isTailRow?: (messageId: string) => boolean;
 };
 
 interface TimelineVirtuosoContext {
@@ -338,6 +340,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenPage,
   onJumpToMessage,
   onMessageExposed,
+  openingJumpTarget,
   highlightMessageId,
   threadRootMessage,
   threadRootChannel,
@@ -402,6 +405,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     target?: TimelineJumpTarget,
   ) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
+  openingJumpTarget?: { readonly messageId: string; readonly source: "explicit" | "preview" };
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
   threadRootChannel?: ChannelSnapshot;
@@ -1002,6 +1006,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     liveInstanceById,
     stalledInstanceIds,
     filteredBlockAliases,
+    commentTargetsByBlockId,
     persistedWorkByInstance,
     agentCursorsByBlock,
     commentCursorsByThread,
@@ -1066,6 +1071,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       liveInstanceById,
       stalledInstanceIds,
       filteredBlockAliases: blockAliases,
+      commentTargetsByBlockId,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
       commentCursorsByThread: projection.commentCursorsByThread,
@@ -1121,13 +1127,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     return ids;
   }, [agentCursorsByBlock]);
+  const openingTargetRowIndex = useMemo(
+    () => (openingJumpTarget?.messageId
+      ? findTimelineJumpRowIndex(rows, openingJumpTarget.messageId, filteredBlockAliases)
+      : -1),
+    [filteredBlockAliases, openingJumpTarget?.messageId, rows],
+  );
   const openingAnchor = useMemo(
     () => resolveDocumentOpeningAnchor({
       rows,
       openRedexes,
       activeCursorBlockIds,
+      targetRowIndex: openingTargetRowIndex >= 0 ? openingTargetRowIndex : null,
+      targetSource: openingJumpTarget?.source,
     }),
-    [rows, openRedexes, activeCursorBlockIds],
+    [rows, openRedexes, activeCursorBlockIds, openingTargetRowIndex, openingJumpTarget?.source],
   );
   const redexJumpCursorRef = useRef(0);
   const jumpToNextOpenRedex = useCallback(() => {
@@ -1368,6 +1382,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [timelineScrollRef]);
 
   const wasNearBottomRef = useRef(true);
+  const lastObservedTimelineScrollTopRef = useRef(0);
   const jumpScrollTargetRef = useRef<string | null>(null);
   const jumpStartRef = useRef<{ key: string; wasInView: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -1590,44 +1605,68 @@ export const MessageTimeline = memo(function MessageTimeline({
     const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index < 0) return "unavailable";
     const matchedRow = rows[index]!;
-    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target);
+    const commentThreadId = commentTargetsByBlockId.get(messageId)?.threadId;
+    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target, commentThreadId);
+    let expandingGroup = false;
+    if (matchedRow.autoFold?.collapsed && !expandedAutoFoldIds.has(matchedRow.autoFold.id)) {
+      expandAutoFoldGroup(matchedRow.autoFold.id);
+      expandingGroup = true;
+    }
+    if (matchedRow.connectorCalls?.length && !expandedAutoFoldIds.has(matchedRow.id)) {
+      expandAutoFoldGroup(matchedRow.id);
+      expandingGroup = true;
+    }
+    if (matchedRow.ownedConnectorGroups?.length) {
+      for (const group of matchedRow.ownedConnectorGroups) {
+        const calls = group.connectorCalls ?? [group];
+        if (
+          !expandedAutoFoldIds.has(group.id)
+          && calls.some((call) =>
+            call.messageId === messageId
+            || call.connectorResults?.some((receipt) => receipt.messageId === messageId))
+        ) {
+          expandAutoFoldGroup(group.id);
+          expandingGroup = true;
+        }
+      }
+    }
     const jumpKey = timelineJumpKey(options?.requestId, messageId, target);
     if (jumpStartRef.current?.key !== jumpKey) {
+      // A link takes over from earlier scroll gestures. The jump itself
+      // requests history until its target is loaded.
+      timelineUserGestureRef.current = false;
       jumpScrollTargetRef.current = null;
       const initial = resolveTarget();
       jumpStartRef.current = {
         key: jumpKey,
         wasInView:
-          !isHeadingJump
+          !expandingGroup
+          && !isHeadingJump
           && (target.kind !== "cursor" || initial.hasCursorEl)
+          && (!commentThreadId || Boolean(initial.hasCommentEl))
           && timelineRowIsInFullView(initial.focusEl, container),
       };
-    }
-    if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
-    if (matchedRow.connectorCalls?.length) expandAutoFoldGroup(matchedRow.id);
-    if (matchedRow.ownedConnectorGroups?.length) {
-      for (const group of matchedRow.ownedConnectorGroups) {
-        const calls = group.connectorCalls ?? [group];
-        if (calls.some((call) =>
-          call.messageId === messageId
-          || call.connectorResults?.some((receipt) => receipt.messageId === messageId))) {
-          expandAutoFoldGroup(group.id);
-        }
-      }
     }
     cancelAutoFillPin();
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
     if (opening) {
       const current = resolveTarget();
-      if (!isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
+      if (!expandingGroup && !isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
         jumpStartRef.current = null;
         return "landed";
       }
       jumpAwaitsOpeningRef.current = true;
       return "opening";
     }
+    if (expandingGroup) {
+      return "settling";
+    }
     const holdLanded = (rowEl: HTMLElement | null) => {
+      // The scroll event for this landing can arrive after the jump is
+      // consumed. It must not start a prepend while the virtualizer is
+      // still centering the target by its pre-prepend index.
+      if (container) lastObservedTimelineScrollTopRef.current = container.scrollTop;
       jumpScrollTargetRef.current = null;
       jumpStartRef.current = null;
       if (rowEl?.id) readingAnchor.hold(rowEl.id);
@@ -1651,16 +1690,25 @@ export const MessageTimeline = memo(function MessageTimeline({
     return "settling";
   });
 
+  const isTailRow = useStableCallback((messageId: string): boolean => {
+    if (rows.length === 0) return false;
+    const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
+    if (index !== rows.length - 1) return false;
+    if (commentTargetsByBlockId.has(messageId)) return false;
+    const tail = rows[index]!;
+    if (tail.autoFold?.collapsed || tail.connectorCalls?.length) return false;
+    return true;
+  });
+
   useLayoutEffect(() => {
-    timelineJumpRef.current = { scrollToMessage };
+    timelineJumpRef.current = { scrollToMessage, isTailRow };
     return () => { timelineJumpRef.current = null; };
-  }, [scrollToMessage, timelineJumpRef]);
+  }, [isTailRow, scrollToMessage, timelineJumpRef]);
 
   const olderPrefetchThresholdPx = Math.max(
     2_400,
     Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),
   );
-  const lastObservedTimelineScrollTopRef = useRef(0);
 
   const armPrependSettle = useCallback(() => {
     cancelPrependSettle();
@@ -1691,6 +1739,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const cancelPendingTailPinRef = useRef<(() => void) | null>(null);
   const handleTimelineScrollGesture = useStableCallback(() => {
+    jumpStartRef.current = null;
+    jumpScrollTargetRef.current = null;
     timelineUserGestureRef.current = true;
     postPrependWaitForUpwardGestureRef.current = false;
     cancelAutoFillPin();
@@ -2473,7 +2523,18 @@ export const MessageTimeline = memo(function MessageTimeline({
         && (message.messageId === highlightMessageId
           || message.connectorResults?.some((r) => r.messageId === highlightMessageId)
           || message.problem && message.folded?.some((n) => n.messageId === highlightMessageId)
-          || message.foldedStalledNotices?.some((n) => n.messageId === highlightMessageId)),
+          || message.foldedStalledNotices?.some((n) => n.messageId === highlightMessageId)
+          || message.ownedNornCards?.some((card) => card.messageId === highlightMessageId)
+          || message.ownedGitHubSlips?.some((slip) => (
+            slip.kind === "workflow_run"
+              ? slip.item.messageId === highlightMessageId
+              : slip.items.some((item) => item.messageId === highlightMessageId)
+          ))
+          || message.attachedWorkTraces?.some((trace) => trace.messageId === highlightMessageId)
+          || message.attachedConnectorTraces?.some((trace) =>
+            trace.messageId === highlightMessageId
+            || trace.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId))
+          || Boolean(message.messageId && filteredBlockAliases.get(highlightMessageId) === message.messageId)),
     );
     const hasInsetLine = isWriteTarget;
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
@@ -3070,9 +3131,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       setTailDraftBelowViewport(false);
       return;
     }
-    let frame = 0;
     const update = () => {
-      frame = 0;
+      scheduler.markRan();
       const distanceFromBottom = timelineScrollRoot.scrollHeight - timelineScrollRoot.scrollTop - timelineScrollRoot.clientHeight;
       if (distanceFromBottom <= 120 || isTimelineNearBottom(timelineScrollRoot)) {
         setTailDraftBelowViewport(false);
@@ -3082,17 +3142,16 @@ export const MessageTimeline = memo(function MessageTimeline({
       const tailRect = anchor.getBoundingClientRect();
       setTailDraftBelowViewport(tailRect.top >= rootRect.bottom - 8);
     };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-    update();
-    timelineScrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const resize = new ResizeObserver(schedule);
+    const scheduler = createPostPaintScheduler(update, 64);
+    scheduler.enqueue();
+    timelineScrollRoot.addEventListener("scroll", scheduler.schedule, { passive: true });
+    // ResizeObserver already fires strictly post-layout before paint (0ms cached read).
+    const resize = new ResizeObserver(update);
     resize.observe(timelineScrollRoot);
     resize.observe(anchor);
     return () => {
-      cancelAnimationFrame(frame);
-      timelineScrollRoot.removeEventListener("scroll", schedule);
+      scheduler.cancel();
+      timelineScrollRoot.removeEventListener("scroll", scheduler.schedule);
       resize.disconnect();
     };
   }, [editorAboveReplies, hasDesktopTailDraftFlow, messagesEndRef, opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);
@@ -3470,7 +3529,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onScroll={(event) => {
                   const scrollTop = event.currentTarget.scrollTop;
                   const nearBottom = isTimelineNearBottom(event.currentTarget);
-                  const movedUp = scrollTop < lastObservedTimelineScrollTopRef.current - 1;
+                  const movedUp = !jumpStartRef.current && scrollTop < lastObservedTimelineScrollTopRef.current - 1;
                   lastObservedTimelineScrollTopRef.current = scrollTop;
                   wasNearBottomRef.current = nearBottom;
                   if (!opening && !settling && !nearBottom && movedUp) {

@@ -102,6 +102,8 @@ export type DocumentOpeningAnchor =
 /**
  * Pure declarative document opening anchor: replaces blind chat-room bottom-snapping
  * with attention-driven placement:
+ *   0. Explicit jump target row (e.g. Flow row line-2 preview change, deep link, search jump)
+ *      -> paint directly around that row on frame 1 so the document never flashes the tail first.
  *   1. Open Redex (first viewer-actionable pending card / open comment) above the tail -> focus it directly.
  *   2. Active working Agent cursor on an earlier block -> focus that active block.
  *   3. Otherwise (settled document or active tail item) -> open at the latest document frontier (`LAST`).
@@ -110,12 +112,27 @@ export function resolveDocumentOpeningAnchor(params: {
   readonly rows: readonly TimelineItem[];
   readonly openRedexes: readonly OpenRedexEntry[];
   readonly activeCursorBlockIds?: ReadonlySet<string>;
+  readonly targetRowIndex?: number | null;
+  readonly targetSource?: "explicit" | "preview";
 }): DocumentOpeningAnchor {
-  const { rows, openRedexes, activeCursorBlockIds } = params;
+  const { rows, openRedexes, activeCursorBlockIds, targetRowIndex, targetSource = "explicit" } = params;
   if (rows.length === 0) {
     return { index: "LAST", align: "end", useTailOpening: true };
   }
   const lastIndex = rows.length - 1;
+  const hasValidTarget =
+    typeof targetRowIndex === "number"
+    && Number.isInteger(targetRowIndex)
+    && targetRowIndex >= 0
+    && targetRowIndex <= lastIndex;
+
+  // 0. Explicit jump target (or mid-document Flow row preview target) paints directly at that row on frame 1.
+  if (hasValidTarget && (targetRowIndex < lastIndex || targetSource !== "preview")) {
+    if (targetRowIndex >= lastIndex) {
+      return { index: "LAST", align: "end", useTailOpening: true };
+    }
+    return { index: targetRowIndex, align: "center", useTailOpening: false };
+  }
 
   // 1. Focus first open Redex (unless it is already the tail block, which gets instant tail paint).
   const firstRedex = openRedexes[0];
@@ -124,6 +141,11 @@ export function resolveDocumentOpeningAnchor(params: {
       return { index: "LAST", align: "end", useTailOpening: true };
     }
     return { index: firstRedex.rowIndex, align: "center", useTailOpening: false };
+  }
+
+  // 2. Tail preview target beats stray earlier working cursors so line 2's tail message stays in view.
+  if (hasValidTarget && targetRowIndex >= lastIndex) {
+    return { index: "LAST", align: "end", useTailOpening: true };
   }
 
   // 2. Focus an active working cursor on a non-tail block.

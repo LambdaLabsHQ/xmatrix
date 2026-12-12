@@ -699,16 +699,6 @@ export function channelHasUnreadMention(
   return latestChannelMentionTimestampMs(channel.id, events) > (mentionClearedAt[channel.id] || 0);
 }
 
-export function channelUnreadMentionJumpId(
-  channel: ChannelSnapshot,
-  events: readonly ObservabilityEvent[],
-  mentionClearedAt: Record<string, number>,
-  unreadCount: number,
-): string | undefined {
-  if (!channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount)) return undefined;
-  return channel.attention?.lastMessageId;
-}
-
 export function latestChannelMentionTimestampMs(channelId: string, events: readonly ObservabilityEvent[]): number {
   let latest = 0;
   for (const event of events) {
