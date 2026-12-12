@@ -457,21 +457,13 @@ export const ChannelSidebar = memo(function ChannelSidebar({
      re-renders the rows it concerns instead of the whole list. */
   const selectConversationRow = useStableCallback((channel: ChannelSnapshot) => {
     const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-    const hasUnreadMention = channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount);
-    const target = resolveChannelRowJumpTarget({ channel, hasUnreadMention });
-    onSelect(
-      channel.id,
-      target?.messageId,
-      target ? { sequence: target.sequence, includeUrlHash: target.includeUrlHash } : undefined,
-    );
+    invokeChannelRowSelect(channel, {
+      onSelect,
+      hasUnreadMention: channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount),
+    });
   });
   const selectIntakeRow = useStableCallback((channel: ChannelSnapshot) => {
-    const target = resolveChannelRowJumpTarget({ channel, hasUnreadMention: false });
-    onSelect(
-      channel.id,
-      target?.messageId,
-      target ? { sequence: target.sequence, includeUrlHash: target.includeUrlHash } : undefined,
-    );
+    invokeChannelRowSelect(channel, { onSelect, hasUnreadMention: false });
   });
   const togglePinnedRow = useStableCallback((channel: ChannelSnapshot) => onTogglePinned(channel.id));
   const markDoneRow = useStableCallback((channel: ChannelSnapshot) => onMarkDone(channel.id));
@@ -1083,6 +1075,22 @@ export function SidebarSpaceHeader({
 export { SpaceAvatar, spaceAvatarStyle, spaceDisambiguatorId } from "./workspace-shell-chrome";
 import { SpaceAvatar, spaceDisambiguatorId } from "./workspace-shell-chrome";
 
+function invokeChannelRowSelect(
+  channel: ChannelSnapshot,
+  params: {
+    readonly onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
+    readonly hasUnreadMention: boolean;
+  },
+): void {
+  const target = resolveChannelRowJumpTarget({ channel, hasUnreadMention: params.hasUnreadMention });
+  params.onSelect(
+    channel.id,
+    target?.messageId,
+    target ? { sequence: target.sequence, includeUrlHash: target.includeUrlHash } : undefined,
+  );
+}
+
+/** The conversation holds a mention, reply or broadcast its reader has not dealt with. */
 export { channelWaitsOnReader };
 
 /**
@@ -1865,13 +1873,10 @@ export function MobileChannelChatList({
   const closeChannelActions = useCallback(() => setActionChannelId(null), []);
   const openConversation = useStableCallback((channel: ChannelSnapshot) => {
     const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-    const hasUnreadMention = channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount);
-    const target = resolveChannelRowJumpTarget({ channel, hasUnreadMention });
-    onSelect(
-      channel.id,
-      target?.messageId,
-      target ? { sequence: target.sequence, includeUrlHash: target.includeUrlHash } : undefined,
-    );
+    invokeChannelRowSelect(channel, {
+      onSelect,
+      hasUnreadMention: channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount),
+    });
   });
   const openConversationActions = useCallback((channel: ChannelSnapshot) => setActionChannelId(channel.id), []);
   const channelEventsRef = useRef<ReadonlyMap<string, readonly ObservabilityEvent[]>>(new Map());
