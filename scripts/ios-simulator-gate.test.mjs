@@ -124,6 +124,11 @@ test("iOS targets enforce Swift 6 strict concurrency and ban selector-based Noti
       /addObserver\s*\([\s\S]{0,200}selector\s*:/u,
       `${file} must not use selector-based NotificationCenter.addObserver (use observeOnMainActor / observeThermalAndPowerState)`
     );
+    assert.doesNotMatch(
+      source,
+      /nonisolated\s+func\s+userNotificationCenter[\s\S]{0,240}\)\s*async\b/u,
+      `${file} must implement UNUserNotificationCenterDelegate with synchronous main-thread completion handlers rather than nonisolated async bridges`
+    );
     if (file !== "MobileTabBarView.swift") {
       assert.doesNotMatch(
         source,
