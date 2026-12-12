@@ -860,16 +860,29 @@ test("MV3 lifecycle events wire menus, permissions, tab replacement/removal, nav
   );
   port70.disconnect();
 
-  // panelReady with either original or replacement tab ID releases the replacement tab once and suppresses the 10s fallback.
+  // panelReady with original tab ID after consecutive replacements releases the latest tab once and cancels fallback.
   const port80 = h.connectPort("sidepanel:80");
+  h.advanceTimers(3_000);
   h.events.onTabReplaced.fire(81, 80);
+  h.events.onTabReplaced.fire(82, 81);
   await h.sendRuntime({ type: "panelReady", args: { tabId: 80 } }, h.extSender());
-  h.advanceTimers(10_000);
+  h.advanceTimers(20_000);
   assert.deepEqual(
-    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && (m.tabId === 80 || m.tabId === 81)),
-    [{ tabId: 81, msg: { type: "panel-release" } }],
+    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && [80, 81, 82].includes(m.tabId)),
+    [{ tabId: 82, msg: { type: "panel-release" } }],
   );
   port80.disconnect();
+
+  // Removing a replaced tab before the 10s deadline cancels its fallback release.
+  const port90 = h.connectPort("sidepanel:90");
+  h.events.onTabReplaced.fire(91, 90);
+  h.events.onTabRemoved.fire(91);
+  h.advanceTimers(20_000);
+  assert.deepEqual(
+    h.sentTabMessages.filter((m) => m.msg.type === "panel-release" && [90, 91].includes(m.tabId)),
+    [],
+  );
+  port90.disconnect();
 
   // Closing a tab clears its thread and session keys.
   h.storageSession.data["ask:61"] = { text: "temp" };
