@@ -47,7 +47,7 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
       activeSocket = null;
       activeChannelId = null;
       store.clear();
-      blockStream.clear();
+      blockStream.suspend();
       presence.clear();
       drafts.clear();
       watch.socketDown();
