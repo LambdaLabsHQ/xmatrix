@@ -284,6 +284,20 @@ export interface ChannelBlockAgentStreamCommitReceipt {
 export type ChannelBlockAgentStreamCloseResult = ChannelBlockAgentStreamStepResult &
   ChannelBlockAgentStreamCommitReceipt;
 
+/** Longest a streaming block goes without a full-body keyframe. */
+export const BLOCK_STREAM_KEYFRAME_MS = 1_000;
+/** Most deltas a streaming block sends between full-body keyframes. */
+export const BLOCK_STREAM_KEYFRAME_REVS = 24;
+
+/** Whether the next streaming frame must carry the whole body instead of an append. */
+export function blockStreamKeyframeDue(input: {
+  readonly sinceKeyframeMs: number;
+  readonly revsSinceKeyframe: number;
+}): boolean {
+  return input.sinceKeyframeMs >= BLOCK_STREAM_KEYFRAME_MS
+    || input.revsSinceKeyframe >= BLOCK_STREAM_KEYFRAME_REVS;
+}
+
 interface ActiveAgentBlockStream {
   readonly ownerId: string;
   readonly authorLabel: string;
@@ -291,6 +305,9 @@ interface ActiveAgentBlockStream {
   readonly baseBody: string;
   streamedText: string;
   lastSeq: number;
+  /** Wall-clock ms and `liveRev` of the last full-body frame, for periodic self-healing keyframes. */
+  lastKeyframeAt: number;
+  lastKeyframeLiveRev: number;
   readonly placement?: BlockStreamPlacement;
   readonly from?: MessageSender;
   readonly since: number;
@@ -3155,6 +3172,8 @@ export class ChannelBlockSession {
       baseBody,
       streamedText: initialText,
       lastSeq: 0,
+      lastKeyframeAt: Date.now(),
+      lastKeyframeLiveRev: this.liveRev,
       ...(input.placement ? { placement: input.placement } : {}),
       ...(input.from ? { from: input.from } : {}),
       since,
@@ -3182,7 +3201,19 @@ export class ChannelBlockSession {
     const nextAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, stream.streamedText);
     this.liveRev = blockStreamNextLiveRev(this.liveRev);
     const isPureSuffix = nextAgentBody.startsWith(prevAgentBody) && nextAgentBody.length > prevAgentBody.length;
-    const payload = isPureSuffix
+    // A viewer that missed a frame (socket reconnect, cross-cell hop, backpressure) drops every
+    // later delta as a gap. A periodic full-body keyframe lets it heal within about a second
+    // instead of showing nothing until the stream closes.
+    const now = Date.now();
+    const keyframeDue = isPureSuffix && blockStreamKeyframeDue({
+      sinceKeyframeMs: now - stream.lastKeyframeAt,
+      revsSinceKeyframe: this.liveRev - stream.lastKeyframeLiveRev,
+    });
+    if (!isPureSuffix || keyframeDue) {
+      stream.lastKeyframeAt = now;
+      stream.lastKeyframeLiveRev = this.liveRev;
+    }
+    const payload = isPureSuffix && !keyframeDue
       ? { baseLiveRev: prevLiveRev, append: nextAgentBody.slice(prevAgentBody.length) }
       : { body: nextAgentBody };
     return { ok: true, stateFrame: this.buildStreamingStateFrame(stream, payload) };

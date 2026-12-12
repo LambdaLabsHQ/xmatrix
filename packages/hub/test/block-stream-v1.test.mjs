@@ -796,3 +796,37 @@ test("a preview cannot overtake a pending session refresh or run after unregiste
   assert.deepEqual(beforeRefresh, ["refresh"]);
   assert.deepEqual(seen, ["refresh", "block_stream_open", "unregister"]);
 });
+
+test("streaming deltas carry a periodic full-body keyframe so a viewer that missed frames heals before close", async () => {
+  const { BLOCK_STREAM_KEYFRAME_REVS, blockStreamKeyframeDue } = await import("../src/channel-block-session.ts");
+  assert.equal(blockStreamKeyframeDue({ sinceKeyframeMs: 999, revsSinceKeyframe: 1 }), false);
+  assert.equal(blockStreamKeyframeDue({ sinceKeyframeMs: 1_000, revsSinceKeyframe: 1 }), true);
+  assert.equal(blockStreamKeyframeDue({ sinceKeyframeMs: 0, revsSinceKeyframe: BLOCK_STREAM_KEYFRAME_REVS }), true);
+
+  const h = createStreamSession();
+  h.session.ensureLoadedForCreate();
+  const opened = h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "antigravity:1",
+    mode: "create",
+    initialText: "a",
+    from: { kind: "agent", identityId: "ag-1", label: "antigravity", userId: "u-1", email: "" },
+  });
+  assert.equal(opened.ok, true);
+  let expected = "a";
+  const kinds = [];
+  for (let seq = 1; seq <= BLOCK_STREAM_KEYFRAME_REVS * 2; seq += 1) {
+    expected += "b";
+    const step = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq, append: "b" });
+    assert.equal(step.ok, true);
+    if (typeof step.stateFrame?.body === "string") {
+      kinds.push("full");
+      assert.equal(step.stateFrame.body, expected);
+      assert.equal(step.stateFrame.append, undefined);
+    } else {
+      kinds.push("delta");
+    }
+  }
+  assert.equal(kinds.filter((kind) => kind === "full").length, 2);
+  assert.equal(kinds[BLOCK_STREAM_KEYFRAME_REVS - 1], "full");
+});
