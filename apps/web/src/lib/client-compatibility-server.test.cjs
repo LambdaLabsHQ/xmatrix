@@ -13,18 +13,18 @@ test("the app admission cookie round-trips only a currently compatible app", asy
   const compatibility = await loadModule();
   const identity = {
     component: "app",
-    version: "0.16.160",
+    version: "5.0.2",
     protocolVersion: 2,
     platform: "macos",
   };
   const cookie = compatibility.serializeAppCompatibilityCookie(identity);
   assert.deepEqual(compatibility.parseAppCompatibilityCookie(cookie), identity);
   assert.equal(
-    compatibility.parseAppCompatibilityCookie("app|0.16.159|2|macos"),
+    compatibility.parseAppCompatibilityCookie("app|5.0.1|2|macos"),
     undefined,
   );
   assert.equal(
-    compatibility.parseAppCompatibilityCookie("cli|0.16.160|2|macos"),
+    compatibility.parseAppCompatibilityCookie("cli|5.0.2|2|macos"),
     undefined,
   );
 });

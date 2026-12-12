@@ -17,7 +17,7 @@ test("client versions use strict SemVer precedence", () => {
 
 test("the exact-authority cutover admits only current app, CLI, and daemon clients", () => {
   // The CLI and its daemon start at the published hostname-only producer release.
-  const minimum = { app: ["0.16.160", "0.16.159"], cli: ["0.16.698", "0.16.697"], daemon: ["0.16.698", "0.16.697"] };
+  const minimum = { app: ["5.0.2", "5.0.1"], cli: ["0.16.698", "0.16.697"], daemon: ["0.16.698", "0.16.697"] };
   for (const [component, [floor, below]] of Object.entries(minimum)) {
     assert.equal(compatibility.evaluateClientCompatibility({
       component, version: floor, protocolVersion: 2,
@@ -45,11 +45,11 @@ test("missing, malformed, and unsupported identities fail closed", () => {
 test("browser WebSocket URLs carry the same non-secret compatibility identity", () => {
   const result = new URL(compatibility.withClientCompatibilityQuery(
     "wss://hub.example/ws/humans",
-    { component: "app", version: "0.16.160", protocolVersion: 2, platform: "ios" },
+    { component: "app", version: "5.0.2", protocolVersion: 2, platform: "ios" },
   ));
   assert.equal(result.pathname, "/ws/humans");
   assert.equal(result.searchParams.get("x-xmatrix-client-component"), "app");
-  assert.equal(result.searchParams.get("x-xmatrix-client-version"), "0.16.160");
+  assert.equal(result.searchParams.get("x-xmatrix-client-version"), "5.0.2");
   assert.equal(result.searchParams.get("x-xmatrix-client-protocol"), "2");
   assert.equal(result.searchParams.get("x-xmatrix-client-platform"), "ios");
 });
@@ -58,17 +58,18 @@ test("compatible clients below the recommended .page release receive a non-block
   const oldApp = compatibility.evaluateClientCompatibility({
     component: "app", version: "5.0.1", protocolVersion: 2, platform: "ios",
   });
-  assert.equal(oldApp.compatible, true);
-  assert.equal(oldApp.advisory?.code, "client_update_recommended");
-  assert.equal(oldApp.advisory?.recommendedVersion, "5.0.2");
-  assert.equal(oldApp.advisory?.upgradeUrl, "https://xmatrix.page/download");
+  assert.equal(oldApp.compatible, false);
+  assert.equal(oldApp.reason, "version_too_old");
+  assert.equal(oldApp.minimumVersion, "5.0.2");
 
-  const oldExtension = compatibility.evaluateClientCompatibility({
-    component: "app", version: "5.0.1", protocolVersion: 2, platform: "chrome-extension",
+  const oldCli = compatibility.evaluateClientCompatibility({
+    component: "cli", version: "5.0.1", protocolVersion: 2, platform: "darwin-arm64",
   });
-  assert.equal(oldExtension.compatible, true);
-  assert.equal(oldExtension.advisory?.recommendedVersion, "5.0.2");
-  assert.match(oldExtension.advisory?.message ?? "", /Chrome extension/u);
+  assert.equal(oldCli.compatible, true);
+  assert.equal(oldCli.advisory?.code, "client_update_recommended");
+  assert.equal(oldCli.advisory?.recommendedVersion, "5.0.2");
+  assert.equal(oldCli.advisory?.updateCommand, "xmatrix update");
+  assert.equal(oldCli.advisory?.upgradeUrl, "https://xmatrix.page/download");
 
   const currentApp = compatibility.evaluateClientCompatibility({
     component: "app", version: "5.0.2", protocolVersion: 2, platform: "ios",
