@@ -15,7 +15,10 @@ import { createRealtimeChannels } from "./instance-store";
 import { createPresentedChannelTail } from "./presented-channel-tail";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
-import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
+import {
+  applyChannelOpenBundleToCaches,
+  hydrateMissingWindowLayoutDeps,
+} from "./channel-open-bundle-cache";
 import { ChannelHistoryPreload } from "./channel-history-preload";
 import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -318,21 +321,27 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       return;
     }
     historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
-      const wsLive = relayPushConnectedRef.current && relaySocketRef.current?.readyState === WebSocket.OPEN;
       const page = await fetchChannelHistory(token, channelId, {
         limit: INITIAL_HISTORY_LIMIT,
-        // Never delay HTTP history behind sidecar queries when the live socket
-        // is up: WS `user_focus_channel` streams `channel_open_bundle` right
-        // after `channel_history` asynchronously.
-        includeOpenBundle: !wsLive,
+        // Always include the window's final-state bundle so preloaded opens paint
+        // prose, Memory slices, PageEditCards, and private connector results in one pass.
+        includeOpenBundle: true,
         signal,
       });
       if (page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
       }
-      void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId: authenticatedUserId, token, channelId, messages: page.messages,
-        signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+      const spaceId = page.openBundle?.spaceId
+        ?? channelsRef.current.find((c) => c.id === channelId)?.spaceId
+        ?? routeSpaceIdRef.current;
+      await hydrateMissingWindowLayoutDeps({
+        queryClient,
+        userId: authenticatedUserId,
+        spaceId,
+        channelId,
+        token,
+        messages: page.messages,
+        signal,
       });
       return page;
     });
@@ -412,21 +421,26 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         const isInitialTail = options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
           options.beforeSequence === undefined && options.beforePosition === undefined &&
           options.afterSequence === undefined;
-        const wsLive = relayPushConnectedRef.current && relaySocketRef.current?.readyState === WebSocket.OPEN;
         const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
           ...(isOlderPageQuery && sharedOptions.timeoutMs === undefined
             ? { timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS }
             : {}),
-          ...(isInitialTail ? { includeOpenBundle: !wsLive } : {}),
+          ...((isInitialTail || isPositionOlderQuery) ? { includeOpenBundle: true } : {}),
           signal,
         });
         if (page.openBundle && authenticatedUserId) {
           applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
         }
-        void prefetchChannelPrivateConnectorResults(queryClient, {
-          userId: authenticatedUserId, token: accessToken, channelId, messages: page.messages,
-          signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+        const spaceId = page.openBundle?.spaceId ?? channelSnapshot?.spaceId ?? routeSpaceIdRef.current;
+        await hydrateMissingWindowLayoutDeps({
+          queryClient,
+          userId: authenticatedUserId,
+          spaceId,
+          channelId,
+          token: accessToken,
+          messages: page.messages,
+          signal,
         });
         return page;
       },
@@ -1869,6 +1883,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         limit: OLDER_HISTORY_LIMIT,
         beforePosition: cursor.beforePosition,
         ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
+        includeOpenBundle: true,
         timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
         signal,
       }),

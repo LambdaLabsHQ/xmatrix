@@ -91,6 +91,8 @@ export { canonicalJsonStringify } from "./relay-v2/canonical-json.js";
 
 export type {
   ChannelOpenBundle,
+  ChannelOpenBundlePageSummary,
+  ChannelOpenBundlePrivateConnectorResult,
   HumanChannelOpenBundleMessage,
   HumanClientMessage,
   HumanChannelCatalogChangedMessage,

@@ -1250,6 +1250,26 @@ export function quota_retry_evaluate_readiness(quota_open: MoonBit.Bool,
 export function quota_retry_decide_choice(state: MoonBit.Int,
                                           action: MoonBit.Int): any;
 
+export function channel_block_reveal_policy(already_revealed: MoonBit.Bool,
+                                            layout_deps_ready: MoonBit.Bool,
+                                            dep_failed_or_timed_out: MoonBit.Bool,
+                                            is_collapsed_detail: MoonBit.Bool,
+                                            revealed_block_version: MoonBit.Int,
+                                            incoming_block_version: MoonBit.Int,
+                                            revealed_stream_progress: MoonBit.Int,
+                                            incoming_stream_progress: MoonBit.Int,
+                                            is_manual_retry: MoonBit.Bool): any;
+
+export function timeline_top_spacer_anchor_step_x10(viewport_height_x10: MoonBit.Int,
+                                                    content_height_before_x10: MoonBit.Int,
+                                                    top_spacer_before_x10: MoonBit.Int,
+                                                    scroll_top_before_x10: MoonBit.Int,
+                                                    anchor_doc_top_before_x10: MoonBit.Int,
+                                                    prepended_height_x10: MoonBit.Int,
+                                                    has_older_after: MoonBit.Bool,
+                                                    already_revealed: MoonBit.Bool,
+                                                    user_driving_scroll: MoonBit.Bool): any;
+
 export function retry_response_should_retry(ok: MoonBit.Bool,
                                             defers_retry: MoonBit.Bool,
                                             attempt: MoonBit.Int,

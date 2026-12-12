@@ -1,6 +1,6 @@
 "use client";
 
-import { liveInsertScopeEditAction } from "@xmatrix/core-mbt";
+import { liveInsertScopeEditAction, timelineTopSpacerAnchorStep } from "@xmatrix/core-mbt";
 import {
   memo,
   startTransition,
@@ -60,13 +60,15 @@ import {
   type DocumentInlinePlacement,
 } from "./document-block-controls";
 import {
-hasNonEmptyDocumentSelection
+  clearPointerDownEditIntent,
+  hasNonEmptyDocumentSelection,
 } from "./live-block-dom-helpers";
 import { useChannelBlockYjsPool } from "./use-channel-block-yjs-pool";
 import {
+  preloadLiveBlockEditor,
   type LiveBlockCaretTarget,
   type LiveBlockCommitMeta,
-type LiveBlockCrdtSessionConfig
+  type LiveBlockCrdtSessionConfig,
 } from "./lazy-live-block-editor";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import type { PageCursorAwarenessUser,PageCursorRenderOptions } from "../pages/page-cursor-dom";
@@ -192,6 +194,7 @@ collectVisibleRowScopes,
 computeExposedHighWater,
 estimateTimelineRowHeight,
 expandInvocationScope,
+expandPageEditsScope,
 groupBySourceMessageId,
 hasNonTailRowStructureChange,
 heldScope,
@@ -280,7 +283,6 @@ const OPENING_SCREEN_ROWS_SPARE = 2;
 const TIMELINE_ARRIVAL_FRESH_MS = 1_500;
 const openingScreenRows = new Map<string, number>();
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
-const NO_IDS: readonly string[] = [];
 const NO_REJECTIONS: readonly SerializedAgentInvocationRejection[] = [];
 const NO_CONTINUATIONS: readonly SerializedAgentContinuation[] = [];
 const NO_STOPS: readonly SerializedAgentStop[] = [];
@@ -480,9 +482,25 @@ export const MessageTimeline = memo(function MessageTimeline({
   ]);
   const agentLaunchQuery = useChannelAgentLaunches(channel, token, timeline, effectiveInvocationIds, currentUserIdentityId);
   const [visibleAgentScope, setVisibleAgentScope] = useState<{ channelId: string; ids: string[] } | null>(null);
-  const pageEditsByMessage = useMessagePageEdits(
-    channel?.id ?? null, token, visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids ?? NO_IDS : NO_IDS,
-  );
+  const visibleAgentIds = visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids : undefined;
+  const expandedAgentScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
+  const effectiveAgentScopeIds = useMemo(() => {
+    const prev = expandedAgentScopeRef.current.channelId === channel?.id
+      ? expandedAgentScopeRef.current.ids
+      : undefined;
+    const next = expandPageEditsScope(timeline, visibleAgentIds, prev);
+    if (prev && prev.length === next.length && prev.every((id, i) => id === next[i])) {
+      return prev;
+    }
+    expandedAgentScopeRef.current = { channelId: channel?.id, ids: next };
+    return next;
+  }, [channel?.id, timeline, visibleAgentIds]);
+  const pageEditsByMessage = useMessagePageEdits(channel?.id ?? null, token, effectiveAgentScopeIds);
+  useEffect(() => {
+    if (isJoined && channel?.id && !inPageMargin) {
+      void preloadLiveBlockEditor();
+    }
+  }, [channel?.id, inPageMargin, isJoined]);
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
   const timelineById = useMemo(
@@ -768,13 +786,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   const prependSettlingRef = useRef(false);
   const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
   const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
-  const autoFillBottomPinRef = useRef(false);
-  const autoFillPinFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
+  const [underfilledTopSpacer, setUnderfilledTopSpacer] = useState<{ channelId?: string; px: number }>({ px: 0 });
+  const topSpacerTrackerRef = useRef<{
+    channelId?: string;
+    px: number;
+    initialPx: number;
+    revealed: boolean;
+    initialContentHeight: number;
+    anchorRowId?: string;
+    initialHeightAboveAnchor: number | null;
+  }>({ px: 0, initialPx: 0, revealed: false, initialContentHeight: 0, initialHeightAboveAnchor: null });
+  const underfilledTopSpacerPx = underfilledTopSpacer.channelId === channel?.id ? underfilledTopSpacer.px : 0;
   const cancelAutoFillPin = useCallback(() => {
-    autoFillBottomPinRef.current = false;
-    cancelAnimationFrame(autoFillPinFramesRef.current.f1);
-    cancelAnimationFrame(autoFillPinFramesRef.current.f2);
-    autoFillPinFramesRef.current = { f1: 0, f2: 0 };
+    // Kept as a no-op hook: autoFill now prepends strictly via top-spacer + readingAnchor conservation.
   }, []);
   const cancelPrependSettle = useCallback(() => {
     cancelAnimationFrame(prependSettleFramesRef.current.f1);
@@ -1293,6 +1317,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelPrependSettle();
     cancelAutoFillPin();
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
+    topSpacerTrackerRef.current = {
+      channelId: channel?.id,
+      px: 0,
+      initialPx: 0,
+      revealed: false,
+      initialContentHeight: 0,
+      anchorRowId: undefined,
+      initialHeightAboveAnchor: null,
+    };
+    setUnderfilledTopSpacer({ channelId: channel?.id, px: 0 });
+    clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
     jumpStartRef.current = null;
@@ -1307,8 +1342,135 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, readingAnchor]);
 
   useLayoutEffect(() => {
-    readingAnchor.setReadingMode(!opening && !settling && !wasNearBottomRef.current);
-  }, [opening, readingAnchor, settling]);
+    // Position-anchor constraint applies from the very first readable frame (even near bottom),
+    // never leaving an open gap where above-viewport insertions push currently read lines down.
+    readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
+  }, [opening, readingAnchor, rows.length, settling]);
+
+  // Z3-proved Frame-0 under-filled top-spacer conservation (`timelineTopSpacerAnchorStep`):
+  // When `hasOlderMessages` is true and the initial batch folds shorter than the viewport,
+  // place the tail at its final bottom position via top reserve space; subsequent older
+  // shards shrink the spacer from above without pushing already-read lines down — retaining
+  // any remaining spacer even if `hasOlderMessages` flips `true -> false` during this reading session.
+  const reconcileUnderfilledTopSpacer = useStableCallback(() => {
+    if (!timelineScrollRoot || rows.length === 0 || inPageMargin) return;
+    const viewportHeightPx = timelineScrollRoot.clientHeight;
+    if (viewportHeightPx <= 0) return;
+    const tracker = topSpacerTrackerRef.current;
+    if (tracker.channelId !== channel?.id) {
+      topSpacerTrackerRef.current = {
+        channelId: channel?.id,
+        px: 0,
+        initialPx: 0,
+        revealed: false,
+        initialContentHeight: 0,
+        anchorRowId: undefined,
+        initialHeightAboveAnchor: null,
+      };
+    }
+    const current = topSpacerTrackerRef.current;
+    const rootRect = timelineScrollRoot.getBoundingClientRect();
+    const spacerEl = timelineScrollRoot.querySelector<HTMLElement>('[data-testid="timeline-underfilled-top-spacer"]');
+    const renderedSpacerPx = spacerEl?.getBoundingClientRect().height ?? 0;
+
+    if (!current.revealed) {
+      let rawContentHeightPx: number;
+      if (opening) {
+        if (openingMeasure?.listKey !== timelineListKey) return;
+        let rowsSum = 0;
+        for (const h of openingMeasure.rowHeights.values()) rowsSum += h;
+        rawContentHeightPx = Math.max(0, openingMeasure.headerHeight - renderedSpacerPx + rowsSum + openingMeasure.footerHeight);
+      } else {
+        rawContentHeightPx = Math.max(0, timelineScrollRoot.scrollHeight - renderedSpacerPx);
+      }
+      const plan = timelineTopSpacerAnchorStep({
+        viewportHeightPx,
+        contentHeightBeforePx: rawContentHeightPx,
+        topSpacerBeforePx: 0,
+        scrollTopBeforePx: timelineScrollRoot.scrollTop,
+        anchorDocTopBeforePx: 0,
+        prependedHeightPx: 0,
+        hasOlderAfter: hasOlderMessages,
+        alreadyRevealed: false,
+        userDrivingScroll: timelineUserGestureRef.current,
+      });
+      const anchorDomId = rows[0] ? messageAnchorId(rows[0]) : undefined;
+      const anchorEl = anchorDomId ? document.getElementById(anchorDomId) : null;
+      const initialHeightAboveAnchor = anchorEl
+        ? Math.max(0, (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx)
+        : null;
+      topSpacerTrackerRef.current = {
+        channelId: channel?.id,
+        px: plan.topSpacerAfterPx,
+        initialPx: plan.topSpacerAfterPx,
+        revealed: true,
+        initialContentHeight: rawContentHeightPx,
+        anchorRowId: anchorDomId,
+        initialHeightAboveAnchor,
+      };
+      if (plan.topSpacerAfterPx > 0) {
+        setUnderfilledTopSpacer((prev) => (
+          prev.channelId === channel?.id && prev.px === plan.topSpacerAfterPx
+            ? prev
+            : { channelId: channel?.id, px: plan.topSpacerAfterPx }
+        ));
+      }
+      return;
+    }
+
+    if (current.initialPx <= 0 || !current.anchorRowId) return;
+    const anchorEl = document.getElementById(current.anchorRowId);
+    if (!anchorEl || !timelineScrollRoot.contains(anchorEl)) return;
+    const heightAboveAnchorNow = Math.max(
+      0,
+      (anchorEl.getBoundingClientRect().top - rootRect.top + timelineScrollRoot.scrollTop) - renderedSpacerPx,
+    );
+    if (current.initialHeightAboveAnchor === null) {
+      current.initialHeightAboveAnchor = heightAboveAnchorNow;
+      return;
+    }
+    const totalPrependedSinceReveal = Math.max(0, heightAboveAnchorNow - current.initialHeightAboveAnchor);
+    const plan = timelineTopSpacerAnchorStep({
+      viewportHeightPx,
+      contentHeightBeforePx: current.initialContentHeight,
+      topSpacerBeforePx: current.initialPx,
+      scrollTopBeforePx: 0,
+      anchorDocTopBeforePx: current.initialHeightAboveAnchor + current.initialPx,
+      prependedHeightPx: totalPrependedSinceReveal,
+      hasOlderAfter: hasOlderMessages,
+      alreadyRevealed: true,
+      userDrivingScroll: timelineUserGestureRef.current,
+    });
+    const nextSpacerPx = plan.topSpacerAfterPx;
+    if (Math.abs(nextSpacerPx - current.px) < 0.5 && Math.abs(renderedSpacerPx - nextSpacerPx) < 0.5) return;
+    current.px = nextSpacerPx;
+    if (spacerEl) {
+      spacerEl.style.height = `${nextSpacerPx}px`;
+    }
+    if (!timelineUserGestureRef.current && Math.abs(timelineScrollRoot.scrollTop - plan.scrollTopAfterPx) >= 0.5) {
+      timelineScrollRoot.scrollTop = plan.scrollTopAfterPx;
+    }
+    setUnderfilledTopSpacer((prev) => (
+      prev.channelId === channel?.id && prev.px === nextSpacerPx
+        ? prev
+        : { channelId: channel?.id, px: nextSpacerPx }
+    ));
+  });
+
+  useLayoutEffect(() => {
+    reconcileUnderfilledTopSpacer();
+  }, [channel?.id, hasOlderMessages, inPageMargin, opening, openingMeasure, reconcileUnderfilledTopSpacer, rows, settling, timelineListKey, timelineScrollRoot]);
+
+  useEffect(() => {
+    if (!timelineScrollRoot || underfilledTopSpacerPx <= 0 || inPageMargin) return;
+    const listEl = timelineScrollRoot.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]');
+    const resize = new ResizeObserver(() => {
+      reconcileUnderfilledTopSpacer();
+    });
+    if (listEl) resize.observe(listEl);
+    resize.observe(timelineScrollRoot);
+    return () => resize.disconnect();
+  }, [inPageMargin, reconcileUnderfilledTopSpacer, timelineScrollRoot, underfilledTopSpacerPx]);
 
   // When the bottom dock appears or changes height (e.g. a Pending approval bar
   // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
@@ -1449,7 +1611,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       requestOlderHistoryIfEligible();
     }
   });
-  const handleTimelineScrollStart = useStableCallback(() => { if (settling) handleOpeningSettled(); });
+  const handleTimelineScrollStart = useStableCallback(() => {
+    clearPointerDownEditIntent(timelineScrollRef.current?.ownerDocument);
+    if (settling) handleOpeningSettled();
+  });
   const handleTimelineKeyDown = useStableCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home") {
       handleTimelineScrollGesture();
@@ -1470,11 +1635,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const nonTailStructureChanged = hasNonTailRowStructureChange(
     previousTimelineRef.current, channel?.id, rows,
   );
-  const autoFillBottomPin =
-    !opening &&
-    autoFillBottomPinRef.current &&
-    !timelineUserGestureRef.current &&
-    wasNearBottomRef.current;
   useEffect(() => {
     if (!SCROLLING_MOVES_NO_ROWS || !hasOlderMessages || !olderLoading || opening || !channel?.id || !timelineScrollRoot) {
       setIosOlderSkeletonChannelId(null);
@@ -1497,10 +1657,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     (timelineScrollRoot && timelineScrollRoot.scrollHeight >= timelineScrollRoot.clientHeight),
   );
   const showOlderSkeleton = Boolean(
+    underfilledTopSpacerPx <= 0 &&
     hasOlderMessages &&
     olderLoading &&
     !opening &&
-    !autoFillBottomPin &&
     canCompensateOlderSkeleton &&
     (!SCROLLING_MOVES_NO_ROWS || iosOlderSkeletonChannelId === channel?.id),
   );
@@ -1508,15 +1668,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     previousOlderSkeletonRef.current.channelId === channel?.id &&
     previousOlderSkeletonRef.current.visible !== showOlderSkeleton;
   const willPrependAnchor =
-    !autoFillBottomPin &&
-    (prependedCount > 0 || (nonTailStructureChanged && !opening && (!wasNearBottomRef.current || timelineUserGestureRef.current)));
+    prependedCount > 0 || (nonTailStructureChanged && !opening);
   const unmountingOlderSkeletonHeightPx =
     olderSkeletonChanged && !showOlderSkeleton
       ? (olderSkeletonHostRef.current?.getBoundingClientRect().height ?? 0)
       : 0;
   if (willPrependAnchor) {
     readingAnchor.snapshot(rows);
-  } else if (olderSkeletonChanged && !opening && !autoFillBottomPin) {
+  } else if (olderSkeletonChanged && !opening) {
     readingAnchor.snapshotHeaderShift(showOlderSkeleton);
   }
   const handleOlderSkeletonLayoutCommit = useStableCallback((visible: boolean) => {
@@ -1535,7 +1694,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       channelId: channel?.id,
       visible: showOlderSkeleton,
     };
-    const isPrependCommit = prependedCount > 0 || (nonTailStructureChanged && !opening);
     if (prependedCount > 0) {
       // Hold near-top pagination until Virtuoso's 2-frame prepend `scrollBy` +
       // `recalcInProgress` settle completes so pre-shift `scrollTop` cannot chain
@@ -1543,22 +1701,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       // `setTimelineFirstItemIndex` re-render below never cancels the settle guard.
       postPrependWaitForUpwardGestureRef.current = true;
       armPrependSettle();
-    }
-    if (autoFillBottomPin && isPrependCommit) {
-      cancelAutoFillPin();
-      readingAnchor.release();
-      const pinBottom = () => {
-        if (timelineUserGestureRef.current || !timelineScrollRoot) return;
-        timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
-        scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
-      };
-      pinBottom();
-      autoFillPinFramesRef.current.f1 = requestAnimationFrame(() => {
-        pinBottom();
-        autoFillPinFramesRef.current.f2 = requestAnimationFrame(pinBottom);
-      });
-      if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
-      return;
     }
     if (willPrependAnchor) {
       readingAnchor.apply(rows, {
@@ -1585,10 +1727,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [
     armPrependSettle,
-    autoFillBottomPin,
-    cancelAutoFillPin,
     channel?.id,
-    messagesEndRef,
     nextTimelineFirstItemIndex,
     nonTailStructureChanged,
     opening,
@@ -1597,15 +1736,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     rows,
     showOlderSkeleton,
     timelineFirstItemIndex,
-    timelineScrollRoot,
     unmountingOlderSkeletonHeightPx,
     willPrependAnchor,
   ]);
 
   const hasTimelineRows = timeline.length > 0;
   // When an initial 10-message tail folds/filters down to fewer lines than the
-  // viewport while older history exists, automatically fill the viewport using
-  // the pre-warmed older page while keeping the newest messages anchored at the bottom.
+  // viewport while older history exists, automatically fill upward from the
+  // pre-warmed adjacent shard. Position is preserved strictly via top-spacer
+  // reduction + readingAnchor compensation (never forced cross-frame pinBottom).
   useEffect(() => {
     if (
       !hasOlderMessages ||
@@ -1636,9 +1775,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           !wasNearBottomRef.current ||
           autoFillStateRef.current.count >= 2
         ) return;
-        if (timelineScrollRoot.scrollHeight <= timelineScrollRoot.clientHeight + 120) {
+        const effectiveContentHeight = Math.max(0, timelineScrollRoot.scrollHeight - topSpacerTrackerRef.current.px);
+        if (effectiveContentHeight <= timelineScrollRoot.clientHeight + 120) {
           autoFillStateRef.current.count += 1;
-          autoFillBottomPinRef.current = true;
           stableOnNearTop();
         }
       });
@@ -1849,6 +1988,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   ]);
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
+      {underfilledTopSpacerPx > 0 && (
+        <div
+          data-testid="timeline-underfilled-top-spacer"
+          aria-hidden="true"
+          style={{ height: underfilledTopSpacerPx }}
+        />
+      )}
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className={cn(!leadingSuppressedTail && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
       {error && (
@@ -1894,7 +2040,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         onLayoutCommit={handleOlderSkeletonLayoutCommit}
       />
     </div>
-  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
+  ), [underfilledTopSpacerPx, mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -3203,7 +3349,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     timelineUserGestureRef.current = true;
                     cancelAutoFillPin();
                   }
-                  readingAnchor.setReadingMode(!opening && !settling && !nearBottom);
+                  readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
                   const postPrependTopThresholdPx = Math.round((event.currentTarget.clientHeight || 800) * 0.5);
                   const blockedByPostPrepend = postPrependWaitForUpwardGestureRef.current && (prependSettlingRef.current || scrollTop > 200);
@@ -3214,7 +3360,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
                 className={cn(
-                  "app-message-timeline min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]",
+                  "app-message-timeline min-h-0 flex-1 overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable]",
                   draftChannelMode && "cursor-text",
                   hasWorkDock && "app-message-timeline-work-dock-offset",
                   compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",

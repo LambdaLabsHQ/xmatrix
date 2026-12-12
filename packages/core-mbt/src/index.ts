@@ -4427,3 +4427,107 @@ export function desktopUpdaterEventStep(i: {
     notifyUser: raw.notify_user,
   };
 }
+
+// --- Spatial-Region Final-State Rendering & Frame-0 Anchor Conservation ---
+
+export interface TopSpacerAnchorPlan {
+  readonly topSpacerAfterPx: number;
+  readonly scrollTopAfterPx: number;
+  readonly anchorViewportYBeforePx: number;
+  readonly anchorViewportYAfterPx: number;
+  readonly spacerRetained: boolean;
+}
+
+export function timelineTopSpacerAnchorStep(i: {
+  readonly viewportHeightPx: number;
+  readonly contentHeightBeforePx: number;
+  readonly topSpacerBeforePx: number;
+  readonly scrollTopBeforePx: number;
+  readonly anchorDocTopBeforePx: number;
+  readonly prependedHeightPx: number;
+  readonly hasOlderAfter: boolean;
+  readonly alreadyRevealed: boolean;
+  readonly userDrivingScroll: boolean;
+}): TopSpacerAnchorPlan {
+  const viewportX10 = Math.max(10, Math.round(i.viewportHeightPx * 10));
+  const contentBeforeX10 = Math.max(0, Math.round(i.contentHeightBeforePx * 10));
+  const topSpacerBeforeX10 = Math.max(0, Math.round(i.topSpacerBeforePx * 10));
+  const scrollTopBeforeX10 = Math.max(0, Math.round(i.scrollTopBeforePx * 10));
+  const anchorDocTopBeforeX10 = Math.max(0, Math.round(i.anchorDocTopBeforePx * 10));
+  const prependedX10 = Math.max(0, Math.round(i.prependedHeightPx * 10));
+  const raw = mbt.timeline_top_spacer_anchor_step_x10(
+    viewportX10,
+    contentBeforeX10,
+    topSpacerBeforeX10,
+    scrollTopBeforeX10,
+    anchorDocTopBeforeX10,
+    prependedX10,
+    i.hasOlderAfter,
+    i.alreadyRevealed,
+    i.userDrivingScroll,
+  ) as {
+    top_spacer_after_x10: number;
+    scroll_top_after_x10: number;
+    anchor_viewport_y_before_x10: number;
+    anchor_viewport_y_after_x10: number;
+    spacer_retained: boolean;
+  };
+  return {
+    topSpacerAfterPx: raw.top_spacer_after_x10 / 10,
+    scrollTopAfterPx: raw.scroll_top_after_x10 / 10,
+    anchorViewportYBeforePx: raw.anchor_viewport_y_before_x10 / 10,
+    anchorViewportYAfterPx: raw.anchor_viewport_y_after_x10 / 10,
+    spacerRetained: raw.spacer_retained,
+  };
+}
+
+export type BlockRevealAction = "hold_for_deps" | "reveal_final" | "reveal_failed" | "keep_frozen";
+
+const BLOCK_REVEAL_ACTIONS: readonly BlockRevealAction[] = [
+  "hold_for_deps",
+  "reveal_final",
+  "reveal_failed",
+  "keep_frozen",
+];
+
+export interface BlockRevealDecision {
+  readonly action: BlockRevealAction;
+  readonly allowLayoutMutation: boolean;
+  readonly isRealBlockWrite: boolean;
+  readonly nextRevealed: boolean;
+}
+
+export function channelBlockRevealPolicy(i: {
+  readonly alreadyRevealed: boolean;
+  readonly layoutDepsReady: boolean;
+  readonly depFailedOrTimedOut: boolean;
+  readonly isCollapsedDetail: boolean;
+  readonly revealedBlockVersion: number;
+  readonly incomingBlockVersion: number;
+  readonly revealedStreamProgress: number;
+  readonly incomingStreamProgress: number;
+  readonly isManualRetry: boolean;
+}): BlockRevealDecision {
+  const raw = mbt.channel_block_reveal_policy(
+    i.alreadyRevealed,
+    i.layoutDepsReady,
+    i.depFailedOrTimedOut,
+    i.isCollapsedDetail,
+    Math.max(0, Math.trunc(i.revealedBlockVersion)),
+    Math.max(0, Math.trunc(i.incomingBlockVersion)),
+    Math.max(0, Math.trunc(i.revealedStreamProgress)),
+    Math.max(0, Math.trunc(i.incomingStreamProgress)),
+    i.isManualRetry,
+  ) as {
+    action: number;
+    allow_layout_mutation: boolean;
+    is_real_block_write: boolean;
+    next_revealed: boolean;
+  };
+  return {
+    action: BLOCK_REVEAL_ACTIONS[raw.action] ?? "keep_frozen",
+    allowLayoutMutation: raw.allow_layout_mutation,
+    isRealBlockWrite: raw.is_real_block_write,
+    nextRevealed: raw.next_revealed,
+  };
+}

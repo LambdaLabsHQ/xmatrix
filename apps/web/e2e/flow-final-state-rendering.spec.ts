@@ -1,0 +1,618 @@
+import { test, expect, type Page } from "./fixtures";
+import { fixtureRule, fixtureRequests, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
+import {
+  E2E_CHANNEL,
+  E2E_DESKTOP_CONTEXT,
+  E2E_MOBILE_CONTEXT,
+  E2E_NOW,
+  E2E_SPACE,
+  E2E_USER_SENDER,
+  conversationOpened,
+  fixtureJson,
+  installWorkspaceStubs,
+  routeHumanSocket,
+} from "./workspace-fixtures";
+
+const pageId = "22222222-2222-2222-2222-222222222222";
+const chipPageId = "33333333-3333-3333-3333-333333333333";
+const section = "section";
+
+const record = {
+  pageId,
+  spaceId: E2E_SPACE.id,
+  parentPageId: null,
+  title: "Memory",
+  revision: 1,
+  headRevision: 1,
+  body: [
+    "# Memory",
+    "## Section",
+    "First memory paragraph.",
+    "Second memory paragraph.",
+    "Third memory paragraph.",
+    "Fourth memory paragraph.",
+  ].join("\n\n"),
+  canEdit: true,
+  updatedAt: E2E_NOW,
+  createdAt: E2E_NOW,
+};
+
+const message = (id: string, n: number, body: string) => ({
+  channelId: E2E_CHANNEL.id,
+  messageId: id,
+  sequence: n,
+  entityVersion: 1,
+  from: E2E_USER_SENDER,
+  sentAt: new Date(Date.parse(E2E_NOW) + n * 1000).toISOString(),
+  body,
+});
+
+const messages = [
+  message("sample", 1, `Upper mark. \`page:${pageId}#${section}\` and \`page:${chipPageId}\`\n\nLower mark.`),
+  {
+    ...message("writing", 2, "Old draft."),
+    from: {
+      kind: "agent",
+      identityId: "agent:codex",
+      label: "codex",
+      instanceId: "ins-codex",
+      channelInstanceId: "1",
+      instanceLabel: "codex:1",
+      userId: "e2e-user",
+      email: "",
+    },
+  },
+  message("person", 3, "Old human text."),
+];
+
+type Mark = { x: number; y: number };
+type Sample = { row: number; upper: Mark; lower: Mark; gap: number; visible: boolean; loaded: boolean };
+type Recorder = Window & { flowSamples: (Sample | null)[] };
+
+async function observe(page: Page) {
+  await page.addInitScript(() => {
+    const frames = ((window as unknown as Recorder).flowSamples = [] as (Sample | null)[]);
+    function capture(): Sample | null {
+      const root = document.getElementById("message:sample");
+      const bounds = root?.closest(".app-message-timeline")?.getBoundingClientRect();
+      if (!root || !bounds || getComputedStyle(root).visibility === "hidden") return null;
+      const mark = (text: string) => {
+        const tree = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n = tree.nextNode(); n; n = tree.nextNode()) {
+          const at = (n.textContent ?? "").indexOf(text);
+          if (at < 0) continue;
+          const range = document.createRange();
+          range.setStart(n, at);
+          range.setEnd(n, at + 1);
+          const r = range.getBoundingClientRect();
+          if (r.height > 0) return { x: r.left, y: r.top };
+        }
+        return null;
+      };
+      const upper = mark("Upper mark.");
+      const lower = mark("Lower mark.");
+      if (!upper || !lower) return null;
+      return {
+        row: root.getBoundingClientRect().top,
+        upper,
+        lower,
+        gap: lower.y - upper.y,
+        visible: upper.y >= bounds.top && lower.y < bounds.bottom,
+        loaded: root.textContent?.includes("First memory paragraph.") ?? false,
+      };
+    }
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      const frame = capture();
+      if (frames.length < 3000 && (frames.length || frame?.visible)) frames.push(frame);
+    };
+    const tick = () => {
+      channel.port2.postMessage(null);
+      if (frames.length < 3000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function waitForStableFrames(page: Page, frameCount = 5) {
+  await page.evaluate(async (n) => {
+    await document.fonts.ready;
+    let remaining = n;
+    while (remaining > 0) {
+      remaining -= 1;
+      await new Promise(requestAnimationFrame);
+    }
+  }, frameCount);
+}
+
+async function readSampleTopAndSpacer(page: Page) {
+  return page.evaluate(() => {
+    const root = document.getElementById("message:sample");
+    if (!root) return null;
+    return {
+      y: root.getBoundingClientRect().top,
+      spacer: document.querySelector('[data-testid="timeline-underfilled-top-spacer"]')?.getBoundingClientRect().height ?? 0,
+    };
+  });
+}
+
+async function setupBundledChannel(
+  page: Page,
+  opts: {
+    readonly items: readonly ReturnType<typeof message>[];
+    readonly totalCount: number;
+    readonly hasMore: boolean;
+    readonly includeMemoryDoc?: boolean;
+    readonly agentMessageIds?: readonly string[];
+    readonly deferOpenBundle?: boolean;
+  },
+) {
+  const socket = await routeHumanSocket(page);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [
+      { ...E2E_CHANNEL, messageCount: opts.totalCount, lastMessageSequence: opts.totalCount, updatedAt: E2E_NOW },
+    ],
+  });
+  const openPayload = {
+    history: { messages: opts.items, hasMore: opts.hasMore, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+    openBundle: {
+      channelId: E2E_CHANNEL.id,
+      spaceId: E2E_SPACE.id,
+      evaluationTraces: [],
+      memoryCursorTrail: [],
+      linkedPages: [],
+      pageSummaries: {
+        ...(opts.includeMemoryDoc ? { [pageId]: { pageId, title: record.title, headRevision: 1, sections: { [section]: "Section" } } } : {}),
+        [chipPageId]: { pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
+      },
+      ...(opts.includeMemoryDoc ? { pageDocuments: { [pageId]: record } } : {}),
+      agentLaunches: { sourceMessageIds: opts.items.map((m) => m.messageId), page: { launches: [], hasMore: false } },
+      pageEdits: { spaceId: E2E_SPACE.id, messageIds: [...(opts.agentMessageIds ?? [])], edits: [] },
+    },
+  };
+  await fixtureRule(page, {
+    id: "open-bundle",
+    method: "POST",
+    pattern: "**/api/xmatrix/channels/open",
+    responder: opts.deferOpenBundle ? { kind: "deferred", json: openPayload } : { kind: "static", json: openPayload },
+  });
+  return socket;
+}
+
+async function openBundledMemoryFlow(
+  page: Page,
+  items: readonly ReturnType<typeof message>[],
+  agentMessageIds?: readonly string[],
+) {
+  const socket = await setupBundledChannel(page, {
+    items,
+    totalCount: items.length,
+    hasMore: false,
+    includeMemoryDoc: true,
+    agentMessageIds,
+  });
+  await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+    pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+  });
+  await fixtureJson(page, "save-memory", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`, {
+    revision: 2,
+    headRevision: 2,
+  }, { method: "PUT" });
+  const sampleItem = items.find((m) => m.messageId === "sample") ?? items[0]!;
+  await fixtureJson(page, "save-flow", "**/api/xmatrix/channels/channel-general/messages/sample", {
+    message: { ...sampleItem, entityVersion: 2 },
+  }, { method: "PATCH" });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await conversationOpened(page);
+  const block = page.locator('[id="message:sample"]');
+  await expect(block.getByTestId("memory-live-window").first()).toContainText("Third memory paragraph.");
+  await waitForStableFrames(page);
+  return { socket, block };
+}
+
+const VIEWPORT_TARGETS = [
+  { device: "desktop", context: E2E_DESKTOP_CONTEXT },
+  { device: "mobile", context: E2E_MOBILE_CONTEXT },
+] as const;
+
+for (const { device, context } of VIEWPORT_TARGETS) {
+  test.describe(`final-state region rendering (${device})`, () => {
+    test.use(context);
+
+    test("bundled /channels/open deferred at batch entry reveals Memory slice and chip summary on Frame 0 with <=1px drift and zero full-body fetch for plain chip", async ({ page }) => {
+      await observe(page);
+      await setupBundledChannel(page, {
+        items: messages,
+        totalCount: messages.length,
+        hasMore: false,
+        includeMemoryDoc: true,
+        agentMessageIds: ["writing"],
+        deferOpenBundle: true,
+      });
+      await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+        pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+      });
+      await fixtureRule(page, {
+        id: "chip-full-read",
+        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+        responder: { kind: "static", json: { page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 } } },
+      });
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      await expect.poll(async () => (await fixtureRequests(page, "open-bundle")).length).toBeGreaterThan(0);
+      await waitForStableFrames(page);
+      // Before releasing the batched open response, zero partial prose frames may paint.
+      expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length)).toBe(0);
+      await releaseFixture(page, "open-bundle");
+
+      await conversationOpened(page);
+      const block = page.locator('[id="message:sample"]');
+      await expect(block).toContainText("First memory paragraph.");
+      await expect(block).toContainText("Linked Spec");
+      await waitForStableFrames(page);
+
+      // Plain chip rendered from lightweight summary without fetching full page body.
+      expect((await fixtureRequests(page, "chip-full-read")).length).toBe(0);
+
+      const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
+      expect(frames.length).toBeGreaterThan(2);
+      const missing = frames.filter((f) => !f || !f.visible).length;
+      expect(missing).toBe(0);
+      const initial = frames[0]!;
+      expect(frames.every((f) => f!.loaded)).toBe(true);
+      expect(Math.max(...frames.map((f) => Math.abs(f!.gap - initial.gap)))).toBeLessThanOrEqual(1);
+      for (const point of ["upper", "lower"] as const) {
+        for (const axis of ["x", "y"] as const) {
+          const maxError = Math.max(...frames.map((f) => Math.abs(f![point][axis] - initial[point][axis])));
+          expect(maxError, `${point}.${axis}`).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+
+    for (const writer of ["none", "AI", "human", "click", ...(device === "mobile" ? ["touch"] : [])] as const) {
+      for (const mode of ["early", "late"] as const) {
+        test(`fallback history hydration (${mode} Memory / ${writer}) reveals final layout once and locks click/touch caret`, async ({ page }) => {
+          await observe(page);
+          const socket = await routeHumanSocket(page);
+          await installWorkspaceStubs(page, {
+            spaces: [E2E_SPACE],
+            channels: [
+              { ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: E2E_NOW },
+            ],
+          });
+          await fixtureJson(page, "reading-history", "**/api/xmatrix/channels/channel-general/history**", {
+            messages,
+            hasMore: false,
+          });
+          await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+            pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+          });
+          await fixtureRule(page, {
+            id: "memory",
+            pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
+            responder: mode === "early" ? { kind: "static", json: { page: record } } : { kind: "deferred", json: { page: record } },
+          });
+          await fixtureRule(page, {
+            id: "chip-page",
+            pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+            responder: { kind: "static", json: { page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 } } },
+          });
+          await fixtureJson(page, "save-memory", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`, {
+            revision: 2,
+            headRevision: 2,
+          }, { method: "PUT" });
+          await fixtureJson(page, "save-flow", "**/api/xmatrix/channels/channel-general/messages/sample", {
+            message: { ...messages[0], entityVersion: 2 },
+          }, { method: "PATCH" });
+
+          await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+          await expect.poll(async () => (await fixtureRequests(page, "memory")).length).toBeGreaterThan(0);
+
+          if (mode === "late") {
+            // While layout-affecting Memory slice is still pending, do not paint half-baked prose!
+            await waitForStableFrames(page);
+            const preReleaseFrames = await page.evaluate(() => (window as unknown as Recorder).flowSamples.length);
+            expect(preReleaseFrames).toBe(0);
+            await releaseFixture(page, "memory");
+          }
+
+          const block = page.locator('[id="message:sample"]');
+          await expect(block.getByTestId("memory-live-window").first()).toContainText("First memory paragraph.");
+          await conversationOpened(page);
+          await waitForStableFrames(page);
+          await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+
+          if (writer === "AI") {
+            socket.send({
+              type: "channel_block_state",
+              blockId: "writing",
+              channelId: E2E_CHANNEL.id,
+              entityVersion: 1,
+              liveRev: 1,
+              status: "streaming",
+              body: "Live AI draft.",
+            });
+            await expect(page.locator('[id="message:writing"]')).toContainText("Live AI draft.");
+            await waitForStableFrames(page);
+          } else if (writer === "human") {
+            socket.send({
+              type: "channel_message_updated",
+              channelId: E2E_CHANNEL.id,
+              message: {
+                ...messages[2],
+                entityVersion: 2,
+                body: "New human text.",
+                editedAt: new Date(Date.parse(E2E_NOW) + 9000).toISOString(),
+              },
+            });
+            await expect(page.locator('[id="message:person"]')).toContainText("New human text.");
+            await waitForStableFrames(page);
+          }
+
+          if (writer === "click" || writer === "touch") {
+            const point = await block.evaluate((root) => {
+              const tree = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+              for (let node = tree.nextNode(); node; node = tree.nextNode()) {
+                const offset = node.textContent?.indexOf("Lower mark.") ?? -1;
+                if (offset === -1) continue;
+                const range = document.createRange();
+                range.setStart(node, offset + 6);
+                range.setEnd(node, offset + 7);
+                const box = range.getBoundingClientRect();
+                return { x: box.x + box.width * 0.2, y: box.y + box.height * 0.5 };
+              }
+              throw new Error("Missing target word");
+            });
+            if (writer === "touch") {
+              const touch = await page.context().newCDPSession(page);
+              await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+              await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+              await touch.detach();
+            } else {
+              await page.mouse.move(point.x, point.y);
+              await page.mouse.down();
+              await page.mouse.up();
+            }
+            await waitForStableFrames(page);
+            const live = block.locator('[data-live-block-editor="edit"]');
+            await expect(live.first()).toBeVisible();
+            await page.keyboard.insertText("X");
+            await waitForStableFrames(page);
+            const caret = await page.evaluate(() => {
+              const node = window.getSelection()?.anchorNode;
+              const el = node instanceof Element ? node : node?.parentElement;
+              return {
+                paragraph: el?.closest("p")?.textContent,
+                insideMemory: Boolean(el?.closest('[data-testid="memory-live-window"]')),
+                editor: Boolean(el?.closest('[data-live-block-editor="edit"]')),
+              };
+            });
+            await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+            await waitForStableFrames(page);
+            const pageWrites = await fixtureRequestBodies(page, "save-memory");
+            expect(pageWrites, "Editing Flow text must never submit a Memory write").toEqual([]);
+            expect(caret).toEqual({ paragraph: "Lower Xmark.", insideMemory: false, editor: true });
+            return;
+          }
+
+          const frames = await page.evaluate(() => (window as unknown as Recorder).flowSamples);
+          const missing = frames.filter((f) => !f || !f.visible).length;
+          expect(missing).toBe(0);
+          expect(frames.length).toBeGreaterThan(2);
+          const initial = frames[0]!;
+          expect(frames.every((f) => f!.loaded)).toBe(true);
+          expect(Math.max(...frames.map((f) => Math.abs(f!.gap - initial.gap)))).toBeLessThanOrEqual(1);
+          for (const point of ["upper", "lower"] as const) {
+            for (const axis of ["x", "y"] as const) {
+              const maxError = Math.max(...frames.map((f) => Math.abs(f![point][axis] - initial[point][axis])));
+              expect(maxError, `${point}.${axis}`).toBeLessThanOrEqual(1);
+            }
+          }
+        });
+      }
+    }
+
+    test("off-screen slow older region never blocks current viewport; under-filled hasOlder true -> false retains spacer with <=1px drift", async ({ page }) => {
+      await observe(page);
+      await routeHumanSocket(page);
+      await installWorkspaceStubs(page, {
+        spaces: [E2E_SPACE],
+        channels: [
+          { ...E2E_CHANNEL, messageCount: 15, lastMessageSequence: 15, updatedAt: E2E_NOW },
+        ],
+      });
+      const withPos = (id: string, n: number, body: string) => ({
+        ...message(id, n, body),
+        position: String(n).padStart(6, "0"),
+      });
+      const tailMessages = [
+        withPos("sample", 14, `Upper mark. \`page:${chipPageId}\`\n\nLower mark.`),
+        withPos("tail-end", 15, "Final short message."),
+      ];
+      const olderMessages = [
+        withPos("older-1", 11, "Earlier context line one."),
+        withPos("older-2", 12, "Earlier context line two."),
+        withPos("older-3", 13, "Earlier context line three."),
+      ];
+      await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+        pages: [{ ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3, body: undefined, accessMode: "open", position: "V" }],
+      });
+      await fixtureJson(page, "chip-page", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`, {
+        page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
+      });
+      await fixtureJson(page, "initial-tail", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: tailMessages,
+        hasMore: true,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+      });
+      await fixtureRule(page, {
+        id: "older-shard",
+        pattern: /\/api\/xmatrix\/channels\/channel-general\/history\?.*beforePosition=/u,
+        responder: {
+          kind: "deferred",
+          json: { messages: olderMessages, hasMore: false, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
+        },
+      });
+
+      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+      // Even while the older off-screen shard is held indefinitely, current viewport reveals immediately.
+      await conversationOpened(page);
+      const block = page.locator('[id="message:sample"]');
+      await expect(block).toContainText("Linked Spec");
+      await expect.poll(async () => (await fixtureRequests(page, "older-shard")).length).toBeGreaterThan(0);
+      await waitForStableFrames(page);
+
+      const beforePos = await readSampleTopAndSpacer(page);
+      expect(beforePos).not.toBeNull();
+      expect(beforePos!.spacer).toBeGreaterThan(0);
+
+      // Now release the final older shard (hasMore flips true -> false while still under-filled).
+      await releaseFixture(page, "older-shard");
+      await expect(page.locator('[id="message:older-1"]')).toBeVisible();
+      await waitForStableFrames(page);
+
+      const afterPos = await readSampleTopAndSpacer(page);
+      expect(afterPos).not.toBeNull();
+      // Already-read text must stay within <= 1px across prepend + hasOlder true -> false!
+      expect(
+        Math.abs(afterPos!.y - beforePos!.y),
+        `before=${JSON.stringify(beforePos)} after=${JSON.stringify(afterPos)}`,
+      ).toBeLessThanOrEqual(1);
+    });
+
+    if (device === "mobile") {
+      test("mid-press touch shift moving Memory under finger cancels edit instead of hijacking Memory document", async ({ page }) => {
+        const { block } = await openBundledMemoryFlow(page, messages, ["writing"]);
+
+        // Locate "Lower mark." (Flow prose) and "Third memory paragraph." (embedded Memory window).
+        const points = await block.evaluate((root) => {
+          const findTextCenter = (needle: string) => {
+            const tree = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            for (let node = tree.nextNode(); node; node = tree.nextNode()) {
+              const at = node.textContent?.indexOf(needle) ?? -1;
+              if (at < 0) continue;
+              const range = document.createRange();
+              range.setStart(node, at);
+              range.setEnd(node, at + 1);
+              const box = range.getBoundingClientRect();
+              if (box.height > 0) return { x: box.x + box.width * 0.5, y: box.y + box.height * 0.5 };
+            }
+            return null;
+          };
+          return {
+            flow: findTextCenter("Lower mark."),
+            memory: findTextCenter("Third memory paragraph."),
+          };
+        });
+        expect(points.flow).not.toBeNull();
+        expect(points.memory).not.toBeNull();
+
+        // Dispatch pointerdown on Flow prose, then click on Memory (simulating layout sliding Memory under the finger).
+        await block.evaluate((root) => {
+          const lowerP = Array.from(root.querySelectorAll("p")).find((p) => p.textContent?.includes("Lower mark."));
+          const memP = Array.from(root.querySelectorAll('[data-testid="memory-live-window"] p')).find((p) =>
+            p.textContent?.includes("Third memory paragraph."),
+          );
+          if (!lowerP || !memP) throw new Error("Missing target paragraphs");
+          const lowerRect = lowerP.getBoundingClientRect();
+          lowerP.dispatchEvent(new PointerEvent("pointerdown", {
+            bubbles: true,
+            button: 0,
+            isPrimary: true,
+            clientX: lowerRect.left + 10,
+            clientY: lowerRect.top + 8,
+          }));
+          // Even if the release click hits the Memory paragraph at the exact same viewport coords:
+          memP.dispatchEvent(new MouseEvent("click", {
+            bubbles: true,
+            clientX: lowerRect.left + 10,
+            clientY: lowerRect.top + 8,
+          }));
+        });
+        await waitForStableFrames(page);
+        await page.keyboard.insertText("X");
+        await waitForStableFrames(page);
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await waitForStableFrames(page);
+
+        const memEditors = await block.locator('[data-testid="memory-live-window"] [data-live-block-editor="edit"]').count();
+        expect(memEditors).toBe(0);
+        const pageWrites = await fixtureRequestBodies(page, "save-memory");
+        expect(pageWrites, "Cross-document hijack into Memory must be blocked").toEqual([]);
+      });
+
+      test("real collaborative update arriving between touchStart and touchEnd never hijacks Memory", async ({ page }) => {
+        const collaborativeMessages = [
+          message("above-block", 1, "Short header."),
+          message("sample", 2, `Upper mark. \`page:${pageId}#${section}\`\n\nLower mark.`),
+          message("person", 3, "Tail note."),
+        ];
+        const { socket, block } = await openBundledMemoryFlow(page, collaborativeMessages);
+        await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+
+        const point = await block.evaluate((root) => {
+          const tree = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = tree.nextNode(); node; node = tree.nextNode()) {
+            const offset = node.textContent?.indexOf("Lower mark.") ?? -1;
+            if (offset === -1) continue;
+            const range = document.createRange();
+            range.setStart(node, offset + 6);
+            range.setEnd(node, offset + 7);
+            const box = range.getBoundingClientRect();
+            return { x: box.x + box.width * 0.2, y: box.y + box.height * 0.5 };
+          }
+          throw new Error("Missing Lower mark.");
+        });
+
+        const touch = await page.context().newCDPSession(page);
+        await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+        // Real collaborative update expands the message above while finger is down, shifting layout downward!
+        socket.send({
+          type: "channel_message_updated",
+          channelId: E2E_CHANNEL.id,
+          message: {
+            ...collaborativeMessages[0],
+            entityVersion: 2,
+            body: [
+              "Expanded paragraph one from a live collaborator.",
+              "Expanded paragraph two pushing the lower block down.",
+              "Expanded paragraph three so the Memory card slides under the finger.",
+            ].join("\n\n"),
+            editedAt: new Date(Date.parse(E2E_NOW) + 12_000).toISOString(),
+          },
+        });
+        await expect(page.locator('[id="message:above-block"]')).toContainText("Expanded paragraph three");
+        await waitForStableFrames(page, 2);
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await touch.detach();
+        await waitForStableFrames(page);
+
+        await page.keyboard.insertText("X");
+        await waitForStableFrames(page);
+        const state = await page.evaluate(() => {
+          const node = window.getSelection()?.anchorNode;
+          const el = node instanceof Element ? node : node?.parentElement;
+          return {
+            paragraph: el?.closest("p")?.textContent ?? null,
+            insideMemory: Boolean(el?.closest('[data-testid="memory-live-window"]')),
+            editorOpen: Boolean(document.querySelector('[data-live-block-editor="edit"]')),
+          };
+        });
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await waitForStableFrames(page);
+
+        // Must never open or save into Memory; either edits exact Flow target or cancels cleanly.
+        const memEditorCount = await block.locator('[data-testid="memory-live-window"] [data-live-block-editor="edit"]').count();
+        expect(memEditorCount).toBe(0);
+        await expect(block.getByTestId("memory-live-window").first()).not.toContainText("ThirdX");
+        if (state.editorOpen) {
+          expect(state.insideMemory).toBe(false);
+          expect(state.paragraph).toBe("Lower Xmark.");
+        }
+        const pageWrites = await fixtureRequestBodies(page, "save-memory");
+        expect(pageWrites, "Live collaborative shift during touch must never write to Memory").toEqual([]);
+      });
+    }
+  });
+}

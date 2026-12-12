@@ -7,15 +7,17 @@
  * opens it. The header's page bookmarks are the same chip, listed under the
  * channel; this is it mid-sentence.
  */
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, FileText, Hash, Lock } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { pageReferenceSummaryQueryKey } from "./channel-open-bundle-cache";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 import {
   messageReferenceSpans,
   pageBlocks,
+  type ChannelOpenBundlePageSummary,
   type ChannelReferenceSpan,
   type MessageReferenceSpan,
   type NornRequestView,
@@ -395,56 +397,90 @@ export function sanitizePageChipTitle(raw: string | undefined): string {
 export const PageReferenceChip = memo(function PageReferenceChip({ span }: { span: PageReferenceSpan }) {
   const scope = useContext(PageReferenceContext);
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const paneActive = useAnimationActivity();
   const documentSessionPool = useDocumentSessionPool();
+  const [previewRequested, setPreviewRequested] = useState(false);
   const identity = { userId: user?.id ?? "anonymous" };
-  const enabled = Boolean(scope?.spaceId && scope.token && user?.id);
+  const spaceId = scope?.spaceId ?? "";
+  const summary = spaceId && user?.id
+    ? queryClient.getQueryData<ChannelOpenBundlePageSummary>(
+        pageReferenceSummaryQueryKey(user.id, spaceId, span.pageId),
+      )
+    : undefined;
+  const pageDocumentKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, span.pageId]);
+  const hasCachedDocument = Boolean(spaceId && queryClient.getQueryData<PageDocument>(pageDocumentKey));
+  // Layout only requires title + section heading + revision. When a lightweight summary
+  // was hydrated by the spatial region bundle, defer fetching full page prose until the
+  // reader hovers/focuses the chip preview or opens the page.
+  const enabled = Boolean(
+    scope?.spaceId
+    && scope.token
+    && user?.id
+    && (!summary || previewRequested || hasCachedDocument),
+  );
   const page = useQuery({
-    queryKey: xmatrixQueryKeys.domain(identity, "page-document", [scope?.spaceId ?? "", span.pageId]),
+    queryKey: pageDocumentKey,
     enabled,
     staleTime: 15_000,
-    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
+    refetchInterval: paneActive && enabled ? () => refetchUnlessHumanPush(30_000) : false,
     retry: false,
     queryFn: ({ signal }) =>
       pageApi.read(scope!.spaceId, span.pageId, scope!.token, undefined, signal).then((result) => result.page),
   });
-  const title = sanitizePageChipTitle(page.data?.title);
+  const title = sanitizePageChipTitle(page.data?.title ?? summary?.title);
   const section = useMemo(() => {
     if (!span.blockId) return null;
-    const block = page.data ? pageBlocks(page.data.body).find((candidate) => candidate.id === span.blockId) : undefined;
-    return { title: block?.title.trim() || "Section", body: block && page.data
-      ? page.data.body.slice(block.start, block.end).split("\n").slice(1).join(" ").replace(/\s+/gu, " ").trim()
-      : "" };
-  }, [page.data, span.blockId]);
+    if (page.data) {
+      const block = pageBlocks(page.data.body).find((candidate) => candidate.id === span.blockId);
+      return {
+        title: block?.title.trim() || summary?.sections?.[span.blockId] || "Section",
+        body: block
+          ? page.data.body.slice(block.start, block.end).split("\n").slice(1).join(" ").replace(/\s+/gu, " ").trim()
+          : "",
+      };
+    }
+    return {
+      title: summary?.sections?.[span.blockId] || "Section",
+      body: "",
+    };
+  }, [page.data, span.blockId, summary?.sections]);
   const preview = section ? section.body : page.data ? pageStatusLine(page.data, "") : "";
   const revisionLabel = span.revision != null
     ? `r${span.revision}`
-    : page.data ? `r${page.data.headRevision}` : null;
+    : page.data
+      ? `r${page.data.headRevision}`
+      : summary
+        ? `r${summary.headRevision}`
+        : null;
   const heading = section ? `${title} › ${section.title}` : title;
   const label = revisionLabel ? `${heading} · ${revisionLabel}` : heading;
+  const labelLoading = !page.data && !summary && page.isLoading;
 
   if (!scope) return <UnavailableReference kind="page" />;
 
   return (
     <ReferenceChip
       icon={<FileText aria-hidden="true" />}
-      label={page.isLoading ? "…" : label}
+      label={labelLoading ? "…" : label}
       title={heading}
       badge={revisionLabel}
       preview={page.isError
         ? "This page could not be loaded."
-        : preview ? <InlineRowPreview text={preview} /> : (page.isLoading
+        : preview ? <InlineRowPreview text={preview} /> : (page.isLoading || (!page.data && Boolean(summary))
           ? <ContentSkeleton label="Loading page" lines={3} />
           : "Open this page")}
       ariaLabel={`Open page ${heading}`}
       testId="page-reference"
       data={{ "data-page-id": span.pageId, "data-block-id": span.blockId ?? undefined }}
       onWarm={(immediate) => {
+        if (!previewRequested) setPreviewRequested(true);
         preloadPageChunks();
         documentSessionPool?.prewarmDocument(span.pageId, immediate ? { immediate: true } : undefined);
         documentSessionPool?.pool.warmParsedDoc(page.data?.body);
       }}
       onOpen={() => {
+        if (!previewRequested) setPreviewRequested(true);
         preloadPageChunks();
         documentSessionPool?.prewarmDocument(span.pageId, { immediate: true });
         documentSessionPool?.pool.warmParsedDoc(page.data?.body);

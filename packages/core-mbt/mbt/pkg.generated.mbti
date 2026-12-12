@@ -88,6 +88,8 @@ pub fn channel_about_watermark_staleness(Bool, Bool, Int32, Int32, Bool, Int32, 
 
 pub fn channel_about_write_supersedes(Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Bool
 
+pub fn channel_block_reveal_policy(Bool, Bool, Bool, Bool, Int32, Int32, Int32, Int32, Bool) -> BlockRevealDecision
+
 pub fn channel_doc_clamp_char_span(Int32, Int32, Int32) -> ChannelDocCharSpan
 
 pub fn channel_doc_local_offset(Int32, Int32, Int32) -> Int32
@@ -612,6 +614,8 @@ pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
 
+pub fn timeline_top_spacer_anchor_step_x10(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool) -> TopSpacerAnchorPlan
+
 pub fn tombstone_mutation_gate(Bool, Bool, Bool, Bool, Bool) -> TombstoneMutationGate
 
 pub fn trim_horizontal_ws_bounds(FixedArray[Int32]) -> SpanBounds
@@ -662,6 +666,13 @@ pub(all) struct BirthplaceSyncPlan {
   rewrite_mode : Int32
   notify_agents : Bool
   run_post_commit : Bool
+}
+
+pub(all) struct BlockRevealDecision {
+  action : Int32
+  allow_layout_mutation : Bool
+  is_real_block_write : Bool
+  next_revealed : Bool
 }
 
 pub(all) struct ChannelAboutNameDecision {
@@ -1084,6 +1095,14 @@ pub struct TokenScanStep {
 pub(all) struct TombstoneMutationGate {
   verdict : Int32
   record_block_revision : Bool
+}
+
+pub(all) struct TopSpacerAnchorPlan {
+  top_spacer_after_x10 : Int32
+  scroll_top_after_x10 : Int32
+  anchor_viewport_y_before_x10 : Int32
+  anchor_viewport_y_after_x10 : Int32
+  spacer_retained : Bool
 }
 
 pub struct TrailingBadgeMatch {
