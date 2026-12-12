@@ -1,0 +1,3 @@
+- **Primary workspace on `xmatrix.page`.** Serves the production workspace App, login, and live Flows directly on `https://xmatrix.page` instead of redirecting back to `xmatrix.sh`.
+- **Dedicated authentication domain.** Routes browser and native sign-in flows through `https://auth.xmatrix.page` with `.xmatrix.page` session cookies.
+- **Seamless `xmatrix.sh` transition.** Keeps `https://xmatrix.sh` mounted so install scripts (`/install.sh`, `/install.ps1`) and `/api/*` endpoints continue serving directly while workspace and login URLs redirect cleanly to `xmatrix.page`.
