@@ -382,3 +382,65 @@ test("register keeps user-authored payload fields immutable on re-registration w
   assert.equal(stillBound.body, "User authored original text");
   assert.deepEqual(stillBound.metadata, { route: "enriched", extra: "kept" });
 });
+
+test("draftMutable entries update body while typing, seal immutable on commit, and flush on early tab close", async () => {
+  const delivered = [];
+  const { outbox } = makeTestOutbox({
+    deliver: async (entry) => {
+      delivered.push({ id: entry.clientMessageId, body: entry.body });
+      return {};
+    },
+  });
+
+  await outbox.register({
+    clientMessageId: "cm-draft-1",
+    userId: "u1",
+    tabId: 40,
+    source: "inline",
+    channelId: "ch-40",
+    spaceId: "sp-1",
+    body: "> Quote\n\n— [Doc](https://example.test)\n\n第一句",
+    draftMutable: true,
+  });
+  await outbox.register({
+    clientMessageId: "cm-draft-1",
+    userId: "u1",
+    tabId: 40,
+    source: "inline",
+    channelId: "ch-40",
+    spaceId: "sp-1",
+    body: "> Quote\n\n— [Doc](https://example.test)\n\n第一句补充",
+    draftMutable: true,
+  });
+  let [entry] = await outbox.list();
+  assert.equal(entry.body, "> Quote\n\n— [Doc](https://example.test)\n\n第一句补充");
+  assert.equal(entry.draftMutable, true);
+
+  // Sealing (without draftMutable) locks the final committed body against further mutation.
+  await outbox.register({
+    clientMessageId: "cm-draft-1",
+    userId: "u1",
+    tabId: 40,
+    source: "inline",
+    channelId: "ch-40",
+    spaceId: "sp-1",
+    body: "> Quote\n\n— [Doc](https://example.test)\n\n最终提交",
+  });
+  await outbox.register({
+    clientMessageId: "cm-draft-1",
+    userId: "u1",
+    tabId: 40,
+    source: "inline",
+    channelId: "ch-40",
+    spaceId: "sp-1",
+    body: "Should not overwrite after seal",
+    draftMutable: true,
+  });
+  [entry] = await outbox.list();
+  assert.equal(entry.body, "> Quote\n\n— [Doc](https://example.test)\n\n最终提交");
+  assert.equal(entry.draftMutable, undefined);
+
+  // Closing the tab flushes the entry immediately via SW outbox.
+  await outbox.flushForTab(40, { tabRemoved: true });
+  assert.deepEqual(delivered, [{ id: "cm-draft-1", body: "> Quote\n\n— [Doc](https://example.test)\n\n最终提交" }]);
+});
