@@ -616,6 +616,49 @@ pub(crate) async fn probed_item(preset: &AgentPreset) -> Option<serde_json::Valu
     serde_json::to_value(probe(preset, &HarnessPolicy::load()).await).ok()
 }
 
+/// Cursor's `cursor-agent update` exits 1 when the machine is not signed in
+/// (`[unauthenticated] Error`) or on older builds whose self-updater endpoint
+/// fails silently. Falling back to Cursor's official installer recipe upgrades
+/// the binary in place without requiring sign-in.
+fn should_fallback_update_to_install(
+    preset_id: &str,
+    outcome: &HarnessActionResult,
+    has_install_recipe: bool,
+) -> bool {
+    preset_id == "cursor"
+        && has_install_recipe
+        && outcome.status == HarnessActionStatus::Failed
+        && outcome.exit_code.is_some()
+}
+
+async fn run_update_with_fallback(
+    preset: &AgentPreset,
+    management: &HarnessManagement,
+    recipe: &HarnessCommand,
+) -> HarnessActionResult {
+    let outcome = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
+    let install_recipe = management.install.current();
+    if should_fallback_update_to_install(&preset.id, &outcome, install_recipe.is_some())
+        && let Some(install_recipe) = install_recipe
+    {
+        let fallback =
+            run_recipe(&preset.id, HarnessAction::Update, install_recipe, ACTION_TIMEOUT).await;
+        let mut verified = verify_launcher(preset, install_recipe, fallback).await;
+        if verified.status != HarnessActionStatus::Succeeded {
+            let mut combined = outcome.output_tail.unwrap_or_default();
+            if let Some(fallback_tail) = verified.output_tail.take() {
+                if !combined.is_empty() {
+                    combined.push_str("\n[installer fallback]\n");
+                }
+                combined.push_str(&fallback_tail);
+            }
+            verified = with_tail(verified, &combined);
+        }
+        return verified;
+    }
+    verify_launcher(preset, recipe, outcome).await
+}
+
 /// The shared executor: unknown presets and missing platform recipes are
 /// `unsupported`; every completed action re-probes its preset.
 pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessActionResult {
@@ -690,9 +733,12 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         result(preset_id, action, HarnessActionStatus::Unsupported)
     } else if let Some(_lock) = try_lock_preset(&preset.id) {
         match (action, recipe) {
-            (HarnessAction::Install | HarnessAction::Update, Some(recipe)) => {
+            (HarnessAction::Install, Some(recipe)) => {
                 let outcome = run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await;
                 verify_launcher(preset, recipe, outcome).await
+            }
+            (HarnessAction::Update, Some(recipe)) => {
+                run_update_with_fallback(preset, management, recipe).await
             }
             (_, Some(recipe)) => run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await,
             (HarnessAction::AutoUpdateOn, _) => set_auto_update(preset, true).await,
@@ -854,8 +900,7 @@ async fn apply_release(
             BUSY_MESSAGE,
         );
     };
-    let update = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
-    let update = verify_launcher(preset, recipe, update).await;
+    let update = run_update_with_fallback(preset, management, recipe).await;
     eprintln!(
         "Automatic {} update {:?} (exit {:?})",
         preset.id, update.status, update.exit_code
@@ -1182,5 +1227,37 @@ mod tests {
             "failed",
             Some("0.173.0")
         ));
+    }
+
+    #[test]
+    fn cursor_update_nonzero_exit_falls_back_to_official_installer_only() {
+        let mut failed_exit_1 = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
+        failed_exit_1.exit_code = Some(1);
+        assert!(should_fallback_update_to_install(
+            "cursor",
+            &failed_exit_1,
+            true
+        ));
+        assert!(!should_fallback_update_to_install(
+            "cursor",
+            &failed_exit_1,
+            false
+        ));
+        assert!(!should_fallback_update_to_install(
+            "codex",
+            &failed_exit_1,
+            true
+        ));
+
+        let timed_out = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
+        assert!(!should_fallback_update_to_install("cursor", &timed_out, true));
+
+        let mut ok = result(
+            "cursor",
+            HarnessAction::Update,
+            HarnessActionStatus::Succeeded,
+        );
+        ok.exit_code = Some(0);
+        assert!(!should_fallback_update_to_install("cursor", &ok, true));
     }
 }

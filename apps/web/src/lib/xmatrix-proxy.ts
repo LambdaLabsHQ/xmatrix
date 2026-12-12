@@ -58,15 +58,22 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
     }), { status: 426, headers: { "cache-control": "private, no-store" } });
   }
 
+  if (input.signal?.aborted) {
+    return new NextResponse(null, { status: 499 });
+  }
+
   const controller = new AbortController();
   // Product media and other large proxy downloads can exceed 15s on cold paths.
   const timeout = setTimeout(() => controller.abort(), 60_000);
+  const fetchSignal = input.signal
+    ? AbortSignal.any([controller.signal, input.signal])
+    : controller.signal;
 
   const startedAt = Date.now();
   try {
     const authorization = input.skipAuthorization
       ? undefined
-      : await getProxyAuthorization(input.authorization)
+      : await getProxyAuthorization(input.authorization, fetchSignal)
           .catch((cause) => { throw new ProxySessionRefreshError(cause); });
     const response = await fetch(withRoute(getXMatrixHubUrl(), input.route), {
       method: input.method,
@@ -78,13 +85,25 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       },
       body: input.body,
       cache: "no-store",
-      signal: controller.signal,
+      signal: fetchSignal,
     });
+
+    if (input.signal?.aborted && !controller.signal.aborted) {
+      void response.body?.cancel().catch(() => undefined);
+      return new NextResponse(null, { status: 499 });
+    }
 
     // Streaming is opt-in because some callers may rely on the historical
     // fully-buffered proxy behavior. Channel history opts in so the Hub→Web
     // and Web→browser transfers overlap instead of running serially.
     const body = input.streamResponse ? response.body : await response.arrayBuffer();
+    if (input.streamResponse && response.body && input.signal) {
+      input.signal.addEventListener(
+        "abort",
+        () => { void response.body?.cancel().catch(() => undefined); },
+        { once: true },
+      );
+    }
     const forwardNames = input.responseHeaders ?? [
       "content-type",
       "content-length",
@@ -119,6 +138,9 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       headers,
     });
   } catch (cause) {
+    if (input.signal?.aborted && !controller.signal.aborted) {
+      return new NextResponse(null, { status: 499 });
+    }
     const failure = classifyProxyFailure({ cause, timedOut: controller.signal.aborted });
     logProxyFailure({
       route: input.route,
@@ -150,24 +172,27 @@ function byteLength(value: string | ArrayBuffer) {
   return typeof value === "string" ? new TextEncoder().encode(value).byteLength : value.byteLength;
 }
 
-export async function getProxyAuthorization(requestAuthorization?: string): Promise<string | undefined> {
+export async function getProxyAuthorization(
+  requestAuthorization?: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   const explicitAuthorization = requestAuthorization?.trim();
   if (explicitAuthorization && !requestAuthorizationNeedsRefresh(explicitAuthorization)) {
     return explicitAuthorization;
   }
 
-  const cookieAuthorization = await getCookieAuthorization();
+  const cookieAuthorization = await getCookieAuthorization(signal);
   return resolveProxyAuthorization({
     requestAuthorization: explicitAuthorization,
     cookieAuthorization,
   });
 }
 
-async function getCookieAuthorization(): Promise<string | undefined> {
-  const nativeAuthorization = await getNativeSessionCookieAuthorization();
+async function getCookieAuthorization(signal?: AbortSignal): Promise<string | undefined> {
+  const nativeAuthorization = await getNativeSessionCookieAuthorization(signal);
   if (nativeAuthorization) return nativeAuthorization;
 
-  const betterAuthAuthorization = await getBetterAuthCookieAuthorization();
+  const betterAuthAuthorization = await getBetterAuthCookieAuthorization(signal);
   if (betterAuthAuthorization) return betterAuthAuthorization;
 
   // Mock-auth builds (local stack, browser e2e) have no session cookie; the
@@ -178,7 +203,7 @@ async function getCookieAuthorization(): Promise<string | undefined> {
   return undefined;
 }
 
-async function getNativeSessionCookieAuthorization(): Promise<string | undefined> {
+async function getNativeSessionCookieAuthorization(signal?: AbortSignal): Promise<string | undefined> {
   const cookieStore = await cookies();
   const token = cookieStore.get(NATIVE_ACCESS_COOKIE)?.value?.trim();
   const refreshToken = cookieStore.get(NATIVE_REFRESH_COOKIE)?.value?.trim();
@@ -190,7 +215,7 @@ async function getNativeSessionCookieAuthorization(): Promise<string | undefined
     return undefined;
   }
 
-  const refreshed = await refreshNativeSession(refreshToken).catch((error) => {
+  const refreshed = await refreshNativeSession(refreshToken, signal).catch((error) => {
     if (error instanceof TransientNativeSessionRefreshError) {
       return "transient" as const;
     }
@@ -208,7 +233,7 @@ async function getNativeSessionCookieAuthorization(): Promise<string | undefined
   return `Bearer ${refreshed.token}`;
 }
 
-async function getBetterAuthCookieAuthorization(): Promise<string | undefined> {
+async function getBetterAuthCookieAuthorization(signal?: AbortSignal): Promise<string | undefined> {
   const cookieStore = await cookies();
   const cookieHeader = cookieStore
     .getAll()
@@ -221,6 +246,7 @@ async function getBetterAuthCookieAuthorization(): Promise<string | undefined> {
       cookie: cookieHeader,
     },
     cache: "no-store",
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
