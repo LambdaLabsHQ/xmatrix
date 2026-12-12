@@ -69,6 +69,7 @@ import {
   Paperclip,
   RefreshCw,
 } from "lucide-react";
+import { hasAttributedQuoteForHref } from "@/components/document/attributed-quote-model";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
 import { useMountScope,useScopedEffect } from "@/lib/lifecycle/use-scope";
@@ -1948,6 +1949,11 @@ export const MessageRow = memo(function MessageRow({
     }
   }, [message, onQuickCommentBlock, swipeState?.triggered]);
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
+  const showBrowserPageFooter = Boolean(
+    !recalled
+    && browserPage
+    && (foldsDiscussionHead || !hasAttributedQuoteForHref(displayBody, browserPage.href)),
+  );
   const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
   const gutterAuthors = useMemo(() => blockAuthorsOfItems([message]), [message]);
   const gutterMeta = useMemo(
@@ -2366,7 +2372,7 @@ export const MessageRow = memo(function MessageRow({
             {underWords.map(renderAttachment)}
           </div>
         )}
-        {!recalled && browserPage && (
+        {showBrowserPageFooter && browserPage && (
           <a href={browserPage.href} target="_blank" rel="noreferrer" title={browserPage.href}
             onClick={(e) => openWebPageLink(e, browserPage.href)}
             className="message-browser-page mt-1 flex w-fit max-w-full items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">

@@ -1003,6 +1003,21 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     "Document editor plugins must register BlockquoteCalloutView and calloutMarkerPlugin sharing callout-model.ts with Read mode",
   );
 
+  // 4b. Attributed quotes (> passage\n\n— [label](href)) MUST share attributed-quote-model.ts
+  //     across streaming chunking, Flow Read, Edit, and Static Pages for 0px Read <-> Edit parity.
+  const attributedDomSrc = readFile("apps/web/src/components/document/attributed-quote-dom.ts");
+  const staticPageRenderSrc = readFile("apps/web/src/components/pages/page-document-render.ts");
+  const streamingSplitSrc = readFile("apps/web/src/components/dashboard/streaming-markdown-blocks.ts");
+  assert.ok(
+    attributedDomSrc.includes("ATTRIBUTED_QUOTE_BODY_CLASS")
+      && attributedDomSrc.includes("ATTRIBUTED_QUOTE_SOURCE_CLASS")
+      && docPluginsSrc.includes("attributedQuotePlugin()")
+      && pageDocRendererSrc.includes("extractAttributedQuoteFromHastPair(")
+      && staticPageRenderSrc.includes("decorateStaticAttributedQuotes(")
+      && streamingSplitSrc.includes("isAttributionMarkdownLine("),
+    "Attributed quotes must share attributed-quote-model.ts across streaming chunking, Flow Read, Edit, and Static Pages",
+  );
+
   // 5. Per-block fold state (code blocks & TaskPlanCard) MUST be preserved across Read <-> Edit
   //    in both MessageRow and MemoryLiveBlockWindow, and MemoryLiveBlockWindow header controls
   //    must not unmount on edit entry.
