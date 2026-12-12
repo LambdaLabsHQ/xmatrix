@@ -14,7 +14,7 @@ async function openDesktopSetup(page: Parameters<typeof openWorkspaceWithStubs>[
   await page.addInitScript(({ now, failure }) => {
     // The App's bridge as a Windows desktop on its first screen: its background service failed.
     const nothing = async () => undefined;
-    const context = { client: "win32", platform: "win32", version: "1.2.0", machineId: "machine:pc", hostId: "PC",
+    const context = { client: "win32", platform: "win32", version: "5.0.2", machineId: "machine:pc", hostId: "PC",
       hostName: "PC", isPackaged: true, startUrl: "" };
     const daemon = { state: "error", failure, updatedAt: now };
     (window as unknown as Record<string, unknown>).xmatrixDesktop = {
@@ -75,7 +75,7 @@ test("an App signed in without a CLI session hands it one and starts its service
   // reported the daemon "missing" and never asked for the session it needed.
   await page.addInitScript(({ now }) => {
     const nothing = async () => undefined;
-    const context = { client: "darwin", platform: "darwin", version: "4.0.1", isPackaged: true, startUrl: "" };
+    const context = { client: "darwin", platform: "darwin", version: "5.0.2", isPackaged: true, startUrl: "" };
     let daemon: Record<string, unknown> = { state: "missing", message: "xMatrix CLI was not found.", updatedAt: now };
     const calls: string[] = [];
     (window as unknown as Record<string, unknown>).desktopCalls = calls;

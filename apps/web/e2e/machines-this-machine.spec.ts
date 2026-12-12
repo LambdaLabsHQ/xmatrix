@@ -17,7 +17,7 @@ const workspace = (machineId: string, hostName: string, name: string) => ({
 const daemon = (machineId: string, hostName: string, platform: string) => ({
   id: `daemon-${hostName}`, userId: "e2e-user", email: "e2e@xmatrix.test", name: `daemon-${hostName}`,
   status: "online", machineId, machineName: hostName === HOST ? "Laptop" : hostName, hostId: hostName, hostName,
-  daemonVersion: "0.16.600", cliVersion: "0.16.600", connectedAt: E2E_NOW, lastSeenAt: new Date().toISOString(),
+  daemonVersion: "5.0.2", cliVersion: "5.0.2", connectedAt: E2E_NOW, lastSeenAt: new Date().toISOString(),
   metadata: { platform },
 });
 
@@ -28,12 +28,12 @@ async function openAsDesktop(page: Page, machineId: string | undefined, named = 
     const now = new Date().toISOString();
     (window as unknown as Record<string, unknown>).xmatrixDesktop = {
       client: platform === "darwin" ? "desktop" : platform, platform,
-      getContext: async () => ({ client: platform === "darwin" ? "desktop" : platform, platform, version: "0.16.600", machineId: id,
+      getContext: async () => ({ client: platform === "darwin" ? "desktop" : platform, platform, version: "5.0.2", machineId: id,
         hostId: host, hostName: host, isPackaged: true, startUrl: "" }),
       setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
       openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
       openCliInstall: async () => undefined, checkForUpdates: async () => undefined,
-      getUpdateStatus: async () => ({ currentVersion: "0.16.600", updatedAt: now, ...updateStatus }),
+      getUpdateStatus: async () => ({ currentVersion: "5.0.2", updatedAt: now, ...updateStatus }),
       onUpdateStatus: () => () => undefined,
       checkForUpdatesQuietly: async () => { (window as unknown as Record<string, number>).__quietChecks = ((window as unknown as Record<string, number>).__quietChecks ?? 0) + 1; },
       installUpdate: async () => { (window as unknown as Record<string, unknown>).__installs = 1; return { state: "installing", enabled: true }; },
@@ -180,13 +180,13 @@ test("an owner keeps a Machine out of automatic assignment from its page", async
 });
 
 const releasedAt = (ageMs: number) => ({
-  releases: { cli: { version: "0.16.700", publishedAt: new Date(Date.now() - ageMs).toISOString() },
-    desktop: { version: "0.16.700", publishedAt: new Date(Date.now() - ageMs).toISOString() } },
+  releases: { cli: { version: "5.0.3", publishedAt: new Date(Date.now() - ageMs).toISOString() },
+    desktop: { version: "5.0.3", publishedAt: new Date(Date.now() - ageMs).toISOString() } },
   devReleases: {},
 });
 
 async function openThisMachine(page: Page, release: object, updateStatus: Record<string, unknown>,
-  cliCheck: object = { outcome: "checking", cliUpdate: { state: "installing", version: "0.16.700", at: new Date().toISOString() } }) {
+  cliCheck: object = { outcome: "checking", cliUpdate: { state: "installing", version: "5.0.3", at: new Date().toISOString() } }) {
   await openAsDesktop(page, MACHINE_ID, true, "darwin", updateStatus);
   await fixtureJson(page, "releases", "**/api/releases/latest", release);
   await fixtureJson(page, "cli-check", "**/api/xmatrix/machine-daemons/cli-update-check", cliCheck);
@@ -194,12 +194,12 @@ async function openThisMachine(page: Page, release: object, updateStatus: Record
 }
 
 test("a version behind a fresh release shows only what its update is really doing", async ({ page }) => {
-  await openThisMachine(page, releasedAt(60_000), { state: "downloaded", enabled: true, version: "0.16.700" });
+  await openThisMachine(page, releasedAt(60_000), { state: "downloaded", enabled: true, version: "5.0.3" });
   // The daemon is the CLI running: one build is one line, and seeing it behind asks its daemon once.
   await expect(page.getByText("CLI and daemon", { exact: true })).toBeVisible();
-  await expect(page.getByText("Updating to v0.16.700")).toHaveCount(1);
+  await expect(page.getByText("Updating to v5.0.3")).toHaveCount(1);
   expect(await fixtureRequestBodies(page, "cli-check")).toEqual([{ machineId: MACHINE_ID }]);
-  await expect(page.getByText("v0.16.700 downloaded")).toBeVisible();
+  await expect(page.getByText("v5.0.3 downloaded")).toBeVisible();
   await expect(page.getByRole("button", { name: /^(Update|Not updated)$/u })).toHaveCount(0);
   await page.getByRole("button", { name: "Restart to update", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Restart", exact: true }).click();

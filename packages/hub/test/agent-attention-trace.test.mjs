@@ -488,7 +488,7 @@ function makeHumanSocket(userId, focusedChannelId) {
       lastSeenAt: at,
       focusedChannelId,
       deviceClient: "web",
-      clientVersion: "1.8.0",
+      clientVersion: "5.0.2",
       clientProtocolVersion: 2,
       instanceLive: true,
       workingPresence: true,

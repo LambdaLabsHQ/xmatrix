@@ -2,17 +2,16 @@
   "schemaVersion": 1,
   "protocolVersion": 2,
   "minimumVersions": {
-    "app": "0.16.160",
+    "app": "5.0.2",
     "cli": "0.16.698",
     "daemon": "0.16.698"
   },
   "recommendedVersions": {
     "components": {
-      "app": "5.0.2"
+      "cli": "5.0.2",
+      "daemon": "5.0.2"
     },
-    "platforms": {
-      "chrome-extension": "5.0.2"
-    }
+    "platforms": {}
   },
   "upgradeUrl": "https://xmatrix.page/download"
 }

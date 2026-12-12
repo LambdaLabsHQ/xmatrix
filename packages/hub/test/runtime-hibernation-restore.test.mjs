@@ -24,7 +24,7 @@ function expiredMachineAttachment(overrides = {}) {
       principal,
       connectionEpoch: 7,
       displayName: "xmatrix-daemon-cursor",
-      clientVersion: "0.16.698",
+      clientVersion: "5.0.2",
       clientProtocolVersion: 2,
       capabilities: ["machine_run_snapshot_causal_v1"],
       machineMetadata: { kind: "daemon", hostId: "cursor" },

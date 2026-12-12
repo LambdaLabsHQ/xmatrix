@@ -103,7 +103,7 @@ async function installNativeBridge(page: Page, client: "android" | "ios") {
     const disabledUpdateStatus = () => ({
       state: "disabled" as const,
       enabled: false,
-      currentVersion: "0.16.160",
+      currentVersion: "5.0.2",
       updatedAt: new Date().toISOString(),
     });
     (window as typeof window & { xmatrixDesktop?: unknown }).xmatrixDesktop = {
@@ -112,7 +112,7 @@ async function installNativeBridge(page: Page, client: "android" | "ios") {
       getContext: async () => ({
         client,
         platform: client,
-        version: "0.16.160",
+        version: "5.0.2",
         isPackaged: true,
         startUrl: "https://xmatrix.sh/app",
       }),
