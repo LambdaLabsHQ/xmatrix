@@ -502,3 +502,14 @@ test("reconcileBirthplaceSummonEditDelta matches bound :N declarations cleanly w
     { op: "switchControl", target: "codex:3", kind: "model", value: "o3" },
   ]);
 });
+
+test("stop reconciles stale presence when target is already offline and forwards instanceId to stopResting", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const reconcileSrc = readFileSync(resolve(import.meta.dirname, "../src/channel-collaborators-reconcile.ts"), "utf8");
+
+  // Resting stop passes exact instanceId alongside mention so renamed/drifted slots still stop.
+  assert.match(reconcileSrc, /intervention\.stopResting\(channelId,\s*\{[\s\S]*instanceId[\s\S]*\}\)/u);
+  // Already-offline skipped stops re-push authoritative terminal Instance records so stale UIs clear immediately.
+  assert.match(reconcileSrc, /publishChannelPresenceChanged\([\s\S]*reconcileInstanceId/u);
+});

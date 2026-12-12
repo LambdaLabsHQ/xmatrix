@@ -2264,6 +2264,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     agentTraceHistoryBootstrapRevision,
     cancelAgentTraceHistoryBootstrap,
     reconcileAgentTraceChannelAccess,
+    reconcileInstances,
     agentConfigDialog,
     setAgentConfigDialog,
     agentConfigForm,

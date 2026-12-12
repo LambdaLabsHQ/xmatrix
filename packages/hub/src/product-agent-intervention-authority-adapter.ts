@@ -286,9 +286,10 @@ export function createProductAgentInterventionAuthorityPort(input: {
 
     async stopResting(channelId, target) {
       const result = await runtime().stopRestingInstances({
-        requestId: stableCommandId("resting-stop", `${input.sourceMessageId}:${target.mention ?? "all"}`),
+        requestId: stableCommandId("resting-stop", `${input.sourceMessageId}:${target.instanceId ?? target.mention ?? "all"}`),
         channelId, actorUserId: input.actorUserId,
         ...(target.mention ? { mention: target.mention } : {}),
+        ...(target.instanceId ? { instanceId: target.instanceId } : {}),
         exclude: [...target.exclude],
       }) as Record<string, unknown>;
       const stopped = Array.isArray(result.stopped) ? result.stopped : [];

@@ -83,6 +83,9 @@ import {
 /* How long a report of an Instance its Channel does not hold yet waits for
    the Channel the Hub sends right behind it before the Channel is read again. */
 const UNPLACED_PRESENCE_GRACE_MS = 250;
+/* How long a modern Channel waits after an explicit disconnect/offline frame
+   for its authoritative terminal `instance_records` frame before reconciling. */
+const OFFLINE_RECONCILE_GRACE_MS = 600;
 
 /** What the human relay reads and writes in the workspace shell. */
 export interface HumanRelayContext {
@@ -275,6 +278,29 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       window.setTimeout(() => {
         if (!realtimeChannels.get(channelId)?.presence?.instances.has(presenceInstanceId(instanceId))) repairPresenceConflict(error);
       }, UNPLACED_PRESENCE_GRACE_MS);
+    };
+
+    const offlineReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const offlineReconcilePending = new Map<string, Set<string>>();
+    const scheduleOfflineReconcile = (channelId: string | undefined, instanceId: string | undefined) => {
+      if (!channelId || !instanceId || !realtimeChannels.instances.hasChannel(channelId)) return;
+      const held = realtimeChannels.instances.get(instanceId);
+      if (!held || !isLiveAgentStatus(held.status)) return;
+      let ids = offlineReconcilePending.get(channelId);
+      if (!ids) offlineReconcilePending.set(channelId, ids = new Set());
+      ids.add(instanceId);
+      if (offlineReconcileTimers.has(channelId)) return;
+      offlineReconcileTimers.set(channelId, setTimeout(() => {
+        offlineReconcileTimers.delete(channelId);
+        const pending = offlineReconcilePending.get(channelId);
+        offlineReconcilePending.delete(channelId);
+        if (!pending) return;
+        const stillLive = [...pending].some((id) => {
+          const current = realtimeChannels.instances.get(id);
+          return Boolean(current && isLiveAgentStatus(current.status));
+        });
+        if (stillLive) void reconcileInstances(channelId);
+      }, OFFLINE_RECONCILE_GRACE_MS));
     };
 
     // Presence and activity from many working Agents land as one commit per
@@ -590,18 +616,22 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             if (answered) mergeAndRememberChannelHistory(channelId, [answered], undefined, false);
           }
           if (message.event.type === "agent_disconnected") {
-            const instanceId = message.event.metadata?.instanceId;
+            const instanceId = typeof message.event.metadata?.instanceId === "string"
+              ? message.event.metadata.instanceId
+              : undefined;
             // Whether it rests arrives with the push its daemon's exit report makes.
             setChannels((current) => channelsAfterAgentInstanceOffline(current, {
               channelId: message.event.channelId,
               agentId: message.event.agentId,
-              instanceId: typeof instanceId === "string" ? instanceId : undefined,
+              instanceId,
             }));
+            scheduleOfflineReconcile(message.event.channelId, instanceId);
           }
           break;
         case "agent_lifecycle":
           if (message.status === "offline") {
             setChannels((current) => channelsAfterAgentInstanceOffline(current, message));
+            scheduleOfflineReconcile(message.channelId, message.instanceId);
             if (message.channelId && message.instanceId) {
               const eventSpaceId = realtimeChannels.get(message.channelId)?.spaceId ??
                 channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId;
@@ -1219,6 +1249,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     relaySocketProbeRef.current = () => connection.probe();
     connection.start();
     return () => {
+      for (const timer of offlineReconcileTimers.values()) clearTimeout(timer);
+      offlineReconcileTimers.clear();
+      offlineReconcilePending.clear();
       connection.stop();
       if (humanConnectionRef.current === connection) humanConnectionRef.current = null;
       relayFrames.dispose();
