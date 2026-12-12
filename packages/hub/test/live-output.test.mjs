@@ -697,22 +697,32 @@ test("resolveAgentWaitingPresence prioritizes user card > admin card > agent wai
   );
 });
 
-test("waiting Agent with pending card to user A sends waitingOn { kind: user, id: A } in BOTH incremental and late-joiner snapshot", async () => {
+async function watchWaitingChannel(hub, userId, capabilities = { workingPresence: true }) {
+  const screen = personSocket(userId, capabilities);
+  const cell = hub.cell(userId, [screen]);
+  await cell.watch(screen);
+  await hub.settled();
+  return screen;
+}
+
+function waitingRuntime(signals) {
   const hub = runtime({
     owners: ["owner-1"],
     readers: ["user-A", "user-B", "owner-1"],
-    resolveAgentWaiting: async ({ activeMessageId }) => resolveAgentWaitingPresence({
-      pendingCards: [{ blockId: "card-msg-42", userId: "user-A", object: "Confirm production release" }],
-    }, activeMessageId),
+    resolveAgentWaiting: async ({ activeMessageId }) => resolveAgentWaitingPresence(signals, activeMessageId),
   });
   const reporting = instanceSocket("owner-1", "instance-1");
   const owner = hub.cell("owner-1", [reporting]);
+  return { hub, reporting, owner };
+}
+
+test("waiting Agent with pending card to user A sends waitingOn { kind: user, id: A } in BOTH incremental and late-joiner snapshot", async () => {
+  const { hub, reporting, owner } = waitingRuntime({
+    pendingCards: [{ blockId: "card-msg-42", userId: "user-A", object: "Confirm production release" }],
+  });
 
   // Live watcher user-A is already watching BEFORE the Agent enters waiting state.
-  const screenA = personSocket("user-A", { workingPresence: true });
-  const cellA = hub.cell("user-A", [screenA]);
-  await cellA.watch(screenA);
-  await hub.settled();
+  const screenA = await watchWaitingChannel(hub, "user-A");
 
   // Agent enters waiting state via presence_update.
   await owner.send(reporting, "presence_update", {
@@ -742,10 +752,7 @@ test("waiting Agent with pending card to user A sends waitingOn { kind: user, id
   );
 
   // Late-joining watcher user-B opens the Channel AFTER the Agent is already waiting.
-  const screenB = personSocket("user-B", { workingPresence: true });
-  const cellB = hub.cell("user-B", [screenB]);
-  await cellB.watch(screenB);
-  await hub.settled();
+  const screenB = await watchWaitingChannel(hub, "user-B");
 
   assert.deepEqual(
     of(screenB, "working_presence"),
@@ -1091,4 +1098,91 @@ test("InstanceLiveOutbox.flushImmediate dispatches urgent cursor snapshots witho
   assert.equal(outbox.flushImmediate("viewer-1", [JSON.stringify({ seq: 2 })]), true);
   await Promise.all(tasks);
   assert.deepEqual(sent, [[{ seq: 1 }, { seq: 2 }]], "urgent flush drains pending batch immediately in FIFO order");
+});
+
+test("idle Agent with runtimeState.waiting emits verb=waiting (not idle), resists late live_output idle frames, and rests when waiting clears", async () => {
+  const { hub, reporting, owner } = waitingRuntime({
+    ciSubscriptions: [{ sourceKind: "workflow_run", sourceRef: "github:run:LambdaLabsHQ/xmatrix#5903" }],
+  });
+  const screenA = await watchWaitingChannel(hub, "user-A", { workingPresence: true, instanceLive: true });
+
+  // Agent is busy working on block-9.
+  await owner.send(reporting, "presence_update", {
+    status: "busy",
+    runtimeState: { status: "running", activeMessageId: "block-9" },
+  });
+  await owner.send(reporting, "live_output", {
+    channelId: "channel-1",
+    seq: 1,
+    segmentId: "seg-1",
+    state: "writing",
+    editMessageId: "block-9",
+  });
+  await hub.settled();
+  screenA.sent.length = 0;
+
+  // Turn finishes with a background task still running: status is "idle" with runtimeState.waiting.
+  await owner.send(reporting, "presence_update", {
+    status: "idle",
+    runtimeState: {
+      status: "idle",
+      waiting: { kind: "background", count: 1, sinceMillis: 60_000 },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await hub.settled();
+
+  const expectedWaiting = {
+    actor: { kind: "agent", id: "instance-1", name: "Agent:1" },
+    blockId: "block-9",
+    verb: "waiting",
+    object: "CI run #5903",
+    waitingOn: { kind: "ci", id: "LambdaLabsHQ/xmatrix#run-5903" },
+    since: 60_000,
+  };
+  assert.deepEqual(
+    of(screenA, "working_presence"),
+    [{ type: "working_presence", channelId: "channel-1", record: expectedWaiting }],
+    "status=idle with runtimeState.waiting must emit waiting (preserving prior block anchor), not idle",
+  );
+
+  // A racing turn-end live_output(state=idle) must clear live progress without clobbering verb=waiting.
+  screenA.sent.length = 0;
+  await owner.send(reporting, "live_output", {
+    channelId: "channel-1",
+    seq: 2,
+    segmentId: "seg-1",
+    state: "idle",
+  });
+  await hub.settled();
+  assert.deepEqual(
+    of(screenA, "working_presence"),
+    [],
+    "late live_output idle frame must not downgrade active waiting cursor to idle",
+  );
+  assert.equal(
+    of(screenA, "instance_live").some((frame) => frame.state === "idle"),
+    true,
+    "instance_live idle frame still forwards so turn streaming progress clears",
+  );
+
+  // Late-joining watcher sees verb=waiting in snapshot.
+  const screenB = await watchWaitingChannel(hub, "user-B");
+  assert.deepEqual(
+    of(screenB, "working_presence"),
+    [{ type: "working_presence", channelId: "channel-1", record: expectedWaiting }],
+    "late-joining watcher receives waiting snapshot for idle+background-waiting Agent",
+  );
+
+  // When the background task finishes while still idle, cursor transitions cleanly to resting idle.
+  screenA.sent.length = 0;
+  await owner.send(reporting, "presence_update", {
+    status: "idle",
+    runtimeState: { status: "idle" },
+  });
+  await hub.settled();
+  const rested = of(screenA, "working_presence");
+  assert.equal(rested.length, 1);
+  assert.equal(rested[0].record.verb, "idle");
+  assert.equal(rested[0].record.blockId, "block-9");
 });

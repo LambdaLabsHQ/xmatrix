@@ -904,7 +904,7 @@ const RailAgentRow = memo(function RailAgentRow({
       data-rail-agent={instance.id}
       data-rail-agent-compact="true"
     >
-      {workingCursor ? (
+      {workingCursor && !(waiting && workingCursor.verb === "idle") ? (
         <WorkingCursorRow
           record={effectiveAnchorMessageId && !workingCursor.blockId
             ? { ...workingCursor, blockId: effectiveAnchorMessageId }

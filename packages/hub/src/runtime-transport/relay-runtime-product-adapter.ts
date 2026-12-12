@@ -299,14 +299,6 @@ export function createRelayRuntimeProductAdapter(
     const channelId = session.run.channelId;
     if (reason === "disconnect" || status === "offline") {
       liveOutput.clearAgentByInstanceId(instanceId);
-    } else if (status === "idle") {
-      // Only transition active working traces to resting idle when the Agent
-      // left a busy/active work state. A periodic idle->idle presence heartbeat
-      // must never clobber a freshly delivered `verb: "reading"` attention cursor.
-      const currentVerb = liveOutput.agentAttentionVerb(instanceId);
-      if (previousStatus === "busy" || (currentVerb !== undefined && currentVerb !== "reading" && currentVerb !== "idle")) {
-        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
-      }
     } else if (session.presentation?.runtimeState?.waiting) {
       const waiting = session.presentation.runtimeState.waiting;
       const activeMessageId = session.presentation.runtimeState.activeMessageId;
@@ -337,6 +329,14 @@ export function createRelayRuntimeProductAdapter(
             ...(resolved?.object ? { object: resolved.object } : {}),
           },
         );
+      }
+    } else if (status === "idle") {
+      // Only transition active working traces to resting idle when the Agent
+      // left a busy/active work state. A periodic idle->idle presence heartbeat
+      // must never clobber a freshly delivered `verb: "reading"` attention cursor.
+      const currentVerb = liveOutput.agentAttentionVerb(instanceId);
+      if (previousStatus === "busy" || (currentVerb !== undefined && currentVerb !== "reading" && currentVerb !== "idle")) {
+        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
       }
     }
     if (factory.onAgentPresenceChange) {
@@ -395,6 +395,7 @@ export function createRelayRuntimeProductAdapter(
           ...(session.presentation?.runtimeState?.activeMessageId
             ? { activeMessageId: session.presentation.runtimeState.activeMessageId }
             : {}),
+          ...(session.presentation?.runtimeState?.waiting ? { preserveWaiting: true } : {}),
         },
         message,
       ),
