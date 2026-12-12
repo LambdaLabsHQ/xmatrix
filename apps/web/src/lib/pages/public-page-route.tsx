@@ -14,7 +14,7 @@ import {
   requestHost,
   type PublicPageLoaded,
 } from "@/lib/pages/public-page";
-import { appHref, appUrl, siteUrl } from "@/lib/site-url";
+import { appHref, appUrl, isLegacyHost, siteUrl } from "@/lib/site-url";
 import { PublicPageRefresh } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-live";
 import { PublicPageDocument } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-view";
 import { SharedPageGate } from "@/app/(en)/p/[spaceId]/[pageId]/shared-page-gate";
@@ -25,8 +25,8 @@ function sharePrefix(kind: PublicShareKind): "p" | "f" {
   return kind === "channel" ? "f" : "p";
 }
 
-function canonicalTarget(path: string): string {
-  return siteUrl.origin !== appUrl.origin ? new URL(path, siteUrl).href : path;
+function canonicalTarget(path: string, absolute = false): string {
+  return absolute || siteUrl.origin !== appUrl.origin ? new URL(path, siteUrl).href : path;
 }
 
 function openInAppUrl(kind: PublicShareKind, spaceId: string, targetId: string): string {
@@ -79,10 +79,10 @@ export async function renderCanonicalPublicRoute(
     publicSlug: loaded.page.publicSlug,
     title: loaded.page.title,
   });
-  const onAppHost = siteUrl.origin !== appUrl.origin && host === appUrl.host.toLowerCase();
-  if (onAppHost || rawSegment !== canonicalSegment) {
+  const onSecondaryHost = (siteUrl.origin !== appUrl.origin && host === appUrl.host.toLowerCase()) || isLegacyHost(host);
+  if (onSecondaryHost || rawSegment !== canonicalSegment) {
     const query = options?.preview ? "?preview=1" : "";
-    permanentRedirect(canonicalTarget(`/${sharePrefix(kind)}/${canonicalSegment}${query}`));
+    permanentRedirect(canonicalTarget(`/${sharePrefix(kind)}/${canonicalSegment}${query}`, onSecondaryHost));
   }
 
   return (
@@ -120,6 +120,10 @@ export async function renderLegacyPublicRoute(
   targetId: string,
   loader: (spaceId: string, targetId: string) => Promise<LoadedPublicDocument>,
 ) {
+  const reqHeaders = await headers();
+  const host = requestHost(reqHeaders);
+  const onSecondaryHost = isLegacyHost(host);
+  const legacyPath = `/${sharePrefix(kind)}/${encodeURIComponent(spaceId)}/${encodeURIComponent(targetId)}` as const;
   const loaded = await loader(spaceId, targetId);
   if (loaded) {
     if (loaded.page.publicId) {
@@ -128,7 +132,10 @@ export async function renderLegacyPublicRoute(
         publicSlug: loaded.page.publicSlug,
         title: loaded.page.title,
       });
-      permanentRedirect(canonicalTarget(path));
+      permanentRedirect(canonicalTarget(path, onSecondaryHost));
+    }
+    if (onSecondaryHost) {
+      permanentRedirect(canonicalTarget(legacyPath, true));
     }
     return (
       <PublicPageDocument
@@ -140,9 +147,7 @@ export async function renderLegacyPublicRoute(
     );
   }
 
-  // Non-public pages and flows require app-domain auth cookies; bounce from site-only origin to app origin.
-  const reqHeaders = await headers();
-  const legacyPath = `/${sharePrefix(kind)}/${encodeURIComponent(spaceId)}/${encodeURIComponent(targetId)}` as const;
+  // Non-public pages and flows require app-domain auth cookies; bounce from site-only or legacy origin to app origin.
   const toApp = nonPublicReaderAppRedirect(reqHeaders.get("x-forwarded-host") ?? reqHeaders.get("host"), legacyPath);
   if (toApp) redirect(toApp);
   return <SharedPageGate spaceId={spaceId} pageId={targetId} kind={kind} />;

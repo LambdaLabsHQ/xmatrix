@@ -150,7 +150,7 @@ export function registerObservabilityMemoryRoutes(app: Hono<{ Bindings: Env }>):
     return c.json(await slackOAuthRepository(c.env).start({
       commandId: productCommandId(c.req.raw, "start-slack-oauth", grantId), ownerUserId: authUser.id,
       grantId, state, clientId: c.env.SLACK_CLIENT_ID,
-      redirectUri: new URL(HUB_ROUTES.slack_oauth_callback, hubOrigin(c.req.raw)).toString(), interval: 2, ttlMs: 10 * 60_000,
+      redirectUri: new URL(HUB_ROUTES.slack_oauth_callback, hubOrigin(c.req.raw, c.env)).toString(), interval: 2, ttlMs: 10 * 60_000,
       principal: { kind: "user", id: authUser.id },
     }), 200, { "cache-control": "private, no-store" });
   }));
@@ -191,7 +191,7 @@ export function registerObservabilityMemoryRoutes(app: Hono<{ Bindings: Env }>):
     const resumed = await approve();
     if (resumed.status !== 428) return answer(resumed);
     if (!c.env.SLACK_CLIENT_ID || !c.env.SLACK_CLIENT_SECRET) return c.json({ error: "Slack authorization failed: Slack OAuth is not configured" }, 501);
-    const redirectUri = new URL(HUB_ROUTES.slack_oauth_callback, hubOrigin(c.req.raw)).toString();
+    const redirectUri = new URL(HUB_ROUTES.slack_oauth_callback, hubOrigin(c.req.raw, c.env)).toString();
     const response = await fetch("https://slack.com/api/oauth.v2.access", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: c.env.SLACK_CLIENT_ID, client_secret: c.env.SLACK_CLIENT_SECRET, code, redirect_uri: redirectUri }) });
     const payload = await response.json<Record<string, any>>().catch((): Record<string, any> => ({})) as Record<string, any>;
     const slackToken = payload.authed_user?.access_token || payload.access_token;

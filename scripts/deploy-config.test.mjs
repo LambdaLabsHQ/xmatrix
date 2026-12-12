@@ -302,6 +302,8 @@ test("web.legacyOrigins and web.beta.legacyOrigins keep previous domains mounted
     XMATRIX_HUB_ORIGIN: "https://hub.acme.sh",
   });
   assert.equal(profileEnvironment(resolved, "web").NEXT_PUBLIC_SITE_URL, "https://acme.page");
+  assert.equal(profileEnvironment(resolved, "web").NEXT_PUBLIC_LEGACY_ORIGINS, "https://acme.sh");
+  assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_LEGACY_ORIGINS, "https://beta.acme.sh");
   assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_SHARE_SITE_URL, "https://acme.page");
 
   assert.throws(() => resolveProfile(profile({

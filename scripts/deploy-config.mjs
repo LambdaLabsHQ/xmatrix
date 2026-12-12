@@ -426,6 +426,7 @@ export function profileEnvironment(resolved, web = "web") {
     NEXT_PUBLIC_APP_URL: target.origin,
     // The origin canonical URLs, the sitemap and robots name: this Web's site origin when it has one.
     NEXT_PUBLIC_SITE_URL: (target.site ?? target).origin,
+    ...(legacyOrigins.length > 0 ? { NEXT_PUBLIC_LEGACY_ORIGINS: legacyOrigins.join(",") } : {}),
     // Public share links copied from any Web channel (including beta) point to the production site origin.
     NEXT_PUBLIC_SHARE_SITE_URL: (resolved.web.site ?? resolved.web).origin,
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: web === "web-beta" ? "beta" : "stable",
