@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { packageExtension, shippedManifest } from "../scripts/package.mjs";
 
@@ -92,6 +93,44 @@ test("the package is an extension Chrome loads, with the app built into it", asy
     for (const [label, pattern] of remoteCodePatterns) {
       assert.doesNotMatch(content, pattern, `${file} must not contain ${label}`);
     }
+  }
+
+  // Boot the shipped manifest's service worker entry from `out` itself so a missing
+  // or broken shipped module (such as background-runtime.js) fails the package test.
+  assert.equal(manifest.background?.type, "module");
+  const actionListeners = [];
+  const noopEvent = () => ({ addListener() {} });
+  const openedTabs = [];
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: {
+      id: "package-test-ext",
+      getManifest: () => manifest,
+      getURL: (rel) => `chrome-extension://package-test-ext/${rel}`,
+      onInstalled: noopEvent(),
+      onStartup: noopEvent(),
+      onConnect: noopEvent(),
+      onMessage: noopEvent(),
+      onMessageExternal: noopEvent(),
+    },
+    tabs: { onRemoved: noopEvent(), onReplaced: noopEvent(), onUpdated: noopEvent(), async sendMessage() {} },
+    storage: {
+      local: { async get() { return {}; }, async set() {}, async remove() {} },
+      session: { async get() { return {}; }, async set() {}, async remove() {} },
+    },
+    action: { onClicked: { addListener(fn) { actionListeners.push(fn); } } },
+    contextMenus: { onClicked: noopEvent() },
+    permissions: { onAdded: noopEvent(), onRemoved: noopEvent() },
+    alarms: { onAlarm: noopEvent(), async clear() {}, async create() {} },
+    sidePanel: { async setOptions() {}, async open({ tabId }) { openedTabs.push(tabId); } },
+  };
+  try {
+    await import(pathToFileURL(path.join(out, manifest.background.service_worker)).href);
+    for (const listener of actionListeners) listener({ id: 42, url: "https://example.org/doc" });
+    assert.deepEqual(openedTabs, [42]);
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
   }
 });
 

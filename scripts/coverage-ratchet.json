@@ -26,13 +26,15 @@
       "@xmatrix/billing": 90,
       "@xmatrix/billing-official": 70,
       "@xmatrix/protocol": 85,
-      "@xmatrix/decision-model": 70
+      "@xmatrix/decision-model": 70,
+      "@xmatrix/chrome-extension": 60
     },
     "minByPackageFull": {
       "@xmatrix/billing": 90,
       "@xmatrix/billing-official": 70,
       "@xmatrix/protocol": 90,
       "@xmatrix/decision-model": 70,
+      "@xmatrix/chrome-extension": 60,
       "@xmatrix/db": 70,
       "@xmatrix/hub": 65
     }
