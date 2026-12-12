@@ -62,6 +62,8 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
         setAttribute(k, v) {
           this.attributes[k] = v;
         },
+        addEventListener() {},
+        removeEventListener() {},
         play: async () => {},
         pause() {},
         remove() {},
@@ -300,4 +302,32 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
     ["transient dc warning"],
   );
   assert.ok(states.some((s) => s.state === "live"));
+});
+
+test("handoffs stay silent and a long Chinese result triggers one spoken turn, even over the context byte limit", async () => {
+  const session = new CodexVoiceSession({
+    spaceId: "space", machineId: "machine", token: "test", callbacks: { onMicrophoneLevel() {}, onStateChange() {} },
+  });
+  const frames = [];
+  session.dc = { readyState: "open", send(raw) { frames.push(JSON.parse(raw)); }, close() {} };
+  session.handleServerEvent(JSON.stringify({ type: "response.done" }));
+  try {
+    for (const id of ["a", "b", "c"]) session.sendDelegationResult(id, "正在处理");
+    assert.deepEqual(frames.map((f) => f.channel), Array(3).fill("commentary"));
+    frames.length = 0;
+    const text = "我来检查一下语音连读，测试时请保持自然语速。".repeat(14);
+    await session.speakProactively(text);
+    assert.equal(frames.filter((f) => f.channel === "speakable").length, 1);
+    assert.equal(frames.at(-1).channel, "speakable");
+    assert.equal(frames.slice(0, -1).map((f) => f.content[0].text).join(""), text);
+    assert.ok(frames.every((f) => Buffer.byteLength(f.content[0].text) <= 480));
+    frames.length = 0;
+    const task = new AbortController();
+    const pending = session.speakProactively("旧结果", task.signal);
+    task.abort();
+    await pending;
+    assert.deepEqual(frames, []);
+  } finally {
+    await session.stop({ notifyRemote: false });
+  }
 });

@@ -73,7 +73,7 @@ test("buildVoiceOpeningGreetingPrompt creates a concise proactive greeting promp
   });
   assert.match(zhPrompt, /^\[Voice Call Connected\]/u);
   assert.match(zhPrompt, /Daniel/u);
-  assert.match(zhPrompt, /Page "Voice Companion RFC"/u);
+  assert.doesNotMatch(zhPrompt, /Voice Companion RFC|桌面 Web/u);
   assert.match(zhPrompt, /Chinese/u);
 
   const enPrompt = buildVoiceOpeningGreetingPrompt({
@@ -83,7 +83,7 @@ test("buildVoiceOpeningGreetingPrompt creates a concise proactive greeting promp
     sampleText: "Shipped v2",
     browserLanguage: "en-US",
   });
-  assert.match(enPrompt, /Channel #general/u);
+  assert.doesNotMatch(enPrompt, /general|Shipped/u);
   assert.match(enPrompt, /English/u);
   assert.doesNotMatch(enPrompt, /Human/u);
 });
