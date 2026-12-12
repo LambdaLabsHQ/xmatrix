@@ -73,6 +73,7 @@ import {
   createVoiceCallAudioController,
   type VoiceCallAudioController,
 } from "./voice-call-audio";
+import { formatVoiceDiagnosticsSummary } from "./voice-call-diagnostics";
 import { buildVoiceOpeningGreetingPrompt } from "./voice-call-greeting";
 import {
   SpaceVoiceWatcher,
@@ -1064,7 +1065,8 @@ export function CodexVoiceProvider({
     const snapshot = slotRef.current?.current()?.getDiagnostics();
     if (!snapshot) return;
     const link = document.createElement("a");
-    const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot)], { type: "application/json" }));
+    const report = { summaryText: formatVoiceDiagnosticsSummary(snapshot), ...snapshot };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report)], { type: "application/json" }));
     link.href = url;
     link.download = "voice-diagnostics.json";
     link.click();
