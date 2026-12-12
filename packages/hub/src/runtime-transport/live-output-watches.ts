@@ -338,6 +338,11 @@ export class ChannelLiveOutput {
   private readonly agentStreams = new Map<string, AgentAttentionStreamHandle>();
   /** Host Flow channel each live Agent Instance belongs to, so live Page cursors project into Flow Memory windows. */
   private readonly agentHostChannels = new Map<string, string>();
+  /** Last attended Channel block & char offset per Agent so Page visits return cleanly to the host Channel on rest/resume. */
+  private readonly agentLastChannelAnchor = new Map<
+    string,
+    { readonly channelId: string; readonly blockId: string; readonly charOffset?: number; readonly charEnd?: number }
+  >();
   private hydrating = false;
   private scopedExtraRecipients: readonly string[] | undefined;
   private scopedEmittedCount = 0;
@@ -573,11 +578,14 @@ export class ChannelLiveOutput {
     if (!frame) return this.drop("invalid", now);
     if (frame.channelId !== source.channelId) return this.drop("wrongChannel", now);
     const prevLocus = this.agentStreams.get(source.instanceId)?.current();
-    const attentionAnchor = prevLocus &&
-        prevLocus.container.kind === "channel" &&
-        prevLocus.container.id === source.channelId
-      ? prevLocus.blockId
-      : undefined;
+    const lastAnchor = this.agentLastChannelAnchor.get(source.instanceId);
+    const lastChannelAnchor = lastAnchor && lastAnchor.channelId === source.channelId ? lastAnchor : undefined;
+    const prevSameChannel = prevLocus != null
+      && prevLocus.container.kind === "channel"
+      && prevLocus.container.id === source.channelId;
+    const attentionAnchor = prevSameChannel
+      ? prevLocus!.blockId
+      : lastChannelAnchor?.blockId;
     const rawExplicitTarget =
       frame.workingPresence?.blockId
       ?? frame.editMessageId
@@ -595,10 +603,13 @@ export class ChannelLiveOutput {
       : undefined;
     const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
-    const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? source.activeMessageId;
-    const prevSameChannel = prevLocus != null
-      && prevLocus.container.kind === "channel"
-      && prevLocus.container.id === source.channelId;
+    const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? lastChannelAnchor?.blockId ?? source.activeMessageId;
+    const restoredAnchorOffsets = !prevSameChannel && !explicitTarget && lastChannelAnchor && derived.charOffset === undefined
+      ? {
+          ...(lastChannelAnchor.charOffset !== undefined ? { charOffset: lastChannelAnchor.charOffset } : {}),
+          ...(lastChannelAnchor.charEnd !== undefined ? { charEnd: lastChannelAnchor.charEnd } : {}),
+        }
+      : undefined;
     // Never trust legacy `workingPresence.since` (older CLIs populated it with whole-turn
     // stretch start). Only accept explicit `frame.phaseSince` when entering active work from
     // idle/reading/unwatched state; once Hub witnesses an active phase, Hub's clock owns transitions.
@@ -623,8 +634,16 @@ export class ChannelLiveOutput {
           container: { kind: "channel", id: source.channelId },
           ...(explicitTarget ? { blockId: explicitTarget } : {}),
           ...(fallbackBlockId ? { fallbackBlockId } : {}),
-          ...(derived.charOffset !== undefined ? { charOffset: derived.charOffset } : {}),
-          ...(derived.charEnd !== undefined ? { charEnd: derived.charEnd } : {}),
+          ...(derived.charOffset !== undefined
+            ? { charOffset: derived.charOffset }
+            : restoredAnchorOffsets?.charOffset !== undefined
+              ? { charOffset: restoredAnchorOffsets.charOffset }
+              : {}),
+          ...(derived.charEnd !== undefined
+            ? { charEnd: derived.charEnd }
+            : restoredAnchorOffsets?.charEnd !== undefined
+              ? { charEnd: restoredAnchorOffsets.charEnd }
+              : {}),
           verb: derived.verb,
           ...(derived.object ? { object: derived.object } : {}),
           ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
@@ -718,6 +737,14 @@ export class ChannelLiveOutput {
     if (current === null) {
       this.agentStreams.delete(instanceId);
       this.agentHostChannels.delete(instanceId);
+      this.agentLastChannelAnchor.delete(instanceId);
+    } else if (current.container.kind === "channel" && current.blockId) {
+      this.agentLastChannelAnchor.set(instanceId, {
+        channelId: current.container.id,
+        blockId: current.blockId,
+        ...(current.charOffset !== undefined ? { charOffset: current.charOffset } : {}),
+        ...(current.charEnd !== undefined ? { charEnd: current.charEnd } : {}),
+      });
     }
     if (emitted && !this.hydrating) this.persistAgentAttention();
     return { emitted, current };
@@ -923,10 +950,32 @@ export class ChannelLiveOutput {
   }
 
   /**
+   * Seeds an initial resting cursor for a newly connected/online Agent Instance
+   * when it does not yet hold an attention locus, ensuring its cursor exists from
+   * creation rather than staying invisible until the first active tool/message frame.
+   */
+  seedAgentResting(
+    source: { instanceId: string; channelId: string; actorName?: string; blockId?: string },
+    now = Date.now(),
+  ): void {
+    this.agentHostChannels.set(source.instanceId, source.channelId);
+    if (this.agentStreams.has(source.instanceId)) return;
+    if (!source.blockId) return;
+    this.pushAgentAttention(source.instanceId, {
+      kind: "rest",
+      actor: this.agentActorOf(source),
+      container: { kind: "channel", id: source.channelId },
+      blockId: source.blockId,
+      at: now,
+    });
+  }
+
+  /**
    * Transitions an Agent's presence on idle, stop, or disconnect.
-   * When `preserveRestingTrace` is true (online Agent went idle after a turn), retains
-   * its `lastAttendedBlockId` so the cursor rests quietly on the last block it read/wrote;
-   * on disconnect/stop/eviction removes it completely.
+   * When `preserveRestingTrace` is true (online Agent went idle after a turn or
+   * interrupt), retains its `lastAttendedBlockId` (returning from a hosted Page
+   * back to its last Channel block if needed) so the cursor rests quietly on the
+   * last block it read/wrote; on disconnect/stop/eviction removes it completely.
    */
   clearAgent(
     instanceId: string,
@@ -934,12 +983,30 @@ export class ChannelLiveOutput {
     now = Date.now(),
     options?: { preserveRestingTrace?: boolean },
   ): void {
-    this.pushAgentAttention(
-      instanceId,
-      options?.preserveRestingTrace
-        ? { kind: "rest", container: { kind: "channel", id: channelId }, at: now }
-        : { kind: "leave", container: { kind: "channel", id: channelId }, at: now },
+    if (!options?.preserveRestingTrace) {
+      this.pushAgentAttention(instanceId, { kind: "leave", container: { kind: "channel", id: channelId }, at: now });
+      return;
+    }
+    const prevLocus = this.agentStreams.get(instanceId)?.current();
+    const returningFromHostPage = Boolean(
+      prevLocus?.container.kind === "page" && this.agentHostChannels.get(instanceId) === channelId,
     );
+    const lastAnchor = this.agentLastChannelAnchor.get(instanceId);
+    const matchingAnchor = lastAnchor && lastAnchor.channelId === channelId ? lastAnchor : undefined;
+    const prevSameChannel = prevLocus?.container.kind === "channel" && prevLocus.container.id === channelId;
+    this.pushAgentAttention(instanceId, {
+      kind: "rest",
+      container: { kind: "channel", id: channelId },
+      ...(returningFromHostPage ? { allowCrossContainerReturn: true } : {}),
+      ...(!prevSameChannel && matchingAnchor
+        ? {
+            blockId: matchingAnchor.blockId,
+            ...(matchingAnchor.charOffset !== undefined ? { charOffset: matchingAnchor.charOffset } : {}),
+            ...(matchingAnchor.charEnd !== undefined ? { charEnd: matchingAnchor.charEnd } : {}),
+          }
+        : {}),
+      at: now,
+    });
   }
 
   /** Clears an Agent across whichever container its stream currently occupies (e.g. daemon stop). */

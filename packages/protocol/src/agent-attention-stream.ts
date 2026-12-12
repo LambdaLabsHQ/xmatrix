@@ -78,6 +78,10 @@ export type AgentAttentionInput =
       readonly actor?: WorkingPresenceActor;
       readonly container?: AttentionContainer;
       readonly blockId?: string;
+      readonly charOffset?: number;
+      readonly charEnd?: number;
+      /** True when an Agent finishes Page work and returns to rest on its host Channel. */
+      readonly allowCrossContainerReturn?: boolean;
       readonly at: number;
     }
   | {
@@ -204,16 +208,26 @@ function reduceAgentLocus(
       hasPrev: prev !== null,
       hasInputContainer: input.container !== undefined,
       sameContainer: sameInputContainer,
+      allowCrossContainerReturn: Boolean(input.allowCrossContainerReturn),
       hasResolvedActor: actor !== undefined,
       hasResolvedContainer: container !== undefined,
       hasResolvedBlock: blockId !== undefined,
     });
     if (decision === "keep_prev") return prev;
     if (decision === "clear") return null;
+    const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
+    const charOffset = input.charOffset !== undefined
+      ? input.charOffset
+      : (sameResolvedBlock ? prev.charOffset : undefined);
+    const charEnd = input.charEnd !== undefined
+      ? input.charEnd
+      : (input.charOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
     return {
       actor: actor!,
       container: container!,
       blockId: blockId!,
+      ...(charOffset !== undefined ? { charOffset } : {}),
+      ...(charEnd !== undefined ? { charEnd } : {}),
       verb: "idle",
       since: input.at,
     };
@@ -238,15 +252,6 @@ function reduceAgentLocus(
   });
   if (decision.action === "keep_prev") return prev;
   if (decision.action === "clear") return null;
-  if (decision.action === "emit_idle") {
-    return {
-      actor,
-      container: input.container,
-      blockId: blockId!,
-      verb: "idle",
-      since: decision.since,
-    };
-  }
   const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
   const charOffset = input.charOffset !== undefined
     ? input.charOffset
@@ -254,6 +259,17 @@ function reduceAgentLocus(
   const charEnd = input.charEnd !== undefined
     ? input.charEnd
     : (input.charOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
+  if (decision.action === "emit_idle") {
+    return {
+      actor,
+      container: input.container,
+      blockId: blockId!,
+      ...(charOffset !== undefined ? { charOffset } : {}),
+      ...(charEnd !== undefined ? { charEnd } : {}),
+      verb: "idle",
+      since: decision.since,
+    };
+  }
   return {
     actor,
     container: input.container,

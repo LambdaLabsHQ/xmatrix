@@ -43,6 +43,7 @@ interface WorkingCursorContextValue {
 export const WorkingCursorContext = createContext<WorkingCursorContextValue | null>(null);
 
 const NO_CURSORS: readonly WorkingPresenceRecord[] = [];
+const NO_EVICTED_AGENT_IDS: ReadonlySet<string> = new Set();
 const NO_LIVE_DRAFTS: readonly LiveBlockDraftRecord[] = [];
 const NO_PARTITION: WorkingCursorViewportPartition = {
   above: [],
@@ -69,6 +70,14 @@ export function useWorkingCursors(): readonly WorkingPresenceRecord[] {
   return useWorkingCursorStoreValue(
     useCallback((store: WorkingCursorStore) => store.records(), []),
     NO_CURSORS,
+  );
+}
+
+/** Agent instance IDs explicitly evicted from the focused Channel via unanchored `verb: "idle"` (e.g. moved to another Channel). */
+export function useEvictedWorkingAgentIds(): ReadonlySet<string> {
+  return useWorkingCursorStoreValue(
+    useCallback((store: WorkingCursorStore) => store.evictedAgentIds(), []),
+    NO_EVICTED_AGENT_IDS,
   );
 }
 

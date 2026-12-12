@@ -687,3 +687,77 @@ test("Page attention with hostChannelId projects live targetPageId cursor to hos
   assert.equal(backSnapshot[0]?.blockId, "msg-2");
   assert.equal(backSnapshot[0]?.verb, "writing");
 });
+
+test("Agent cursor permanence: seedAgentResting on connect, charOffset preserved on rest, and Page visits return cleanly to last Channel block on idle", () => {
+  const { live } = createLiveTracker();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, 1_000);
+
+  // 1. Newly connected Agent immediately gets a resting cursor via seedAgentResting.
+  live.seedAgentResting(
+    { instanceId: "inst-perm", channelId: "ch-1", actorName: "antigravity:1", blockId: "msg-1" },
+    1_500,
+  );
+  assert.deepEqual(live.activeWorkingPresence("ch-1", 1_600), [{
+    actor: { kind: "agent", id: "inst-perm", name: "antigravity:1" },
+    blockId: "msg-1",
+    verb: "idle",
+    since: 1_500,
+  }]);
+
+  // 2. Active mid-block edit at charOffset 18..24 preserves its exact charOffset when resting.
+  live.updateAgentAttention(
+    { instanceId: "inst-perm", channelId: "ch-1", hostChannelId: "ch-1", actorName: "antigravity:1" },
+    { blockId: "msg-2", charOffset: 18, charEnd: 24, verb: "editing", source: "explicit_write" },
+    2_000,
+  );
+  // seedAgentResting must never overwrite an existing active locus.
+  live.seedAgentResting(
+    { instanceId: "inst-perm", channelId: "ch-1", actorName: "antigravity:1", blockId: "msg-1" },
+    2_100,
+  );
+  assert.equal(live.activeWorkingPresence("ch-1", 2_200)[0]?.blockId, "msg-2");
+
+  live.clearAgent("inst-perm", "ch-1", 2_500, { preserveRestingTrace: true });
+  const rested = live.activeWorkingPresence("ch-1", 2_600);
+  assert.equal(rested.length, 1);
+  assert.equal(rested[0]?.verb, "idle");
+  assert.equal(rested[0]?.blockId, "msg-2");
+  assert.equal(rested[0]?.charOffset, 18);
+  assert.equal(rested[0]?.charEnd, 24);
+
+  // 3. Agent reads a Memory Page, then finishes its turn (`clearAgent(..., { preserveRestingTrace: true })`):
+  //    cursor returns cleanly to its last Channel block (msg-2, charOffset 18..24) instead of vanishing or sticking on the Page.
+  live.updateAgentAttention(
+    { instanceId: "inst-perm", containerKind: "page", containerId: "page-1", hostChannelId: "ch-1", actorName: "antigravity:1" },
+    { blockId: "sec-1", verb: "reading", source: "explicit_read" },
+    3_000,
+  );
+  assert.equal(live.activeWorkingPresence("ch-1", 3_100)[0]?.targetPageId, "page-1");
+
+  live.clearAgent("inst-perm", "ch-1", 3_500, { preserveRestingTrace: true });
+  const returnedAfterRest = live.activeWorkingPresence("ch-1", 3_600);
+  assert.equal(returnedAfterRest.length, 1);
+  assert.equal(returnedAfterRest[0]?.targetPageId, undefined);
+  assert.equal(returnedAfterRest[0]?.verb, "idle");
+  assert.equal(returnedAfterRest[0]?.blockId, "msg-2");
+  assert.equal(returnedAfterRest[0]?.charOffset, 18);
+  assert.equal(returnedAfterRest[0]?.charEnd, 24);
+
+  // 4. Same when a turn-end `live_output` `state: "idle"` frame without explicit blockId arrives after a Page read.
+  live.updateAgentAttention(
+    { instanceId: "inst-perm", containerKind: "page", containerId: "page-2", hostChannelId: "ch-1", actorName: "antigravity:1" },
+    { blockId: "sec-2", verb: "reading", source: "explicit_read" },
+    4_000,
+  );
+  live.frame(
+    { instanceId: "inst-perm", channelId: "ch-1", actorName: "antigravity:1" },
+    { channelId: "ch-1", seq: 1, segmentId: "seg-1", state: "idle" },
+    4_500,
+  );
+  const returnedAfterFrame = live.activeWorkingPresence("ch-1", 4_600);
+  assert.equal(returnedAfterFrame.length, 1);
+  assert.equal(returnedAfterFrame[0]?.targetPageId, undefined);
+  assert.equal(returnedAfterFrame[0]?.verb, "idle");
+  assert.equal(returnedAfterFrame[0]?.blockId, "msg-2");
+  assert.equal(returnedAfterFrame[0]?.charOffset, 18);
+});
