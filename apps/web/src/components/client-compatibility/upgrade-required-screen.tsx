@@ -5,14 +5,19 @@ import { useEffect, useState } from "react";
 import { checkAppCompatibility } from "@/lib/app-client-compatibility";
 import { getDesktopBridge, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
 import {
+  DESKTOP_BROKEN_UPDATER_DESCRIPTION,
+  classifyDesktopUpdaterVersion,
   desktopUpdaterNeedsManualReinstall,
+  desktopUpdaterNeedsQuietProbe,
   openDesktopDirectInstaller,
+  safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
 import { siteHref } from "@/lib/site-url";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
 export function UpgradeRequiredScreen() {
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus>();
+  const [ambiguousProbeSettled, setAmbiguousProbeSettled] = useState(false);
 
   const compatibility = useQuery({
     queryKey: ["client-compatibility"],
@@ -20,40 +25,87 @@ export function UpgradeRequiredScreen() {
     retry: false,
   });
 
-  useEffect(() => {
-    if (compatibility.data?.decision.compatible) window.location.replace("/app");
-  }, [compatibility.data?.decision.compatible]);
+  const bridge = getDesktopBridge();
+  const desktopVersion = bridge?.version || updateStatus?.currentVersion || compatibility.data?.identity.version;
+  const needsManualReinstall = Boolean(
+    bridge && desktopUpdaterNeedsManualReinstall({ version: desktopVersion, status: updateStatus }),
+  );
+  const waitingForAmbiguousProbe = Boolean(
+    bridge &&
+      classifyDesktopUpdaterVersion(desktopVersion) === "ambiguous" &&
+      !needsManualReinstall &&
+      !ambiguousProbeSettled,
+  );
 
   useEffect(() => {
-    const bridge = getDesktopBridge();
-    if (!bridge?.onUpdateStatus) return;
-    return bridge.onUpdateStatus(setUpdateStatus);
+    if (compatibility.data?.decision.compatible && !needsManualReinstall && !waitingForAmbiguousProbe) {
+      window.location.replace("/app");
+    }
+  }, [compatibility.data?.decision.compatible, needsManualReinstall, waitingForAmbiguousProbe]);
+
+  useEffect(() => {
+    const desktopBridge = getDesktopBridge();
+    if (!desktopBridge) return;
+    let cancelled = false;
+    void desktopBridge.getUpdateStatus?.().then((status) => {
+      if (cancelled) return;
+      setUpdateStatus(status);
+      if (
+        desktopUpdaterNeedsQuietProbe({ version: desktopBridge.version, status }) &&
+        desktopBridge.checkForUpdatesQuietly
+      ) {
+        void desktopBridge.checkForUpdatesQuietly().then((probed) => {
+          if (cancelled) return;
+          if (probed) setUpdateStatus(probed);
+          setAmbiguousProbeSettled(true);
+        }).catch(() => {
+          if (!cancelled) setAmbiguousProbeSettled(true);
+        });
+      } else {
+        setAmbiguousProbeSettled(true);
+      }
+    }).catch(() => {
+      if (!cancelled) setAmbiguousProbeSettled(true);
+    });
+    const unsubscribe = desktopBridge.onUpdateStatus?.(setUpdateStatus);
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
   }, []);
 
   const update = useMutation({
     mutationFn: async () => {
-      const bridge = getDesktopBridge();
-      if (!bridge) {
+      const desktopBridge = getDesktopBridge();
+      if (!desktopBridge) {
         window.location.assign("/download");
         return;
       }
-      const version = bridge.version || updateStatus?.currentVersion;
-      if (desktopUpdaterNeedsManualReinstall({ version, status: updateStatus })) {
-        await openDesktopDirectInstaller({ bridge, version, platform: bridge.platform });
-        return;
-      }
+      const version = desktopBridge.version || updateStatus?.currentVersion;
       try {
-        let status = await bridge.checkForUpdates();
-        if ((status?.state === "available" || status?.state === "downloaded") && bridge.installUpdate) {
-          status = await bridge.installUpdate();
+        const result = await safeCheckDesktopUpdates({
+          bridge: desktopBridge,
+          version,
+          platform: desktopBridge.platform,
+          currentStatus: updateStatus,
+          onStatus: setUpdateStatus,
+        });
+        if (result.handledByDirectInstaller) return;
+        let status = result.status;
+        if ((status?.state === "available" || status?.state === "downloaded") && desktopBridge.installUpdate) {
+          status = await desktopBridge.installUpdate();
         }
         if (status) setUpdateStatus(status);
         if (!status || status.state === "disabled" || status.state === "error") {
-          await openDesktopDirectInstaller({ bridge, version: version || status?.currentVersion, platform: bridge.platform });
+          await openDesktopDirectInstaller({
+            bridge: desktopBridge,
+            version: version || status?.currentVersion,
+            platform: desktopBridge.platform,
+          });
         }
       } catch {
         try {
-          await openDesktopDirectInstaller({ bridge, version, platform: bridge.platform });
+          await openDesktopDirectInstaller({ bridge: desktopBridge, version, platform: desktopBridge.platform });
         } catch {
           window.location.assign(siteHref("/download"));
         }
@@ -68,6 +120,11 @@ export function UpgradeRequiredScreen() {
   const unavailable = !checking && compatibility.isError
     ? userErrorMessage(compatibility.error, "Couldn't check whether this app is up to date") ?? ""
     : null;
+  const summary = needsManualReinstall
+    ? DESKTOP_BROKEN_UPDATER_DESCRIPTION
+    : required?.decision.error || unavailable || "Checking this app before opening your workspace.";
+  const installedVersion = required?.identity.version || desktopVersion;
+  const minimumVersion = required?.decision.minimumVersion || (needsManualReinstall ? desktopVersion : undefined);
 
   return (
     <main className="site-page site-login flex min-h-dvh items-center justify-center px-6 py-12 text-[#241f19]">
@@ -75,21 +132,21 @@ export function UpgradeRequiredScreen() {
         <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9a5b3d]">Update required</p>
         <h1 className="mt-3 text-3xl font-semibold tracking-tight">This version can no longer connect</h1>
         <p className="mt-4 text-sm leading-6 text-[#675c50]">
-          {required?.decision.error || unavailable || "Checking this app before opening your workspace."}
+          {summary}
         </p>
-        {required ? (
+        {required || needsManualReinstall ? (
           <dl className="mt-6 grid grid-cols-2 gap-3 rounded-xl bg-[#f7f3ed] p-4 text-sm">
             <div>
               <dt className="text-[#7a6b5b]">Installed</dt>
-              <dd className="mt-1 font-mono font-semibold">{required.identity.version}</dd>
+              <dd className="mt-1 font-mono font-semibold">{installedVersion || "Unknown"}</dd>
             </div>
             <div>
               <dt className="text-[#7a6b5b]">Minimum</dt>
-              <dd className="mt-1 font-mono font-semibold">{required.decision.minimumVersion || "Latest"}</dd>
+              <dd className="mt-1 font-mono font-semibold">{minimumVersion || "Latest"}</dd>
             </div>
           </dl>
         ) : null}
-        {updateStatus?.message ? (
+        {updateStatus?.message && !needsManualReinstall ? (
           <p className="mt-4 rounded-lg border border-black/10 px-3 py-2 text-sm text-[#675c50]">
             {updateStatus.message}
           </p>
@@ -101,7 +158,9 @@ export function UpgradeRequiredScreen() {
             disabled={update.isPending || checking}
             className="inline-flex h-11 items-center justify-center rounded-lg bg-[#241f19] px-5 text-sm font-semibold text-white disabled:opacity-50"
           >
-            {update.isPending ? "Checking for update…" : "Update xMatrix"}
+            {update.isPending
+              ? (needsManualReinstall ? "Opening installer…" : "Checking for update…")
+              : (needsManualReinstall ? "Download latest installer" : "Update xMatrix")}
           </button>
           <button
             type="button"
