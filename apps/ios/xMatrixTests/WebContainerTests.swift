@@ -4,6 +4,7 @@ import PhotosUI
 import WebKit
 import StoreKit
 import AuthenticationServices
+import UserNotifications
 @testable import xMatrix
 
 @MainActor
@@ -1224,5 +1225,55 @@ final class WebContainerTests: XCTestCase {
         observerBox.value = nil
         XCTAssertEqual(delivered.0, .pages)
         XCTAssertEqual(delivered.1, true)
+    }
+
+    func testNotificationTapDeliversSynchronouslyAndCompletesOnMainThread() {
+        let taps = NotificationTaps()
+        var completed = false
+        var completedOnMain = false
+        AppDelegate.deliverNotificationTap(["channelId": "chan-99", "count": 42], to: taps) {
+            completed = true
+            completedOnMain = Thread.isMainThread
+        }
+        XCTAssertTrue(completed)
+        XCTAssertTrue(completedOnMain)
+        let pending = taps.takePending()
+        XCTAssertEqual(pending?["channelId"] as? String, "chan-99")
+        XCTAssertNil(pending?["count"])
+    }
+
+    func testNotificationTapFromBackgroundThreadCompletesOnMainThread() async {
+        let taps = NotificationTaps()
+        let completedOnMain: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                AppDelegate.deliverNotificationTap(["channelId": "chan-bg"], to: taps) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(completedOnMain)
+        XCTAssertEqual(taps.takePending()?["channelId"] as? String, "chan-bg")
+    }
+
+    func testNotificationPresentationCompletesOnMainThreadForPushAndLocal() async {
+        var pushOptionsRaw: UInt?
+        var pushCompletedOnMain = false
+        AppDelegate.completePresentation(isPushTrigger: true) { options in
+            pushOptionsRaw = options.rawValue
+            pushCompletedOnMain = Thread.isMainThread
+        }
+        XCTAssertEqual(pushOptionsRaw, UNNotificationPresentationOptions([]).rawValue)
+        XCTAssertTrue(pushCompletedOnMain)
+
+        let localResult: (UInt, Bool) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                AppDelegate.completePresentation(isPushTrigger: false) { options in
+                    continuation.resume(returning: (options.rawValue, Thread.isMainThread))
+                }
+            }
+        }
+        let expectedLocal: UNNotificationPresentationOptions = [.banner, .list, .sound, .badge]
+        XCTAssertEqual(localResult.0, expectedLocal.rawValue)
+        XCTAssertTrue(localResult.1)
     }
 }
