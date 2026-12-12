@@ -79,6 +79,7 @@ export function InlineThreadCard({
   const startedIdRef = useRef<string | null>(null);
   const lastSentPageRef = useRef<string | null>(null);
   const [appReady, setAppReady] = useState(false);
+  const [boundTabCount, setBoundTabCount] = useState(0);
 
   const latestRef = useRef({
     thread,
@@ -318,6 +319,23 @@ export function InlineThreadCard({
         pointerEvents: "none" as const,
       };
 
+  // Keep the inline card header aware of how many browser tabs are joined to this Flow.
+  useEffect(() => {
+    const channelId = thread?.channelId;
+    if (!visible || !channelId) {
+      setBoundTabCount(0);
+      return;
+    }
+    let live = true;
+    void latestRef.current.askExtension<{ tabs?: unknown[] }>("boundTabs", {
+      channelId,
+      panelTabId: tabId,
+    }).then((res) => {
+      if (live) setBoundTabCount(Array.isArray(res?.tabs) ? res.tabs.length : 0);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [visible, thread?.channelId, tabId]);
+
   const cardTitle = thread?.title || passage?.label || "xMatrix";
 
   return (
@@ -344,6 +362,16 @@ export function InlineThreadCard({
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium tracking-[-0.01em] text-foreground/90">
             {cardTitle}
           </span>
+          {boundTabCount > 1 ? (
+            <button
+              type="button"
+              onClick={() => onDockToSidePanel()}
+              title={`${boundTabCount} tabs joined to this Flow · manage in side panel`}
+              className="inline-flex h-5 shrink-0 cursor-pointer items-center rounded-md bg-[oklch(0.955_0.008_80)] px-1.5 text-[11px] font-medium text-foreground/65 transition-colors hover:text-foreground"
+            >
+              {boundTabCount} tabs
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => onDockToSidePanel()}
@@ -422,14 +450,13 @@ export function EdgeDockTab({
 
 export type ContinuableThread = InlineThreadTarget & {
   inherited?: boolean;
+  currentTab?: boolean;
   page?: { title?: string; host?: string };
 };
 
 /**
- * Where the question goes, on a tab with no conversation of its own while other open tabs have one:
- * a new conversation, or one of theirs, which this tab then joins (several pages can serve one task).
- * It is the top of the composer's own box, and its rows are the ones the box completes `#` with: a
- * conversation looks here as it does everywhere in the App.
+ * Where the question goes: either continuing this tab's own Flow (when re-selecting text on a page
+ * that already has one), joining a Flow another open tab is in, or starting a new Flow.
  */
 export function AskDestinationPicker({
   threads,
@@ -440,15 +467,23 @@ export function AskDestinationPicker({
   selectedChannelId: string | null;
   onSelect: (channelId: string | null) => void;
 }) {
+  const isCurrentTabPicker = threads.length === 1 && threads[0]?.currentTab === true;
   const choices = [
     ...threads.map((thread) => ({
       channelId: thread.channelId as string | null,
       icon: <Hash />,
       // A conversation named by its passage is already in quotation marks.
       label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation",
-      detail: [thread.page?.title, thread.page?.host].filter(Boolean).join(" · "),
+      detail: thread.currentTab
+        ? "Continue this page's Flow"
+        : [thread.page?.title, thread.page?.host].filter(Boolean).join(" · "),
     })),
-    { channelId: null as string | null, icon: <Plus />, label: "New conversation", detail: "About this page only" },
+    {
+      channelId: null as string | null,
+      icon: <Plus />,
+      label: "New conversation",
+      detail: isCurrentTabPicker ? "Start a separate Flow" : "About this page only",
+    },
   ];
   return (
     <div
@@ -457,7 +492,7 @@ export function AskDestinationPicker({
       className="app-mention-suggestions ask-destination-picker w-full border-b border-border/45 [animation:app-composer-attach-in_180ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
     >
       <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
-        Ask in · conversations open in other tabs
+        {isCurrentTabPicker ? "Ask in · this page's Flow" : "Ask in · conversations open in other tabs"}
       </div>
       {choices.map(({ channelId, icon, label, detail }) => {
         const selected = channelId === selectedChannelId;

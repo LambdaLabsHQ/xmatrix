@@ -190,9 +190,10 @@ function Surface() {
   const [pendingMessage, setPendingMessage] = useState<EmbedPendingMessage | null>(null);
   const [expandingFromAsk, setExpandingFromAsk] = useState(false);
   const [morphStartHeight, setMorphStartHeight] = useState<number>(52);
-  // On-demand App warm-up (B5): never boots in idle dock mode; warms on drag-start/ask-focus/thread-open,
-  // and releases automatically on side-panel open, background tab, or idle timeout.
+  // On-demand App warm-up (B5): never boots in idle dock mode or while the side panel is open;
+  // warms on drag-start/ask-focus/thread-open, and releases on side-panel open, background tab, or idle timeout.
   const [warmApp, setWarmApp] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [tabHidden, setTabHidden] = useState(false);
   const [space, setSpace] = useState<SerializedSpace | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -279,6 +280,7 @@ function Surface() {
       const data = event.data as {
         xmatrixAsk?: unknown;
         mode?: unknown;
+        panelOpen?: unknown;
         placement?: unknown;
         maxPanelHeight?: unknown;
         hidden?: unknown;
@@ -293,11 +295,15 @@ function Surface() {
         if (data.xmatrixAsk === "prepared") {
           setLivePage(null);
           setExpandingFromAsk(false);
-          const nextMode: SurfaceMode = data.mode === "thread" ? "thread" : "ask";
+          const nextPanelOpen = data.panelOpen === true;
+          setPanelOpen(nextPanelOpen);
+          const nextMode: SurfaceMode = !nextPanelOpen && data.mode === "thread" ? "thread" : "ask";
           if (nextMode === "thread") {
             setPendingStart(null);
             setPendingMessage(null);
             setWarmApp(true);
+          } else if (nextPanelOpen) {
+            requestReleaseInlineApp();
           }
           setMode(nextMode);
           setRound((current) => current + 1);
@@ -387,10 +393,20 @@ function Surface() {
       if (!live) return;
       markExtensionAskSurface(next.token);
       setContext({ ...next, round });
+      setPanelOpen(Boolean(next.panelOpen));
       setOutboxFailures(Array.isArray(next.outboxFailures) ? next.outboxFailures : []);
-      // A new offer starts as the tab's origin suggests; the same offer keeps the person's choice across selections.
-      const offers = next.continueThreads ?? [];
-      const offered = offers.map((item) => item.channelId).join(" ");
+      // Default destination: this tab's own Flow when bound; otherwise inherited/continuable other-tab Flows.
+      const offers: ContinuableThread[] = next.thread
+        ? [{
+          spaceId: next.thread.spaceId,
+          channelId: next.thread.channelId,
+          title: next.thread.title,
+          snapshot: next.thread.snapshot ?? null,
+          inherited: true,
+          currentTab: true,
+        }]
+        : (next.continueThreads ?? []);
+      const offered = `${next.thread ? "self:" : "other:"}${offers.map((item) => item.channelId).join(" ")}`;
       if (continueOfferRef.current !== offered) {
         continueOfferRef.current = offered;
         setDestinationId(offers.find((item) => item.inherited)?.channelId ?? null);
@@ -476,7 +492,7 @@ function Surface() {
     const syncPanelState = () => {
       if (!live) return;
       const open = modeRef.current === "ask"
-        && element.querySelector(".app-composer-box-mentions-open, .app-composer-box-morphing") !== null;
+        && element.querySelector(".app-composer-box-mentions-open, .app-composer-box-morphing, .launch-agent-menu") !== null;
       if (open === lastPanelOpen) return;
       lastPanelOpen = open;
       tellFrame({ type: "panel", open });
@@ -527,7 +543,8 @@ function Surface() {
 
   // 0ms Enter expand (Item 1 & Item 5): immediately expand the card on Frame 0 and let the
   // pre-warmed real App run its own deterministic `beginConversation` + `sendNewConversationMessage`.
-  const sendInitial = async ({ body: question, invocationSelections: picked }: ComposerSendSnapshot) => {
+  // When the side panel is already open, send straight to the side panel and hide the minimal 1-line bar.
+  const sendInitial = async ({ body: question, invocationSelections: picked, launch }: ComposerSendSnapshot) => {
     if (!context?.passage || sending.current) return;
     sending.current = true;
     setProblem(null);
@@ -553,11 +570,43 @@ function Surface() {
     );
     const clientMessageId = makeId("msg");
     const pageMeta = browserPageMetadata({ title: context.passage.label, href: context.passage.href });
-    const joined = destinationId
-      ? context.continueThreads?.find((item) => item.channelId === destinationId) ?? null : null;
+    const isPanelOpen = panelOpen || Boolean(context.panelOpen);
+
+    if (isPanelOpen) {
+      // Side panel is already open beside this tab: send directly to its Flow (0ms optimistic via SW port)
+      // and close the minimal 1-line selection bar immediately so the webpage stays uncluttered.
+      const targetThread = context.thread ?? null;
+      resetAskDraft("");
+      tellFrame({ type: "close" });
+      sending.current = false;
+      void ask("askSend", {
+        body,
+        ...(invocationSelections ? { invocationSelections } : {}),
+        ...(launch === false ? { launch: false } : {}),
+        ...(targetThread ? {
+          channelId: targetThread.channelId,
+          spaceId: targetThread.spaceId,
+          title: targetThread.title,
+        } : {}),
+        clientMessageId,
+      }).catch(() => undefined);
+      return;
+    }
+
+    const joined: ContinuableThread | null = destinationId
+      ? (context.thread?.channelId === destinationId
+        ? {
+          spaceId: context.thread.spaceId,
+          channelId: context.thread.channelId,
+          title: context.thread.title,
+          snapshot: context.thread.snapshot ?? null,
+          currentTab: true,
+        }
+        : context.continueThreads?.find((item) => item.channelId === destinationId) ?? null)
+      : null;
     if (joined) {
-      // This tab joins the conversation another tab is in. The service worker binds the tab and sends (it outlives
-      // this page); the card shows the conversation at once with the question as its sending row.
+      // Continue this tab's own Flow or join another tab's Flow. The service worker binds the tab and sends
+      // (it outlives this page); the card shows the Flow at once with the question as its sending row.
       setActiveThread({ spaceId: joined.spaceId, channelId: joined.channelId, title: joined.title, snapshot: joined.snapshot ?? null });
       setPendingStart(null);
       setPendingMessage({ clientMessageId, body, metadata: pageMeta });
@@ -570,6 +619,7 @@ function Surface() {
       void ask("askSend", {
         body,
         ...(invocationSelections ? { invocationSelections } : {}),
+        ...(launch === false ? { launch: false } : {}),
         channelId: joined.channelId,
         spaceId: joined.spaceId,
         title: joined.title,
@@ -603,6 +653,7 @@ function Surface() {
         metadata: { autoName: true, createdBy: "chrome-extension" },
       },
       body,
+      ...(launch === false ? { launch: false } : {}),
       ...(invocationSelections ? { invocationSelections } : {}),
       metadata: pageMeta,
       ...(appMentions.length > 0 ? { appMentions } : {}),
@@ -628,6 +679,7 @@ function Surface() {
       spaceId: effectiveSpace?.id ?? undefined,
       href: context.passage.href,
       label: context.passage.label,
+      ...(launch === false ? { launch: false } : {}),
       invocationSelections,
     });
     setWarmApp(true);
@@ -713,7 +765,22 @@ function Surface() {
     };
   }, [livePage, passage]);
 
-  const mountThreadFrame = Boolean(context && (mode === "thread" || warmApp));
+  const isPanelOpen = panelOpen || Boolean(context?.panelOpen);
+  const pickerThreads = useMemo<readonly ContinuableThread[]>(() => {
+    if (isPanelOpen || !context) return [];
+    if (context.thread) {
+      return [{
+        spaceId: context.thread.spaceId,
+        channelId: context.thread.channelId,
+        title: context.thread.title,
+        snapshot: context.thread.snapshot ?? null,
+        inherited: true,
+        currentTab: true,
+      }];
+    }
+    return context.continueThreads ?? [];
+  }, [context, isPanelOpen]);
+  const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
   const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"
     : "xmatrix-app box-content w-[30rem]";
@@ -739,8 +806,9 @@ function Surface() {
     <div
       style={stageStyle}
       onFocusCapture={() => {
-        // Focusing the ask capsule signals the user is about to ask: pre-warm the real App quietly off-screen.
-        if (modeRef.current === "ask" && !warmApp) setWarmApp(true);
+        // Focusing the ask capsule signals the user is about to ask: pre-warm the real App quietly off-screen
+        // (unless the side panel is already open and owns the live conversation).
+        if (modeRef.current === "ask" && !isPanelOpen && !warmApp) setWarmApp(true);
       }}
       onMouseDown={(event) => {
         if (modeRef.current !== "ask") return;
@@ -776,7 +844,7 @@ function Surface() {
                 channel={null}
                 draftIdentity="extension-ask"
                 instanceTargetScope="none"
-                startsConversation
+                startsConversation={destinationId === null && !(isPanelOpen && Boolean(context.thread))}
                 attachmentsEnabled={false}
                 showSelectedAgentsStrip={false}
                 panelPlacement={placement}
@@ -788,12 +856,12 @@ function Surface() {
                 draft={askDraftSeed}
                 draftSeedRevision={askDraftSeedRevision}
                 error={problem}
-                ariaLabel="Ask about this"
-                sendTitle="Ask"
+                ariaLabel={isPanelOpen ? "Ask in side panel" : "Ask about this"}
+                sendTitle={isPanelOpen ? "Ask in side panel" : "Ask"}
                 sendIcon={<MessageCircle className="size-[19px]" strokeWidth={2.2} />}
-                boxLead={context.continueThreads?.length ? (
+                boxLead={pickerThreads.length > 0 ? (
                   <AskDestinationPicker
-                    threads={context.continueThreads}
+                    threads={pickerThreads}
                     selectedChannelId={destinationId}
                     onSelect={setDestinationId}
                   />

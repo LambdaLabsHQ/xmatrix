@@ -61,6 +61,23 @@ if (PANEL_TAB) {
       port.onMessage.addListener((message) => {
         if (message?.type === "approve-browser-read" && typeof message.requestId === "string") {
           void answerTabApprovalRead(message).catch(() => undefined);
+        } else if (message?.type === "panel-pending-send" && typeof message.path === "string") {
+          shownPath = message.path;
+          if (appReady) {
+            postToApp({
+              type: "open",
+              path: message.path,
+              ...(message.channel ? { channel: message.channel } : {}),
+              ...(message.pending ? { pending: message.pending } : {}),
+            });
+            void showBoundTabs().catch(() => undefined);
+          } else {
+            pendingOnOpen = {
+              path: message.path,
+              channel: message.channel ?? null,
+              pending: message.pending ?? null,
+            };
+          }
         }
       });
       port.onDisconnect.addListener(() => {
@@ -158,6 +175,7 @@ window.addEventListener("message", async (event) => {
     await showOpenPath();
     await showRecent();
     await showPage();
+    await showBoundTabs();
     if (!shownPath) notifyPanelDisplayed();
   } else if (data.type === "channel-displayed") {
     notifyPanelDisplayed();
@@ -180,11 +198,31 @@ window.addEventListener("message", async (event) => {
         href: data.href,
         recordRecent: data.recordRecent !== false,
       });
+      await showBoundTabs().catch(() => undefined);
     }
   } else if (data.type === "clear-page-thread") {
     const tab = await activeTab();
     shownPath = "";
     if (tab?.id !== undefined) await ask("clearPageThread", { tabId: tab.id });
+    await showBoundTabs().catch(() => undefined);
+  } else if (data.type === "detach-tab" && typeof data.tabId === "number" && Number.isInteger(data.tabId)) {
+    await ask("detachTab", { tabId: data.tabId }).catch(() => undefined);
+    await showBoundTabs().catch(() => undefined);
+  } else if (
+    data.type === "attach-current-tab"
+    && typeof data.spaceId === "string"
+    && typeof data.channelId === "string"
+  ) {
+    const tab = await activeTab();
+    if (tab?.id !== undefined) {
+      await ask("attachTabToThread", {
+        tabId: tab.id,
+        spaceId: data.spaceId,
+        channelId: data.channelId,
+        title: typeof data.title === "string" ? data.title : "",
+      }).catch(() => undefined);
+      await showBoundTabs().catch(() => undefined);
+    }
   } else if (data.type === "open-tab" && typeof data.href === "string" && capturableUrl(data.href)) {
     await chrome.tabs.create({ url: data.href });
   } else if (data.type === "show-page" && typeof data.href === "string" && capturableUrl(data.href)) {
@@ -207,6 +245,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.outboxFailures) refreshOutboxFailures().catch(() => undefined);
   // A question asked on the page gave this tab a conversation: the bar knows it now.
   if (area === "local" && changes[`askThread:${PANEL_TAB}`]) showPage().catch(() => undefined);
+  if (area === "local" && Object.keys(changes).some((key) => key.startsWith("askThread:"))) {
+    showBoundTabs().catch(() => undefined);
+  }
   if (area === "session" && changes[`playBucketHint:${PANEL_TAB}`]?.newValue) {
     dismissedPlayPage = "";
     refreshPlayBucket({ force: true }).catch(() => undefined);
@@ -245,7 +286,25 @@ async function showPage() {
     postToApp({ type: "open", path, ...(thread.snapshot ? { channel: thread.snapshot } : {}) });
     shownPath = path;
   }
+  await showBoundTabs().catch(() => undefined);
   await refreshPlayBucket().catch(() => undefined);
+}
+
+function channelIdFromPath(path) {
+  if (typeof path !== "string") return "";
+  const match = /^\/app\/[A-Za-z0-9_-]{1,128}\/channels\/([A-Za-z0-9_-]{1,128})(?:#.*)?$/u.exec(path);
+  return match ? match[1] : "";
+}
+
+async function showBoundTabs() {
+  if (!appReady) return;
+  const channelId = channelIdFromPath(shownPath);
+  if (!channelId) {
+    postToApp({ type: "bound-tabs", channelId: "", tabs: [] });
+    return;
+  }
+  const res = await ask("boundTabs", { channelId, panelTabId: PANEL_TAB }).catch(() => ({ channelId, tabs: [] }));
+  postToApp({ type: "bound-tabs", channelId: res?.channelId ?? channelId, tabs: Array.isArray(res?.tabs) ? res.tabs : [] });
 }
 
 // ---- Undelivered background outbox notices (when a send could not reach the Hub after leaving a page).
@@ -514,7 +573,12 @@ $("quick-select-skip").addEventListener("click", async () => {
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if ((PANEL_TAB ? id === PANEL_TAB : tab.active) && (change.title || change.url || change.status === "complete")) {
     showPage().catch(() => undefined);
+  } else if (change.title || change.url) {
+    showBoundTabs().catch(() => undefined);
   }
+});
+chrome.tabs.onRemoved.addListener(() => {
+  showBoundTabs().catch(() => undefined);
 });
 if (!PANEL_TAB) chrome.tabs.onActivated.addListener(() => showPage().catch(() => undefined));
 

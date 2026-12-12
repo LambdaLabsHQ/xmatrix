@@ -1,12 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, History as HistoryIcon, Plus, SquareArrowOutUpRight } from "lucide-react";
+import { Check, ChevronDown, Globe, History as HistoryIcon, Plus, SquareArrowOutUpRight, X } from "lucide-react";
 import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
+import {
+  announceEmbedAttachCurrentTab,
+  announceEmbedDetachTab,
+  openWebPageLink,
+  showEmbedWebPage,
+  type EmbedBoundTab,
+} from "@/lib/extension-embed";
 import { cn } from "@/lib/utils";
 import { channelTitle } from "./channel-links";
+import { useEmbedBrowserPageContext } from "./use-extension-companion";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { SpaceAvatar, type CompanionBar } from "./workspace-shell-chrome";
 
@@ -34,6 +42,7 @@ export function CompanionHeader({
   currentSpaceId,
   onSelectSpace,
   companion,
+  boundTabs = [],
 }: {
   channel: ChannelSnapshot | null;
   composing: boolean;
@@ -42,9 +51,11 @@ export function CompanionHeader({
   currentSpaceId: string | null;
   onSelectSpace: (spaceId: string) => void;
   companion: CompanionBar;
+  boundTabs?: readonly EmbedBoundTab[];
 }) {
-  const [openMenu, setOpenMenu] = useState<"space" | "recent" | null>(null);
-  const headerRef = useRef<HTMLElement>(null);
+  const [openMenu, setOpenMenu] = useState<"space" | "recent" | "tabs" | null>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const pageContext = useEmbedBrowserPageContext();
 
   useEffect(() => {
     if (!openMenu) return;
@@ -60,12 +71,20 @@ export function CompanionHeader({
   const spaceName = currentSpace?.name || "Workspace";
   const showConversationTitle = Boolean(channel && !composing);
   const title = channel ? channelTitle(channel) : "New conversation";
+  const currentTabBound = boundTabs.some((tab) => tab.current);
+  const showTabsMenu = Boolean(showConversationTitle && channel && boundTabs.length > 1);
+  const showAttachCurrentTab = Boolean(
+    showConversationTitle && channel && pageContext.page && !currentTabBound && boundTabs.length <= 1,
+  );
+  const showContextStrip = Boolean(pageContext.page || showTabsMenu || showAttachCurrentTab);
+  const pageHost = pageContext.page ? recentHost(pageContext.page.href) : "";
+  const pageLabel = pageContext.page?.title?.trim() || pageHost;
 
   return (
+    <div ref={headerRef} className="relative z-20 shrink-0 bg-transparent text-foreground">
     <header
-      ref={headerRef}
       data-testid="companion-header"
-      className="relative z-20 flex h-10 shrink-0 items-center justify-between gap-2 bg-transparent px-4 text-foreground"
+      className="relative flex h-10 items-center justify-between gap-2 px-4"
     >
       <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
         {showConversationTitle ? (
@@ -221,5 +240,150 @@ export function CompanionHeader({
         )}
       </div>
     </header>
+    {showContextStrip && (
+      <div
+        data-testid="companion-page-context-strip"
+        className="relative flex h-7 items-center justify-between gap-2 px-4 pb-1 text-[11.5px] text-muted-foreground"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {pageContext.page ? (
+            pageContext.attached ? (
+              <>
+                <a
+                  href={pageContext.page.href}
+                  onClick={(event) => openWebPageLink(event, pageContext.page!.href)}
+                  title={`Included with what you write · ${pageContext.page.href}`}
+                  className="inline-flex min-w-0 items-center gap-1.5 rounded-md py-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <Globe className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+                  <span className="min-w-0 truncate font-medium text-foreground/75">{pageLabel}</span>
+                  {pageHost && pageLabel !== pageHost && (
+                    <span className="hidden shrink-0 text-[11px] text-muted-foreground/75 sm:inline">{pageHost}</span>
+                  )}
+                </a>
+                <button
+                  type="button"
+                  title="Don't include this page with what you write"
+                  aria-label="Omit current page from messages"
+                  onClick={pageContext.omit}
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted/70 hover:text-foreground"
+                >
+                  <X className="size-3" strokeWidth={2} aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground/75">
+                <Globe className="size-3 shrink-0 opacity-50" aria-hidden="true" />
+                <span className="truncate">Page omitted</span>
+                <button
+                  type="button"
+                  onClick={pageContext.restore}
+                  className="shrink-0 cursor-pointer rounded px-1 py-0.5 font-medium text-foreground/75 transition-colors hover:bg-muted/70 hover:text-foreground"
+                >
+                  Include
+                </button>
+              </span>
+            )
+          ) : null}
+        </div>
+
+        {showTabsMenu && channel && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={openMenu === "tabs"}
+              onClick={() => setOpenMenu((current) => (current === "tabs" ? null : "tabs"))}
+              className={cn(
+                "inline-flex h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground",
+                openMenu === "tabs" && "bg-muted/70 text-foreground",
+              )}
+            >
+              <span>{boundTabs.length} tabs</span>
+              <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+            </button>
+            {openMenu === "tabs" && (
+              <PaperPopover
+                role="listbox"
+                aria-label="Tabs in this Flow"
+                className="absolute right-0 top-full z-30 mt-1 w-64 max-w-[calc(100vw-2rem)]"
+              >
+                <div className="px-3 pt-2 pb-1 text-[10.5px] font-medium text-muted-foreground/80">
+                  Tabs in this Flow · readable by Agents
+                </div>
+                {boundTabs.map((tab) => (
+                  <div
+                    key={tab.tabId}
+                    className="flex items-center gap-1.5 px-2 py-1 transition-colors hover:bg-muted/50"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        showEmbedWebPage(tab.href);
+                      }}
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded px-1 py-1 text-left"
+                    >
+                      <Globe className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/75" aria-hidden="true" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] font-medium leading-4 text-foreground">
+                          {tab.title || recentHost(tab.href)}
+                        </span>
+                        <span className="block truncate text-[11px] leading-4 text-muted-foreground">
+                          {recentHost(tab.href)}
+                          {tab.current ? " · this tab" : ""}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Remove tab from this Flow"
+                      aria-label={`Remove ${tab.title || recentHost(tab.href)} from this Flow`}
+                      onClick={() => announceEmbedDetachTab(tab.tabId)}
+                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <X className="size-3" strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+                {pageContext.page && !currentTabBound && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      announceEmbedAttachCurrentTab({
+                        spaceId: channel.spaceId,
+                        channelId: channel.id,
+                        title,
+                      });
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-1.5 px-3 py-2 text-left text-[12px] font-medium text-foreground/80 transition-colors hover:bg-muted/50 hover:text-foreground"
+                  >
+                    <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Include this tab</span>
+                  </button>
+                )}
+              </PaperPopover>
+            )}
+          </div>
+        )}
+
+        {showAttachCurrentTab && channel && (
+          <button
+            type="button"
+            onClick={() => announceEmbedAttachCurrentTab({
+              spaceId: channel.spaceId,
+              channelId: channel.id,
+              title,
+            })}
+            className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+          >
+            <Plus className="size-3 shrink-0" aria-hidden="true" />
+            <span>Include tab</span>
+          </button>
+        )}
+      </div>
+    )}
+    </div>
   );
 }
