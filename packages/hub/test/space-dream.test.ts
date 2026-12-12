@@ -454,6 +454,7 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.ok(reuseIdx < launchIdx, "findReusableChannelInstance must run before spawning a new Dream Agent");
     assert.ok(launchIdx < appendIdx, "launchConversationAgent must be defined/invoked before dispatchProductMessageAppend");
     assert.match(src, /xmatrixProvenance:\s*"system_fact"/, "header block must be marked system_fact so live peers are not woken");
+    assert.match(src, /captureServerErrorDiagnostic\("space_dream\.find_reusable_instance"/, "reusable instance lookup failures must be reported, not silently swallowed");
   });
 
   it("maps manual Memory Dream registration errors without mislabeling 5xx routing errors or hiding 409 reasons", () => {

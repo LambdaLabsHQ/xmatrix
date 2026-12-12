@@ -32,6 +32,8 @@ import {
   stripCollaboratorDeclarationBlocks,
   parseBlockRevisionCommand,
   parseHarnessCapabilityMentions,
+  parseLaunchConditions,
+  launchReusePolicy,
   MENTION_BROADCAST_NAMES,
   type ChannelMessage,
 } from "@xmatrix/protocol";
@@ -159,14 +161,23 @@ function isStructuralContextMessage(message: ChannelMessage): boolean {
   return isAgentContextMessage(message.metadata);
 }
 
+function hasReuseHarnessSummon(body: string): boolean {
+  return filterOperationalMentions(body, parseHarnessCapabilityMentions(body)).some(
+    (mention) =>
+      mention.reuse !== undefined ||
+      launchReusePolicy(parseLaunchConditions(body, mention.end).tags) !== undefined,
+  );
+}
+
 export function channelMessageDeliveryIntent(
   message: ChannelMessage,
 ): "work" | "context" {
   if (isStructuralContextMessage(message)) return "context";
-  // The launch authority sends the selected Run its initial input separately.
-  // This applies to catch-up as well as live delivery: reconnecting observers
-  // must not turn a previously committed summon into another assignment.
-  if (parseAutoLaunchMentions(message.body).length > 0) return "context";
+  // The launch authority sends the selected Run (or targeted reused Instance)
+  // its input separately. This applies to catch-up as well as live delivery:
+  // reconnecting observers and unrelated live peers must not turn a committed
+  // `@auto` or `@<harness>?` / `reuse:` summon into another assignment.
+  if (parseAutoLaunchMentions(message.body).length > 0 || hasReuseHarnessSummon(message.body)) return "context";
   return "work";
 }
 

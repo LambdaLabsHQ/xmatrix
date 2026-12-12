@@ -103,6 +103,8 @@ export async function executeRegistrationLaunchDispatch(input: {
   commandId: string; actorUserId: string; channelId: string; sourceMessageId: string; body: string;
   /** "Start" on one summon its send did not launch. */
   forceMention?: string;
+  /** Instance IDs already attempted for reuse on this message (skipped on fallback). */
+  excludeReuseInstanceIds?: ReadonlySet<string>;
 }) {
   const timing = launchStageTiming(input.env as PostgresObservabilityEnv | undefined);
   const { placement, repository } = await channelLaunchRepository(input);
@@ -831,6 +833,8 @@ export async function executeRegistrationUsageLimitHold(input: {
 interface MessageLaunch {
   env: Env; channelId: string; messageId: string; body: string; actorUserId: string;
   commandId: string; forceMention?: string; allowedSummonTexts?: readonly string[];
+  onlySelectionIndex?: number;
+  excludeReuseInstanceIds?: ReadonlySet<string>;
 }
 
 export interface ResolvedBirthplaceLaunchConditions {
@@ -863,6 +867,11 @@ export interface MessageLaunchRejection { code: string; sourceMention?: string; 
 type MessageLaunchDependencies = {
   launch?: (input: MessageLaunch) => Promise<MessageLaunchResult>;
   refreshQuota?: (input: { env: Env; channelId: string; actorUserId: string }) => Promise<unknown>;
+  dispatchPrepared?: typeof dispatchPreparedAgentLaunches;
+  readReuseEnvelope?: typeof readCommittedMessageForReuse;
+  deliverLiveReuse?: typeof deliverTargetedAgentWorkMessage;
+  wakeRestingReuse?: typeof wakeRestingInstances;
+  recordReuseResult?: typeof recordCommandResult;
 };
 
 /** The registration dispatch for one stored message, with Jev when it is configured. */
@@ -906,71 +915,144 @@ async function readCommittedMessageForReuse(env: Env, input: {
 /** One registration dispatch from a stored message, then the daemon wake for
  * whatever it prepared, plus targeted delivery/wake for any reused instances. */
 async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLaunchDependencies) {
-  const result = await (dependencies.launch ?? launchFromMessage)(input);
+  const runLaunch = dependencies.launch ?? launchFromMessage;
+  const dispatchPrepared = dependencies.dispatchPrepared ?? dispatchPreparedAgentLaunches;
+  const readEnvelope = dependencies.readReuseEnvelope ?? readCommittedMessageForReuse;
+  const deliverLive = dependencies.deliverLiveReuse ?? deliverTargetedAgentWorkMessage;
+  const wakeResting = dependencies.wakeRestingReuse ?? wakeRestingInstances;
+  const recordReuse = dependencies.recordReuseResult ?? recordCommandResult;
+
+  const result = await runLaunch(input);
   const prepared = Array.isArray(result.prepared) ? result.prepared.filter(item => typeof item.launchId === "string") : [];
   const reused = Array.isArray(result.reused) ? result.reused : [];
+  const rejected = Array.isArray(result.rejected) ? [...result.rejected] : [];
   if (prepared.length) {
-    await dispatchPreparedAgentLaunches({
+    await dispatchPrepared({
       env: input.env,
       channelId: input.channelId, launchIds: prepared.map(item => item.launchId),
       ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
     });
   }
+  const confirmedReused: Array<ReusableMessageSelection & { mode: "live" | "resting" }> = [];
   if (reused.length) {
-    await recordCommandResult(input.env, {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      key: "reuse",
-      entry: {
-        reusedInstances: reused.map(entry => ({
-          sourceMention: entry.sourceMention,
-          instanceId: entry.instanceId,
-          agentName: entry.agentName,
-          ...(entry.harness ? { harness: entry.harness } : {}),
-          channelInstanceId: String(entry.channelInstanceId),
-          mode: entry.mode,
-        })),
-      },
-    }).catch((error: unknown) => console.warn("Reused instance result was not recorded", {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error),
-    }));
-    const hasLive = reused.some(entry => entry.mode === "live");
-    const envelope = hasLive
-      ? await readCommittedMessageForReuse(input.env, {
+    let envelope: { sequence: number; from: Record<string, unknown>; sentAt: string } | undefined;
+    let envelopeLoaded = false;
+    const ensureEnvelope = async () => {
+      if (!envelopeLoaded) {
+        envelopeLoaded = true;
+        envelope = await readEnvelope(input.env, {
           channelId: input.channelId,
           messageId: input.messageId,
           actorUserId: input.actorUserId,
           commandId: input.commandId,
-        }).catch(() => undefined)
-      : undefined;
-    for (const entry of reused) {
-      if (entry.mode === "live" && envelope) {
-        const { delivered } = await deliverTargetedAgentWorkMessage(input.env, {
-          channelId: input.channelId,
-          messageId: input.messageId,
-          sequence: envelope.sequence,
-          body: input.body,
-          from: envelope.from,
-          sentAt: envelope.sentAt,
-          instanceId: entry.instanceId,
-          ownerUserId: entry.ownerUserId,
-        });
-        if (delivered) continue;
+        }).catch(() => undefined);
       }
-      await wakeRestingInstances(input.env, {
-        commandId: `reuse-wake:${input.messageId}:${entry.selectionIndex}`.slice(0, 200),
+      return envelope;
+    };
+    const deliverOrWake = async (entry: ReusableMessageSelection): Promise<"live" | "resting" | undefined> => {
+      if (entry.mode === "live") {
+        const committed = await ensureEnvelope();
+        if (committed) {
+          const { delivered } = await deliverLive(input.env, {
+            channelId: input.channelId,
+            messageId: input.messageId,
+            sequence: committed.sequence,
+            body: input.body,
+            from: committed.from,
+            sentAt: committed.sentAt,
+            instanceId: entry.instanceId,
+            ownerUserId: entry.ownerUserId,
+          });
+          if (delivered) return "live";
+        }
+      }
+      const wake = await wakeResting(input.env, {
+        commandId: `reuse-wake:${input.messageId}:${entry.selectionIndex}:${entry.instanceId}`.slice(0, 200),
         channelId: input.channelId,
         sourceMessageId: input.messageId,
         targetInstanceId: entry.instanceId,
         prompt: input.body,
         actorUserId: input.actorUserId,
       });
+      return wake.woken.length > 0 ? "resting" : undefined;
+    };
+
+    const failedSelections: ReusableMessageSelection[] = [];
+    const attemptedIds = new Set<string>(input.excludeReuseInstanceIds);
+    for (const entry of reused) {
+      attemptedIds.add(entry.instanceId);
+      const deliveredMode = await deliverOrWake(entry);
+      if (deliveredMode) {
+        confirmedReused.push({ ...entry, mode: deliveredMode });
+      } else {
+        failedSelections.push(entry);
+      }
+    }
+    // If a matched instance could neither accept live delivery nor wake (e.g.,
+    // resting on an offline machine or stopped mid-race), retry that selection
+    // excluding already-tried instances so it can reuse another eligible instance
+    // or fall back to a fresh launch.
+    if (failedSelections.length > 0 && input.excludeReuseInstanceIds === undefined) {
+      for (const failed of failedSelections) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const fallback = await runLaunch({
+            ...input,
+            onlySelectionIndex: failed.selectionIndex,
+            excludeReuseInstanceIds: new Set(attemptedIds),
+          });
+          const fallbackPrepared = Array.isArray(fallback.prepared)
+            ? fallback.prepared.filter(item => typeof item.launchId === "string")
+            : [];
+          if (fallbackPrepared.length) {
+            prepared.push(...fallbackPrepared);
+            await dispatchPrepared({
+              env: input.env,
+              channelId: input.channelId,
+              launchIds: fallbackPrepared.map(item => item.launchId),
+              ...(typeof fallback.shardId === "string" ? { shardId: fallback.shardId } : {}),
+            });
+            break;
+          }
+          const fallbackReused = Array.isArray(fallback.reused) ? fallback.reused[0] : undefined;
+          if (fallbackReused && !attemptedIds.has(fallbackReused.instanceId)) {
+            attemptedIds.add(fallbackReused.instanceId);
+            const deliveredMode = await deliverOrWake(fallbackReused);
+            if (deliveredMode) {
+              confirmedReused.push({ ...fallbackReused, mode: deliveredMode });
+              break;
+            }
+            continue;
+          }
+          if (Array.isArray(fallback.rejected) && fallback.rejected.length) {
+            rejected.push(...fallback.rejected);
+          }
+          break;
+        }
+      }
+    }
+    if (confirmedReused.length) {
+      await recordReuse(input.env, {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        key: "reuse",
+        entry: {
+          reusedInstances: confirmedReused.map(entry => ({
+            sourceMention: entry.sourceMention,
+            instanceId: entry.instanceId,
+            agentName: entry.agentName,
+            ...(entry.harness ? { harness: entry.harness } : {}),
+            channelInstanceId: String(entry.channelInstanceId),
+            mode: entry.mode,
+          })),
+        },
+      }).catch((error: unknown) => console.warn("Reused instance result was not recorded", {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        error: error instanceof Error ? error.message : String(error),
+      }));
     }
   }
-  return { prepared, reused, selectionCount: Number(result.selectionCount) || 0,
-    rejected: Array.isArray(result.rejected) ? result.rejected : [] };
+  return { prepared, reused: confirmedReused, selectionCount: Number(result.selectionCount) || 0, rejected };
 }
 
 /**

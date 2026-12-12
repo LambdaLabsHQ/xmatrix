@@ -977,6 +977,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     /** "Start" on a mention its send did not launch: only that summon is
      * prepared, as if its send had asked to launch. */
     forceMention?: string;
+    /** Instance IDs already attempted for reuse on this message (skipped on fallback). */
+    excludeReuseInstanceIds?: ReadonlySet<string>;
   }, choose?: RegistrationLaunchChooser) {
     const actorUserId = text(input.actorUserId), channelId = text(input.channelId),
       sourceMessageId = text(input.sourceMessageId), commandId = text(input.commandId, 200);
@@ -1013,7 +1015,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       };
     }> = [];
     const reused: ReusableMessageSelection[] = [];
-    const reusedInstanceIds = new Set<string>();
+    const reusedInstanceIds = new Set<string>(input.excludeReuseInstanceIds);
     const rejected: Array<{ selectionIndex: number; code: string; sourceMention: string; tooOld?: HarnessTooOld;
       offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted;
       quotaTargets?: QuotaRetryRegistration[]; quotaRefusedThrough?: string }> = [];
@@ -1241,7 +1243,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       placement: this.placement,
       statement: "single_read",
     }, tx => tx.query({
-      name: "registration_launch_reusable_instances_v2",
+      name: "registration_launch_reusable_instances_v3",
       text: REUSABLE_CHANNEL_INSTANCES_SQL,
       values: [channelId, this.placement.spaceId, actorUserId],
       maxRows: 64,

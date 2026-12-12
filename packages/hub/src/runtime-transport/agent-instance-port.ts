@@ -608,12 +608,14 @@ export class AgentInstanceRuntimeTransport {
         agentId: session.principal.agentId,
         channelInstanceId: session.run.channelInstanceId,
       };
+      const targetedWork = wakeSubscribers !== null && wakeSubscribers.has(session.run.instanceId);
       const deliveryIntent = wakeSubscribers !== null
-        ? (wakeSubscribers.has(session.run.instanceId) ? "work" : "context")
+        ? (targetedWork ? "work" : "context")
         : answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
       const interruptRequested = deliveryIntent !== "context" && !answerIsAnothers &&
-        agentChannelMessageRequestsInterrupt(message, recipient);
-      const steerAllowed = interruptRequested && agentChannelMessageMaySteer(message, recipient);
+        (targetedWork ? message.from.kind !== "app" : agentChannelMessageRequestsInterrupt(message, recipient));
+      const steerAllowed = interruptRequested &&
+        (targetedWork ? !messageAddressesRecipient(message.body, recipient) : agentChannelMessageMaySteer(message, recipient));
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
         (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
       const openQuestionsForSender = input.openQuestionsByInstance?.[session.run.instanceId];

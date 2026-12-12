@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { selectReusableChannelInstance } from "../dist/index.js";
+import { parse } from "libpg-query";
+import {
+  REUSABLE_CHANNEL_INSTANCES_SQL,
+  parseReusableInstanceRow,
+  selectReusableChannelInstance,
+} from "../dist/index.js";
 
 function candidate(overrides = {}) {
   return {
@@ -100,5 +105,58 @@ test("selectReusableChannelInstance enforces harness, repo, pwd, model, effort, 
   assert.equal(
     selectReusableChannelInstance([row], { policy: "idle", excludeInstanceIds: new Set(["ch-1:1"]) }),
     undefined,
+  );
+});
+
+test("REUSABLE_CHANNEL_INSTANCES_SQL is valid Postgres SQL and never references dropped channels.archived_at", async () => {
+  assert.doesNotMatch(REUSABLE_CHANNEL_INSTANCES_SQL, /\barchived_at\b/u);
+  const parsed = await parse(REUSABLE_CHANNEL_INSTANCES_SQL);
+  assert.ok(parsed.stmts?.length === 1, "expected one valid SELECT statement");
+});
+
+test("parseReusableInstanceRow extracts real production metadata, presentation, and requested_json fields", () => {
+  const row = parseReusableInstanceRow({
+    instance_id: "ch-1:3",
+    run_id: "ch-1:3#1",
+    channel_instance_id: 3,
+    instance_status: "offline",
+    rest_state: "sleeping",
+    updated_at_ms: 5_000,
+    owner_user_id: "u-1",
+    machine_id: "machine:m-1",
+    harness: "claude_code",
+    display_name: "claude",
+    workspace_canonical_cwd: "/work/managed",
+    presentation_json: { repository: "LambdaLabsHQ/xmatrix" },
+    metadata_json: {
+      preferredRuntimeModel: "claude-opus-4-6",
+      wakeRuntimeEffort: "high",
+      checkedOutRepos: ["LambdaLabsHQ/xmatrix", "LambdaLabsHQ/other-repo"],
+    },
+    requested_json: { models: ["fallback-model"], workspaces: ["repo:LambdaLabsHQ/xmatrix"] },
+    binding_space_id: "space-1",
+    grant_state: "active",
+    policy_state: "enabled",
+    owner_is_member: true,
+    caller_may_launch: true,
+    execution_fence_valid: true,
+    has_active_exec: false,
+    last_completed_ms: 4_500,
+    is_live_eligible: false,
+    is_resting_eligible: true,
+  });
+  assert.ok(row);
+  assert.equal(row.model, "claude-opus-4-6");
+  assert.equal(row.effort, "high");
+  assert.equal(row.repo, "LambdaLabsHQ/xmatrix");
+
+  // Matches canonical harness alias (`claude` <-> `claude_code`), model, effort, and secondary checked-out repo.
+  assert.equal(
+    selectReusableChannelInstance([row], {
+      policy: "idle",
+      target: { harness: "claude" },
+      tags: { model: "claude-opus-4-6", effort: "high", repo: "LambdaLabsHQ/other-repo" },
+    })?.instanceId,
+    "ch-1:3",
   );
 });
