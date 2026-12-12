@@ -56,6 +56,31 @@ const REPLAY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const REPORT_REPLAY_TTL_MS = 24 * 60 * 60 * 1_000;
 const COMMAND_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const QUOTA_PROBE_WINDOW_MS = 15_000;
+
+/**
+ * Returns the exclusive upper bound for a UTF-8 `COLLATE "C"` prefix range scan
+ * (`col COLLATE "C" >= prefix AND col COLLATE "C" < upper`), or `null` when
+ * every code point in `prefix` is U+10FFFF (in which case `>= prefix` alone is
+ * exact). Because UTF-8 preserves Unicode scalar value order, incrementing the
+ * last code point below U+10FFFF (skipping UTF-16 surrogates) matches the exact
+ * semantics of `starts_with(col, prefix)` while remaining indexable under
+ * PostgreSQL `force_generic_plan` and non-C database collations.
+ */
+function utf8PrefixUpperBound(prefix: string): string | null {
+  const codePoints: number[] = [];
+  for (const ch of prefix) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined) codePoints.push(cp);
+  }
+  for (let i = codePoints.length - 1; i >= 0; i--) {
+    const cp = codePoints[i]!;
+    if (cp < 0x10ffff) {
+      const next = cp === 0xd7ff ? 0xe000 : cp + 1;
+      return `${codePoints.slice(0, i).map((value) => String.fromCodePoint(value)).join("")}${String.fromCodePoint(next)}`;
+    }
+  }
+  return null;
+}
 /**
  * A connected daemon claims a command within a second of its wake and renews a
  * held lease every 15 s. Work left unclaimed, or a lease left lapsed, this long
@@ -2128,9 +2153,10 @@ export class PostgresMachineControlRepository {
 
   /**
    * Cross-machine watermark for a `text_task` family across all candidate
-   * `(ownerUserId, machineId)` targets in a Space. Uses `machine_daemon_commands_claim_idx`
-   * per target in one read statement so multi-machine routing never bypasses in-flight
-   * deduplication or completion watermarks.
+   * `(ownerUserId, machineId)` targets in a Space. Uses `machine_daemon_commands_text_task_idx`
+   * with explicit `COLLATE "C"` prefix bounds per target in one read statement so
+   * multi-machine routing stays an O(log N) Index Only Scan under both custom and
+   * generic prepared plans.
    */
   async textTaskWatermark(input: {
     requestId: string;
@@ -2141,6 +2167,7 @@ export class PostgresMachineControlRepository {
     readonly latestCompleted: { readonly commandId: string; readonly completedAtMs: number } | null;
   }> {
     const prefix = text(input.commandIdPrefix, "commandIdPrefix", 160);
+    const prefixUpper = utf8PrefixUpperBound(prefix);
     const seen = new Set<string>();
     const ownerIds: string[] = [];
     const machineIds: string[] = [];
@@ -2166,49 +2193,95 @@ export class PostgresMachineControlRepository {
         has_in_flight?: unknown;
         latest_command_id?: unknown;
         latest_completed_at?: Date | string | null;
-      }>({
-        name: "machine_control_text_task_watermark_v1",
-        text: `WITH targets(owner_user_id, machine_id) AS (
-            SELECT * FROM unnest($1::text[], $2::text[])
-          ),
-          in_flight AS (
-            SELECT EXISTS (
-              SELECT 1 FROM targets t
-              CROSS JOIN LATERAL (
-                SELECT 1 FROM data.machine_daemon_commands c
-                WHERE c.owner_user_id = t.owner_user_id
-                  AND c.machine_id = t.machine_id
-                  AND c.status IN ('pending', 'leased')
-                  AND c.command_type = 'text_task'
-                  AND starts_with(c.command_id, $3)
-                  AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+      }>(prefixUpper === null
+        ? {
+            name: "machine_control_text_task_watermark_v2_unbounded",
+            text: `WITH targets(owner_user_id, machine_id) AS (
+                SELECT * FROM unnest($1::text[], $2::text[])
+              ),
+              in_flight AS (
+                SELECT EXISTS (
+                  SELECT 1 FROM targets t
+                  CROSS JOIN LATERAL (
+                    SELECT 1 FROM data.machine_daemon_commands c
+                    WHERE c.owner_user_id = t.owner_user_id
+                      AND c.machine_id = t.machine_id
+                      AND c.status IN ('pending', 'leased')
+                      AND c.command_type = 'text_task'
+                      AND c.command_id COLLATE "C" >= $3
+                      AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+                    LIMIT 1
+                  ) active
+                ) AS has_in_flight
+              ),
+              latest AS (
+                SELECT latest_per_target.command_id, latest_per_target.completed_at
+                FROM targets t
+                CROSS JOIN LATERAL (
+                  SELECT c.command_id, COALESCE(c.completed_at, c.created_at) AS completed_at
+                  FROM data.machine_daemon_commands c
+                  WHERE c.owner_user_id = t.owner_user_id
+                    AND c.machine_id = t.machine_id
+                    AND c.status = 'completed'
+                    AND c.command_type = 'text_task'
+                    AND c.command_id COLLATE "C" >= $3
+                  ORDER BY c.created_at DESC
+                  LIMIT 1
+                ) latest_per_target
+                ORDER BY latest_per_target.completed_at DESC
                 LIMIT 1
-              ) active
-            ) AS has_in_flight
-          ),
-          latest AS (
-            SELECT latest_per_target.command_id, latest_per_target.completed_at
-            FROM targets t
-            CROSS JOIN LATERAL (
-              SELECT c.command_id, COALESCE(c.completed_at, c.created_at) AS completed_at
-              FROM data.machine_daemon_commands c
-              WHERE c.owner_user_id = t.owner_user_id
-                AND c.machine_id = t.machine_id
-                AND c.status = 'completed'
-                AND c.command_type = 'text_task'
-                AND starts_with(c.command_id, $3)
-              ORDER BY c.created_at DESC
-              LIMIT 1
-            ) latest_per_target
-            ORDER BY latest_per_target.completed_at DESC
-            LIMIT 1
-          )
-          SELECT in_flight.has_in_flight, latest.command_id AS latest_command_id, latest.completed_at AS latest_completed_at
-          FROM in_flight
-          LEFT JOIN latest ON true`,
-        values: [ownerIds, machineIds, prefix],
-        maxRows: 1,
-      });
+              )
+              SELECT in_flight.has_in_flight, latest.command_id AS latest_command_id, latest.completed_at AS latest_completed_at
+              FROM in_flight
+              LEFT JOIN latest ON true`,
+            values: [ownerIds, machineIds, prefix],
+            maxRows: 1,
+          }
+        : {
+            name: "machine_control_text_task_watermark_v2",
+            text: `WITH targets(owner_user_id, machine_id) AS (
+                SELECT * FROM unnest($1::text[], $2::text[])
+              ),
+              in_flight AS (
+                SELECT EXISTS (
+                  SELECT 1 FROM targets t
+                  CROSS JOIN LATERAL (
+                    SELECT 1 FROM data.machine_daemon_commands c
+                    WHERE c.owner_user_id = t.owner_user_id
+                      AND c.machine_id = t.machine_id
+                      AND c.status IN ('pending', 'leased')
+                      AND c.command_type = 'text_task'
+                      AND c.command_id COLLATE "C" >= $3
+                      AND c.command_id COLLATE "C" < $4
+                      AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+                    LIMIT 1
+                  ) active
+                ) AS has_in_flight
+              ),
+              latest AS (
+                SELECT latest_per_target.command_id, latest_per_target.completed_at
+                FROM targets t
+                CROSS JOIN LATERAL (
+                  SELECT c.command_id, COALESCE(c.completed_at, c.created_at) AS completed_at
+                  FROM data.machine_daemon_commands c
+                  WHERE c.owner_user_id = t.owner_user_id
+                    AND c.machine_id = t.machine_id
+                    AND c.status = 'completed'
+                    AND c.command_type = 'text_task'
+                    AND c.command_id COLLATE "C" >= $3
+                    AND c.command_id COLLATE "C" < $4
+                  ORDER BY c.created_at DESC
+                  LIMIT 1
+                ) latest_per_target
+                ORDER BY latest_per_target.completed_at DESC
+                LIMIT 1
+              )
+              SELECT in_flight.has_in_flight, latest.command_id AS latest_command_id, latest.completed_at AS latest_completed_at
+              FROM in_flight
+              LEFT JOIN latest ON true`,
+            values: [ownerIds, machineIds, prefix, prefixUpper],
+            maxRows: 1,
+          });
       const row = rows[0];
       const commandId = typeof row?.latest_command_id === "string" ? row.latest_command_id : null;
       const completedAtMs = row?.latest_completed_at instanceof Date

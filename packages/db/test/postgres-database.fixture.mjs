@@ -315,6 +315,32 @@ function* walkExplainNodes(node) {
   for (const child of node.Plans ?? []) yield* walkExplainNodes(child);
 }
 
+/** Wraps an AuthorityDatabase to capture the text and values of a named SQL query. */
+export function captureQuery(database, targetName) {
+  let captured = null;
+  const wrapTx = (tx) => ({
+    ...tx,
+    async query(spec) {
+      if (spec.name === targetName) captured = { text: spec.text, values: spec.values };
+      return tx.query(spec);
+    },
+  });
+  return {
+    get captured() { return captured; },
+    database: {
+      ...database,
+      openSession() {
+        const session = database.openSession();
+        return {
+          ...session,
+          transaction: (ctx, fn) => session.transaction(ctx, (tx) => fn(wrapTx(tx))),
+        };
+      },
+      transaction: (ctx, fn) => database.transaction(ctx, (tx) => fn(wrapTx(tx))),
+    },
+  };
+}
+
 /** Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) in a rolled-back read-only transaction. */
 export async function explainPlanNodes(client, sql, values, { generic = false, statementName } = {}) {
   await client.query("BEGIN TRANSACTION READ ONLY");
