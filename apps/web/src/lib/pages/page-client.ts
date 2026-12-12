@@ -525,7 +525,7 @@ export function pageChildren(pages: readonly PageSummary[]): Map<string | null, 
 
 export interface PagePresenceState {
   /** Who: a person by their account, so others draw their own face; an Agent by the conversation it works from. */
-  user?: { name: string; color: string; kind?: "user" | "agent"; id?: string; conversationId?: string | null };
+  user?: { name: string; color: string; kind?: "user" | "agent"; id?: string; harness?: string | null; conversationId?: string | null };
   /** A person views or edits; an Agent co-writing live watches, thinks, writes or waits for someone. */
   activity?: "viewing" | "editing" | "watching" | "thinking" | "writing" | "waiting";
   block?: string;

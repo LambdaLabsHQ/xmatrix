@@ -51,12 +51,20 @@ export function createHubRouteHandlers<Answer extends Response>(proxy: (input: H
       const value = request.headers.get(name);
       if (value) headers[name] = value;
     }
+    let payload: string | undefined;
+    if (body && !request.signal?.aborted) {
+      try {
+        payload = await request.text();
+      } catch (error) {
+        if (!request.signal?.aborted) throw error;
+      }
+    }
     return proxy({
       ...rest,
       headers,
       authorization: request.headers.get("authorization") || undefined,
       signal: request.signal,
-      ...(body ? { body: await request.text() } : {}),
+      ...(payload !== undefined ? { body: payload } : {}),
     });
   }
 
