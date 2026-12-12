@@ -31,14 +31,6 @@ export function siteHref(path: `/${string}` = "/"): string {
   return new URL(path, publicSiteUrl).href;
 }
 
-/**
- * A link from a public site page into the Web app (/app, /login, /console…). Where the site has its own origin, that
- * origin forwards app addresses to the app with a 302, so the link names the app origin itself instead.
- */
-export function appHref(path: `/${string}`): string {
-  return siteUrl.origin === appUrl.origin ? path : new URL(path, appUrl).href;
-}
-
 function parseLegacyOrigins(raw: string | undefined): readonly URL[] {
   if (!raw?.trim()) return [];
   const parsed: URL[] = [];
@@ -56,6 +48,18 @@ function parseLegacyOrigins(raw: string | undefined): readonly URL[] {
 
 /** Previous Web origins kept mounted during/after a domain cutover (e.g. `https://xmatrix.sh`). */
 export const legacyOrigins: readonly URL[] = parseLegacyOrigins(process.env.NEXT_PUBLIC_LEGACY_ORIGINS);
+
+/**
+ * A link from a public site page into the Web app (/app, /login, /console…). Where the site has its own origin or a
+ * retired legacy origin still serves the marketing site, that secondary origin forwards app addresses to the app with
+ * a 302, so the link names the app origin itself instead (avoiding cross-origin Next.js RSC prefetch CORS failures).
+ */
+export function appHref(path: `/${string}`): string {
+  const hasSecondarySiteOrigin =
+    siteUrl.origin !== appUrl.origin ||
+    legacyOrigins.some((legacy) => legacy.origin !== appUrl.origin);
+  return hasSecondarySiteOrigin ? new URL(path, appUrl).href : path;
+}
 
 /** Whether `origin` is a retired legacy Web origin distinct from `appUrl`. */
 export function isLegacyOrigin(origin: string): boolean {

@@ -114,6 +114,8 @@ test("cutover legacy origins bounce private reader links to appUrl and disable c
 
   assert.equal(cutoverSite.isSiteOnlyOrigin("https://xmatrix.sh"), true);
   assert.equal(cutoverSite.isSiteOnlyOrigin("https://xmatrix.page"), false);
+  assert.equal(cutoverSite.appHref("/app"), "https://xmatrix.page/app");
+  assert.equal(cutoverSite.appHref("/login?next=%2Fbilling"), "https://xmatrix.page/login?next=%2Fbilling");
   assert.equal(cutoverSite.isLegacyHost("xmatrix.sh"), true);
   assert.equal(cutoverSite.isLegacyHost("xmatrix.sh, proxy.internal"), true);
   assert.equal(cutoverSite.isLegacyHost("xmatrix.page"), false);
@@ -128,4 +130,15 @@ test("cutover legacy origins bounce private reader links to appUrl and disable c
   );
   assert.equal(cutoverPublic.nonPublicReaderAppRedirect("xmatrix.page", "/p/s-1/p-draft"), null);
   assert.equal(cutoverPublic.nonPublicReaderAppRedirect("localhost:3000", "/p/s-1/p-draft"), null);
+});
+
+test("single-origin deployment without legacy origins keeps appHref relative", (t) => {
+  withPublicOriginEnv(t, {
+    NEXT_PUBLIC_APP_URL: "https://xmatrix.example",
+    NEXT_PUBLIC_SITE_URL: "https://xmatrix.example",
+    NEXT_PUBLIC_LEGACY_ORIGINS: "",
+  }, ["./site-url.ts"]);
+  const singleOriginSite = require("./site-url.ts");
+  assert.equal(singleOriginSite.appHref("/app"), "/app");
+  assert.equal(singleOriginSite.appHref("/login"), "/login");
 });
