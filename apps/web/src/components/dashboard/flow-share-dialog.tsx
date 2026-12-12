@@ -145,6 +145,7 @@ export function FlowShareDialog({
   const memberCount = space?.members.length ?? 0;
   const restricted = (state?.mode ?? displayChannel.mode) === "closed";
   const published = Boolean(state?.published ?? displayChannel.published) && !restricted;
+  const publicHistoryEnabled = Boolean(state?.publicHistoryEnabled) && published && !restricted;
   const resolvedPublicId = state?.publicId ?? displayChannel.publicId ?? null;
   const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (displayChannel.publicSlug ?? null);
   const buildFlowShareLink = (id: string | null, slug: string | null, pub: boolean) =>
@@ -219,6 +220,7 @@ export function FlowShareDialog({
             publicLink={shareLink}
             publicId={resolvedPublicId}
             publicSlug={resolvedPublicSlug}
+            publicHistoryEnabled={publicHistoryEnabled}
             openTitle="Preview the public flow"
             warningText="Public: anyone with the link sees this flow and its updates."
             onToggle={() => {
@@ -230,6 +232,12 @@ export function FlowShareDialog({
             onSaveSlug={(slug) => {
               const targetChannel = channel;
               return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
+                settle(targetChannel, result.sharing);
+              });
+            }}
+            onTogglePublicHistory={(enabled) => {
+              const targetChannel = channel;
+              return pageApi.channelSetPublicHistory(targetChannel.id, token, enabled).then((result) => {
                 settle(targetChannel, result.sharing);
               });
             }}

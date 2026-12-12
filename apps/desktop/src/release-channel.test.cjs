@@ -23,10 +23,10 @@ test("a build loads and trusts only its own channel's Web, by exact origin", () 
     "https://beta-xmatrix.sh/app"];
   const builds = [
     { version: "1.0.606-beta.3", opens: "https://beta.xmatrix.page/app",
-      trusts: ["https://beta.xmatrix.sh/app?channel=c1", "https://beta.xmatrix.page/app?channel=c1"],
+      trusts: ["https://beta.xmatrix.page/app?channel=c1", "https://beta.xmatrix.sh/app?channel=c1"],
       refuses: ["https://xmatrix.sh/app", "https://www.xmatrix.sh/app", "https://xmatrix.page/app", "https://www.xmatrix.page/app"] },
     { version: "1.1.0", opens: "https://xmatrix.page/app",
-      trusts: ["https://xmatrix.sh/app?channel=c1", "https://www.xmatrix.sh/login", "https://xmatrix.page/app?channel=c1", "https://www.xmatrix.page/login"],
+      trusts: ["https://xmatrix.page/app?channel=c1", "https://www.xmatrix.page/login", "https://xmatrix.sh/app?channel=c1", "https://www.xmatrix.sh/login"],
       refuses: ["https://beta.xmatrix.sh/app", "https://beta.xmatrix.page/app"] },
   ];
   for (const { version, opens, trusts, refuses } of builds) {

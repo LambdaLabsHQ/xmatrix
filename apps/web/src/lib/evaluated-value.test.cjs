@@ -71,6 +71,21 @@ test("parseConnectorReplCell captures standalone REST/GraphQL/MCP gateway blocks
   assert.equal(restCell.target, "POST:/v1/search");
   assert.equal(restCell.modifiers, "select=results[].{id}");
 
+  const prettyWrite = [
+    '@googlesearchconsole:api_write:PUT:/siteVerification/v1/webResource/dns%3A%2F%2Fexample.test digest=c6ec4b intent="Add admin@example.test"',
+    "{",
+    '  "site": { "type": "INET_DOMAIN", "identifier": "example.test" },',
+    '  "owners": [',
+    '    "owner@example.test",',
+    '    "admin@example.test"',
+    "  ]",
+    "}",
+  ].join("\n");
+  const prettyWriteCell = parseConnectorReplCell(prettyWrite, parseConnectorInvocation(prettyWrite));
+  assert.equal(prettyWriteCell?.provider, "googlesearchconsole");
+  assert.equal(prettyWriteCell?.action, "api_write");
+  assert.equal(prettyWriteCell?.bodyLanguage, "json");
+
   const legacy = "@googlesearchconsole:inspect_url:sc-domain:example.com https://example.com/";
   assert.equal(parseConnectorReplCell(legacy, parseConnectorInvocation(legacy)), null);
 

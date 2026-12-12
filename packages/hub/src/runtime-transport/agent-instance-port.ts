@@ -341,7 +341,7 @@ export class AgentInstanceRuntimeTransport {
     const port: AgentInstanceConnectionPort = {
       ...this.sockets.endpointPort(),
       connect: (ws, message) => this.sockets.ordered.schedule(this.connect(ws, message)),
-      ping: (ws, requestId) => this.sockets.send(ws, { type: "pong", requestId, ts: new Date().toISOString() }),
+      ping: (ws, requestId) => { this.sockets.sendOutput(ws, { type: "pong", requestId, ts: new Date().toISOString() }); },
       refreshAuth: (ws, message) => this.sockets.ordered.schedule(this.refresh(ws, message)),
       dispatch: (ws, message) => {
         // Trace history is retained by the exact Agent host and retrieved on
@@ -1061,7 +1061,7 @@ export class AgentInstanceRuntimeTransport {
     );
     if (!compatibility.compatible) {
       const rejectionMessage = compatibility.error || "Client upgrade required";
-      this.sockets.send(ws, { type: "error", requestId: message.requestId, message: rejectionMessage });
+      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: rejectionMessage });
       this.sockets.remove(ws);
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return;
@@ -1141,7 +1141,7 @@ export class AgentInstanceRuntimeTransport {
       if (!inlineJoin) {
         const rawRequestId = message.joinChannel && typeof message.joinChannel === "object" && !Array.isArray(message.joinChannel)
           ? (message.joinChannel as { requestId?: unknown }).requestId : undefined;
-        this.sockets.send(ws, {
+        this.sockets.sendOutput(ws, {
           type: "error",
           requestId: typeof rawRequestId === "string" ? rawRequestId : message.requestId,
           message: "Invalid joinChannel payload on agent_instance_connect",
@@ -1159,7 +1159,7 @@ export class AgentInstanceRuntimeTransport {
         principal = await this.backend.refresh(message.token, session);
       } catch (error) {
         if (!(error instanceof AgentInstanceReconnectRequiredError)) throw error;
-        if (this.sockets.has(ws)) this.sockets.send(ws, {
+        if (this.sockets.has(ws)) this.sockets.sendOutput(ws, {
           type: "error", requestId: message.requestId, message: error.message,
         });
         ws.close(1012, "Refresh Agent Instance connection claim");

@@ -185,3 +185,55 @@ test("product-media stream ticket and stream proxy routes forward Range/query al
   assert.equal(calls[2].method, "HEAD");
   assert.equal(calls[2].skipAuthorization, true);
 });
+
+test("me/avatar proxy forwards Authorization and AbortSignal on POST and DELETE", async () => {
+  const calls = [];
+  const avatarRoute = loadTs(path.join(__dirname, "me", "avatar", "route.ts"), {
+    "@xmatrix/protocol": protocol,
+    "@/lib/xmatrix-proxy": {
+      proxyXMatrixRequest: (input) => {
+        calls.push(input);
+        return new Response("{}", { status: 200 });
+      },
+    },
+  });
+
+  const postReq = new Request("https://web.test/api/xmatrix/me/avatar", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer avatar-token",
+      "content-type": "image/webp; charset=binary",
+    },
+    body: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+  });
+  const postRes = await avatarRoute.POST(postReq);
+  assert.equal(postRes.status, 200);
+
+  const deleteReq = new Request("https://web.test/api/xmatrix/me/avatar", {
+    method: "DELETE",
+    headers: { authorization: "Bearer avatar-token" },
+  });
+  const deleteRes = await avatarRoute.DELETE(deleteReq);
+  assert.equal(deleteRes.status, 200);
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].route, protocol.HUB_ROUTES.me_avatar);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].authorization, "Bearer avatar-token");
+  assert.deepEqual({ ...calls[0].headers }, { "content-type": "image/webp" });
+  assert.equal(calls[0].signal, postReq.signal);
+  assert.equal(calls[0].body.byteLength, 4);
+
+  assert.equal(calls[1].route, protocol.HUB_ROUTES.me_avatar);
+  assert.equal(calls[1].method, "DELETE");
+  assert.equal(calls[1].authorization, "Bearer avatar-token");
+  assert.equal(calls[1].signal, deleteReq.signal);
+
+  const badType = await avatarRoute.POST(new Request("https://web.test/api/xmatrix/me/avatar", {
+    method: "POST",
+    headers: { "content-type": "image/svg+xml" },
+    body: "<svg/>",
+  }));
+  assert.equal(badType.status, 415);
+  assert.equal(calls.length, 2);
+});

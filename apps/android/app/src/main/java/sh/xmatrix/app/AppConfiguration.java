@@ -20,7 +20,7 @@ final class AppConfiguration {
   /** The Web this build loads and trusts, by its own version. */
   static final String WEB_HOST = webHost(BuildConfig.VERSION_NAME);
   static final String START_URL = "https://" + WEB_HOST + "/app";
-  static final String CLI_INSTALL_URL = "https://xmatrix.page/api/cli/install";
+  static final String CLI_INSTALL_URL = "https://xmatrix.page/docs";
   /** The Hub origins that the beta and stable Webs sign in through (legacy .sh and dedicated .page auth alias). */
   private static final Set<String> HUB_HOSTS = Set.of("xmatrix-hub.xmatrix.sh", "auth.xmatrix.page");
   private static final Pattern LOGIN_ERROR = Pattern.compile("auth_error=[a-z0-9_]{1,64}");
