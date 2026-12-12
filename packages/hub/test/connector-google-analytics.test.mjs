@@ -113,9 +113,9 @@ test("metrics=search reads linked Search Console organic metrics and rejects inc
     "organicGoogleSearchClickThroughRate",
     "organicGoogleSearchAveragePosition",
   ]);
-  assert.deepEqual(analyticsReportOptions("by=query,country metrics=search", noon).dimensions, ["organicGoogleSearchQuery", "country"]);
-  assert.deepEqual(analyticsReportOptions("by=source_group", noon).dimensions, ["sessionSourceGroup"]);
-  for (const bad of ["metrics=search by=date", "metrics=search by=channel", "metrics=search channel=organic", "by=query"]) {
+  assert.deepEqual(analyticsReportOptions("by=page,country metrics=search", noon).dimensions, ["landingPagePlusQueryString", "country"]);
+  assert.deepEqual(analyticsReportOptions("by=country,device metrics=search", noon).dimensions, ["country", "deviceCategory"]);
+  for (const bad of ["metrics=search by=date", "metrics=search by=channel", "metrics=search channel=organic", "metrics=search by=query", "by=source_group"]) {
     assert.equal(typeof analyticsReportOptions(bad, noon), "string", bad);
   }
 

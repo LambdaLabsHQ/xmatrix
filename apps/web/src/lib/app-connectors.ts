@@ -92,7 +92,7 @@ const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
     "Let a program on a schedule track each mobile app's ad revenue next to Play Console and App Store Connect installs.",
   ],
   googleanalytics: [
-    "Read sessions, users, key events, Source Group breakdowns, and linked Search Console organic clicks/impressions/CTR by landing page, query, country or device.",
+    "Read sessions, users, key events, and linked Search Console organic clicks/impressions/CTR by landing page, country or device.",
     "Inspect live GA4 Data API metadata and run custom reports alongside Search Console Generative AI metrics.",
   ],
   googleads: [
