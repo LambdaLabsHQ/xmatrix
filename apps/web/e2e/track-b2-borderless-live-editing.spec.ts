@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { draftValue, setDraftSelection } from "./composer-draft";
 import { fixtureJson, fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
@@ -300,12 +301,14 @@ test.describe("Track B2 desktop borderless live editing", () => {
     // 3. Last block boundary ArrowDown must NOT zombie; start-of-block Backspace on own block merges cleanly into first block,
     //    recalls second block, and keeps merged text live in first block's editor (no stale prev.body overwrite).
     await secondRow.locator(".rich-message").click({ position: { x: 12, y: 12 } });
-    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    const secondEditor = secondRow.locator('[data-live-block-editor="edit"]');
+    await expect(secondEditor).toBeVisible();
+    await expect(secondEditor).toBeFocused();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowDown");
-    // Move deterministically back to offset 0 of the 8-char block across Linux/macOS keymaps
-    // without crossing into the previous block before testing start-of-block Backspace merge.
-    await secondRow.locator('[data-live-block-editor="edit"] p').click({ position: { x: 1, y: 8 } });
+    await expect(secondEditor).toBeFocused();
+    // Pin the merge boundary independently of glyph widths and native keymaps.
+    await setDraftSelection(secondEditor, 0);
     await page.keyboard.press("Backspace");
 
     await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
@@ -326,9 +329,9 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect(reopenedFirstEditor).toBeVisible();
     await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
     await expect(reopenedFirstEditor).toBeFocused();
-    for (let i = 0; i < 12; i += 1) {
-      await page.keyboard.press("ArrowRight");
-    }
+    const mergedDraft = await draftValue(reopenedFirstEditor);
+    expect(mergedDraft).toMatch(/第二段可合并正文$/u);
+    await setDraftSelection(reopenedFirstEditor, mergedDraft!.length);
     await page.keyboard.type(" 继续写");
     await page.keyboard.press("ControlOrMeta+Enter");
 
