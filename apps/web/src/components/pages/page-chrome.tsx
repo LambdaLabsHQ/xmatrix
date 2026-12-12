@@ -196,18 +196,16 @@ export function PageChangeMark({ top, away, label, testId, children }: {
   );
 }
 
-/** One setting in Share: what it does, said plainly, and the control that does it at the row's end. */
-export function ShareRow({ icon: Icon, title, detail, children }: {
+/** One quiet editing/governance toggle row in Share (compact so general access remains the visual hero). */
+function ShareCompactRow({ icon: Icon, title, detail, children }: {
   icon: LucideIcon; title: string; detail: ReactNode; children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-3 py-2.5">
-      <span aria-hidden="true" className="page-share-icon flex size-8 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)]">
-        <Icon className="size-4" />
-      </span>
+    <div className="flex items-center gap-2.5 py-2">
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1 leading-tight">
-        <span className="block text-[14px] font-semibold">{title}</span>
-        <span className="mt-0.5 block text-[12px] text-muted-foreground">{detail}</span>
+        <span className="block text-[13px] font-medium text-foreground">{title}</span>
+        <span className="mt-0.5 block text-[11.5px] text-muted-foreground">{detail}</span>
       </span>
       {children}
     </div>
@@ -393,20 +391,20 @@ export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdi
         {readers ?? <h2 id="page-share-title" className="sr-only">Share</h2>}
         {editing && (
           <>
-            <div role="separator" className="my-2.5 h-px bg-[var(--border)]" />
+            <div role="separator" className="my-3 h-px bg-[var(--border)]" />
             <ShareSectionHeading>Editing</ShareSectionHeading>
             {canEdit && suggestOnly !== undefined && (
-              <ShareRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
+              <ShareCompactRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
                 <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}
                   failure="Couldn't change who edits this page" onChange={onToggleSuggestOnly} />
-              </ShareRow>
+              </ShareCompactRow>
             )}
             {canPublish && rulesPage !== undefined && (
-              <ShareRow icon={ShieldCheck} title="Space rules"
+              <ShareCompactRow icon={ShieldCheck} title="Space rules"
                 detail="Only owners and admins edit it; every Agent in the Space follows it.">
                 <ShareSwitch label="Space rules: only owners and admins edit this page" checked={rulesPage}
                   failure="Couldn't change who edits this page" onChange={onToggleRulesPage} />
-              </ShareRow>
+              </ShareCompactRow>
             )}
           </>
         )}

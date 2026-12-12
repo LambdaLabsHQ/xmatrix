@@ -2,10 +2,16 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, Users } from "lucide-react";
+import { Globe, Users } from "lucide-react";
 import { unifiedSharePath, type ChannelSnapshot, type SerializedSpace } from "@xmatrix/protocol";
-import { ShareDialog, ShareLinkHeader, ShareRow, ShareSectionHeading } from "@/components/pages/page-chrome";
-import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-share-readers";
+import { ShareDialog, ShareLinkHeader } from "@/components/pages/page-chrome";
+import {
+  ShareAccessSelector,
+  ShareAccessStatus,
+  ShareGuestSection,
+  SharePublicDetails,
+  type ShareAccessLevel,
+} from "@/components/pages/page-share-readers";
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -172,6 +178,14 @@ export function FlowShareDialog({
       }
     : undefined;
 
+  const peopleDetail = `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`;
+  const accessLevel: ShareAccessLevel = restricted ? "restricted" : published ? "public" : "space";
+  const accessSummary = restricted
+    ? "Private channel — only members added to this channel can open this link."
+    : published
+      ? "Public: anyone with the link sees this flow and its updates."
+      : `Everyone in this Space (${peopleDetail}) can open this link.`;
+
   const readers = (
     <>
       <ShareLinkHeader
@@ -180,67 +194,81 @@ export function FlowShareDialog({
         disabled={waitingForPublicId}
         onResolveText={resolveCopyLink}
       />
-      <ShareSectionHeading>Access</ShareSectionHeading>
-      <ShareRow
-        icon={restricted ? Lock : Users}
-        title={restricted ? "Private channel" : "Everyone in this Space"}
-        detail={restricted
-          ? "Only members added to this channel."
-          : `${memberCount === 1 ? "1 person" : `${memberCount} people`} and their Agents`}
-      />
+      {admin && !restricted ? (
+        <ShareAccessSelector
+          value={published ? "public" : "space"}
+          summary={accessSummary}
+          failureAction="Couldn't change who can read this page"
+          options={[
+            {
+              value: "space",
+              label: "Space",
+              ariaLabel: "Space — everyone in this Space can read this flow",
+              icon: Users,
+            },
+            {
+              value: "public",
+              label: "Public",
+              ariaLabel: "Public — anyone with the link can read this flow",
+              icon: Globe,
+            },
+          ]}
+          onChange={(next) => {
+            const targetChannel = channel;
+            return pageApi.channelPublish(targetChannel.id, token, next === "public").then((result) => {
+              settle(targetChannel, result.sharing);
+            });
+          }}
+        />
+      ) : (
+        <ShareAccessStatus
+          level={accessLevel}
+          label={restricted ? "Private channel" : published ? "Public" : "Space"}
+          summary={accessSummary}
+        />
+      )}
+      {admin && published && !restricted && (
+        <SharePublicDetails
+          publicLink={shareLink}
+          publicId={resolvedPublicId}
+          publicSlug={resolvedPublicSlug}
+          publicHistoryEnabled={publicHistoryEnabled}
+          openTitle="Preview the public flow"
+          failureAction="Couldn't change who can read this page"
+          onSaveSlug={(slug) => {
+            const targetChannel = channel;
+            return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
+              settle(targetChannel, result.sharing);
+            });
+          }}
+          onTogglePublicHistory={(enabled) => {
+            const targetChannel = channel;
+            return pageApi.channelSetPublicHistory(targetChannel.id, token, enabled).then((result) => {
+              settle(targetChannel, result.sharing);
+            });
+          }}
+        />
+      )}
       {admin && (
-        <>
-          <SharePublicSection
-            published={published}
-            restricted={restricted}
-            restrictedDetail="A private channel stays in the Space."
-            toggleLabel="Anyone with the link can read this flow"
-            failureAction="Couldn't change who can read this page"
-            publicLink={shareLink}
-            publicId={resolvedPublicId}
-            publicSlug={resolvedPublicSlug}
-            publicHistoryEnabled={publicHistoryEnabled}
-            openTitle="Preview the public flow"
-            warningText="Public: anyone with the link sees this flow and its updates."
-            onToggle={() => {
-              const targetChannel = channel;
-              return pageApi.channelPublish(targetChannel.id, token, !published).then((result) => {
-                settle(targetChannel, result.sharing);
-              });
-            }}
-            onSaveSlug={(slug) => {
-              const targetChannel = channel;
-              return pageApi.channelSetPublicSlug(targetChannel.id, token, slug).then((result) => {
-                settle(targetChannel, result.sharing);
-              });
-            }}
-            onTogglePublicHistory={(enabled) => {
-              const targetChannel = channel;
-              return pageApi.channelSetPublicHistory(targetChannel.id, token, enabled).then((result) => {
-                settle(targetChannel, result.sharing);
-              });
-            }}
-          />
-          <ShareGuestSection
-            guests={state?.guests ?? []}
-            ready={Boolean(state)}
-            onAdd={(emails) => {
-              const targetChannel = channel;
-              return pageApi.channelAddGuests(targetChannel.id, token, emails).then((result) => {
-                settle(targetChannel, result.sharing);
-                return result;
-              });
-            }}
-            onRemove={(email) => {
-              const targetChannel = channel;
-              return pageApi.channelRemoveGuest(targetChannel.id, token, email).then((result) => {
-                settle(targetChannel, result.sharing);
-              });
-            }}
-            addErrorAction="Couldn't share this page"
-            removeErrorAction="Couldn't stop sharing this page"
-          />
-        </>
+        <ShareGuestSection
+          guests={state?.guests ?? []}
+          ready={Boolean(state)}
+          onAdd={(emails) => {
+            const targetChannel = channel;
+            return pageApi.channelAddGuests(targetChannel.id, token, emails).then((result) => {
+              settle(targetChannel, result.sharing);
+              return result;
+            });
+          }}
+          onRemove={(email) => {
+            const targetChannel = channel;
+            return pageApi.channelRemoveGuest(targetChannel.id, token, email).then((result) => {
+              settle(targetChannel, result.sharing);
+            });
+          }}
+          addErrorAction="Couldn't share this page"
+          removeErrorAction="Couldn't stop sharing this page"
+        />
       )}
     </>
   );
