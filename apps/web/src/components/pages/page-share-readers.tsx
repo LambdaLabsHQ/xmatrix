@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Globe, History, Lock, UserPlus, Users, X } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, Globe, Lock, UserPlus, Users, X } from "lucide-react";
 import { unifiedSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
@@ -15,14 +15,14 @@ import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
-import { ShareLinkHeader, ShareSectionHeading } from "./page-chrome";
+import { ShareFooter } from "./page-chrome";
 
 export type ShareAccessLevel = "restricted" | "space" | "public";
 
 /**
- * Who reads a page (pages-and-conversations.md §5.5), as Share shows it. One link opens the page for
- * everyone with access (Space members, invited email guests, and anyone once published). A single
- * segmented access level (`Restricted` / `Space` / `Public`) states the current permission at a glance.
+ * Who reads a page (pages-and-conversations.md §5.5), as Share shows it:
+ * clean top email invite bar, one General Access row that unrolls in place,
+ * quiet contextual lines without nested boxes, and a single Copy link footer.
  */
 function pageShareSnapshotTag(
   restricted: boolean,
@@ -35,7 +35,7 @@ function pageShareSnapshotTag(
 }
 
 export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin, restricted, members, pageLink,
-  publicId, publicSlug, published, publicHistoryEnabled = false, loadingPublicId = false, onChanged }: {
+  publicId, publicSlug, published, publicHistoryEnabled = false, loadingPublicId = false, rulesSlot, onChanged }: {
   userId: string; spaceId: string; pageId: string; pageTitle: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
   admin: boolean;
@@ -53,6 +53,8 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   publicHistoryEnabled?: boolean;
   /** True while the page read is still loading a legacy page's lazily-minted `publicId`. */
   loadingPublicId?: boolean;
+  /** Optional governance rules rendered above the footer divider. */
+  rulesSlot?: ReactNode;
   /** The page tree has changed (restricted, published): read it again. */
   onChanged: () => Promise<void>;
 }) {
@@ -158,13 +160,13 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
 
   const people = members.length;
   const peopleDetail = `${people === 1 ? "1 person" : `${people} people`} and their Agents`;
-  const accessSummary = accessLevel === "restricted"
+  const accessDetail = accessLevel === "restricted"
     ? state?.restrictedBy
-      ? `Restricted by “${state.restrictedBy.title}” — unrestrict the parent page to widen access.`
-      : "Only owners, admins, and members added below can open this link."
+      ? `Restricted by “${state.restrictedBy.title}”`
+      : "Only owners, admins, and members below"
     : accessLevel === "public"
-      ? "Public: anyone with the link sees this page and every change to it."
-      : `Everyone in this Space (${peopleDetail}) can open this link.`;
+      ? "Anyone with the link sees this page and every change to it"
+      : `Everyone in this Space · ${peopleDetail}`;
 
   const settlePublication = (
     baseTag: string,
@@ -238,7 +240,6 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       settlePublication(baseTag, result.page);
       return;
     }
-    // next === "public"
     if (ownRestriction) {
       await pageApi.update(spaceId, pageId, token, { accessMode: "open" });
     }
@@ -247,24 +248,27 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
     settlePublication(baseTag, result.page);
   };
 
-  const header = (
-    <ShareLinkHeader
+  const footer = (
+    <ShareFooter
       text={shareLink}
       busy={waitingForPublicId}
       disabled={waitingForPublicId}
       onResolveText={resolveCopyLink}
+      previewUrl={accessLevel === "public" ? `${shareLink}?preview=1` : null}
+      previewTitle="Preview the public page"
     />
   );
 
   if (!admin) {
     return (
       <>
-        {header}
-        <ShareAccessStatus
+        <ShareAccessRow
           level={accessLevel}
-          label={accessLevel === "restricted" ? "Restricted" : accessLevel === "public" ? "Public" : "Space"}
-          summary={accessSummary}
+          label={accessLevel === "restricted" ? "Restricted" : accessLevel === "public" ? "Public" : "Space only"}
+          detail={accessDetail}
         />
+        {rulesSlot}
+        {footer}
       </>
     );
   }
@@ -276,41 +280,50 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const inheritedRestriction = Boolean(state?.restrictedBy);
   return (
     <>
-      {header}
-      <ShareAccessSelector
-        value={accessLevel}
-        summary={accessSummary}
+      <ShareGuestBar
+        guests={state?.guests ?? []}
+        ready={Boolean(state)}
+        onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
+          await settle(result.sharing);
+          return result;
+        })}
+        onRemove={(email) => pageApi.removeGuest(spaceId, pageId, token, email).then((result) => settle(result.sharing))}
+        addErrorAction="Couldn't share this page"
+        removeErrorAction="Couldn't stop sharing this page"
+      />
+      <ShareAccessRow
+        level={accessLevel}
+        label={accessLevel === "restricted" ? "Restricted" : accessLevel === "public" ? "Public" : "Space only"}
+        detail={accessDetail}
         failureAction="Couldn't change who can read this page"
         options={[
           {
             value: "restricted",
             label: "Restricted",
-            ariaLabel: "Restricted — only people given access can read this page",
+            detail: "Only owners, admins, and added members",
             icon: Lock,
             disabled: !state,
           },
           {
             value: "space",
-            label: "Space",
-            ariaLabel: "Space — everyone in this Space can read this page",
+            label: "Space only",
+            detail: "Everyone in this Space",
             icon: Users,
             disabled: !state || inheritedRestriction,
-            title: state?.restrictedBy ? `Restricted by “${state.restrictedBy.title}”` : undefined,
           },
           {
             value: "public",
             label: "Public",
-            ariaLabel: "Public — anyone with the link can read this page",
+            detail: "Anyone with the link can read",
             icon: Globe,
             disabled: !state || inheritedRestriction,
-            title: state?.restrictedBy ? `Restricted by “${state.restrictedBy.title}”` : undefined,
           },
         ]}
         onChange={selectAccessLevel}
       />
       {state && ownRestriction && <SharePeople sharing={state} members={members} onChange={setAccess} />}
       {accessLevel === "public" && (
-        <SharePublicDetails
+        <SharePublicRows
           publicLink={shareLink}
           publicId={resolvedPublicId}
           publicSlug={resolvedPublicSlug}
@@ -327,152 +340,141 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
           }}
         />
       )}
-      <ShareGuestSection
-        guests={state?.guests ?? []}
-        ready={Boolean(state)}
-        onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
-          await settle(result.sharing);
-          return result;
-        })}
-        onRemove={(email) => pageApi.removeGuest(spaceId, pageId, token, email).then((result) => settle(result.sharing))}
-        addErrorAction="Couldn't share this page"
-        removeErrorAction="Couldn't stop sharing this page"
-      />
+      {rulesSlot}
+      {footer}
     </>
   );
 }
 
-/** A line inside a sub-list: a person or email address and its action at the end. */
+/** A clean flat line inside Share lists. */
 const LINE = "flex h-8 items-center gap-2 text-[13px]";
-/** A flat field: as tall as a line, clean rounded capsule. */
+/** A flat field capsule: clean, quiet, no glass rim noise. */
 const FIELD = "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-[13px]";
-/** A sentence under controls: what a choice means, or what went wrong. */
-const NOTE = "text-[12px] leading-snug";
 /** A quiet round action at a line's end. */
 const QUIET = "flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
-
-/** A flat field: the panel's link tint instead of the glass edge, meniscus and shadow every panel field draws. */
 const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-meniscus-top": "transparent",
   "--app-liquid-control-bg": "color-mix(in oklab, var(--foreground) 6%, transparent)" } as CSSProperties;
 
-export interface ShareAccessOption<T extends ShareAccessLevel> {
+export interface ShareAccessChoice<T extends ShareAccessLevel> {
   readonly value: T;
   readonly label: string;
-  readonly ariaLabel: string;
+  readonly detail: string;
   readonly icon: typeof Lock;
   readonly disabled?: boolean;
-  readonly title?: string;
 }
 
 /**
- * Single-source-of-truth segmented access selector (`Restricted` / `Space` / `Public`, or
- * `Space` / `Public` for open Flows) so the active permission is readable at a single glance.
+ * The single General Access row (Google Docs / Figma clarity, unrolling in place per GlassSelect rule):
+ * one glance tells you the exact permission; clicking unrolls the choices cleanly in flow.
  */
-export function ShareAccessSelector<T extends ShareAccessLevel>({
-  value,
+export function ShareAccessRow<T extends ShareAccessLevel>({
+  level,
+  label,
+  detail,
   options,
-  summary,
   failureAction,
   onChange,
 }: {
-  readonly value: T;
-  readonly options: readonly ShareAccessOption<T>[];
-  readonly summary: string;
-  readonly failureAction: Parameters<typeof userErrorMessage>[1];
-  readonly onChange: (next: T) => Promise<void>;
-}) {
-  const change = useMutation({ mutationFn: (next: T) => onChange(next) });
-  const error = change.error ? userErrorMessage(change.error, failureAction) : null;
-  return (
-    <div data-testid="share-access-selector">
-      <ShareSectionHeading className="mb-1.5">Who can open</ShareSectionHeading>
-      <div
-        role="radiogroup"
-        aria-label="Who can open this link"
-        className={cn(
-          "grid gap-1 rounded-xl bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] p-1",
-          options.length === 3 ? "grid-cols-3" : "grid-cols-2",
-        )}
-      >
-        {options.map((option) => {
-          const Icon = option.icon;
-          const active = option.value === value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              aria-label={option.ariaLabel}
-              title={option.title}
-              disabled={Boolean(option.disabled) || change.isPending}
-              onClick={() => {
-                if (active) return;
-                if (change.isError) change.reset();
-                change.mutate(option.value);
-              }}
-              className={cn(
-                "flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[12.5px] transition-all",
-                active
-                  ? "bg-background font-semibold text-foreground shadow-[0_1px_3px_oklch(0_0_0/0.14)] ring-1 ring-[var(--border)]"
-                  : "font-medium text-muted-foreground hover:text-foreground",
-                (option.disabled || change.isPending) && !active && "opacity-45 cursor-not-allowed",
-              )}
-            >
-              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{option.label}</span>
-            </button>
-          );
-        })}
-      </div>
-      <p
-        role={value === "public" ? "note" : undefined}
-        data-testid={value === "public" ? "page-share-public-warning" : undefined}
-        className={cn(
-          "mt-2 text-[12px] leading-snug",
-          value === "public" ? statusInkClass("attention") : "text-muted-foreground",
-        )}
-      >
-        {summary}
-      </p>
-      {error && <p role="alert" className={cn("mt-1.5", NOTE, statusInkClass("alert"))}>{error}</p>}
-    </div>
-  );
-}
-
-/** Read-only current access badge for non-admin members or private Flows. */
-export function ShareAccessStatus({
-  level,
-  label,
-  summary,
-}: {
-  readonly level: ShareAccessLevel;
+  readonly level: T;
   readonly label: string;
-  readonly summary: string;
+  readonly detail: string;
+  readonly options?: readonly ShareAccessChoice<T>[];
+  readonly failureAction?: Parameters<typeof userErrorMessage>[1];
+  readonly onChange?: (next: T) => Promise<void>;
 }) {
+  const [open, setOpen] = useState(false);
+  const change = useMutation({
+    mutationFn: (next: T) => (onChange ? onChange(next) : Promise.resolve()),
+    onSuccess: () => setOpen(false),
+  });
   const Icon = level === "restricted" ? Lock : level === "public" ? Globe : Users;
+  const interactive = Boolean(options && options.length > 1 && onChange);
+  const error = change.error && failureAction ? userErrorMessage(change.error, failureAction) : null;
+  const iconTone = level === "public"
+    ? "bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_14%,transparent)] text-[var(--m-ink-attention,var(--foreground))]"
+    : "bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] text-foreground";
+
   return (
-    <div data-testid="share-access-status">
-      <ShareSectionHeading className="mb-1.5">Who can open</ShareSectionHeading>
-      <div className="flex items-center gap-2 rounded-xl bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] px-3 py-2">
-        <Icon className="size-4 shrink-0 text-foreground" aria-hidden="true" />
-        <span className="text-[13px] font-semibold text-foreground">{label}</span>
+    <div data-testid="share-access-row">
+      <div className="flex items-center gap-3 py-1">
+        <span aria-hidden="true" className={cn("flex size-9 shrink-0 items-center justify-center rounded-full", iconTone)}>
+          <Icon className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="flex items-center justify-between gap-2">
+            {interactive ? (
+              <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={open}
+                aria-label={`Access level: ${label}`}
+                disabled={change.isPending}
+                onClick={() => setOpen((current) => !current)}
+                className="-ml-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[14px] font-semibold text-foreground transition-colors hover:bg-foreground/5 disabled:opacity-60"
+              >
+                <span>{label}</span>
+                <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="text-[14px] font-semibold text-foreground">{label}</span>
+            )}
+          </div>
+          <p
+            role={level === "public" ? "note" : undefined}
+            data-testid={level === "public" ? "page-share-public-warning" : undefined}
+            className={cn("mt-0.5 text-[12px] leading-snug", level === "public" ? statusInkClass("attention") : "text-muted-foreground")}
+          >
+            {detail}
+          </p>
+        </div>
       </div>
-      <p
-        role={level === "public" ? "note" : undefined}
-        data-testid={level === "public" ? "page-share-public-warning" : undefined}
-        className={cn(
-          "mt-2 text-[12px] leading-snug",
-          level === "public" ? statusInkClass("attention") : "text-muted-foreground",
-        )}
-      >
-        {summary}
-      </p>
+      {open && options && (
+        <div
+          role="listbox"
+          aria-label="Choose who can open this link"
+          className="mt-1.5 ml-12 flex flex-col gap-0.5 rounded-xl bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] p-1"
+        >
+          {options.map((option) => {
+            const OptIcon = option.icon;
+            const selected = option.value === level;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                disabled={Boolean(option.disabled) || change.isPending}
+                onClick={() => {
+                  if (selected) {
+                    setOpen(false);
+                    return;
+                  }
+                  if (change.isError) change.reset();
+                  change.mutate(option.value);
+                }}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors",
+                  selected ? "bg-background/85 text-foreground" : "text-foreground/90 hover:bg-foreground/5",
+                  option.disabled && "opacity-45 cursor-not-allowed",
+                )}
+              >
+                <OptIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="min-w-0 flex-1 leading-tight">
+                  <span className="block text-[13px] font-medium">{option.label}</span>
+                  <span className="block text-[11.5px] text-muted-foreground">{option.detail}</span>
+                </span>
+                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {error && <p role="alert" className={cn("mt-1.5 pl-12 text-[12px]", statusInkClass("alert"))}>{error}</p>}
     </div>
   );
 }
 
-/** The members a restricted page is given to, each reading or editing it, and the ones to add. */
+/** Flat member list directly under Restricted — no nested box. */
 function SharePeople({ sharing, members, onChange }: {
   sharing: PageSharing; members: readonly SpaceMember[];
   onChange: (people: PageSharing["people"]) => Promise<void>;
@@ -481,14 +483,10 @@ function SharePeople({ sharing, members, onChange }: {
   const [adding, setAdding] = useState(false);
   const error = change.error ? userErrorMessage(change.error, "Couldn't change who can read this page") : null;
   const given = new Set(sharing.people.map((person) => person.userId));
-  // Owners and admins read every page already: only the others are given it.
   const addable = members.filter((member) => !given.has(member.userId) && member.role !== "owner" && member.role !== "admin");
   const name = (member: SpaceMember) => member.name || member.email || member.userId;
   return (
-    <div
-      className="mt-2.5 flex flex-col gap-1.5 rounded-xl border border-solid border-[var(--border)] bg-[color-mix(in_oklab,var(--foreground)_3%,transparent)] px-3 py-2"
-      data-testid="page-share-people"
-    >
+    <div className="mt-1.5 flex flex-col gap-0.5 pl-12" data-testid="page-share-people">
       {sharing.people.map((person) => (
         <div key={person.userId} className={LINE}>
           <span className="min-w-0 flex-1 truncate" title={person.email ?? undefined}>{person.name}</span>
@@ -526,16 +524,16 @@ function SharePeople({ sharing, members, onChange }: {
           ))}
         </div>
       )}
-      {error && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{error}</p>}
+      {error && <p role="alert" className={cn("text-[12px]", statusInkClass("alert"))}>{error}</p>}
     </div>
   );
 }
 
 /**
- * Shared external-guest invitation section used by both Memory `ShareReaders`
- * and Flow `FlowShareDialog`: compact additive read-only invites via email.
+ * Clean top email-invite bar (Figma / Google Docs pattern): no icon, no heading, no subtitle.
+ * Invited external guests list cleanly underneath only when present.
  */
-export function ShareGuestSection({
+export function ShareGuestBar({
   guests,
   ready,
   onAdd,
@@ -567,49 +565,43 @@ export function ShareGuestSection({
   const error = add.error ? userErrorMessage(add.error, addErrorAction)
     : remove.error ? userErrorMessage(remove.error, removeErrorAction) : null;
   return (
-    <>
-      <div role="separator" className="my-3 h-px bg-[var(--border)]" />
-      <div className="mb-2 flex items-baseline justify-between gap-2">
-        <ShareSectionHeading className="pb-0">External guests</ShareSectionHeading>
-        <span className="text-[11.5px] text-muted-foreground">
-          {guests.length > 0 ? `${guests.length} invited` : "Sign in by email"}
-        </span>
-      </div>
-      <div className="flex flex-col gap-2" data-testid="page-share-guests">
-        <form className="flex items-center gap-2" onSubmit={submit}>
-          <Input type="text" inputMode="email" autoComplete="off" value={draft} placeholder="name@company.com"
-            aria-label="Share with an email address" className={FIELD}
-            // A field on the panel, flat: no glass edge or shadow under it (Daniel 2026-12-01).
-            style={FLAT_FIELD}
-            disabled={!ready || add.isPending} onChange={(event) => setDraft(event.target.value)} />
-          <DialogButton type="submit" icon={UserPlus} busy={add.isPending} disabled={!ready || !draft.trim()}
-            className="h-8 min-w-0 shrink-0 px-3 text-[13px]">Invite</DialogButton>
-        </form>
-        {guests.map((guest) => (
-          <div key={guest.email} className={LINE}>
-            <span className="min-w-0 flex-1 truncate">{guest.email}</span>
-            <span className="shrink-0 text-[12px] text-muted-foreground">
-              {guest.openedAt ? `Opened ${formatRelativeAge(guest.openedAt)}` : "Not opened yet"}
-            </span>
-            <button type="button" className={QUIET} disabled={remove.isPending || !ready}
-              aria-label={`Stop sharing with ${guest.email}`} onClick={() => remove.mutate(guest.email)}>
-              <X className="size-3.5" />
-            </button>
-          </div>
-        ))}
-        {failed.length > 0 && (
-          <p role="status" className={cn(NOTE, statusInkClass("alert"))}>
-            Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out. Use Copy link above to send it directly.
-          </p>
-        )}
-        {error && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{error}</p>}
-      </div>
-    </>
+    <div className="mb-4 flex flex-col gap-2" data-testid="page-share-guests">
+      <form className="flex items-center gap-2" onSubmit={submit}>
+        <Input type="text" inputMode="email" autoComplete="off" value={draft} placeholder="Invite by email…"
+          aria-label="Share with an email address" className={cn(FIELD, "h-9")}
+          style={FLAT_FIELD}
+          disabled={!ready || add.isPending} onChange={(event) => setDraft(event.target.value)} />
+        <DialogButton type="submit" busy={add.isPending} disabled={!ready || !draft.trim()}
+          className="h-9 min-w-0 shrink-0 px-3.5 text-[13px]">Invite</DialogButton>
+      </form>
+      {guests.length > 0 && (
+        <div className="flex flex-col gap-0.5 pt-0.5">
+          {guests.map((guest) => (
+            <div key={guest.email} className={LINE}>
+              <span className="min-w-0 flex-1 truncate text-foreground">{guest.email}</span>
+              <span className="shrink-0 text-[12px] text-muted-foreground">
+                {guest.openedAt ? `Opened ${formatRelativeAge(guest.openedAt)}` : "Not opened yet"}
+              </span>
+              <button type="button" className={QUIET} disabled={remove.isPending || !ready}
+                aria-label={`Stop sharing with ${guest.email}`} onClick={() => remove.mutate(guest.email)}>
+                <X className="size-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {failed.length > 0 && (
+        <p role="status" className={cn("text-[12px]", statusInkClass("alert"))}>
+          Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out. Use Copy link below to send it directly.
+        </p>
+      )}
+      {error && <p role="alert" className={cn("text-[12px]", statusInkClass("alert"))}>{error}</p>}
+    </div>
   );
 }
 
-/** Public-only settings card shown ONLY when `Public` access level is active. */
-export function SharePublicDetails({
+/** Flat, borderless contextual rows shown directly under Public — zero nested boxes. */
+export function SharePublicRows({
   publicLink,
   publicId,
   publicSlug,
@@ -655,28 +647,26 @@ export function SharePublicDetails({
     saveSlug.mutate(trimmedDraft || null);
   };
   return (
-    <div className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-solid border-[var(--border)] bg-[color-mix(in_oklab,var(--foreground)_3%,transparent)] p-3">
+    <div className="mt-2 flex flex-col gap-2 pl-12">
       <a
         href={`${publicLink}?preview=1`}
         target="_blank"
         rel="noreferrer"
         title={openTitle}
-        className={cn(
-          FIELD,
-          "page-share-link bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] text-muted-foreground hover:text-foreground",
-        )}
+        className="inline-flex min-w-0 items-center gap-1 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
       >
-        <span className="min-w-0 flex-1 truncate">{publicLink.replace(/^https?:\/\//u, "")}</span>
-        <ExternalLink className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+        <span className="min-w-0 truncate">{publicLink.replace(/^https?:\/\//u, "")}</span>
+        <ExternalLink className="size-3 shrink-0 opacity-70" aria-hidden="true" />
       </a>
       {publicId && onSaveSlug && (
         <form className="flex items-center gap-2" onSubmit={submitSlug}>
+          <span className="shrink-0 text-[12px] text-muted-foreground">Slug</span>
           <Input
             type="text"
             autoComplete="off"
             value={slugDraft}
             maxLength={64}
-            placeholder="custom-slug (optional)"
+            placeholder="optional"
             aria-label="Custom URL slug"
             className={FIELD}
             style={FLAT_FIELD}
@@ -686,74 +676,69 @@ export function SharePublicDetails({
               setSlugDraft(event.target.value);
             }}
           />
-          <DialogButton
-            type="submit"
-            busy={saveSlug.isPending}
-            disabled={!slugChanged}
-            className="h-8 min-w-0 shrink-0 px-3 text-[13px]"
-          >
-            Save
-          </DialogButton>
+          {slugChanged && (
+            <DialogButton
+              type="submit"
+              busy={saveSlug.isPending}
+              className="h-8 min-w-0 shrink-0 px-3 text-[12.5px]"
+            >
+              Save
+            </DialogButton>
+          )}
         </form>
       )}
-      {slugError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{slugError}</p>}
+      {slugError && <p role="alert" className={cn("text-[12px]", statusInkClass("alert"))}>{slugError}</p>}
       {onTogglePublicHistory && (
-        <>
-          <div role="separator" className="h-px bg-[var(--border)]" />
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2 text-[13px]">
-                <History className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="min-w-0 truncate text-foreground">Show version history publicly</span>
-              </div>
-              <Switch
-                label="Show version history publicly"
-                checked={publicHistoryEnabled}
-                disabled={toggleHistory.isPending}
-                onChange={(next) => {
-                  if (toggleHistory.isError) toggleHistory.reset();
-                  if (next) {
-                    setConfirmingHistory(true);
-                  } else {
-                    setConfirmingHistory(false);
-                    toggleHistory.mutate(false);
-                  }
-                }}
-              />
-            </div>
-            {confirmingHistory && !publicHistoryEnabled && (
-              <div
-                role="alertdialog"
-                aria-label="Confirm public version history"
-                data-testid="public-history-confirm"
-                className="flex flex-col gap-2 rounded-lg border border-border/80 bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] p-3 text-[12px]"
-              >
-                <p className={cn("leading-relaxed", statusInkClass("attention"))}>
-                  Older versions may contain text you later edited or removed, and copies saved by readers cannot be recalled even if you turn this off later.
-                </p>
-                <div className="flex items-center justify-end gap-2">
-                  <DialogButton
-                    type="button"
-                    disabled={toggleHistory.isPending}
-                    onClick={() => setConfirmingHistory(false)}
-                    className="h-7 min-w-0 px-2.5 text-[12px]"
-                  >
-                    Cancel
-                  </DialogButton>
-                  <DialogButton
-                    type="button"
-                    busy={toggleHistory.isPending}
-                    onClick={() => toggleHistory.mutate(true)}
-                    className="h-7 min-w-0 px-2.5 text-[12px]"
-                  >
-                    Make history public
-                  </DialogButton>
-                </div>
-              </div>
-            )}
-            {historyError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{historyError}</p>}
+        <div className="flex flex-col gap-2 pt-0.5">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px] text-foreground">Show version history publicly</span>
+            <Switch
+              label="Show version history publicly"
+              checked={publicHistoryEnabled}
+              disabled={toggleHistory.isPending}
+              onChange={(next) => {
+                if (toggleHistory.isError) toggleHistory.reset();
+                if (next) {
+                  setConfirmingHistory(true);
+                } else {
+                  setConfirmingHistory(false);
+                  toggleHistory.mutate(false);
+                }
+              }}
+            />
           </div>
-        </>
+          {confirmingHistory && !publicHistoryEnabled && (
+            <div
+              role="alertdialog"
+              aria-label="Confirm public version history"
+              data-testid="public-history-confirm"
+              className="flex flex-col gap-2 rounded-xl bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] p-3 text-[12px]"
+            >
+              <p className={cn("leading-relaxed", statusInkClass("attention"))}>
+                Older versions may contain text you later edited or removed, and copies saved by readers cannot be recalled even if you turn this off later.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <DialogButton
+                  type="button"
+                  disabled={toggleHistory.isPending}
+                  onClick={() => setConfirmingHistory(false)}
+                  className="h-7 min-w-0 px-2.5 text-[12px]"
+                >
+                  Cancel
+                </DialogButton>
+                <DialogButton
+                  type="button"
+                  busy={toggleHistory.isPending}
+                  onClick={() => toggleHistory.mutate(true)}
+                  className="h-7 min-w-0 px-2.5 text-[12px]"
+                >
+                  Make history public
+                </DialogButton>
+              </div>
+            </div>
+          )}
+          {historyError && <p role="alert" className={cn("text-[12px]", statusInkClass("alert"))}>{historyError}</p>}
+        </div>
       )}
     </div>
   );
