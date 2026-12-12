@@ -1041,4 +1041,22 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     /collapsible\s*&&\s*!editing|previousRevision\s*!==\s*null\s*&&\s*!editing/u,
     "MemoryLiveBlockWindow must keep Diff/Collapse header buttons in layout during editing so narrow headers never re-wrap",
   );
+
+  // 6. Live Agent In-progress task-plan state MUST work identically across Read (TaskPlanCard)
+  //    and always-live Edit (LiveBlockEditor / BulletListView), and default tail cursors MUST NOT
+  //    mis-highlight the last unchecked step as active.
+  const richMsgSrc = readFile("apps/web/src/components/dashboard/workspace-shell-rich-message.tsx");
+  assert.ok(
+    editorSrc.includes("taskPlanLivePlugin(")
+      && editorSrc.includes("resolveLiveBlockTaskPlanState(")
+      && docPluginsSrc.includes("taskPlanLiveKey.getState(")
+      && docPluginsSrc.includes("syncChildStepStates("),
+    "LiveBlockEditor and BulletListView must drive In progress header & active step state via taskPlanLivePlugin",
+  );
+  assert.ok(
+    richMsgSrc.includes('data-cursor-focused-agent')
+      && pageDocRendererSrc.includes("hastContainsFocusedAgentCursor(")
+      && richMsgSrc.includes("resolveLiveTaskCursorSignal("),
+    "Read-mode TaskPlanCard must ignore default tail cursors and only prefer explicit mid-block live agent cursors",
+  );
 });

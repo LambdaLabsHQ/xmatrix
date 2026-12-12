@@ -15,6 +15,7 @@ import { UserFacingProblem } from "@/lib/user-facing-error";
 import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
+import { resolveChannelAttachmentMedia } from "./message-attachment-media-loader";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
 import {
   commentThreadMountKey,
@@ -194,16 +195,29 @@ export function useChannelInlineComments(options: {
     }
   });
 
-  const resolveCommentAttachmentUrl = useStableCallback(async (
+  const resolveCommentAttachment = useStableCallback(async (
     messageId: string,
     attachment: ChannelAttachment,
-  ): Promise<string | null> => {
+  ): Promise<ChannelAttachment | null> => {
     const identity = relayV2AttachmentMediaIdentity(attachment);
     if (identity) {
-      const cached = mediaStore.resolved.get(identity);
-      const cachedUrl = cached ? attachmentSource(cached) : null;
-      if (cachedUrl) return cachedUrl;
+      try {
+        return await resolveChannelAttachmentMedia(
+          {
+            client: productMessageAttachmentMediaClient,
+            mediaStore,
+            token,
+            channelId: channel?.id,
+            messageId,
+            onUpdate: () => undefined,
+          },
+          attachment,
+        );
+      } catch {
+        return null;
+      }
     }
+    if (attachmentSource(attachment)) return attachment;
     if (!token || !channel?.id) return null;
     try {
       const result = await productMessageAttachmentMediaClient.loadMessageAttachment(
@@ -212,11 +226,13 @@ export function useChannelInlineComments(options: {
       );
       if (!mediaStore.active || mediaStore.released) return null;
       const objectUrl = URL.createObjectURL(result.body);
-      if (identity) {
-        mediaStore.resolved.set(identity, { ...attachment, url: objectUrl });
-        mediaStore.objectUrls.add(objectUrl);
-      }
-      return objectUrl;
+      mediaStore.objectUrls.add(objectUrl);
+      return {
+        ...attachment,
+        ...result.attachment,
+        url: objectUrl,
+        localMediaBlob: result.body,
+      } as ChannelAttachment;
     } catch {
       return null;
     }
@@ -349,7 +365,7 @@ export function useChannelInlineComments(options: {
       canEdit: Boolean(isJoined && !inPageMargin),
       renderBody: (markdown) => <RichMessageContent body={markdown} onOpenInternalAppLink={onOpenInternalAppLink} />,
       onUploadImage: composeContext?.uploadInlineImage,
-      resolveAttachmentUrl: resolveCommentAttachmentUrl,
+      resolveAttachment: resolveCommentAttachment,
       onCancelComposer: () => setActiveReductionComposer(null),
       onCommitComposerDraft: commitComposerDraft,
       onReplyToThread: commitCommentReply,
@@ -384,7 +400,7 @@ export function useChannelInlineComments(options: {
     onPromoteCommentToChannel,
     onUnsentAction,
     promoteThreadToChannel,
-    resolveCommentAttachmentUrl,
+    resolveCommentAttachment,
     setActiveReductionComposer,
     threadById,
   ]);

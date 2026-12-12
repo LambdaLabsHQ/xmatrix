@@ -1,14 +1,16 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ArrowUp, Loader2, Paperclip, X } from "lucide-react";
+import { ArrowUp } from "lucide-react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
@@ -29,7 +31,21 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
+import {
+  collectCommentGalleryItems,
+  collectInlineCommentAttachmentPlaces,
+  commentAttachmentOriginKey,
+  unplacedCommentAttachments,
+} from "./comment-attachment-helpers";
+import {
+  CommentAttachmentItem,
+  CommentImageLightbox,
+  PendingCommentAttachmentsStrip,
+  type CommentAttachmentResolver,
+} from "./comment-attachments";
 import { extractTransferFiles } from "./composer-attachment-drop";
+import { MessagePicturesContext } from "./inline-pictures";
+import { attachmentSource } from "./workspace-shell-helpers";
 import {
   DEFAULT_INLINE_COMMENT_ALIGNMENT,
   type InlineCommentAnchorAlignment,
@@ -81,10 +97,6 @@ export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment
   };
 }
 
-function isImageAttachment(attachment: Pick<ChannelAttachment, "kind" | "mimeType">): boolean {
-  return attachment.kind === "image" || Boolean(attachment.mimeType?.startsWith("image/"));
-}
-
 function useCommentPasteAttachments(
   onUploadImage?: (file: File) => Promise<ChannelAttachment | null>,
 ) {
@@ -121,7 +133,7 @@ function useCommentPasteAttachments(
             return;
           }
           const withPreview: ChannelAttachment =
-            localPreviewUrl && !uploaded.url ? { ...uploaded, url: localPreviewUrl } : uploaded;
+            localPreviewUrl && !attachmentSource(uploaded) ? { ...uploaded, url: localPreviewUrl } : uploaded;
           setAttachments((prev) => [...prev, withPreview]);
         })
         .catch((err) => {
@@ -146,96 +158,6 @@ function useCommentPasteAttachments(
       setUploadError(null);
     },
   };
-}
-
-function PendingCommentAttachmentsStrip({
-  attachments,
-  uploadingCount,
-  onRemove,
-}: {
-  readonly attachments: readonly ChannelAttachment[];
-  readonly uploadingCount: number;
-  readonly onRemove: (id: string) => void;
-}) {
-  if (attachments.length === 0 && uploadingCount === 0) return null;
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      {attachments.map((attachment) => (
-        <div
-          key={attachment.id}
-          className="relative inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/40 p-1 pr-6 text-[11.5px] text-foreground"
-        >
-          {isImageAttachment(attachment) && attachment.url ? (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img src={attachment.url} alt={attachment.name} className="size-10 rounded object-cover" />
-          ) : (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-muted-foreground">
-              <Paperclip aria-hidden="true" className="size-3" />
-              <span className="max-w-[10rem] truncate">{attachment.name}</span>
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => onRemove(attachment.id)}
-            aria-label={`移除 ${attachment.name}`}
-            className="absolute top-1 right-1 inline-flex size-4 cursor-pointer items-center justify-center rounded-full bg-background/90 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-          >
-            <X aria-hidden="true" className="size-2.5" />
-          </button>
-        </div>
-      ))}
-      {uploadingCount > 0 && (
-        <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
-          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
-          <span>上传中…</span>
-        </span>
-      )}
-    </div>
-  );
-}
-
-function CommentAttachmentItem({
-  messageId,
-  attachment,
-  resolveUrl,
-}: {
-  readonly messageId?: string;
-  readonly attachment: ChannelAttachment;
-  readonly resolveUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
-}) {
-  const [url, setUrl] = useState<string | null>(attachment.url ?? null);
-
-  useEffect(() => {
-    if (attachment.url) {
-      setUrl(attachment.url);
-      return;
-    }
-    if (!messageId || !resolveUrl || !isImageAttachment(attachment)) return;
-    let active = true;
-    void resolveUrl(messageId, attachment).then((loaded) => {
-      if (active && loaded) setUrl(loaded);
-    });
-    return () => {
-      active = false;
-    };
-  }, [attachment, messageId, resolveUrl]);
-
-  if (isImageAttachment(attachment) && url) {
-    return (
-      /* eslint-disable-next-line @next/next/no-img-element */
-      <img
-        src={url}
-        alt={attachment.name}
-        className="max-h-56 max-w-full rounded-lg border border-border/50 object-contain"
-      />
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-[11.5px] text-muted-foreground">
-      <Paperclip aria-hidden="true" className="size-3" />
-      <span className="max-w-[14rem] truncate">{attachment.name}</span>
-    </span>
-  );
 }
 
 /** In-flow paper comment composer embedded directly beneath the owning block. */
@@ -518,7 +440,7 @@ function InlineCommentEntryBody({
 interface CommentCardSharedProps {
   readonly canEdit: boolean;
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
-  readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
+  readonly resolveAttachment?: CommentAttachmentResolver;
   readonly localCursor?: CommentThreadLocalCursor;
   readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
@@ -538,7 +460,7 @@ export function InlineCommentThreadCard({
   serverActionsEnabled = true,
   replySubmitEnabled = true,
   onUploadImage,
-  resolveAttachmentUrl,
+  resolveAttachment,
   onInitiateResolve,
   onDismiss,
   onPromoteToChannel,
@@ -561,6 +483,8 @@ export function InlineCommentThreadCard({
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
   const [replyText, setReplyText] = useState("");
+  const [resolvedAttachments, setResolvedAttachments] = useState<ReadonlyMap<string, ChannelAttachment>>(() => new Map());
+  const [openLightboxKey, setOpenLightboxKey] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const replyWrapRef = useRef<HTMLDivElement | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -570,6 +494,20 @@ export function InlineCommentThreadCard({
   const paste = useCommentPasteAttachments(onUploadImage);
   const actions = useCommentActionRunner();
   const viewerFace = useViewerCommentFace();
+
+  const handleAttachmentResolved = useCallback((key: string, loaded: ChannelAttachment) => {
+    setResolvedAttachments((prev) => {
+      if (prev.get(key) === loaded) return prev;
+      const next = new Map(prev);
+      next.set(key, loaded);
+      return next;
+    });
+  }, []);
+
+  const lightboxOriginFor = useCallback((key: string) => {
+    const origin = cardRef.current?.querySelector<HTMLElement>(`[data-lightbox-origin="${CSS.escape(key)}"]`);
+    return origin?.querySelector("img") ?? origin ?? null;
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -638,6 +576,13 @@ export function InlineCommentThreadCard({
   ) : null;
 
   const threadWindow = useCommentThreadWindow(entries);
+  const galleryItems = useMemo(
+    () => collectCommentGalleryItems(threadWindow.visibleEntries),
+    [threadWindow.visibleEntries],
+  );
+  const activeLightboxKey = openLightboxKey && galleryItems.some((item) => item.key === openLightboxKey)
+    ? openLightboxKey
+    : null;
   const entryCursorsByKey = new Map<string, PlacedCommentCursor[]>();
   const threadFooterCursors: PlacedCommentCursor[] = [];
   const visibleEntryKeySet = new Set<string>();
@@ -666,6 +611,26 @@ export function InlineCommentThreadCard({
       {threadWindow.visibleEntries.map((entry) => {
         const entryCursors = (entry.messageId ? entryCursorsByKey.get(entry.messageId) : undefined)
           ?? entryCursorsByKey.get(entry.id);
+        const inlinePlaces = collectInlineCommentAttachmentPlaces(entry.body, entry.attachments?.length ?? 0);
+        const footerAttachments = unplacedCommentAttachments(entry.attachments, inlinePlaces);
+        const drawPicture = entry.attachments && entry.attachments.length > 0
+          ? (place: number) => {
+              const attachment = entry.attachments?.[place - 1];
+              if (!attachment) return null;
+              const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
+              return (
+                <CommentAttachmentItem
+                  originKey={originKey}
+                  messageId={entry.messageId}
+                  attachment={attachment}
+                  resolvedAttachment={resolvedAttachments.get(originKey)}
+                  resolveAttachment={resolveAttachment}
+                  onResolved={handleAttachmentResolved}
+                  onOpenImage={setOpenLightboxKey}
+                />
+              );
+            }
+          : null;
         return (
           <div
             key={entry.id}
@@ -683,13 +648,15 @@ export function InlineCommentThreadCard({
               contentKey={entry.body}
               className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]"
             >
-              <InlineCommentEntryBody
-                commentId={commentId}
-                entry={entry}
-                entryCursors={entryCursors}
-                renderBody={renderBody}
-                onCursorClick={onCursorClick}
-              />
+              <MessagePicturesContext.Provider value={drawPicture}>
+                <InlineCommentEntryBody
+                  commentId={commentId}
+                  entry={entry}
+                  entryCursors={entryCursors}
+                  renderBody={renderBody}
+                  onCursorClick={onCursorClick}
+                />
+              </MessagePicturesContext.Provider>
             </CollapsibleCommentBody>
             {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
               <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
@@ -716,16 +683,23 @@ export function InlineCommentThreadCard({
                 )}
               </div>
             )}
-            {entry.attachments && entry.attachments.length > 0 && (
+            {footerAttachments.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[26px]">
-                {entry.attachments.map((attachment) => (
-                  <CommentAttachmentItem
-                    key={attachment.id}
-                    messageId={entry.messageId}
-                    attachment={attachment}
-                    resolveUrl={resolveAttachmentUrl}
-                  />
-                ))}
+                {footerAttachments.map((attachment) => {
+                  const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
+                  return (
+                    <CommentAttachmentItem
+                      key={attachment.id}
+                      originKey={originKey}
+                      messageId={entry.messageId}
+                      attachment={attachment}
+                      resolvedAttachment={resolvedAttachments.get(originKey)}
+                      resolveAttachment={resolveAttachment}
+                      onResolved={handleAttachmentResolved}
+                      onOpenImage={setOpenLightboxKey}
+                    />
+                  );
+                })}
               </div>
             )}
           </div>
@@ -846,6 +820,19 @@ export function InlineCommentThreadCard({
             </button>
           </div>
         </div>
+      )}
+
+      {activeLightboxKey && (
+        <CommentImageLightbox
+          items={galleryItems}
+          resolvedByKey={resolvedAttachments}
+          activeKey={activeLightboxKey}
+          onActiveChange={setOpenLightboxKey}
+          onClose={() => setOpenLightboxKey(null)}
+          resolveAttachment={resolveAttachment}
+          onResolved={handleAttachmentResolved}
+          originFor={lightboxOriginFor}
+        />
       )}
     </PaperPopover>
   );
@@ -972,7 +959,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}
         onUploadImage={options.onUploadImage}
-        resolveAttachmentUrl={options.resolveAttachmentUrl}
+        resolveAttachment={options.resolveAttachment}
         onInitiateResolve={async () => {
           await options.onInitiateResolveThread(thread);
         }}
