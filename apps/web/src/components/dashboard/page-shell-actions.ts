@@ -8,7 +8,7 @@ import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
 import { isVirtualPageId, OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
-import { allowedInternalShareOrigins } from "@/lib/app-address";
+import { allowedInternalAppOrigins, allowedInternalShareOrigins } from "@/lib/app-address";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
@@ -51,7 +51,7 @@ export function parseInternalPageLink(
     };
   }
 
-  if (url.origin !== currentUrl.origin) return null;
+  if (!allowedInternalAppOrigins(currentUrl.origin).includes(url.origin)) return null;
   const match = /^\/app\/([^/]+)\/pages\/?$/u.exec(url.pathname);
   if (!match) return null;
   const pageId = pagesViewSelection(url.href).pageId;
@@ -198,7 +198,7 @@ export function pageShellActions(input: {
   function internalPageLink(href: string, base: string): string | null {
     try {
       const url = new URL(href, base);
-      if (url.origin !== new URL(base).origin || !/^\/app\/[^/]+\/pages\/?$/u.test(url.pathname)) return null;
+      if (!allowedInternalAppOrigins(new URL(base).origin).includes(url.origin) || !/^\/app\/[^/]+\/pages\/?$/u.test(url.pathname)) return null;
       return pagesViewSelection(url.href).pageId;
     } catch {
       return null;

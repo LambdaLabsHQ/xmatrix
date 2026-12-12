@@ -4,7 +4,7 @@ import { Hono } from "hono";
 
 import { resolveAuthCookieDomain } from "../src/auth-cookie-domain.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
-import { authCorsOrigin } from "../src/index-shared.ts";
+import { authCorsOrigin, hubOrigin } from "../src/index-shared.ts";
 
 const env = {
   APP_URL: "https://xmatrix.sh",
@@ -24,6 +24,13 @@ const strangers = [
 
 const fromOrigin = (origin, init = {}) =>
   new Request("https://xmatrix-hub.xmatrix.sh/api/auth/get-session", { ...init, headers: { origin, ...init.headers } });
+
+test("hubOrigin prefers configured HUB_URL over an auth-domain request host", () => {
+  const authRequest = new Request("https://auth.xmatrix.page/api/app-sign-in/token");
+  assert.equal(hubOrigin(authRequest, { HUB_URL: "https://xmatrix-hub.xmatrix.sh/" }), "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(hubOrigin(authRequest, {}), "https://auth.xmatrix.page");
+  assert.equal(hubOrigin(authRequest), "https://auth.xmatrix.page");
+});
 
 test("the credentialed auth gate answers the stable and beta Web exactly, and nothing else", () => {
   assert.equal(authCorsOrigin(fromOrigin("https://xmatrix.sh"), env), "https://xmatrix.sh");

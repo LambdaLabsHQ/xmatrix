@@ -532,7 +532,7 @@ export class DeviceAuthBroker extends DurableObject<Env> {
       );
     }
 
-    const hubUrl = hubOrigin(request.url);
+    const hubUrl = hubOrigin(request.url, this.env.HUB_URL);
     let redemption: DeviceAuthRedemptionResult;
     try {
       redemption = await this.redemptionCoordinator.redeem({
@@ -919,7 +919,9 @@ export class DeviceAuthBroker extends DurableObject<Env> {
 }
 
 
-function hubOrigin(input: string): string {
+function hubOrigin(input: string, configuredHubUrl?: string): string {
+  const configured = configuredHubUrl?.trim().replace(/\/+$/u, "");
+  if (configured) return configured;
   const url = new URL(input);
   return `${url.protocol}//${url.host}`;
 }

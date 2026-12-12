@@ -8,7 +8,7 @@ import {
   type ChannelSnapshot,
   type SerializedSpace,
 } from "@xmatrix/protocol";
-import { allowedInternalShareOrigins, appAddressOrigin, siteAddressOrigin } from "../../lib/app-address";
+import { allowedInternalAppOrigins, allowedInternalShareOrigins, appAddressOrigin, siteAddressOrigin } from "../../lib/app-address";
 
 export type InternalChannelLink = {
   spaceKey: string | null;
@@ -247,7 +247,7 @@ export function parseInternalChannelLink(
     };
   }
 
-  if (url.origin !== currentUrl.origin) return null;
+  if (!allowedInternalAppOrigins(currentUrl.origin).includes(url.origin)) return null;
   const segments = url.pathname.split("/").filter(Boolean).map(decodePathSegment);
   // The short address an Agent or the CLI writes: `/channels/<channel id>`, no Space.
   if ((segments[0] === "channels" || segments[0] === "c") && segments.length === 2) {

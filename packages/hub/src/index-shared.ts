@@ -103,13 +103,15 @@ export type SpaceInviteEmailPayload = {
   messageCount?: number;
   historyMode?: "free" | "all";
 };
-export function hubOrigin(request: Request): string {
+export function hubOrigin(request: Request, env?: Pick<Env, "HUB_URL">): string {
+  const configured = trimEnd(env?.HUB_URL?.trim() ?? "", "/");
+  if (configured) return configured;
   const url = new URL(request.url);
   return `${url.protocol}//${url.host}`;
 }
 /** Connector URLs retain the request origin fallback for deployments without an explicit Hub URL. */
 export function connectorHubOrigin(env: Pick<Env, "HUB_URL">, request: Request): string {
-  return trimEnd(env.HUB_URL?.trim() ?? "", "/") || new URL(request.url).origin;
+  return hubOrigin(request, env);
 }
 export function normalizeOrigin(value: string): string | null {
   try {
