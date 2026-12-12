@@ -98,7 +98,9 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
     .some((url) => searchParams(url).get("channelId") === longChannel.id)).toBe(true);
 
-  await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(0, 0));
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect.poll(() => input.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd])).toEqual([0, 0]);
   await page.keyboard.press("Backspace");
   await expect(allTab).toHaveAttribute("aria-checked", "true");
   await expect(input).toHaveValue("deploy");
@@ -106,7 +108,7 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
     .some((url) => searchParams(url).get("query") === "deploy" && !searchParams(url).has("channelId"))).toBe(true);
 
   // Typing `in:release` and picking a channel switches the scope tab without putting a chip in the input.
-  await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(node.value.length, node.value.length));
+  await page.keyboard.press("End");
   await page.keyboard.type(" in:release");
   await dialog.getByRole("button", { name: /#release-train/u }).click();
   await expect(field.locator(".app-search-chip")).toHaveCount(0);
@@ -272,14 +274,24 @@ test("a long conversation name keeps its search and actions visible without a de
   await expect(page.getByRole("dialog", { name: "Search workspace" })).toBeVisible();
 });
 
+// Hydration can replace a visible startup element between a visibility check
+// and a separate layout read. Keep the actual measurement that succeeded.
+async function initialBox(locator: import("@playwright/test").Locator) {
+  let box: Awaited<ReturnType<typeof locator.boundingBox>>;
+  await expect.poll(async () => {
+    box = await locator.boundingBox();
+    return box;
+  }).not.toBeNull();
+  return box!;
+}
+
 /**
  * Opens search from the visible search control, types a query and waits for
  * the dedicated search space to settle; returns where the control was and the panel.
  */
 async function openSearchFromControl(page: Page) {
   const anchor = page.locator("[data-search-anchor]").filter({ visible: true }).first();
-  await expect.poll(() => anchor.boundingBox()).not.toBeNull();
-  const control = (await anchor.boundingBox())!;
+  const control = await initialBox(anchor);
   await anchor.click();
   const panel = page.getByRole("dialog", { name: "Search workspace" });
   await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
@@ -340,7 +352,7 @@ test("search opens an in-flow space matching the content background and pushes c
   ]) {
     await page.goto(`/app/${E2E_SPACE.id}/${target.path}`, { waitUntil: "domcontentloaded" });
     await expect(target.content).toBeVisible();
-    const contentBefore = (await target.content.boundingBox())!;
+    const contentBefore = await initialBox(target.content);
     const reranks = (await fixtureRequests(page, "search-rerank")).length;
     const { control, panel } = await openSearchFromControl(page);
     // Closing after the delayed response must work too, rather than passing
@@ -384,7 +396,7 @@ test("desktop search folds the whole drawer, field row included, so the conversa
   await expect(control).toBeVisible();
   const header = page.locator(".app-main .app-panel-header").first();
   await expect(header).toBeVisible();
-  const headerBefore = (await header.boundingBox())!;
+  const headerBefore = await initialBox(header);
 
   type Sample = { y: number; drawer: boolean; options: number | null };
   const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
@@ -442,6 +454,17 @@ test("desktop search folds the whole drawer, field row included, so the conversa
   expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
 });
 
+type Box = Awaited<ReturnType<typeof initialBox>>;
+
+function expectFoldedSign(before: Box, after: Box, field: Box, input: Box) {
+  const centreY = (box: Box) => box.y + box.height / 2;
+  expect(after.x).toBeCloseTo(before.x, 0);
+  expect(after.width).toBeCloseTo(after.height, 0);
+  expect(after.width).toBeLessThan(before.width);
+  expect(centreY(field)).toBeCloseTo(centreY(after), 0);
+  expect(input.x).toBeGreaterThanOrEqual(after.x + after.width);
+}
+
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
@@ -454,7 +477,7 @@ test.describe("on a phone", () => {
     const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
     await expect(firstRow).toBeVisible();
     await expect(woodSign).toBeVisible();
-    const [rowBefore, signBefore] = await Promise.all([firstRow.boundingBox(), woodSign.boundingBox()]);
+    const [rowBefore, signBefore] = await Promise.all([initialBox(firstRow), initialBox(woodSign)]);
 
     const { control, panel } = await openSearchFromControl(page);
     const input = page.locator("[data-workspace-search-input]");
@@ -472,13 +495,8 @@ test.describe("on a phone", () => {
     ]);
     const viewport = page.viewportSize()!;
     const centreX = (b: { x: number; width: number }) => b.x + b.width / 2;
-    const centreY = (b: { y: number; height: number }) => b.y + b.height / 2;
     // The wood sign folds into a 52x52 square keeping its left edge and cast shadow; field sits beside it.
-    expect(signAfter!.x).toBeCloseTo(signBefore!.x, 0);
-    expect(signAfter!.width).toBeCloseTo(signAfter!.height, 0);
-    expect(signAfter!.width).toBeLessThan(signBefore!.width);
-    expect(centreY(fieldBox!)).toBeCloseTo(centreY(signAfter!), 0);
-    expect(inputBox!.x).toBeGreaterThanOrEqual(signAfter!.x + signAfter!.width);
+    expectFoldedSign(signBefore, signAfter!, fieldBox!, inputBox!);
     expect(inputBox!.width).toBeGreaterThanOrEqual(180);
     // Transparent surface inheriting the list's exact background, zero lines or shadows.
     expect(box!.x).toBeCloseTo(0, 0);
@@ -489,14 +507,14 @@ test.describe("on a phone", () => {
     expect(await input.evaluate((node) => getComputedStyle(node).fontSize)).toBe("16px");
     // The channel list is pushed down below the search space and stays visible underneath.
     expect(rowAfter!.y).toBeGreaterThanOrEqual(box!.y + box!.height + 16);
-    expect(rowAfter!.y).toBeGreaterThan(rowBefore!.y + 60);
+    expect(rowAfter!.y).toBeGreaterThan(rowBefore.y + 60);
     expect(rowAfter!.y + rowAfter!.height).toBeLessThan(viewport.height);
 
     await panel.getByRole("button", { name: "Close search" }).click();
     await expect(panel).toHaveCount(0);
-    await expect.poll(async () => (await woodSign.boundingBox())!.width).toBeCloseTo(signBefore!.width, 0);
+    await expect.poll(async () => (await woodSign.boundingBox())!.width).toBeCloseTo(signBefore.width, 0);
     const rowRestored = (await firstRow.boundingBox())!;
-    expect(rowRestored.y).toBeCloseTo(rowBefore!.y, 0);
+    expect(rowRestored.y).toBeCloseTo(rowBefore.y, 0);
   });
 
   test("long conversation scope switches to the below-input tab bar cleanly on a phone", async ({ page }) => {
@@ -540,7 +558,7 @@ test.describe("on a phone", () => {
     const messageSurface = page.locator(".app-message-surface");
     await expect(backSign).toBeVisible();
     await expect(page.locator('[data-testid="document-tail-trigger"], [data-testid="document-tail-slot"]').first()).toBeVisible();
-    const signBefore = (await backSign.boundingBox())!;
+    const signBefore = await initialBox(backSign);
 
     await page.keyboard.press("Control+f");
     const panel = page.getByRole("dialog", { name: "Search workspace" });
@@ -562,12 +580,7 @@ test.describe("on a phone", () => {
       effectiveBackground(panel),
       effectiveBackground(messageSurface),
     ]);
-    const centreY = (b: { y: number; height: number }) => b.y + b.height / 2;
-    expect(signAfter!.x).toBeCloseTo(signBefore.x, 0);
-    expect(signAfter!.width).toBeCloseTo(signAfter!.height, 0);
-    expect(signAfter!.width).toBeLessThan(signBefore.width);
-    expect(centreY(fieldBox!)).toBeCloseTo(centreY(signAfter!), 0);
-    expect(inputBox!.x).toBeGreaterThanOrEqual(signAfter!.x + signAfter!.width);
+    expectFoldedSign(signBefore, signAfter!, fieldBox!, inputBox!);
     expect(panelBg).toBe(messageBg);
     // The square wood back sign paints above the search area.
     expect(await backSign.evaluate((node) => {
@@ -590,8 +603,8 @@ test.describe("on a phone", () => {
     const firstRow = page.locator(".app-mobile-channel-list-pane .app-list-row").first();
     await expect(firstRow).toBeVisible();
     await expect(woodSign).toBeVisible();
-    const signBefore = (await woodSign.boundingBox())!;
-    const rowBefore = (await firstRow.boundingBox())!;
+    const signBefore = await initialBox(woodSign);
+    const rowBefore = await initialBox(firstRow);
 
     const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
       target.evaluate((button, ms) => new Promise<Array<{ w: number; y: number }>>((resolve) => {
