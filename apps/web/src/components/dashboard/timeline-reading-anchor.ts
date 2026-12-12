@@ -734,6 +734,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     let missingAnchorNotified = false;
     let scrollingUp = false;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleFrame: number | null = null;
+    let inputNeedsPaint = false;
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
     const anchorTop = () => readingAnchorTop(root, rowId);
@@ -844,6 +846,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       inputDocTop = currentTop !== null ? root.scrollTop + currentTop : null;
       lastActivityAt = now;
       lastInputAt = lastActivityAt;
+      inputNeedsPaint = true;
       if (deadlineTimer !== null) clearTimeout(deadlineTimer);
       deadlineTimer = setTimeout(release, READING_ANCHOR_MAX_MS);
       // Credit movement at the end of the input task, before the virtualizer
@@ -988,8 +991,25 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           scheduleSettle();
           return;
         }
-        if (now - lastActivityAt >= READING_ANCHOR_SETTLE_MS) release();
-        else scheduleSettle();
+        if (now - lastActivityAt < READING_ANCHOR_SETTLE_MS) {
+          scheduleSettle();
+          return;
+        }
+        if (!inputNeedsPaint) {
+          release();
+          return;
+        }
+        // A busy renderer can exhaust the quiet interval inside a single
+        // wheel frame. Allow a paint and its virtualizer measurements before
+        // checking for quiet again. New input renews the check, but waiting
+        // on a frame never extends the hard deadline (even in a hidden tab).
+        inputNeedsPaint = false;
+        settleFrame = requestAnimationFrame(() => {
+          settleFrame = requestAnimationFrame(() => {
+            settleFrame = null;
+            scheduleSettle();
+          });
+        });
       }, Math.max(0, READING_ANCHOR_SETTLE_MS - idle));
     };
     scheduleSettle();
@@ -1013,6 +1033,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       stopScrollByGuard();
       stopFollowing();
       if (settleTimer !== null) clearTimeout(settleTimer);
+      if (settleFrame !== null) cancelAnimationFrame(settleFrame);
       if (deadlineTimer !== null) clearTimeout(deadlineTimer);
       root.removeEventListener("scroll", onScroll, true);
       for (const event of inputEvents) root.removeEventListener(event, onInput);
