@@ -1224,6 +1224,35 @@ export function minimalTextPatch(
 }
 
 /**
+ * Trims unchanged Markdown prefix/suffix shared between `markdown.slice(start, oldEnd)`
+ * and `insert` before applying a pinned Markdown-space patch via ProseMirror `insertText`.
+ *
+ * `planStaleSafeCompletionPatch` widens its pin to whitespace boundaries so stale completions
+ * match the enclosing token (e.g. `\#` at line start, `- \#`, `> \#`, `## foo \#`, or `**#**`).
+ * Unchanged prefix/suffix chars may be Markdown escapes (`\`) or emphasis delimiters (`*`, `**`)
+ * absent from ProseMirror text; trimming them keeps those ProseMirror nodes/marks intact
+ * instead of inserting literal `\` or `*` characters before the completed reference chip.
+ */
+export function narrowMarkdownPatchForProseMirror(
+  markdown: string,
+  patch: { readonly start: number; readonly oldEnd: number; readonly insert: string },
+): { readonly start: number; readonly oldEnd: number; readonly insert: string } {
+  const safeStart = Math.max(0, Math.min(patch.start, markdown.length));
+  const safeOldEnd = Math.max(safeStart, Math.min(patch.oldEnd, markdown.length));
+  const oldSlice = markdown.slice(safeStart, safeOldEnd);
+  let { start, oldEnd, insert } = minimalTextPatch(oldSlice, patch.insert);
+  if (start > 0 && oldSlice.charCodeAt(start - 1) >= 0xd800 && oldSlice.charCodeAt(start - 1) <= 0xdbff) {
+    start -= 1;
+    insert = oldSlice[start]! + insert;
+  }
+  if (oldEnd < oldSlice.length && oldSlice.charCodeAt(oldEnd) >= 0xdc00 && oldSlice.charCodeAt(oldEnd) <= 0xdfff) {
+    insert += oldSlice[oldEnd]!;
+    oldEnd += 1;
+  }
+  return { start: safeStart + start, oldEnd: safeStart + oldEnd, insert };
+}
+
+/**
  * Projects a UTF-16 caret offset from `previous` into `next` across the minimal
  * diff span so edits earlier in the document (e.g. remote CRDT updates in an
  * upper table row during attach) keep the caret anchored in the same cell/span.

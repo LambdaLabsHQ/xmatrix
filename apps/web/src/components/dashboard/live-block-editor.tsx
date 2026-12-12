@@ -177,6 +177,7 @@ import {
   markdownCursorOffsetsOf,
   minimalDocDiffTransaction,
   minimalTextPatch,
+  narrowMarkdownPatchForProseMirror,
   planReferenceBindingRewrites,
   proseMirrorPosOfMarkdownOffset,
   reconcileCrdtAttachBody,
@@ -3853,12 +3854,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (view.isDestroyed) return null;
       const cur = editableMarkdownOf(view.state.doc);
       if (cur === next) return cur;
-      const patch = baseDraft !== undefined
+      const planned = baseDraft !== undefined
         ? planStaleSafeCompletionPatch(cur, baseDraft, next)
         : { ...minimalTextPatch(cur, next), allowed: true as const };
-      if (!patch.allowed) {
+      if (!planned.allowed) {
         return cur;
       }
+      const patch = narrowMarkdownPatchForProseMirror(cur, planned);
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, cur);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, cur);
       const tr = sealKernelTransaction(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
