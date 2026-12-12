@@ -154,7 +154,7 @@ test("XMATRIX-WEB-1F: dropped live editing connection is a retryable UserFacingP
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.length, 0, "dropped live editing connection must not report a browser defect");
-  const editorSrc = fs.readFileSync(path.resolve(__dirname, "../components/dashboard/live-block-editor.tsx"), "utf8");
+  const editorSrc = fs.readFileSync(path.resolve(__dirname, "../components/dashboard/live-block-session.ts"), "utf8");
   assert.doesNotMatch(editorSrc, /throw new Error\("Live editing connection dropped before saving"\)/);
   assert.match(editorSrc, /throw new UserFacingProblem\("The live editing connection dropped before saving\. Try again\.", true\)/);
 });
