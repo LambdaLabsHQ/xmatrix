@@ -217,6 +217,10 @@ function shared({ minify, release, hubUrl }) {
     define: {
       "process.env.NODE_ENV": '"production"',
       "process.env.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID": JSON.stringify(release),
+      "process.env.NEXT_PUBLIC_APP_URL": '"https://xmatrix.page"',
+      "process.env.NEXT_PUBLIC_SITE_URL": '"https://xmatrix.page"',
+      "process.env.NEXT_PUBLIC_SHARE_SITE_URL": '"https://xmatrix.page"',
+      "process.env.NEXT_PUBLIC_AUTH_BASE_URL": JSON.stringify(hubUrl || "https://auth.xmatrix.page"),
       ...(hubUrl ? { "process.env.NEXT_PUBLIC_XMATRIX_HUB_URL": JSON.stringify(hubUrl) } : {}),
       "process.env": "{}",
     },

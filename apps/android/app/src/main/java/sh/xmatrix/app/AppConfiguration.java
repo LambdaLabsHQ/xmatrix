@@ -12,15 +12,15 @@ import java.util.regex.Pattern;
 final class AppConfiguration {
   private static final int[] DEBUG_BRIDGE_PORTS = { 3000, 3001 };
   static final String APP_SCHEME = "xmatrix";
-  private static final String STABLE_WEB_HOST = "xmatrix.sh";
-  private static final String BETA_WEB_HOST = "beta.xmatrix.sh";
+  private static final String STABLE_WEB_HOST = "xmatrix.page";
+  private static final String BETA_WEB_HOST = "beta.xmatrix.page";
   /** A beta release's version, `X.Y.Z-beta.N`; a debug build of one adds `-debug` (build.gradle). */
   private static final Pattern BETA_VERSION =
     Pattern.compile("(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)-beta\\.[1-9]\\d*(-debug)?");
   /** The Web this build loads and trusts, by its own version. */
   static final String WEB_HOST = webHost(BuildConfig.VERSION_NAME);
   static final String START_URL = "https://" + WEB_HOST + "/app";
-  static final String CLI_INSTALL_URL = "https://xmatrix.sh/api/cli/install";
+  static final String CLI_INSTALL_URL = "https://xmatrix.page/docs";
   /** The Hub origins that the beta and stable Webs sign in through (legacy .sh and dedicated .page auth alias). */
   private static final Set<String> HUB_HOSTS = Set.of("xmatrix-hub.xmatrix.sh", "auth.xmatrix.page");
   private static final Pattern LOGIN_ERROR = Pattern.compile("auth_error=[a-z0-9_]{1,64}");
