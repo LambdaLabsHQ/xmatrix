@@ -39,12 +39,43 @@ export function appHref(path: `/${string}`): string {
   return siteUrl.origin === appUrl.origin ? path : new URL(path, appUrl).href;
 }
 
+function parseLegacyOrigins(raw: string | undefined): readonly URL[] {
+  if (!raw?.trim()) return [];
+  const parsed: URL[] = [];
+  for (const entry of raw.split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      parsed.push(new URL(trimmed));
+    } catch {
+      // Ignore malformed optional entries rather than breaking page load.
+    }
+  }
+  return parsed;
+}
+
+/** Previous Web origins kept mounted during/after a domain cutover (e.g. `https://xmatrix.sh`). */
+export const legacyOrigins: readonly URL[] = parseLegacyOrigins(process.env.NEXT_PUBLIC_LEGACY_ORIGINS);
+
+/** Whether `origin` is a retired legacy Web origin distinct from `appUrl`. */
+export function isLegacyOrigin(origin: string): boolean {
+  return legacyOrigins.some((legacy) => legacy.origin === origin && legacy.origin !== appUrl.origin);
+}
+
+/** Whether a request `Host` / `X-Forwarded-Host` belongs to a retired legacy Web origin. */
+export function isLegacyHost(requestHost: string | null | undefined): boolean {
+  const host = requestHost?.split(",")[0]?.trim().toLowerCase();
+  if (!host || host === appUrl.host.toLowerCase()) return false;
+  return legacyOrigins.some((legacy) => legacy.host.toLowerCase() === host);
+}
+
 /**
- * Whether `origin` is the site's own, where the deployment gives the site one apart from the app's. The session's
- * cookie does not reach that origin and the Hub does not answer it, so no one is signed in on a page open there.
+ * Whether `origin` is a non-app marketing/legacy origin outside the session's
+ * cookie domain, where the Hub does not accept browser auth CORS and no one is
+ * signed in.
  */
 export function isSiteOnlyOrigin(origin: string): boolean {
-  return siteUrl.origin !== appUrl.origin && origin === siteUrl.origin;
+  return (siteUrl.origin !== appUrl.origin && origin === siteUrl.origin) || isLegacyOrigin(origin);
 }
 
 /**

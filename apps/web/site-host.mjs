@@ -57,22 +57,74 @@ const LEGACY_HOST_QUERY_PARAM = "xmatrix_legacy_host";
 /** Interactive entry paths where a browser bookmark or legacy shortcut benefits from a dismissible domain notice. */
 const LEGACY_HINT_PATH = /^(?:\/(?:zh|zh-tw|ja|ko|es))?\/(?:app(?:\/|$)|login(?:\/|$)|billing(?:\/|$)|settings(?:\/|$))/u;
 
+const LEGACY_PUSH_SW_CLEANUP_SCRIPT = [
+  "self.addEventListener(\"install\", () => self.skipWaiting());",
+  "self.addEventListener(\"activate\", (event) => {",
+  "  event.waitUntil((async () => {",
+  "    const names = await caches.keys().catch(() => []);",
+  "    await Promise.all(",
+  "      names",
+  "        .filter((name) => name.startsWith(\"xmatrix-app-shell-\") || name.startsWith(\"xmatrix-static-assets-\"))",
+  "        .map((name) => caches.delete(name)),",
+  "    );",
+  "    await self.registration.unregister().catch(() => false);",
+  "    const windows = await self.clients.matchAll({ type: \"window\", includeUncontrolled: true });",
+  "    await Promise.all(",
+  "      windows",
+  "        .filter((client) => new URL(client.url).pathname.startsWith(\"/app\"))",
+  "        .map((client) => client.navigate(client.url).catch(() => undefined)),",
+  "    );",
+  "  })());",
+  "});",
+  "",
+].join("\n");
+
+function secondaryHostContext(env) {
+  const app = env?.XMATRIX_APP_ORIGIN;
+  if (!app) return null;
+  const appOrigin = new URL(app);
+  const legacyHosts = new Set(parseOriginHosts(env?.XMATRIX_LEGACY_ORIGINS));
+  legacyHosts.delete(appOrigin.host);
+  const secondaryHosts = new Set([
+    ...parseOriginHosts(env?.XMATRIX_SITE_ORIGIN),
+    ...legacyHosts,
+  ]);
+  secondaryHosts.delete(appOrigin.host);
+  return { appOrigin, secondaryHosts, legacyHosts };
+}
+
+/**
+ * Service Worker updates fail on 3xx redirects. Serve a self-unregistering
+ * cleanup script at `/push-sw.js` on retired/secondary origins so returning
+ * browsers drop stale cached `/app` shells and follow the 302 to the app origin.
+ */
+export function legacyPushServiceWorkerCleanup(url, env) {
+  if (url.pathname !== "/push-sw.js") return null;
+  const context = secondaryHostContext(env);
+  if (!context || !context.secondaryHosts.has(url.host)) return null;
+  return new Response(LEGACY_PUSH_SW_CLEANUP_SCRIPT, {
+    status: 200,
+    headers: {
+      "content-type": "application/javascript; charset=utf-8",
+      "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+      "service-worker-allowed": "/",
+    },
+  });
+}
+
 /**
  * The redirect a request at a secondary site/legacy origin gets when it asks
  * for something other than site/compat paths; null when served where it arrived.
  */
 export function siteOriginRedirect(url, env) {
-  const app = env?.XMATRIX_APP_ORIGIN;
-  if (!app) return null;
-  const appOrigin = new URL(app);
-  const siteHosts = new Set(parseOriginHosts(env?.XMATRIX_SITE_ORIGIN));
-  const legacyHosts = new Set(parseOriginHosts(env?.XMATRIX_LEGACY_ORIGINS));
-  siteHosts.delete(appOrigin.host);
-  legacyHosts.delete(appOrigin.host);
-  const fromLegacy = legacyHosts.has(url.host);
-  if ((!fromLegacy && !siteHosts.has(url.host)) || isSitePath(url.pathname)) return null;
-  const destination = new URL(`${url.pathname}${url.search}`, appOrigin);
-  if (fromLegacy && LEGACY_HINT_PATH.test(url.pathname) && !destination.searchParams.has(LEGACY_HOST_QUERY_PARAM)) {
+  const context = secondaryHostContext(env);
+  if (!context || !context.secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
+  const destination = new URL(`${url.pathname}${url.search}`, context.appOrigin);
+  if (
+    context.legacyHosts.has(url.host)
+    && LEGACY_HINT_PATH.test(url.pathname)
+    && !destination.searchParams.has(LEGACY_HOST_QUERY_PARAM)
+  ) {
     destination.searchParams.set(LEGACY_HOST_QUERY_PARAM, url.host);
   }
   // Temporary: which paths the site/legacy origin serves may change, and browsers must not remember the answer.
