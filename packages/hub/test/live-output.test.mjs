@@ -1214,3 +1214,61 @@ test("idle Agent with runtimeState.waiting emits verb=waiting (not idle), resist
   assert.equal(rested[0].record.verb, "idle");
   assert.equal(rested[0].record.blockId, "block-9");
 });
+
+test("inactive Durable Object synchronous storage throws do not crash live output or attention persistence", async () => {
+  const inactiveError = () => new Error(
+    "Connection closed: this Durable Object instance is no longer active. Reconnect or retry the request.",
+  );
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    let throwSync = false;
+    const background = [];
+    const output = new ChannelLiveOutput({
+      want() {},
+      deliverLocal() {},
+      storage: {
+        async get() { return undefined; },
+        put() {
+          if (throwSync) throw inactiveError();
+          return Promise.resolve();
+        },
+        delete() {
+          if (throwSync) throw inactiveError();
+          return Promise.resolve(true);
+        },
+      },
+      keepAlive(task) {
+        background.push(task);
+        if (throwSync) throw inactiveError();
+      },
+    });
+    output.seedAgentResting({
+      instanceId: "instance-1",
+      channelId: "channel-1",
+      actorName: "Agent:1",
+      blockId: "block-1",
+    });
+    output.grant({ userId: "viewer-1", channelId: "channel-1", spaceId: "space-1", expiresAt: Date.now() + WATCH_MS });
+    await Promise.all(background.splice(0));
+
+    // Simulate DO inactivation during socket disconnect cleanup: storage.delete/put
+    // and keepAlive throw synchronously instead of returning a rejected promise.
+    throwSync = true;
+    assert.doesNotThrow(() => output.clearAgentByInstanceId("instance-1"));
+    assert.doesNotThrow(() => output.forgetSpace("space-1"));
+    await Promise.all(background.splice(0));
+
+    assert.equal(
+      warnings.some(([msg]) => msg === "Live agent attention could not be persisted"),
+      true,
+    );
+    assert.equal(
+      warnings.some(([msg]) => msg === "Live output watches could not be persisted"),
+      true,
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
+});

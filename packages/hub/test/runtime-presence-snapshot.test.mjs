@@ -58,3 +58,48 @@ test("a rejected cancellation does not escape optional error handling", async ()
   } };
   assert.equal(await tryLoadRuntimePresenceSnapshotEntries(runtime, url, 50), null);
 });
+
+test("a timed-out snapshot drains its late DO fetch and body cancellation via keepAlive", async () => {
+  let finishFetch;
+  let cancelled = false;
+  let signal;
+  const keptAlive = [];
+  const runtime = {
+    fetch(request) {
+      signal = request.signal;
+      return new Promise((resolve) => { finishFetch = resolve; });
+    },
+  };
+  const result = await tryLoadRuntimePresenceSnapshotEntries(runtime, url, 20, {
+    keepAlive: (task) => keptAlive.push(task),
+  });
+  assert.equal(result, null);
+  assert.equal(signal.aborted, true);
+  assert.equal(keptAlive.length, 1);
+  finishFetch(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
+  await Promise.all(keptAlive);
+  assert.equal(cancelled, true);
+});
+
+test("an external caller abort cancels the presence fetch immediately and drains via keepAlive", async () => {
+  let rejectFetch;
+  let signal;
+  const keptAlive = [];
+  const callerAbort = new AbortController();
+  const runtime = {
+    fetch(request) {
+      signal = request.signal;
+      return new Promise((_, reject) => { rejectFetch = reject; });
+    },
+  };
+  const pending = tryLoadRuntimePresenceSnapshotEntries(runtime, url, 5_000, {
+    keepAlive: (task) => keptAlive.push(task),
+    signal: callerAbort.signal,
+  });
+  callerAbort.abort();
+  assert.equal(await pending, null);
+  assert.equal(signal.aborted, true);
+  assert.equal(keptAlive.length, 1);
+  rejectFetch(new Error("Network connection lost."));
+  await Promise.all(keptAlive);
+});

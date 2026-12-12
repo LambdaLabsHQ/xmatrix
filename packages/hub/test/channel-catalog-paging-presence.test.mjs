@@ -281,3 +281,45 @@ test("catalog resolve times out a stalled Runtime presence read and omits unknow
   assert.equal(Object.hasOwn(payload.channels[0], "memberPresence"), false);
   assert.equal(signal.aborted, true);
 });
+
+test("catalog page registers timed-out and authority-failed presence reads with executionCtx.waitUntil", async () => {
+  reset({ protocolVersion: 1, rows: [{ channel: OPEN_CHANNEL, hasChildren: false }], nextCursor: null });
+  let finishFetch;
+  let cancelled = false;
+  const waited = [];
+  state.runtimeFetch = () => new Promise((resolve) => { finishFetch = resolve; });
+  const executionCtx = { waitUntil(task) { waited.push(task); }, passThroughOnException() {} };
+
+  const response = await app.fetch(
+    new Request("https://hub.test/api/channels/page?spaceId=space-1&view=flat&filter=all&includeCounts=false"),
+    {},
+    executionCtx,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(waited.length, 1);
+  finishFetch(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
+  await Promise.all(waited);
+  assert.equal(cancelled, true);
+
+  // When the catalog authority read fails first, abort the parallel presence fetch immediately
+  // and drain it through waitUntil instead of leaving a dangling DO subrequest.
+  reset({});
+  waited.length = 0;
+  let signal;
+  let rejectFetch;
+  state.runtimeFetch = (request) => {
+    signal = request.signal;
+    return new Promise((_, reject) => { rejectFetch = reject; });
+  };
+  state.authorityResult = { ok: false, response: new Response("Forbidden", { status: 403 }) };
+  const denied = await app.fetch(
+    new Request("https://hub.test/api/channels/page?spaceId=private&view=flat&filter=all&includeCounts=false"),
+    {},
+    executionCtx,
+  );
+  assert.equal(denied.status, 403);
+  assert.equal(signal.aborted, true);
+  assert.equal(waited.length >= 1, true);
+  rejectFetch(new Error("Network connection lost."));
+  await Promise.all(waited);
+});
