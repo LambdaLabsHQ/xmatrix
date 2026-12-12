@@ -15,8 +15,8 @@ import { channelLabel } from "./reference-complete";
  * Space page catalog and lightweight `page-reference-summary` entries hydrated
  * from `/channels/open` region bundles (zero full-page fetches on Frame 0).
  */
-export function useLiveBlockReferenceTargets(mode: "edit" | "insert"): PageReferenceTargets | undefined {
-  const referenceCatalog = useMessageReferenceCatalog();
+export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: boolean): PageReferenceTargets | undefined {
+  const referenceCatalog = useMessageReferenceCatalog(active);
   const pageReferenceScope = usePageReferenceScope();
   const queryClient = useQueryClient();
   const { user } = useAuth();
@@ -26,7 +26,7 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert"): PageRefer
   const spaceId = pageReferenceScope?.spaceId ?? "";
 
   useEffect(() => {
-    if (!userId || !spaceId) return;
+    if (!active || !userId || !spaceId) return;
     const cache = queryClient.getQueryCache();
     return cache.subscribe((event) => {
       if (event.type !== "updated" && event.type !== "added") return;
@@ -35,10 +35,10 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert"): PageRefer
         setSummaryVersion((v) => v + 1);
       }
     });
-  }, [queryClient, spaceId, userId]);
+  }, [active, queryClient, spaceId, userId]);
 
   return useMemo<PageReferenceTargets | undefined>(() => {
-    if (!referenceCatalog && !pageReferenceScope) return undefined;
+    if (!active || (!referenceCatalog && !pageReferenceScope)) return undefined;
     const pagesById = new Map((referenceCatalog?.pages ?? []).map((p) => [p.pageId, p]));
     const channelsById = new Map((referenceCatalog?.channels ?? []).map((c) => [c.id, channelLabel(c)]));
     const channelResolutionState = referenceCatalog?.channelResolutionState;
@@ -65,5 +65,5 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert"): PageRefer
         : undefined,
       promoteInlineCodeReferences: true,
     };
-  }, [mode, pageReferenceScope, queryClient, referenceCatalog, spaceId, summaryVersion, userId]);
+  }, [active, mode, pageReferenceScope, queryClient, referenceCatalog, spaceId, summaryVersion, userId]);
 }

@@ -776,7 +776,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
   }, [attachMenuOpen]);
 
-  const referenceTargets = useLiveBlockReferenceTargets(props.mode);
+  // Every change of targets dispatches a ProseMirror transaction. Keep the
+  // active editor ready for input and let remote edits opt idle blocks in
+  // as soon as they contain a potential reference, including inline code.
+  const referenceTargets = useLiveBlockReferenceTargets(props.mode, editorActive || /(?:page|channel):/iu.test(draftText));
   const referenceTargetsRef = useRef<PageReferenceTargets | undefined>(referenceTargets);
   referenceTargetsRef.current = referenceTargets;
 
