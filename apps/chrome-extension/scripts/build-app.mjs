@@ -386,6 +386,9 @@ const ASK_PAGE = `<!doctype html>
   </style>
 </head>
 <body class="site-canvas antialiased" style="margin: 0; background: transparent; overflow: hidden">
+  <textarea id="ask-input" class="sr-only" aria-label="Type your message" tabindex="-1" autocomplete="off"></textarea>
+  <script src="../src/ask-input.js"></script>
+  <div id="ask-root"></div>
   <script type="module" src="ask.js"></script>
 </body>
 </html>

@@ -447,3 +447,107 @@ test("start-conversation and minimize validate extension embed messages", (t) =>
     message: { protocol: "xmatrix-embed/1", type: "minimize" },
   });
 });
+
+test("stage-quote, early-input, and focus handoff enforce extension origin and payload bounds", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const staged = [];
+  let unstaged = 0;
+  let cleared = 0;
+  const earlyTexts = [];
+  let focusRequests = 0;
+  const stopStage = embed.subscribeEmbedStageQuote({
+    onStage: (q) => staged.push(q),
+    onUnstage: () => { unstaged += 1; },
+    onHostSelectionCleared: () => { cleared += 1; },
+  });
+  const stopEarly = embed.subscribeEmbedEarlyInput((input) => earlyTexts.push(input.text));
+  const stopFocus = embed.subscribeEmbedFocusComposer(() => { focusRequests += 1; });
+
+  // Hostile webpage origin or non-parent source cannot inject stage-quote or early input.
+  win.dispatch({
+    source: win.parent,
+    origin: "https://evil.example",
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 1, text: "Injected", label: "Evil", href: "https://evil.example" },
+  });
+  win.dispatch({
+    source: {},
+    origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 2, text: "Spoofed", label: "Evil", href: "https://evil.example" },
+  });
+  // Non-http(s) hrefs and empty text are rejected; oversized HTML is dropped cleanly.
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 3, text: "Valid", label: "Doc", href: "javascript:alert(1)" },
+  });
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type: "stage-quote", id: 4, text: "   ", label: "Doc", href: "https://a.example/p" },
+  });
+  assert.equal(staged.length, 0);
+
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: {
+      protocol: "xmatrix-embed/1",
+      type: "stage-quote",
+      id: 5,
+      text: "  Quoted passage  ",
+      label: "Article",
+      href: "https://a.example/article",
+      html: "<b>Quoted passage</b>",
+    },
+  });
+  assert.deepEqual(staged, [{
+    id: 5,
+    text: "Quoted passage",
+    label: "Article",
+    href: "https://a.example/article",
+    html: "<b>Quoted passage</b>",
+  }]);
+
+  win.dispatch({
+    source: win.parent,
+    origin: EXTENSION,
+    data: {
+      protocol: "xmatrix-embed/1",
+      type: "stage-quote",
+      id: 6,
+      text: "No html when oversized",
+      label: "",
+      href: "https://a.example/article",
+      html: "x".repeat(70_000),
+    },
+  });
+  assert.equal(staged[1].html, undefined);
+  assert.equal(staged[1].label, "a.example");
+
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "host-selection-cleared" } });
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "unstage-quote" } });
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "seed-early-input", text: "你好" } });
+  win.dispatch({ source: win.parent, origin: "https://evil.example", data: { protocol: "xmatrix-embed/1", type: "seed-early-input", text: "bad" } });
+  win.dispatch({ source: win.parent, origin: EXTENSION, data: { protocol: "xmatrix-embed/1", type: "focus-composer" } });
+  assert.equal(cleared, 1);
+  assert.equal(unstaged, 1);
+  assert.deepEqual(earlyTexts, ["你好"]);
+  assert.equal(focusRequests, 1);
+
+  embed.announceEmbedQuoteState("staged");
+  embed.announceEmbedEngaged();
+  embed.announceEmbedContentHeight(284.2);
+  embed.announceEmbedComposerReady(true);
+  embed.announceEmbedComposerFocused();
+  assert.deepEqual(win.parent.posted.slice(-5).map((p) => p.message), [
+    { protocol: "xmatrix-embed/1", type: "quote-state", state: "staged" },
+    { protocol: "xmatrix-embed/1", type: "engaged" },
+    { protocol: "xmatrix-embed/1", type: "content-height", height: 285 },
+    { protocol: "xmatrix-embed/1", type: "composer-ready", ready: true },
+    { protocol: "xmatrix-embed/1", type: "composer-focused" },
+  ]);
+
+  stopStage();
+  stopEarly();
+  stopFocus();
+});
