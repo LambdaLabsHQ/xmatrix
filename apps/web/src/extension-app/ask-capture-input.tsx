@@ -31,9 +31,9 @@ export type AskCaptureInputProps = {
 };
 
 /**
- * Lightweight on-page selection capture capsule for the Chrome extension.
+ * A floating paper sheet for the selection and its conversation picker.
  * Built directly on the shared `ComposerInputAuthority` (ProseMirror + `@` / `[[` / `#`
- * completion + LiquidGlassSurface), retiring the extension's dependency on legacy `<Composer>`.
+ * completion). The picker and caret share the inline document’s 20px inset.
  */
 export function AskCaptureInput({
   space,
@@ -118,6 +118,9 @@ export function AskCaptureInput({
       ) : null}
       <ComposerInputAuthority
         draftKey="extension-ask"
+        paperBlock
+        shellClassName="rounded-[12px] bg-[var(--app-panel-paper)] shadow-[0_4px_12px_rgba(32,24,16,0.12)]"
+        boxClassName="rounded-[12px]! border-l-0! [&_.composer-input-row]:pl-5! [&_.composer-textarea]:pl-0! [&_.app-composer-hint]:ml-0"
         panelPlacement={panelPlacement}
         draft={draft}
         onDraftChange={handleDraftChange}
