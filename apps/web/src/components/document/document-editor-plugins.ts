@@ -11,7 +11,11 @@ import {
 } from "prosemirror-tables";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import {
-  relativePositionToAbsolutePosition, yCursorPlugin, ySyncPlugin, ySyncPluginKey,
+  absolutePositionToRelativePosition,
+  relativePositionToAbsolutePosition,
+  yCursorPluginKey,
+  ySyncPlugin,
+  ySyncPluginKey,
 } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -580,12 +584,254 @@ function cursorStatus(awareness: Awareness, defaultActivity?: string): Plugin {
   });
 }
 
+function hasRemoteAwarenessChange(
+  changes: { readonly added: readonly number[]; readonly updated: readonly number[]; readonly removed: readonly number[] },
+  ownClientId: number,
+): boolean {
+  for (const id of changes.added) if (id !== ownClientId) return true;
+  for (const id of changes.updated) if (id !== ownClientId) return true;
+  for (const id of changes.removed) if (id !== ownClientId) return true;
+  return false;
+}
+
+const VALID_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/u;
+const LOCAL_CURSOR_AWARENESS_COALESCE_MS = 60;
+
+function buildSharedYjsCursorDecorations(
+  state: EditorState,
+  awareness: Awareness,
+  awarenessFilter: (ownClientId: number, clientId: number, state: Record<string, unknown>) => boolean,
+  cursorBuilder: (user: Record<string, unknown>, clientId: number) => HTMLElement,
+  selectionBuilder: (user: Record<string, unknown>, clientId: number) => Record<string, string>,
+): DecorationSet {
+  const ystate = ySyncPluginKey.getState(state) as {
+    doc?: Y.Doc;
+    type?: Y.XmlFragment;
+    snapshot?: unknown;
+    prevSnapshot?: unknown;
+    binding?: { mapping: Map<unknown, unknown> };
+  } | undefined;
+  if (
+    !ystate?.doc
+    || !ystate.type
+    || !ystate.binding
+    || ystate.snapshot != null
+    || ystate.prevSnapshot != null
+    || ystate.binding.mapping.size === 0
+  ) {
+    return DecorationSet.empty;
+  }
+  const y = ystate.doc;
+  const mapping = ystate.binding.mapping;
+  const maxsize = Math.max(state.doc.content.size - 1, 0);
+  const decorations: Decoration[] = [];
+  awareness.getStates().forEach((rawAw, clientId) => {
+    const aw = rawAw as Record<string, unknown>;
+    if (!awarenessFilter(y.clientID, clientId, aw)) return;
+    const cursor = aw.cursor as { anchor?: unknown; head?: unknown } | null | undefined;
+    if (!cursor?.anchor || !cursor.head) return;
+    const rawUser = (aw.user as Record<string, unknown> | undefined) ?? {};
+    const user = rawUser.color == null || rawUser.name == null
+      ? {
+          ...rawUser,
+          color: typeof rawUser.color === "string" && VALID_HEX_COLOR_RE.test(rawUser.color)
+            ? rawUser.color
+            : (rawUser.color ?? "#ffa500"),
+          name: rawUser.name ?? `User: ${clientId}`,
+        }
+      : rawUser;
+    let anchor = relativePositionToAbsolutePosition(
+      y,
+      ystate.type!,
+      Y.createRelativePositionFromJSON(cursor.anchor),
+      mapping as never,
+    );
+    let head = relativePositionToAbsolutePosition(
+      y,
+      ystate.type!,
+      Y.createRelativePositionFromJSON(cursor.head),
+      mapping as never,
+    );
+    if (anchor === null || head === null) return;
+    anchor = Math.min(anchor, maxsize);
+    head = Math.min(head, maxsize);
+    decorations.push(
+      Decoration.widget(head, () => cursorBuilder(user, clientId), {
+        key: String(clientId),
+        side: 10,
+      }),
+    );
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    if (to > from) {
+      decorations.push(
+        Decoration.inline(from, to, selectionBuilder(user, clientId), {
+          inclusiveEnd: true,
+          inclusiveStart: false,
+        }),
+      );
+    }
+  });
+  return decorations.length > 0 ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+}
+
+/**
+ * High-throughput drop-in replacement for `y-prosemirror`'s `yCursorPlugin` keyed by the exact
+ * same `yCursorPluginKey`:
+ * - Ignores local-only awareness mutations in `awarenessListener` (eliminating the redundant
+ *   synchronous 2nd ProseMirror transaction that stock `yCursorPlugin` dispatches on every
+ *   local arrow keystroke).
+ * - Coalesces rapid local cursor awareness broadcasts during continuous key-repeat while keeping
+ *   edits, focus/blur, and initial moves immediate.
+ * - Skips `DecorationSet.map()` on selection-only transactions (`!tr.docChanged`).
+ */
+function sharedYjsCursorPlugin(
+  awareness: Awareness,
+  options: {
+    readonly awarenessStateFilter: (ownClientId: number, clientId: number, state: Record<string, unknown>) => boolean;
+    readonly cursorBuilder: (user: Record<string, unknown>, clientId: number) => HTMLElement;
+    readonly selectionBuilder: (user: Record<string, unknown>, clientId: number) => Record<string, string>;
+  },
+): Plugin<DecorationSet> {
+  return new Plugin<DecorationSet>({
+    key: yCursorPluginKey,
+    state: {
+      init: (_config, state) =>
+        buildSharedYjsCursorDecorations(
+          state,
+          awareness,
+          options.awarenessStateFilter,
+          options.cursorBuilder,
+          options.selectionBuilder,
+        ),
+      apply: (tr, prevState, _oldState, newState) => {
+        const ystate = ySyncPluginKey.getState(newState) as { isChangeOrigin?: boolean } | undefined;
+        const yCursorMeta = tr.getMeta(yCursorPluginKey) as { awarenessUpdated?: boolean } | undefined;
+        if ((ystate && ystate.isChangeOrigin) || (yCursorMeta && yCursorMeta.awarenessUpdated)) {
+          return buildSharedYjsCursorDecorations(
+            newState,
+            awareness,
+            options.awarenessStateFilter,
+            options.cursorBuilder,
+            options.selectionBuilder,
+          );
+        }
+        return tr.docChanged ? prevState.map(tr.mapping, tr.doc) : prevState;
+      },
+    },
+    props: {
+      decorations: (state) => yCursorPluginKey.getState(state) as DecorationSet | undefined,
+    },
+    view: (view) => {
+      let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastPublishedAt = 0;
+
+      const clearCoalesceTimer = () => {
+        if (coalesceTimer !== null) {
+          clearTimeout(coalesceTimer);
+          coalesceTimer = null;
+        }
+      };
+
+      const awarenessListener = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+        if (!hasRemoteAwarenessChange(changes, awareness.clientID)) return;
+        if ((view as EditorView & { docView?: unknown }).docView && !view.isDestroyed) {
+          view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+        }
+      };
+
+      const publishCursorNow = () => {
+        clearCoalesceTimer();
+        if (view.isDestroyed) return;
+        const ystate = ySyncPluginKey.getState(view.state) as {
+          doc?: Y.Doc;
+          type?: Y.XmlFragment;
+          binding?: { mapping: Map<unknown, unknown> };
+        } | undefined;
+        if (!ystate?.doc || !ystate.type || !ystate.binding) return;
+        const current = (awareness.getLocalState() ?? {}) as { cursor?: { anchor?: unknown; head?: unknown } | null };
+        if (view.hasFocus()) {
+          const selection = view.state.selection;
+          const head = absolutePositionToRelativePosition(
+            selection.head,
+            ystate.type,
+            ystate.binding.mapping as never,
+          );
+          const anchor = selection.anchor === selection.head
+            ? head
+            : absolutePositionToRelativePosition(
+                selection.anchor,
+                ystate.type,
+                ystate.binding.mapping as never,
+              );
+          if (
+            current.cursor == null
+            || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(current.cursor.anchor), anchor)
+            || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(current.cursor.head), head)
+          ) {
+            lastPublishedAt = Date.now();
+            awareness.setLocalStateField("cursor", { anchor, head });
+          }
+        } else if (
+          current.cursor != null
+          && relativePositionToAbsolutePosition(
+            ystate.doc,
+            ystate.type,
+            Y.createRelativePositionFromJSON(current.cursor.anchor),
+            ystate.binding.mapping as never,
+          ) !== null
+        ) {
+          lastPublishedAt = Date.now();
+          awareness.setLocalStateField("cursor", null);
+        }
+      };
+
+      const scheduleCursorPublish = (immediate: boolean) => {
+        if (immediate) {
+          publishCursorNow();
+          return;
+        }
+        const elapsed = Date.now() - lastPublishedAt;
+        if (elapsed >= LOCAL_CURSOR_AWARENESS_COALESCE_MS) {
+          publishCursorNow();
+          return;
+        }
+        if (coalesceTimer === null) {
+          coalesceTimer = setTimeout(publishCursorNow, LOCAL_CURSOR_AWARENESS_COALESCE_MS - elapsed);
+        }
+      };
+
+      const onFocusChange = () => publishCursorNow();
+      awareness.on("change", awarenessListener);
+      view.dom.addEventListener("focusin", onFocusChange);
+      view.dom.addEventListener("focusout", onFocusChange);
+      return {
+        update: (_currentView, prevState) => {
+          const docChanged = _currentView.state.doc !== prevState.doc;
+          if (!docChanged && _currentView.state.selection.eq(prevState.selection)) return;
+          scheduleCursorPublish(docChanged);
+        },
+        destroy: () => {
+          clearCoalesceTimer();
+          view.dom.removeEventListener("focusin", onFocusChange);
+          view.dom.removeEventListener("focusout", onFocusChange);
+          awareness.off("change", awarenessListener);
+          awareness.setLocalStateField("cursor", null);
+        },
+      };
+    },
+  });
+}
+
 function cursorActivity(awareness: Awareness): Plugin {
   return new Plugin({
     view: (view) => {
+      const liveCursors = view.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       const changed = ({ updated, added }: { updated: number[]; added: number[] }) => {
         if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
+        if (liveCursors.length === 0) return;
         for (const clientId of [...added, ...updated]) {
+          if (clientId === awareness.clientID) continue;
           for (const cursor of view.dom.querySelectorAll<HTMLElement>(`.ProseMirror-yjs-cursor[data-client="${clientId}"]`)) {
             cursor.classList.remove("is-active");
             requestAnimationFrame(() => {
@@ -682,7 +928,8 @@ function cursorGlide(awareness: Awareness): Plugin {
       let scrollElRef: HTMLElement | null = null;
       let awarenessDirty = true;
 
-      const onAwarenessChange = () => {
+      const onAwarenessChange = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+        if (!hasRemoteAwarenessChange(changes, awareness.clientID)) return;
         awarenessDirty = true;
       };
       awareness.on("change", onAwarenessChange);
@@ -919,7 +1166,7 @@ export function buildSharedYjsCursorPlugins(
 
   return [
     ySyncPlugin(fragment),
-    yCursorPlugin(awareness, {
+    sharedYjsCursorPlugin(awareness, {
       awarenessStateFilter: (own: number, clientId: number) => {
         if (
           !isPrimaryAgentAwarenessClient(awareness.getStates(), clientId, {
@@ -1090,8 +1337,8 @@ export function documentRemoteChanges(fragment: Y.XmlFragment, awareness: Awaren
         if (changes.length > 400) changes = changes.slice(-400);
         refresh();
       };
-      const presenceChanged = () => {
-        if (changes.length > 0) refresh();
+      const presenceChanged = (changesObj: { added: number[]; updated: number[]; removed: number[] }) => {
+        if (changes.length > 0 && hasRemoteAwarenessChange(changesObj, awareness.clientID)) refresh();
       };
       fragment.observeDeep(observe);
       awareness.on("change", presenceChanged);

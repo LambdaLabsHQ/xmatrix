@@ -171,6 +171,7 @@ import {
   LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS,
   LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
+  LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
   LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
@@ -184,6 +185,7 @@ import {
   liveBlockPauseLanding,
   shouldBufferLiveBlockAutoCommit,
   shouldKeepLiveBlockOpenOnBlur,
+  textblockMayActivateCompletion,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
 import {
@@ -211,6 +213,7 @@ import {
   computeInvocationSpanRemovalRange,
   computeLiveBlockInvocationSpans,
   liveBlockInvocationSpanSignature,
+  selectionEntersInvocationSpan,
   stepIntoInvocationSpan,
   type LiveBlockInvocationSpan,
 } from "./live-block-invocation-spans";
@@ -731,9 +734,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const linkDraftRef = useRef<string | null>(null);
   linkDraftRef.current = linkDraft;
+  const lastTableToolbarRef = useRef<{ readonly doc: DocNode; readonly tablePos: number } | null>(null);
   const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
   syncSelectionBarRef.current = (current: EditorView) => {
     if (current.isDestroyed || !editorHostWrapRef.current) {
+      lastTableToolbarRef.current = null;
       setSelectionBar((prev) => (prev === null ? prev : null));
       setTableToolbarPos((prev) => (prev === null ? prev : null));
       return;
@@ -742,13 +747,26 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const focused = current.hasFocus();
     const composingNow = imeGuardRef.current?.isBusy(current) ?? current.composing;
     if (focused && current.editable && !composingNow && isInTable(state)) {
-      const nextTablePos = measureTableToolbarPosition(current, editorHostWrapRef.current, state.selection.$from);
-      setTableToolbarPos((prev) =>
-        prev && nextTablePos && prev.left === nextTablePos.left && prev.top === nextTablePos.top
-          ? prev
-          : nextTablePos,
-      );
+      const { $from } = state.selection;
+      let tablePos = -1;
+      for (let depth = $from.depth; depth > 0; depth -= 1) {
+        if ($from.node(depth).type.spec.tableRole === "table") {
+          tablePos = $from.before(depth);
+          break;
+        }
+      }
+      const prevTable = lastTableToolbarRef.current;
+      if (!prevTable || prevTable.doc !== state.doc || prevTable.tablePos !== tablePos) {
+        lastTableToolbarRef.current = { doc: state.doc, tablePos };
+        const nextTablePos = measureTableToolbarPosition(current, editorHostWrapRef.current, state.selection.$from);
+        setTableToolbarPos((prev) =>
+          prev && nextTablePos && prev.left === nextTablePos.left && prev.top === nextTablePos.top
+            ? prev
+            : nextTablePos,
+        );
+      }
     } else {
+      lastTableToolbarRef.current = null;
       setTableToolbarPos((prev) => (prev === null ? prev : null));
     }
     const { from, to, empty } = state.selection;
@@ -1601,7 +1619,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       || mentionOpenRef.current,
     );
 
-    const emitDraft = (active: boolean, immediate = false, targetView: EditorView = view) => {
+    const emitDraft = (active: boolean, immediate = false, targetView: EditorView = view, selectionOnly = false) => {
       const p = propsRef.current;
       if (p.suppressChannelPresence) return;
       const sendNow = () => {
@@ -1619,11 +1637,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         sendNow();
         return;
       }
+      const throttleMs = selectionOnly ? LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS : LIVE_BLOCK_BROADCAST_THROTTLE_MS;
       const elapsed = Date.now() - lastBroadcastAt;
-      if (elapsed >= LIVE_BLOCK_BROADCAST_THROTTLE_MS) {
+      if (elapsed >= throttleMs) {
         sendNow();
       } else if (broadcastTimer === null) {
-        broadcastTimer = window.setTimeout(sendNow, LIVE_BLOCK_BROADCAST_THROTTLE_MS - elapsed);
+        broadcastTimer = window.setTimeout(sendNow, throttleMs - elapsed);
       }
     };
 
@@ -2647,7 +2666,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         // letters never flash the `@` dropdown; `compositionend` syncs once settled.
         if (isImeBusy(targetView)) return;
         if (!selection.empty || isLiveBlockCodeSelection(targetView.state)) {
-          completionRef.current.setCursor(-1);
+          if (completionRef.current.cursor !== -1) completionRef.current.setCursor(-1);
+          return;
+        }
+        if (
+          !anyCompletionPopoverOpenRef.current
+          && !completionRef.current.isCompletionOpen
+          && !textblockMayActivateCompletion(targetView.state)
+        ) {
+          if (completionRef.current.cursor !== -1) completionRef.current.setCursor(-1);
           return;
         }
         if (fieldRef.current) completionRef.current.syncCursor(fieldRef.current);
@@ -2860,13 +2887,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return navigateAcrossBoundary("down", 0);
     };
 
+    let decoBaseCache: {
+      doc: DocNode;
+      inputs: MentionDecorationInputs;
+      landed: string;
+      invocationScopeKey: string;
+      commands: LiveBlockCommandState;
+      allInvocationSpans: readonly LiveBlockInvocationSpan[];
+    } | null = null;
     let decoCache: {
       doc: DocNode;
       inputs: MentionDecorationInputs;
       landed: string;
       invocationScopeKey: string;
-      selectionFrom: number;
-      selectionTo: number;
+      revealedMask: string;
       commands: LiveBlockCommandState;
       invocationSpans: readonly LiveBlockInvocationSpan[];
       set: DecorationSet;
@@ -2903,46 +2937,73 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const invocationScopeKey = effectiveScope
         ? `${effectiveScope.launches?.length ?? 0}:${effectiveScope.rejections?.length ?? 0}:${effectiveScope.continuations?.length ?? 0}:${effectiveScope.stops?.length ?? 0}:${effectiveScope.controls?.length ?? 0}:${effectiveScope.notices?.length ?? 0}:${effectiveScope.launchStatusUnavailable ? 1 : 0}:${editable ? 1 : 0}`
         : "";
-      const selFrom = effectiveScope ? state.selection.from : -1;
-      const selTo = effectiveScope ? state.selection.to : -1;
+      if (
+        !decoBaseCache
+        || decoBaseCache.doc !== state.doc
+        || decoBaseCache.landed !== landed
+        || decoBaseCache.invocationScopeKey !== invocationScopeKey
+        || decoBaseCache.inputs.mentionIndex !== inputs.mentionIndex
+        || decoBaseCache.inputs.busyInstances !== inputs.busyInstances
+        || decoBaseCache.inputs.currentUserIdentityId !== inputs.currentUserIdentityId
+        || decoBaseCache.inputs.references !== inputs.references
+      ) {
+        const commands = liveBlockCommandState(landed, docText);
+        const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, docText);
+        const allInvocationSpans = docText && effectiveScope
+          ? computeLiveBlockInvocationSpans({
+              doc: state.doc,
+              text: docText,
+              posOf,
+              scope: effectiveScope,
+              editingCommands: commands.inline,
+              selection: { from: -1, to: -1 },
+              editable: false,
+            })
+          : [];
+        decoBaseCache = {
+          doc: state.doc,
+          inputs,
+          landed,
+          invocationScopeKey,
+          commands,
+          allInvocationSpans,
+        };
+      }
+      const { commands, allInvocationSpans } = decoBaseCache;
+      let revealedMask = "";
+      if (editable && allInvocationSpans.length > 0) {
+        for (let i = 0; i < allInvocationSpans.length; i += 1) {
+          const span = allInvocationSpans[i]!;
+          if (selectionEntersInvocationSpan(state.selection, span.from, span.to)) {
+            revealedMask += revealedMask ? `,${i}` : `${i}`;
+          }
+        }
+      }
       let set: DecorationSet;
-      let commands: LiveBlockCommandState;
       if (
         decoCache &&
         decoCache.doc === state.doc &&
         decoCache.landed === landed &&
         decoCache.invocationScopeKey === invocationScopeKey &&
-        decoCache.selectionFrom === selFrom &&
-        decoCache.selectionTo === selTo &&
+        decoCache.revealedMask === revealedMask &&
         decoCache.inputs.mentionIndex === inputs.mentionIndex &&
         decoCache.inputs.busyInstances === inputs.busyInstances &&
         decoCache.inputs.currentUserIdentityId === inputs.currentUserIdentityId &&
         decoCache.inputs.references === inputs.references
       ) {
         set = decoCache.set;
-        commands = decoCache.commands;
       } else {
-        const text = docText;
-        commands = liveBlockCommandState(landed, text);
-        const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text);
-        const invocationSpans = text && effectiveScope
-          ? computeLiveBlockInvocationSpans({
-              doc: state.doc,
-              text,
-              posOf,
-              scope: effectiveScope,
-              editingCommands: commands.inline,
-              selection: state.selection,
-              editable,
-            })
-          : [];
+        const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, docText);
+        const invocationSpans = editable && revealedMask
+          ? allInvocationSpans.filter((span) => !selectionEntersInvocationSpan(state.selection, span.from, span.to))
+          : allInvocationSpans;
         const invocationDecorations = invocationSpans.length > 0
           ? buildLiveBlockInvocationDecorations(invocationSpans, invocationPortals)
           : [];
-        set = text
-          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline, invocationSpans, mentionFacePortals)
+        set = docText
+          ? buildMentionSpanDecorations(state.doc, docText, posOf, inputs, commands.inline, invocationSpans, mentionFacePortals)
             .add(state.doc, [
-              ...commandFenceDecorations(state.doc, text, commands.fences),
+              ...commandFenceDecorations(state.doc, docText, commands.fences),
               ...invocationDecorations,
             ])
           : DecorationSet.empty;
@@ -2951,8 +3012,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           inputs,
           landed,
           invocationScopeKey,
-          selectionFrom: selFrom,
-          selectionTo: selTo,
+          revealedMask,
           commands,
           invocationSpans,
           set,
@@ -3688,7 +3748,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             updateMentionMenu(this);
           }
           if (!isImeBusy(this)) {
-            emitDraft(true, false, this);
+            emitDraft(true, false, this, true);
           }
         }
       },
