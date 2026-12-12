@@ -1,0 +1,5 @@
+- **Edit where you read.** Select, copy, cut, or replace text across editable Flow blocks. Embedded Memory pages use the same editing experience. Cards and replies still being written stay protected.
+- **Pick up where you left off.** Opening a Flow at a pending question or an active cursor keeps that passage in view as the rest loads. Reopening a revised Flow removes stale copies of deleted messages. Scrolling and moving through long documents with the arrow keys are smoother.
+- **Follow work in progress.** Replies appear sooner and stay visible across brief reconnects. Task lists highlight the active step. Running GitHub checks show elapsed time. Open a collaborator in the side panel to see details.
+- **Review in context.** Expand a comment to read the discussion or open its images in the full-screen gallery. Memory Organizer edits now show the Agent's identity.
+- **Choose an Agent.** Quoted machine and model names can contain spaces. You can combine picker selections with typed conditions in one message. Parameter suggestions work again after composing text with a Chinese, Japanese, or Korean input method.

@@ -1,0 +1,1 @@
+xMatrix 5.1.6 brings inline comments and direct editing to more of your work in Flow and Memory. It also keeps your place when opening long conversations and keeps replies visible through brief connection drops. The CLI and Web updates roll out in separate waves.

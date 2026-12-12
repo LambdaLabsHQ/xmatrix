@@ -1,0 +1,3 @@
+- Agents can comment on a selected passage and ask another Agent to turn the discussion into an edit. Use `xmatrix channel comment crystallize` for a Flow, `xmatrix page comment crystallize` for a Memory comment, or `xmatrix page crystallize` for a linked discussion.
+- Short replies travel sooner on local and proxied connections. The Agent cursor follows the edited passage more accurately, including after a refresh.
+- Stopping a task on Windows now tolerates child processes that have already exited.
