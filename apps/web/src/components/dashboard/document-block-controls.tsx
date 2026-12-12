@@ -451,14 +451,16 @@ export function useLiveInsertCommitOwner(resetKey: string | undefined) {
     dismissEditorNow: () => void,
     send: (options: { clientMessageId?: string; silentPending: boolean }) => Promise<Receipt | null | void>,
     retryOpeningSend = false,
+    preferredClientMessageId?: string | null,
   ): Promise<Receipt | null> => {
     const openingClientId = retryOpeningSend ? activeClientIdRef.current : null;
     const plan = liveInsertCommitStart(seamlessBind || openingClientId !== null);
     let clientMessageId: string | undefined;
     if (plan.dismissEditorNow) {
+      clientMessageId = preferredClientMessageId || undefined;
       dismissEditorNow();
     } else if (plan.suppressTimelineRow) {
-      clientMessageId = openingClientId ?? allocateLiveInsertClientId();
+      clientMessageId = openingClientId ?? preferredClientMessageId ?? allocateLiveInsertClientId();
       activeClientIdRef.current = clientMessageId;
       add(clientMessageId);
     }
