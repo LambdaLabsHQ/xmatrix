@@ -160,6 +160,29 @@ test("external web links are not classified as internal channel links", () => {
     ),
     null
   );
+  // Paired .sh <-> .page cutover aliases navigate in-place within the same release channel,
+  // while cross-channel origins (beta <-> stable) stay excluded.
+  assert.deepEqual(
+    parseInternalChannelLink(
+      "https://xmatrix.sh/app/space/channels/channel--abc",
+      "https://xmatrix.page/app"
+    ),
+    { spaceKey: "space", channelKey: "channel--abc", messageId: undefined }
+  );
+  assert.deepEqual(
+    parseInternalChannelLink(
+      "https://beta.xmatrix.sh/app?channel=ch-1",
+      "https://beta.xmatrix.page/app"
+    ),
+    { spaceKey: null, channelKey: "ch-1", messageId: undefined }
+  );
+  assert.equal(
+    parseInternalChannelLink(
+      "https://beta.xmatrix.sh/app?channel=ch-1",
+      "https://xmatrix.page/app"
+    ),
+    null
+  );
 });
 
 test("a route's channel key names a channel by its id, and only a legacy key is a route token", () => {

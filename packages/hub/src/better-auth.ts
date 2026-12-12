@@ -1,6 +1,6 @@
-import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth";
 import { decodeJwt } from "jose";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { bearer, emailOTP, jwt } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 
@@ -351,6 +351,7 @@ function createAuthWithDatabase(
       },
     },
     plugins: [
+      appleIdTokenOnlyPlugin(env),
       ...(stateDiagnostic ? [stateDiagnostic.plugin] : []),
       emailOTP({
         async sendVerificationOTP({ email, otp }) {
@@ -380,6 +381,41 @@ function createAuthWithDatabase(
       ...(postgres ? mcpOAuthPlugins(env) : []),
     ],
   });
+}
+
+/**
+ * Sign in with Apple on this Hub accepts only native iOS identity tokens; there
+ * is no web redirect flow or client secret. Reject redirect starts and callback
+ * hits before Better Auth writes OAuth state or calls `apple.createAuthorizationURL`.
+ */
+function appleIdTokenOnlyPlugin(env: Env): BetterAuthPlugin {
+  return {
+    id: "xmatrix-apple-id-token-only",
+    hooks: {
+      before: [
+        {
+          matcher: (ctx) => ctx.path === "/sign-in/social" || ctx.path === "/link-social",
+          handler: createAuthMiddleware(async (ctx) => {
+            const body = ctx.body && typeof ctx.body === "object"
+              ? ctx.body as { provider?: unknown; idToken?: unknown }
+              : undefined;
+            if (body?.provider === "apple" && !body.idToken) {
+              throw new APIError("BAD_REQUEST", {
+                code: "APPLE_REDIRECT_NOT_SUPPORTED",
+                message: "Sign in with Apple requires an identity token from the iOS app.",
+              });
+            }
+          }),
+        },
+        {
+          matcher: (ctx) => ctx.path === "/callback/:id" && ctx.params?.id === "apple",
+          handler: createAuthMiddleware(async (ctx) => {
+            throw ctx.redirect(`${appOrigin(env)}/login?error=oauth_provider_not_found`);
+          }),
+        },
+      ],
+    },
+  };
 }
 
 function postgresJwtPlugin(env: Env, postgres: boolean): ReturnType<typeof jwt> {

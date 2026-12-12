@@ -31,28 +31,27 @@ test("siteAddressOrigin maps the deployed app origin to its paired site origin a
   assert.equal(siteAddressOrigin(), "http://localhost:3000");
 });
 
+function withPublicOriginEnv(t, overrides, modules) {
+  const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    for (const mod of modules) delete require.cache[require.resolve(mod)];
+  });
+  Object.assign(process.env, overrides);
+  for (const mod of modules) delete require.cache[require.resolve(mod)];
+}
+
 test("beta deployment maps beta app and beta site share links to the production share site origin", (t) => {
   const previousWindow = globalThis.window;
-  const prevApp = process.env.NEXT_PUBLIC_APP_URL;
-  const prevSite = process.env.NEXT_PUBLIC_SITE_URL;
-  const prevShare = process.env.NEXT_PUBLIC_SHARE_SITE_URL;
-  t.after(() => {
-    globalThis.window = previousWindow;
-    if (prevApp === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
-    else process.env.NEXT_PUBLIC_APP_URL = prevApp;
-    if (prevSite === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
-    else process.env.NEXT_PUBLIC_SITE_URL = prevSite;
-    if (prevShare === undefined) delete process.env.NEXT_PUBLIC_SHARE_SITE_URL;
-    else process.env.NEXT_PUBLIC_SHARE_SITE_URL = prevShare;
-    delete require.cache[require.resolve("./site-url.ts")];
-    delete require.cache[require.resolve("./app-address.ts")];
-  });
-
-  process.env.NEXT_PUBLIC_APP_URL = "https://beta.xmatrix.sh";
-  process.env.NEXT_PUBLIC_SITE_URL = "https://beta.xmatrix.page";
-  process.env.NEXT_PUBLIC_SHARE_SITE_URL = "https://xmatrix.page";
-  delete require.cache[require.resolve("./site-url.ts")];
-  delete require.cache[require.resolve("./app-address.ts")];
+  t.after(() => { globalThis.window = previousWindow; });
+  withPublicOriginEnv(t, {
+    NEXT_PUBLIC_APP_URL: "https://beta.xmatrix.sh",
+    NEXT_PUBLIC_SITE_URL: "https://beta.xmatrix.page",
+    NEXT_PUBLIC_SHARE_SITE_URL: "https://xmatrix.page",
+  }, ["./site-url.ts", "./app-address.ts"]);
   const betaAddress = require("./app-address.ts");
 
   delete globalThis.window;
@@ -102,4 +101,31 @@ test("release manifest points releaseNotesUrl to the configured site origin whil
   }, "https://xmatrix.sh", "/api/cli/releases/latest");
   assert.equal(manifest.releaseNotesUrl, "https://xmatrix.page/releases/5.0.1");
   assert.equal(manifest.assets[0].browser_download_url, "https://xmatrix.sh/api/cli/releases/latest/xmatrix-linux-x64");
+});
+
+test("cutover legacy origins bounce private reader links to appUrl and disable cross-origin marketing auth checks", (t) => {
+  withPublicOriginEnv(t, {
+    NEXT_PUBLIC_APP_URL: "https://xmatrix.page",
+    NEXT_PUBLIC_SITE_URL: "https://xmatrix.page",
+    NEXT_PUBLIC_LEGACY_ORIGINS: "https://xmatrix.sh",
+  }, ["./site-url.ts", "./pages/public-page.ts"]);
+  const cutoverSite = require("./site-url.ts");
+  const cutoverPublic = require("./pages/public-page.ts");
+
+  assert.equal(cutoverSite.isSiteOnlyOrigin("https://xmatrix.sh"), true);
+  assert.equal(cutoverSite.isSiteOnlyOrigin("https://xmatrix.page"), false);
+  assert.equal(cutoverSite.isLegacyHost("xmatrix.sh"), true);
+  assert.equal(cutoverSite.isLegacyHost("xmatrix.sh, proxy.internal"), true);
+  assert.equal(cutoverSite.isLegacyHost("xmatrix.page"), false);
+  assert.equal(cutoverSite.isLegacyHost("localhost:3000"), false);
+  assert.equal(
+    cutoverPublic.nonPublicReaderAppRedirect("xmatrix.sh", "/p/s-1/p-draft"),
+    "https://xmatrix.page/p/s-1/p-draft",
+  );
+  assert.equal(
+    cutoverPublic.nonPublicReaderAppRedirect("xmatrix.sh, proxy.internal", "/f/s-1/ch-1"),
+    "https://xmatrix.page/f/s-1/ch-1",
+  );
+  assert.equal(cutoverPublic.nonPublicReaderAppRedirect("xmatrix.page", "/p/s-1/p-draft"), null);
+  assert.equal(cutoverPublic.nonPublicReaderAppRedirect("localhost:3000", "/p/s-1/p-draft"), null);
 });

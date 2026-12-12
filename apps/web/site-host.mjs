@@ -51,11 +51,29 @@ function parseOriginHosts(value) {
   return hosts;
 }
 
-/**
- * The redirect a request at a secondary site/legacy origin gets when it asks
- * for something other than site/compat paths; null when served where it arrived.
- */
-export function siteOriginRedirect(url, env) {
+const LEGACY_PUSH_SW_CLEANUP_SCRIPT = [
+  "self.addEventListener(\"install\", () => self.skipWaiting());",
+  "self.addEventListener(\"activate\", (event) => {",
+  "  event.waitUntil((async () => {",
+  "    const names = await caches.keys().catch(() => []);",
+  "    await Promise.all(",
+  "      names",
+  "        .filter((name) => name.startsWith(\"xmatrix-app-shell-\") || name.startsWith(\"xmatrix-static-assets-\"))",
+  "        .map((name) => caches.delete(name)),",
+  "    );",
+  "    await self.registration.unregister().catch(() => false);",
+  "    const windows = await self.clients.matchAll({ type: \"window\", includeUncontrolled: true });",
+  "    await Promise.all(",
+  "      windows",
+  "        .filter((client) => new URL(client.url).pathname.startsWith(\"/app\"))",
+  "        .map((client) => client.navigate(client.url).catch(() => undefined)),",
+  "    );",
+  "  })());",
+  "});",
+  "",
+].join("\n");
+
+function secondaryHostContext(env) {
   const app = env?.XMATRIX_APP_ORIGIN;
   if (!app) return null;
   const appOrigin = new URL(app);
@@ -64,7 +82,35 @@ export function siteOriginRedirect(url, env) {
     ...parseOriginHosts(env?.XMATRIX_LEGACY_ORIGINS),
   ]);
   secondaryHosts.delete(appOrigin.host);
-  if (!secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
+  return { appOrigin, secondaryHosts };
+}
+
+/**
+ * Service Worker updates fail on 3xx redirects. Serve a self-unregistering
+ * cleanup script at `/push-sw.js` on retired/secondary origins so returning
+ * browsers drop stale cached `/app` shells and follow the 302 to the app origin.
+ */
+export function legacyPushServiceWorkerCleanup(url, env) {
+  if (url.pathname !== "/push-sw.js") return null;
+  const context = secondaryHostContext(env);
+  if (!context || !context.secondaryHosts.has(url.host)) return null;
+  return new Response(LEGACY_PUSH_SW_CLEANUP_SCRIPT, {
+    status: 200,
+    headers: {
+      "content-type": "application/javascript; charset=utf-8",
+      "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+      "service-worker-allowed": "/",
+    },
+  });
+}
+
+/**
+ * The redirect a request at a secondary site/legacy origin gets when it asks
+ * for something other than site/compat paths; null when served where it arrived.
+ */
+export function siteOriginRedirect(url, env) {
+  const context = secondaryHostContext(env);
+  if (!context || !context.secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
   // Temporary: which paths the site/legacy origin serves may change, and browsers must not remember the answer.
-  return Response.redirect(new URL(`${url.pathname}${url.search}`, appOrigin).href, 302);
+  return Response.redirect(new URL(`${url.pathname}${url.search}`, context.appOrigin).href, 302);
 }

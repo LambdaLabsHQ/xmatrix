@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { isSitePath, siteOriginRedirect } from "./site-host.mjs";
+import { isSitePath, legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
 
 const env = { XMATRIX_SITE_ORIGIN: "https://site.example", XMATRIX_APP_ORIGIN: "https://app.example" };
 
@@ -58,6 +58,23 @@ test("legacy origins keep install/API/site paths local and redirect app routes t
     assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1`);
   }
   assert.equal(siteOriginRedirect(new URL("https://xmatrix.page/app"), cutoverEnv), null);
+});
+
+test("legacyPushServiceWorkerCleanup serves a 200 self-unregistering worker on retired origins only", async () => {
+  const cutoverEnv = {
+    XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+    XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
+  };
+  const cleanup = legacyPushServiceWorkerCleanup(new URL("https://xmatrix.sh/push-sw.js"), cutoverEnv);
+  assert.equal(cleanup?.status, 200);
+  assert.match(cleanup.headers.get("content-type") ?? "", /application\/javascript/u);
+  assert.match(cleanup.headers.get("cache-control") ?? "", /no-store/u);
+  const body = await cleanup.text();
+  assert.match(body, /skipWaiting/u);
+  assert.match(body, /registration\.unregister/u);
+  assert.match(body, /xmatrix-app-shell-/u);
+  assert.equal(legacyPushServiceWorkerCleanup(new URL("https://xmatrix.page/push-sw.js"), cutoverEnv), null);
+  assert.equal(legacyPushServiceWorkerCleanup(new URL("https://xmatrix.sh/app"), cutoverEnv), null);
 });
 
 test("every page the sitemap lists is served at the site origin, not redirected away from it", () => {

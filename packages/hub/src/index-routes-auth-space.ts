@@ -59,13 +59,14 @@ async function issuedSessionResponse(
       userId: session.user.id,
     });
   }
+  const canonicalHub = hubOrigin(c.req.raw, c.env);
   return c.json({
     token: session.token,
     refreshToken: session.refreshToken,
     authProvider: session.authProvider,
     user: session.user,
-    hubUrl: hubOrigin(c.req.raw),
-    relayUrl: deriveHumanConnectionUrl(c.req.url),
+    hubUrl: canonicalHub,
+    relayUrl: deriveHumanConnectionUrl(canonicalHub),
   });
 }
 
@@ -121,6 +122,7 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
   app.get("/", (c) => {
     const versionId = c.env.CF_VERSION_METADATA?.id?.trim() || null;
     const tag = c.env.CF_VERSION_METADATA?.tag?.trim() || "";
+    const canonicalHub = hubOrigin(c.req.raw, c.env);
     return c.json({
       status: "ok",
       service: "xmatrix-hub",
@@ -129,8 +131,8 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
         versionId,
         revision: /^[0-9a-f]{40}$/u.test(tag) ? tag : null,
       },
-      hubUrl: hubOrigin(c.req.raw),
-      relayUrl: deriveHumanConnectionUrl(c.req.url),
+      hubUrl: canonicalHub,
+      relayUrl: deriveHumanConnectionUrl(canonicalHub),
     });
   });
   app.get(HUB_ROUTES.login, (c) => {
@@ -143,7 +145,7 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
     const loginUrl = new URL("/login", appOrigin(c.env));
     loginUrl.searchParams.set("cli_callback", redirectUrl.toString());
     loginUrl.searchParams.set("cli_state", state);
-    loginUrl.searchParams.set("cli_hub", hubOrigin(c.req.raw));
+    loginUrl.searchParams.set("cli_hub", hubOrigin(c.req.raw, c.env));
 
     return c.redirect(loginUrl.toString(), 302);
   });
@@ -270,12 +272,13 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
         authProvider: "mock",
         userId: authUser.id,
       });
+      const canonicalHub = hubOrigin(c.req.raw, c.env);
       return c.json({
         token,
         authProvider: "mock",
         user: authUser,
-        hubUrl: hubOrigin(c.req.raw),
-        relayUrl: deriveHumanConnectionUrl(c.req.url),
+        hubUrl: canonicalHub,
+        relayUrl: deriveHumanConnectionUrl(canonicalHub),
       });
     }
 
@@ -386,10 +389,11 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
     const authUser = await requireAuth(c.req.raw, c.env);
     const platformAdmin = await platformAdminForRequest(authUser, c.env);
 
+    const canonicalHub = hubOrigin(c.req.raw, c.env);
     return c.json({
       user: authUser,
-      hubUrl: hubOrigin(c.req.raw),
-      relayUrl: deriveHumanConnectionUrl(c.req.url),
+      hubUrl: canonicalHub,
+      relayUrl: deriveHumanConnectionUrl(canonicalHub),
       // Clients use these only to decide what to offer. Platform-admin
       // routes re-check authority.
       capabilities: { platformAdmin },
