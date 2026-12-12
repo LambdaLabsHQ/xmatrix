@@ -153,11 +153,11 @@ test("connector JSON with a bare URL remains an executable statement, not quoted
 
 test("multiline pretty-printed connector JSON with emails and escapes stays an executable invocation", () => {
   const prettyJson = JSON.stringify({
-    site: { type: "INET_DOMAIN", identifier: "xmatrix.page" },
-    owners: ["yimingdz@gmail.com", "hello@xmatrix.sh"],
-    note: 'say "hi" &amp; [docs](https://xmatrix.page)',
+    site: { type: "INET_DOMAIN", identifier: "example.test" },
+    owners: ["owner@example.test", "admin@example.test"],
+    note: 'say "hi" &amp; [docs](https://example.test)',
   }, null, 2);
-  const body = `@googlesearchconsole:api_write:PUT:/siteVerification/v1/webResource/dns%3A%2F%2Fxmatrix.page digest=c6ec4b intent="Add hello@xmatrix.sh alongside yimingdz@gmail.com"\n${prettyJson}`;
+  const body = `@googlesearchconsole:api_write:PUT:/siteVerification/v1/webResource/dns%3A%2F%2Fexample.test digest=c6ec4b intent="Add admin@example.test alongside owner@example.test"\n${prettyJson}`;
   const invocation = parseConnectorInvocation(body);
   assert.equal(invocation?.provider, "googlesearchconsole");
   assert.equal(invocation?.action, "api_write");
