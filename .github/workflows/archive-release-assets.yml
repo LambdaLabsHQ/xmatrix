@@ -275,7 +275,7 @@ jobs:
           if [[ ",$SOURCE_SCOPE," == *,cli,* ]]; then
             archive_component \
               cli "cli-v$RELEASE_VERSION" "CLI v$RELEASE_VERSION" \
-              "CLI release v$RELEASE_VERSION. Install from https://xmatrix.sh/api/cli/install."
+              "CLI release v$RELEASE_VERSION. Install from https://xmatrix.page/docs."
           fi
           if [[ ",$SOURCE_SCOPE," == *,desktop,* ]]; then
             archive_component \
@@ -285,7 +285,7 @@ jobs:
           if [[ ",$SOURCE_SCOPE," == *,android,* ]]; then
             archive_component \
               android "android-v$RELEASE_VERSION" "Android v$RELEASE_VERSION" \
-              "Android release v$RELEASE_VERSION. APK: https://xmatrix.sh/api/android/releases/stable/latest.apk"
+              "Android release v$RELEASE_VERSION. APK: https://xmatrix.page/api/android/releases/stable/latest.apk"
           fi
 
       - name: Prune R2 releases no channel, newest stable or last week keeps

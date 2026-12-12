@@ -1,4 +1,4 @@
-param([switch]$BinaryOnly)
+﻿param([switch]$BinaryOnly)
 
 $ErrorActionPreference = "Stop"
 
@@ -339,7 +339,7 @@ Write-Header
 
 $BinName       = if ($env:XMATRIX_BIN_NAME)       { $env:XMATRIX_BIN_NAME }       else { "xmatrix" }
 $InstallDir    = if ($env:XMATRIX_INSTALL_DIR)     { $env:XMATRIX_INSTALL_DIR }     else { Join-Path $HOME ".local\bin" }
-$ReleaseApiUrl = if ($env:XMATRIX_RELEASE_API_URL) { $env:XMATRIX_RELEASE_API_URL } else { "https://xmatrix.sh/api/cli/releases/latest" }
+$ReleaseApiUrl = if ($env:XMATRIX_RELEASE_API_URL) { $env:XMATRIX_RELEASE_API_URL } else { "https://xmatrix.page/api/cli/releases/latest" }
 
 $ArchName  = Get-ArchName
 $AssetName = "$BinName-windows-$ArchName.exe"
