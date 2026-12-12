@@ -315,7 +315,7 @@ export function initBackgroundRuntime({
     if (!answer || answer.refusal || !channelId) return answer;
     const others = (await conversationTabs(chrome, channelId).catch(() => []))
       .filter((tab) => tab.id !== readTabId)
-      .map((tab) => ({ title: String(tab.title ?? "").slice(0, 300), href: capturableUrl(tab.url ?? "") }))
+      .map((tab) => ({ title: pageTitle(tab.title), href: capturableUrl(tab.url ?? "") }))
       .filter((page, index, all) => page.href && page.href !== answer.href
         && all.findIndex((other) => other.href === page.href) === index)
       .slice(0, 8);
@@ -436,7 +436,7 @@ export function initBackgroundRuntime({
     const passage = optionalPassage
       ? await pendingAsk(tab.id).catch(() => {
         const href = capturableUrl(tab.url ?? "");
-        return href ? { text: "", label: tab.title || new URL(href).host, href } : null;
+        return href ? { text: "", label: pageTitle(tab.title) || new URL(href).host, href } : null;
       })
       : await pendingAsk(tab.id);
     const stored = await store.get();
@@ -500,7 +500,7 @@ export function initBackgroundRuntime({
     const passage = await pendingAsk(tab.id).catch(() => {
       const href = capturableUrl(explicitPage?.href ?? tab.url ?? "");
       if (!href) throw new Error("Select some text on the page first.");
-      return { text: "", label: explicitPage?.label || tab.title || new URL(href).host, href };
+      return { text: "", label: pageTitle(explicitPage?.label || tab.title) || new URL(href).host, href };
     });
     const text = typeof body === "string" ? body.slice(0, 64 * 1024) : "";
     if (!text.trim()) throw new Error("Write a question first.");
@@ -1100,7 +1100,7 @@ export function initBackgroundRuntime({
     if (change.status === "loading") {
       outbox.flushForTab(tabId, { source: "inline" }).catch(() => undefined);
     }
-    if (!change.url && !change.title && change.status !== "complete") return;
+    if (!change.url && change.title === undefined && change.status !== "complete") return;
     const href = capturableUrl(tab?.url ?? "");
     if (!href) return;
     if (boundThreadTabs && !boundThreadTabs.has(tabId)) return;
