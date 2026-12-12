@@ -3376,7 +3376,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {desktopFrameClass === "xmatrix-desktop-windows" && (
           <div className="app-windows-caption-band" aria-hidden="true" />
         )}
-        <div className="app-ambient pointer-events-none fixed inset-0" />
+        <div className="app-ambient pointer-events-none absolute inset-0" />
         {!isMobileViewport && !companion && (
           <WorkspaceRail
             activeView={view}

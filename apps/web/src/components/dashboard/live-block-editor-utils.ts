@@ -96,12 +96,17 @@ export function resolveStaticInitialSelection(
     const pos = proseMirrorPosOfMarkdownOffset(doc, target.offset);
     return TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)));
   }
+  if (target.kind === "range") {
+    const pmStart = Math.max(0, Math.min(proseMirrorPosOfMarkdownOffset(doc, target.start), doc.content.size));
+    const pmEnd = Math.max(pmStart, Math.min(proseMirrorPosOfMarkdownOffset(doc, target.end), doc.content.size));
+    return TextSelection.create(doc, pmStart, pmEnd);
+  }
   return null;
 }
 
 export function resolveInitialSelection(view: EditorView, target?: LiveBlockCaretTarget): Selection {
   const doc = view.state.doc;
-  if (!target || target.kind === "end" || target.kind === "start" || target.kind === "offset") {
+  if (!target || target.kind === "end" || target.kind === "start" || target.kind === "offset" || target.kind === "range") {
     return resolveStaticInitialSelection(doc, target)!;
   }
   if (target.kind === "coords") {

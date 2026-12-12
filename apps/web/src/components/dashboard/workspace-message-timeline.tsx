@@ -191,6 +191,7 @@ TimelineRowSlot,
 type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { beginTimelineSendRise,isJustSentRow,playSentRowEntrance } from "./timeline-send-rise";
 import {
@@ -3129,9 +3130,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       setTailDraftBelowViewport(false);
       return;
     }
-    let frame = 0;
     const update = () => {
-      frame = 0;
+      scheduler.markRan();
       const distanceFromBottom = timelineScrollRoot.scrollHeight - timelineScrollRoot.scrollTop - timelineScrollRoot.clientHeight;
       if (distanceFromBottom <= 120 || isTimelineNearBottom(timelineScrollRoot)) {
         setTailDraftBelowViewport(false);
@@ -3141,17 +3141,16 @@ export const MessageTimeline = memo(function MessageTimeline({
       const tailRect = anchor.getBoundingClientRect();
       setTailDraftBelowViewport(tailRect.top >= rootRect.bottom - 8);
     };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-    update();
-    timelineScrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const resize = new ResizeObserver(schedule);
+    const scheduler = createPostPaintScheduler(update, 64);
+    scheduler.enqueue();
+    timelineScrollRoot.addEventListener("scroll", scheduler.schedule, { passive: true });
+    // ResizeObserver already fires strictly post-layout before paint (0ms cached read).
+    const resize = new ResizeObserver(update);
     resize.observe(timelineScrollRoot);
     resize.observe(anchor);
     return () => {
-      cancelAnimationFrame(frame);
-      timelineScrollRoot.removeEventListener("scroll", schedule);
+      scheduler.cancel();
+      timelineScrollRoot.removeEventListener("scroll", scheduler.schedule);
       resize.disconnect();
     };
   }, [editorAboveReplies, hasDesktopTailDraftFlow, messagesEndRef, opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);

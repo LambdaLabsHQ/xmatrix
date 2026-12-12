@@ -1,0 +1,600 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
+import { pageSchema } from "@xmatrix/protocol/page-document";
+import { DOMSerializer, type Node as DocNode } from "prosemirror-model";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import {
+  ATTRIBUTED_QUOTE_BODY_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS,
+  ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS,
+  classifyAttributedQuoteSource,
+  isSafeAttributionHref,
+  matchAttributionPrefix,
+} from "@/components/document/attributed-quote-model";
+import {
+  createAttributedQuoteIconDom,
+  createAttributedQuoteSuffixDom,
+} from "@/components/document/attributed-quote-dom";
+import {
+  CALLOUT_CARD_BASE_CLASS,
+  CALLOUT_CARD_TONE_CLASS,
+  CALLOUT_HEADER_BASE_CLASS,
+  CALLOUT_HEADER_TONE_CLASS,
+  parseCalloutMarker,
+} from "@/components/document/callout-model";
+import {
+  CODE_BLOCK_CARD_BASE_CLASS,
+  CODE_BLOCK_CARD_STANDALONE_RADIUS,
+  CODE_BLOCK_CODE_BASE_CLASS,
+  CODE_BLOCK_CODE_UNWRAPPED_CLASS,
+  CODE_BLOCK_COLLAPSED_WRAP_CLASS,
+  CODE_BLOCK_FADE_CLASS,
+  CODE_BLOCK_PRE_BASE_CLASS,
+  CODE_BLOCK_PRE_PADDING_NORMAL,
+  LONG_CODE_LINE_THRESHOLD,
+  countCodeLines,
+  createCodeBlockExpandDom,
+  createCodeBlockHeaderDom,
+  shouldCollapseLongCode,
+  syncCodeBlockExpandDom,
+  syncCodeBlockHeaderDom,
+} from "@/components/document/code-block-frame";
+import {
+  TASK_CARD_CLASS,
+  TASK_LIST_CLASS,
+  TASK_SUBLIST_CLASS,
+  taskCheckboxClass,
+} from "@/components/document/task-card-classes";
+import { createTaskCardHeaderDom } from "@/components/document/task-card-dom";
+import { resolveTaskHeaderTone, summarizeTaskItems } from "@/components/document/task-list-model";
+import { markShortCells } from "@/components/pages/page-table-cells";
+import {
+  codeLanguageLabel,
+  highlightCode,
+  loadHighlighter,
+  loadedHighlighter,
+} from "./code-highlight";
+import { resolveMarkdownCaretOffsetInSlice } from "./live-block-dom-helpers";
+import { editableMarkdownOf } from "./live-block-editor-helpers";
+import { buildInitialDoc } from "./live-block-editor-utils";
+import {
+  MESSAGE_TABLE_CLASS_NAME,
+  MESSAGE_TABLE_SCROLL_CLASS_NAME,
+  toggleMarkdownTaskCheckbox,
+} from "./live-block-node-views";
+import type { LiveBlockCaretTarget, LiveBlockEditorProps } from "./live-block-editor";
+
+const CHANNEL_REF_HINT_RE = /(?:^|[\s(])#(?!#)(?=[a-zA-Z0-9_-])/u;
+
+/**
+ * Pure predicate deciding whether an unfocused persistent Flow edit block can render
+ * via the lightweight `pageSchema` DOMSerializer resting surface instead of mounting
+ * a full ProseMirror `EditorView` + 22 plugins while scrolling or switching Flows.
+ *
+ * Any block with mentions, page/channel refs, attachments/images, GitHub embeds,
+ * Norn programs, inline comments, active cursors, or explicit focus/dirty state mounts
+ * `LiveBlockEditorActive` immediately with zero behavioral change.
+ */
+export function canRenderBodyAsRestingSurface(body: string): boolean {
+  if (body.includes("@") || body.includes("＠")) return false;
+  if (body.includes("[[") || body.includes("page:") || body.includes("attachment:") || body.includes("![")) {
+    return false;
+  }
+  if (body.includes("github.com/")) return false;
+  if (body.includes("```norn")) return false;
+  if (CHANNEL_REF_HINT_RE.test(body)) return false;
+  return true;
+}
+
+export function canUseRestingLiveBlockSurface(props: LiveBlockEditorProps): boolean {
+  if (!props.persistent || props.mode !== "edit" || props.autoFocus !== false) return false;
+  if (props.initialDirty || props.focusRequest) return false;
+  if (props.collaborativeCursor || props.collaborativeSelections?.length || props.externalCursors?.length) {
+    return false;
+  }
+  if (props.commentAnchors?.length || props.programs?.length) return false;
+  if (props.inlineEmbeds) return false;
+  if (props.existingAttachments?.length) return false;
+  return canRenderBodyAsRestingSurface(props.initialBody);
+}
+
+const restingSerializer = new DOMSerializer(
+  {
+    ...DOMSerializer.nodesFromSchema(pageSchema),
+    list_item: (node: DocNode) => {
+      const checked = node.attrs.checked as boolean | null;
+      if (checked === null) {
+        return ["li", { class: "", "data-checked": "" }, ["div", 0]];
+      }
+      const stepState = checked ? "done" : "pending";
+      const checkboxClass = taskCheckboxClass(stepState);
+      return [
+        "li",
+        { class: "page-task", "data-checked": String(checked), "data-step-state": stepState },
+        [
+          "input",
+          {
+            type: "checkbox",
+            tabindex: "-1",
+            "data-task-checkbox": checked ? "checked" : "unchecked",
+            "data-step-state": stepState,
+            ...(checkboxClass ? { class: checkboxClass } : {}),
+            ...(checked ? { checked: "" } : {}),
+          },
+        ],
+        ["div", 0],
+      ];
+    },
+    table: () => {
+      const tabIndex = tableScrollWrapperTabIndex(false);
+      return [
+        "div",
+        {
+          class: MESSAGE_TABLE_SCROLL_CLASS_NAME,
+          ...(tabIndex !== undefined ? { tabindex: String(tabIndex) } : {}),
+        },
+        ["table", { class: MESSAGE_TABLE_CLASS_NAME }, ["tbody", 0]],
+      ];
+    },
+  },
+  DOMSerializer.marksFromSchema(pageSchema),
+);
+
+const restingPlainHtmlCache = new WeakMap<DocNode, string>();
+const restingHighlightedHtmlCache = new WeakMap<DocNode, string>();
+const restingHasCodeCache = new WeakMap<DocNode, boolean>();
+
+function docHasCodeBlock(doc: DocNode): boolean {
+  const cached = restingHasCodeCache.get(doc);
+  if (cached !== undefined) return cached;
+  let found = false;
+  doc.descendants((node) => {
+    if (found) return false;
+    if (node.type === pageSchema.nodes.code_block) {
+      found = true;
+      return false;
+    }
+    return !node.isTextblock;
+  });
+  restingHasCodeCache.set(doc, found);
+  return found;
+}
+
+function normalizedFenceLanguage(raw: string): string {
+  const trimmed = raw.trim();
+  return /^([A-Za-z0-9_+-]+)/u.exec(trimmed)?.[1] ?? "";
+}
+
+function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof loadedHighlighter>): void {
+  const doc = target.ownerDocument;
+  const pres = Array.from(target.querySelectorAll("pre"));
+  for (const pre of pres) {
+    const code = pre.firstElementChild?.tagName === "CODE" ? (pre.firstElementChild as HTMLElement) : null;
+    if (!code) continue;
+    const rawLang = pre.getAttribute("data-language") ?? code.getAttribute("data-language") ?? "";
+    const language = normalizedFenceLanguage(rawLang);
+    const rawText = (code.textContent ?? "").replace(/\n$/u, "");
+    const lineCount = countCodeLines(rawText);
+    const label = codeLanguageLabel(language);
+
+    const card = doc.createElement("div");
+    card.className = `${CODE_BLOCK_CARD_BASE_CLASS} ${CODE_BLOCK_CARD_STANDALONE_RADIUS}`;
+    if (language) {
+      card.dataset.language = language;
+      card.dataset.languageLabel = label.name;
+    }
+
+    const headerRefs = createCodeBlockHeaderDom(doc, { onToggleWrap: () => {}, onCopy: () => {} });
+    syncCodeBlockHeaderDom(headerRefs, {
+      language,
+      displayName: label.name,
+      kind: label.kind,
+      lineCount,
+      wrapped: false,
+      copied: false,
+    });
+    headerRefs.copyButton.dataset.restingCodeAction = "copy";
+    headerRefs.wrapButton.dataset.restingCodeAction = "wrap";
+
+    const bodyWrap = doc.createElement("div");
+    const preEl = doc.createElement("pre");
+    preEl.className = `${CODE_BLOCK_PRE_BASE_CLASS} ${CODE_BLOCK_PRE_PADDING_NORMAL}`;
+    if (language) preEl.dataset.language = language;
+
+    const codeEl = doc.createElement("code");
+    codeEl.className = `${CODE_BLOCK_CODE_BASE_CLASS} ${CODE_BLOCK_CODE_UNWRAPPED_CLASS}`;
+    if (hljs) {
+      const highlighted = highlightCode(hljs, code.textContent ?? "", language);
+      if (highlighted !== null) codeEl.innerHTML = highlighted;
+      else codeEl.textContent = code.textContent ?? "";
+    } else {
+      codeEl.textContent = code.textContent ?? "";
+    }
+    preEl.append(codeEl);
+    bodyWrap.append(preEl);
+
+    const isCollapsibleLong = lineCount > LONG_CODE_LINE_THRESHOLD;
+    const isCollapsedLong = shouldCollapseLongCode({
+      lineCount,
+      hasTrace: false,
+      userExpanded: false,
+      caretInside: false,
+    });
+    if (isCollapsedLong) {
+      bodyWrap.className = CODE_BLOCK_COLLAPSED_WRAP_CLASS;
+      const fade = doc.createElement("div");
+      fade.setAttribute("aria-hidden", "true");
+      fade.className = CODE_BLOCK_FADE_CLASS;
+      bodyWrap.append(fade);
+    }
+
+    card.append(headerRefs.header, bodyWrap);
+    if (isCollapsibleLong) {
+      const expandRefs = createCodeBlockExpandDom(doc, () => {});
+      syncCodeBlockExpandDom(expandRefs, lineCount, false);
+      expandRefs.button.dataset.restingCodeAction = "expand";
+      card.append(expandRefs.button);
+    }
+    pre.replaceWith(card);
+  }
+}
+
+function decorateRestingTaskLists(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const ul of Array.from(target.querySelectorAll("ul"))) {
+    if (ul.parentElement?.classList.contains("page-task-card")) continue;
+    const directItems = Array.from(ul.children).filter((child): child is HTMLLIElement => child.tagName === "LI");
+    const states = directItems.map((li) => {
+      if (!li.classList.contains("page-task")) return null;
+      return li.dataset.checked === "true" ? true : li.dataset.checked === "false" ? false : null;
+    });
+    const nested = Boolean(ul.parentElement?.closest("li"));
+    const summary = summarizeTaskItems(states, { nested });
+    if (!summary.isTaskList) continue;
+    if (nested) {
+      ul.className = TASK_SUBLIST_CLASS;
+      continue;
+    }
+    const tone = resolveTaskHeaderTone(summary);
+    const card = doc.createElement("div");
+    card.className = TASK_CARD_CLASS;
+    card.dataset.taskCard = "true";
+    card.dataset.taskTone = tone;
+    if (summary.showHeader) {
+      card.append(createTaskCardHeaderDom(doc, summary).header);
+    }
+    ul.className = TASK_LIST_CLASS;
+    ul.parentNode?.insertBefore(card, ul);
+    card.append(ul);
+  }
+}
+
+function decorateRestingCallouts(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const bq of Array.from(target.querySelectorAll("blockquote"))) {
+    const firstP = bq.firstElementChild;
+    if (!firstP || firstP.tagName !== "P") continue;
+    const firstNode = firstP.firstChild;
+    if (!firstNode || firstNode.nodeType !== 3) continue;
+    const parsed = parseCalloutMarker(firstNode.textContent ?? "");
+    if (!parsed) continue;
+    if (parsed.remainder) {
+      firstNode.textContent = parsed.remainder;
+    } else {
+      firstNode.remove();
+      if (firstP.firstChild instanceof HTMLElement && firstP.firstChild.tagName === "BR") {
+        firstP.firstChild.remove();
+      }
+      if (!firstP.firstChild) firstP.remove();
+    }
+    const aside = doc.createElement("aside");
+    aside.dataset.callout = parsed.kind;
+    aside.className = `${CALLOUT_CARD_BASE_CLASS} ${CALLOUT_CARD_TONE_CLASS[parsed.kind]}`;
+    const header = doc.createElement("div");
+    header.className = `${CALLOUT_HEADER_BASE_CLASS} ${CALLOUT_HEADER_TONE_CLASS[parsed.kind]}`;
+    header.textContent = parsed.label;
+    const body = doc.createElement("div");
+    body.className = "[&>*:first-child]:mt-0";
+    while (bq.firstChild) body.append(bq.firstChild);
+    aside.append(header, body);
+    bq.replaceWith(aside);
+  }
+}
+
+function decorateRestingAttributedQuotes(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const bq of Array.from(target.querySelectorAll("blockquote"))) {
+    const next = bq.nextElementSibling;
+    if (!next || next.tagName !== "P") continue;
+    const nodes = Array.from(next.childNodes);
+    if (nodes.length < 2) continue;
+    const first = nodes[0];
+    const second = nodes[1];
+    if (!first || first.nodeType !== 3 || matchAttributionPrefix(first.textContent ?? "") === null) continue;
+    if (!second || !(second instanceof HTMLAnchorElement)) continue;
+    const href = second.getAttribute("href") ?? "";
+    if (!isSafeAttributionHref(href)) continue;
+    let extraContent = false;
+    for (let i = 2; i < nodes.length; i += 1) {
+      const tail = nodes[i]!;
+      if (tail.nodeType === 3 && !(tail.textContent ?? "").trim()) continue;
+      extraContent = true;
+      break;
+    }
+    if (extraContent) continue;
+    const label = (second.textContent ?? "").replace(/\s+/gu, " ").trim();
+    if (!label) continue;
+
+    const source = classifyAttributedQuoteSource(href, label);
+    bq.dataset.attributedQuote = "body";
+    bq.className = bq.className ? `${bq.className} ${ATTRIBUTED_QUOTE_BODY_CLASS}` : ATTRIBUTED_QUOTE_BODY_CLASS;
+    (next as HTMLElement).dataset.attributedQuote = "source";
+    (next as HTMLElement).dataset.attributedQuoteKind = source.kind;
+    next.className = ATTRIBUTED_QUOTE_SOURCE_CLASS;
+
+    const anchor = doc.createElement("a");
+    anchor.href = source.href;
+    anchor.title = source.tooltip;
+    anchor.target = "_blank";
+    anchor.rel = "noreferrer";
+    anchor.className = ATTRIBUTED_QUOTE_SOURCE_LINK_CLASS;
+    anchor.append(createAttributedQuoteIconDom(doc, source.kind));
+
+    const titleSpan = doc.createElement("span");
+    titleSpan.className = ATTRIBUTED_QUOTE_SOURCE_TITLE_CLASS;
+    while (second.firstChild) titleSpan.append(second.firstChild);
+    anchor.append(titleSpan);
+
+    const suffix = createAttributedQuoteSuffixDom(doc, source);
+    if (suffix) anchor.append(suffix);
+    next.replaceChildren(anchor);
+  }
+}
+
+export function renderRestingBlockHtml(doc: DocNode): string {
+  if (typeof document === "undefined") return "";
+  const hljs = loadedHighlighter();
+  const cache = hljs ? restingHighlightedHtmlCache : restingPlainHtmlCache;
+  const cached = cache.get(doc);
+  if (cached !== undefined) return cached;
+
+  const container = document.createElement("div");
+  const fragment = restingSerializer.serializeFragment(doc.content, { document });
+  container.appendChild(fragment);
+  for (const block of container.querySelectorAll("p, h1, h2, h3, h4, h5, h6")) {
+    if (!block.firstChild) {
+      const br = document.createElement("br");
+      br.className = "ProseMirror-trailingBreak";
+      block.append(br);
+    }
+  }
+  decorateRestingCodeBlocks(container, hljs);
+  decorateRestingTaskLists(container);
+  decorateRestingCallouts(container);
+  decorateRestingAttributedQuotes(container);
+  markShortCells(container);
+
+  const html = container.innerHTML;
+  cache.set(doc, html);
+  return html;
+}
+
+function resolveDomSelectionRangeInMarkdown(
+  root: HTMLElement,
+  markdown: string,
+  range: Range,
+): { readonly start: number; readonly end: number } | null {
+  try {
+    const startBefore = root.ownerDocument.createRange();
+    startBefore.selectNodeContents(root);
+    startBefore.setEnd(range.startContainer, range.startOffset);
+    const startAfter = root.ownerDocument.createRange();
+    startAfter.selectNodeContents(root);
+    startAfter.setStart(range.startContainer, range.startOffset);
+    const start = resolveMarkdownCaretOffsetInSlice(
+      markdown,
+      0,
+      markdown.length,
+      startBefore.toString(),
+      startAfter.toString(),
+    );
+
+    const endBefore = root.ownerDocument.createRange();
+    endBefore.selectNodeContents(root);
+    endBefore.setEnd(range.endContainer, range.endOffset);
+    const endAfter = root.ownerDocument.createRange();
+    endAfter.selectNodeContents(root);
+    endAfter.setStart(range.endContainer, range.endOffset);
+    const end = resolveMarkdownCaretOffsetInSlice(
+      markdown,
+      0,
+      markdown.length,
+      endBefore.toString(),
+      endAfter.toString(),
+    );
+    return { start, end: Math.max(start, end) };
+  } catch {
+    return null;
+  }
+}
+
+export function RestingLiveBlockSurface({
+  blockId,
+  initialBody,
+  ariaLabel,
+  className,
+  onPromote,
+  onCommit,
+  onOpenInternalAppLink,
+}: {
+  readonly blockId?: string;
+  readonly initialBody: string;
+  readonly ariaLabel?: string;
+  readonly className: string;
+  readonly onPromote: (caret?: LiveBlockCaretTarget) => void;
+  readonly onCommit: LiveBlockEditorProps["onCommit"];
+  readonly onOpenInternalAppLink?: (href: string) => boolean;
+}) {
+  const documentSessionPool = useDocumentSessionPool();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pointerDownRef = useRef<{ readonly x: number; readonly y: number; readonly inBlock: boolean } | null>(null);
+  const [hljsReadyTick, setHljsReadyTick] = useState(0);
+
+  const doc = useMemo(
+    () => buildInitialDoc(initialBody, documentSessionPool?.pool ?? null),
+    [initialBody, documentSessionPool],
+  );
+  const hasCode = useMemo(() => docHasCodeBlock(doc), [doc]);
+  const html = useMemo(() => {
+    void hljsReadyTick;
+    return renderRestingBlockHtml(doc);
+  }, [doc, hljsReadyTick]);
+
+  useEffect(() => {
+    if (!hasCode || loadedHighlighter()) return;
+    let alive = true;
+    void loadHighlighter().then(() => {
+      if (alive) setHljsReadyTick((v) => v + 1);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [hasCode]);
+
+  const handlePointerDown = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    pointerDownRef.current = { x: event.clientX, y: event.clientY, inBlock: true };
+  };
+
+  const handleMouseUp = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const root = rootRef.current;
+    const down = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (!root) return;
+
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("a[href], button, [data-task-checkbox], [data-resting-code-action]")) {
+      return;
+    }
+
+    const sel = root.ownerDocument.defaultView?.getSelection?.();
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+      const anchorIn = Boolean(sel.anchorNode && root.contains(sel.anchorNode));
+      const focusIn = Boolean(sel.focusNode && root.contains(sel.focusNode));
+      // Cross-block selection spans another block: stay resting so `useFlowSelectionDelete`
+      // owns the multi-block selection & deletion natively.
+      if (!anchorIn || !focusIn) return;
+      const range = sel.getRangeAt(0);
+      const md = editableMarkdownOf(doc);
+      const offsets = resolveDomSelectionRangeInMarkdown(root, md, range);
+      if (offsets && offsets.end > offsets.start) {
+        onPromote({ kind: "range", start: offsets.start, end: offsets.end });
+        return;
+      }
+    }
+
+    if (down?.inBlock) {
+      onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
+    }
+  };
+
+  const handleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const root = rootRef.current;
+    if (!root || event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    const codeBtn = target.closest<HTMLElement>("[data-resting-code-action]");
+    if (codeBtn && root.contains(codeBtn)) {
+      const action = codeBtn.dataset.restingCodeAction;
+      event.preventDefault();
+      event.stopPropagation();
+      if (action === "copy") {
+        const card = codeBtn.closest(".message-code-block");
+        const raw = (card?.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(raw).catch(() => undefined);
+        }
+        return;
+      }
+      onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
+      return;
+    }
+
+    const taskBox = target.closest("[data-task-checkbox]");
+    if (taskBox && root.contains(taskBox)) {
+      const boxes = Array.from(root.querySelectorAll("[data-task-checkbox]"));
+      const checkboxIndex = boxes.indexOf(taskBox);
+      if (checkboxIndex >= 0) {
+        const md = editableMarkdownOf(doc);
+        const nextBody = toggleMarkdownTaskCheckbox(md, checkboxIndex);
+        if (nextBody && nextBody !== md) {
+          event.preventDefault();
+          event.stopPropagation();
+          void onCommit(nextBody, { reason: "pause", notifyAgents: true });
+          return;
+        }
+      }
+    }
+
+    const anchor = target.closest<HTMLAnchorElement>("a[href]");
+    if (anchor && root.contains(anchor)) {
+      event.preventDefault();
+      if (!root.ownerDocument.getSelection()?.isCollapsed) return;
+      if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return;
+      if (onOpenInternalAppLink?.(anchor.href)) return;
+      window.open(anchor.href, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    // Touch / programmatic click fallback when `mouseup` did not already promote.
+    const sel = root.ownerDocument.defaultView?.getSelection?.();
+    if (sel && !sel.isCollapsed) {
+      const anchorIn = Boolean(sel.anchorNode && root.contains(sel.anchorNode));
+      const focusIn = Boolean(sel.focusNode && root.contains(sel.focusNode));
+      if (!anchorIn || !focusIn) return;
+    }
+    onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
+  };
+
+  const handleFocus = (event: ReactFocusEvent<HTMLDivElement>) => {
+    if (event.target !== rootRef.current) return;
+    // Pointer click promotes in `mouseup`/`click` with exact coordinates; keyboard focus promotes immediately.
+    if (pointerDownRef.current?.inBlock) return;
+    onPromote({ kind: "end" });
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
+      onPromote({ kind: "end" });
+    }
+  };
+
+  return (
+    <div className="relative" data-testid="live-block-editor-shell">
+      <div className="relative">
+        <div
+          ref={rootRef}
+          role="textbox"
+          aria-multiline="true"
+          aria-label={ariaLabel}
+          tabIndex={0}
+          data-live-block-editor="edit"
+          data-live-block-id={blockId}
+          data-live-block-resting="true"
+          className={className}
+          onPointerDown={handlePointerDown}
+          onMouseUp={handleMouseUp}
+          onClick={handleClick}
+          onFocus={handleFocus}
+          onKeyDown={handleKeyDown}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      </div>
+    </div>
+  );
+}
