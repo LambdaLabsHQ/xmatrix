@@ -87,5 +87,28 @@ test("[[agent:...]] delegates directly to the Voice channel Agent and [[open_voi
   assert.equal(result.viewportMoved, true);
   assert.deepEqual(delegated, ["新建一个叫语音测试的频道并更新文档"]);
   assert.equal(openedVoiceChannel, true);
-  assert.match(result.replyParts[0], /Handed off to the real xMatrix Agent/u);
+  assert.deepEqual(result.replyParts, ["Opened Voice channel #voice-test"]);
+});
+
+test("an unresolved, ambiguous or restricted watch target never widens to a Space subscription", async () => {
+  const watches = [];
+  const env = {
+    pages: [{ pageId: "p", title: "Private", accessMode: "restricted" }],
+    channels: [
+      { id: "one", name: "Release Team", mode: "open" },
+      { id: "two", name: "Release Notes", mode: "open" },
+    ],
+    onStatusLabel() {},
+    watcher: { async addWatch(input) { watches.push(input); return { label: "ok" }; } },
+  };
+  for (const target of ["Missing", "Release", "Private", "Space travel"]) {
+    const result = await executeSpaceVoiceDirectives([{ kind: "watch", target }], env);
+    assert.equal(result.executed, false);
+  }
+  assert.equal(watches.length, 0);
+  for (const target of ["#Release Team", "space"]) {
+    await executeSpaceVoiceDirectives([{ kind: "watch", target }], env);
+  }
+  assert.deepEqual(watches.map((w) => w.scope), ["channels", "space"]);
+  assert.equal(watches[0].channels[0].id, "one");
 });
