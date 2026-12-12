@@ -189,30 +189,18 @@ export function routeEntityTokenFromKey(key: string, prefix: "s" | "c"): string 
   return match ? `${prefix}${match[1]}` : null;
 }
 
-const MAX_ENTITY_TOKEN_CACHE = 4096;
-const entityTokenCache = new Map<string, string>();
+const HEX_ONLY_RE = /^[0-9a-f]+$/u;
 
 export function entityToken(id: string, prefix: "s" | "c"): string {
-  const cacheKey = `${prefix}:${id}`;
-  const cached = entityTokenCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
   const compact = id.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
-  let result: string;
-  if (!compact) {
-    result = `${prefix}unknown`;
-  } else {
-    try {
-      result = `${prefix}${BigInt(`0x${compact}`).toString(36).slice(0, 10)}`;
-    } catch {
-      result = `${prefix}${compact.slice(0, 10)}`;
-    }
+  if (!compact) return `${prefix}unknown`;
+  if (!HEX_ONLY_RE.test(compact)) return `${prefix}${compact.slice(0, 10)}`;
+
+  try {
+    return `${prefix}${BigInt(`0x${compact}`).toString(36).slice(0, 10)}`;
+  } catch {
+    return `${prefix}${compact.slice(0, 10)}`;
   }
-  if (entityTokenCache.size >= MAX_ENTITY_TOKEN_CACHE) {
-    entityTokenCache.clear();
-  }
-  entityTokenCache.set(cacheKey, result);
-  return result;
 }
 
 export function slugForRoute(value: string): string {

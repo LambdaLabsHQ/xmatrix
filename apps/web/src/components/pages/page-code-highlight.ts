@@ -42,10 +42,6 @@ function hasCode(doc: DocNode): boolean {
 const key = new PluginKey<DecorationSet>("page-code-highlight");
 // Nodes are immutable and shared between versions of the page, so a block that did not change keeps its runs.
 const runsOf = new WeakMap<DocNode, CodeInkRun[] | null>();
-// Bounded content-keyed LRU avoids re-running highlight.js across remounts, Flow switches, and Yjs hydration.
-const MAX_CODE_RUNS_CACHE = 512;
-const MAX_CACHED_CODE_CHARS = 32_768;
-const runsByContent = new Map<string, CodeInkRun[] | null>();
 
 function drawCode(doc: DocNode): DecorationSet {
   const hljs = loadedHighlighter();
@@ -55,28 +51,7 @@ function drawCode(doc: DocNode): DecorationSet {
     if (node.type !== pageSchema.nodes.code_block) return !node.isTextblock;
     let runs = runsOf.get(node);
     if (runs === undefined) {
-      const text = node.textContent;
-      const lang = fenceLanguage(node.attrs.language);
-      const canCacheByContent = text.length <= MAX_CACHED_CODE_CHARS;
-      const cacheKey = canCacheByContent ? `${lang}\u0000${text}` : "";
-      if (canCacheByContent) {
-        const hit = runsByContent.get(cacheKey);
-        if (hit !== undefined) {
-          runsByContent.delete(cacheKey);
-          runsByContent.set(cacheKey, hit);
-          runs = hit;
-        }
-      }
-      if (runs === undefined) {
-        runs = highlightRuns(hljs, text, lang);
-        if (canCacheByContent) {
-          if (runsByContent.size >= MAX_CODE_RUNS_CACHE) {
-            const oldestKey = runsByContent.keys().next().value;
-            if (oldestKey !== undefined) runsByContent.delete(oldestKey);
-          }
-          runsByContent.set(cacheKey, runs);
-        }
-      }
+      runs = highlightRuns(hljs, node.textContent, fenceLanguage(node.attrs.language));
       runsOf.set(node, runs);
     }
     for (const run of runs ?? []) drawn.push(Decoration.inline(pos + 1 + run.from, pos + 1 + run.to, { class: run.className }));

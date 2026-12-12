@@ -249,6 +249,7 @@ import {
 } from "./live-block-editor-utils";
 import type { CollaborativeSelectionRange } from "./collaborative-selection";
 import type { RichMessageCollaborativeCursor } from "./workspace-shell-rich-message";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useLiveBlockReferenceTargets } from "./use-live-block-reference-targets";
 import { armPointerDownEditIntent, clearPointerDownEditIntent, isCrossDocumentPointerIntent } from "./live-block-dom-helpers";
@@ -574,6 +575,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   propsRef.current = props;
 
   const { user } = useAuth();
+  const documentSessionPool = useDocumentSessionPool();
+  const docCacheRef = useRef(documentSessionPool?.pool ?? null);
+  docCacheRef.current = documentSessionPool?.pool ?? null;
   const authUserRef = useRef(user);
   authUserRef.current = user;
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -712,7 +716,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
   const uploadingCountRef = useRef(0);
-  const [initialOpenMarkdown] = useState<string>(() => editableMarkdownOf(buildInitialDoc(props.initialBody)));
+  const [initialOpenMarkdown] = useState<string>(() => editableMarkdownOf(buildInitialDoc(props.initialBody, docCacheRef.current)));
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() =>
     updateComposerInvocationDraft(props.initialInvocationDraft, initialOpenMarkdown),
   );
@@ -735,7 +739,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [landedDraft, setLandedDraft] = useState<string>(() => (
     props.mode === "edit"
       ? (props.initialBaselineBody !== undefined
-          ? editableMarkdownOf(buildInitialDoc(props.initialBaselineBody))
+          ? editableMarkdownOf(buildInitialDoc(props.initialBaselineBody, docCacheRef.current))
           : initialOpenMarkdown)
       : ""
   ));
@@ -1251,10 +1255,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!host) return;
 
     const history = new BlockHistory();
-    const initialDoc = buildInitialDoc(propsRef.current.initialBody);
+    const initialDoc = buildInitialDoc(propsRef.current.initialBody, docCacheRef.current);
     const initialOpenBody = editableMarkdownOf(initialDoc);
     let baselineMarkdown = propsRef.current.initialBaselineBody !== undefined
-      ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody))
+      ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody, docCacheRef.current))
       : initialOpenBody;
     // The landed body: commands it holds keep their landed look; any other is drawn editing.
     let commandRefreshQueued = false;
@@ -4239,7 +4243,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     syncExternalBodyRef.current = (nextBody: string) => {
       if (!isPersistentEdit() || dismissed || view.isDestroyed) return;
       if (view.hasFocus() || hasUserDocChange || crdtAttached || writeLoop.isInFlight()) return;
-      const nextDoc = buildInitialDoc(nextBody);
+      const nextDoc = buildInitialDoc(nextBody, docCacheRef.current);
       const nextMd = editableMarkdownOf(nextDoc);
       const currentMd = editableMarkdownOf(view.state.doc);
       if (nextMd === currentMd && nextDoc.eq(view.state.doc)) return;

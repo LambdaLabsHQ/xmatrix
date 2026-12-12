@@ -161,10 +161,11 @@ export function isAtVisualBoundary(view: EditorView, direction: "up" | "down"): 
   }
 }
 
-const MAX_INITIAL_DOC_CACHE = 512;
-const MAX_CACHED_DOC_CHARS = 65_536;
-const initialDocCache = new Map<string, DocNode>();
 const docHasTableCache = new WeakMap<DocNode, boolean>();
+
+export interface LiveBlockDocCache {
+  getOrBuildLiveDoc(markdown: string, builder: (source: string) => DocNode): DocNode;
+}
 
 export function docHasTable(doc: DocNode): boolean {
   const cached = docHasTableCache.get(doc);
@@ -182,43 +183,25 @@ export function docHasTable(doc: DocNode): boolean {
   return found;
 }
 
-export function buildInitialDoc(initialBody: string): DocNode {
-  const canCache = initialBody.length <= MAX_CACHED_DOC_CHARS;
-  if (canCache) {
-    const cached = initialDocCache.get(initialBody);
-    if (cached) {
-      initialDocCache.delete(initialBody);
-      initialDocCache.set(initialBody, cached);
-      return cached;
-    }
-  }
+function parseInitialDocUncached(initialBody: string): DocNode {
   const doc = markdownToPageDoc(initialBody);
-  let result = doc;
   if (initialBody.endsWith("\n\n") && doc.lastChild && doc.lastChild.content.size > 0) {
     const state = EditorState.create({ schema: pageSchema, doc });
-    result = state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
-  } else {
-    const trailingSpaces = trailingAsciiSpaces(initialBody);
-    if (trailingSpaces) {
-      const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
-      if (!plain.endsWith(trailingSpaces)) {
-        const endPos = Selection.atEnd(doc).to;
-        const $end = doc.resolve(endPos);
-        if ($end.parent.isTextblock) {
-          const state = EditorState.create({ schema: pageSchema, doc });
-          result = state.apply(state.tr.insertText(trailingSpaces, endPos)).doc;
-        }
-      }
-    }
+    return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
   }
-  if (canCache) {
-    if (initialDocCache.size >= MAX_INITIAL_DOC_CACHE) {
-      const oldestKey = initialDocCache.keys().next().value;
-      if (oldestKey !== undefined) initialDocCache.delete(oldestKey);
-    }
-    initialDocCache.set(initialBody, result);
-  }
-  return result;
+  const trailingSpaces = trailingAsciiSpaces(initialBody);
+  if (!trailingSpaces) return doc;
+  const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
+  if (plain.endsWith(trailingSpaces)) return doc;
+  const endPos = Selection.atEnd(doc).to;
+  const $end = doc.resolve(endPos);
+  if (!$end.parent.isTextblock) return doc;
+  const state = EditorState.create({ schema: pageSchema, doc });
+  return state.apply(state.tr.insertText(trailingSpaces, endPos)).doc;
+}
+
+export function buildInitialDoc(initialBody: string, cache?: LiveBlockDocCache | null): DocNode {
+  return cache ? cache.getOrBuildLiveDoc(initialBody, parseInitialDocUncached) : parseInitialDocUncached(initialBody);
 }
 
 export function isInsideCompletionSurface(node: Node | null): boolean {
