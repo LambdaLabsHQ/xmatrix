@@ -2,7 +2,7 @@
 
 ## Unreleased: keep small CLI relay frames moving on proxied and local connections
 
-The CLI now requests TCP_NODELAY on HTTP CONNECT tunnels and plain WebSocket relay connections, matching direct secure relays. A short first reply can follow a cursor or activity update without waiting for that packet's acknowledgement. The existing pacing for later text, wire format and retry policy stay unchanged. Recovery is a CI-validated CLI beta reverting this change.
+The CLI now requests TCP_NODELAY on HTTP CONNECT tunnels, plain WebSocket relays and the local Codex app-server WebSocket, matching direct secure relays. A short first reply can follow a cursor or activity update without waiting for that packet's acknowledgement. The existing pacing for later text, wire format and retry policy stay unchanged. Recovery is a CI-validated CLI beta reverting this change.
 
 ## Unreleased: keep visible Flow replies out of offscreen activity
 
