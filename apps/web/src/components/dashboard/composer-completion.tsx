@@ -195,6 +195,15 @@ const DISABLED_SLASH_COMPLETION: SlashCompletionResult = {
   command: null,
 };
 
+const DISABLED_MENTION_COMPLETION: ReturnType<typeof resolveMentionCompletion> = {
+  active: null,
+  candidates: [],
+  stage: "target",
+  stageLabel: "",
+};
+
+const EMPTY_APP_MENTIONS: ReturnType<typeof parseAppMentions> = [];
+
 export type ComposerCompletionApi = {
   cursor: number;
   setCursor: (value: number) => void;
@@ -299,7 +308,11 @@ export function useComposerCompletion({
   onEditHarnessProfile,
 }: ComposerCompletionInput): ComposerCompletionApi {
   const { user } = useAuth();
-  const profileCopy = HARNESS_PROFILE_COPY[useOnboardingLocale(space?.id, token, user?.id)];
+  const profileCopy = HARNESS_PROFILE_COPY[useOnboardingLocale(
+    enabled ? space?.id : undefined,
+    enabled ? token : null,
+    enabled ? user?.id : undefined,
+  )];
   const referenceCatalog = useMessageReferenceCatalog();
   const mentionListRef = useRef<HTMLDivElement | null>(null);
   const mentionOptionRefs = useRef<Array<HTMLElement | null>>([]);
@@ -314,7 +327,7 @@ export function useComposerCompletion({
   const [afterLaunchPick, setAfterLaunchPick] = useState<{ body: string; cursor: number } | null>(null);
   const summonAlreadyLanded = (summon: Pick<CompletionSummon, "start" | "end"> | undefined): boolean =>
     isSummonLanded ? isSummonLanded(summon) : isSummonAlreadyLanded(landedDraft, draft, summon);
-  const rawBoundarySummon = cursor > 0 && SINGLE_HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
+  const rawBoundarySummon = enabled && cursor > 0 && SINGLE_HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
     ? summonAtCompletion(draft.slice(0, cursor), cursor) : undefined;
   const boundarySummon = rawBoundarySummon && !summonAlreadyLanded(rawBoundarySummon)
     ? rawBoundarySummon : undefined;
@@ -323,7 +336,7 @@ export function useComposerCompletion({
   const continuingLaunch = Boolean(boundarySummon) || (afterPickMatches && !afterPickLanded);
   const emptyMentionDynamicValues = useMemo<MentionDynamicCompletionValues>(() => ({}), []);
   const [dismissedCompletion, setDismissedCompletion] = useState<DismissedCompletion | null>(null);
-  const rawFieldCompletion = findLaunchFieldCompletion(draft, cursor);
+  const rawFieldCompletion = enabled && draft ? findLaunchFieldCompletion(draft, cursor) : null;
   const fieldCompletion = rawFieldCompletion && (
     rawFieldCompletion.query.includes(":")
     || !summonAlreadyLanded(
@@ -346,18 +359,21 @@ export function useComposerCompletion({
      be launched and renders that. */
   const preliminaryMentionCompletion = useMemo(
     () =>
-      resolveMentionCompletion(
-        draft,
-        cursor,
-        channel,
-        localContext,
-        APP_CONNECTORS,
-        space,
-        emptyMentionDynamicValues,
-        instanceTargetScope,
-        successorHarnesses,
-      ),
+      enabled && draft
+        ? resolveMentionCompletion(
+            draft,
+            cursor,
+            channel,
+            localContext,
+            APP_CONNECTORS,
+            space,
+            emptyMentionDynamicValues,
+            instanceTargetScope,
+            successorHarnesses,
+          )
+        : DISABLED_MENTION_COMPLETION,
     [
+      enabled,
       successorHarnesses,
       channel,
       cursor,
@@ -508,8 +524,8 @@ export function useComposerCompletion({
      would also answer, and there the slash stage is the one that knows the
      answer has to be rewritten into `@instance /model`. */
   const slashCompletion = useMemo(
-    () => (allowSlashCommands ? resolveSlashCompletion(draft, cursor, channel, localContext) : DISABLED_SLASH_COMPLETION),
-    [allowSlashCommands, channel, cursor, draft, localContext]
+    () => (enabled && allowSlashCommands && draft ? resolveSlashCompletion(draft, cursor, channel, localContext) : DISABLED_SLASH_COMPLETION),
+    [allowSlashCommands, channel, cursor, draft, enabled, localContext]
   );
   const slashActive = Boolean(slashCompletion.active);
   const slashItems = useMemo(
@@ -517,13 +533,13 @@ export function useComposerCompletion({
       slashCompletion.stage === "command" ? slashCompletion.commands : slashCompletion.targets,
     [slashCompletion]
   );
-  const appMentions = useMemo(() => parseAppMentions(draft, APP_CONNECTORS), [draft]);
+  const appMentions = useMemo(() => (enabled && draft ? parseAppMentions(draft, APP_CONNECTORS) : EMPTY_APP_MENTIONS), [draft, enabled]);
   /* `#` and `[[` references. They never claim a draft that a slash command or
      an `@` address is completing: those stages own their own text. */
   const referenceSpaceId = space?.id ?? channel?.spaceId ?? null;
   const activeReference = useMemo(
-    () => slashActive || activeMention ? null : findActiveReference(draft, cursor),
-    [activeMention, cursor, draft, slashActive],
+    () => !enabled || !draft || slashActive || activeMention ? null : findActiveReference(draft, cursor),
+    [activeMention, cursor, draft, enabled, slashActive],
   );
   const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
   const dismissalContext = useMemo(

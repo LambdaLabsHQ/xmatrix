@@ -17,6 +17,7 @@ import {
   resolveWorkflowRunFact,
 } from "./flow-inline-embeds-model";
 import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
+import { agentProblemRows } from "./agent-problem-rows";
 import { stalledTurnNoticeInfoOf } from "./turn-failure";
 import { formatWorkingCursorElapsed } from "./working-cursor-state";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
@@ -468,7 +469,7 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   };
   const { results: connectorResults, absorbedReceipts: drawnOnCommand, commandsWithFix } = collectConnectorReceipts(timeline);
   const { cardsBySource: ownedNornCardsBySource, absorbedCards: drawnOnProgram } = collectOwnedNornCards(timeline);
-  for (const listed of timeline) {
+  for (const listed of agentProblemRows(timeline)) {
     if (drawnOnCommand.has(listed) || drawnOnProgram.has(listed)) continue;
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
     const ownedCards = listed.messageId ? ownedNornCardsBySource.get(listed.messageId) : undefined;

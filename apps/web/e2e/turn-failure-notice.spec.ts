@@ -254,3 +254,22 @@ test.describe("stalled-turn live-document presentation", () => {
     await expect(fold.locator(".app-problem-card")).toBeVisible();
   });
 });
+
+test("a repeated failure keeps one visible slip, its original anchor and the diagnostics under Details", async ({ page }) => {
+  const channel = { ...CHANNEL, messageCount: 4, lastMessageSequence: 4 };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
+    messages: [ASK, FAILURE, { ...ASK, messageId: "more", sequence: 3, body: "Keep this comment visible" },
+      { ...FAILURE, messageId: "again", sequence: 4, body: RATE_LIMITED.replace("turn-7f3a", "turn-7f3b"),
+        commandResult: { problem: { count: 3, references: ["turn-7f3c", "turn-7f3d"] } } }],
+    hasMore: false,
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  const card = page.getByRole("group", { name: RATE_LIMIT_ERROR, exact: true });
+  await expect(card).toHaveCount(1);
+  await expect(card.getByText("×4", { exact: true })).toBeVisible();
+  await expect(page.locator(".app-message-timeline").getByText("Keep this comment visible")).toBeVisible();
+  await expect(card.getByText(/turn-7f3a/)).toBeHidden();
+  await card.locator("summary").click();
+  for (const ref of ["turn-7f3a", "turn-7f3b", "turn-7f3d"]) await expect(card.getByText(new RegExp(ref))).toBeVisible();
+});

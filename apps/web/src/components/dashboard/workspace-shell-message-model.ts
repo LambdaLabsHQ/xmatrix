@@ -332,6 +332,10 @@ export type TimelineItem = {
    * into one compact status slip, ordered oldest first (conversation-activity-rows.ts).
    */
   foldedStalledNotices?: TimelineItem[];
+  /** The original sender scope survives system-notice face normalization. */
+  problemIdentity?: import("@xmatrix/protocol").AgentProblem;
+  problemUpdate?: import("@xmatrix/protocol").CommandResult["problem"];
+  problem?: { count: number; latest: TimelineItem; retry?: TimelineItem };
   /**
    * Read-only connector calls (`xmatrixConnectorResultVisibility`) attributed as block-level
    * proof terms to this host block instead of polluting the prose stream.

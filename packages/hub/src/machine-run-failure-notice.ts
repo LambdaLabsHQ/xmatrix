@@ -1,6 +1,7 @@
 import { startupNoticePlan } from "@xmatrix/core-mbt";
 import { HARNESS_SESSION_IN_USE, HARNESS_SIGNED_OUT_NOTICE_KIND, harnessSignedOutSentence, publicMachineStartupFailure, sha256Hex,
   type HarnessSignedOut, type RepositoryBaseline } from "@xmatrix/protocol";
+import { recordRepeatedAgentProblem } from "./agent-problem-notice";
 import { appendChannelMessage } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
 import { humanizeMachineRunFailureDetail, machineStopFailureCode } from "./machine-run-failure";
@@ -78,6 +79,8 @@ export async function publishMachineRunFailureNotice(env: Env, input: MachineRun
     hasSourceMessage: Boolean(input.sourceMessageId),
     isHeldSession: code === HARNESS_SESSION_IN_USE,
   });
+  if (plan.postChannelMessage && code !== HARNESS_SESSION_IN_USE &&
+      await recordRepeatedAgentProblem(env, { ownerUserId: input.ownerUserId, command })) return;
   await deliverMachineNotice(env, command, input, "startup-failure",
     plan.dedupeScope === "instance" ? command.messageId : undefined, code);
 }
@@ -106,6 +109,7 @@ export async function signedOutStartNoticeCommand(input: Omit<MachineRunFailureN
 export async function publishSignedOutStartNotice(env: Env,
   input: Parameters<typeof signedOutStartNoticeCommand>[0]): Promise<void> {
   const command = await signedOutStartNoticeCommand(input);
+  if (await recordRepeatedAgentProblem(env, { ownerUserId: input.ownerUserId, command })) return;
   await appendChannelMessage(env, command.channelId, command);
 }
 

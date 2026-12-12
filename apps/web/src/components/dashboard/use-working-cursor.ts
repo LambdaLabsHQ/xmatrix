@@ -436,7 +436,11 @@ export function useWorkingCursorViewportPartition(
       }
     };
 
-    measure();
+    if (typeof requestAnimationFrame === "function") {
+      enqueueRaf();
+    } else {
+      measure();
+    }
     scrollRoot.addEventListener("scroll", schedule, { passive: true });
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(enqueueRaf) : null;
     observer?.observe(scrollRoot);

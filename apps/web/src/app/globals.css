@@ -435,11 +435,9 @@
     scrollbar-color: oklch(0.4 0 0 / 0.4) transparent;
   }
 
-  /* Named once where the selection's style inherits (highlight-inheritance-mode.ts):
-     matching every element costs each one a second style. Elsewhere on every
-     element but avatars, which cannot be selected and have animated dots. */
-  .light[data-highlight-inherit] .xmatrix-app::selection,
-  .light:not([data-highlight-inherit]) .xmatrix-app :not(:where(.identity-avatar, .identity-avatar *))::selection {
+  /* Named once where the selection's style inherits (highlight-inheritance-mode.ts);
+     legacy engines without highlight inheritance receive the fallback sheet dynamically. */
+  .light[data-highlight-inherit] .xmatrix-app::selection {
     background: var(--local-human-selection-bg, oklch(0.3 0 0 / 0.18));
   }
 
@@ -854,6 +852,10 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
     overflow: hidden;
   }
 
+  .xmatrix-app :is(.app-rail, .app-sidebar) {
+    contain: layout style paint;
+  }
+
   /* Search lives on the rail, so the reading pane has no top bar. */
   .xmatrix-app.xmatrix-app-shell .app-main > .app-topbar {
     display: none !important;
@@ -1223,17 +1225,15 @@ html[data-app-theme] .xmatrix-app .app-search-panel .app-search-panel-input.app-
   border-radius: var(--app-field-shell-radius) !important;
 }
 
-/* Find in page (PageFind): every match washed in the page's wood, the current one in full. */
-html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(page-find),
-html:not([data-highlight-inherit]) ::highlight(page-find) {
+/* Find in page (PageFind): every match washed in the page's wood, the current one in full.
+   Legacy fallback for engines without highlight inheritance is injected by highlight-inheritance-mode.ts. */
+html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(page-find) {
   background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 45%, transparent);
 }
-html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(page-find-current),
-html:not([data-highlight-inherit]) ::highlight(page-find-current) {
+html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(page-find-current) {
   background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 100%, var(--foreground) 12%);
 }
-html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(flow-cross-select),
-html:not([data-highlight-inherit]) ::highlight(flow-cross-select) {
+html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(flow-cross-select) {
   background-color: color-mix(in oklch, var(--accent, oklch(0.62 0.16 250)) 26%, transparent);
 }
 
@@ -1353,20 +1353,11 @@ html:not([data-highlight-inherit]) ::highlight(flow-cross-select) {
   border-left: 0;
 }
 
-.xmatrix-app .app-channel-row {
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
-}
-
 .xmatrix-app .app-channel-row,
-.xmatrix-app .app-channel-row:hover,
 .xmatrix-app .app-channel-row:focus,
 .xmatrix-app .app-channel-row:focus-visible,
 .xmatrix-app .app-channel-row:active,
-.xmatrix-app .app-channel-row.app-channel-row-active,
-.xmatrix-app .app-sidebar .app-channel-row.app-liquid-glass-surface.app-liquid-glass-fill:hover,
-.xmatrix-app .app-sidebar .app-channel-row.app-liquid-glass-surface.app-liquid-glass-fill:active {
+.xmatrix-app .app-channel-row.app-channel-row-active {
   transform: none !important;
 }
 
@@ -1478,28 +1469,21 @@ html[data-app-theme] .xmatrix-app .app-paper-inline-field.app-paper-inline-field
    ============================================================ */
 
 /* 1) chromatic sweep — the language is monochrome + one champagne accent.
-   Any leftover emerald/sky/amber/orange utility goes neutral. */
-.xmatrix-app [class*="text-emerald-"],
-.xmatrix-app [class*="text-sky-"] {
+   Match exact utility classes so Blink uses O(1) class hash buckets instead of
+   O(N) substring attribute scans (`[class*=...]`) on every style recalc. */
+.xmatrix-app :is(.text-emerald-500, .text-emerald-600, .text-emerald-700, .text-sky-500, .text-sky-600, .text-sky-700) {
   color: var(--accent) !important;
 }
 
-.xmatrix-app [class*="text-amber-"],
-.xmatrix-app [class*="text-orange-"] {
+.xmatrix-app :is(.text-amber-500, .text-amber-600, .text-amber-700, .text-orange-500, .text-orange-600, .text-orange-700) {
   color: var(--muted-foreground) !important;
 }
 
-.xmatrix-app [class*="border-emerald-"],
-.xmatrix-app [class*="border-sky-"],
-.xmatrix-app [class*="border-amber-"],
-.xmatrix-app [class*="border-orange-"] {
+.xmatrix-app :is(.border-emerald-500, .border-sky-500, .border-amber-500, .border-orange-500) {
   border-color: transparent !important;
 }
 
-html[data-app-theme="wood"] .xmatrix-app [class*="bg-emerald-"],
-html[data-app-theme="wood"] .xmatrix-app [class*="bg-sky-"],
-html[data-app-theme="wood"] .xmatrix-app [class*="bg-amber-"],
-html[data-app-theme="wood"] .xmatrix-app [class*="bg-orange-"] {
+html[data-app-theme="wood"] .xmatrix-app :is(.bg-emerald-500, .bg-sky-500, .bg-amber-500, .bg-orange-500) {
   background-color: oklch(0 0 0 / 0.06) !important;
 }
 
@@ -1719,10 +1703,18 @@ html[data-app-theme] .xmatrix-app .app-mobile-channel-details-surface .app-mater
 }
 
 .xmatrix-app .app-message-surface :is(
-  [class*="text-emerald-"],
-  [class*="text-sky-"],
-  [class*="text-amber-"],
-  [class*="text-orange-"]
+  .text-emerald-500,
+  .text-emerald-600,
+  .text-emerald-700,
+  .text-sky-500,
+  .text-sky-600,
+  .text-sky-700,
+  .text-amber-500,
+  .text-amber-600,
+  .text-amber-700,
+  .text-orange-500,
+  .text-orange-600,
+  .text-orange-700
 ) {
   color: oklch(0.06 0 0) !important;
 }
@@ -2176,7 +2168,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(
   mask: none !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar :is(.app-channel-row:hover, .app-channel-row.app-channel-row-active, .app-channel-row:focus-within, .app-sidebar-glass-item:not(.app-sidebar-shortcut))::after {
+html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar :is(.app-channel-row, .app-sidebar-glass-item:not(.app-sidebar-shortcut))::after {
   content: none !important;
   display: none !important;
 }
@@ -2265,21 +2257,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover
     0 12px 32px -8px oklch(0 0 0 / 0.28) !important;
 }
 
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row > *,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:hover > *,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:focus > *,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:focus-visible > *,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:focus-within > *,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row.app-channel-row-active > * {
+.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row > * {
   position: relative !important;
   z-index: 1 !important;
 }
 
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:hover,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:focus,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:focus-visible,
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row:focus-within {
+.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
@@ -2287,13 +2270,13 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover
 /* Presence status dots are semantic, not material chrome. Keep them after all
    material/glass overrides so free (green) and working (yellow) remain vivid
    everywhere. */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.identity-avatar-status, .app-presence-status-dot)[class*="bg-emerald-"] {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.identity-avatar-status, .app-presence-status-dot).bg-emerald-500 {
   background: oklch(0.696 0.17 162.48) !important;
   background-color: oklch(0.696 0.17 162.48) !important;
   color: oklch(0.696 0.17 162.48) !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.identity-avatar-status, .app-presence-status-dot)[class*="bg-amber-"] {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.identity-avatar-status, .app-presence-status-dot).bg-amber-500 {
   background: oklch(0.769 0.188 70.08) !important;
   background-color: oklch(0.769 0.188 70.08) !important;
   color: oklch(0.769 0.188 70.08) !important;
@@ -3745,10 +3728,13 @@ html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row 
   padding-bottom: var(--app-row-py, 7px) !important;
   border: 0 !important;
   border-radius: 0 !important;
+  --app-liquid-fill-tint: transparent !important;
+  --app-glass-caustics: transparent !important;
+  --app-glass-edge: none !important;
+  --app-liquid-backdrop-filter: none !important;
   background: transparent !important;
   box-shadow: none !important;
   filter: none !important;
-  transition: background-color 120ms ease;
 }
 
 html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row::before,
@@ -3759,25 +3745,18 @@ html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row:
 html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row:is(:active, .app-channel-row-active,
   .app-page-row-selected, .app-tool-list-row-selected, .app-list-create-active) {
   --app-liquid-surface-bg: var(--app-panel-row-active) !important;
-  --app-liquid-fill-tint: transparent !important;
-  --app-glass-caustics: transparent !important;
-  --app-glass-edge: none !important;
-  --app-liquid-backdrop-filter: none !important;
   background: var(--app-panel-row-active) !important;
   box-shadow: none !important;
 }
 
 /* A touch screen keeps :hover on the last row tapped, which would leave it lit
-   after Back; only a pointer that hovers lights a row it is over. */
+   after Back; only a pointer that hovers lights a row it is over. Keep hover
+   to a single non-inherited background property with zero transition lag so
+   moving across a dense Flow/Memory list never cascades custom-property style
+   recalcs to row descendants or runs concurrent main-thread fades. */
 @media (hover: hover) {
   html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row:hover {
-    --app-liquid-surface-bg: var(--app-panel-paper) !important;
-    --app-liquid-fill-tint: transparent !important;
-    --app-glass-caustics: transparent !important;
-    --app-glass-edge: none !important;
-    --app-liquid-backdrop-filter: none !important;
     background: var(--app-panel-paper) !important;
-    box-shadow: none !important;
   }
 }
 
@@ -3874,8 +3853,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-page-overview-row
   letter-spacing: -0.02em;
 }
 
-/* A conversation row stacks its two lines. */
+/* A conversation row stacks its two lines and paints strictly inside its box. */
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-channel-row.app-channel-chat-row {
+  contain: layout style paint;
   flex-direction: column;
   align-items: stretch;
   gap: 0;
