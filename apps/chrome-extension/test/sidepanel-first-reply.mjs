@@ -16,7 +16,7 @@ const web = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium, expect } = web("@playwright/test");
 const { WebSocketServer } = web("ws");
 
-test("the first Agent reply appears below the focused question in the Chrome side panel", async (t) => {
+test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
   const user = { id: "reader", name: "Reader", email: "reader@example.test" };
   const space = { id: "test-space", name: "Test", ownerId: user.id, members: [{ userId: user.id, role: "owner" }] };
   const session = { token: "local-test", refreshToken: "local-test", user };
@@ -51,6 +51,8 @@ test("the first Agent reply appears below the focused question in the Chrome sid
   const question = "Can you read this page?";
   let channel;
   let first;
+  const posts = [];
+  const replies = [];
   await context.route(hubUrl + "/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url()).pathname;
@@ -66,13 +68,19 @@ test("the first Agent reply appears below the focused question in the Chrome sid
       json = { channel };
     }
     if (channel && url === `/api/channels/${channel.id}/messages` && req.method() === "POST") {
-      first = { ...req.postDataJSON(), messageId: "first", channelId: channel.id, sequence: 1, entityVersion: 1,
+      const sent = { ...req.postDataJSON(), messageId: first ? "follow-up" : "first", channelId: channel.id,
+        sequence: first ? 4 : 1, entityVersion: 1,
         from: { kind: "user", userId: user.id, label: user.name, email: user.email }, sentAt: now };
-      json = { message: first };
+      posts.push(sent.body);
+      first ??= sent;
+      json = { message: sent };
     }
     if (channel && url === "/api/channels/resolve") json = { channels: [channel] };
-    if (first && url.endsWith("/history")) json = { messages: [first], hasMore: false };
-    if (first && url.endsWith("/messages/first")) json = { message: first };
+    if (first && url.endsWith("/history")) json = { messages: [first, ...replies], hasMore: false };
+    if (first && url.endsWith("/messages/first")) {
+      if (req.method() === "PATCH") first = { ...first, body: req.postDataJSON().body, entityVersion: first.entityVersion + 1 };
+      json = { message: first };
+    }
     return route.fulfill({ json });
   });
   await worker.evaluate(({ session, space }) => chrome.storage.local.set({
@@ -96,7 +104,11 @@ test("the first Agent reply appears below the focused question in the Chrome sid
     from: { kind: "agent", userId: "agent", instanceId: "agent:1", label: "codex", email: "codex@agent.test" },
     afterMessageId: first.messageId, body: "Yes, I can read this page.", sentAt: new Date().toISOString(),
   };
-  for (const client of clients) client.send(JSON.stringify({ type: "channel_message_received", message }));
+  function receive(reply) {
+    replies.push(reply);
+    for (const client of clients) client.send(JSON.stringify({ type: "channel_message_received", message: reply }));
+  }
+  receive(message);
   const reply = app.getByText(message.body, { exact: true });
   await expect(reply).toBeVisible();
   await expect(reply).toBeInViewport();
@@ -104,4 +116,37 @@ test("the first Agent reply appears below the focused question in the Chrome sid
   assert.ok((await reply.boundingBox()).y > (await original.boundingBox()).y);
   await panel.keyboard.type(" More");
   assert.match(await original.innerText(), /More/u);
+
+  // The saved question still owns the original editor above the replies.
+  // A click on the paper below a long reply must not re-focus that editor.
+  const lastLine = "End of the article.";
+  const article = {
+    ...message, messageId: "article", sequence: 3, afterMessageId: message.messageId,
+    body: [...Array.from({ length: 36 }, (_, i) => `Article paragraph ${i + 1}.`), lastLine].join("\n\n"),
+  };
+  receive(article);
+  const timeline = app.locator(".app-message-timeline");
+  const end = app.getByText(lastLine, { exact: true });
+  await expect(end).toBeVisible();
+  await timeline.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(end).toBeInViewport();
+  assert.ok(await original.evaluate((node) => document.activeElement === node && node.getBoundingClientRect().bottom < 0));
+  const line = await end.boundingBox();
+  await panel.mouse.click(line.x + 30, line.y + line.height + 30);
+  const followUp = app.locator('[data-live-block-editor="insert"]');
+  await expect(followUp).toBeFocused();
+  await expect(followUp).toBeInViewport();
+  await expect(end).toBeInViewport();
+  assert.ok((await followUp.boundingBox()).y > (await end.boundingBox()).y);
+  const cursor = app.locator('[data-testid="document-tail-slot"] [data-local-human-cursor="true"]');
+  const flag = cursor.locator("[data-local-human-cursor-flag]");
+  await expect(cursor.locator("[data-local-human-cursor-bar]")).toBeVisible();
+  // With an empty line the name flag would sit above the placeholder,
+  // covering the very last line of the reply.
+  await expect(flag).toBeHidden();
+  await panel.keyboard.type("A separate question");
+  await expect(flag).toBeVisible();
+  await expect.poll(() => posts).toEqual([question, "A separate question"]);
+  await expect.poll(() => first.body).toMatch(/More$/u);
+  await expect(end).toBeInViewport();
 });
