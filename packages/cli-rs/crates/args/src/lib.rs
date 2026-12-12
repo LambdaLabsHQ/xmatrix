@@ -1554,6 +1554,30 @@ pub enum ChannelCommand {
     },
 }
 
+/// Shared CLI delivery options for initiating AI crystallization across Flow comments,
+/// Page comments, and linked Page discussions.
+#[derive(Debug, Clone, clap::Args)]
+pub struct CrystallizeDeliveryArgs {
+    /// Target resolver (`@agent:instance`, `@auto`, or `self` on inline comments)
+    #[arg(long)]
+    pub to: Option<String>,
+    /// Optional guidance or focus note attached to the crystallization request
+    #[arg(long = "message", short = 'm')]
+    pub note: Option<String>,
+    /// Summon a new Agent instance if needed (automatically enabled for `@auto` / unaddressed harness)
+    #[arg(long)]
+    pub launch: bool,
+    /// Mark the crystallization trigger as waiting for a response
+    #[arg(long)]
+    pub wait: bool,
+    /// Execution reference ID if this action finishes the turn
+    #[arg(long = "final-for")]
+    pub final_for: Option<String>,
+    /// Print raw JSON response
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Subcommand)]
 pub enum ChannelInlineCommentCommand {
     /// Anchor a new inline comment on a quoted passage of a block
@@ -1628,6 +1652,15 @@ pub enum ChannelInlineCommentCommand {
         /// Print raw JSON response
         #[arg(long)]
         json: bool,
+    },
+    /// Initiate AI crystallization on an open inline comment (sets `status: resolving` and triggers resolver)
+    Crystallize {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 
@@ -2144,10 +2177,20 @@ pub enum PageCommand {
         #[command(subcommand)]
         command: PageMigrationCommand,
     },
-    /// List, add, reply to, or resolve passage-anchored inline comments on a Memory Page
+    /// List, add, reply to, crystallize, or resolve passage-anchored inline comments on a Memory Page
     Comment {
         #[command(subcommand)]
         command: PageCommentCommand,
+    },
+    /// Initiate AI crystallization for an open linked Page discussion (`linkId`)
+    Crystallize {
+        /// Page discussion link ID
+        link_id: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 
@@ -2224,6 +2267,21 @@ pub enum PageCommentCommand {
         /// Print raw JSON response
         #[arg(long)]
         json: bool,
+    },
+    /// Initiate AI crystallization on an open inline comment on a Page
+    Crystallize {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Target Channel ID to dispatch the crystallization request into (optional)
+        #[arg(long)]
+        channel: Option<String>,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        #[command(flatten)]
+        delivery: CrystallizeDeliveryArgs,
     },
 }
 
