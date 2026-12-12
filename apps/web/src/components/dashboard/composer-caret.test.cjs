@@ -5,6 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   EMPTY_COMPOSER_PASTE_SENTINEL,
   captureDismissedCompletion,
+  capturePassiveSummonDismissal,
   composerCompletionHandlesKeyDown,
   isCompletionDismissed,
   scheduleTextareaSelection,
@@ -161,5 +162,45 @@ test("scoped completion dismissal stays closed while typing prose after a summon
   assert.equal(
     isCompletionDismissed(mentionDismissed, { slashStart: null, referenceStart: null, mentionStart: 8, summonContinuation: null }),
     false,
+  );
+});
+
+test("passive IME summon dismissal hides only the trailing-space list and never blocks subsequent value completion", () => {
+  const trailingSpaceCtx = {
+    slashStart: null,
+    referenceStart: null,
+    mentionStart: null,
+    summonContinuation: { start: 0, text: "@antigravity repo:owner/xmatrix" },
+    passiveSummonContinuation: true,
+  };
+  const passiveDismissed = capturePassiveSummonDismissal(trailingSpaceCtx);
+  assert.deepEqual(passiveDismissed, {
+    kind: "summon-passive",
+    start: 0,
+    text: "@antigravity repo:owner/xmatrix",
+  });
+
+  // Still hidden while on the trailing space with no value typed.
+  assert.equal(isCompletionDismissed(passiveDismissed, trailingSpaceCtx), true);
+
+  // Once IME commits a value word (e.g. `Lap`, `high`, `高`), `passiveSummonContinuation` is false so value completion opens.
+  assert.equal(
+    isCompletionDismissed(passiveDismissed, {
+      ...trailingSpaceCtx,
+      mentionStart: 32,
+      passiveSummonContinuation: false,
+    }),
+    false,
+  );
+
+  // Explicit Escape/Space dismissal still suppresses value/prose words on that same summon.
+  const explicitDismissed = captureDismissedCompletion(trailingSpaceCtx);
+  assert.equal(
+    isCompletionDismissed(explicitDismissed, {
+      ...trailingSpaceCtx,
+      mentionStart: 32,
+      passiveSummonContinuation: false,
+    }),
+    true,
   );
 });

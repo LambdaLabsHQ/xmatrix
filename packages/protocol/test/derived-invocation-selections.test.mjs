@@ -71,3 +71,20 @@ test("a summon that opens with a condition is an auto selection carrying every c
   assert.deepEqual(options.tags, { machine: "Laptop", repo: "owner/repo" });
   assert.equal(body.slice(0, options.end), "@machine:Laptop repo:owner/repo");
 });
+
+test("a condition-first summon with a quoted value containing spaces derives an auto selection", async () => {
+  const { selectionLaunchConditions } = await import("../dist/index.js");
+  for (const [body, expectedHead, expectedTags, expectedFull] of [
+    ['@machine:"My Mac" repo:owner/repo fix the build', '@machine:"My Mac"', { machine: "My Mac", repo: "owner/repo" }, '@machine:"My Mac" repo:owner/repo'],
+    ['@machine:"Mac Builder Shanghai" fix', '@machine:"Mac Builder Shanghai"', { machine: "Mac Builder Shanghai" }, '@machine:"Mac Builder Shanghai"'],
+    ['@model:"Gemini 4 Neon (High)" effort:high check', '@model:"Gemini 4 Neon (High)"', { model: "Gemini 4 Neon (High)", effort: "high" }, '@model:"Gemini 4 Neon (High)" effort:high'],
+    ['@pwd:"/Users/me/my work" review', '@pwd:"/Users/me/my work"', { pwd: "/Users/me/my work" }, '@pwd:"/Users/me/my work"'],
+    ['@goal:"fix the regression" run tests', '@goal:"fix the regression"', { goal: "fix the regression" }, '@goal:"fix the regression"'],
+  ]) {
+    const derived = deriveHarnessInvocationSelections(await source(body));
+    assert.deepEqual(derived.selections.map(item => [item.text, item.target]), [[expectedHead, { kind: "auto" }]], body);
+    const options = selectionLaunchConditions(body, derived.selections[0]);
+    assert.deepEqual(options.tags, expectedTags, body);
+    assert.equal(body.slice(0, options.end), expectedFull, body);
+  }
+});

@@ -33,6 +33,7 @@ import {
 } from "@xmatrix/protocol";
 import {
   captureDismissedCompletion,
+  capturePassiveSummonDismissal,
   composerCompletionHandlesKeyDown,
   isCompletionDismissed,
   scheduleTextareaSelection,
@@ -460,9 +461,13 @@ export function useComposerCompletion({
       referenceCompletion.active?.query ?? "") };
   }, [referenceCompletion, onInvocationSelect, registrationCatalog.data]);
   // Derive suggestions from the summon adjacent to the caret, never the first one.
+  // A fresh `@` (`typingSummon`) always starts a new summon rather than continuing an earlier one.
+  const typingSummon = !fieldCompletion && Boolean(registrationMentionCompletion.active);
   const launchActive = fieldCompletion ?? registrationMentionCompletion.active;
-  const bodySummon = launchActive
-    ? summonAtCompletion(draft.slice(0, launchActive.start), launchActive.start) : boundarySummon;
+  const bodySummon = typingSummon
+    ? undefined
+    : launchActive
+      ? summonAtCompletion(draft.slice(0, launchActive.start), launchActive.start) : boundarySummon;
   const mentionCompletion = useMemo(() => {
     if (!fieldCompletion && registrationMentionCompletion.stage !== "target" ||
         !launchActive && !continuingLaunch) return registrationMentionCompletion;
@@ -487,7 +492,6 @@ export function useComposerCompletion({
       : rawChoices;
     // auto starts a summon; it is not a condition on one. After a summon it is
     // offered only to an `@` typed there, which begins the next summon.
-    const typingSummon = !fieldCompletion && Boolean(registrationMentionCompletion.active);
     const choices = [...(fieldCompletion ? launchFieldCandidates : filterLaunchCandidates)((bodySummon ? allChoices.filter(item =>
       item.id !== "launch:auto" || typingSummon) : summonStartCandidates(allChoices)).filter(item =>
       bodySummon || !item.launchTags?.harness ||
@@ -504,7 +508,7 @@ export function useComposerCompletion({
       active: launchActive ?? { start: cursor, end: cursor, tokenEnd: cursor, query: "" },
       candidates: [...choices, ...(continuingLaunch || fieldCompletion ? [] : references)] };
   }, [bodySummon, draft, launchTargets, registrationCatalog.data, registrationMentionCompletion,
-    continuingLaunch, cursor, fieldCompletion, launchActive, profileCopy.auto]);
+    continuingLaunch, cursor, fieldCompletion, launchActive, profileCopy.auto, typingSummon]);
   const mentionDynamicValueLoaded = mentionDynamicQuery.isSuccess;
   const mentionDynamicLoadState: MentionDynamicLoadState | undefined = mentionDynamicQuery.isError
     ? {
@@ -538,7 +542,6 @@ export function useComposerCompletion({
     [activeMention, cursor, draft, enabled, slashActive],
   );
   const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
-  const typingSummon = !fieldCompletion && Boolean(registrationMentionCompletion.active);
   const dismissalContext = useMemo(
     () => ({
       slashStart: slashCompletion.active?.start ?? null,
@@ -548,6 +551,7 @@ export function useComposerCompletion({
         bodySummon && !typingSummon && (continuingLaunch || Boolean(fieldCompletion))
           ? { start: bodySummon.start, text: bodySummon.text }
           : null,
+      passiveSummonContinuation: Boolean(bodySummon && !typingSummon && continuingLaunch && !fieldCompletion),
     }),
     [
       activeMention?.start,
@@ -900,7 +904,9 @@ export function useComposerCompletion({
 
   function dismissLaunchContinuation() {
     if (!continuingLaunch) return;
-    dismissCompletion();
+    setAfterLaunchPick(null);
+    const captured = capturePassiveSummonDismissal(dismissalContext);
+    if (captured) setDismissedCompletion(captured);
   }
 
   function reopenCompletion() {
