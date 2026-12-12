@@ -4,7 +4,7 @@
  * channel's update feed, and loads and trusts only its channel's Web.
  */
 
-const DESKTOP_RELEASE_FEEDS = "https://xmatrix.sh/api/desktop/releases";
+const DESKTOP_RELEASE_FEEDS = "https://xmatrix.page/api/desktop/releases";
 // Each channel's Web: a build opens the first origin and trusts all of them.
 // Both .sh and .page origins are trusted on each channel so the App origin
 // migration from xmatrix.sh to xmatrix.page completes without locking out
