@@ -189,9 +189,12 @@ export function routeEntityTokenFromKey(key: string, prefix: "s" | "c"): string 
   return match ? `${prefix}${match[1]}` : null;
 }
 
+const HEX_ONLY_RE = /^[0-9a-f]+$/u;
+
 export function entityToken(id: string, prefix: "s" | "c"): string {
   const compact = id.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
   if (!compact) return `${prefix}unknown`;
+  if (!HEX_ONLY_RE.test(compact)) return `${prefix}${compact.slice(0, 10)}`;
 
   try {
     return `${prefix}${BigInt(`0x${compact}`).toString(36).slice(0, 10)}`;

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare } from "lucide-react";
@@ -233,7 +233,7 @@ interface PageRowCallbacks {
   linkedPageIds?: ReadonlySet<string>;
 }
 
-function PageListItem({
+const PageListItem = memo(function PageListItem({
   page,
   activity,
   depth = 0,
@@ -420,7 +420,7 @@ function PageListItem({
       {children}
     </li>
   );
-}
+});
 
 function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: PageRowCallbacks & {
   page: PageSummary;
@@ -679,7 +679,18 @@ export function PageTreePanel({
   const parentTitleById = useMemo(() => pageParentTitleMap(tree.data ?? []), [tree.data]);
   const duplicateTitles = useMemo(() => duplicatePageTitleSet(tree.data ?? []), [tree.data]);
 
-  const prefetch = useCallback((pageId: string) => {
+  const HOVER_PREFETCH_DWELL_MS = 120;
+  const hoverPrefetchTimerRef = useRef<{ readonly pageId: string; readonly timer: ReturnType<typeof setTimeout> } | null>(null);
+  const clearHoverPrefetchTimer = useCallback(() => {
+    const pending = hoverPrefetchTimerRef.current;
+    if (pending) {
+      clearTimeout(pending.timer);
+      hoverPrefetchTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => clearHoverPrefetchTimer, [clearHoverPrefetchTimer]);
+
+  const prefetchNow = useCallback((pageId: string) => {
     preloadPageChunks();
     if (!spaceId || isVirtualPageId(pageId)) return;
     documentSessionPool?.prewarmDocument(pageId);
@@ -707,15 +718,30 @@ export function PageTreePanel({
     }
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
 
+  const prefetch = useCallback((pageId: string) => {
+    clearHoverPrefetchTimer();
+    hoverPrefetchTimerRef.current = {
+      pageId,
+      timer: setTimeout(() => {
+        hoverPrefetchTimerRef.current = null;
+        prefetchNow(pageId);
+      }, HOVER_PREFETCH_DWELL_MS),
+    };
+  }, [clearHoverPrefetchTimer, prefetchNow]);
+
   const prewarmImmediate = useCallback((pageId: string) => {
+    clearHoverPrefetchTimer();
     if (!spaceId || isVirtualPageId(pageId)) return;
     documentSessionPool?.prewarmDocument(pageId, { immediate: true });
-    prefetch(pageId);
-  }, [documentSessionPool, prefetch, spaceId]);
+    prefetchNow(pageId);
+  }, [clearHoverPrefetchTimer, documentSessionPool, prefetchNow, spaceId]);
 
   const cancelHoverPrewarm = useCallback((pageId: string) => {
+    if (hoverPrefetchTimerRef.current?.pageId === pageId) {
+      clearHoverPrefetchTimer();
+    }
     documentSessionPool?.cancelPrewarm(pageId);
-  }, [documentSessionPool]);
+  }, [clearHoverPrefetchTimer, documentSessionPool]);
 
   const prefetchLimit = layout === "phone" ? PHONE_PREFETCHED_PAGES : PREFETCHED_PAGES;
   const baselinePrefetchLimit = layout === "phone" ? PHONE_RECENT_BASELINE_PREFETCH_LIMIT : RECENT_BASELINE_PREFETCH_LIMIT;

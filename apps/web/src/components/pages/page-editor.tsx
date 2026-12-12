@@ -1081,7 +1081,11 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       blocksChange.current?.(blocks);
     };
 
-    const editor = new EditorView(host.current, {
+    const hostEl = host.current;
+    let mountedEditorDom: HTMLElement | null = null;
+    const editor = new EditorView((dom) => {
+      mountedEditorDom = dom;
+    }, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
         fragment: session.fragment, awareness: session.awareness, session, handleKeyDown,
         onChanges: (changes) => sessionChanges.current?.(changes),
@@ -1198,6 +1202,9 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         },
       },
     });
+    if (mountedEditorDom) {
+      hostEl.appendChild(mountedEditorDom);
+    }
     editorRef = editor;
     view.current = editor;
     lastAppliedEditableRef.current = editable.current;
@@ -1244,6 +1251,9 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       cancelAnimationFrame(measureFrame.current);
       measureFrame.current = 0;
       editor.destroy();
+      if (editor.dom.parentNode === hostEl) {
+        hostEl.removeChild(editor.dom);
+      }
       editorRef = null;
       pageFieldRef.current = null;
       view.current = null;

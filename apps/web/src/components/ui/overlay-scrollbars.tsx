@@ -91,10 +91,15 @@ export function OverlayScrollbars() {
     const active = new Map<Element, Scroller>();
     let frame = 0;
 
+    const syncLayerVisibility = () => {
+      layer.classList.toggle("hidden", active.size === 0);
+    };
+
     const release = (scroller: Scroller) => {
       window.clearTimeout(scroller.hideTimer);
       for (const thumb of Object.values(scroller.thumbs)) thumb?.remove();
       active.delete(scroller.element);
+      syncLayerVisibility();
     };
 
     const scheduleHide = (scroller: Scroller) => {
@@ -221,6 +226,7 @@ export function OverlayScrollbars() {
         scroller.thumbs[axis] = thumb;
       }
       active.set(element, scroller);
+      syncLayerVisibility();
       return scroller;
     };
 
@@ -245,5 +251,5 @@ export function OverlayScrollbars() {
     };
   }, []);
 
-  return <div ref={layerRef} className="overlay-scrollbars fixed inset-0 z-[2147483647] overflow-hidden pointer-events-none" aria-hidden="true" />;
+  return <div ref={layerRef} className="overlay-scrollbars fixed inset-0 z-[2147483647] overflow-hidden pointer-events-none hidden" aria-hidden="true" />;
 }

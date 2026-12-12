@@ -395,8 +395,14 @@ export function useLocalHumanCursorController(params: {
       });
     };
 
-    const onSync = () => schedule(false);
-    const onInstantSync = () => schedule(true);
+    const onSync = () => {
+      if (!isVisible && !adapter.isFocused()) return;
+      schedule(false);
+    };
+    const onInstantSync = () => {
+      if (!isVisible && !adapter.isFocused()) return;
+      schedule(true);
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.repeat
@@ -498,7 +504,10 @@ export function useLocalHumanCursorController(params: {
       data-local-human-cursor-placement={initialPlacement}
       data-local-human-cursor-typing={typing ? "true" : undefined}
       data-local-human-cursor-color={color}
-      className="app-local-human-cursor pointer-events-none absolute inset-0 z-20 overflow-visible select-none"
+      className={cn(
+        "app-local-human-cursor pointer-events-none absolute inset-0 z-20 overflow-visible select-none",
+        !visible && "hidden",
+      )}
     >
       <span
         ref={setBarRef}

@@ -814,10 +814,10 @@ export const MessageRow = memo(function MessageRow({
   onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onLiveFocusChange?: (blockId: string, focused: boolean) => void;
-  onMergeBlockWithPrevious?: (currentBody: string) => boolean;
-  onMergeBlockWithNext?: (currentBody: string) => boolean;
+  onMergeBlockWithPrevious?: (message: TimelineItem, currentBody: string) => boolean;
+  onMergeBlockWithNext?: (message: TimelineItem, currentBody: string) => boolean;
   onSelectAllFlowDocument?: () => boolean;
-  onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
+  onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
@@ -2377,11 +2377,15 @@ export const MessageRow = memo(function MessageRow({
                 onRecall(message, meta);
               } : undefined}
               onCancel={cancelEdit}
-              onMergeWithPrevious={onMergeBlockWithPrevious}
-              onMergeWithNext={onMergeBlockWithNext}
+              onMergeWithPrevious={onMergeBlockWithPrevious
+                ? (currentBody) => onMergeBlockWithPrevious(message, currentBody)
+                : undefined}
+              onMergeWithNext={onMergeBlockWithNext
+                ? (currentBody) => onMergeBlockWithNext(message, currentBody)
+                : undefined}
               onSelectAllDocument={onSelectAllFlowDocument}
               onNavigateAdjacent={onNavigateAdjacentBlock
-                ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
+                ? (direction, goalX) => onNavigateAdjacentBlock(message, direction, goalX)
                 : undefined}
             />
           </div>
