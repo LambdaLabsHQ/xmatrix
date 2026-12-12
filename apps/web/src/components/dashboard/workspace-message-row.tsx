@@ -8,7 +8,9 @@ import {
   channelEditStreamSurfaceMode,
 } from "@xmatrix/core-mbt";
 import {
+  createContext,
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -191,7 +193,7 @@ import {
 } from "./channel-block-stream-store";
 import { ChannelBlockStreamContext, useBlockLocalCommit, useBlockStreamEntry } from "./use-channel-live";
 import {
-type InlineRowCursorDescriptor
+type BlockCursorAssignment, type InlineRowCursorDescriptor
 } from "./channel-attention-projection";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
@@ -333,6 +335,299 @@ export const LiveBlockEditorWithCompose = function LiveBlockEditorWithCompose(
   );
 };
 
+// Each provider belongs to a single timeline item. Its value is the existing
+// memoized assignment, so moving an Agent between blocks updates the two
+// prose surfaces without invalidating either row's identity, actions or media.
+export const RowCursorContext = createContext<BlockCursorAssignment | undefined>(undefined);
+
+function attachedFor(assignment: BlockCursorAssignment | undefined) {
+  return assignment
+    ? collectBlockAttachedCursors(assignment.primaryWorkingCursor, assignment.extraActiveCursors, assignment.parkedCursors)
+    : [];
+}
+
+type RowProseInput = {
+  message: TimelineItem;
+  displayBody: string;
+  writing: boolean;
+  recalled: boolean;
+  editing: boolean;
+  hasCardBody: boolean;
+  remoteEditDraft?: ComponentProps<typeof MessageRow>["remoteEditDraft"];
+  stableReadingFocus?: ReadingFocusDescriptor;
+  readingFocusSpan?: { start: number; end: number };
+  onCursorFlagClick?: ComponentProps<typeof MessageRow>["onCursorFlagClick"];
+  streamActive: boolean;
+  advancing: boolean;
+  content: Parameters<typeof prepareRichMessageContent>[0];
+};
+
+type PreparedProse = ReturnType<typeof prepareRichMessageContent>;
+
+function RowProse({ input, prepared, children }: {
+  input: RowProseInput;
+  prepared?: PreparedProse;
+  children: (body: PreparedProse) => ReactNode;
+}) {
+  const local = usePreparedRowProse(prepared ? undefined : input);
+  return children(prepared ?? local!);
+}
+
+function usePreparedRowProse(input: RowProseInput | undefined) {
+  const assignment = input ? use(RowCursorContext) : undefined;
+  const baseline = useRef<{ active: boolean; body: string } | null>(null);
+  const result = useMemo(() => {
+    if (!input) return undefined;
+    return prepareRowProse(input, assignment, baseline.current);
+  }, [input, assignment]);
+  // The next edit needs the last committed idle text, never a speculative
+  // render. Recording it does not change what is on screen.
+  useLayoutEffect(() => {
+    baseline.current = result?.baseline ?? null;
+  }, [result]);
+  return result?.body;
+}
+
+function prepareRowProse(
+  input: RowProseInput,
+  assignment: BlockCursorAssignment | undefined,
+  previous: { active: boolean; body: string } | null,
+) {
+  const { message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
+    stableReadingFocus, readingFocusSpan, onCursorFlagClick, streamActive, advancing } = input;
+  const workingCursor = assignment?.primaryWorkingCursor;
+  const extraActiveCursors = assignment?.extraActiveCursors;
+  const parkedCursors = assignment?.parkedCursors;
+  function resolveActiveCursor(): {
+    readonly actorId: string;
+    readonly color: string;
+    readonly actorKind: "agent" | "user";
+    readonly label: string;
+    readonly statusText?: string;
+    readonly liveInstanceId?: string;
+    readonly face?: FaceOf;
+    readonly caretOffset?: number;
+    readonly selectionStart?: number;
+    readonly selectionEnd?: number;
+  } | undefined {
+    if (recalled || editing || hasCardBody) return undefined;
+    if (remoteEditDraft) {
+      const d = remoteEditDraft.draft;
+      const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
+      return {
+        actorId: d.actor.id,
+        color: remoteEditDraft.color,
+        actorKind: "user",
+        label: remoteEditDraft.label,
+        statusText: "正在改",
+        face: remoteEditDraft.face,
+        caretOffset: d.caretOffset,
+        ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
+      };
+    }
+    if (workingCursor?.showCaret) {
+      const clampedChar = typeof workingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
+        : undefined;
+      return {
+        actorId: workingCursor.actorId,
+        color: workingCursor.color,
+        actorKind: workingCursor.actorKind,
+        label: workingCursor.label,
+        statusText: workingCursor.verbText,
+        liveInstanceId: workingCursor.liveInstanceId,
+        face: workingCursor.face,
+        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
+        ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
+          ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
+          : {}),
+      };
+    }
+    if (writing && message.senderKind !== "agent") {
+      const actorId = message.senderId ?? message.author;
+      return {
+        actorId,
+        color: resolveWorkingCursorColor({
+          kind: "user",
+          id: actorId,
+          name: message.author,
+        }),
+        actorKind: "user",
+        label: message.author,
+        statusText: "正在写",
+        face: message.face,
+      };
+    }
+    return undefined;
+  }
+  const activeInlineCursor = resolveActiveCursor();
+  const idleBody = writing ? "" : displayBody;
+  const baseline = activeInlineCursor
+    ? { active: true, body: writing && !previous?.active ? "" : previous?.body ?? idleBody }
+    : { active: false, body: idleBody };
+  const activeEditRange = activeInlineCursor && !writing
+    ? collaborativeInkRange(baseline.body, displayBody)
+    : undefined;
+
+  function resolveCollaborativeCursor(): RichMessageCollaborativeCursor | undefined {
+    if (recalled || editing || hasCardBody) return undefined;
+    const cursorBlockId = message.messageId ?? message.id;
+    const charOffsetsOf = (cursor: InlineRowCursorDescriptor) => {
+      if (typeof cursor.charOffset !== "number") return {};
+      const clamped = channelDocClampCharSpan(
+        displayBody.length,
+        cursor.charOffset,
+        cursor.charEnd ?? cursor.charOffset,
+      );
+      return { editStartOffset: clamped.start, editEndOffset: clamped.end };
+    };
+    const selectionOffsetsOf = (cursor: InlineRowCursorDescriptor) =>
+      typeof cursor.selectionStart === "number" && typeof cursor.selectionEnd === "number"
+        ? { selectionStart: cursor.selectionStart, selectionEnd: cursor.selectionEnd }
+        : {};
+    const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
+      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
+      blockId: cursorBlockId,
+      color: cursor.color,
+      actorKind: cursor.actorKind,
+      label: cursor.label,
+      statusText: cursor.verbText,
+      face: cursor.face,
+      liveInstanceId: cursor.liveInstanceId,
+      live: true,
+      ...charOffsetsOf(cursor),
+      ...selectionOffsetsOf(cursor),
+      onFlagClick: onCursorFlagClick
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
+        : undefined,
+    });
+    const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
+      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
+      blockId: cursorBlockId,
+      color: cursor.color,
+      actorKind: cursor.actorKind,
+      label: cursor.label,
+      ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
+      face: cursor.face,
+      live: false,
+      parked: true,
+      ...charOffsetsOf(cursor),
+      ...selectionOffsetsOf(cursor),
+      onFlagClick: onCursorFlagClick
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
+        : undefined,
+    });
+    const passiveWorkingCursor =
+      workingCursor && !workingCursor.showCaret
+        ? workingCursor
+        : undefined;
+    const collectExtras = (primaryKey: string, includePassive: boolean) => {
+      const seenKeys = new Set<string>([primaryKey]);
+      const extras = [];
+      for (const item of extraActiveCursors ?? []) {
+        const key = `${item.actorKind}:${item.actorId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        extras.push(item.showCaret ? toActiveNode(item) : toParkedNode(item));
+      }
+      if (includePassive && passiveWorkingCursor) {
+        const key = `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          extras.push(toParkedNode(passiveWorkingCursor));
+        }
+      }
+      for (const item of parkedCursors ?? []) {
+        const key = `${item.actorKind}:${item.actorId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        extras.push(toParkedNode(item));
+      }
+      return extras;
+    };
+    if (activeInlineCursor) {
+      const primaryKey = `${activeInlineCursor.actorKind}:${activeInlineCursor.actorId}`;
+      const extras = collectExtras(primaryKey, true);
+      return {
+        actorKey: primaryKey,
+        blockId: cursorBlockId,
+        streaming: writing || streamActive || advancing,
+        color: activeInlineCursor.color,
+        actorKind: activeInlineCursor.actorKind,
+        label: activeInlineCursor.label,
+        statusText: activeInlineCursor.statusText,
+        face: activeInlineCursor.face,
+        liveInstanceId: activeInlineCursor.liveInstanceId,
+        live: true,
+        typing: advancing,
+        ...(typeof activeInlineCursor.caretOffset === "number"
+          ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
+          : activeEditRange && activeEditRange.end < displayBody.length
+            ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
+            : {}),
+        ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
+          ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
+          : {}),
+        ...(writing ? { statusAriaLabel: "Writing" } : {}),
+        onFlagClick: onCursorFlagClick
+          ? (event) =>
+              onCursorFlagClick(
+                {
+                  actorKind: activeInlineCursor.actorKind,
+                  actorId: activeInlineCursor.actorId,
+                  label: activeInlineCursor.label,
+                  statusText: activeInlineCursor.statusText,
+                  face: activeInlineCursor.face,
+                  color: activeInlineCursor.color,
+                },
+                event,
+              )
+          : undefined,
+        ...(extras.length > 0 ? { extraCursors: extras } : {}),
+      };
+    }
+    if (passiveWorkingCursor) {
+      const extras = collectExtras(
+        `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`,
+        false,
+      );
+      const explicitCharAnchor = typeof passiveWorkingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(
+            displayBody.length,
+            passiveWorkingCursor.charOffset,
+            passiveWorkingCursor.charEnd ?? passiveWorkingCursor.charOffset,
+          )
+        : undefined;
+      const readingAnchor = explicitCharAnchor
+        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
+        : stableReadingFocus
+          && readingFocusSpan
+          && stableReadingFocus.actorId === passiveWorkingCursor.actorId
+          ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
+          : {};
+      return {
+        ...toParkedNode(passiveWorkingCursor),
+        ...readingAnchor,
+        ...(extras.length > 0 ? { extraCursors: extras } : {}),
+      };
+    }
+    if (parkedCursors && parkedCursors.length > 0) {
+      const [first, ...rest] = parkedCursors;
+      const firstNode = toParkedNode(first!);
+      return {
+        ...firstNode,
+        ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
+      };
+    }
+    return undefined;
+  }
+
+  return {
+    baseline,
+    body: prepareRichMessageContent({ ...input.content, collaborativeCursor: resolveCollaborativeCursor() }),
+  };
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
@@ -364,8 +659,6 @@ export const MessageRow = memo(function MessageRow({
   onMarkDone,
   attachedWorkRow = false,
   hideAuthorGutter = false,
-  workingCursor,
-  extraActiveCursors,
   collaborativeSelections,
   coEditEditorColor,
   coEditBaselineCache,
@@ -374,7 +667,6 @@ export const MessageRow = memo(function MessageRow({
   renderInlineCommentSlot,
   onStartInlineComment,
   readingFocus,
-  parkedCursors,
   onCursorFlagClick,
   onJumpToMessage,
   onHandleApprovalInSidePanel,
@@ -444,8 +736,6 @@ export const MessageRow = memo(function MessageRow({
   onMarkDone?: (channelId: string) => void;
   attachedWorkRow?: boolean;
   hideAuthorGutter?: boolean;
-  workingCursor?: InlineRowCursorDescriptor;
-  extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
@@ -454,7 +744,6 @@ export const MessageRow = memo(function MessageRow({
   renderInlineCommentSlot?: InlineCommentSlotRenderFn;
   onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
   readingFocus?: ReadingFocusDescriptor;
-  parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
     actor: CursorFlagClickActor,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -1073,10 +1362,6 @@ export const MessageRow = memo(function MessageRow({
   const subtleSupportOffer = canReportFailure && channel ? (
     <SupportHandoffOffer channelId={channel.id} subtle onHandleInSidePanel={handleThisCardInSidePanel} />
   ) : undefined;
-  const attachedCursors = useMemo(
-    () => (recalled ? [] : collectBlockAttachedCursors(workingCursor, extraActiveCursors, parkedCursors)),
-    [recalled, workingCursor, extraActiveCursors, parkedCursors],
-  );
   const handleAttachedCursorClick = useCallback(
     (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => {
       onCursorFlagClick?.(toCursorFlagActor(cursor), event);
@@ -1096,7 +1381,7 @@ export const MessageRow = memo(function MessageRow({
   } else if (crossSpaceRead) {
     baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (nornRequest && channel) {
-    const activeCardCursors: NornCardLiveCursor[] = attachedCursors.map((cursor) => ({
+    const activeCardCursors: NornCardLiveCursor[] = (recalled ? [] : attachedFor(use(RowCursorContext))).map((cursor) => ({
       actorKind: cursor.actorKind,
       actorId: cursor.actorId,
       color: cursor.color,
@@ -1250,6 +1535,10 @@ export const MessageRow = memo(function MessageRow({
     </div>
   ) : baseCardBody;
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
+  // Only cards and the live editor draw cursors outside of the prose surface.
+  const attachedAssignment = !recalled && ((hasCardBody && !(nornRequest && channel)) || liveEditActive)
+    ? use(RowCursorContext) : undefined;
+  const attachedCursors = useMemo(() => attachedFor(attachedAssignment), [attachedAssignment]);
   const canCoEditBlock = Boolean(
     isJoined
     && !inPageMargin
@@ -1388,95 +1677,6 @@ export const MessageRow = memo(function MessageRow({
     <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} onOpenInternalAppLink={onOpenInternalAppLink}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
   ) : undefined, [connectorResults, onOpenInternalAppLink, channel, token]);
-  const activeInlineCursor = useMemo<{
-    readonly actorId: string;
-    readonly color: string;
-    readonly actorKind: "agent" | "user";
-    readonly label: string;
-    readonly statusText?: string;
-    readonly liveInstanceId?: string;
-    readonly face?: FaceOf;
-    readonly caretOffset?: number;
-    readonly selectionStart?: number;
-    readonly selectionEnd?: number;
-  } | undefined>(() => {
-    if (recalled || editing || hasCardBody) return undefined;
-    if (remoteEditDraft) {
-      const d = remoteEditDraft.draft;
-      const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
-      return {
-        actorId: d.actor.id,
-        color: remoteEditDraft.color,
-        actorKind: "user",
-        label: remoteEditDraft.label,
-        statusText: "正在改",
-        face: remoteEditDraft.face,
-        caretOffset: d.caretOffset,
-        ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
-      };
-    }
-    if (workingCursor?.showCaret) {
-      const clampedChar = typeof workingCursor.charOffset === "number"
-        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
-        : undefined;
-      return {
-        actorId: workingCursor.actorId,
-        color: workingCursor.color,
-        actorKind: workingCursor.actorKind,
-        label: workingCursor.label,
-        statusText: workingCursor.verbText,
-        liveInstanceId: workingCursor.liveInstanceId,
-        face: workingCursor.face,
-        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
-        ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
-          ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
-          : {}),
-      };
-    }
-    if (writing && message.senderKind !== "agent") {
-      const actorId = message.senderId ?? message.author;
-      return {
-        actorId,
-        color: resolveWorkingCursorColor({
-          kind: "user",
-          id: actorId,
-          name: message.author,
-        }),
-        actorKind: "user",
-        label: message.author,
-        statusText: "正在写",
-        face: message.face,
-      };
-    }
-    return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
-
-  const [inlineEditBaseline, setInlineEditBaseline] = useState<{
-    readonly active: boolean;
-    readonly baseline: string | undefined;
-    readonly lastIdle: string;
-  }>(() => ({
-    active: Boolean(activeInlineCursor),
-    baseline: activeInlineCursor ? (writing ? "" : displayBody) : undefined,
-    lastIdle: writing ? "" : displayBody,
-  }));
-  const effectiveInlineBaseline = activeInlineCursor
-    ? (inlineEditBaseline.active ? inlineEditBaseline.baseline : (writing ? "" : inlineEditBaseline.lastIdle))
-    : undefined;
-  useLayoutEffect(() => {
-    setInlineEditBaseline((prev) => {
-      if (activeInlineCursor) {
-        if (prev.active) return prev;
-        return { active: true, baseline: writing ? "" : prev.lastIdle, lastIdle: prev.lastIdle };
-      }
-      if (!prev.active && prev.baseline === undefined && prev.lastIdle === displayBody) return prev;
-      return { active: false, baseline: undefined, lastIdle: displayBody };
-    });
-  }, [activeInlineCursor, displayBody, writing]);
-
-  const activeEditRange = activeInlineCursor && !writing
-    ? collaborativeInkRange(effectiveInlineBaseline, displayBody)
-    : undefined;
   const stableReadingFocus = recalled || editing || hasCardBody || writing ? undefined : readingFocus;
   const readingFocusSpan = useMemo(() => {
     if (!stableReadingFocus) return undefined;
@@ -1585,159 +1785,6 @@ export const MessageRow = memo(function MessageRow({
     return out.length > 0 ? out : undefined;
   }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
 
-  const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
-    if (recalled || editing || hasCardBody) return undefined;
-    const cursorBlockId = message.messageId ?? message.id;
-    const charOffsetsOf = (cursor: InlineRowCursorDescriptor) => {
-      if (typeof cursor.charOffset !== "number") return {};
-      const clamped = channelDocClampCharSpan(
-        displayBody.length,
-        cursor.charOffset,
-        cursor.charEnd ?? cursor.charOffset,
-      );
-      return { editStartOffset: clamped.start, editEndOffset: clamped.end };
-    };
-    const selectionOffsetsOf = (cursor: InlineRowCursorDescriptor) =>
-      typeof cursor.selectionStart === "number" && typeof cursor.selectionEnd === "number"
-        ? { selectionStart: cursor.selectionStart, selectionEnd: cursor.selectionEnd }
-        : {};
-    const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
-      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
-      blockId: cursorBlockId,
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      statusText: cursor.verbText,
-      face: cursor.face,
-      liveInstanceId: cursor.liveInstanceId,
-      live: true,
-      ...charOffsetsOf(cursor),
-      ...selectionOffsetsOf(cursor),
-      onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
-        : undefined,
-    });
-    const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
-      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
-      blockId: cursorBlockId,
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
-      face: cursor.face,
-      live: false,
-      parked: true,
-      ...charOffsetsOf(cursor),
-      ...selectionOffsetsOf(cursor),
-      onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
-        : undefined,
-    });
-    const passiveWorkingCursor =
-      workingCursor && !workingCursor.showCaret
-        ? workingCursor
-        : undefined;
-    const collectExtras = (primaryKey: string, includePassive: boolean) => {
-      const seenKeys = new Set<string>([primaryKey]);
-      const extras = [];
-      for (const item of extraActiveCursors ?? []) {
-        const key = `${item.actorKind}:${item.actorId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        extras.push(item.showCaret ? toActiveNode(item) : toParkedNode(item));
-      }
-      if (includePassive && passiveWorkingCursor) {
-        const key = `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          extras.push(toParkedNode(passiveWorkingCursor));
-        }
-      }
-      for (const item of parkedCursors ?? []) {
-        const key = `${item.actorKind}:${item.actorId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        extras.push(toParkedNode(item));
-      }
-      return extras;
-    };
-    if (activeInlineCursor) {
-      const primaryKey = `${activeInlineCursor.actorKind}:${activeInlineCursor.actorId}`;
-      const extras = collectExtras(primaryKey, true);
-      return {
-        actorKey: primaryKey,
-        blockId: cursorBlockId,
-        streaming: writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing,
-        color: activeInlineCursor.color,
-        actorKind: activeInlineCursor.actorKind,
-        label: activeInlineCursor.label,
-        statusText: activeInlineCursor.statusText,
-        face: activeInlineCursor.face,
-        liveInstanceId: activeInlineCursor.liveInstanceId,
-        live: true,
-        typing: unifiedStream.advancing,
-        ...(typeof activeInlineCursor.caretOffset === "number"
-          ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
-          : activeEditRange && activeEditRange.end < displayBody.length
-            ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
-            : {}),
-        ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
-          ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
-          : {}),
-        ...(writing ? { statusAriaLabel: "Writing" } : {}),
-        onFlagClick: onCursorFlagClick
-          ? (event) =>
-              onCursorFlagClick(
-                {
-                  actorKind: activeInlineCursor.actorKind,
-                  actorId: activeInlineCursor.actorId,
-                  label: activeInlineCursor.label,
-                  statusText: activeInlineCursor.statusText,
-                  face: activeInlineCursor.face,
-                  color: activeInlineCursor.color,
-                },
-                event,
-              )
-          : undefined,
-        ...(extras.length > 0 ? { extraCursors: extras } : {}),
-      };
-    }
-    if (passiveWorkingCursor) {
-      const extras = collectExtras(
-        `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`,
-        false,
-      );
-      const explicitCharAnchor = typeof passiveWorkingCursor.charOffset === "number"
-        ? channelDocClampCharSpan(
-            displayBody.length,
-            passiveWorkingCursor.charOffset,
-            passiveWorkingCursor.charEnd ?? passiveWorkingCursor.charOffset,
-          )
-        : undefined;
-      const readingAnchor = explicitCharAnchor
-        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
-        : stableReadingFocus
-          && readingFocusSpan
-          && stableReadingFocus.actorId === passiveWorkingCursor.actorId
-          ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
-          : {};
-      return {
-        ...toParkedNode(passiveWorkingCursor),
-        ...readingAnchor,
-        ...(extras.length > 0 ? { extraCursors: extras } : {}),
-      };
-    }
-    if (parkedCursors && parkedCursors.length > 0) {
-      const [first, ...rest] = parkedCursors;
-      const firstNode = toParkedNode(first!);
-      return {
-        ...firstNode,
-        ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
-      };
-    }
-    return undefined;
-  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
-
   const richMessageBody = hasCardBody
     ? ""
     : parsedReductionRequest
@@ -1745,22 +1792,30 @@ export const MessageRow = memo(function MessageRow({
       : parsedSupersededBlock
         ? parsedSupersededBlock.originalBody
         : displayBody;
-  const richMessage = useMemo(
-    () => prepareRichMessageContent({
+  const prose = useMemo<RowProseInput>(() => ({
+    message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
+    stableReadingFocus, readingFocusSpan, onCursorFlagClick,
+    streamActive: Boolean(blockStreamView?.streaming), advancing: unifiedStream.advancing,
+    content: {
       body: richMessageBody,
-      collapsed: false,
       streaming: isActivelyStreaming,
-      ...(typeof unifiedStream.fadeDurationMs === "number" ? { streamFadeDurationMs: unifiedStream.fadeDurationMs } : {}),
-      ...(typeof unifiedStream.fadeFloorOffset === "number" ? { streamFadeFloorOffset: unifiedStream.fadeFloorOffset } : {}),
+      streamFadeDurationMs: unifiedStream.fadeDurationMs,
+      streamFadeFloorOffset: unifiedStream.fadeFloorOffset,
       onOpenInternalAppLink,
       connector: connectorInvocation,
       connectorChip,
-      ...(collaborativeCursor ? { collaborativeCursor } : {}),
-      ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
-      ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
-    }),
-    [richMessageBody, isActivelyStreaming, unifiedStream.fadeDurationMs, unifiedStream.fadeFloorOffset, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
-  );
+      collaborativeSelections: mergedCollaborativeSelections,
+      visualLineBreaks: readInlineComments.visualLineBreaks,
+    },
+  }), [
+    message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
+    stableReadingFocus, readingFocusSpan, onCursorFlagClick, blockStreamView?.streaming, unifiedStream.advancing,
+    richMessageBody, isActivelyStreaming, unifiedStream.fadeDurationMs, unifiedStream.fadeFloorOffset,
+    onOpenInternalAppLink, connectorInvocation, connectorChip, mergedCollaborativeSelections, readInlineComments.visualLineBreaks,
+  ]);
+  // A row with media also needs the exact set of inline pictures to lay out
+  // remaining attachments. Prepare that body once, sharing the result below.
+  const mediaProse = usePreparedRowProse(message.attachments?.length ? prose : undefined);
   const renderAttachmentRef = useRef(renderAttachment);
   renderAttachmentRef.current = renderAttachment;
   const drawPicture = useCallback((place: number) => {
@@ -1906,14 +1961,16 @@ export const MessageRow = memo(function MessageRow({
         <FlowInlineEmbedsProvider value={inlineEmbedsContextValue}>
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
-            <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
-              ownedNornCards={message.ownedNornCards}
-              allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
-              messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
-              nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}
-              renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
-              {richMessage.content}
-            </ExecutableBlockSurface>
+            <RowProse input={prose} prepared={mediaProse}>{(richMessage) => (
+              <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
+                ownedNornCards={message.ownedNornCards}
+                allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
+                messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
+                nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}
+                renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
+                {richMessage.content}
+              </ExecutableBlockSurface>
+            )}</RowProse>
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
         </FlowInlineEmbedsProvider>
@@ -1971,7 +2028,7 @@ export const MessageRow = memo(function MessageRow({
     && browserPage
     && (foldsDiscussionHead || !hasAttributedQuoteForHref(displayBody, browserPage.href)),
   );
-  const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
+  const underWords = (message.attachments ?? []).filter((_a, i) => !mediaProse?.picturedPlaces.has(i + 1));
   const gutterAuthors = useMemo(() => blockAuthorsOfItems([message]), [message]);
   const gutterMeta = useMemo(
     () => (message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined),
