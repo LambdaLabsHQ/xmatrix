@@ -429,6 +429,10 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_thread_visible_window(total_entries: MoonBit.Int,
+                                              max_collapsed: MoonBit.Int,
+                                              expanded: MoonBit.Bool): any;
+
 export function comment_visual_line_compare(ref_top: MoonBit.Int,
                                             ref_bottom: MoonBit.Int,
                                             cand_top: MoonBit.Int,

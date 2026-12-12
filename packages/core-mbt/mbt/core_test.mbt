@@ -1658,6 +1658,24 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(@core.comment_visual_line_compare(124, 143, 100, 119, 2), -1)
   // Tall inline emoji on line 1 slightly overlapping line 2 top still classifies line 2 as subsequent.
   assert_eq(@core.comment_visual_line_compare(98, 126, 124, 143, 2), 1)
+
+  // Bounded inline comment thread window (default last 2 entries; full when expanded).
+  let w_zero = @core.comment_thread_visible_window(0, 2, false)
+  assert_eq(w_zero.visible_start, 0)
+  assert_eq(w_zero.visible_count, 0)
+  assert_eq(w_zero.hidden_count, 0)
+  let w_two = @core.comment_thread_visible_window(2, 2, false)
+  assert_eq(w_two.visible_start, 0)
+  assert_eq(w_two.visible_count, 2)
+  assert_eq(w_two.hidden_count, 0)
+  let w_five = @core.comment_thread_visible_window(5, 2, false)
+  assert_eq(w_five.visible_start, 3)
+  assert_eq(w_five.visible_count, 2)
+  assert_eq(w_five.hidden_count, 3)
+  let w_five_exp = @core.comment_thread_visible_window(5, 2, true)
+  assert_eq(w_five_exp.visible_start, 0)
+  assert_eq(w_five_exp.visible_count, 5)
+  assert_eq(w_five_exp.hidden_count, 0)
 }
 
 ///|

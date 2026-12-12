@@ -1547,6 +1547,88 @@ pub enum ChannelCommand {
         #[command(subcommand)]
         command: ChannelDocCommand,
     },
+    /// Create, reply to, or resolve passage-anchored inline comments in a channel live document
+    Comment {
+        #[command(subcommand)]
+        command: ChannelInlineCommentCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ChannelInlineCommentCommand {
+    /// Anchor a new inline comment on a quoted passage of a block
+    Add {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Exact passage text to highlight and anchor the comment on
+        #[arg(long)]
+        quote: String,
+        /// Target block messageId (optional when quote is unique across the channel)
+        #[arg(long)]
+        target: Option<String>,
+        /// Optional preceding text for disambiguating repeated quotes
+        #[arg(long)]
+        before: Option<String>,
+        /// Optional following text for disambiguating repeated quotes
+        #[arg(long)]
+        after: Option<String>,
+        /// Comment body markdown
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Summon newly mentioned Agents in the comment body
+        #[arg(long)]
+        launch: bool,
+        /// Mark the comment as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this comment is the final reply for the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reply inside an existing inline comment thread
+    Reply {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        /// Reply body markdown
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Summon newly mentioned Agents in the reply body
+        #[arg(long)]
+        launch: bool,
+        /// Mark the reply as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this reply is the final reply for the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve (or reopen) an inline comment thread
+    Resolve {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        /// Reopen a resolved comment instead of resolving it
+        #[arg(long)]
+        reopen: bool,
+        /// Optional closing note posted inside the comment thread before resolving
+        #[arg(long = "message", short = 'm')]
+        note: Option<String>,
+        /// Execution reference ID if this action finishes the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2061,6 +2143,87 @@ pub enum PageCommand {
     Migration {
         #[command(subcommand)]
         command: PageMigrationCommand,
+    },
+    /// List, add, reply to, or resolve passage-anchored inline comments on a Memory Page
+    Comment {
+        #[command(subcommand)]
+        command: PageCommentCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PageCommentCommand {
+    /// List open (or all) inline comments on a Page
+    List {
+        /// Page ID
+        page: String,
+        /// Include resolved comments
+        #[arg(long)]
+        all: bool,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Anchor a new inline comment on a quoted passage of a Page
+    Add {
+        /// Page ID
+        page: String,
+        /// Exact passage text to highlight and anchor the comment on
+        #[arg(long)]
+        quote: String,
+        /// Heading slug (`blockId`) containing the passage (auto-resolved when quote is unique)
+        #[arg(long)]
+        block: Option<String>,
+        /// Optional preceding text for disambiguating repeated quotes
+        #[arg(long)]
+        before: Option<String>,
+        /// Optional following text for disambiguating repeated quotes
+        #[arg(long)]
+        after: Option<String>,
+        /// Comment body text
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reply to an existing inline comment on a Page
+    Reply {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Reply body text
+        #[arg(long = "message", short = 'm')]
+        body: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve (or reopen) an inline comment on a Page
+    Resolve {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Reopen a resolved comment instead of resolving it
+        #[arg(long)]
+        reopen: bool,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
     },
 }
 
