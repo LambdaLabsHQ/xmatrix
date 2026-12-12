@@ -455,3 +455,52 @@ test("createLiveBlockWriteLoop preserves armed settle timers across no-op submit
   assert.equal(settleFired, 1, "armed edit-notify settle timer must survive synchronous arming and subsequent no-op submits");
   loop.stop();
 });
+
+test("the first settled question notifies once, including a follow-up after a partial save", () => {
+  for (const rawMd of ["潮水为什么会退去？", "Why?", "能省略这一步吗", "> 原文\n\n— [来源](https://example.org)\n\n这两段矛盾吗？"]) {
+    for (const mode of ["insert", "edit"]) {
+      const request = basePlanInput({
+        mode, rawMd, isAutoSummonCandidate: true, isZeroAgentChannel: true,
+        pendingAutoSummonSettle: true, pendingEditNotifySettle: true,
+      });
+      const first = planLiveBlockCommit(request);
+      assert.equal(first.kind, "commit");
+      assert.equal(first.notifyAgents, true);
+      assert.equal(first.nextPendingAutoSummonSettle, false);
+      assert.equal(first.nextPendingEditNotifySettle, false);
+      const stale = planLiveBlockCommit({
+        ...request, baselineMarkdown: rawMd, landedMarkdown: rawMd, settleAutoSummon: true,
+        pendingAutoSummonSettle: first.nextPendingAutoSummonSettle,
+        pendingEditNotifySettle: first.nextPendingEditNotifySettle,
+      });
+      assert.equal(stale.kind, "noop");
+    }
+  }
+});
+
+test("only completing deferred prose can accelerate edits in a channel with an Agent", () => {
+  const request = basePlanInput({
+    mode: "edit", reason: "pause", isZeroAgentChannel: false, isAutoSummonCandidate: true,
+    rawMd: "How deep is this pool?", baselineMarkdown: "How deep", landedMarkdown: "How deep",
+    hasUserDocChange: true, pendingEditNotifySettle: true,
+  });
+  const complete = planLiveBlockCommit(request);
+  assert.equal(complete.notifyAgents, true);
+  assert.equal(complete.nextPendingEditNotifySettle, false);
+  assert.equal(planLiveBlockCommit({ ...request, pendingEditNotifySettle: false }).notifyAgents, false);
+  assert.equal(planLiveBlockCommit({ ...request, baselineMarkdown: "How deep?" }).notifyAgents, false);
+});
+
+test("jitter, quote-only questions, code and forced keepup writes keep the normal settle window", () => {
+  for (const rawMd of ["帮我比较一下", "> Is that true?", "请看 https://example.org/path?", "~~~js\nwhy?", "？？"]) {
+    const decision = planLiveBlockCommit(basePlanInput({
+      mode: "insert", rawMd, isZeroAgentChannel: true, isAutoSummonCandidate: true,
+    }));
+    assert.equal(decision.notifyAgents, false, rawMd);
+    assert.equal(decision.nextPendingAutoSummonSettle, true);
+  }
+  const keepup = planLiveBlockCommit(basePlanInput({
+    mode: "insert", reason: "keepup", rawMd: "Is this right?", isZeroAgentChannel: true, isAutoSummonCandidate: true,
+  }));
+  assert.equal(keepup.notifyAgents, false);
+});

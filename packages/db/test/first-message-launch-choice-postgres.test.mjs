@@ -54,11 +54,11 @@ integration("a first message's launch is decided once: the author within the win
   const { space, channel, client, database, placement, choices } = await firstLaunchFixture();
   const body = "fix the flaky login test";
   const bodyHash = await digestCanonicalCloneCborV1(body);
-  const message = (id, sequence, sentAt) => client.query(`INSERT INTO data.messages
+  const message = (id, sequence, sentAt, channelId = channel) => client.query(`INSERT INTO data.messages
     (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,
      payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,body_hash)
     VALUES ($1,$2,$3,$4,1,'user','author','message','hash','inline','ref',$5,$5,$5,$3,$6)`,
-  [space, channel, id, sequence, sentAt, bodyHash]);
+  [space, channelId, id, sequence, sentAt, bodyHash]);
   const read = async ids => database.transaction({ requestId: "read", operation: "test.read", placement },
     tx => readFirstMessageLaunchChoices(tx, channel, ids));
   try {
@@ -71,6 +71,19 @@ integration("a first message's launch is decided once: the author within the win
     const now = Date.now();
     await message("open", 1, new Date(now).toISOString());
     await message("later", 2, new Date(now).toISOString());
+
+    const autoChannel = channel + ":auto";
+    await message("auto", 1, new Date(now).toISOString(), autoChannel);
+    const auto = { channelId: autoChannel, messageId: "auto", actorUserId: "author", harness: "claude" };
+    assert.deepEqual(await choices.claimChannelAutoSummon({
+      ...auto, requestId: "late-preview", body: "earlier question?",
+    }), { claimed: false }, "a late result for superseded prose cannot reserve this channel");
+    assert.equal(await choices.isChannelEligibleForAutoSummon({
+      channelId: autoChannel, requestId: "still-open",
+    }), true);
+    const claim = requestId => choices.claimChannelAutoSummon({ ...auto, requestId, body });
+    const results = await Promise.all([claim("latest"), claim("duplicate")]);
+    assert.deepEqual(results.map(result => result.claimed).sort(), [false, true]);
 
     // The author picks while Jev is still reading; Jev's later claim loses.
     // Until Jev has read it, only the hold limit bounds the window.
