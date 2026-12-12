@@ -166,8 +166,8 @@ export interface HumanRelayContext {
  */
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
-    productTailCacheGapRef, productTailCacheHydratedStampsRef,
-    agentTraceTargetRef, applyChannelHistory, applyFocusHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
+    applyFocusHistory, productTailCacheGapRef, productTailCacheHydratedStampsRef,
+    agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
