@@ -82,7 +82,7 @@ export interface AppStoreConnectApi {
   /** One JSON:API call; `data` and `included` (resources created inline) become the request's members. A 204 answers `{}`. */
   request(path: string, init?: { method?: "GET" | "POST" | "PATCH" | "DELETE"; query?: Record<string, string>; data?: unknown; included?: unknown[];
     /** Keep Apple's error text out of the receipt: the call carries review contact or sign-in details. */
-    quiet?: boolean; accept?: string }): Promise<Record<string, unknown>>;
+    quiet?: boolean; accept?: string; timeoutMs?: number }): Promise<Record<string, unknown>>;
   /** Every page of a scoped collection up to `options.pages` (default 5); fails closed if truncated, repeated, or out of scope. */
   listComplete(path: string, query?: Record<string, string>, options?: { pages?: number; incompleteMessage?: string }): Promise<AppleCollection>;
   /** A bounded preview of a collection up to `pages` pages (default 5), reporting whether more pages remain and a resumable cursor. */
@@ -287,6 +287,7 @@ export function appStoreConnect(credentials: Credentials, now: () => number = Da
     let problem: string | undefined;
     try {
       return await providerJson(apiUrl(path, init.query), { method: init.method ?? "GET", maxBytes: MAX_LIST_BYTES,
+        ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
         headers: { authorization: await authorization, ...(init.accept ? { accept: init.accept } : {}) },
         ...(init.data === undefined ? {} : { json: { data: init.data, ...(init.included ? { included: init.included } : {}) } }),
         describeError: (payload) => problem = appleProblem(payload, init.quiet === true) });

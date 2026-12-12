@@ -562,7 +562,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     id: "appstoreconnect",
     name: "App Store Connect",
     kind: "deploy",
-    description: "Take an uploaded build to the App Store from a channel: create the version, write its listing, attach the build, submit it for App Review and release it, and hear back the moment review or build processing changes state.",
+    description: "Take an uploaded build to the App Store from a channel: create the version, write its listing, attach the build, submit it for App Review and release it, and hear back in real time on review state changes, build uploads, and TestFlight tester feedback or crash reports.",
     credentials: [
       { id: "issuerId", label: "Issuer ID",
         description: "App Store Connect → Users and Access → Integrations → App Store Connect API: the Issuer ID above the team keys. Leave empty for an individual key." },
@@ -587,10 +587,10 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       { id: "version", label: "Version state", description: "A version moved: waiting for review, in review, rejected, approved, live." },
       { id: "build", label: "Build upload", description: "An uploaded build finished processing or failed." },
       { id: "beta", label: "TestFlight review", description: "A build's external TestFlight state changed." },
-      { id: "feedback", label: "TestFlight feedback", description: "A tester sent screenshot or crash feedback." },
+      { id: "feedback", label: "TestFlight feedback", description: "A TestFlight tester submitted screenshot feedback or a crash report." },
       { id: "commerce", label: "Subscription and IAP review", description: "Poll current subscription and in-app purchase states every five minutes; announce observed changes after the initial baseline." },
     ],
-    defaultFeatures: ["version", "build"],
+    defaultFeatures: ["version", "build", "feedback"],
     actions: [
       readAction("list_apps", "List apps", "List the apps the API key can see, with their bundle IDs.", "*"),
       writeAction("set_review_setup", "Set private App Review setup", "Apply the named app’s private reviewSetup credential to an editable version and verify it, without posting credentials or submitting.", "<com.example.app> <1.2.0>"),

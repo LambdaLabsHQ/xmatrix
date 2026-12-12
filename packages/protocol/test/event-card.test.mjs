@@ -109,6 +109,40 @@ test("appStoreConnectEventCard humanizes states, tones, and bilingual labels", a
     next: "PREPARE_FOR_SUBMISSION",
     url,
   }));
+
+  const crashCard = appStoreConnectEventCard({
+    kind: "feedback",
+    app: "sh.xmatrix.app",
+    feedbackKind: "crash",
+    feedbackId: "AMzLqmV7_D7FitD4WeCZSH4",
+    build: "48842105188",
+    device: "iPhone18,4",
+    os: "IOS 27.2.1",
+    comment: "Crashed when opening from notification",
+    url: "https://appstoreconnect.apple.com/apps/6766625147/testflight/crashes",
+  });
+  assert.equal(crashCard.tone, "bad");
+  assert.deepEqual(crashCard.title, { en: "TestFlight crash report", zh: "收到 TestFlight 崩溃报告" });
+  assert.equal(crashCard.excerpt, "Crashed when opening from notification");
+  assert.deepEqual(crashCard.meta, [
+    { en: "sh.xmatrix.app", zh: "sh.xmatrix.app" },
+    { en: "TestFlight", zh: "TestFlight" },
+    { en: "Build 48842105188", zh: "构建 48842105188" },
+    { en: "iPhone18,4", zh: "iPhone18,4" },
+    { en: "IOS 27.2.1", zh: "IOS 27.2.1" },
+    { en: "AMzLqmV7_D7FitD4WeCZSH4", zh: "AMzLqmV7_D7FitD4WeCZSH4" },
+  ]);
+
+  const screenshotCard = appStoreConnectEventCard({
+    kind: "feedback",
+    app: "sh.xmatrix.app",
+    feedbackKind: "screenshot",
+    screenshotCount: 2,
+    url: "https://appstoreconnect.apple.com/apps/6766625147/testflight/screenshots",
+  });
+  assert.equal(screenshotCard.tone, "plain");
+  assert.deepEqual(screenshotCard.title, { en: "TestFlight screenshot feedback", zh: "收到 TestFlight 截图反馈" });
+  assert.ok(screenshotCard.meta.some((m) => m.en === "2 screenshots" && m.zh === "2 张截图"));
 });
 
 test("genericConnectorEventCard and legacyConnectorEventCard unify all connector event messages", async () => {
