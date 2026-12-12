@@ -29,8 +29,6 @@ const STREAM_LONGEST_FRAME_MS = 64;
 export const STREAM_TYPING_GRACE_MS = 200;
 /** Max lookahead/lookbehind when avoiding a mid-URL markdown link flash. */
 const LINK_DESTINATION_LOOKAHEAD = 140;
-/** Small initial burst threshold below which even the very first tokens fade in gently. */
-const INITIAL_FADE_BURST_CHARS = 24;
 /** When backlog stays within this many milliseconds of true velocity, glide at true velocity. */
 const VELOCITY_HORIZON_MS = 280;
 
@@ -199,7 +197,8 @@ export function reconcileSmoothStreamTarget(
   active: boolean,
   reduced: boolean,
 ): StreamReveal | null {
-  if (text === undefined || reduced) return null;
+  // A marker or whitespace alone must not start pacing before the first words.
+  if (text === undefined || reduced || (active && !text.trimStart())) return null;
   if (!active) {
     if (!prev) return null;
     const next = retargetStreamReveal(prev, text);
@@ -233,9 +232,8 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
   } else {
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (!prevReveal) {
-      // Fresh stream open: small initial burst fades gently from 0; mid-stream reload
-      // starts its fade origin at the already-present length so old text never replays.
-      originRef.current = nextReveal.target.length <= INITIAL_FADE_BURST_CHARS ? 0 : nextReveal.shown;
+      // Paint the first words at full opacity. Only later additions fade in.
+      originRef.current = nextReveal.shown;
       velocityRef.current = updateStreamVelocity(null, nextReveal.target.length, nowMs);
       carryRef.current = 0;
     } else if (nextReveal.target.length > prevReveal.target.length) {

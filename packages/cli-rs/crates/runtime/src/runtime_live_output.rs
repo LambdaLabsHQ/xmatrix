@@ -2143,6 +2143,27 @@ pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&
     );
 }
 
+/// Keep stream progress and the non-blocking writer enqueue under the same LIVE
+/// lock. Otherwise the timer can enqueue a delta before report enqueues its open,
+/// or a close can overtake the timer's last delta. No network I/O is awaited.
+fn enqueue_block_stream_frames(
+    reporter: &mut Reporter,
+    relay: &AgentInstanceConnectionClient,
+    frames: Vec<AgentInstanceClientMessage>,
+) {
+    for frame in frames {
+        let open_block_id = match &frame {
+            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => Some(block_id.clone()),
+            _ => None,
+        };
+        if !relay.send_block_stream_frame(frame)
+            && let Some(block_id) = open_block_id
+        {
+            reporter.block_stream_open_dropped(&block_id);
+        }
+    }
+}
+
 /// Change what `channel_id` reports, see that its frames go out, and publish
 /// any finished work spans to the Channel activity timeline.
 fn report<T>(
@@ -2151,7 +2172,7 @@ fn report<T>(
     change: impl FnOnce(&mut Reporter) -> T,
 ) -> T {
     let block_stream_enabled = relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY);
-    let (changed, committed, immediate_block_stream_frames) = {
+    let (changed, committed) = {
         let mut all = locked(&LIVE);
         let live = all.entry(channel_id.to_string()).or_insert_with(|| Live {
             reporter: Reporter::new(channel_id),
@@ -2163,7 +2184,8 @@ fn report<T>(
         live.reporter.set_use_block_stream(block_stream_enabled);
         let changed = change(&mut live.reporter);
         let committed = live.reporter.take_committed_work();
-        let immediate_block_stream_frames = live.reporter.drain_block_stream_outbox();
+        let frames = live.reporter.drain_block_stream_outbox();
+        enqueue_block_stream_frames(&mut live.reporter, relay, frames);
         if live.reporter.active() && !live.driving {
             live.driving = true;
             tokio::spawn(drive(
@@ -2172,20 +2194,8 @@ fn report<T>(
                 live.last_frame,
             ));
         }
-        (changed, committed, immediate_block_stream_frames)
+        (changed, committed)
     };
-    for frame in immediate_block_stream_frames {
-        let open_block_id = match &frame {
-            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => Some(block_id.clone()),
-            _ => None,
-        };
-        if !relay.send_block_stream_frame(frame)
-            && let Some(block_id) = open_block_id
-            && let Some(live) = locked(&LIVE).get_mut(channel_id)
-        {
-            live.reporter.block_stream_open_dropped(&block_id);
-        }
-    }
     for work in committed {
         publish_work_activity(relay, channel_id, work.message_id, work.activity);
     }
@@ -2210,7 +2220,7 @@ async fn drive(
         notified.as_mut().enable();
         let wanted = relay.live_output_wanted(&channel_id);
         let block_stream_enabled = relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY);
-        let (checkpoint, block_stream_frames, more_block_stream, stop) = {
+        let (checkpoint, more_block_stream, stop) = {
             let mut all = locked(&LIVE);
             let Some(live) = all.get_mut(&channel_id) else {
                 return;
@@ -2225,6 +2235,7 @@ async fn drive(
             } else if !block_stream_frames.is_empty() {
                 live.last_frame = Some(tokio::time::Instant::now());
             }
+            enqueue_block_stream_frames(&mut live.reporter, &relay, block_stream_frames);
             let checkpoint = live
                 .reporter
                 .take_due_work_checkpoint(std::time::Instant::now());
@@ -2233,22 +2244,8 @@ async fn drive(
             if stop {
                 live.driving = false;
             }
-            (checkpoint, block_stream_frames, more_block_stream, stop)
+            (checkpoint, more_block_stream, stop)
         };
-        for frame in block_stream_frames {
-            let open_block_id = match &frame {
-                AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
-                    Some(block_id.clone())
-                }
-                _ => None,
-            };
-            if !relay.send_block_stream_frame(frame)
-                && let Some(block_id) = open_block_id
-                && let Some(live) = locked(&LIVE).get_mut(&channel_id)
-            {
-                live.reporter.block_stream_open_dropped(&block_id);
-            }
-        }
         if let Some(work) = checkpoint {
             publish_work_activity(&relay, &channel_id, work.message_id, work.activity);
         }
