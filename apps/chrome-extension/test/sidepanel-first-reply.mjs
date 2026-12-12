@@ -16,7 +16,7 @@ const web = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium, expect } = web("@playwright/test");
 const { WebSocketServer } = web("ws");
 
-test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
+async function launchExtension(t) {
   const user = { id: "reader", name: "Reader", email: "reader@example.test" };
   const space = { id: "test-space", name: "Test", ownerId: user.id, members: [{ userId: user.id, role: "owner" }] };
   const session = { token: "local-test", refreshToken: "local-test", user };
@@ -36,6 +36,14 @@ test("the side panel keeps the first question focused until a click below the re
     args: [`--disable-extensions-except=${out}`, `--load-extension=${out}`],
   });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+  await worker.evaluate(({ session, space }) => chrome.storage.local.set({
+    session, lastSpace: space, quickSelectAsked: true,
+  }), { session, space });
+  return { worker, context, hub, hubUrl, user, space, session };
+}
+
+test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
+  const { worker, context, hub, hubUrl, user, space, session } = await launchExtension(t);
   const clients = new Set();
   hub.on("connection", (socket) => {
     socket.on("close", () => clients.delete(socket));
@@ -83,9 +91,6 @@ test("the side panel keeps the first question focused until a click below the re
     }
     return route.fulfill({ json });
   });
-  await worker.evaluate(({ session, space }) => chrome.storage.local.set({
-    session, lastSpace: space, quickSelectAsked: true,
-  }), { session, space });
   await context.pages()[0].goto(hubUrl);
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
   const panel = await context.newPage();
@@ -149,4 +154,63 @@ test("the side panel keeps the first question focused until a click below the re
   await expect.poll(() => posts).toEqual([question, "A separate question"]);
   await expect.poll(() => first.body).toMatch(/More$/u);
   await expect(end).toBeInViewport();
+});
+
+// Only the packaged selection iframe combines the shared editor, destination
+// rows and extension stylesheet. A side panel by itself has no destination list.
+test("the selection picker and question share one paper margin, even in a narrow window", async (t) => {
+  const { worker, context, hubUrl, space } = await launchExtension(t);
+  await context.route(hubUrl + "/**", (route) => route.request().isNavigationRequest()
+    ? route.fulfill({ contentType: "text/html", body: "<title>Example</title><p>Select a sentence</p>" })
+    : route.fulfill({ json: route.request().url() === hubUrl + "/api/spaces" ? { spaces: [space] } : {} }));
+  const [source] = context.pages();
+  await source.goto(hubUrl);
+  await worker.evaluate(async (spaceId) => {
+    const [tab] = await chrome.tabs.query({ active: true });
+    await chrome.storage.local.set({
+      [`askThread:${tab.id}`]: { spaceId, channelId: "other", title: "Existing conversation" },
+    });
+  }, space.id);
+  const page = await context.newPage();
+  await page.goto(hubUrl);
+  await worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["src/selection.js"] });
+  });
+  await page.locator("p").click({ clickCount: 3 });
+  const frame = page.frameLocator('iframe[title="Ask xMatrix"]');
+  const choices = frame.getByRole("listbox", { name: "Ask in" });
+  const existing = choices.getByRole("option", { name: /Existing conversation/ });
+  const fresh = choices.getByRole("option", { name: /New conversation/ });
+  await expect(fresh).toHaveAttribute("aria-selected", "true");
+  const field = frame.getByLabel("Ask about this");
+  const paper = frame.locator(".app-composer-box");
+  await expect(paper).toHaveCSS("backdrop-filter", "none");
+  const hint = frame.locator(".app-composer-hint-overlay");
+  await expect(hint).toBeVisible();
+  assert.equal((await hint.boundingBox()).x - (await choices.boundingBox()).x, 20);
+  await expect(choices.getByText("Ask in", { exact: true })).toHaveCSS("padding-left", "20px");
+  await field.fill("Follow up");
+  for (const width of [1440, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(paper).toHaveCSS("width", `${Math.min(width - 16, 480)}px`);
+    const { x: left, width: paperWidth } = await paper.boundingBox();
+    assert.ok(left >= 8 && left + paperWidth <= width - 8);
+    for (const text of ["Existing conversation", "New conversation", "About this page only"]) {
+      const line = await choices.getByText(text, { exact: true }).boundingBox();
+      assert.equal(line.x - left, 20, text);
+    }
+    const caret = await field.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().left - el.closest(".app-composer-box").getBoundingClientRect().left;
+    });
+    assert.equal(caret, 20);
+  }
+  await expect(fresh).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await existing.click();
+  await page.mouse.move(1, 1);
+  await expect(existing).toHaveAttribute("aria-selected", "true");
+  await expect(existing).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(field).toHaveText("Follow up");
 });
