@@ -53,6 +53,16 @@ export function buildProductionHubSecrets(env = process.env, root = env.GITHUB_W
       throw new Error("Invalid live production billing configuration");
     }
   }
+  // Better Auth sign-in has its own OAuth project, separate from Picker and connectors.
+  if (env.GOOGLE_CLIENT_ID || env.GOOGLE_CLIENT_SECRET) {
+    if (!/^\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/u.test(env.GOOGLE_CLIENT_ID ?? "") ||
+        env.GOOGLE_CLIENT_ID === env.CONNECTOR_GOOGLE_CLIENT_ID ||
+        !env.GOOGLE_CLIENT_SECRET || /\s|https?:\/\//iu.test(env.GOOGLE_CLIENT_SECRET)) {
+      throw new Error("Invalid production Google sign-in credentials");
+    }
+    payload.GOOGLE_CLIENT_ID = env.GOOGLE_CLIENT_ID;
+    payload.GOOGLE_CLIENT_SECRET = env.GOOGLE_CLIENT_SECRET;
+  }
   const gmailWatchKeys = [
     "GMAIL_WATCH_CLIENT_ID", "GMAIL_WATCH_CLIENT_SECRET", "GMAIL_WATCH_TOPIC",
     "GMAIL_WATCH_PUSH_EMAIL", "GMAIL_WATCH_PUSH_AUDIENCE", "GMAIL_WATCH_SUBSCRIPTION",
