@@ -15,7 +15,16 @@ type Cancel = () => void;
 export interface ChannelBlockStreamStoreOptions {
   readonly schedule?: (flush: () => void) => Cancel;
   readonly now?: () => number;
+  /** Timer used to retire streams retained across a socket reconnect that never resumed. */
+  readonly setTimer?: (run: () => void, ms: number) => Cancel;
 }
+
+/**
+ * How long a streaming block retained across a socket reconnect keeps its last known
+ * body without any newer frame before it is retired (its stream ended while we were away;
+ * the history catch-up already carries its persisted body).
+ */
+export const RETAINED_STREAM_RESUME_MS = 15_000;
 
 export interface BlockStreamEntry {
   readonly channelId: string;
@@ -197,6 +206,10 @@ function buildNewRows(entries: ReadonlyMap<string, BlockStreamEntry>): BlockStre
 export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOptions = {}) {
   const schedule = options.schedule ?? scheduleAnimationFlush;
   const now = options.now ?? Date.now;
+  const setTimer = options.setTimer ?? ((run: () => void, ms: number): Cancel => {
+    const id = setTimeout(run, ms);
+    return () => clearTimeout(id);
+  });
   const listeners = new Set<() => void>();
   const entries = new Map<string, BlockStreamEntry>();
   const localCommits = new Map<string, LocalBlockCommitEntry>();
@@ -204,6 +217,21 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   let focusedChannelId: string | null = null;
   let pending: unknown[] = [];
   let cancelFlush: Cancel | null = null;
+  /** The Channel whose entries were kept when the socket went down, awaiting the same focus again. */
+  let retainedChannelId: string | null = null;
+  let cancelRetire: Cancel | null = null;
+
+  function retireUnresumedStreams(snapshot: ReadonlyMap<string, BlockStreamEntry>): void {
+    cancelRetire = null;
+    let changed = false;
+    for (const [blockId, before] of snapshot) {
+      if (entries.get(blockId) === before) {
+        entries.delete(blockId);
+        changed = true;
+      }
+    }
+    notifyIfChanged(changed);
+  }
 
   function notifyIfChanged(changed: boolean): void {
     if (!changed) return;
@@ -351,6 +379,9 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   function reset(): void {
     cancelFlush?.();
     cancelFlush = null;
+    cancelRetire?.();
+    cancelRetire = null;
+    retainedChannelId = null;
     pending = [];
     if (entries.size === 0 && localCommits.size === 0 && newRows.length === 0) return;
     entries.clear();
@@ -396,6 +427,21 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     flush,
     focus(channelId: string | null): void {
       if (channelId === focusedChannelId) return;
+      if (channelId !== null && channelId === retainedChannelId) {
+        // The socket came back on the same Channel: what was already on screen stays.
+        // Live frames and the history catch-up advance it from here; a stream that ended
+        // while we were away and sends nothing newer retires after a grace period.
+        focusedChannelId = channelId;
+        retainedChannelId = null;
+        const streaming = new Map(
+          [...entries].filter(([, entry]) => entry.status === "streaming"),
+        );
+        cancelRetire?.();
+        cancelRetire = streaming.size > 0
+          ? setTimer(() => retireUnresumedStreams(streaming), RETAINED_STREAM_RESUME_MS)
+          : null;
+        return;
+      }
       focusedChannelId = channelId;
       // Preserve local commits recorded for the newly focused channel before
       // the human WS focus handshake finished (e.g. direct CRDT block edits).
@@ -411,6 +457,20 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     clear(): void {
       focusedChannelId = null;
       reset();
+    },
+    /**
+     * The socket dropped but the reader is still on the same Channel: keep every block's
+     * last known live body on screen (a streaming reply must never blank out on a
+     * reconnect) and resume from it when the same Channel is focused again.
+     */
+    suspend(): void {
+      cancelFlush?.();
+      cancelFlush = null;
+      pending = [];
+      cancelRetire?.();
+      cancelRetire = null;
+      retainedChannelId = focusedChannelId;
+      focusedChannelId = null;
     },
     committed(message: ChannelMessage): void {
       if (focusedChannelId === null) {
