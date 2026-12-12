@@ -79,6 +79,8 @@ import {
   linkAt,
   remoteChangesKey,
   setLink,
+  taskPlanLiveKey,
+  taskPlanLivePlugin,
 } from "@/components/document/document-editor-plugins";
 import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
 import {
@@ -227,6 +229,7 @@ import {
   LiveBlockCollaborativeCursorRegistry,
   createLiveBlockCollaborativeOverlayPlugin,
   liveBlockCollaborativeOverlayKey,
+  resolveLiveBlockTaskPlanState,
 } from "./live-block-collaborative-decorations";
 import { registerLiveBlockEditorView } from "./live-block-view-registry";
 import {
@@ -3108,6 +3111,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             collabCursorRegistry,
             () => crdtSession?.awareness,
           ),
+          taskPlanLivePlugin((doc) =>
+            resolveLiveBlockTaskPlanState(doc, propsRef.current.collaborativeCursor, propsRef.current.externalCursors),
+          ),
           externalWorkingCursorsPlugin({
             getCursors: () => propsRef.current.externalCursors,
             getMarkdown: (doc) => editableMarkdownOf(doc),
@@ -4501,17 +4507,29 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const view = viewRef.current;
     if (!view || view.isDestroyed) return;
     view.dispatch(
-      view.state.tr.setMeta(liveBlockCollaborativeOverlayKey, {
-        cursor: props.collaborativeCursor,
-        selections: props.collaborativeSelections,
-      }),
+      view.state.tr
+        .setMeta(liveBlockCollaborativeOverlayKey, {
+          cursor: props.collaborativeCursor,
+          selections: props.collaborativeSelections,
+        })
+        .setMeta(
+          taskPlanLiveKey,
+          resolveLiveBlockTaskPlanState(view.state.doc, props.collaborativeCursor, propsRef.current.externalCursors),
+        ),
     );
   }, [props.collaborativeCursor, props.collaborativeSelections, editorView]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || view.isDestroyed) return;
-    view.dispatch(view.state.tr.setMeta(externalWorkingCursorsKey, true));
+    view.dispatch(
+      view.state.tr
+        .setMeta(externalWorkingCursorsKey, true)
+        .setMeta(
+          taskPlanLiveKey,
+          resolveLiveBlockTaskPlanState(view.state.doc, propsRef.current.collaborativeCursor, props.externalCursors),
+        ),
+    );
   }, [props.externalCursors, editorView]);
 
   useEffect(() => {

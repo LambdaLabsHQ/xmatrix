@@ -2,9 +2,12 @@
 
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, Selection } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Awareness } from "y-protocols/awareness";
+import { EMPTY_TASK_PLAN_LIVE_STATE, type TaskPlanLiveState } from "@/components/document/document-editor-plugins";
+import { resolveLiveTaskCursorSignal, type LiveTaskCursorEntry } from "@/components/document/task-list-model";
 import { PageCollaborativeCursor, type CollaborativeCursorNodeOptions } from "@/components/pages/collaborative-cursor";
 import {
   COEDIT_TRACE_ALPHA,
@@ -235,6 +238,62 @@ function buildOverlayDecorations(
 
   registry.commit(activeKeys);
   return decos.length > 0 ? DecorationSet.create(state.doc, decos) : DecorationSet.empty;
+}
+
+export interface LiveBlockExternalTaskCursor {
+  readonly actorKind: "agent" | "user";
+  readonly showCaret?: boolean;
+  readonly charOffset?: number;
+  readonly charEnd?: number;
+}
+
+/**
+ * Derives `TaskPlanLiveState` for `LiveBlockEditor` from the same live cursor
+ * inputs used by the collaborative overlay and external cursor plugins.
+ */
+export function resolveLiveBlockTaskPlanState(
+  doc: DocNode,
+  cursor?: RichMessageCollaborativeCursor,
+  externalCursors?: readonly LiveBlockExternalTaskCursor[],
+): TaskPlanLiveState {
+  const entries: LiveTaskCursorEntry[] = [];
+  if (cursor) {
+    entries.push(cursor);
+    if (cursor.extraCursors) {
+      for (const extra of cursor.extraCursors) entries.push(extra);
+    }
+  }
+  if (externalCursors) {
+    for (const ext of externalCursors) {
+      entries.push({
+        live: ext.showCaret,
+        actorKind: ext.actorKind,
+        editEndOffset: ext.charEnd ?? ext.charOffset,
+      });
+    }
+  }
+  const hasExplicitAgentOffset = entries.some(
+    (entry) =>
+      entry.live === true
+      && entry.actorKind === "agent"
+      && (typeof entry.editEndOffset === "number"
+        || typeof entry.selectionEnd === "number"
+        || typeof entry.selectionStart === "number"),
+  );
+  if (!hasExplicitAgentOffset) {
+    const signal = resolveLiveTaskCursorSignal(entries, 0);
+    return signal.liveWorking ? { liveWorking: true, focusedAgentPmPos: null } : EMPTY_TASK_PLAN_LIVE_STATE;
+  }
+  const markdown = editableMarkdownOf(doc);
+  const signal = resolveLiveTaskCursorSignal(entries, markdown.length);
+  if (!signal.liveWorking) return EMPTY_TASK_PLAN_LIVE_STATE;
+  return {
+    liveWorking: true,
+    focusedAgentPmPos:
+      signal.focusedAgentOffset !== null
+        ? proseMirrorPosOfMarkdownOffset(doc, signal.focusedAgentOffset, markdown)
+        : null,
+  };
 }
 
 export function createLiveBlockCollaborativeOverlayPlugin(

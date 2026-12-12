@@ -475,6 +475,16 @@ test("TaskPlanCard, DocumentCalloutCard, and MarkdownCodeBlock stay pure borderl
     assert.match(block, /\bborder\s*:\s*0\b/u, "li.page-task > input must remain borderless (border: 0) with zero wireframe ring");
     assert.doesNotMatch(block, /\bborder-color\s*:/u, "li.page-task > input must not paint a wireframe border-color");
   }
+  const uncheckedTaskInputBlocks = taskInputBlocks.filter((block) => !block.includes(":checked"));
+  assert.ok(uncheckedTaskInputBlocks.length >= 2, "expected base and theme-reset unchecked li.page-task > input rules");
+  for (const block of uncheckedTaskInputBlocks) {
+    assert.match(block, /var\(--task-disc-bg,/u, "unchecked li.page-task > input must honor --task-disc-bg so active step discs are never overwritten to gray");
+    assert.match(block, /var\(--task-disc-img,/u, "unchecked li.page-task > input must honor --task-disc-img so active step core dot renders");
+    assert.match(block, /var\(--task-disc-size,/u, "unchecked li.page-task > input must honor --task-disc-size so radial gradient is full-disc");
+  }
+  assert.match(taskSrc, /--task-disc-bg:/u, "taskCheckboxClass('active') must drive --task-disc-bg");
+  assert.match(taskSrc, /--task-disc-img:radial-gradient\(/u, "taskCheckboxClass('active') must drive --task-disc-img");
+  assert.match(taskSrc, /--task-disc-size:100%/u, "taskCheckboxClass('active') must drive --task-disc-size:100%");
 
   const calloutSrc = strippedOfComments(tree.read(calloutModelFile[0]));
   assert.match(calloutSrc, /\brounded-\[10px\]/u, "DocumentCalloutCard must use 10px warm-paper slip corners");

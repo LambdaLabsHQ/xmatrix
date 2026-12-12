@@ -4,8 +4,10 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  findFocusedTaskItemIndex,
   formatTaskFraction,
   formatTaskHeaderLabel,
+  resolveLiveTaskCursorSignal,
   resolveTaskHeaderTone,
   resolveTaskStepState,
   summarizeTaskItems,
@@ -62,4 +64,56 @@ test("summarizeTaskItems highlights active step only when liveWorking and respec
   const nested = summarizeTaskItems([true, false], { liveWorking: true, nested: true });
   assert.equal(nested.isTaskList, true);
   assert.equal(nested.showHeader, false);
+});
+
+test("resolveLiveTaskCursorSignal ignores tail/user/parked cursors and focuses only explicit mid-block live agents", () => {
+  assert.deepEqual(resolveLiveTaskCursorSignal([], 100), { liveWorking: false, focusedAgentOffset: null });
+  assert.deepEqual(
+    resolveLiveTaskCursorSignal([{ live: true, actorKind: "user", editEndOffset: 10 }], 100),
+    { liveWorking: false, focusedAgentOffset: null },
+  );
+  assert.deepEqual(
+    resolveLiveTaskCursorSignal([{ live: false, actorKind: "agent", editEndOffset: 10 }], 100),
+    { liveWorking: false, focusedAgentOffset: null },
+  );
+
+  // Live agent with no explicit offset or parked at the end of a 5-item checklist stays liveWorking without mis-highlighting the last item.
+  assert.deepEqual(
+    resolveLiveTaskCursorSignal([{ live: true, actorKind: "agent" }], 120),
+    { liveWorking: true, focusedAgentOffset: null },
+  );
+  assert.deepEqual(
+    resolveLiveTaskCursorSignal([{ live: true, actorKind: "agent", editEndOffset: 120 }], 120),
+    { liveWorking: true, focusedAgentOffset: null },
+  );
+  assert.deepEqual(
+    resolveLiveTaskCursorSignal([{ live: true, actorKind: "agent", editEndOffset: 150 }], 120),
+    { liveWorking: true, focusedAgentOffset: null },
+  );
+
+  // Live agent explicitly editing mid-block focuses that offset; human primary cursor does not mask a live extra agent.
+  assert.deepEqual(
+    resolveLiveTaskCursorSignal(
+      [
+        { live: true, actorKind: "user", editEndOffset: 5 },
+        { live: true, actorKind: "agent", editEndOffset: 42 },
+      ],
+      120,
+    ),
+    { liveWorking: true, focusedAgentOffset: 42 },
+  );
+});
+
+test("findFocusedTaskItemIndex maps ProseMirror positions into direct task items", () => {
+  const ranges = [
+    { start: 10, end: 30 },
+    { start: 30, end: 55 },
+    { start: 55, end: 80 },
+  ];
+  assert.equal(findFocusedTaskItemIndex(ranges, null), null);
+  assert.equal(findFocusedTaskItemIndex(ranges, 5), null);
+  assert.equal(findFocusedTaskItemIndex(ranges, 10), 0);
+  assert.equal(findFocusedTaskItemIndex(ranges, 40), 1);
+  assert.equal(findFocusedTaskItemIndex(ranges, 80), 2);
+  assert.equal(findFocusedTaskItemIndex(ranges, 81), null);
 });

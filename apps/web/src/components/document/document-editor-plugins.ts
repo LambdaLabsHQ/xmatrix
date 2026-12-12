@@ -37,14 +37,20 @@ import { referenceChips, type PageReferenceTargets } from "@/components/pages/pa
 import { tableCells } from "@/components/pages/page-table-cells-plugin";
 import { observeAnimationVisibility } from "@/components/ui/animation-visibility";
 import {
+  findFocusedTaskItemIndex,
   resolveTaskHeaderTone,
+  resolveTaskStepState,
   summarizeTaskItems,
+  type TaskItemPosRange,
   type TaskListSummary,
+  type TaskStepState,
 } from "./task-list-model";
 import {
   TASK_CARD_CLASS,
   TASK_LIST_CLASS,
+  TASK_LIST_HAS_ACTIVE_CLASS,
   TASK_SUBLIST_CLASS,
+  taskCheckboxClass,
 } from "./task-card-classes";
 import {
   createTaskCardHeaderDom,
@@ -240,6 +246,125 @@ export const taskShortcut = new Plugin({
   },
 });
 
+export interface TaskPlanLiveState {
+  readonly liveWorking: boolean;
+  readonly focusedAgentPmPos: number | null;
+}
+
+export const EMPTY_TASK_PLAN_LIVE_STATE: TaskPlanLiveState = {
+  liveWorking: false,
+  focusedAgentPmPos: null,
+};
+
+export const taskPlanLiveKey = new PluginKey<TaskPlanLiveState>("task-plan-live");
+
+const bulletListViewsByEditor = new WeakMap<EditorView, Set<BulletListView>>();
+
+function registerBulletListView(view: EditorView, instance: BulletListView): void {
+  let set = bulletListViewsByEditor.get(view);
+  if (!set) {
+    set = new Set();
+    bulletListViewsByEditor.set(view, set);
+  }
+  set.add(instance);
+}
+
+function unregisterBulletListView(view: EditorView, instance: BulletListView): void {
+  const set = bulletListViewsByEditor.get(view);
+  if (!set) return;
+  set.delete(instance);
+  if (set.size === 0) bulletListViewsByEditor.delete(view);
+}
+
+function taskPlanLiveStatesEqual(a: TaskPlanLiveState, b: TaskPlanLiveState): boolean {
+  return a.liveWorking === b.liveWorking && a.focusedAgentPmPos === b.focusedAgentPmPos;
+}
+
+/**
+ * Tracks whether a live Agent is working on the current editor block (and any
+ * explicit mid-block ProseMirror position it is editing) so `BulletListView`
+ * and `ListItemView` render the exact same `In progress` header and pulsing
+ * active step indicator as Read-mode `TaskPlanCard`.
+ */
+export function taskPlanLivePlugin(
+  getLiveState?: (doc: DocNode) => TaskPlanLiveState,
+): Plugin<TaskPlanLiveState> {
+  return new Plugin<TaskPlanLiveState>({
+    key: taskPlanLiveKey,
+    state: {
+      init(_config, state) {
+        return getLiveState ? getLiveState(state.doc) : EMPTY_TASK_PLAN_LIVE_STATE;
+      },
+      apply(tr, prev, _oldState, newState) {
+        const meta = tr.getMeta(taskPlanLiveKey) as TaskPlanLiveState | undefined;
+        const next = meta ?? (tr.docChanged && getLiveState ? getLiveState(newState.doc) : prev);
+        return taskPlanLiveStatesEqual(prev, next) ? prev : next;
+      },
+    },
+    view() {
+      return {
+        update(view, prevState) {
+          const prevLive = taskPlanLiveKey.getState(prevState) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+          const nextLive = taskPlanLiveKey.getState(view.state) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+          if (taskPlanLiveStatesEqual(prevLive, nextLive) && view.state.doc.eq(prevState.doc)) {
+            return;
+          }
+          const views = bulletListViewsByEditor.get(view);
+          if (!views) return;
+          for (const listView of views) listView.syncLiveState();
+        },
+      };
+    },
+  });
+}
+
+function resolveBulletListTaskSummary(
+  view: EditorView,
+  bulletListNode: DocNode,
+  bulletListPos: number | undefined,
+  nested: boolean,
+): TaskListSummary {
+  const states = checkedStatesOfBulletList(bulletListNode);
+  const live = taskPlanLiveKey.getState(view.state) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+  let preferredActiveIndex: number | null = null;
+  if (live.liveWorking && live.focusedAgentPmPos !== null && typeof bulletListPos === "number") {
+    const itemRanges: TaskItemPosRange[] = [];
+    let childPos = bulletListPos + 1;
+    bulletListNode.forEach((child) => {
+      itemRanges.push({ start: childPos, end: childPos + child.nodeSize });
+      childPos += child.nodeSize;
+    });
+    preferredActiveIndex = findFocusedTaskItemIndex(itemRanges, live.focusedAgentPmPos);
+  }
+  return summarizeTaskItems(states, {
+    liveWorking: live.liveWorking,
+    preferredActiveIndex,
+    nested,
+  });
+}
+
+function resolveListItemTaskStepState(
+  view: EditorView,
+  getPos: () => number | undefined,
+  node: DocNode,
+): TaskStepState {
+  if (node.attrs.checked === true) return "done";
+  if (node.attrs.checked !== false) return "pending";
+  const pos = getPos();
+  if (typeof pos !== "number" || pos < 0 || pos > view.state.doc.content.size) return "pending";
+  const $pos = view.state.doc.resolve(pos);
+  if ($pos.depth < 1 || $pos.parent.type !== nodes.bullet_list) return "pending";
+  let nested = false;
+  for (let depth = $pos.depth - 1; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type === nodes.list_item) {
+      nested = true;
+      break;
+    }
+  }
+  const summary = resolveBulletListTaskSummary(view, $pos.parent, $pos.before(), nested);
+  return resolveTaskStepState(false, $pos.index(), summary.activeIndex);
+}
+
 /** A task item draws a checkbox that anyone who can edit may tick. */
 export class ListItemView implements NodeView {
   dom: HTMLLIElement;
@@ -255,17 +380,19 @@ export class ListItemView implements NodeView {
   private render() {
     this.dom.replaceChildren();
     const task = this.node.attrs.checked !== null;
+    const stepState = task ? resolveListItemTaskStepState(this.view, this.getPos, this.node) : null;
     this.dom.className = task ? "page-task" : "";
     this.dom.dataset.checked = task ? String(this.node.attrs.checked) : "";
-    this.dom.dataset.stepState = task ? (this.node.attrs.checked === true ? "done" : "pending") : "";
+    this.dom.dataset.stepState = stepState ?? "";
     this.box = null;
-    if (task) {
+    if (task && stepState) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.contentEditable = "false";
       box.dataset.taskCheckbox = this.node.attrs.checked === true ? "checked" : "unchecked";
       box.checked = this.node.attrs.checked === true;
-      box.dataset.stepState = this.node.attrs.checked === true ? "done" : "pending";
+      box.dataset.stepState = stepState;
+      box.className = taskCheckboxClass(stepState) ?? "";
       box.addEventListener("mousedown", (event) => event.preventDefault());
       box.addEventListener("click", (event) => {
         event.preventDefault();
@@ -287,14 +414,17 @@ export class ListItemView implements NodeView {
     if (node.type !== this.node.type) return false;
     const wasTask = this.node.attrs.checked !== null;
     this.node = node;
-    if (wasTask !== (node.attrs.checked !== null)) this.render();
-    else if (this.box) {
+    const task = node.attrs.checked !== null;
+    const stepState = task ? resolveListItemTaskStepState(this.view, this.getPos, node) : null;
+    if (wasTask !== task) this.render();
+    else if (this.box && stepState) {
       this.box.checked = node.attrs.checked === true;
       this.box.dataset.taskCheckbox = node.attrs.checked === true ? "checked" : "unchecked";
-      this.box.dataset.stepState = node.attrs.checked === true ? "done" : "pending";
+      this.box.dataset.stepState = stepState;
+      this.box.className = taskCheckboxClass(stepState) ?? "";
     }
-    this.dom.dataset.checked = node.attrs.checked === null ? "" : String(node.attrs.checked);
-    this.dom.dataset.stepState = node.attrs.checked === null ? "" : (node.attrs.checked === true ? "done" : "pending");
+    this.dom.dataset.checked = task ? String(node.attrs.checked) : "";
+    this.dom.dataset.stepState = stepState ?? "";
     return true;
   }
 
@@ -360,8 +490,7 @@ export class BulletListView implements NodeView {
   ) {
     this.getFoldStore = getFoldStore;
     this.nested = isBulletListNested(view, getPos);
-    const states = checkedStatesOfBulletList(node);
-    const summary = summarizeTaskItems(states, { nested: this.nested });
+    const summary = resolveBulletListTaskSummary(view, node, getPos(), this.nested);
     this.isTaskList = summary.isTaskList;
     this.showHeader = summary.showHeader;
     const previews = previewsOfBulletList(node);
@@ -373,6 +502,7 @@ export class BulletListView implements NodeView {
       this.dom = ul;
       return;
     }
+    registerBulletListView(view, this);
     if (this.nested) {
       ul.className = TASK_SUBLIST_CLASS;
       this.dom = ul;
@@ -401,7 +531,7 @@ export class BulletListView implements NodeView {
                   else store.collapsedTaskLists.delete(this.foldKey);
                 }
                 this.syncVisualState(
-                  summarizeTaskItems(checkedStatesOfBulletList(this.node), { nested: this.nested }),
+                  resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested),
                   previewsOfBulletList(this.node),
                 );
               },
@@ -415,8 +545,33 @@ export class BulletListView implements NodeView {
     this.syncVisualState(summary, previews);
   }
 
+  private syncChildStepStates(summary: TaskListSummary) {
+    const states = checkedStatesOfBulletList(this.node);
+    const children = this.contentDOM.children;
+    if (children.length !== states.length) return;
+    for (let i = 0; i < states.length; i += 1) {
+      const li = children[i];
+      if (!(li instanceof HTMLLIElement) || !li.classList.contains("page-task")) continue;
+      const stepState = resolveTaskStepState(states[i] === true, i, summary.activeIndex);
+      if (li.dataset.stepState !== stepState) li.dataset.stepState = stepState;
+      const input = li.firstElementChild;
+      if (input instanceof HTMLInputElement && input.type === "checkbox") {
+        if (input.dataset.stepState !== stepState) input.dataset.stepState = stepState;
+        const nextClass = taskCheckboxClass(stepState) ?? "";
+        if (input.className !== nextClass) input.className = nextClass;
+      }
+    }
+  }
+
   private syncVisualState(summary: TaskListSummary, previews: readonly string[]) {
+    this.syncChildStepStates(summary);
+    if (this.nested) return;
+    const hasActive = summary.activeIndex !== null;
     this.dom.dataset.taskTone = resolveTaskHeaderTone(summary);
+    if (hasActive) this.dom.dataset.hasActive = "true";
+    else delete this.dom.dataset.hasActive;
+    const nextListClass = hasActive ? `${TASK_LIST_CLASS} ${TASK_LIST_HAS_ACTIVE_CLASS}` : TASK_LIST_CLASS;
+    if (this.contentDOM.className !== nextListClass) this.contentDOM.className = nextListClass;
     if (this.collapsed) {
       this.dom.dataset.collapsed = "true";
       this.contentDOM.hidden = true;
@@ -427,7 +582,11 @@ export class BulletListView implements NodeView {
     if (this.headerRefs) {
       const states = checkedStatesOfBulletList(this.node);
       const firstOpenIndex = states.findIndex((s) => s === false);
-      const previewText = firstOpenIndex >= 0 ? previews[firstOpenIndex] : previews[0];
+      const previewText = hasActive
+        ? previews[summary.activeIndex!]
+        : firstOpenIndex >= 0
+          ? previews[firstOpenIndex]
+          : previews[0];
       syncTaskCardHeaderDom(this.headerRefs, summary, {
         collapsed: this.collapsed,
         previewText,
@@ -435,10 +594,16 @@ export class BulletListView implements NodeView {
     }
   }
 
+  syncLiveState() {
+    if (!this.isTaskList) return;
+    const summary = resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested);
+    this.syncVisualState(summary, previewsOfBulletList(this.node));
+  }
+
   update(node: DocNode) {
     if (node.type !== this.node.type) return false;
     const nextNested = isBulletListNested(this.view, this.getPos);
-    const summary = summarizeTaskItems(checkedStatesOfBulletList(node), { nested: nextNested });
+    const summary = resolveBulletListTaskSummary(this.view, node, this.getPos(), nextNested);
     if (
       summary.isTaskList !== this.isTaskList
       || nextNested !== this.nested
@@ -447,20 +612,26 @@ export class BulletListView implements NodeView {
       return false;
     }
     this.node = node;
-    if (this.isTaskList && !this.nested) {
+    if (this.isTaskList) {
       const previews = previewsOfBulletList(node);
-      const nextKey = taskListFoldKey(previews);
-      if (nextKey !== this.foldKey) {
-        const store = this.getFoldStore?.();
-        if (store && this.collapsed) {
-          store.collapsedTaskLists.delete(this.foldKey);
-          store.collapsedTaskLists.add(nextKey);
+      if (!this.nested) {
+        const nextKey = taskListFoldKey(previews);
+        if (nextKey !== this.foldKey) {
+          const store = this.getFoldStore?.();
+          if (store && this.collapsed) {
+            store.collapsedTaskLists.delete(this.foldKey);
+            store.collapsedTaskLists.add(nextKey);
+          }
+          this.foldKey = nextKey;
         }
-        this.foldKey = nextKey;
       }
       this.syncVisualState(summary, previews);
     }
     return true;
+  }
+
+  destroy() {
+    unregisterBulletListView(this.view, this);
   }
 
   ignoreMutation(mutation: { type: string; target: Node }) {
