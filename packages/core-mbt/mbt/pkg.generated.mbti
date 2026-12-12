@@ -200,6 +200,12 @@ pub fn default_model_backfill_source(Bool, Bool, Bool, Bool, Bool, Int32, Bool) 
 
 pub fn default_model_catalog_index(Int32, Int32, Int32, Bool) -> Int32
 
+pub fn desktop_updater_check_admission(Bool, Int32, Bool, Bool) -> DesktopUpdaterCheckAdmission
+
+pub fn desktop_updater_event_step(Int32, Bool, Bool, Int32) -> DesktopUpdaterEventStep
+
+pub fn desktop_updater_init_step(Int32, Int32, Bool, Bool, Int32) -> DesktopUpdaterInitStep
+
 pub fn device_approve_gate_status(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn device_waiting_request_status(Bool, Bool, Bool, Bool) -> Int32
@@ -758,6 +764,28 @@ pub(all) struct CrossSpaceGrantDecision {
 pub(all) struct DaemonSpawnOutcome {
   run_status : Int32
   launch_state : Int32
+}
+
+pub(all) struct DesktopUpdaterCheckAdmission {
+  decision : Int32
+  show_manual_notice : Bool
+  next_checking : Bool
+}
+
+pub(all) struct DesktopUpdaterEventStep {
+  next_status : Int32
+  next_manual_check : Bool
+  next_manual_download : Bool
+  show_recovery_dialog : Bool
+  notify_user : Bool
+}
+
+pub(all) struct DesktopUpdaterInitStep {
+  next_init_phase : Int32
+  should_run_setup : Bool
+  wait_in_flight : Bool
+  next_status : Int32
+  status_changed : Bool
 }
 
 pub(all) struct DraftMentionInsertPlan {

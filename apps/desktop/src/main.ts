@@ -1,6 +1,10 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import { releaseNotesPath } from "@xmatrix/protocol";
+import {
+  desktopUpdaterCheckAdmission,
+  desktopUpdaterEventStep,
+  releaseNotesPath,
+} from "@xmatrix/protocol";
 import { installAgentPreset } from "./agent-preset-install";
 import os from "node:os";
 import path from "node:path";
@@ -86,7 +90,8 @@ import {
   type DesktopBadgeState,
   type DesktopNotificationPayload,
 } from "./notifications";
-import { readableUpdateErrorMessage, shouldShowUpdateRecovery } from "./update-errors";
+import { readableUpdateErrorMessage } from "./update-errors";
+import { createAutoUpdaterInitializer, loadAutoUpdater } from "./auto-updater";
 import { installWhenIdle } from "./idle-update-install";
 import { desktopUpdateFeedUrl, desktopWebUrl, isDesktopWebOrigin } from "./release-channel";
 import { daemonFailureNeedsLogin, redactDaemonDetail } from "./daemon-failure";
@@ -1391,140 +1396,171 @@ function showUpdateNotification(payload?: DesktopNotificationPayload) {
 }
 
 let cancelIdleUpdateInstall: (() => void) | undefined;
-let autoUpdatesConfigured = false;
 
-async function loadAutoUpdater() {
-  const mod = await import("electron-updater");
-  return mod.autoUpdater;
-}
-
-async function configureAutoUpdates() {
-  if (autoUpdatesConfigured) return;
-  autoUpdatesConfigured = true;
-  if (!updateChecksEnabled()) {
-    setUpdateStatus("disabled", {
-      message: automaticUpdateUnavailableMessage(),
-    });
-    return;
-  }
-  const autoUpdater = await loadAutoUpdater();
-  if (appIsQuitting) return;
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-  // The packaged app-update.yml names the stable feed; a beta build follows dev.
-  autoUpdater.setFeedURL({ provider: "generic", url: desktopUpdateFeedUrl(app.getVersion()) });
-
-  autoUpdater.on("checking-for-update", () => {
-    checkingForUpdates = true;
-    setUpdateStatus("checking", { message: "Checking for updates." });
-  });
-
-  autoUpdater.on("update-available", (info) => {
-    checkingForUpdates = false;
-    updateDownloadStartedFromManualCheck = manualUpdateCheck;
-    setUpdateStatus("downloading", {
-      version: info.version,
-      message: "A new version is downloading in the background.",
-    });
-    if (manualUpdateCheck) {
-      void showMessageBox({
-        type: "info",
-        message: "xMatrix update found",
-        detail: `Version ${info.version} is downloading in the background.`,
-        buttons: ["OK", "Release notes"],
-      }).then((response) => {
-        const notesPath = releaseNotesPath(info.version);
-        if (response.response === 1 && notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
+const configureAutoUpdates = createAutoUpdaterInitializer({
+  checksEnabled: updateChecksEnabled,
+  isQuitting: () => appIsQuitting,
+  getCurrentStatus: () => updateStatus.state,
+  onStatusChange: (status) => {
+    if (status === "disabled") {
+      setUpdateStatus("disabled", {
+        message: automaticUpdateUnavailableMessage(),
+      });
+    } else if (status === "idle") {
+      setUpdateStatus("idle", {
+        message: "xMatrix checks for updates automatically in the background.",
       });
     }
-    manualUpdateCheck = false;
-  });
+  },
+  setup: async () => {
+    const autoUpdater = loadAutoUpdater();
+    if (appIsQuitting) return null;
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    // The packaged app-update.yml names the stable feed; a beta build follows dev.
+    autoUpdater.setFeedURL({ provider: "generic", url: desktopUpdateFeedUrl(app.getVersion()) });
 
-  autoUpdater.on("update-not-available", () => {
-    checkingForUpdates = false;
-    updateDownloadStartedFromManualCheck = false;
-    setUpdateStatus("not-available", {
-      message: `You are running version ${app.getVersion()}.`,
+    autoUpdater.on("checking-for-update", () => {
+      checkingForUpdates = true;
+      setUpdateStatus("checking", { message: "Checking for updates." });
     });
-    if (manualUpdateCheck) {
-      void showMessageBox({
-        type: "info",
-        message: "xMatrix is up to date",
-        detail: `You are running version ${app.getVersion()}.`,
-        buttons: ["OK"],
+
+    autoUpdater.on("update-available", (info) => {
+      checkingForUpdates = false;
+      const step = desktopUpdaterEventStep({
+        event: "update_available",
+        manualCheck: manualUpdateCheck,
+        manualDownload: updateDownloadStartedFromManualCheck,
+        currentStatus: updateStatus.state,
       });
-    }
-    manualUpdateCheck = false;
-  });
-
-  autoUpdater.on("download-progress", (progress) => {
-    setUpdateStatus("downloading", {
-      version: updateStatus.version,
-      percent: progress.percent,
-      message: `Downloading update (${Math.round(progress.percent)}%).`,
-    });
-  });
-
-  autoUpdater.on("update-downloaded", (info) => {
-    checkingForUpdates = false;
-    const shouldNotify = updateDownloadStartedFromManualCheck;
-    setUpdateStatus("downloaded", {
-      version: info.version,
-      percent: 100,
-      message: "The update installs by itself once you step away from the computer.",
-    });
-    cancelIdleUpdateInstall?.();
-    cancelIdleUpdateInstall = installWhenIdle({ powerMonitor, install: () => void installDownloadedUpdate() });
-    if (shouldNotify) {
-      showUpdateNotification();
-      void showMessageBox({
-        type: "info",
-        message: "xMatrix update is ready",
-        detail: `Version ${info.version} has been downloaded. Restart xMatrix to install it now.`,
-        buttons: ["Restart", "Later", "Release notes"],
-        defaultId: 0,
-        cancelId: 1,
-      }).then((response) => {
-        if (response.response === 0) {
-          installDownloadedUpdate();
-        } else if (response.response === 2) {
+      manualUpdateCheck = step.nextManualCheck;
+      updateDownloadStartedFromManualCheck = step.nextManualDownload;
+      setUpdateStatus(step.nextStatus, {
+        version: info.version,
+        message: "A new version is downloading in the background.",
+      });
+      if (step.notifyUser) {
+        void showMessageBox({
+          type: "info",
+          message: "xMatrix update found",
+          detail: `Version ${info.version} is downloading in the background.`,
+          buttons: ["OK", "Release notes"],
+        }).then((response) => {
           const notesPath = releaseNotesPath(info.version);
-          if (notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
-        }
-      });
-    }
-  });
-
-  autoUpdater.on("error", (error) => {
-    const shouldShowRecovery = shouldShowUpdateRecovery({
-      manualUpdateCheck,
-      manualDownloadInProgress: updateDownloadStartedFromManualCheck,
-      state: updateStatus.state,
+          if (response.response === 1 && notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
+        });
+      }
     });
-    checkingForUpdates = false;
-    updateDownloadStartedFromManualCheck = false;
-    console.warn("xMatrix update check failed", error);
-    const message = readableUpdateErrorMessage(error);
-    setUpdateStatus("error", { message });
-    if (shouldShowRecovery) {
-      void showUpdateErrorDialog(message);
-    }
-    manualUpdateCheck = false;
-  });
 
-  setUpdateStatus("idle", {
-    message: "xMatrix checks for updates automatically in the background.",
-  });
-  setTimeout(() => void checkForUpdates(), UPDATE_CHECK_DELAY_MS);
-  updateCheckTimer = setInterval(() => void checkForUpdates(), UPDATE_CHECK_INTERVAL_MS);
-}
+    autoUpdater.on("update-not-available", () => {
+      checkingForUpdates = false;
+      const step = desktopUpdaterEventStep({
+        event: "update_not_available",
+        manualCheck: manualUpdateCheck,
+        manualDownload: updateDownloadStartedFromManualCheck,
+        currentStatus: updateStatus.state,
+      });
+      manualUpdateCheck = step.nextManualCheck;
+      updateDownloadStartedFromManualCheck = step.nextManualDownload;
+      setUpdateStatus(step.nextStatus, {
+        message: `You are running version ${app.getVersion()}.`,
+      });
+      if (step.notifyUser) {
+        void showMessageBox({
+          type: "info",
+          message: "xMatrix is up to date",
+          detail: `You are running version ${app.getVersion()}.`,
+          buttons: ["OK"],
+        });
+      }
+    });
+
+    autoUpdater.on("download-progress", (progress) => {
+      setUpdateStatus("downloading", {
+        version: updateStatus.version,
+        percent: progress.percent,
+        message: `Downloading update (${Math.round(progress.percent)}%).`,
+      });
+    });
+
+    autoUpdater.on("update-downloaded", (info) => {
+      checkingForUpdates = false;
+      const step = desktopUpdaterEventStep({
+        event: "update_downloaded",
+        manualCheck: manualUpdateCheck,
+        manualDownload: updateDownloadStartedFromManualCheck,
+        currentStatus: updateStatus.state,
+      });
+      manualUpdateCheck = step.nextManualCheck;
+      updateDownloadStartedFromManualCheck = step.nextManualDownload;
+      setUpdateStatus(step.nextStatus, {
+        version: info.version,
+        percent: 100,
+        message: "The update installs by itself once you step away from the computer.",
+      });
+      cancelIdleUpdateInstall?.();
+      cancelIdleUpdateInstall = installWhenIdle({ powerMonitor, install: () => void installDownloadedUpdate() });
+      if (step.notifyUser) {
+        showUpdateNotification();
+        void showMessageBox({
+          type: "info",
+          message: "xMatrix update is ready",
+          detail: `Version ${info.version} has been downloaded. Restart xMatrix to install it now.`,
+          buttons: ["Restart", "Later", "Release notes"],
+          defaultId: 0,
+          cancelId: 1,
+        }).then((response) => {
+          if (response.response === 0) {
+            installDownloadedUpdate();
+          } else if (response.response === 2) {
+            const notesPath = releaseNotesPath(info.version);
+            if (notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
+          }
+        });
+      }
+    });
+
+    autoUpdater.on("error", (error) => {
+      const step = desktopUpdaterEventStep({
+        event: "update_error",
+        manualCheck: manualUpdateCheck,
+        manualDownload: updateDownloadStartedFromManualCheck,
+        currentStatus: updateStatus.state,
+      });
+      checkingForUpdates = false;
+      manualUpdateCheck = step.nextManualCheck;
+      updateDownloadStartedFromManualCheck = step.nextManualDownload;
+      console.warn("xMatrix update check failed", error);
+      const message = readableUpdateErrorMessage(error);
+      setUpdateStatus(step.nextStatus, { message });
+      if (step.showRecoveryDialog) {
+        void showUpdateErrorDialog(message);
+      }
+    });
+
+    setTimeout(() => {
+      if (!appIsQuitting) void checkForUpdates();
+    }, UPDATE_CHECK_DELAY_MS);
+    updateCheckTimer = setInterval(() => {
+      if (!appIsQuitting) void checkForUpdates();
+    }, UPDATE_CHECK_INTERVAL_MS);
+    return autoUpdater;
+  },
+});
 
 async function checkForUpdates(manual = false) {
-  if (!updateChecksEnabled()) {
+  const admission = desktopUpdaterCheckAdmission({
+    checksEnabled: updateChecksEnabled(),
+    currentStatus: updateStatus.state,
+    checkingInFlight: checkingForUpdates,
+    manualCheck: manual,
+  });
+
+  if (admission.decision === "disabled") {
     const status = setUpdateStatus("disabled", {
       message: automaticUpdateUnavailableMessage(),
     });
-    if (manual) {
+    if (admission.showManualNotice) {
       await showMessageBox({
         type: "info",
         message: "Updates are checked in the packaged xMatrix app",
@@ -1535,8 +1571,8 @@ async function checkForUpdates(manual = false) {
     return status;
   }
 
-  if (updateStatus.state === "downloaded") {
-    if (manual) {
+  if (admission.decision === "already_downloaded") {
+    if (admission.showManualNotice) {
       await showMessageBox({
         type: "info",
         message: "xMatrix update is ready",
@@ -1549,8 +1585,8 @@ async function checkForUpdates(manual = false) {
     return getUpdateStatus();
   }
 
-  if (updateStatus.state === "downloading") {
-    if (manual) {
+  if (admission.decision === "already_downloading") {
+    if (admission.showManualNotice) {
       await showMessageBox({
         type: "info",
         message: "xMatrix update is downloading",
@@ -1563,8 +1599,8 @@ async function checkForUpdates(manual = false) {
     return getUpdateStatus();
   }
 
-  if (updateStatus.state === "available") {
-    if (manual) {
+  if (admission.decision === "already_available") {
+    if (admission.showManualNotice) {
       await showMessageBox({
         type: "info",
         message: "xMatrix update is available",
@@ -1577,8 +1613,8 @@ async function checkForUpdates(manual = false) {
     return getUpdateStatus();
   }
 
-  if (checkingForUpdates) {
-    if (manual) {
+  if (admission.decision === "already_checking") {
+    if (admission.showManualNotice) {
       await showMessageBox({
         type: "info",
         message: "Already checking for updates",
@@ -1588,13 +1624,17 @@ async function checkForUpdates(manual = false) {
     return getUpdateStatus();
   }
 
-  checkingForUpdates = true;
+  checkingForUpdates = admission.nextChecking;
   manualUpdateCheck = manualUpdateCheck || manual;
   setUpdateStatus("checking", { message: "Checking for updates." });
 
   try {
-    await configureAutoUpdates();
-    const autoUpdater = await loadAutoUpdater();
+    const autoUpdater = await configureAutoUpdates();
+    if (!autoUpdater) {
+      checkingForUpdates = false;
+      manualUpdateCheck = false;
+      return getUpdateStatus();
+    }
     await autoUpdater.checkForUpdates();
   } catch (error) {
     checkingForUpdates = false;
@@ -1624,7 +1664,7 @@ async function installDownloadedUpdate() {
       message: "Downloading update.",
     });
     try {
-      const autoUpdater = await loadAutoUpdater();
+      const autoUpdater = loadAutoUpdater();
       await autoUpdater.downloadUpdate();
     } catch (error) {
       const message = readableUpdateErrorMessage(error);
@@ -1634,17 +1674,23 @@ async function installDownloadedUpdate() {
     return getUpdateStatus();
   }
 
-  if (updateStatus.state !== "downloaded") {
+  const installStep = desktopUpdaterEventStep({
+    event: "install_requested",
+    manualCheck: manualUpdateCheck,
+    manualDownload: updateDownloadStartedFromManualCheck,
+    currentStatus: updateStatus.state,
+  });
+  if (installStep.nextStatus !== "installing") {
     return getUpdateStatus();
   }
 
-  const status = setUpdateStatus("installing", {
+  const status = setUpdateStatus(installStep.nextStatus, {
     version: updateStatus.version,
     percent: 100,
     message: "Restarting xMatrix to install the downloaded update.",
   });
 
-  const autoUpdater = await loadAutoUpdater();
+  const autoUpdater = loadAutoUpdater();
   setImmediate(() => {
     try {
       // The updater closes every window before it quits; say so first, or a
@@ -3147,7 +3193,9 @@ app.whenReady().then(async () => {
   startProfileRegistryWatcher();
   buildMenu();
   void startDaemonBestEffort();
-  void configureAutoUpdates();
+  void configureAutoUpdates().catch((error) => {
+    console.warn("xMatrix auto-update setup failed", error);
+  });
   powerMonitor.on("resume", dropStaleRendererConnections);
   powerMonitor.on("unlock-screen", dropStaleRendererConnections);
 

@@ -76,6 +76,10 @@
       "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     },
+    "@xmatrix/desktop#test": {
+      "dependsOn": ["^build", "build"],
+      "outputs": []
+    },
     "@xmatrix/db#test:unit": {
       "dependsOn": ["^build", "build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/test-content-cache.mjs"],
