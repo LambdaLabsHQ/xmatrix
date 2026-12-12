@@ -459,13 +459,13 @@ export function EdgeDockTab({
 
 export type ContinuableThread = InlineThreadTarget & {
   inherited?: boolean;
-  currentTab?: boolean;
   page?: { title?: string; host?: string };
 };
 
 /**
- * Where the question goes: either continuing this tab's own Flow (when re-selecting text on a page
- * that already has one), joining a Flow another open tab is in, or starting a new Flow.
+ * Where a question on a tab with no Flow of its own goes: joining a Flow another
+ * open tab is in, or starting a new Flow. Tabs that already have a Flow stay in it
+ * without showing this picker.
  */
 export function AskDestinationPicker({
   threads,
@@ -476,20 +476,17 @@ export function AskDestinationPicker({
   selectedChannelId: string | null;
   onSelect: (channelId: string | null) => void;
 }) {
-  const isCurrentTabPicker = threads.length === 1 && threads[0]?.currentTab === true;
   const choices = [
     ...threads.map((thread) => ({
       channelId: thread.channelId as string | null,
       // A conversation named by its passage is already in quotation marks.
       label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation",
-      detail: thread.currentTab
-        ? "Continue this page's Flow"
-        : [thread.page?.title, thread.page?.host].filter(Boolean).join(" · "),
+      detail: [thread.page?.title, thread.page?.host].filter(Boolean).join(" · "),
     })),
     {
       channelId: null as string | null,
       label: "New conversation",
-      detail: isCurrentTabPicker ? "Start a separate Flow" : "About this page only",
+      detail: "About this page only",
     },
   ];
   return (
