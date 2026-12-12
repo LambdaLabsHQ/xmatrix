@@ -3,6 +3,7 @@ import { historyResolveHasOlder } from "@xmatrix/core-mbt";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
+import { createChannelReadCounts } from "./channel-read-counts";
 import { useShellReadState } from "./use-shell-read-state";
 import { useChannelReconcile } from "./use-channel-reconcile";
 import { useShellLocationSync } from "./use-shell-location-sync";
@@ -574,9 +575,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [machineDaemons, setMachineDaemons] = useState<SerializedMachineDaemon[]>([]);
 
-  const [channelReadCounts, setChannelReadCounts] = useState<Record<string, number>>(
-    () => mobileListFixture?.readCounts ?? {}
-  );
+  const [channelReadCounts] = useState(() => createChannelReadCounts(mobileListFixture?.readCounts));
+  const setChannelReadCounts = channelReadCounts.set;
 
   const [channelMentionClearedAt, setChannelMentionClearedAt] = useState<Record<string, number>>({});
 
@@ -1444,7 +1444,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setChannelReadCountsBaselineReady(false);
     setChannelReadCounts(readChannelReadCounts(authenticatedUserId));
     setChannelMentionClearedAt(readChannelMentionClearedAt(authenticatedUserId));
-  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
+  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setChannelReadCounts, setEvents]);
 
   /* A deleted Channel leaves every place that still holds it: the list, its
      history, and the address. An address left naming it kept the reader on a
@@ -1733,6 +1733,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannels,
     authenticatedUserId,
     setChannels,
+    setChannelReadCounts,
     setEvents,
     eventsQuery.data,
     mobileListFixture,

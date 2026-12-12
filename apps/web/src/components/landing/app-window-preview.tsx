@@ -6,6 +6,7 @@ import { QueryClient, QueryClientContext } from "@tanstack/react-query";
 import { BookOpen, ChevronDown, FileText, Layers, Sparkles } from "lucide-react";
 import type { AgentRegistrationSummary, ChannelMessage, MessageSender, LiveChannel, SerializedSpace } from "@xmatrix/protocol";
 import { ChannelSidebar, MessageTimeline, WorkspaceRail } from "@/components/dashboard/workspace-shell-modules";
+import { createChannelReadCounts } from "@/components/dashboard/channel-read-counts";
 import { ChannelHeader } from "@/components/dashboard/workspace-shell-chrome";
 import { buildTimeline } from "@/components/dashboard/workspace-shell-recovered";
 import { humanProfileFromSpaceMember } from "@/components/dashboard/human-profile-summary";
@@ -304,13 +305,14 @@ export function AppWindowPreview({
     const page = { rows, nextCursor: null, counts: { active: 1, unread: 0, mentions: 0 }, loading: false, loaded: true, error: null };
     return {
       spaceId: space.id,
+      subscribe: () => () => {},
       page: () => page,
       load: async () => undefined,
       resolve: async () => ({ protocolVersion: 1 as const, channels, pathsByChannelId: {} }),
     };
   }, [channels]);
   const readCounts = useMemo(
-    () => Object.fromEntries(channels.map((channel) => [channel.id, channel.messageCount ?? 0])),
+    () => createChannelReadCounts(Object.fromEntries(channels.map((channel) => [channel.id, channel.messageCount ?? 0]))),
     [channels],
   );
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
