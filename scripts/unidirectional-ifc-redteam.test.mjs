@@ -627,6 +627,48 @@ test("Real planStaleSafeCompletionPatch preserves newly typed prose and rejects 
   assert.equal(collapsed.verdict, "reject_deleted_item");
 });
 
+test("completion keeps UTF-16 offsets and live edits across long shared prefixes and suffixes", () => {
+  const { planStaleSafeCompletionPatch: plan } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+  const prose = "\n正文📝\n".repeat(20_000);
+  for (const [before, after] of [[prose, ""], ["", prose], [prose, prose]]) {
+    const base = before + "@cod" + after;
+    const next = before + "@codex" + after;
+    for (const livePrefix of ["", "新写的内容🪴 "]) {
+      const patch = plan(livePrefix + base, base, next);
+      assert.equal(patch.allowed, true);
+      assert.equal(patch.start, livePrefix.length + before.length);
+      assert.equal(patch.oldEnd, patch.start + "@cod".length);
+      assert.equal(patch.insert, "@codex");
+      assert.equal(patch.nextText, livePrefix + next);
+    }
+  }
+});
+
+test("completion expands across a long unbroken token and rejects a stale duplicate", () => {
+  const { planStaleSafeCompletionPatch: plan } = loadTsModule(
+    "apps/web/src/components/dashboard/tcb-editor-pure-reducers.ts",
+  );
+  const side = "字".repeat(64_000);
+  const token = side + "A" + side;
+  const replacement = side + "B" + side;
+  const base = "前\u3000" + token + "\t后";
+  const next = "前\u3000" + replacement + "\t后";
+  const patch = plan(base, base, next);
+  assert.equal(patch.start, 2);
+  assert.equal(patch.oldEnd, 2 + token.length);
+  assert.equal(patch.insert, replacement);
+  assert.equal(patch.nextText, next);
+  const duplicate = token + "\n" + base;
+  const stale = plan(duplicate, base, next);
+  assert.equal(stale.allowed, false);
+  assert.equal(stale.nextText, duplicate);
+  const overlap = plan("aaaa", "aaa", "aaab");
+  assert.equal(overlap.allowed, false);
+  assert.equal(overlap.nextText, "aaaa");
+});
+
 // ============================================================================
 // 15-17. OpId Ledger + FIFO + Crash Recovery + Undo Replay + OT Rebase + Orphaned Successor
 // ============================================================================
