@@ -1100,6 +1100,34 @@ test("InstanceLiveOutbox.flushImmediate dispatches urgent cursor snapshots witho
   assert.deepEqual(sent, [[{ seq: 1 }, { seq: 2 }]], "urgent flush drains pending batch immediately in FIFO order");
 });
 
+test("an urgent first word survives a full cursor batch and stays behind the in-flight delivery", async () => {
+  const sent = [];
+  const tasks = [];
+  const held = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const outbox = new InstanceLiveOutbox(async (_user, body) => {
+    sent.push(JSON.parse(body).frames);
+    if (sent.length === 1) {
+      started.resolve();
+      await held.promise;
+    }
+  }, (task) => tasks.push(task), 5_000);
+  outbox.flushImmediate("reader", ["0"]);
+  await started.promise;
+  const cursors = Array.from({ length: INSTANCE_LIVE_BATCH_FRAMES }, (_, i) => i + 1);
+  for (const n of cursors) outbox.add("reader", String(n));
+  const first = { type: "channel_block_state", body: "首字" };
+  const accepted = outbox.flushImmediate("reader", [JSON.stringify(first)]);
+  const tail = cursors.slice(1);
+  for (const n of tail) outbox.flushImmediate("reader", [String(n)]);
+  assert.equal(outbox.flushImmediate("reader", ["999"]), false, "a stalled cell cannot accumulate unbounded urgent batches");
+  assert.deepEqual(sent, [[0]]);
+  held.resolve();
+  await Promise.all(tasks);
+  assert.equal(accepted, true);
+  assert.deepEqual(sent, [[0], cursors, [first, ...tail]]);
+});
+
 test("idle Agent with runtimeState.waiting emits verb=waiting (not idle), resists late live_output idle frames, and rests when waiting clears", async () => {
   const { hub, reporting, owner } = waitingRuntime({
     ciSubscriptions: [{ sourceKind: "workflow_run", sourceRef: "github:run:LambdaLabsHQ/xmatrix#5903" }],

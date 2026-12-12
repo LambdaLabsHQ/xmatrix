@@ -392,6 +392,9 @@ export class ChannelLiveOutput {
     extraRecipients?: readonly string[],
   ): void {
     const channelBlocks = this.activeBlockStates.get(frame.channelId);
+    const existingBefore = channelBlocks?.get(frame.blockId);
+    const hadVisibleText = Boolean(existingBefore?.body && existingBefore.body.trim().length > 0);
+    let hasVisibleText = false;
     if (frame.status !== "streaming") {
       if (channelBlocks) {
         channelBlocks.delete(frame.blockId);
@@ -431,20 +434,31 @@ export class ChannelLiveOutput {
               ...(frame.since !== undefined ? { since: frame.since } : existing?.since !== undefined ? { since: existing.since } : {}),
             };
             target.set(frame.blockId, snapshotFrame);
+            hasVisibleText = snapshotFrame.body!.trim().length > 0;
           }
         } else if (action === "apply_delta" && existing) {
+          const nextBody = `${existing.body ?? ""}${frame.append ?? ""}`;
           target.set(frame.blockId, {
             ...existing,
             entityVersion: frame.entityVersion,
             liveRev: frame.liveRev,
-            body: `${existing.body ?? ""}${frame.append ?? ""}`,
+            body: nextBody,
           });
+          hasVisibleText = nextBody.trim().length > 0;
         }
+      } else {
+        const raw = typeof frame.body === "string" ? frame.body : (frame.append ?? "");
+        hasVisibleText = raw.trim().length > 0;
       }
     }
     const recipients = this.mergeRecipients(this.watches.watchers(frame.channelId, now), extraRecipients);
     if (recipients.length > 0) {
-      this.broadcastToWatchers(recipients, frame);
+      // Flush immediately across cells on the first non-empty visible text of a block
+      // (avoiding wasting the fast path on an empty open shell) and on terminal transitions
+      // (persisted/abandoned), while keeping steady-state deltas coalesced.
+      const firstVisibleText = frame.status === "streaming" && !hadVisibleText && hasVisibleText;
+      const immediate = frame.status !== "streaming" || firstVisibleText;
+      this.broadcastToWatchers(recipients, frame, immediate);
     }
   }
 
@@ -1182,11 +1196,23 @@ export class ChannelLiveOutput {
     channelRecords.set(key, { record, ...(expiresAt !== undefined ? { expiresAt } : {}) });
   }
 
-  private broadcastToWatchers(watchers: readonly string[], message: ChannelLiveOutputFrame): void {
+  private broadcastToWatchers(
+    watchers: readonly string[],
+    message: ChannelLiveOutputFrame,
+    immediate = false,
+  ): void {
     let encoded: string | undefined;
     for (const userId of watchers) {
-      if (this.ports.remote?.holds(userId)) this.ports.remote.deliver(userId, encoded ??= JSON.stringify(message));
-      else this.ports.deliverLocal(userId, [message]);
+      if (this.ports.remote?.holds(userId)) {
+        const wire = encoded ??= JSON.stringify(message);
+        if (immediate && this.ports.remote.deliverImmediate) {
+          this.ports.remote.deliverImmediate(userId, [wire]);
+        } else {
+          this.ports.remote.deliver(userId, wire);
+        }
+      } else {
+        this.ports.deliverLocal(userId, [message]);
+      }
     }
   }
 

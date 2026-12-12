@@ -7,6 +7,7 @@ const {
   atSafeRevealBoundary,
   reconcileSmoothStreamTarget,
   retargetStreamReveal,
+  useSmoothStreamState,
 } = require("./smooth-stream-text.ts");
 
 function runFor(reveal, ms, frameMs = 16, velocity) {
@@ -84,6 +85,22 @@ test("advanceStreamRevealWithVelocity locks to real model velocity via fractiona
     burst = advanceStreamRevealWithVelocity(burst.reveal, 16, 0.04, burst.carry);
   }
   assert.equal(burst.reveal.shown, 400);
+});
+
+test("the first visible stream text is fully shown and outside the opacity fade, even after an empty open", () => {
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const text = "首字";
+  for (const body of ["", " \n"]) {
+    const empty = reconcileSmoothStreamTarget(null, body, true, false);
+    const first = reconcileSmoothStreamTarget(empty, text, true, false);
+    assert.equal(first.shown, text.length);
+  }
+  function FirstBurst() {
+    const stream = useSmoothStreamState(text, true);
+    return stream.text.slice(0, stream.fadeFloorOffset);
+  }
+  assert.equal(renderToStaticMarkup(createElement(FirstBurst)), text);
 });
 
 test("reconcileSmoothStreamTarget drains monotonically across streaming -> persisted handoff without jumping or replaying", () => {

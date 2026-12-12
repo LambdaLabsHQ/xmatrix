@@ -36,15 +36,23 @@ export interface InstanceLiveDelivery {
   frames: ChannelLiveOutputFrame[];
 }
 
+interface PendingDelivery {
+  frames: string[];
+  bytes: number;
+  cancelWait?: () => void;
+  /** At most one full batch ahead of an urgent snapshot, even when the receiver stalls. */
+  preceding?: string[];
+}
+
 /**
  * Gathers each person's frames for `INSTANCE_LIVE_BATCH_MS` and sends them as
  * one request. A person has one request in flight at a time, so their frames
  * arrive in the order they were written; frames that come while it is in
- * flight wait in the next one. A batch that is full drops what comes after
- * it: the reader sees the gap in `seq` and discards the text it holds.
+ * flight wait in the next one. Urgent frames can start one additional bounded
+ * batch when the ordinary batch is full, without building a promise per frame.
  */
 export class InstanceLiveOutbox {
-  private readonly gathering = new Map<string, { frames: string[]; bytes: number; cancelWait?: () => void }>();
+  private readonly gathering = new Map<string, PendingDelivery>();
   private readonly inFlight = new Map<string, Promise<void>>();
   private droppedFull = 0;
 
@@ -58,83 +66,68 @@ export class InstanceLiveOutbox {
 
   /** Takes one frame as its JSON text. False when the person's batch is full and the frame is dropped. */
   add(userId: string, encodedFrame: string): boolean {
-    const bytes = utf8ByteLength(encodedFrame) + 1;
-    const batch = this.gathering.get(userId);
-    if (!batch) {
-      const opened: { frames: string[]; bytes: number; cancelWait?: () => void } = { frames: [encodedFrame], bytes };
-      this.gathering.set(userId, opened);
-      this.keepAlive(this.sendAfterWindow(userId, opened));
-      return true;
+    return this.queue(userId, encodedFrame, false);
+  }
+
+  /** Wake the same per-user sender, keeping earlier cursors and deltas ahead of the snapshot. */
+  flushImmediate(userId: string, encodedFrames: readonly string[]): boolean {
+    let accepted = false;
+    for (const frame of encodedFrames) {
+      if (!this.queue(userId, frame, true)) break;
+      accepted = true;
     }
-    if (batch.frames.length >= INSTANCE_LIVE_BATCH_FRAMES || batch.bytes + bytes > INSTANCE_LIVE_FRAME_BYTES) {
+    if (encodedFrames.length) this.gathering.get(userId)?.cancelWait?.();
+    return accepted;
+  }
+
+  private queue(userId: string, encodedFrame: string, urgent: boolean): boolean {
+    const bytes = utf8ByteLength(encodedFrame) + 1;
+    if (bytes > INSTANCE_LIVE_FRAME_BYTES) {
       this.droppedFull += 1;
       return false;
+    }
+    let batch = this.gathering.get(userId);
+    if (!batch) {
+      batch = { frames: [], bytes: 0 };
+      this.gathering.set(userId, batch);
+      this.keepAlive(this.sendAfterWindow(userId, batch));
+    }
+    if (batch.frames.length >= INSTANCE_LIVE_BATCH_FRAMES || batch.bytes + bytes > INSTANCE_LIVE_FRAME_BYTES) {
+      if (!urgent || batch.preceding) {
+        this.droppedFull += 1;
+        return false;
+      }
+      batch.preceding = batch.frames;
+      batch.frames = [];
+      batch.bytes = 0;
     }
     batch.frames.push(encodedFrame);
     batch.bytes += bytes;
     return true;
   }
 
-  /**
-   * Sends an urgent snapshot batch (such as a late-joiner cursor replay on watch grant)
-   * without waiting for the `batchMs` coalescing window, while preserving per-user FIFO order.
-   */
-  flushImmediate(userId: string, encodedFrames: readonly string[]): boolean {
-    if (encodedFrames.length === 0) return false;
-    const existing = this.gathering.get(userId);
-    if (existing) {
-      this.gathering.delete(userId);
-      existing.cancelWait?.();
-    }
-    const frames: string[] = existing ? [...existing.frames] : [];
-    let bytes = existing ? existing.bytes : 0;
-    let accepted = false;
-    for (const encodedFrame of encodedFrames) {
-      const frameBytes = utf8ByteLength(encodedFrame) + 1;
-      if (frames.length >= INSTANCE_LIVE_BATCH_FRAMES || bytes + frameBytes > INSTANCE_LIVE_FRAME_BYTES) {
-        this.droppedFull += 1;
-        break;
-      }
-      frames.push(encodedFrame);
-      bytes += frameBytes;
-      accepted = true;
-    }
-    if (frames.length === 0) return false;
-    this.keepAlive(this.sendBatch(userId, frames));
-    return accepted;
-  }
-
-  private async sendAfterWindow(
-    userId: string,
-    batch: { frames: string[]; cancelWait?: () => void },
-  ): Promise<void> {
+  private async sendAfterWindow(userId: string, batch: PendingDelivery): Promise<void> {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        batch.cancelWait = undefined;
-        resolve();
-      }, this.batchMs);
+      const timer = setTimeout(resolve, this.batchMs);
       batch.cancelWait = () => {
         clearTimeout(timer);
-        batch.cancelWait = undefined;
         resolve();
       };
     });
-    // An urgent flush may have already drained and dispatched this batch.
-    if (this.gathering.get(userId) !== batch) return;
+    batch.cancelWait = undefined;
     await this.inFlight.get(userId);
-    if (this.gathering.get(userId) !== batch) return;
-    // From here a new frame opens the next batch, which waits for this one.
+    // Until this point, even repeated urgent flushes shared this one pending batch.
     this.gathering.delete(userId);
-    await this.sendBatch(userId, batch.frames);
-  }
-
-  private async sendBatch(userId: string, frames: readonly string[]): Promise<void> {
-    const previous = this.inFlight.get(userId);
-    const task = (previous ? previous.catch(() => undefined) : Promise.resolve())
-      .then(() => this.dispatchBatch(userId, frames));
+    const task = Promise.resolve().then(async () => {
+      if (batch.preceding) await this.dispatchBatch(userId, batch.preceding);
+      await this.dispatchBatch(userId, batch.frames);
+    });
     this.inFlight.set(userId, task);
-    await task;
-    if (this.inFlight.get(userId) === task) this.inFlight.delete(userId);
+    try {
+      await task;
+    } finally {
+      if (this.inFlight.get(userId) === task) this.inFlight.delete(userId);
+    }
   }
 
   private async dispatchBatch(userId: string, frames: readonly string[]): Promise<void> {
@@ -143,10 +136,11 @@ export class InstanceLiveOutbox {
       console.warn("Live output frames dropped: a watcher's cell is behind", { frames: this.droppedFull });
       this.droppedFull = 0;
     }
-    await this.send(userId, `{"userId":${JSON.stringify(userId)},"frames":[${frames.join(",")}]}`)
-      .then(() => undefined, (error: unknown) => {
-        console.warn("Live output cross-cell delivery failed", { errorCode: error instanceof Error ? error.name : "unknown" });
-      });
+    try {
+      await this.send(userId, `{"userId":${JSON.stringify(userId)},"frames":[${frames.join(",")}]}`);
+    } catch (error) {
+      console.warn("Live output cross-cell delivery failed", { errorCode: error instanceof Error ? error.name : "unknown" });
+    }
   }
 }
 
