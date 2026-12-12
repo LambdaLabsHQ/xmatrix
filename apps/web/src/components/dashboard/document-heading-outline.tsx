@@ -9,6 +9,7 @@ import {
   MIN_OUTLINE_HEADINGS,
   type DocumentOutlineEntry,
 } from "./document-heading-outline-model";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 
 /**
  * Shared Table of Contents block rendered inside the outer right-hand Details
@@ -48,10 +49,7 @@ export function DocumentHeadingOutline({
   // synchronous layout before the browser's natural frame layout.
   useEffect(() => {
     if (!activeId) return;
-    let rafId: number | null = null;
-    let timerId: ReturnType<typeof setTimeout> | null = null;
     const sync = () => {
-      timerId = null;
       const list = listRef.current;
       const item = itemRefs.current.get(activeId);
       if (!list || !item) return;
@@ -63,18 +61,13 @@ export function DocumentHeadingOutline({
         list.scrollTop += itemRect.bottom - listRect.bottom + 8;
       }
     };
-    if (typeof requestAnimationFrame === "function") {
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        timerId = setTimeout(sync, 0);
-      });
-    } else {
+    if (typeof requestAnimationFrame !== "function") {
       sync();
+      return;
     }
-    return () => {
-      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
-      if (timerId !== null) clearTimeout(timerId);
-    };
+    const scheduler = createPostPaintScheduler(sync);
+    scheduler.enqueue();
+    return () => scheduler.cancel();
   }, [activeId]);
 
   if (entries.length < MIN_OUTLINE_HEADINGS) return null;

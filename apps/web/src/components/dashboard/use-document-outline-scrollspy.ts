@@ -7,6 +7,7 @@ import {
   type DocumentOutlineEntry,
   type OutlineHeadingSample,
 } from "./document-heading-outline-model";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 
 const CLICK_HOLD_SETTLE_MS = 750;
 const BOTTOM_CLAMP_TOLERANCE_PX = 2;
@@ -119,50 +120,12 @@ export function useDocumentOutlineScrollSpy({
       return;
     }
 
-    let rafId: number | null = null;
-    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
-    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastSyncedAt = 0;
-    const SCROLL_SYNC_MIN_INTERVAL_MS = 48;
-
-    // Schedule strictly post-paint (`rAF -> setTimeout(0)`) so reading heading
-    // geometry during timeline scroll never forces a synchronous layout before
-    // Blink's natural frame layout.
-    const enqueuePostPaint = () => {
-      if (rafId !== null || postPaintTimer !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        postPaintTimer = setTimeout(() => {
-          postPaintTimer = null;
-          lastSyncedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
-          syncFromViewport();
-        }, 0);
-      });
-    };
-
-    const scheduleSync = () => {
-      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      const elapsed = now - lastSyncedAt;
-      if (elapsed >= SCROLL_SYNC_MIN_INTERVAL_MS) {
-        if (throttleTimer !== null) {
-          clearTimeout(throttleTimer);
-          throttleTimer = null;
-        }
-        enqueuePostPaint();
-        return;
-      }
-      if (throttleTimer === null) {
-        throttleTimer = setTimeout(() => {
-          throttleTimer = null;
-          enqueuePostPaint();
-        }, SCROLL_SYNC_MIN_INTERVAL_MS - elapsed);
-      }
-    };
+    const scheduler = createPostPaintScheduler(syncFromViewport, 48);
 
     const onUserScrollGesture = () => {
       if (clickHoldRef.current) {
         clickHoldRef.current = null;
-        enqueuePostPaint();
+        scheduler.enqueue();
       }
     };
 
@@ -184,17 +147,22 @@ export function useDocumentOutlineScrollSpy({
     let resizeObserver: ResizeObserver | null = null;
     let attachRafId: number | null = null;
 
+    const onResize = () => {
+      scheduler.markRan();
+      syncFromViewport();
+    };
+
     const attach = (container: HTMLElement) => {
       boundContainer = container;
-      container.addEventListener("scroll", scheduleSync, { passive: true });
+      container.addEventListener("scroll", scheduler.schedule, { passive: true });
       container.addEventListener("wheel", onUserScrollGesture, { passive: true });
       container.addEventListener("touchstart", onUserScrollGesture, { passive: true });
       container.addEventListener("pointerdown", onUserScrollGesture, { passive: true });
       container.addEventListener("keydown", onKeyDown, { passive: true });
       // ResizeObserver already runs strictly post-layout before paint (0ms cached read).
-      resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncFromViewport) : null;
+      resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
       resizeObserver?.observe(container);
-      enqueuePostPaint();
+      scheduler.enqueue();
     };
 
     const initialContainer = getScrollContainerRef.current();
@@ -209,12 +177,10 @@ export function useDocumentOutlineScrollSpy({
     }
 
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
-      if (throttleTimer !== null) clearTimeout(throttleTimer);
+      scheduler.cancel();
       if (attachRafId !== null) window.cancelAnimationFrame(attachRafId);
       if (boundContainer) {
-        boundContainer.removeEventListener("scroll", scheduleSync);
+        boundContainer.removeEventListener("scroll", scheduler.schedule);
         boundContainer.removeEventListener("wheel", onUserScrollGesture);
         boundContainer.removeEventListener("touchstart", onUserScrollGesture);
         boundContainer.removeEventListener("pointerdown", onUserScrollGesture);

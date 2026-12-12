@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, type RefObject } from "react";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 
 const MOBILE_SEARCH_GLASS_REVEAL_DISTANCE_PX = 24;
 const MOBILE_SEARCH_GLASS_REDUCED_THRESHOLD_PX = 4;
@@ -87,13 +88,9 @@ export function useMobileSearchGlassReveal(
       return;
     }
 
-    let frame = 0;
-    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingTarget: HTMLElement | null = null;
 
     const flush = () => {
-      frame = 0;
-      postPaintTimer = null;
       const target = pendingTarget;
       pendingTarget = null;
       if (target && target.isConnected && main.contains(target)) {
@@ -106,13 +103,10 @@ export function useMobileSearchGlassReveal(
       write(readActiveTopbarScrollTop(main, header));
     };
 
+    const scheduler = createPostPaintScheduler(flush);
     const schedule = (target: HTMLElement | null) => {
       pendingTarget = target;
-      if (frame || postPaintTimer !== null) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = 0;
-        postPaintTimer = setTimeout(flush, 0);
-      });
+      scheduler.enqueue();
     };
 
     const onScroll = (event: Event) => {
@@ -127,8 +121,7 @@ export function useMobileSearchGlassReveal(
     main.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       main.removeEventListener("scroll", onScroll, { capture: true });
-      if (frame) window.cancelAnimationFrame(frame);
-      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
+      scheduler.cancel();
     };
   }, [headerRef, active, syncKey]);
 }

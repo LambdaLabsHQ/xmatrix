@@ -18,6 +18,7 @@ import {
 } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
 import type { LiveBlockDraftStore } from "./live-block-draft-state";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 import {
   AUTO_FOLLOW_WORKING_CURSOR,
   isOffscreenNotablePresence,
@@ -342,16 +343,10 @@ export function useWorkingCursorViewportPartition(
       }
     }
 
-    let rafId: number | null = null;
-    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
-    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastMeasuredAt = 0;
     let portalRetryCount = 0;
     const paddingCache: RowPaddingCache = { width: -1, paddingLeft: 0 };
     const measure = () => {
-      rafId = null;
-      postPaintTimer = null;
-      lastMeasuredAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      scheduler.markRan();
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
       const actorBounds = new Map<string, BlockVerticalBounds>();
@@ -417,57 +412,25 @@ export function useWorkingCursorViewportPartition(
       setPartition((prev) => (partitionSignature(prev) === partitionSignature(next) ? prev : next));
       if (needsPortalRetry && portalRetryCount < 3) {
         portalRetryCount += 1;
-        enqueuePostPaint();
+        scheduler.enqueue();
       }
     };
 
-    // Schedule strictly post-paint (`rAF -> setTimeout(0)`) so reading layout
-    // during scroll never forces a synchronous reflow before Blink's natural layout.
-    const enqueuePostPaint = () => {
-      if (rafId !== null || postPaintTimer !== null) return;
-      if (typeof requestAnimationFrame === "function") {
-        rafId = requestAnimationFrame(() => {
-          rafId = null;
-          postPaintTimer = setTimeout(measure, 0);
-        });
-      } else {
-        postPaintTimer = setTimeout(measure, 16);
-      }
-    };
-    const schedule = () => {
-      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      const elapsed = now - lastMeasuredAt;
-      if (elapsed >= SCROLL_MEASURE_MIN_INTERVAL_MS) {
-        if (throttleTimer !== null) {
-          clearTimeout(throttleTimer);
-          throttleTimer = null;
-        }
-        enqueuePostPaint();
-        return;
-      }
-      if (throttleTimer === null) {
-        throttleTimer = setTimeout(() => {
-          throttleTimer = null;
-          enqueuePostPaint();
-        }, SCROLL_MEASURE_MIN_INTERVAL_MS - elapsed);
-      }
-    };
+    const scheduler = createPostPaintScheduler(measure, SCROLL_MEASURE_MIN_INTERVAL_MS);
 
     if (typeof requestAnimationFrame === "function") {
-      enqueuePostPaint();
+      scheduler.enqueue();
     } else {
       measure();
     }
-    scrollRoot.addEventListener("scroll", schedule, { passive: true });
+    scrollRoot.addEventListener("scroll", scheduler.schedule, { passive: true });
     // ResizeObserver already runs strictly post-layout before paint (0ms cached read).
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(scrollRoot);
     return () => {
-      scrollRoot.removeEventListener("scroll", schedule);
+      scrollRoot.removeEventListener("scroll", scheduler.schedule);
       observer?.disconnect();
-      if (throttleTimer !== null) clearTimeout(throttleTimer);
-      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
-      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      scheduler.cancel();
     };
   }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages, blockAliases]);
 
