@@ -218,18 +218,72 @@ export type EmbedOutboxEntry = {
   appMentions?: unknown[];
   title?: string;
   href?: string;
+  /** True only while an inline live-doc draft has confirmed non-IME text awaiting the 450ms first commit. */
+  draftMutable?: boolean;
 };
 
 /** Registers an in-flight send with the extension service worker so page close/navigation cannot drop it. */
 export function announceEmbedOutboxRegister(entry: EmbedOutboxEntry) {
+  if (isExtensionInlinePopover()) {
+    const runtime = browserExtensionRuntime();
+    if (runtime) {
+      const hostTabId = resolveInlineHostTabId();
+      try {
+        (runtime.sendMessage as unknown as (msg: unknown) => unknown)({
+          type: "outboxRegister",
+          args: {
+            ...entry,
+            ...(hostTabId !== null ? { tabId: hostTabId } : {}),
+            source: "inline",
+          },
+        });
+        return;
+      } catch {
+        // Fall through to parent postMessage if runtime IPC is unavailable.
+      }
+    }
+  }
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "outbox-register", entry });
 }
 
+/** Asks the extension service worker to immediately flush queued outbox entries for this inline tab (e.g. on pagehide). */
+export function announceEmbedOutboxFlushTab() {
+  if (isExtensionInlinePopover()) {
+    const runtime = browserExtensionRuntime();
+    if (runtime) {
+      try {
+        (runtime.sendMessage as unknown as (msg: unknown) => unknown)({
+          type: "outboxFlushTab",
+          args: { source: "inline" },
+        });
+        return;
+      } catch {
+        // Fall through.
+      }
+    }
+  }
+}
+
 /** Confirms (or discards) an in-flight send with the extension service worker so it won't retry. */
 export function announceEmbedOutboxAck(clientMessageId: string) {
+  if (!clientMessageId) return;
+  if (isExtensionInlinePopover()) {
+    const runtime = browserExtensionRuntime();
+    if (runtime) {
+      try {
+        (runtime.sendMessage as unknown as (msg: unknown) => unknown)({
+          type: "outboxAck",
+          args: { clientMessageId },
+        });
+        return;
+      } catch {
+        // Fall through to parent postMessage.
+      }
+    }
+  }
   const parent = extensionEmbedParent();
-  if (parent && clientMessageId) postToParent(parent, { type: "outbox-ack", clientMessageId });
+  if (parent) postToParent(parent, { type: "outbox-ack", clientMessageId });
 }
 
 /** Subscribes to 0ms optimistic conversation starts sent from the floating ask capsule to the embedded App. */
