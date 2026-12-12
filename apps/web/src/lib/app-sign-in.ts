@@ -3,8 +3,26 @@
 import { HUB_ROUTES, sha256Hex, WEB_PROXY_ROUTES, type AuthResponse } from "@xmatrix/protocol";
 import type { DesktopBridge } from "@/lib/desktop/bridge";
 import { authBaseUrl, type SocialSignInProvider } from "@/lib/auth-client";
-import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
+import { errorFromResponse, shouldRetryXMatrixQuery, xmatrixRawResponse, xmatrixRetryDelayMs } from "@/lib/query/api-client";
 import { isAbort, UserFacingProblem } from "@/lib/user-facing-error";
+
+// The Hub returns the same session for the same code and verifier after a lost
+// response. Retry only the exchange, never the browser authorization.
+async function redeemAppSignIn(code: string, codeVerifier: string): Promise<Response> {
+  const body = JSON.stringify({ code, codeVerifier });
+  for (let failureCount = 0; ; failureCount++) {
+    try {
+      return await xmatrixRawResponse(WEB_PROXY_ROUTES.app_sign_in_token, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+    } catch (error) {
+      if (!shouldRetryXMatrixQuery(failureCount, error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, xmatrixRetryDelayMs(failureCount, error)));
+    }
+  }
+}
 
 /**
  * A desktop or phone app signing in at Google or GitHub without leaving
@@ -42,11 +60,7 @@ export async function signInAppWithProvider(
   const code = callback.searchParams.get("code");
   if (!code) throw new AppSignInRefused(callback.searchParams.get("error") || "no_session");
 
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.app_sign_in_token, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code, codeVerifier: verifier }),
-  });
+  const response = await redeemAppSignIn(code, verifier);
   if (!response.ok) throw await errorFromResponse(response);
   return { session: (await response.json()) as AuthResponse, newAccount: callback.searchParams.has("new_account") };
 }
@@ -81,12 +95,9 @@ export async function signInAppWithExistingSession(
     url: start.toString(), redirectParam: "redirect_uri",
   }));
   if (callback.searchParams.get("state") !== state) return null;
-  if (callback.searchParams.get("error") === "sign_in_required" || !callback.searchParams.get("code")) return null;
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.app_sign_in_token, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: callback.searchParams.get("code"), codeVerifier: verifier }),
-  });
+  const code = callback.searchParams.get("code");
+  if (callback.searchParams.get("error") === "sign_in_required" || !code) return null;
+  const response = await redeemAppSignIn(code, verifier);
   if (!response.ok) return null;
   return {
     session: (await response.json()) as AuthResponse,
