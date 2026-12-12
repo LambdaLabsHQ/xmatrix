@@ -1322,15 +1322,13 @@ export function routing_clamp_observed_ms(observed_ms: MoonBit.Int64,
 
 export function scroll_plan_reading_scroll_event_x10(layout_delta_x10: MoonBit.Int,
                                                      scroll_delta_x10: MoonBit.Int,
-                                                     is_user_scrolling: MoonBit.Bool,
-                                                     pending_echo_x10: MoonBit.Int): any;
+                                                     block_write_during_scroll: MoonBit.Bool,
+                                                     pending_prepend: MoonBit.Bool): any;
 
 export function scroll_plan_reading_compensate_x10(layout_delta_x10: MoonBit.Int,
                                                    scroll_delta_x10: MoonBit.Int,
-                                                   viewport_drift_x10: MoonBit.Int,
-                                                   is_user_scrolling: MoonBit.Bool,
-                                                   no_write_during_scroll: MoonBit.Bool,
-                                                   pending_echo_x10: MoonBit.Int): any;
+                                                   block_write_during_scroll: MoonBit.Bool,
+                                                   pending_prepend: MoonBit.Bool): any;
 
 export function scroll_anchor_offset_delta_x10(same_total_count: MoonBit.Bool,
                                                was_index: MoonBit.Int,
@@ -1345,9 +1343,6 @@ export function scroll_plan_deviation_step_x10(prev_dev_x10: MoonBit.Int,
                                                offset_delta_x10: MoonBit.Int,
                                                scroll_top_x10: MoonBit.Int,
                                                defer_to_margin: MoonBit.Bool): any;
-
-export function scroll_bounded_layout_correction_x10(doc_top_delta_x10: MoonBit.Int,
-                                                     relative_drift_x10: MoonBit.Int): MoonBit.Int;
 
 export function reading_selection_phase(elapsed_ms: MoonBit.Int64,
                                         duration_ms: MoonBit.Int64,

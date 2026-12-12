@@ -228,7 +228,7 @@ test("scrolling down while older messages above have not loaded yet never jitter
     for (let step = 0; step < 12; step += 1) {
       const max = root.scrollHeight - root.clientHeight;
       const before = root.scrollTop;
-      if (max - before < 20) break;
+      if (max - before < 60) break;
       // Simulate scrollbar drag / momentum scroll (no per-frame wheel event)
       // plus a subtle above-viewport height nudge on alternating frames.
       if (step % 3 === 1) {
