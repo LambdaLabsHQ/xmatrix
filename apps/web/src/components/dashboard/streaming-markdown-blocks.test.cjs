@@ -86,3 +86,21 @@ test("leading blank lines and CRLF separators preserve exact stableBlockStarts a
   assert.equal(result.stableOffset, body.indexOf("Trailing block"));
   assert.equal(body.slice(result.stableOffset), result.activeTail);
 });
+
+test("keeps attributed blockquotes and their source line in one chunk while splitting the question after", () => {
+  const quote = "> Chat with work your agents bring, 1 click to complete.\n\n— [X 上的 Sebastian Oliver：“What if…” / X](https://x.com/seb/status/123)";
+  const body = `${quote}\n\n看起来很不错，这是什么产品？`;
+  const result = splitStreamingMarkdownBlocks(body);
+  assert.deepEqual(result.stableBlocks, [quote]);
+  assert.deepEqual(result.stableBlockStarts, [0]);
+  assert.equal(result.activeTail, "看起来很不错，这是什么产品？");
+  assert.equal(result.stableOffset, body.indexOf("看起来很不错"));
+  assert.equal(body.slice(result.stableOffset), result.activeTail);
+
+  // Two consecutive attributed quotes stay paired independently and split cleanly from trailing text.
+  const second = "> Second excerpt\n\n— [Docs](https://docs.example.com/guide)";
+  const multi = `${quote}\n\n${second}\n\nCompare these two.`;
+  const multiRes = splitStreamingMarkdownBlocks(multi);
+  assert.deepEqual(multiRes.stableBlocks, [quote, second]);
+  assert.equal(multiRes.activeTail, "Compare these two.");
+});
