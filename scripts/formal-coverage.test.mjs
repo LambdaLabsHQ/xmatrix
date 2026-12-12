@@ -221,6 +221,46 @@ test("struct field COI checks treat pub(all) and priv structs identically", asyn
   }
 });
 
+test("aggregateV8CoverageDir maps direct ESM execution and is invariant to optional semicolons", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-direct-esm-cov-"));
+  try {
+    const results = [];
+    for (const semi of [";", ""]) {
+      const dir = fs.mkdtempSync(path.join(root, "case-"));
+      const cov = path.join(dir, "cov");
+      const source = [
+        `import "node:path"${semi}`,
+        "export function second(n) {",
+        "  const a = n * n",
+        "  const b = a + n",
+        "  const c = a - n",
+        "  return b * c;",
+        "}",
+        "export function first(n) {",
+        "  return n + 1;",
+        "}",
+        "",
+      ].join("\n");
+      fs.writeFileSync(path.join(dir, "m.mjs"), source, "utf8");
+      const run = spawnSync(
+        process.execPath,
+        ["--input-type=module", "-e", 'import { first } from "./m.mjs"; if (first(1) !== 2) process.exit(1);'],
+        { cwd: dir, env: { ...process.env, NODE_V8_COVERAGE: cov }, encoding: "utf8" },
+      );
+      assert.equal(run.status, 0, run.stderr);
+      const stats = aggregateV8CoverageDir(dir, cov).byCanonicalRel.get("m.mjs");
+      assert.ok(stats, "direct JS execution must be recorded by aggregateV8CoverageDir");
+      results.push([stats.coveredLines, stats.executableLines]);
+    }
+    assert.deepEqual(results, [[2, 7], [2, 7]]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("computeRuntimeExecutableLineMask excludes TS interfaces/types and is invariant to blank lines", () => {
   const tsWithTypes = [
     "import { foo } from './foo';",
