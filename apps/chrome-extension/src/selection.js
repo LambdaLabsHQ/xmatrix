@@ -309,8 +309,9 @@
    * Opens the floating ask surface beside `rect` for selected `text`:
    * - Brand-new page with no conversation yet -> floating `ask` capsule;
    * - Tab already has a conversation (panel closed) -> floating `ask` capsule targeting
-   *   this tab's Flow (with option to start a new one) so the newly selected passage is
-   *   never dropped; pressing Enter expands in place into the inline live document card;
+   *   this tab's Flow directly (without the new-tab destination picker) so the newly
+   *   selected passage is never dropped; pressing Enter expands in place into the inline
+   *   live document card;
    * - Side panel already open -> minimal 1-line floating `ask` bar beside the selection
    *   whose Enter sends straight into the open side panel and hides cleanly.
    */

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -16,14 +17,28 @@ const web = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium, expect } = web("@playwright/test");
 const { WebSocketServer } = web("ws");
 
-async function launchExtension(t) {
+async function launchExtension(t, { onRequest, viewport = { width: 390, height: 740 } } = {}) {
   const user = { id: "reader", name: "Reader", email: "reader@example.test" };
   const space = { id: "test-space", name: "Test", ownerId: user.id, members: [{ userId: user.id, role: "owner" }] };
   const session = { token: "local-test", refreshToken: "local-test", user };
-  const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  t.after(() => hub.close());
-  await once(hub, "listening");
-  const hubUrl = `http://127.0.0.1:${hub.address().port}`;
+  let hubUrl = "";
+  const server = onRequest
+    ? http.createServer((req, res) => onRequest(req, res, { hubUrl, user, space, session }))
+    : null;
+  const hub = server ? new WebSocketServer({ server }) : new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  if (server) {
+    server.listen(0, "127.0.0.1");
+    t.after(() => {
+      hub.close();
+      server.close();
+    });
+    await once(server, "listening");
+    hubUrl = `http://127.0.0.1:${server.address().port}`;
+  } else {
+    t.after(() => hub.close());
+    await once(hub, "listening");
+    hubUrl = `http://127.0.0.1:${hub.address().port}`;
+  }
   const out = await mkdtemp(path.join(os.tmpdir(), "xmatrix-panel-"));
   let context;
   t.after(async () => {
@@ -32,7 +47,7 @@ async function launchExtension(t) {
   });
   await packageExtension({ out, unpacked: true, hubUrl });
   context = await chromium.launchPersistentContext("", {
-    channel: "chromium", headless: true, viewport: { width: 390, height: 740 },
+    channel: "chromium", headless: true, viewport,
     args: [`--disable-extensions-except=${out}`, `--load-extension=${out}`],
   });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
@@ -40,6 +55,13 @@ async function launchExtension(t) {
     session, lastSpace: space, quickSelectAsked: true,
   }), { session, space });
   return { worker, context, hub, hubUrl, user, space, session };
+}
+
+function injectSelection(worker) {
+  return worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["src/selection.js"] });
+  });
 }
 
 test("the side panel keeps the first question focused until a click below the reply starts a new block", async (t) => {
@@ -180,6 +202,13 @@ test("the side panel keeps the first question focused until a click below the re
   await expect.poll(() => posts).toEqual([{ body: question, page: firstPage }, { body: "A separate question", page: nextPage }]);
   await expect.poll(() => first.body).toMatch(/More$/u);
   await expect(end).toBeInViewport();
+
+  // Clicking + in the side panel starts a fresh Flow and detaches this tab from the previous one.
+  await app.getByRole("button", { name: "Ask about this page" }).click();
+  await expect.poll(() => worker.evaluate(async (key) => {
+    const stored = await chrome.storage.local.get(key);
+    return stored[key] ?? null;
+  }, `askThread:${tabId}`)).toBeNull();
 });
 
 // Only the packaged selection iframe combines the shared editor, destination
@@ -199,10 +228,7 @@ test("the selection picker and question share one paper margin, even in a narrow
   }, space.id);
   const page = await context.newPage();
   await page.goto(hubUrl);
-  await worker.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ active: true });
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["src/selection.js"] });
-  });
+  await injectSelection(worker);
   await page.locator("p").click({ clickCount: 3 });
   const frame = page.frameLocator('iframe[title="Ask xMatrix"]');
   const choices = frame.getByRole("listbox", { name: "Ask in" });
@@ -239,4 +265,104 @@ test("the selection picker and question share one paper margin, even in a narrow
   await expect(existing).toHaveAttribute("aria-selected", "true");
   await expect(existing).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(field).toHaveText("Follow up");
+});
+
+test("selecting again on a page with an active Flow stays in that Flow without showing the picker", async (t) => {
+  const now = new Date().toISOString();
+  const createdChannels = [];
+  const postedMessages = [];
+  const boundChannel = {
+    id: "tab-flow",
+    spaceId: "test-space",
+    name: "Current page Flow",
+    mode: "open",
+    createdBy: "reader",
+    createdAt: now,
+    updatedAt: now,
+    historyHeadSequence: 1,
+  };
+  const { worker, context, hub, hubUrl, user, space } = await launchExtension(t, {
+    viewport: { width: 1280, height: 800 },
+    onRequest(req, res, ctx) {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (url === "/") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<title>Article</title><p>First quoted sentence</p><p>Second quoted sentence</p>");
+        return;
+      }
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        let json = {};
+        if (url === "/api/auth/refresh") json = ctx.session;
+        else if (url === "/api/client-compatibility") json = { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: ctx.hubUrl };
+        else if (url === "/api/auth/me") json = { user: ctx.user };
+        else if (url === "/api/spaces") json = { spaces: [ctx.space] };
+        else if (url === "/api/channels" && req.method === "POST") {
+          createdChannels.push(body);
+          json = { channel: { ...boundChannel, id: "unexpected-new-flow" } };
+        } else if (url === "/api/channels/resolve") json = { channels: [boundChannel] };
+        else if (url === `/api/channels/${boundChannel.id}/history`) json = { messages: [], hasMore: false };
+        else if (url === `/api/channels/${boundChannel.id}/messages` && req.method === "POST") {
+          postedMessages.push(body);
+          json = {
+            message: {
+              ...body,
+              messageId: `m-${postedMessages.length}`,
+              channelId: boundChannel.id,
+              sequence: postedMessages.length + 1,
+              entityVersion: 1,
+              from: { kind: "user", userId: ctx.user.id, label: ctx.user.name, email: ctx.user.email },
+              sentAt: now,
+            },
+          };
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(json));
+      });
+    },
+  });
+  hub.on("connection", (socket) => {
+    socket.on("message", (raw) => {
+      const { type, requestId } = JSON.parse(raw);
+      if (type === "human_connect") socket.send(JSON.stringify({ type: "human_connected", user, requestId }));
+    });
+  });
+
+  // Bind an existing Flow to this tab and verify selecting text does not show the "Ask in" picker.
+  const [page] = context.pages();
+  await page.goto(hubUrl);
+  await worker.evaluate(async ({ spaceId, channelId, title, href }) => {
+    const [tab] = await chrome.tabs.query({ active: true });
+    await chrome.storage.local.set({
+      [`askThread:${tab.id}`]: { spaceId, channelId, title, page: href },
+    });
+  }, { spaceId: space.id, channelId: boundChannel.id, title: boundChannel.name, href: `${hubUrl}/` });
+  await injectSelection(worker);
+
+  await page.locator("p").first().click({ clickCount: 3 });
+  const frame = page.frameLocator('iframe[title="Ask xMatrix"]');
+  const field = frame.getByLabel("Ask about this");
+  await expect(field).toBeVisible();
+  await expect(frame.getByRole("listbox", { name: "Ask in" })).toHaveCount(0);
+
+  // Sending appends straight into the tab's existing Flow rather than creating a new Flow.
+  await field.fill("Follow up in same Flow");
+  await field.press("Enter");
+  await expect.poll(() => postedMessages.length).toBe(1);
+  assert.equal(createdChannels.length, 0);
+  assert.match(postedMessages[0].body, /First quoted sentence/u);
+  assert.match(postedMessages[0].body, /Follow up in same Flow/u);
+
+  // Opening a brand-new tab and selecting text there still offers the "Ask in" picker.
+  const freshPage = await context.newPage();
+  await freshPage.goto(hubUrl);
+  await injectSelection(worker);
+  await freshPage.locator("p").nth(1).click({ clickCount: 3 });
+  const freshFrame = freshPage.frameLocator('iframe[title="Ask xMatrix"]');
+  const picker = freshFrame.getByRole("listbox", { name: "Ask in" });
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole("option", { name: /Current page Flow/ })).toBeVisible();
+  await expect(picker.getByRole("option", { name: /New conversation/ })).toHaveAttribute("aria-selected", "true");
 });
