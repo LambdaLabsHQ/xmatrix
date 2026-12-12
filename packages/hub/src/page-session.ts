@@ -71,6 +71,12 @@ export interface PageSessionPrincipal {
   kind: "user" | "agent";
   id: string;
   label: string;
+  /** Optional harness/preset id for agent principals (e.g. "codex", "claude") so faces resolve without a live Run. */
+  harness?: string;
+  /** True when xMatrix writes a housekeeping edit under a member's authority (e.g. Norn auto-retire). */
+  system?: true;
+  /** Distinct synthetic author id recorded on system-authored revisions so they never collide with the authorizing user. */
+  authorId?: string;
   application?: import("@xmatrix/protocol").ExternalAppSource;
   runProof?: { runId: string; instanceId: string; executionKey: string };
   ownerUserId?: string;
@@ -92,7 +98,7 @@ export interface PageCommitInput {
   /** Committed markdown prior to this edit, for diffing newly added `@` mentions and changes. */
   previousBody?: string;
   conversationIds: string[];
-  coAuthors: Array<{ kind: "user" | "agent"; id: string; label: string; ownerUserId?: string }>;
+  coAuthors: Array<{ kind: "user" | "agent"; id: string; label: string; ownerUserId?: string; harness?: string; system?: true }>;
   blockIds: string[];
   /** True only when `norn 1 facts` blocks changed between base and committed body; prose-only edits omit this. */
   factsChanged?: boolean;
@@ -805,6 +811,11 @@ export class PageSession {
         this.editSeq = persisted.editSeq;
         for (const editor of persisted.editors) this.editors.set(principalKey(editor.principal), editor);
         for (const agent of persisted.agents ?? []) {
+          const user = agent.state.user as { kind?: unknown } | undefined;
+          if (user?.kind !== "agent") {
+            needsPersist = true;
+            continue;
+          }
           if (Date.now() - agent.at < AGENT_REST_MS) this.resting.set(agent.clientId, agent);
         }
         for (const seen of persisted.coWriters ?? []) {
@@ -1398,7 +1409,8 @@ export class PageSession {
         const resolvedCursor = cursor ?? (!restingCursor ? pageFragmentBlockCursor(this.fragment, "") : null);
         const at = resolvedCursor ? Y.relativePositionToJSON(resolvedCursor) : null;
         this.agentAwareness(principal, { user: { id: principal.id, name: principal.label, color: pageAuthorColor(principal),
-          kind: principal.kind, conversationId: principal.conversationId ?? null }, activity, since,
+          kind: principal.kind, ...(principal.harness ? { harness: principal.harness } : {}),
+          conversationId: principal.conversationId ?? null }, activity, since,
         ...(stalled ? { stalled: true } : {}),
         ...(at ? { cursor: { anchor: at, head: at } } : {}), ...(say ? { say } : {}), ...(undoable ? { undo: true } : {}),
         wrote: wrote.map((change) => ({ from: Y.relativePositionToJSON(change.from), to: Y.relativePositionToJSON(change.to),
@@ -1436,6 +1448,7 @@ export class PageSession {
   }
 
   private agentAwareness(principal: PageSessionPrincipal, state: Record<string, unknown> | null): void {
+    if (principal.kind !== "agent") return;
     const clientId = agentClientId(principalKey(principal));
     if (state) {
       const now = Date.now();
@@ -1483,6 +1496,7 @@ export class PageSession {
         name: principal.label,
         color: pageAuthorColor(principal),
         kind: principal.kind,
+        ...(principal.harness ? { harness: principal.harness } : {}),
         conversationId: principal.conversationId ?? null,
       },
       activity,
@@ -1655,17 +1669,26 @@ export class PageSession {
       const live = this.markdown();
       const into = live === current ? target : canonicalPageMarkdown(mergePageWords(current, live, target, "ours").text);
       const clientId = agentClientId(key);
-      const user = { id: principal.id, name: principal.label, color: pageAuthorColor(principal), kind: principal.kind, conversationId };
       // Whole, in one transaction: edits people make meanwhile can never shift its positions, and no reader
       // ever sees a part of it the head does not hold. It is written under the editor's awareness id, so
       // readers see whose text it is, and what it changed stays marked in its colour while fresh.
       const change = authoredAs(this.doc, clientId, () => setPageFragmentMarkdown(this.fragment, into, `agent:${key}`));
       this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
-      const at = change.cursor ? Y.relativePositionToJSON(change.cursor) : null;
-      const from = change.from ? Y.relativePositionToJSON(change.from) : null;
-      this.agentAwareness(principal, { user, activity: "editing", block: change.block,
-        ...(at ? { cursor: { anchor: at, head: at } } : {}),
-        ...(from && at ? { wrote: [{ from, to: at, at: Date.now() }] } : {}) });
+      if (principal.kind === "agent") {
+        const user = {
+          id: principal.id,
+          name: principal.label,
+          color: pageAuthorColor(principal),
+          kind: principal.kind,
+          ...(principal.harness ? { harness: principal.harness } : {}),
+          conversationId,
+        };
+        const at = change.cursor ? Y.relativePositionToJSON(change.cursor) : null;
+        const from = change.from ? Y.relativePositionToJSON(change.from) : null;
+        this.agentAwareness(principal, { user, activity: "editing", block: change.block,
+          ...(at ? { cursor: { anchor: at, head: at } } : {}),
+          ...(from && at ? { wrote: [{ from, to: at, at: Date.now() }] } : {}) });
+      }
       this.settle();
       const writerKey = coWriterRunKey(principal);
       if (writerKey && this.seenCoWriters.has(writerKey)) this.noteCoWriterRead(principal, this.markdown(), false);
