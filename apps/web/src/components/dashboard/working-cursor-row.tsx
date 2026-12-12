@@ -435,6 +435,8 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
     else itemNodesRef.current.delete(actorKey);
   };
 
+  // Position independently of the button's transform transition for presses.
+  // Otherwise the first measurement makes each flag fly in from the left.
   const carriage = (
     <div
       data-testid={`working-cursor-edge-${direction}`}
@@ -471,7 +473,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
                 position: "absolute",
                 left: 0,
                 top: "50%",
-                transform: `translate3d(${itemOffsetPx ?? 0}px, -50%, 0)`,
+                translate: `${itemOffsetPx ?? 0}px -50%`,
               }
               : undefined}
             onJump={onJump}
@@ -488,7 +490,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
               position: "absolute",
               left: 0,
               top: "50%",
-              transform: `translate3d(${overflowOffsetPx}px, -50%, 0)`,
+              translate: `${overflowOffsetPx}px -50%`,
             }
             : undefined}
           onClick={() => onJump(overflowItems[0]!.blockId, undefined, overflowItems[0]!.actorKey)}

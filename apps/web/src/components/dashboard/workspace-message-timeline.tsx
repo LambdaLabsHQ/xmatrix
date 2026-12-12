@@ -3484,31 +3484,35 @@ export const MessageTimeline = memo(function MessageTimeline({
               className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"
             >
               {!inPageMargin && (
-                <div
-                  data-timeline-top-slot
-                  data-open-redex-count={openRedexes.length || undefined}
-                  className={cn(
-                    "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)] [&>button]:pointer-events-auto",
-                    !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
-                  )}
-                >
-                  <WorkingCursorEdgeCounter
-                    direction="above"
-                    blockIds={cursorPartition.aboveBlockIds}
-                    items={aboveOffscreenItems}
-                    onJump={stableOnJumpToMessage}
-                  />
-                  {openRedexes.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="open-redex-jump-pill"
-                      onClick={jumpToNextOpenRedex}
-                      className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
-                      title={openRedexes.map((entry) => entry.label).join(" · ")}
-                    >
-                      <span>{openRedexes.length} 项待处理</span>
-                    </button>
-                  )}
+                // Match the timeline's usable width before centering either edge rail.
+                // Classic scrollbars reserve a gutter here, overlay scrollbars reserve none.
+                <div className="pointer-events-none absolute inset-x-0 top-0 z-20 overflow-hidden [scrollbar-gutter:stable]">
+                  <div
+                    data-timeline-top-slot
+                    data-open-redex-count={openRedexes.length || undefined}
+                    className={cn(
+                      "flex items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)] [&>button]:pointer-events-auto",
+                      !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
+                    )}
+                  >
+                    <WorkingCursorEdgeCounter
+                      direction="above"
+                      blockIds={cursorPartition.aboveBlockIds}
+                      items={aboveOffscreenItems}
+                      onJump={stableOnJumpToMessage}
+                    />
+                    {openRedexes.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="open-redex-jump-pill"
+                        onClick={jumpToNextOpenRedex}
+                        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
+                        title={openRedexes.map((entry) => entry.label).join(" · ")}
+                      >
+                        <span>{openRedexes.length} 项待处理</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
               <div
@@ -3665,20 +3669,24 @@ export const MessageTimeline = memo(function MessageTimeline({
                   aria-label="Below view"
                   data-timeline-bottom-slot
                   style={bottomDockReserveStyle ? { bottom: bottomDockReserveStyle.paddingBottom } : undefined}
-                  className={cn(
-                    "pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)] [&>*]:pointer-events-auto",
-                    !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
-                  )}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 z-20 overflow-hidden [scrollbar-gutter:stable]"
                 >
-                  {(belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
-                    <WorkingCursorEdgeCounter
-                      direction="below"
-                      blockIds={cursorPartition.belowBlockIds}
-                      items={belowOffscreenItems}
-                      onJump={stableOnJumpToMessage}
-                    />
-                  )}
-                  {tailDraftBelowViewport && <DocumentJumpToTail onClick={jumpToTailDraft} />}
+                  <div
+                    className={cn(
+                      "flex items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)] [&>*]:pointer-events-auto",
+                      !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
+                    )}
+                  >
+                    {(belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
+                      <WorkingCursorEdgeCounter
+                        direction="below"
+                        blockIds={cursorPartition.belowBlockIds}
+                        items={belowOffscreenItems}
+                        onJump={stableOnJumpToMessage}
+                      />
+                    )}
+                    {tailDraftBelowViewport && <DocumentJumpToTail onClick={jumpToTailDraft} />}
+                  </div>
                 </nav>
               )}
               <ReductionRequestSelectionPopover

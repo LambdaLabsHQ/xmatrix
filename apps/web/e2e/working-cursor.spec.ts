@@ -1358,7 +1358,10 @@ test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatu
     )).map((msg, idx) => ({ ...msg, sequence: idx + 3 })),
   ];
 
-  const send = await openWorkingAgentsSpace(page, space, history, "Filler paragraph 24:");
+  // Opening focuses the active work. Move it above the viewport just as a reader would.
+  const send = await openWorkingAgentsSpace(page, space, history, history[0]!.body);
+  await page.getByRole("button", { name: "Jump to end" }).click();
+  await expectInTimelineViewport(page.locator('[id="message:offscreen-fill-24"]'));
   send({
     type: "working_presence",
     channelId: E2E_CHANNEL.id,

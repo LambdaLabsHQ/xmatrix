@@ -2,7 +2,7 @@
 
 ## Unreleased: keep cursor widgets non-editable from creation
 
-Flow cursor widgets set their editing boundary once before joining the document. Moving or updating a flag keeps its selection behavior and animation without repeating that DOM write during a live reply. Web only. Recovery is a CI-validated beta reverting this change.
+Flow cursor widgets set their editing boundary once before joining the document. Moving or updating a flag keeps its selection behavior and animation without repeating that DOM write during a live reply. Offscreen cursor flags align with the text column on systems with classic scrollbars and keep their horizontal position during the entrance animation. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: render resting Flow blocks without mounting ProseMirror and eliminate scroll-frame forced layouts
 
