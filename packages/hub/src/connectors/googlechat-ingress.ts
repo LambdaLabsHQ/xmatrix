@@ -1,5 +1,6 @@
 import { trimEnd } from "@xmatrix/protocol";
 import { googleChatAppIdentity } from "@xmatrix/db";
+import { hubLegacyOrigins } from "../deployment-origins";
 import { readBoundedRequestBody } from "../index-shared";
 import type { Env } from "../types";
 import { connectorGoogleChatRoomRepository, connectorAppRepository } from "./credentials";
@@ -22,8 +23,10 @@ export async function handleGoogleChatAppDelivery(env: Env, request: Request,
   if (!native) return Response.json({ error: "Google Chat app is not configured" }, { status: 503 });
   const origin = trimEnd(env.HUB_URL?.trim() ?? "", "/");
   if (!origin) return Response.json({ error: "Google Chat endpoint is not configured" }, { status: 503 });
+  const origins = Array.from(new Set([origin, ...hubLegacyOrigins(env)]));
+  const endpoints = origins.map((item) => item + "/api/connectors/googlechat/events");
   try {
-    await dependencies.verify(request, { endpoint: origin + "/api/connectors/googlechat/events",
+    await dependencies.verify(request, { endpoint: endpoints.length === 1 ? endpoints[0]! : endpoints,
       systemServiceAccountEmail: native.app.systemServiceAccountEmail });
   } catch (error) {
     if (error instanceof ProviderRequestError && error.status === 401) {

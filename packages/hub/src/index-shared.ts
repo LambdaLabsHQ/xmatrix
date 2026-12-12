@@ -18,7 +18,7 @@ import {
 import type {
   ChannelAppMention,
 } from "@xmatrix/protocol";
-import { appOrigins, browserAuthBaseUrl, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigins, browserAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
 import {
@@ -132,7 +132,7 @@ export function authCorsOrigin(request: Request, env: Env): string | null {
   }
 
   const allowedOrigins = new Set(
-    [...appOrigins(env), browserAuthBaseUrl(env), hubAuthBaseUrl(env)]
+    [...appOrigins(env), browserAuthBaseUrl(env), ...hubAuthOrigins(env)]
       .map((value) => normalizeOrigin(value))
       .filter((value): value is string => Boolean(value))
   );

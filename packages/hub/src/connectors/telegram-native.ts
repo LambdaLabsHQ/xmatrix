@@ -1,6 +1,7 @@
 import { checkGroups } from "./group-check";
 import { telegramAppIdentity, telegramChatId, type TelegramAppIdentity } from "@xmatrix/db";
 import { sha256Hex, utf8ByteLength } from "@xmatrix/protocol";
+import { hubLegacyOrigins } from "../deployment-origins";
 import type { Env } from "../types";
 import { connectorCredentialRepository, connectorTelegramRoomRepository } from "./credentials";
 import { record } from "./event-format";
@@ -78,12 +79,15 @@ export function telegramBotClient(env: Env, native: TelegramNative, dependencies
       })) throw new ProviderRequestError(403, "A Telegram group administrator must send the confirmation");
     },
     async webhook() {
-      let expected: string;
-      try { expected = new URL("/api/connectors/telegram/events", providerUrl(env.HUB_URL ?? "")).href; }
+      let expected: string[];
+      try {
+        const origins = Array.from(new Set([providerUrl(env.HUB_URL ?? ""), ...hubLegacyOrigins(env).map((origin) => providerUrl(origin))]));
+        expected = origins.map((origin) => new URL("/api/connectors/telegram/events", origin).href);
+      }
       catch { throw new ProviderRequestError(503, "The Telegram webhook origin is not configured"); }
       const info = record(await call("getWebhookInfo"));
       const updates = info.allowed_updates;
-      if (info.url !== expected || !Array.isArray(updates) || updates.length !== 2 ||
+      if (typeof info.url !== "string" || !expected.includes(info.url) || !Array.isArray(updates) || updates.length !== 2 ||
           !updates.includes("message") || !updates.includes("my_chat_member")) {
         throw new ProviderRequestError(409, "Configure the company bot webhook and its message/membership updates before checking");
       }

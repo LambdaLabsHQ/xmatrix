@@ -33,11 +33,13 @@ test("production configuration cannot enable mock auth or reference test resourc
   assert.deepEqual(hub.routes.map((route) => ({ ...route })), [
     { pattern: "xmatrix-hub.xmatrix.sh", custom_domain: true },
     { pattern: "auth.xmatrix.page", custom_domain: true },
+    { pattern: "hub.xmatrix.page", custom_domain: true },
   ]);
   assert.equal(hub.vars.APP_URL, "https://xmatrix.page");
   assert.equal(hub.vars.APP_BETA_URL, "https://beta.xmatrix.page");
   assert.equal(hub.vars.AUTH_URL, "https://auth.xmatrix.page");
   assert.equal(hub.vars.HUB_URL, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(hub.vars.LEGACY_HUB_URLS, "https://hub.xmatrix.page");
   // Google approved devstorage.read_only for the company OAuth client on 2026-12-02.
   // Only this profile turns the scope on; other deployments stay on the two verified scopes.
   assert.equal(hub.vars.CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE, "1");
