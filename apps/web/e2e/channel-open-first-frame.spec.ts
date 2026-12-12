@@ -169,6 +169,58 @@ test.describe("desktop", () => {
     expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
   });
 
+  test("clicking a Flow row opens directly on the mid-document change shown in its second line", async ({ page }) => {
+    const history = channelHistoryFixture(60, "preview-jump");
+    const anchoredChange = {
+      messageId: "preview-jump-anchored",
+      channelId: E2E_CHANNEL.id,
+      sequence: 61,
+      parentMessageId: "preview-jump-10",
+      body: "Anchored mid-document update shown in line 2",
+      sentAt: new Date(Date.parse(E2E_NOW) + 61 * 60_000).toISOString(),
+      from: E2E_USER_SENDER,
+    };
+    const channels = [
+      {
+        ...E2E_CHANNEL,
+        updatedAt: anchoredChange.sentAt,
+        messageCount: 61,
+        lastMessageSequence: 61,
+        historyHeadSequence: 61,
+        contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+        lastMessage: {
+          messageId: anchoredChange.messageId,
+          sequence: anchoredChange.sequence,
+          from: anchoredChange.from,
+          bodyPreview: anchoredChange.body,
+          sentAt: anchoredChange.sentAt,
+        },
+      },
+      { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", updatedAt: E2E_NOW },
+    ];
+    await routeHumanSocket(page, () => {});
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
+    await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: [...history, anchoredChange],
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/quiet--channel-quiet", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    const generalRow = page.locator('[data-channel-row-id="channel-general"]');
+    await expect(generalRow.locator(".app-channel-row-preview")).toContainText(anchoredChange.body);
+
+    await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
+    await clickConversationRow(page, "channel-general");
+    const targetRowId = `message:${anchoredChange.messageId}`;
+    await expect(page.locator(`[id="${targetRowId}"]`)).toBeInViewport();
+    await expect(page).not.toHaveURL(/#doc:/u);
+    await conversationOpened(page);
+    const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
+    expect(frames.some((frame) => !frame.opening)).toBe(true);
+    expect(frames.filter((frame) => frame.tops[targetRowId] === undefined)).toEqual([]);
+    expect(paintedRowMoves(frames).filter((move) => move.row === targetRowId)).toEqual([]);
+  });
+
   for (const source of ["socket", "HTTP fallback"]) {
     test(`a revised focus page over ${source} removes a missed deletion without blanking the conversation`, async ({ page }) => {
       // The newest sequence stayed at five. Only the content revision tells

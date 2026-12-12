@@ -32,6 +32,8 @@ export type MessageJumpIntent = {
   readonly sequence?: number;
   /** Document-level target kind: heading jumps align top without highlighting the host message row. */
   readonly target: TimelineJumpTarget;
+  /** Preview jumps come from clicking a Flow list row's line-2 preview rather than an explicit link/mention. */
+  readonly source: "explicit" | "preview";
   readonly seekState: "idle" | "in_flight" | "attempted";
   readonly settleFrames: number;
 };
@@ -63,6 +65,7 @@ export function armJump(
   sequence?: number,
   actorKey?: string,
   target?: TimelineJumpTarget,
+  source: "explicit" | "preview" = "explicit",
 ): MessageJumpIntent {
   return {
     channelId,
@@ -70,6 +73,7 @@ export function armJump(
     requestId: prevRequestId + 1,
     ...(typeof sequence === "number" && Number.isFinite(sequence) && sequence > 0 ? { sequence } : {}),
     target: normalizeJumpTarget(actorKey, target),
+    source,
     seekState: "idle",
     settleFrames: 0,
   };
@@ -166,6 +170,27 @@ export interface ResolvedTimelineJumpTarget {
   readonly focusEl: HTMLElement | null;
   readonly hasCursorEl: boolean;
   readonly hasHeadingEl: boolean;
+  readonly hasCommentEl?: boolean;
+}
+
+/** Finds a hosted inline comment card (or its highlighted passage span) inside a rendered host row. */
+export function findCommentElementInMessageRow(
+  rowEl: HTMLElement | null,
+  commentThreadId?: string,
+): HTMLElement | null {
+  if (!rowEl || !commentThreadId || typeof rowEl.querySelector !== "function") return null;
+  const escaped = commentThreadId.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"');
+  const card = rowEl.querySelector<HTMLElement>(`[data-comment-card-id="${escaped}"]`);
+  if (card) {
+    const rect = card.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) return card;
+  }
+  const span = rowEl.querySelector<HTMLElement>(`[data-comment-id="${escaped}"]`);
+  if (span) {
+    const rect = span.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) return span;
+  }
+  return null;
 }
 
 /** Finds the 0-based h1–h3 heading inside a rendered message row. */
@@ -194,12 +219,13 @@ export function findTimelineJumpRowIndex(
   return aliased ? match(aliased) : -1;
 }
 
-/** Resolves the mounted row element and the exact document heading or collaborative cursor inside it. */
+/** Resolves the mounted row element and the exact document heading, comment card, or collaborative cursor inside it. */
 export function resolveTimelineJumpTarget(
   container: HTMLElement | null,
   matchedRow: { readonly id: string; readonly messageId?: string },
   messageId: string,
   target: TimelineJumpTarget = { kind: "message" },
+  commentThreadId?: string,
 ): ResolvedTimelineJumpTarget {
   const rowEl =
     resolveTimelineAnchor(`#message:${messageId}`, container)
@@ -213,6 +239,12 @@ export function resolveTimelineJumpTarget(
       return { rowEl, focusEl: headingEl, hasCursorEl: false, hasHeadingEl: true };
     }
     return { rowEl, focusEl: rowEl, hasCursorEl: false, hasHeadingEl: false };
+  }
+  if (target.kind === "message" && commentThreadId) {
+    const commentEl = findCommentElementInMessageRow(rowEl, commentThreadId);
+    if (commentEl) {
+      return { rowEl, focusEl: commentEl, hasCursorEl: false, hasHeadingEl: false, hasCommentEl: true };
+    }
   }
   if (target.kind !== "cursor" || !container) {
     return { rowEl, focusEl: rowEl, hasCursorEl: false, hasHeadingEl: false };
@@ -271,13 +303,13 @@ export function scrollTimelineJumpTarget(params: {
     if (mounted.focusEl && container) scrollElementIntoContainerTop(mounted.focusEl, container);
     return;
   }
-  if (current.hasCursorEl && current.focusEl && container) {
+  if ((current.hasCursorEl || current.hasCommentEl) && current.focusEl && container) {
     scrollElementIntoContainerCenter(current.focusEl, container);
     return;
   }
   list.scrollToIndex({ index, align: "center" });
   const mounted = resolveTarget();
-  if (mounted.hasCursorEl && mounted.focusEl && container) {
+  if ((mounted.hasCursorEl || mounted.hasCommentEl) && mounted.focusEl && container) {
     scrollElementIntoContainerCenter(mounted.focusEl, container);
   }
 }
@@ -386,10 +418,11 @@ export function useMessageJump({
     sequence?: number,
     actorKey?: string,
     target?: TimelineJumpTarget,
+    source: "explicit" | "preview" = "explicit",
   ) => {
     cancelSettle();
     abortSeek();
-    const next = armJump(requestIdRef.current, channelId, messageId, sequence, actorKey, target);
+    const next = armJump(requestIdRef.current, channelId, messageId, sequence, actorKey, target, source);
     if (!shouldHighlightMessageJump(next)) {
       clearHighlight();
     }
@@ -457,8 +490,18 @@ export function useMessageJump({
     });
   }, [bumpMessageJumpRevision, cancelSettle, setBrowserHash]);
 
+  const activePendingJump = pendingMessageJumpRef.current;
+  const openingJumpTarget = activePendingJump && selectedChannelId && activePendingJump.channelId === selectedChannelId
+    ? { messageId: activePendingJump.messageId, source: activePendingJump.source }
+    : null;
+
+  const isTimelineTailMessage = useCallback((messageId: string): boolean => {
+    return Boolean(timelineJumpRef.current?.isTailRow?.(messageId));
+  }, []);
+
   return {
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     highlightedMessageId,
@@ -469,6 +512,7 @@ export function useMessageJump({
     finishMessageJumpSeek,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
   };
 }

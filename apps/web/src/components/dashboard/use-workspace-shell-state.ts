@@ -586,6 +586,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const {
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     highlightedMessageId,
@@ -596,6 +597,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     finishMessageJumpSeek,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
   } = useMessageJump({ selectedChannelId, timelineScrollRef, setBrowserHash });
 
@@ -2255,6 +2257,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     lastTimelineScrollTargetRef,
     pendingChannelScrollRef,
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     beginMessageJumpSeek,
@@ -2267,6 +2270,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setBrowserHash,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
     highlightedMessageId,
     armMessageJumpHighlight,

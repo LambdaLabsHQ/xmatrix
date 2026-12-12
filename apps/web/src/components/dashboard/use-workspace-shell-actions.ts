@@ -240,6 +240,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setView,
     setBrowserHash,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
     armMessageJumpHighlight,
     queueMessageJump,
@@ -784,6 +785,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const jumpTargetMessageId =
       pendingJumpForChannel?.messageId || appLinkMessageIdFromHash(jumpHash);
+    // When opening a Flow via its sidebar preview and the previewed change is
+    // already the visual tail row, let the ordinary opening path land cleanly
+    // (preserving bottom-stick for late-arriving messages and mid-document open
+    // redex anchors). Mid-document preview changes and same-channel re-clicks
+    // still run the full jump and highlight path.
+    if (
+      pendingJumpForChannel?.source === "preview"
+      && pendingChannelScroll?.channelId === s.selectedChannelId
+      && isTimelineTailMessage(pendingJumpForChannel.messageId)
+    ) {
+      cancelMessageJump();
+    } else {
     const jumpTargetKind =
       pendingJumpForChannel?.target
       ?? (liveDocAddress?.kind === "heading"
@@ -891,6 +904,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       }
       return;
     }
+    }
 
     // The timeline chose a pending item or a working cursor. Let its
     // virtualizer land there without a concurrent scroll to the end.
@@ -954,6 +968,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineSeekForJump,
     s.hasOlderMessages,
     s.history,
+    isTimelineTailMessage,
     landMessageJump,
     latestTimelineItemId,
     settleMessageJump,
@@ -1614,6 +1629,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     messageId?: string,
     sequence?: number,
     documentAddress?: ChannelDocumentFragment,
+    options?: { readonly includeUrlHash?: boolean },
   ) {
     const channelInState = s.realtimeChannels.get(channelId);
     const channel = channelInState || s.channelsRef.current.find((current) => current.id === channelId);
@@ -1621,8 +1637,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const resolvedAddress: ChannelDocumentFragment | undefined =
       documentAddress ?? (messageId ? { kind: "block", blockId: messageId } : undefined);
     const hasDocumentTarget = Boolean(resolvedAddress);
+    const includeUrlHash = options?.includeUrlHash ?? true;
     setComposingConversation(false);
-    if (!hasDocumentTarget && pointerActivationAlreadyHandled(channelId)) return;
+    if ((!hasDocumentTarget || !includeUrlHash) && pointerActivationAlreadyHandled(channelId)) return;
     // Focus stamps the incoming history refs before send(), while the route
     // still shows the old screen. Decide whether to push before that stamp.
     const changingChannel = s.selectedChannelIdRef.current !== channelId;
@@ -1639,7 +1656,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     });
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;
 
-    const nextHash = resolvedAddress ? formatChannelDocumentHash(resolvedAddress) : "";
+    const nextHash = resolvedAddress && includeUrlHash ? formatChannelDocumentHash(resolvedAddress) : "";
     const nextPath = `${channelAppPath(channel, navigationSpaces)}${nextHash}`;
     const commitNavigation = () => {
       const hasImmediateHistory = Boolean(
@@ -1688,7 +1705,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // Arm a distinct jump intent every time — including when the channel is
       // already open. Clearing browserHash after the first landing would
       // otherwise make a second follow-up click a no-op.
-      queueMessageJump(channelId, resolvedAddress.blockId, sequence);
+      queueMessageJump(
+        channelId,
+        resolvedAddress.blockId,
+        sequence,
+        undefined,
+        undefined,
+        includeUrlHash ? "explicit" : "preview",
+      );
     } else if (resolvedAddress?.kind === "section") {
       // Let the section-hash resolver effect match the outline and arm a heading jump.
       s.pendingMessageJumpRef.current = null;
