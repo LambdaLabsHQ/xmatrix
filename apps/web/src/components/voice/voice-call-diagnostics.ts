@@ -49,6 +49,7 @@ export interface VoicePeerStatsSample {
   deltaInboundPacketsLost: number | null;
   inboundJitterMs: number | null;
   inboundAudioLevel: number | null;
+  inboundTotalAudioEnergy: number | null;
   totalSamplesReceived: number | null;
   concealedSamples: number | null;
   silentConcealedSamples: number | null;
@@ -103,6 +104,8 @@ export type VoiceDiagnosticEventKind =
   | "dc_response_created"
   | "dc_response_done"
   | "dc_response_cancelled"
+  | "dc_context_appended"
+  | "dc_turn_created"
   | "dc_turn_done"
   | "dc_delegation_created"
   | "dc_error"
@@ -249,7 +252,7 @@ export interface VoiceAudioTrackLike extends Partial<VoiceAudioElementLike> {
   id?: string;
   contentHint?: string;
   readyState?: string;
-  getSettings?: () => Record<string, unknown>;
+  getSettings?: () => MediaTrackSettings | Record<string, unknown>;
 }
 
 export interface VoiceCallDiagnosticsOptions {
@@ -358,7 +361,7 @@ export function extractVoiceTrackSettings(
     try {
       const result = track.getSettings();
       if (result && typeof result === "object") {
-        raw = result;
+        raw = { ...result };
       }
     } catch {
       raw = {};
@@ -415,6 +418,10 @@ export function classifyVoiceDataChannelEvent(
     case "response.cancelled":
     case "response.canceled":
       return { kind: "dc_response_cancelled", tag: "datachannel" };
+    case "session.context.appended":
+      return { kind: "dc_context_appended", tag: "datachannel" };
+    case "turn.created":
+      return { kind: "dc_turn_created", tag: "datachannel" };
     case "turn.done": {
       const turn = parsed.turn as { role?: unknown } | undefined;
       const roleTag: VoiceDiagnosticTag =
@@ -680,6 +687,7 @@ export function sampleVoicePeerStats(input: {
     inboundPacketsDiscarded,
     deltaInboundPacketsLost,
     inboundJitterMs,
+    inboundTotalAudioEnergy: finiteNumber(inbound?.totalAudioEnergy),
     inboundAudioLevel: inboundAudioLevel !== null ? roundTo(inboundAudioLevel, 4) : null,
     totalSamplesReceived,
     concealedSamples,
@@ -1118,7 +1126,7 @@ export function createVoiceCallDiagnostics(
     recordDataChannelEvent(raw) {
       if (disposed) return null;
       const classified = classifyVoiceDataChannelEvent(raw);
-      if (!classified) return null;
+      if (!classified || classified.kind === "dc_other") return null;
       return pushEvent(classified.kind, classified.tag ? { tag: classified.tag } : undefined);
     },
 

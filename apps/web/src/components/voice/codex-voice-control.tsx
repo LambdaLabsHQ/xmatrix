@@ -162,6 +162,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         surfaceLabel={voice.surfaceLabel}
         transcripts={voice.transcripts}
         activeWatches={voice.activeWatches}
+        saveVoiceDiagnostics={voice.saveVoiceDiagnostics}
         voiceChannel={voice.voiceChannel}
         pendingSend={voice.pendingSend}
         sendingPending={voice.sendingPending}

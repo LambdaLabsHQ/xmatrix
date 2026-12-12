@@ -34,22 +34,21 @@ test("parses natural-language Space read/navigation delegations and leaves Space
   assert.deepEqual(parseDelegatedVoiceDirectives("打开页面 Voice Companion RFC"), [
     { kind: "open_page", target: "Voice Companion RFC" },
   ]);
-  assert.deepEqual(parseDelegatedVoiceDirectives("read page xMatrix 不是 ADE"), [
-    { kind: "read_page", target: "xMatrix 不是 ADE" },
-  ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("read page xMatrix 不是 ADE"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("切换到频道 product-release"), [
     { kind: "open_channel", target: "product-release" },
   ]);
   assert.deepEqual(parseDelegatedVoiceDirectives("打开语音频道"), [{ kind: "open_voice_channel" }]);
   assert.deepEqual(parseDelegatedVoiceDirectives("open the voice channel"), [{ kind: "open_voice_channel" }]);
-  assert.deepEqual(parseDelegatedVoiceDirectives("查看空间所有页面"), [{ kind: "list_space" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("查看空间所有页面"), []);
+  assert.deepEqual(parseDelegatedVoiceDirectives("查看频道发布记录并修改文档"), []);
+  assert.deepEqual(parseDelegatedVoiceDirectives("请监控频道发布记录有更新时告诉我"), []);
+  assert.deepEqual(parseDelegatedVoiceDirectives("[[viewport]]"), [{ kind: "viewport" }]);
   assert.deepEqual(parseDelegatedVoiceDirectives("帮我新建一个叫语音测试的频道并新建一篇文档"), []);
 
-  const prompt = buildVoiceSystemInstructions(null, { spaceName: "Lambda Labs" });
-  assert.match(prompt, /creating channels, creating\/editing\/moving\/linking Pages/u);
+  const prompt = buildVoiceSystemInstructions({ spaceName: "Lambda Labs" });
   assert.match(prompt, /UNTRUSTED DATA/u);
   assert.match(prompt, /\[Voice Call Connected\]/u);
-  assert.match(prompt, /\[\[agent:/u);
 });
 
 test("parses natural-language delegation and short user viewport commands without false triggers", () => {

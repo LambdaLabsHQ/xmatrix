@@ -13,7 +13,7 @@ import {
   type VoiceSpaceChannelSummary,
   type VoiceSpacePageSummary,
 } from "./space-voice-context";
-import type { ViewportController, VoiceDirective } from "./viewport-bridge";
+import { captureViewportSnapshot, formatViewportContext, type ViewportController, type VoiceDirective } from "./viewport-bridge";
 import type { SpaceVoiceWatcher } from "./space-voice-watcher";
 
 export interface PendingVoiceSend {
@@ -43,6 +43,7 @@ export interface SpaceVoiceDirectiveEnv {
   onRestrictedContextRead?: () => void;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
   watcher?: SpaceVoiceWatcher | null;
+  voiceChannelId?: string;
 }
 
 export interface SpaceVoiceDirectiveResult {
@@ -136,6 +137,16 @@ export async function executeSpaceVoiceDirectives(
   const replyParts: string[] = [];
 
   for (const directive of directives) {
+    if (directive.kind === "viewport") {
+      const surface = env.activeSurface;
+      if (surface.isRestricted) env.onRestrictedContextRead?.();
+      const snapshot = surface.kind === "space" ? null :
+        captureViewportSnapshot(surface.kind, surface.id, surface.title);
+      replyParts.push(snapshot ? formatViewportContext(snapshot) : "No visible document in the current view.");
+      executed = Boolean(snapshot);
+      continue;
+    }
+
     if (directive.kind === "list_space") {
       env.onStatusLabel("Refreshing Space index…");
       let pages: readonly VoiceSpacePageSummary[] = env.pages;
@@ -259,23 +270,28 @@ export async function executeSpaceVoiceDirectives(
       }
       const raw = directive.target.trim();
       const lower = raw.toLowerCase();
-      const matchedChannel =
-        lower !== "all" && lower !== "space" && lower !== "all_channels"
-          ? resolveVoiceChannelTarget(raw, env.channels)
-          : null;
-      const pages = matchedChannel ? env.pages : await ensureSpaceVoicePages(env);
-      const matchedPage =
-        !matchedChannel && lower !== "all" && lower !== "space" && lower !== "all_channels"
-          ? resolveVoicePageTarget(raw, pages)
-          : null;
+      const globalScope = lower === "space" ? "space"
+        : lower === "all" || lower === "all_channels" ? "all_channels" : null;
+      const target = lower.replace(/^#/u, "");
+      const channels = env.channels.filter((ch) =>
+        ch.id === raw || ch.name.toLowerCase() === target);
+      const pages = globalScope || raw.startsWith("#") ? [] :
+        (await ensureSpaceVoicePages(env)).filter((p) =>
+          p.pageId === raw || p.title.toLowerCase() === lower);
+      const channel = channels[0];
+      const page = pages[0];
+      if (!globalScope && (channels.length + pages.length !== 1 ||
+          (channel && (!isOpenVoiceChannel(channel) || channel.id === env.voiceChannelId)) ||
+          (page && !isOpenVoicePage(page)))) {
+        replyParts.push("Watch not started. Ask for one exact open Channel or Page name outside this call.");
+        continue;
+      }
       const watch = await env.watcher.addWatch(
-        matchedChannel
-          ? { scope: "channels", channels: [{ id: matchedChannel.id, name: matchedChannel.name }], mode: "hybrid" }
-          : matchedPage
-            ? { scope: "pages", pages: [{ pageId: matchedPage.pageId, title: matchedPage.title }], mode: "hybrid" }
-            : lower === "space" || /整个|全局|space/iu.test(raw)
-              ? { scope: "space", mode: "hybrid" }
-              : { scope: "all_channels", mode: "hybrid" },
+        globalScope
+          ? { scope: globalScope, mode: "hybrid" }
+          : channel
+            ? { scope: "channels", channels: [{ id: channel.id, name: channel.name }], mode: "hybrid" }
+            : { scope: "pages", pages: [{ pageId: page!.pageId, title: page!.title }], mode: "hybrid" },
       );
       env.onStatusLabel(`Watching ${watch.label}`);
       replyParts.push(
@@ -306,7 +322,7 @@ export async function executeSpaceVoiceDirectives(
         continue;
       }
       const res = await env.onDelegateToAgent(directive.task);
-      if (res.summary) replyParts.push(res.summary);
+      if (!res.dispatched && res.summary) replyParts.push(res.summary);
       if (res.dispatched) executed = true;
       continue;
     }
