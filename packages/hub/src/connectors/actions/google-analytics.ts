@@ -21,13 +21,12 @@ const PROPERTY_ID = { property: /^\d{1,20}$/u };
 /* Report dimensions by the short names people use, in the order they are listed. */
 const DIMENSIONS: Record<string, string> = {
   date: "date", month: "yearMonth", page: "landingPagePlusQueryString", channel: "sessionDefaultChannelGroup",
-  source: "sessionSource", source_group: "sessionSourceGroup", medium: "sessionMedium", country: "country",
-  device: "deviceCategory", query: "organicGoogleSearchQuery",
+  source: "sessionSource", medium: "sessionMedium", country: "country", device: "deviceCategory",
   /* App streams (a Firebase project's iOS and Android apps). */
   platform: "platform", os: "operatingSystem", version: "appVersion", event: "eventName", stream: "streamName",
 };
-/* Linked Search Console metrics in GA4 are only compatible with these dimensions. */
-const SEARCH_DIMENSIONS = new Set(["page", "query", "country", "device"]);
+/* Linked Search Console metrics in GA4 Data API v1beta are compatible with these dimensions. */
+const SEARCH_DIMENSIONS = new Set(["page", "country", "device"]);
 /* `metrics=traffic` reads like a website; `metrics=app` counts an app's users, installs (first opens) and events; `metrics=search` reads linked Search Console organic search performance. */
 const METRIC_SETS: Record<string, string[]> = {
   traffic: ["sessions", "totalUsers", "engagedSessions", "engagementRate", "keyEvents"],
@@ -61,10 +60,7 @@ export function analyticsReportOptions(input: string, now = Date.now()): Analyti
   const by = options.get("by") ?? (set === "search" ? "page" : "date");
   const byChoices = by === "none" ? [] : by.split(",");
   if (set === "search" && byChoices.some(choice => !SEARCH_DIMENSIONS.has(choice))) {
-    return "metrics=search supports by=none or up to three of page, query, country, device";
-  }
-  if (set !== "search" && byChoices.includes("query")) {
-    return "by=query requires metrics=search";
+    return "metrics=search supports by=none or up to three of page, country, device";
   }
   const dimensions = mappedChoices(byChoices, DIMENSIONS, 3);
   if (!dimensions) {
@@ -127,7 +123,7 @@ const GA_GATEWAY = createDeclarativeGatewayActions({
   recipes: [
     "Read-only (`analytics.readonly` scope). Admin routes go to `analyticsadmin.googleapis.com`; `/metadata`, `:runReport`, `:runRealtimeReport`, `:runPivotReport`, `:batchRunReports` and `:checkCompatibility` go to `analyticsdata.googleapis.com`.",
     "Use `GET:/v1beta/properties/<id>/metadata select=metrics[].apiName` to inspect live available Data API metrics and custom dimensions/metrics on a property.",
-    "Linked Search Console organic metrics (`metrics=search` or `organicGoogleSearch*`) require a Search Console link created in the GA4 Admin UI (Admin API has no `searchConsoleLinks` endpoint); for Search Generative AI metrics (AI Overviews / AI Mode), use `@googlesearchconsole:query:<property> scope=generativeAi` until exposed in GA4 Data API.",
+    "Linked Search Console organic metrics (`metrics=search` or `organicGoogleSearch*`) require a Search Console link created in the GA4 Admin UI (Admin API has no `searchConsoleLinks` endpoint) and work by `landingPagePlusQueryString`, `country` or `deviceCategory` (joinable with `sessions`/`engagedSessions`/`engagementRate`/`keyEvents` via `POST:runReport`); for Search queries or Search Generative AI metrics (AI Overviews / AI Mode), use `@googlesearchconsole:query:<property>` (with `scope=generativeAi`).",
   ],
   routes: [
     { method: "GET", pattern: "/v1beta/accountSummaries", effect: "read", summary: "List GA4 account and property summaries" },
