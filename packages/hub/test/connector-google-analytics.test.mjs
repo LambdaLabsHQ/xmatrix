@@ -103,3 +103,72 @@ test("metrics=app reads an app's users, first opens and events by platform, vers
   assert.match(report.result.summary, /app activity \(newUsers counts first opens\)/u);
   assert.match(report.result.summary, /platform\tactiveUsers\tnewUsers\nAndroid\t12\t4/u);
 });
+
+test("metrics=search reads linked Search Console organic metrics and rejects incompatible dimensions or channel filters", async () => {
+  const defaulted = analyticsReportOptions("metrics=search", noon);
+  assert.deepEqual(defaulted.dimensions, ["landingPagePlusQueryString"]);
+  assert.deepEqual(defaulted.metrics, [
+    "organicGoogleSearchClicks",
+    "organicGoogleSearchImpressions",
+    "organicGoogleSearchClickThroughRate",
+    "organicGoogleSearchAveragePosition",
+  ]);
+  assert.deepEqual(analyticsReportOptions("by=query,country metrics=search", noon).dimensions, ["organicGoogleSearchQuery", "country"]);
+  assert.deepEqual(analyticsReportOptions("by=source_group", noon).dimensions, ["sessionSourceGroup"]);
+  for (const bad of ["metrics=search by=date", "metrics=search by=channel", "metrics=search channel=organic", "by=query"]) {
+    assert.equal(typeof analyticsReportOptions(bad, noon), "string", bad);
+  }
+
+  const report = await fetched([{ body: {
+    metricHeaders: [{ name: "organicGoogleSearchClicks" }, { name: "organicGoogleSearchImpressions" }, { name: "organicGoogleSearchClickThroughRate" }],
+    rows: [{ dimensionValues: [{ value: "/ru/" }], metricValues: [{ value: "522" }, { value: "4873" }, { value: "0.10712087" }] }],
+  } }], () => ACTIONS.report.execute({ credentials: token }, statement("@googleanalytics:report:123 metrics=search by=page")));
+  assert.equal(report.calls[0].url, "https://analyticsdata.googleapis.com/v1beta/properties/123:runReport");
+  assert.deepEqual(report.calls[0].body.orderBys, [{ metric: { metricName: "organicGoogleSearchClicks" }, desc: true }]);
+  assert.match(report.result.summary, /linked Search Console organic search/u);
+  assert.match(report.result.summary, /\/ru\/\t522\t4873\t0\.11/u);
+});
+
+test("GA4 REPL gateway routes /metadata and :verb Data API paths without percent-encoding colons", async () => {
+  const metaInput = ACTIONS.api_read.parse({ target: "GET:/v1beta/properties/515770305/metadata", text: "select=metrics[].apiName" });
+  assert.equal(typeof metaInput, "object");
+  const meta = await fetched(
+    [{ body: { dimensions: [{ apiName: "landingPagePlusQueryString" }], metrics: [{ apiName: "organicGoogleSearchClicks" }] } }],
+    () => ACTIONS.api_read.execute({ credentials: token }, metaInput),
+  );
+  assert.equal(meta.calls[0].url, "https://analyticsdata.googleapis.com/v1beta/properties/515770305/metadata");
+  assert.deepEqual(meta.result.data, { body: ["organicGoogleSearchClicks"] });
+
+  const reportInput = ACTIONS.api_read.parse({
+    target: "POST:/v1beta/properties/515770305:runReport",
+    text: '{"dateRanges":[{"startDate":"28daysAgo","endDate":"2daysAgo"}],"dimensions":[{"name":"landingPagePlusQueryString"}],"metrics":[{"name":"organicGoogleSearchClicks"}]}',
+  });
+  assert.equal(typeof reportInput, "object");
+  const custom = await fetched(
+    [{ body: { rows: [{ dimensionValues: [{ value: "/" }], metricValues: [{ value: "42" }] }] } }],
+    () => ACTIONS.api_read.execute({ credentials: token }, reportInput),
+  );
+  assert.equal(custom.calls[0].method, "POST");
+  assert.equal(custom.calls[0].url, "https://analyticsdata.googleapis.com/v1beta/properties/515770305:runReport");
+
+  const compatInput = ACTIONS.api_read.parse({
+    target: "POST:/v1beta/properties/515770305:checkCompatibility",
+    text: '{"dimensions":[{"name":"landingPagePlusQueryString"}],"metrics":[{"name":"organicGoogleSearchClicks"}]}',
+  });
+  assert.equal(typeof compatInput, "object");
+  const compat = await fetched(
+    [{ body: { metricCompatibilities: [{ compatibility: "COMPATIBLE" }] } }],
+    () => ACTIONS.api_read.execute({ credentials: token }, compatInput),
+  );
+  assert.equal(compat.calls[0].url, "https://analyticsdata.googleapis.com/v1beta/properties/515770305:checkCompatibility");
+
+  const streamsInput = ACTIONS.api_read.parse({ target: "GET:/v1beta/properties/515770305/dataStreams", text: "" });
+  const streams = await fetched(
+    [{ body: { dataStreams: [] } }],
+    () => ACTIONS.api_read.execute({ credentials: token }, streamsInput),
+  );
+  assert.equal(streams.calls[0].url, "https://analyticsadmin.googleapis.com/v1beta/properties/515770305/dataStreams");
+
+  assert.equal(typeof ACTIONS.api_read.parse({ target: "POST:/v1beta/properties/515770305:deleteProperty", text: "{}" }), "string");
+  assert.equal(typeof ACTIONS.api_read.parse({ target: "GET:/v1beta/properties/515770305:getMetadata/metadata", text: "" }), "string");
+});

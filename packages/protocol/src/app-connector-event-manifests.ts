@@ -280,8 +280,8 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     scopes: ["https://www.googleapis.com/auth/analytics.readonly"],
     actions: [
       readAction("list_properties", "List properties", "List the GA4 properties of the connected Google account with their account.", "*"),
-      readAction("report", "Traffic report", "Sessions, users, engaged sessions, engagement rate and key events; metrics=app reads an app's active users, new users (first opens), sessions, events and engagement time, by platform, os, version or event. channel=organic keeps Organic Search sessions only. Defaults: by=date days=28 limit=50 metrics=traffic.",
-        "<property id> [by=date,month,page,channel,source,medium,country,device,platform,os,version,event,stream|none] [days=1-1095] [limit=1-250] [channel=organic|direct|referral|social|paid|email] [metrics=traffic|app]"),
+      readAction("report", "Traffic report", "Sessions, users, engaged sessions, engagement rate and key events; metrics=app reads an app's active users, new users (first opens), sessions, events and engagement time, by platform, os, version or event; metrics=search reads linked Search Console organic clicks, impressions, CTR and average position by page, query, country or device. channel=organic keeps Organic Search sessions only. Defaults: by=date (by=page for metrics=search) days=28 limit=50 metrics=traffic.",
+        "<property id> [by=date,month,page,channel,source,source_group,medium,country,device,query,platform,os,version,event,stream|none] [days=1-1095] [limit=1-250] [channel=organic|direct|referral|social|paid|email] [metrics=traffic|app|search]"),
       ...restGatewayActions("Google Analytics", { readOnly: true }),
     ],
   }),
