@@ -361,6 +361,7 @@ export async function executeChannelAutoSummon(input: {
     throw error;
   }
   const { claimed } = await choices.claimChannelAutoSummon({
+    body: input.body,
     requestId: `${input.commandId}:claim`.slice(0, 200),
     channelId: input.channelId,
     messageId: input.messageId,

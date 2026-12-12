@@ -174,21 +174,25 @@ export class PostgresFirstMessageLaunchChoiceRepository {
     channelId: string;
     messageId: string;
     actorUserId: string;
+    body: string;
     harness: string;
   }): Promise<{ claimed: boolean }> {
     const chosen = harness(input.harness);
+    const evaluatedHash = await digestCanonicalCloneCborV1(input.body);
     return this.transaction(input.requestId, "first-message-launch.auto-claim", async tx => {
       await lockChannelLifecycle(tx, { channelId: input.channelId, capability: "runtime_new_work" });
       const source = (await tx.query<FirstMessageLaunchChoiceRow>({
-        name: "channel_auto_summon_source_v1",
+        name: "channel_auto_summon_source_v2",
         text: `SELECT author_kind,author_id,sent_at,body_hash
           FROM data.messages
           WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
-            AND author_kind IN ('user','agent') AND recalled_at IS NULL AND deleted_at IS NULL`,
+            AND author_kind IN ('user','agent') AND recalled_at IS NULL AND deleted_at IS NULL FOR SHARE`,
         values: [this.placement.spaceId, input.channelId, input.messageId],
         maxRows: 1,
       }))[0];
-      if (!source) return { claimed: false };
+      // Routing runs outside this transaction. An edit while Jev was
+      // choosing must leave the claim available for the newer question.
+      if (!source || source.body_hash !== evaluatedHash) return { claimed: false };
       if (!await messageAuthoredForActor(tx, {
         spaceId: this.placement.spaceId,
         channelId: input.channelId,
@@ -206,22 +210,16 @@ export class PostgresFirstMessageLaunchChoiceRepository {
         maxRows: 1,
       });
       if (existingInstance[0]) return { claimed: false };
-      const priorStart = (await tx.query<FirstMessageLaunchChoiceRow>({
-        name: "channel_auto_summon_prior_start_v1",
-        text: `SELECT message_id,author_user_id,chosen_harness
-          FROM data.first_message_launch_choices
+      // Only the winner publishes the summon. The coordinator handles
+      // recovery if that request exits after claiming but before publishing.
+      const priorStart = await tx.query<{ present: number }>({
+        name: "channel_auto_summon_prior_start_v2",
+        text: `SELECT 1 AS present FROM data.first_message_launch_choices
           WHERE channel_id=$1 AND choice='start' LIMIT 1`,
         values: [input.channelId],
         maxRows: 1,
-      }))[0];
-      if (priorStart) {
-        return {
-          claimed:
-            String(priorStart.message_id) === input.messageId &&
-            String(priorStart.author_user_id) === input.actorUserId &&
-            String(priorStart.chosen_harness) === chosen,
-        };
-      }
+      });
+      if (priorStart[0]) return { claimed: false };
       await requireRoutableHarness(tx, this.placement.spaceId, chosen);
       const inserted = await tx.query<FirstMessageLaunchChoiceRow>({
         name: "channel_auto_summon_claim_v1",
