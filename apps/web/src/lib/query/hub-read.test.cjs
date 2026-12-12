@@ -8,7 +8,7 @@ const { evaluateClientCompatibility } = require("@xmatrix/protocol");
 const { admitAppCompatibility } = require("../app-client-compatibility.ts");
 const { xmatrixHubRead } = require("./hub-read.ts");
 
-function freshWindow(origin = "https://xmatrix.sh") {
+function freshWindow(origin = "https://xmatrix.page") {
   globalThis.window = { location: { origin }, dispatchEvent: () => true };
 }
 
@@ -51,7 +51,7 @@ test("the admitted app uses zero-preflight same-origin /_hub edge passthrough, f
   });
   let hub = () => Response.json({ pages: ["from the Hub"] });
   const toEdge = (url) => url.startsWith("/_hub/");
-  const toHub = (url) => new URL(url, "https://xmatrix.sh").origin === HUB;
+  const toHub = (url) => new URL(url, "https://xmatrix.page").origin === HUB;
   const requests = serve(t, (url, init) =>
     toEdge(url) ? edge(url, init) : toHub(url) ? hub(url, init) : Response.json({ pages: ["from the Web"] })
   );
