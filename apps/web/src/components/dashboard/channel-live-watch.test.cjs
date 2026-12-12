@@ -208,7 +208,8 @@ test("the shell's live output follows focus and the socket as one: watch, live p
   assert.equal(channelLive.blockStream.entry("reply-1")?.body, "Hi");
   channelLive.socketDown();
   assert.equal(channelLive.store.label("instance-1"), undefined);
-  assert.deepEqual(channelLive.blockStream.newBlocks(), []);
+  // A reply being written stays on screen across a socket drop.
+  assert.equal(channelLive.blockStream.entry("reply-1")?.body, "Hi");
   clock.advance(CHANNEL_LIVE_WATCH_MS * 2);
   assert.equal(ws.sent.length, 1);
 });

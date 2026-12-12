@@ -7,6 +7,7 @@ const {
   resolveBlockStreamProjection,
   resolveBlockStreamView,
   resolveLocalBlockCommitBody,
+  RETAINED_STREAM_RESUME_MS,
 } = require("./channel-block-stream-store.ts");
 const { blockStreamNewMessages } = require("./live-reply-rows.ts");
 const { createChannelLive } = require("./channel-live.ts");
@@ -245,7 +246,7 @@ test("gap delta fails closed without corruption and abort/rollback cannot be res
   assert.equal(resolveBlockStreamView(store.entry("b-gap"), undefined), undefined);
 });
 
-test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot and channelLive resets on focus/down", () => {
+test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot and channelLive keeps them across a socket drop", () => {
   const scheduled = [];
   const channelLive = createChannelLive({
     schedule: (flush) => {
@@ -274,9 +275,60 @@ test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot a
   assert.equal(synthesized[0].parentMessageId, "m-1");
   assert.ok(synthesized[0].position);
 
+  // A socket drop must not blank a reply being written.
   channelLive.socketDown();
+  assert.equal(channelLive.blockStream.newBlocks().length, 1);
+  assert.equal(channelLive.blockStream.entry("b-mid")?.body, "Inserted under m-1");
+  // Reconnecting on the same Channel keeps it; focusing another Channel clears it.
+  channelLive.focused(ws, "ch-1");
+  assert.equal(channelLive.blockStream.entry("b-mid")?.body, "Inserted under m-1");
+  channelLive.focused(ws, "ch-2");
   assert.deepEqual(channelLive.blockStream.newBlocks(), []);
   assert.equal(channelLive.blockStream.entry("b-mid"), undefined);
+});
+
+test("a streaming block survives a socket reconnect, heals from a full keyframe, and retires only if never resumed", () => {
+  const timers = [];
+  const scheduled = [];
+  const store = createChannelBlockStreamStore({
+    schedule: (flush) => { scheduled.push(flush); return () => {}; },
+    now: () => 1_700_000_000_000,
+    setTimer: (run, ms) => { const t = { run, ms, live: true }; timers.push(t); return () => { t.live = false; }; },
+  });
+  const drain = () => { while (scheduled.length > 0) scheduled.shift()(); };
+  store.focus("ch-1");
+  store.receive(stateFrame("b-live", 0, 1, "streaming", { body: "Hello", from: agentFrom, since: 1 }));
+  store.receive(stateFrame("b-live", 0, 2, "streaming", { baseLiveRev: 1, append: " world" }));
+  store.receive(stateFrame("b-done", 0, 1, "streaming", { body: "Gone soon", from: agentFrom, since: 2 }));
+  drain();
+
+  store.suspend();
+  // Still on screen while the socket is down; frames are not accepted until refocus.
+  assert.equal(store.entry("b-live").body, "Hello world");
+  assert.equal(store.newBlocks().length, 2);
+  store.receive(stateFrame("b-live", 0, 3, "streaming", { baseLiveRev: 2, append: "!" }));
+  drain();
+  assert.equal(store.entry("b-live").body, "Hello world");
+
+  store.focus("ch-1");
+  assert.equal(store.entry("b-live").body, "Hello world");
+  // Deltas missed while away leave a gap: ignored, body stays (never blanks).
+  store.receive(stateFrame("b-live", 0, 5, "streaming", { baseLiveRev: 4, append: " more" }));
+  drain();
+  assert.equal(store.entry("b-live").body, "Hello world");
+  // The Hub's periodic full keyframe heals it.
+  store.receive(stateFrame("b-live", 0, 6, "streaming", { body: "Hello world! more and more" }));
+  drain();
+  assert.equal(store.entry("b-live").body, "Hello world! more and more");
+
+  // b-done ended while away and never sends anything newer: it retires after the grace period.
+  const retire = timers.find((t) => t.live);
+  assert.ok(retire);
+  assert.equal(retire.ms, RETAINED_STREAM_RESUME_MS);
+  retire.run();
+  assert.equal(store.entry("b-done"), undefined);
+  assert.equal(store.entry("b-live").body, "Hello world! more and more");
+  assert.deepEqual(store.newBlocks().map((row) => row.blockId), ["b-live"]);
 });
 
 test("channel-scoped localCommit overlay survives row unmount, rolls back by token, and clears when server catches up or supersedes", () => {
