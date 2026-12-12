@@ -259,6 +259,7 @@ export class ListItemView implements NodeView {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.contentEditable = "false";
+      box.dataset.taskCheckbox = "true";
       box.checked = this.node.attrs.checked === true;
       box.dataset.stepState = this.node.attrs.checked === true ? "done" : "pending";
       box.addEventListener("mousedown", (event) => event.preventDefault());
@@ -267,7 +268,9 @@ export class ListItemView implements NodeView {
         const pos = this.getPos();
         if (pos === undefined || !this.view.editable) return;
         this.view.dispatch(
-          this.view.state.tr.setNodeMarkup(pos, undefined, { ...this.node.attrs, checked: !this.node.attrs.checked }),
+          this.view.state.tr
+            .setNodeMarkup(pos, undefined, { ...this.node.attrs, checked: !this.node.attrs.checked })
+            .setMeta("liveBlockTaskToggle", true),
         );
       });
       this.box = box;

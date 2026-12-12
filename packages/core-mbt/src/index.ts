@@ -892,6 +892,87 @@ export const readingSelectionPhase = (
 ): (typeof READING_PHASES)[number] =>
   READING_PHASES[mbt.reading_selection_phase(i64(elapsedMs), i64(Math.max(0, durationMs)), i64(Math.max(0, fadeMs)), reducedMotion)] ?? "expired";
 
+export function flowBlockSelectionSpliceBounds(input: {
+  readonly bodyLen: number;
+  readonly rawStart: number;
+  readonly rawEnd: number;
+  readonly replacementLen?: number;
+}): {
+  readonly valid: boolean;
+  readonly start: number;
+  readonly end: number;
+  readonly nextLen: number;
+  readonly caretOffset: number;
+} {
+  const raw = mbt.flow_block_selection_splice_bounds(
+    Math.min(1073741824, nat(input.bodyLen)),
+    int(input.rawStart),
+    int(input.rawEnd),
+    Math.min(1048576, nat(input.replacementLen ?? 0)),
+  ) as {
+    valid: boolean;
+    start: number;
+    end: number;
+    next_len: number;
+    caret_offset: number;
+  };
+  return {
+    valid: raw.valid,
+    start: raw.start,
+    end: raw.end,
+    nextLen: raw.next_len,
+    caretOffset: raw.caret_offset,
+  };
+}
+
+export function flowCrossBlockDeletePlan(input: {
+  readonly firstLen: number;
+  readonly rawFirstStart: number;
+  readonly lastLen: number;
+  readonly rawLastEnd: number;
+  readonly hasMiddleEditable: boolean;
+  readonly hasMiddleBarrier: boolean;
+  readonly replacementLen?: number;
+}): {
+  readonly valid: boolean;
+  readonly firstStart: number;
+  readonly lastEnd: number;
+  readonly shouldMerge: boolean;
+  readonly keepFirst: boolean;
+  readonly keepLast: boolean;
+  readonly caretInFirst: boolean;
+  readonly caretOffset: number;
+} {
+  const raw = mbt.flow_cross_block_delete_plan(
+    Math.min(536870912, nat(input.firstLen)),
+    int(input.rawFirstStart),
+    Math.min(536870912, nat(input.lastLen)),
+    int(input.rawLastEnd),
+    input.hasMiddleEditable,
+    input.hasMiddleBarrier,
+    Math.min(1048576, nat(input.replacementLen ?? 0)),
+  ) as {
+    valid: boolean;
+    first_start: number;
+    last_end: number;
+    should_merge: boolean;
+    keep_first: boolean;
+    keep_last: boolean;
+    caret_in_first: boolean;
+    caret_offset: number;
+  };
+  return {
+    valid: raw.valid,
+    firstStart: raw.first_start,
+    lastEnd: raw.last_end,
+    shouldMerge: raw.should_merge,
+    keepFirst: raw.keep_first,
+    keepLast: raw.keep_last,
+    caretInFirst: raw.caret_in_first,
+    caretOffset: raw.caret_offset,
+  };
+}
+
 // --- 24. Single-mount in-place live block lifecycle algebra ---
 
 const INSERT_RESOLVED_ACTIONS = ["noop", "bind_in_place", "dismiss"] as const;

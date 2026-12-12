@@ -392,6 +392,7 @@ export const MessageRow = memo(function MessageRow({
   onRequestLiveEdit,
   onPrewarmLiveEdit,
   onCancelLiveEdit,
+  onLiveFocusChange,
   onMergeBlockWithPrevious,
   onMergeBlockWithNext,
   onSelectAllFlowDocument,
@@ -489,6 +490,7 @@ export const MessageRow = memo(function MessageRow({
   ) => void;
   onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
+  onLiveFocusChange?: (blockId: string, focused: boolean) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
   onMergeBlockWithNext?: (currentBody: string) => boolean;
   onSelectAllFlowDocument?: () => boolean;
@@ -923,7 +925,7 @@ export const MessageRow = memo(function MessageRow({
   function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (!hasHover || recalled || isOutboundPending || liveEditActive || contextMenu) return;
-    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [contenteditable='true']")) return;
+    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) return;
     if (window.getSelection()?.isCollapsed === false) return;
     event.preventDefault();
     const fromKeyboard = event.clientX === 0 && event.clientY === 0;
@@ -1266,15 +1268,29 @@ export const MessageRow = memo(function MessageRow({
     && message.senderKind !== "app"
     && message.messageId,
   );
+  const parsedReductionRequest = useMemo(
+    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
+    [displayBody, hasCardBody, recalled],
+  );
+  const parsedSupersededBlock = useMemo(
+    () => (!recalled && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
+    [displayBody, hasCardBody, parsedReductionRequest, recalled],
+  );
+  const isAlwaysLiveSurface = Boolean(
+    canCoEditBlock
+    && !contextOnly
+    && !parsedReductionRequest
+    && !parsedSupersededBlock
+    && !carriesNornBlock(displayBody),
+  );
   const editorChunkReady = useLiveBlockEditorReady();
   const wasEditingRef = useRef(false);
-  // Once a block is already open in edit mode, never forcibly unmount the editor
-  // because an Agent attached liveWork/activity or an outbound pending flag flickered.
-  // Conversely, an actively streaming block that was NOT already open in edit mode
-  // MUST stay on the Read streaming projection rather than mounting an empty/stale editor
+  // Single-state live surface: every co-editable prose block stays mounted as a
+  // live ProseMirror surface (no Read vs Edit mode toggle). Actively streaming
+  // blocks stay on the streaming surface until settled, then transition cleanly
   // (proved in `channel_edit_stream_surface_mode`).
   const editRequested = Boolean(
-    liveEditActive
+    (isAlwaysLiveSurface || liveEditActive)
     && isJoined
     && !inPageMargin
     && !recalled
@@ -1400,7 +1416,7 @@ export const MessageRow = memo(function MessageRow({
     readonly selectionStart?: number;
     readonly selectionEnd?: number;
   } | undefined>(() => {
-    if (recalled || editing || hasCardBody) return undefined;
+    if (recalled || hasCardBody) return undefined;
     if (remoteEditDraft) {
       const d = remoteEditDraft.draft;
       const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
@@ -1449,7 +1465,7 @@ export const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
+  }, [recalled, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
 
   const [inlineEditBaseline, setInlineEditBaseline] = useState<{
     readonly active: boolean;
@@ -1526,14 +1542,6 @@ export const MessageRow = memo(function MessageRow({
       kind: "coedit" as const,
     }));
   }, [coEditBaselineBody, coEditEditorColor, coEditTraceEnabled, displayBody, message.editedBy]);
-  const parsedReductionRequest = useMemo(
-    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
-    [displayBody, hasCardBody, recalled],
-  );
-  const parsedSupersededBlock = useMemo(
-    () => (!recalled && !editing && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
-    [displayBody, editing, hasCardBody, parsedReductionRequest, recalled],
-  );
   const { anchorSelections, matchedAnchors, unmatchedAnchorIds } = useMemo(() => {
     if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
       return {
@@ -1576,17 +1584,20 @@ export const MessageRow = memo(function MessageRow({
     bodyKey: displayBody,
     renderSlot: renderInlineCommentSlot,
   });
-  const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+  const liveCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     const out: CollaborativeSelectionRange[] = [];
-    if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
     if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
     if (activeReadingSelection) out.push(activeReadingSelection);
     if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
     return out.length > 0 ? out : undefined;
-  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
+  }, [activeReadingSelection, coEditSelections, collaborativeSelections]);
+  const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (!anchorSelections?.length) return liveCollaborativeSelections;
+    return liveCollaborativeSelections ? [...anchorSelections, ...liveCollaborativeSelections] : anchorSelections;
+  }, [anchorSelections, liveCollaborativeSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
-    if (recalled || editing || hasCardBody) return undefined;
+    if (recalled || hasCardBody) return undefined;
     const cursorBlockId = message.messageId ?? message.id;
     const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
       actorKey: `${cursor.actorKind}:${cursor.actorId}`,
@@ -1719,7 +1730,7 @@ export const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
+  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
   const richMessageBody = hasCardBody
     ? ""
@@ -2113,16 +2124,40 @@ export const MessageRow = memo(function MessageRow({
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
-          <div className="relative" {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}>
+          <div
+            className="relative"
+            data-coeditable-block={canCoEditBlock ? "true" : undefined}
+            {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}
+          >
             <LiveBlockEditorWithCompose
-              key={`${message.messageId}:${liveEditSeed}`}
+              key={isAlwaysLiveSurface ? message.messageId : `${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
+              persistent={isAlwaysLiveSurface}
+              autoFocus={!isAlwaysLiveSurface || liveEditActive}
               blockId={message.messageId}
-              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? committedDisplayBody}
+              initialBody={remoteEditDraft ? displayBody : (liveEditInitialBody ?? optimisticCrdtBody ?? committedDisplayBody)}
               initialBaselineBody={liveEditBaselineBody}
-              initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
+              initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
+              focusRequest={
+                isAlwaysLiveSurface && liveEditActive && liveEditSeed > 0
+                  ? {
+                      seed: liveEditSeed,
+                      caret: liveEditCaret,
+                      ...(liveEditInitialBody !== undefined ? { bodyOverride: liveEditInitialBody } : {}),
+                      ...(liveEditBaselineBody !== undefined ? { baselineBody: liveEditBaselineBody } : {}),
+                    }
+                  : null
+              }
+              onFocusChange={
+                onLiveFocusChange && message.messageId
+                  ? (focused) => onLiveFocusChange(message.messageId!, focused)
+                  : undefined
+              }
+              onOpenInternalAppLink={onOpenInternalAppLink}
+              collaborativeCursor={collaborativeCursor}
+              collaborativeSelections={liveCollaborativeSelections}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
               commentAnchors={openReductionAnchors}
               renderCommentSlot={renderInlineCommentSlot}
@@ -2171,7 +2206,7 @@ export const MessageRow = memo(function MessageRow({
                 const targetChannelId = channel?.id ?? message.channelId;
                 let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
                 const shouldCloseEditor =
-                  meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
+                  !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.crdtFlushed) {
                   if (trimmed && targetChannelId && message.messageId) {
                     blockStreamStore?.recordLocalCommit({

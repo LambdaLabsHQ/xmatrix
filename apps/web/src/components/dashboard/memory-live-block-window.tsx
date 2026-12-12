@@ -620,37 +620,38 @@ export function MemoryLiveBlockWindow({
     ? (pageQuery.data?.revisionInfo?.result ?? null)
     : null;
 
-  const openInlineEdit = useCallback((caret?: LiveBlockCaretTarget) => {
-    if (editAuthority !== "direct_edit" || !slice) return;
-    void preloadLiveBlockEditor();
-    setCollapsed(false);
-    setDiffOverride(false);
+  const prepareEditSession = useCallback((editKey: string): FrozenEditSnapshot | null => {
+    if (!slice) return null;
     setSavedNotice(false);
     saveMutation.reset();
     lastCommittedVisibleRef.current = displayMarkdown;
-    if (!placedBlock && pageQuery.data) {
-      sessionDocRef.current = {
-        body: pageQuery.data.body,
-        headRevision: pageQuery.data.headRevision,
-        slice,
-      };
-    } else {
-      sessionDocRef.current = null;
-    }
-    const nextSeed = editSeed + 1;
+    sessionDocRef.current = !placedBlock && pageQuery.data
+      ? { body: pageQuery.data.body, headRevision: pageQuery.data.headRevision, slice }
+      : null;
     const frozen: FrozenEditSnapshot = {
-      editKey: `memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${nextSeed}`,
+      editKey,
       draftId: `memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`,
       initialBody: displayMarkdown,
       slice,
       headingStrippedForDisplay,
     };
     activeEditSnapshotRef.current = frozen;
+    return frozen;
+  }, [displayMarkdown, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, saveMutation, slice]);
+
+  const openInlineEdit = useCallback((caret?: LiveBlockCaretTarget) => {
+    if (editAuthority !== "direct_edit" || !slice) return;
+    void preloadLiveBlockEditor();
+    setCollapsed(false);
+    setDiffOverride(false);
+    const nextSeed = editSeed + 1;
+    const frozen = prepareEditSession(`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${nextSeed}`);
+    if (!frozen) return;
     setActiveEditSnapshot(frozen);
     setEditCaret(caret);
     setEditSeed(nextSeed);
     setEditing(true);
-  }, [displayMarkdown, editAuthority, editSeed, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, saveMutation, slice]);
+  }, [editAuthority, editSeed, openTargetBlock, pageId, prepareEditSession, slice]);
 
   const memoryEditIntentKey = `memory:${hostContainerId}:${pageId}:${blockId ?? ""}`;
 
@@ -711,6 +712,12 @@ export function MemoryLiveBlockWindow({
     openInlineEdit(resolution.caret);
   }, [displayMarkdown, editAuthority, editing, memoryEditIntentKey, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
 
+  const handleLiveFocusChange = useCallback((focused: boolean) => {
+    setEditing(focused);
+    if (!focused) return;
+    prepareEditSession(`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}`);
+  }, [openTargetBlock, pageId, prepareEditSession]);
+
   const handleLiveCommit = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     // Skip mid-sentence keepup ticks so Memory history only records coherent pause/blur/shortcut edits
     // and every saved edit wakes the host Flow's Agent cleanly.
@@ -731,6 +738,7 @@ export function MemoryLiveBlockWindow({
       // Serialized through the coalescing FIFO queue so pause + blur saves never race.
       // On failure the rejected promise keeps the editor open and onError clears the overlay.
       await saveQueueRef.current?.enqueue(normalized);
+      lastCommittedVisibleRef.current = normalized;
     }
 
     if (shouldExit) {
@@ -804,7 +812,7 @@ export function MemoryLiveBlockWindow({
 
   const isFocusedExcerpt = Boolean(slice && (slice.omittedBefore > 0 || slice.omittedAfter > 0));
   const showFooter = Boolean(slice && !diffOpen && (isFocusedExcerpt || slice.isPartialPage));
-  const showLiveEditor = editing && editorChunkReady && Boolean(activeEditSnapshot);
+  const showLiveEditor = editAuthority === "direct_edit" && editorChunkReady;
   const iconButtonClass =
     "inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 
@@ -1049,33 +1057,35 @@ export function MemoryLiveBlockWindow({
                   </span>
                 </p>
               )}
-              {showLiveEditor && activeEditSnapshot ? (
+              {showLiveEditor ? (
                 <div
-                  data-testid="memory-live-window-editor"
+                  data-testid="memory-live-window-body"
+                  data-coeditable-block="true"
                   className={cn(
                     "overflow-x-clip overflow-y-visible pt-2.5",
-                    activeEditSnapshot.slice.omittedBefore > 0 && "pt-1",
+                    slice.omittedBefore > 0 && "pt-1",
                   )}
                 >
-                  <LazyLiveBlockEditor
-                    key={activeEditSnapshot.editKey}
-                    draftId={activeEditSnapshot.draftId}
-                    mode="edit"
-                    initialBody={activeEditSnapshot.initialBody}
-                    initialCaret={editCaret}
-                    blockFoldStore={blockFoldStore}
-                    initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
-                    onCaptureTableScrollOffsets={(offsets) => {
-                      tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
-                    }}
-                    showAttachButton={false}
-                    suppressChannelPresence
-                    ariaLabel={`Edit ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
-                    completion={composeContext?.completion}
-                    mentionCandidates={composeContext?.mentionCandidates}
-                    onCommit={handleLiveCommit}
-                    onCancel={handleLiveCancel}
-                  />
+                  <div data-testid="memory-live-window-editor">
+                    <LazyLiveBlockEditor
+                      key={`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}`}
+                      draftId={`memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`}
+                      mode="edit"
+                      persistent
+                      autoFocus={false}
+                      initialBody={activeEditSnapshot?.initialBody ?? displayMarkdown}
+                      focusRequest={editSeed > 0 ? { seed: editSeed, caret: editCaret } : null}
+                      blockFoldStore={blockFoldStore}
+                      showAttachButton={false}
+                      suppressChannelPresence
+                      ariaLabel={`Edit ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
+                      completion={composeContext?.completion}
+                      mentionCandidates={composeContext?.mentionCandidates}
+                      onFocusChange={handleLiveFocusChange}
+                      onCommit={handleLiveCommit}
+                      onCancel={handleLiveCancel}
+                    />
+                  </div>
                 </div>
               ) : (
                 <div
