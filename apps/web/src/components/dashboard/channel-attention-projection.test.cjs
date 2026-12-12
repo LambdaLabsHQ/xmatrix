@@ -119,19 +119,76 @@ test("Single-cursor invariant: every Agent Instance maps to at most one block ac
   assert.equal(remappedWork.agentCursorsByBlock.get("work-1"), undefined);
 });
 
-test("Zero client-side parked resurrection: evicted/absent working_presence renders 0 cursors even if Agent authored earlier rows", () => {
+test("Exact-1 Permanence: every live online Agent renders exactly 1 cursor from creation even before working_presence arrives (resting on authored/active/last block or empty tail), while stopped Agents render 0", () => {
   const rows = [
     makeRow("msg-1", { senderKind: "agent", senderInstanceId: "inst-1", author: "claude:1" }),
+    makeRow("msg-2", { senderKind: "user", author: "Daniel" }),
   ];
-  const evicted = projectChannelAttention({
+  // Online Agent with no working_presence yet rests on its last authored block (msg-1).
+  const idleOnline = projectChannelAttention({
     foldedRows: rows,
     workingCursors: [],
-    onlineInstances: [makeOnlineInstance("inst-1")],
+    onlineInstances: [{ ...makeOnlineInstance("inst-1"), status: "idle" }],
+    rosterKnown: true,
     cursorDirectory: emptyDir,
     workingCursorColors: emptyColors,
     viewerUserId: "user-me",
   });
-  assert.equal(countAgentPlacements(evicted, "inst-1"), 0);
+  assert.equal(countAgentPlacements(idleOnline, "inst-1"), 1);
+  assert.equal(idleOnline.agentCursorsByBlock.get("msg-1")?.length, 1);
+  assert.equal(idleOnline.agentCursorsByBlock.get("msg-1")?.[0]?.resting, true);
+
+  // Freshly created online Agent with no authored rows yet falls back to the latest visible host block (msg-2).
+  const freshOnline = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [],
+    onlineInstances: [{ ...makeOnlineInstance("inst-new", "antigravity:1"), status: "online" }],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(freshOnline, "inst-new"), 1);
+  assert.equal(freshOnline.agentCursorsByBlock.get("msg-2")?.length, 1);
+
+  // Empty Channel with online idle Agent renders calmly in the tail attention slot.
+  const emptyChannelIdle = projectChannelAttention({
+    foldedRows: [],
+    workingCursors: [],
+    onlineInstances: [{ ...makeOnlineInstance("inst-empty", "antigravity:1"), status: "idle" }],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(emptyChannelIdle, "inst-empty"), 1);
+  assert.equal(emptyChannelIdle.tailAgentCursors.length, 1);
+  assert.equal(emptyChannelIdle.tailAgentCursors[0].resting, true);
+
+  // Stopped/offline Agent (absent from onlineInstances when rosterKnown=true) renders strictly 0 cursors.
+  const stopped = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [],
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(stopped, "inst-1"), 0);
+
+  // Explicitly evicted Agent (cross-channel migration / unanchored idle eviction) renders 0 in old Channel.
+  const crossChannelEvicted = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [],
+    onlineInstances: [{ ...makeOnlineInstance("inst-1"), status: "idle" }],
+    evictedAgentIds: new Set(["inst-1"]),
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(crossChannelEvicted, "inst-1"), 0);
 });
 
 test("Empty channel with unanchored active Agent renders in the single tail attention slot; resting idle cursor sits on its block", () => {
@@ -424,7 +481,7 @@ test("Ledger evaluation traces enforce cursor-only exclusivity while running, bi
   assert.equal(projected.visibleRows[1].ledgerEvaluationTraces, undefined);
 });
 
-test("Unanchored legacy work traces (standalone or folded) and unanchored passive reading cursors never render at the document tail", () => {
+test("Unanchored legacy work traces stay excluded from document rows while online Agent reading/resting cursors anchor cleanly onto visible host blocks instead of vanishing", () => {
   const prose = makeRow("block-1");
   const makeSettledWork = (id) => makeRow(id, {
     senderKind: "agent",
@@ -463,8 +520,26 @@ test("Unanchored legacy work traces (standalone or folded) and unanchored passiv
 
   // Zero unanchored legacy work rows remain in visibleRows (instance_popover_only -> never in document body/tail).
   assert.deepEqual(projected.visibleRows.map((row) => row.messageId), ["block-1"]);
-  // Unanchored passive reading cursor does NOT yank onto the document tail block.
-  assert.equal(countAgentPlacements(projected, "inst-1"), 0);
+  // Online Agent cursor stays visible on block-1 rather than disappearing.
+  assert.equal(countAgentPlacements(projected, "inst-1"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("block-1")?.length, 1);
+
+  // Resting idle cursor pointing at a filtered/recalled block also falls back to visible host block-1.
+  const restingOnFiltered = projectChannelAttention({
+    foldedRows: [prose],
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-1", name: "antigravity:3" }, blockId: "recalled-row", verb: "idle", since: 2_000 },
+    ],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:3")],
+    loadedMessageIds: new Set(["block-1", "recalled-row"]),
+    hasOlderMessages: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(restingOnFiltered, "inst-1"), 1);
+  assert.equal(restingOnFiltered.agentCursorsByBlock.get("block-1")?.length, 1);
+  assert.equal(restingOnFiltered.agentCursorsByBlock.get("block-1")?.[0]?.resting, true);
 });
 
 test("Closing the last collaborator (rosterKnown=true, onlineInstances=[]) drops active and resting Agent cursors while preserving remote Humans", () => {

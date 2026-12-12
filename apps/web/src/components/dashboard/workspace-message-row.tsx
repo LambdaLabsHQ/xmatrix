@@ -1588,6 +1588,19 @@ export const MessageRow = memo(function MessageRow({
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
     const cursorBlockId = message.messageId ?? message.id;
+    const charOffsetsOf = (cursor: InlineRowCursorDescriptor) => {
+      if (typeof cursor.charOffset !== "number") return {};
+      const clamped = channelDocClampCharSpan(
+        displayBody.length,
+        cursor.charOffset,
+        cursor.charEnd ?? cursor.charOffset,
+      );
+      return { editStartOffset: clamped.start, editEndOffset: clamped.end };
+    };
+    const selectionOffsetsOf = (cursor: InlineRowCursorDescriptor) =>
+      typeof cursor.selectionStart === "number" && typeof cursor.selectionEnd === "number"
+        ? { selectionStart: cursor.selectionStart, selectionEnd: cursor.selectionEnd }
+        : {};
     const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
       actorKey: `${cursor.actorKind}:${cursor.actorId}`,
       blockId: cursorBlockId,
@@ -1598,6 +1611,8 @@ export const MessageRow = memo(function MessageRow({
       face: cursor.face,
       liveInstanceId: cursor.liveInstanceId,
       live: true,
+      ...charOffsetsOf(cursor),
+      ...selectionOffsetsOf(cursor),
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
@@ -1612,6 +1627,8 @@ export const MessageRow = memo(function MessageRow({
       face: cursor.face,
       live: false,
       parked: true,
+      ...charOffsetsOf(cursor),
+      ...selectionOffsetsOf(cursor),
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
@@ -2124,6 +2141,14 @@ export const MessageRow = memo(function MessageRow({
               initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
+              externalCursors={!hasCardBody && attachedCursors.length > 0 ? attachedCursors : undefined}
+              onExternalCursorClick={onCursorFlagClick
+                ? (cursor, event) =>
+                    onCursorFlagClick(
+                      toCursorFlagActor(cursor),
+                      event as unknown as ReactMouseEvent<HTMLButtonElement>,
+                    )
+                : undefined}
               commentAnchors={openReductionAnchors}
               renderCommentSlot={renderInlineCommentSlot}
               onStartComment={

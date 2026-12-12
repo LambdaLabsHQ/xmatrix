@@ -193,7 +193,9 @@ export function assignWorkingCursorColors(
 ): ReadonlyMap<string, string> {
   const byActor = new Map<string, WorkingPresenceRecord>();
   for (const record of records) {
-    if (!isActiveWorkingPresenceVerb(record.verb)) continue;
+    // Keep resting Agent cursors in the color map so active <-> idle transitions
+    // never cause an Agent's ink color to shift or collide with a peer.
+    if (!isActiveWorkingPresenceVerb(record.verb) && record.actor.kind !== "agent") continue;
     const key = workingPresenceActorKey(record.actor);
     const prev = byActor.get(key);
     if (!prev || record.since < prev.since) byActor.set(key, record);
@@ -262,12 +264,60 @@ export const MARKDOWN_HEADING_BLOCK_PREFIX_RE = /^[ \t]*#{1,6}[ \t]+/u;
 export const MARKDOWN_CODE_FENCE_OPEN_RE = /^([ \t]*)(`{3,}|~{3,})[^\n]*(?:\n|$)/u;
 export const MARKDOWN_CODE_FENCE_CLOSE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*(?:\n|$)/u;
 
+const MARKDOWN_ESCAPABLE_RE = /^[\\`*_{}[\]()#+\-.!~|<>]/u;
+
+/**
+ * If `rawText` at `idx` begins a Markdown inline link/image destination `](...)`
+ * (balancing nested parentheses and skipping quoted titles/escapes), returns the
+ * index immediately after the closing `)`; otherwise returns `-1`.
+ */
+function skipMarkdownLinkDestinationForward(rawText: string, idx: number, limit: number): number {
+  if (idx + 1 >= rawText.length || rawText.charCodeAt(idx) !== 93 /* ] */ || rawText.charCodeAt(idx + 1) !== 40 /* ( */) {
+    return -1;
+  }
+  let pos = idx + 2;
+  let depth = 1;
+  while (pos < rawText.length && depth > 0) {
+    const ch = rawText.charCodeAt(pos);
+    if (ch === 92 /* \ */ && pos + 1 < rawText.length) {
+      pos += 2;
+      continue;
+    }
+    if (ch === 10 /* \n */) return -1;
+    if (ch === 40 /* ( */) depth += 1;
+    else if (ch === 41 /* ) */) depth -= 1;
+    pos += 1;
+  }
+  if (depth !== 0) return -1;
+  return pos <= limit ? pos : limit;
+}
+
+/**
+ * Backward mirror of `skipMarkdownLinkDestinationForward`: if `idx` sits on the
+ * closing `)` of a single-line Markdown inline link/image destination `](...)`
+ * without crossing `floor`, returns the index before `]`; otherwise `-1`.
+ */
+function skipMarkdownLinkDestinationBackward(rawText: string, idx: number, floor: number): number {
+  if (idx < 2 || rawText.charCodeAt(idx) !== 41 /* ) */) return -1;
+  let pos = idx - 1;
+  let depth = 1;
+  while (pos >= floor && depth > 0) {
+    const ch = rawText.charCodeAt(pos);
+    if (ch === 10 /* \n */) return -1;
+    if (ch === 41 /* ) */) depth += 1;
+    else if (ch === 40 /* ( */) depth -= 1;
+    pos -= 1;
+  }
+  if (depth !== 0 || pos < floor || rawText.charCodeAt(pos) !== 93 /* ] */) return -1;
+  return pos - 1;
+}
+
 /**
  * Maps a raw Markdown `[rawStart, rawEnd)` edit range onto the concatenated rendered
  * text of its HAST tree by aligning characters forward from the start and backward from
  * the end (skipping raw Markdown syntax such as `#`, `*`, `_`, `` ` ``, extra `\n`,
- * block list/quote/heading prefixes, and link destinations). Runs in O(n) with zero
- * extra Markdown parsing.
+ * escaped punctuation, block list/quote/heading prefixes, code fences, and inline
+ * link/image destinations `](...)`). Runs in O(n) with zero extra Markdown parsing.
  */
 export function mapRawRangeToRendered(
   rawText: string,
@@ -284,9 +334,10 @@ export function mapRawRangeToRendered(
   let lineStart = true;
   let fenceChar = "";
   let fenceLen = 0;
+  let inlineCodeTicks = 0;
   const clampedStart = Math.max(0, Math.min(rawStart, rawText.length));
   while (r < clampedStart && v < renderedText.length) {
-    if (lineStart) {
+    if (lineStart && inlineCodeTicks === 0) {
       const rest = rawText.slice(r);
       if (fenceLen > 0) {
         const closeMatch = MARKDOWN_CODE_FENCE_CLOSE_RE.exec(rest);
@@ -328,6 +379,40 @@ export function mapRawRangeToRendered(
       }
     }
     const rc = rawText.charCodeAt(r);
+    if (fenceLen === 0) {
+      if (rc === 96 /* ` */) {
+        let tickEnd = r;
+        while (tickEnd < rawText.length && rawText.charCodeAt(tickEnd) === 96) tickEnd += 1;
+        const tickCount = tickEnd - r;
+        if (inlineCodeTicks === 0) {
+          inlineCodeTicks = tickCount;
+          r = Math.min(tickEnd, clampedStart);
+          lineStart = false;
+          continue;
+        }
+        if (tickCount === inlineCodeTicks) {
+          inlineCodeTicks = 0;
+          r = Math.min(tickEnd, clampedStart);
+          lineStart = false;
+          continue;
+        }
+      }
+      if (inlineCodeTicks === 0) {
+        if (rc === 92 /* \ */ && r + 1 < clampedStart && MARKDOWN_ESCAPABLE_RE.test(rawText[r + 1]!)) {
+          r += 1;
+          lineStart = false;
+          continue;
+        }
+        if (rc === 93 /* ] */) {
+          const afterLink = skipMarkdownLinkDestinationForward(rawText, r, clampedStart);
+          if (afterLink >= 0) {
+            r = afterLink;
+            lineStart = false;
+            continue;
+          }
+        }
+      }
+    }
     if (rc === renderedText.charCodeAt(v)) {
       r += 1;
       v += 1;
@@ -350,10 +435,18 @@ export function mapRawRangeToRendered(
   let rb = rawText.length - 1;
   let vb = renderedText.length - 1;
   while (rb >= clampedEnd && vb >= start) {
-    if (rawText.charCodeAt(rb) === renderedText.charCodeAt(vb)) {
+    const rbc = rawText.charCodeAt(rb);
+    if (rbc === 41 /* ) */) {
+      const beforeLink = skipMarkdownLinkDestinationBackward(rawText, rb, clampedEnd);
+      if (beforeLink >= clampedEnd - 1) {
+        rb = beforeLink;
+        continue;
+      }
+    }
+    if (rbc === renderedText.charCodeAt(vb)) {
       rb -= 1;
       vb -= 1;
-    } else if (renderedText.charCodeAt(vb) === 10 && rawText.charCodeAt(rb) !== 10) {
+    } else if (renderedText.charCodeAt(vb) === 10 && rbc !== 10) {
       vb -= 1;
     } else {
       rb -= 1;
@@ -815,6 +908,8 @@ interface WorkingCursorStoreOptions {
  * authoritative `working_presence` frames (`createChannelFrameStream`).
  * Zero dual-track `receiveLive`, zero debounce timer state machine, zero mutable Map state.
  */
+const EMPTY_EVICTED_AGENT_IDS: ReadonlySet<string> = new Set();
+
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
   let live: { channelId: string | null; ids: ReadonlySet<string>; rosterKnown: boolean } = {
     channelId: null,
@@ -822,6 +917,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     rosterKnown: false,
   };
   let knownNames = new Map<string, string>();
+  let evictedAgents: ReadonlySet<string> = EMPTY_EVICTED_AGENT_IDS;
 
   function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
     if (record.actor.kind !== "agent" || cleanActorNameCandidate(record.actor.name)) return record;
@@ -838,6 +934,23 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     return live.ids.has(record.actor.id);
   }
 
+  function updateEvictionForRecord(record: WorkingPresenceRecord): boolean {
+    if (record.actor.kind !== "agent") return false;
+    const isExplicitEviction = !shouldKeepWorkingPresence(record);
+    if (isExplicitEviction) {
+      if (evictedAgents.has(record.actor.id)) return false;
+      const next = new Set(evictedAgents);
+      next.add(record.actor.id);
+      evictedAgents = next;
+      return true;
+    }
+    if (!evictedAgents.has(record.actor.id)) return false;
+    const next = new Set(evictedAgents);
+    next.delete(record.actor.id);
+    evictedAgents = next.size === 0 ? EMPTY_EVICTED_AGENT_IDS : next;
+    return true;
+  }
+
   const stream = createChannelFrameStream<WorkingPresenceRecord>({
     parse: (frame, channelId) => {
       const parsed = parseWorkingPresenceFrame(frame, channelId);
@@ -851,13 +964,25 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
 
   return {
     /** Accepts a Hub `working_presence` frame (snapshot or incremental delta). */
-    receive: stream.receive,
+    receive(frame: unknown): void {
+      const focused = stream.focusedChannelId();
+      const parsed = focused ? parseWorkingPresenceFrame(frame, focused) : undefined;
+      const evictionChanged = parsed ? updateEvictionForRecord(parsed) : false;
+      const before = stream.records();
+      stream.receive(frame);
+      // If an explicit unanchored eviction arrived for an online Agent that hadn't sent
+      // an earlier frame yet, force a subscriber tick so Exact-1 online fallback clears immediately.
+      if (evictionChanged && stream.records() === before) {
+        stream.transform((records) => [...records]);
+      }
+    },
     focus(channelId: string | null): void {
       if (channelId === stream.focusedChannelId()) return;
       if (live.channelId !== channelId) {
         live = { channelId: null, ids: new Set(), rosterKnown: false };
       }
       knownNames = new Map();
+      evictedAgents = EMPTY_EVICTED_AGENT_IDS;
       stream.focus(channelId);
     },
     instances(
@@ -866,8 +991,25 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       names?: ReadonlyMap<string, string>,
       rosterKnown = true,
     ): void {
+      const prevIds = live.channelId === channelId ? live.ids : undefined;
       live = { channelId, ids, rosterKnown };
       if (channelId !== stream.focusedChannelId()) return;
+      if (evictedAgents.size > 0) {
+        // Clear eviction markers for any Agent that re-joined or left the roster.
+        let changedEviction = false;
+        const nextEvicted = new Set<string>();
+        for (const id of evictedAgents) {
+          const rejoined = ids.has(id) && prevIds !== undefined && !prevIds.has(id);
+          if (!ids.has(id) || rejoined) {
+            changedEviction = true;
+          } else {
+            nextEvicted.add(id);
+          }
+        }
+        if (changedEviction) {
+          evictedAgents = nextEvicted.size === 0 ? EMPTY_EVICTED_AGENT_IDS : nextEvicted;
+        }
+      }
       if (names) {
         knownNames = new Map();
         for (const [id, name] of names) {
@@ -892,9 +1034,11 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     clear(): void {
       live = { channelId: null, ids: new Set(), rosterKnown: false };
       knownNames = new Map();
+      evictedAgents = EMPTY_EVICTED_AGENT_IDS;
       stream.clear();
     },
     records: stream.records,
+    evictedAgentIds: (): ReadonlySet<string> => evictedAgents,
     recordFor(actor: { kind: "agent" | "user"; id: string }): WorkingPresenceRecord | undefined {
       const key = workingPresenceActorKey(actor);
       return stream.records().find((record) => workingPresenceActorKey(record.actor) === key);
