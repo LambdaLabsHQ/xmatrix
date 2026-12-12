@@ -17,7 +17,7 @@ import { CO_WRITER_KEEP_UP_MS, CO_WRITER_PAUSE_MS, CO_WRITER_QUEUE_MS, CO_WRITER
 import { PAGE_MESSAGE_CO_WRITE } from "@xmatrix/protocol";
 import { canonicalPageMarkdown as canonical, markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { absolutePositionToRelativePosition, initProseMirrorDoc, updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import { RelayPageSession } from "../src/page-session-do.ts";
+import { pagePrincipalFromSession, RelayPageSession } from "../src/page-session-do.ts";
 import { PageControlError, PostgresPageRepository } from "@xmatrix/db";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 
@@ -2436,4 +2436,87 @@ test("Agent awareness carries principal id + updatedAt and co-writer thinking mo
     ann.doc,
   );
   assert.equal(anchor?.type.toString(), "Notes", "thinking cursor glides to the section the human just edited");
+});
+
+test("delegated Memory Organizer submitEdit broadcasts agent awareness with harness, while user submitEdit leaves no phantom resting cursor and legacy user resting states are purged on load", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+
+  const organizer = {
+    kind: "agent",
+    id: "memory-organizer:codex",
+    label: "Memory Organizer (codex)",
+    harness: "codex",
+    ownerUserId: "u-daniel",
+    conversationId: "conv-org",
+  };
+  assert.deepEqual(pagePrincipalFromSession(organizer), {
+    kind: "agent",
+    id: "memory-organizer:codex",
+    label: "Memory Organizer (codex)",
+    harness: "codex",
+    ownerUserId: "u-daniel",
+  });
+  assert.deepEqual(
+    pagePrincipalFromSession({
+      kind: "user",
+      id: "u-daniel",
+      label: "Norn auto-retire",
+      system: true,
+      authorId: "system:norn-auto-retire",
+    }),
+    {
+      kind: "user",
+      id: "u-daniel",
+      label: "Norn auto-retire",
+      system: true,
+      authorId: "system:norn-auto-retire",
+    },
+  );
+
+  await h.session.submitEdit(organizer, {
+    baseRevision: 1,
+    body: HEAD.replace("In progress", "Organized"),
+    conversationIds: ["conv-org"],
+  });
+  const orgState = agentState(ann);
+  assert.equal(orgState?.user?.kind, "agent");
+  assert.equal(orgState?.user?.id, "memory-organizer:codex");
+  assert.equal(orgState?.user?.name, "Memory Organizer (codex)");
+  assert.equal(orgState?.user?.harness, "codex");
+
+  // A user-kind HTTP submitEdit (e.g. rename or Norn auto-retire) must NOT emit a resting awareness cursor.
+  await h.session.submitEdit(
+    { kind: "user", id: "u-daniel", label: "Norn auto-retire", system: true, authorId: "system:norn-auto-retire" },
+    { baseRevision: 2, body: HEAD.replace("In progress", "Retired"), conversationIds: [] },
+  );
+  const nonAgentResting = [...ann.awareness.getStates().values()].filter((s) => s?.user?.kind === "user");
+  assert.equal(nonAgentResting.length, 0, "user submitEdit must never publish a phantom resting cursor");
+
+  // Rehydrating legacy persisted DO state containing a stale kind:'user' resting cursor purges it immediately.
+  const latestPersisted = h.persisted.at(-1);
+  const poisoned = {
+    ...latestPersisted,
+    agents: [
+      ...(latestPersisted.agents ?? []),
+      {
+        clientId: 999_999,
+        at: Date.now(),
+        state: {
+          user: { id: "u-daniel", name: "Memory Organizer (codex)", color: "#a54960", kind: "user" },
+          activity: "editing",
+        },
+      },
+    ],
+  };
+  const second = harness();
+  await second.session.ensureLoaded(human("ann"), poisoned);
+  const reader = second.connect("c-reader", human("ann"));
+  const leakedUserStates = [...reader.awareness.getStates().values()].filter((s) => s?.user?.kind === "user");
+  assert.equal(leakedUserStates.length, 0, "legacy non-agent resting cursors must be stripped on load");
+  assert.equal(
+    second.persisted.at(-1)?.agents?.some((entry) => entry.clientId === 999_999),
+    false,
+    "stripped non-agent resting cursor is also purged from persisted state",
+  );
 });

@@ -144,6 +144,8 @@ async function retirePageGroup(
           kind: "user",
           id: first.authorityUserId,
           label: "Norn auto-retire",
+          system: true,
+          authorId: "system:norn-auto-retire",
         },
         baseRevision: page.headRevision,
         body: nextBody,
