@@ -1823,7 +1823,7 @@ function PagesView({
               <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
                 canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
                 onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
-                readers={spaceId && (
+                readers={(rulesSlot) => spaceId && (
                   <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId}
                     pageTitle={page.title} token={token}
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
@@ -1831,6 +1831,7 @@ function PagesView({
                     published={resolvedPagePublished}
                     publicHistoryEnabled={Boolean(page.publicHistoryEnabled)}
                     loadingPublicId={document.isPending && !resolvedPagePublicId}
+                    rulesSlot={rulesSlot}
                     onChanged={invalidateTree} />
                 )} />
               <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>

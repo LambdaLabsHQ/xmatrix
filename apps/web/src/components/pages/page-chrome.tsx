@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import type { ClientDefectAction, FaceOf } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
 import {
-  Bot, Check, ChevronDown, ChevronUp, Link2, ShieldCheck, type LucideIcon,
+  Check, ChevronDown, ChevronUp, ExternalLink, Link2,
 } from "lucide-react";
 import {
   CenteredDialogShell, DialogButton, DialogPanelFooter, DialogPanelHeader,
@@ -196,13 +196,12 @@ export function PageChangeMark({ top, away, label, testId, children }: {
   );
 }
 
-/** One quiet editing/governance toggle row in Share (compact so general access remains the visual hero). */
-function ShareCompactRow({ icon: Icon, title, detail, children }: {
-  icon: LucideIcon; title: string; detail: ReactNode; children?: ReactNode;
+/** One quiet governance toggle row inside Share: calm typography, no competing icons. */
+function ShareRuleRow({ title, detail, children }: {
+  title: string; detail: ReactNode; children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-2.5 py-2">
-      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    <div className="flex items-center justify-between gap-3 py-1.5">
       <span className="min-w-0 flex-1 leading-tight">
         <span className="block text-[13px] font-medium text-foreground">{title}</span>
         <span className="mt-0.5 block text-[11.5px] text-muted-foreground">{detail}</span>
@@ -288,26 +287,26 @@ export function CopyButton({ text, label, tone = "secondary", className, disable
   );
 }
 
-/** Global header bar for the unified Share panel: title on the left, the single Copy link action on the right. */
-export function ShareLinkHeader({
-  title = "Share",
+/** Footer action bar for Share: the single unified Copy link on the left, optional public Preview on the right. */
+export function ShareFooter({
   text,
   disabled,
   busy,
   onResolveText,
+  previewUrl,
+  previewTitle,
 }: {
-  readonly title?: string;
   readonly text: string;
   readonly disabled?: boolean;
   readonly busy?: boolean;
   readonly onResolveText?: () => Promise<string | null>;
+  readonly previewUrl?: string | null;
+  readonly previewTitle?: string;
 }) {
   return (
     <>
-      <div className="flex items-center justify-between gap-3 pb-3">
-        <h2 id="page-share-title" className="text-[15px] font-semibold tracking-tight text-foreground">
-          {title}
-        </h2>
+      <div role="separator" className="my-3 h-px bg-[var(--border)]" />
+      <div className="flex items-center justify-between gap-3">
         <CopyButton
           tone="primary"
           text={text}
@@ -315,23 +314,22 @@ export function ShareLinkHeader({
           busy={busy}
           disabled={disabled}
           onResolveText={onResolveText}
-          className="h-8 min-w-0 px-3 text-[13px]"
+          className="h-8 min-w-0 px-3.5 text-[13px]"
         />
+        {previewUrl && (
+          <a
+            href={previewUrl}
+            target="_blank"
+            rel="noreferrer"
+            title={previewTitle}
+            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <span>Preview</span>
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+          </a>
+        )}
       </div>
-      <div role="separator" className="mb-2.5 h-px bg-[var(--border)]" />
     </>
-  );
-}
-
-/** Compact section heading inside the Share panel (`Access`, `Editing`). */
-export function ShareSectionHeading({ children, className }: {
-  readonly children: ReactNode;
-  readonly className?: string;
-}) {
-  return (
-    <p className={cn("page-share-heading pb-0.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground/80", className)}>
-      {children}
-    </p>
   );
 }
 
@@ -343,14 +341,13 @@ function sharePanelPlace(anchor: HTMLElement | null): CSSProperties | null {
   const left = Math.max(SHARE_PANEL_EDGE, Math.min(box.right - width, window.innerWidth - width - SHARE_PANEL_EDGE));
   return { top: box.bottom + 8, left, width };
 }
-const SHARE_PANEL_WIDTH = 420;
+const SHARE_PANEL_WIDTH = 396;
 const SHARE_PANEL_EDGE = 12;
 
 /**
- * Share (pages-live-document.md §7) answers two questions: who reads the page, and how it is changed. Each
- * link stands beside the people it opens for: the page's own link for the Space, its reader address for the
- * addresses it is shared with and for anyone once it is public (ShareReaders). It drops from its button as
- * one glass pane, as search does, and every change takes effect as it is switched.
+ * Unified Share popover for both Memory Pages and Flows:
+ * top email invite input, one clear General Access row (unrolling in place),
+ * quiet editing rules, and a single footer Copy link action.
  */
 export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdit, suggestOnly, rulesPage,
   onToggleSuggestOnly, onToggleRulesPage }: {
@@ -358,8 +355,8 @@ export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdi
   /** The Share button the panel drops from. */
   anchor: HTMLElement | null;
   onClose: () => void;
-  /** Who reads it: drawn while the panel is open, so its sharing is read only then. */
-  readers: ReactNode;
+  /** Share content + footer, rendered while the panel is open so sharing state loads on demand. */
+  readers: ReactNode | ((rules: ReactNode) => ReactNode);
   canPublish: boolean; canEdit: boolean;
   suggestOnly: boolean | undefined;
   /** Whether this page states the project's rules (open-project-governance.md §4); known to owners and admins. */
@@ -383,31 +380,36 @@ export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdi
   }, onClose) : undefined, [anchor, onClose, open]);
   if (!open || typeof document === "undefined") return null;
   const editing = (canEdit && suggestOnly !== undefined) || (canPublish && rulesPage !== undefined);
+  const rulesBlock = editing ? (
+    <div className="mt-4 flex flex-col gap-0.5">
+      {canEdit && suggestOnly !== undefined && (
+        <ShareRuleRow title="Agents only suggest" detail="A person accepts each change in History.">
+          <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}
+            failure="Couldn't change who edits this page" onChange={onToggleSuggestOnly} />
+        </ShareRuleRow>
+      )}
+      {canPublish && rulesPage !== undefined && (
+        <ShareRuleRow title="Space rules"
+          detail="Only owners and admins edit it; every Agent follows it.">
+          <ShareSwitch label="Space rules: only owners and admins edit this page" checked={rulesPage}
+            failure="Couldn't change who edits this page" onChange={onToggleRulesPage} />
+        </ShareRuleRow>
+      )}
+    </div>
+  ) : null;
+  const content = typeof readers === "function" ? readers(rulesBlock) : (
+    <>
+      {readers}
+      {rulesBlock}
+    </>
+  );
   return createPortal(
     <div ref={panel} className={cn("xmatrix-app fixed z-[var(--z-popover)]", !place && "invisible")}
       style={place ?? undefined}>
       <LiquidGlassCard role="dialog" aria-labelledby="page-share-title" data-testid="page-share"
-        className="app-dialog-panel page-share-panel origin-top-right animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-3.5 text-foreground">
-        {readers ?? <h2 id="page-share-title" className="sr-only">Share</h2>}
-        {editing && (
-          <>
-            <div role="separator" className="my-3 h-px bg-[var(--border)]" />
-            <ShareSectionHeading>Editing</ShareSectionHeading>
-            {canEdit && suggestOnly !== undefined && (
-              <ShareCompactRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
-                <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}
-                  failure="Couldn't change who edits this page" onChange={onToggleSuggestOnly} />
-              </ShareCompactRow>
-            )}
-            {canPublish && rulesPage !== undefined && (
-              <ShareCompactRow icon={ShieldCheck} title="Space rules"
-                detail="Only owners and admins edit it; every Agent in the Space follows it.">
-                <ShareSwitch label="Space rules: only owners and admins edit this page" checked={rulesPage}
-                  failure="Couldn't change who edits this page" onChange={onToggleRulesPage} />
-              </ShareCompactRow>
-            )}
-          </>
-        )}
+        className="app-dialog-panel page-share-panel origin-top-right animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 py-4 text-foreground">
+        <h2 id="page-share-title" className="sr-only">Share</h2>
+        {content}
       </LiquidGlassCard>
     </div>,
     document.body
