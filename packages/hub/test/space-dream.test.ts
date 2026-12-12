@@ -361,6 +361,9 @@ describe("space-dream policy & Z3 guardrails", () => {
     assert.match(prompt, /<memory-tree>/);
     assert.match(prompt, /spent one-shot/);
     assert.match(prompt, /anti-append|current truth only/i);
+    assert.match(prompt, /Autonomous by default/i);
+    assert.match(prompt, /Escalate to a human ONLY when truly needed/i);
+    assert.doesNotMatch(prompt, /Human-gated consolidations/);
     assert.ok(SPACE_DREAM_BASELINE_PROMPT.includes("Official Baseline Prompt (Read-Only)"));
     assert.ok(prompt.includes(SPACE_DREAM_BASELINE_PROMPT));
 
