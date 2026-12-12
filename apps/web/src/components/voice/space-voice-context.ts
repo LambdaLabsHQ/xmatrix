@@ -1,4 +1,4 @@
-import { isChannelActivity, type ChannelMessage, type CodexVoiceInitialItem } from "@xmatrix/protocol";
+import { isChannelActivity, type ChannelMessage } from "@xmatrix/protocol";
 
 /**
  * Pure Space-level context builder, live diff engine, and target resolver for
@@ -45,8 +45,7 @@ export type VoiceActiveSurface =
 
 /**
  * Shared fail-closed P0#2 audience predicates for open Voice sessions.
- * Used identically across startup directory packing, `list_space`, silent
- * cross-channel digests, and live `SpaceVoiceWatcher` monitoring so closed
+ * Used for on-demand directory reads and live `SpaceVoiceWatcher` monitoring so closed
  * Channels and restricted Pages never leak into an open-channel Voice session.
  */
 export function isOpenVoicePage(page: Pick<VoiceSpacePageSummary, "accessMode"> | undefined): boolean {
@@ -64,9 +63,7 @@ export function isOpenChannelIdForVoice(
   return isOpenVoiceChannel(channels.find((c) => c.id === channelId));
 }
 
-/** Codex Realtime v3 caps initialItems at 128 items / 8,192 estimated tokens. */
-export const SPACE_VOICE_INITIAL_TOKEN_BUDGET = 6_200;
-const MAX_INITIAL_ITEM_CHARS = 3_400;
+const MAX_READ_ITEM_CHARS = 3_400;
 const MAX_DIRECTORY_PAGES = 100;
 const MAX_DIRECTORY_CHANNELS = 40;
 const MAX_LIVE_DIFF_CHARS = 3_600;
@@ -209,7 +206,7 @@ export function formatSpaceDirectory(input: {
     }
   }
 
-  return lines.join("\n").slice(0, MAX_INITIAL_ITEM_CHARS);
+  return lines.join("\n").slice(0, MAX_READ_ITEM_CHARS);
 }
 
 function formatMessageEntry(entry: VoiceChannelMessageEntry, index: number, maxBodyChars: number): string {
@@ -233,7 +230,7 @@ export function formatChannelContentForVoice(input: {
   tokenBudget: number;
   maxItemChars?: number;
 }): string[] {
-  const maxItemChars = input.maxItemChars ?? MAX_INITIAL_ITEM_CHARS;
+  const maxItemChars = input.maxItemChars ?? MAX_READ_ITEM_CHARS;
   if (input.messages.length === 0) return [];
 
   const header = `[xMatrix Channel Content] "${input.channelTitle}" (channel:${input.channelId}, ${input.messages.length} messages)`;
@@ -285,7 +282,7 @@ export function formatPageContentForVoice(input: {
   tokenBudget: number;
   maxItemChars?: number;
 }): string[] {
-  const maxItemChars = input.maxItemChars ?? MAX_INITIAL_ITEM_CHARS;
+  const maxItemChars = input.maxItemChars ?? MAX_READ_ITEM_CHARS;
   const trimmed = input.markdown.trim();
   if (!trimmed) return [];
 
@@ -297,119 +294,6 @@ export function formatPageContentForVoice(input: {
     bounded = `${bounded.slice(0, approxChars).trim()}\n\n… (page truncated to fit live voice budget)`;
   }
   return splitIntoBoundedBlocks(header, bounded, maxItemChars);
-}
-
-/**
- * Builds the startup `initialItems` payload for a Space-level voice session:
- * always includes the Space Directory plus the complete active Channel or Page
- * within Codex v3's 8,192-token budget.
- */
-export function buildSpaceVoiceInitialItems(input: {
-  spaceName: string;
-  activeSurface: VoiceActiveSurface;
-  pages: readonly VoiceSpacePageSummary[];
-  channels: readonly VoiceSpaceChannelSummary[];
-  channelMessages?: readonly VoiceChannelMessageEntry[];
-  pageMarkdown?: string | null;
-  tokenBudget?: number;
-}): CodexVoiceInitialItem[] {
-  const totalBudget = input.tokenBudget ?? SPACE_VOICE_INITIAL_TOKEN_BUDGET;
-  const items: CodexVoiceInitialItem[] = [];
-
-  const directory = formatSpaceDirectory({
-    spaceName: input.spaceName,
-    pages: input.pages,
-    channels: input.channels,
-    activeSurface: input.activeSurface,
-  });
-  let remainingTokens = totalBudget - estimateRealtimeTokens(directory);
-  items.push({ role: "developer", text: directory });
-
-  if (remainingTokens < 400) return items;
-
-  let contentBlocks: string[] = [];
-  if (input.activeSurface.kind === "channel" && input.channelMessages && input.channelMessages.length > 0) {
-    contentBlocks = formatChannelContentForVoice({
-      channelId: input.activeSurface.id,
-      channelTitle: input.activeSurface.title,
-      messages: input.channelMessages,
-      tokenBudget: remainingTokens,
-    });
-  } else if (input.activeSurface.kind === "page" && input.pageMarkdown?.trim()) {
-    contentBlocks = formatPageContentForVoice({
-      pageId: input.activeSurface.id,
-      pageTitle: input.activeSurface.title,
-      markdown: input.pageMarkdown,
-      tokenBudget: remainingTokens,
-    });
-  }
-
-  for (const block of contentBlocks) {
-    if (items.length >= 24) break;
-    const cost = estimateRealtimeTokens(block);
-    if (cost > remainingTokens && items.length > 1) break;
-    items.push({ role: "developer", text: block });
-    remainingTokens -= cost;
-  }
-  return items;
-}
-
-export interface ChannelSnapshotState {
-  channelId: string;
-  entries: Map<string, { author: string; body: string; editedAt: string | null; sequence?: number }>;
-}
-
-export function createChannelSnapshotState(
-  channelId: string,
-  messages: readonly VoiceChannelMessageEntry[],
-): ChannelSnapshotState {
-  const entries = new Map<string, { author: string; body: string; editedAt: string | null; sequence?: number }>();
-  for (const m of messages) {
-    entries.set(m.id, {
-      author: m.author,
-      body: m.body,
-      editedAt: m.editedAt ?? null,
-      sequence: m.sequence,
-    });
-  }
-  return { channelId, entries };
-}
-
-/**
- * Computes an incremental live diff when new messages arrive or existing blocks
- * are edited in place inside the active Channel.
- */
-export function diffChannelMessages(
-  previous: ChannelSnapshotState | null,
-  channelId: string,
-  channelTitle: string,
-  nextMessages: readonly VoiceChannelMessageEntry[],
-): { nextState: ChannelSnapshotState; diffText: string | null } {
-  const nextState = createChannelSnapshotState(channelId, nextMessages);
-  if (!previous || previous.channelId !== channelId) {
-    return { nextState, diffText: null };
-  }
-
-  const changes: string[] = [];
-  for (const msg of nextMessages) {
-    const prev = previous.entries.get(msg.id);
-    const seqLabel = msg.sequence !== undefined ? `#${msg.sequence}` : msg.id.slice(0, 8);
-    if (!prev) {
-      const body = msg.body.length <= 1_200 ? msg.body : `${msg.body.slice(0, 1_199)}…`;
-      changes.push(`+ New message ${seqLabel} [${msg.author}]:\n${body}`);
-    } else if (prev.body !== msg.body) {
-      const body = msg.body.length <= 1_200 ? msg.body : `${msg.body.slice(0, 1_199)}…`;
-      changes.push(`~ Edited block ${seqLabel} [${msg.author}]:\n${body}`);
-    }
-  }
-
-  if (changes.length === 0) {
-    return { nextState, diffText: null };
-  }
-
-  const header = `[Live Channel Update] "${channelTitle}" (${changes.length} change${changes.length > 1 ? "s" : ""}):`;
-  const diffText = `${header}\n${changes.slice(-6).join("\n\n")}`.slice(0, MAX_LIVE_DIFF_CHARS);
-  return { nextState, diffText };
 }
 
 /**

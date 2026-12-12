@@ -98,3 +98,27 @@ test("reads microphone activity from WebRTC media-source stats without AudioCont
   await flush();
   assert.equal(statsCalls, beforeHangup);
 });
+
+test("remote speech still defers announcements when the microphone is muted", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let activity = 0;
+  const levels = [];
+  const stats = new Map([
+    ["mic", { type: "media-source", kind: "audio", audioLevel: 0.4 }],
+    ["output", { type: "inbound-rtp", kind: "audio", audioLevel: 0.15 }],
+  ]);
+  const stop = observePeerMicrophoneLevel(
+    { getStats: async () => stats },
+    { enabled: false, muted: true, readyState: "live" },
+    (level) => levels.push(level),
+    () => activity++,
+  );
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  stats.delete("output");
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  stop();
+  assert.equal(activity, 1);
+  assert.deepEqual(levels, [0]);
+});
