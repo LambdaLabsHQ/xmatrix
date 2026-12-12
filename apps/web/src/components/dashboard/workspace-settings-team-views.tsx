@@ -5,6 +5,7 @@ import { PrivateSignInEmail } from "./private-sign-in-email";
 import { SignedInSessions } from "./signed-in-sessions";
 
 import { actionClass } from "@/components/ui/action-tone";
+import { desktopUpdaterNeedsManualReinstall } from "@/lib/desktop/updater-recovery";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
 import { spaceSummary, TeamNewSpace, TeamOtherSpace } from "./team-spaces";
 import { SpaceDangerZone } from "./space-deletion-panel";
@@ -163,6 +164,14 @@ function DesktopUpdateAction({
           : status.state === "available"
             ? `Download${version}`
             : `Restart to update to${version || " the new version"}`}
+      </button>
+    );
+  }
+  if (desktopUpdaterNeedsManualReinstall({ status })) {
+    return (
+      <button type="button" onClick={onCheck} className={className}>
+        <CircleArrowUp className="size-4" />
+        Download latest installer
       </button>
     );
   }
