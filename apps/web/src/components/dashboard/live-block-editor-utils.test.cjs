@@ -56,6 +56,10 @@ test("resolveStaticInitialSelection resolves doc-only targets without layout and
   assert.equal(defaultStartSel.from, startSel.from);
   assert.equal(defaultEndSel.from, endSel.from);
   assert.ok(offsetSel.from > startSel.from && offsetSel.from < endSel.from);
+  const rangeSel = resolveStaticInitialSelection(doc, { kind: "range", start: 0, end: 5 });
+  assert.ok(rangeSel);
+  assert.equal(rangeSel.from, startSel.from);
+  assert.ok(rangeSel.to > rangeSel.from);
   assert.equal(resolveStaticInitialSelection(doc, { kind: "coords", left: 10, top: 20 }), null);
   assert.equal(resolveStaticInitialSelection(doc, { kind: "edge", edge: "top", goalX: 40 }), null);
 });

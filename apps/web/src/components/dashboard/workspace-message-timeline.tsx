@@ -3121,8 +3121,14 @@ export const MessageTimeline = memo(function MessageTimeline({
       return;
     }
     let frame = 0;
+    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastCheckedAt = 0;
+    const TAIL_CHECK_MIN_INTERVAL_MS = 64;
     const update = () => {
       frame = 0;
+      postPaintTimer = null;
+      lastCheckedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       const distanceFromBottom = timelineScrollRoot.scrollHeight - timelineScrollRoot.scrollTop - timelineScrollRoot.clientHeight;
       if (distanceFromBottom <= 120 || isTimelineNearBottom(timelineScrollRoot)) {
         setTailDraftBelowViewport(false);
@@ -3132,16 +3138,44 @@ export const MessageTimeline = memo(function MessageTimeline({
       const tailRect = anchor.getBoundingClientRect();
       setTailDraftBelowViewport(tailRect.top >= rootRect.bottom - 8);
     };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
+    // Schedule strictly post-paint (`rAF -> setTimeout(0)`) so reading
+    // `scrollHeight` / `getBoundingClientRect` during scroll never forces a
+    // synchronous reflow before Blink's natural frame layout.
+    const enqueuePostPaint = () => {
+      if (frame || postPaintTimer !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        postPaintTimer = setTimeout(update, 0);
+      });
     };
-    update();
+    const schedule = () => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsed = now - lastCheckedAt;
+      if (elapsed >= TAIL_CHECK_MIN_INTERVAL_MS) {
+        if (throttleTimer !== null) {
+          clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        enqueuePostPaint();
+        return;
+      }
+      if (throttleTimer === null) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          enqueuePostPaint();
+        }, TAIL_CHECK_MIN_INTERVAL_MS - elapsed);
+      }
+    };
+    enqueuePostPaint();
     timelineScrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const resize = new ResizeObserver(schedule);
+    // ResizeObserver already fires strictly post-layout before paint (0ms cached read).
+    const resize = new ResizeObserver(update);
     resize.observe(timelineScrollRoot);
     resize.observe(anchor);
     return () => {
-      cancelAnimationFrame(frame);
+      if (frame) cancelAnimationFrame(frame);
+      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
+      if (throttleTimer !== null) clearTimeout(throttleTimer);
       timelineScrollRoot.removeEventListener("scroll", schedule);
       resize.disconnect();
     };

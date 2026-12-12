@@ -182,7 +182,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({
   }, [activeView]);
   return (
     <aside
-      className="app-rail relative hidden w-16 shrink-0 flex-col items-center bg-sidebar py-3 text-foreground md:flex"
+      className="app-rail relative isolate hidden w-16 shrink-0 flex-col items-center bg-sidebar py-3 text-foreground md:flex"
     >
       {/* Slack's avatar is a destination, not a menu: it takes you to your
           profile. Sign out already has its own rail button at the bottom. */}

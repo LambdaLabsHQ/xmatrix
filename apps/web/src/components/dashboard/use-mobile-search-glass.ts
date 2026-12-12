@@ -88,10 +88,12 @@ export function useMobileSearchGlassReveal(
     }
 
     let frame = 0;
+    let postPaintTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingTarget: HTMLElement | null = null;
 
     const flush = () => {
       frame = 0;
+      postPaintTimer = null;
       const target = pendingTarget;
       pendingTarget = null;
       if (target && target.isConnected && main.contains(target)) {
@@ -106,8 +108,11 @@ export function useMobileSearchGlassReveal(
 
     const schedule = (target: HTMLElement | null) => {
       pendingTarget = target;
-      if (frame) return;
-      frame = window.requestAnimationFrame(flush);
+      if (frame || postPaintTimer !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        postPaintTimer = setTimeout(flush, 0);
+      });
     };
 
     const onScroll = (event: Event) => {
@@ -115,15 +120,15 @@ export function useMobileSearchGlassReveal(
       schedule(event.target);
     };
 
-    // Sync immediately and once after the next paint so tab switches and
-    // search-close transitions settle on the newly visible pane's scrollTop.
-    write(readActiveTopbarScrollTop(main, header));
+    // Sync after the next paint so tab switches and search-close transitions
+    // settle on the newly visible pane's scrollTop without forcing layout.
     schedule(null);
 
     main.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       main.removeEventListener("scroll", onScroll, { capture: true });
       if (frame) window.cancelAnimationFrame(frame);
+      if (postPaintTimer !== null) clearTimeout(postPaintTimer);
     };
   }, [headerRef, active, syncKey]);
 }
