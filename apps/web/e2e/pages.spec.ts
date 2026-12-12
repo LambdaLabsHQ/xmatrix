@@ -839,12 +839,12 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await fixtureJson(browser, "page-tree-published", pageTree,
     { pages: [{ ...page("p-first", null, "First document", "V"), publicId: firstPublicId, publicSlug: null, publishedAt: NOW }] },
     { method: "GET" });
-  await browser.getByRole("switch", { name: "Anyone with the link can read this page" }).click();
+  await share.getByRole("radio", { name: /^Public\b/u }).click();
   await expect.poll(async () => fixtureRequestBodies(browser, "page-publish")).toEqual([{ published: true }]);
-  // Once public, the public link stands under the switch that made it, with what that means said plainly.
+  // Once public, the public link stands under the selector that made it, with what that means said plainly.
   await expect(share.getByRole("link", { name: /\/p\/first-document-firstdoc1234$/u })).toBeVisible();
   await expect(share.getByTestId("page-share-public-warning")).toContainText("anyone with the link sees this page");
-  await expect(browser.getByRole("switch", { name: "Anyone with the link can read this page" })).toBeChecked();
+  await expect(share.getByRole("radio", { name: /^Public\b/u })).toBeChecked();
   await browser.keyboard.press("Escape");
   await expect(share).toBeHidden();
   // Once an Agent drafts the move, the page says so until it is applied, however many pages exist.
