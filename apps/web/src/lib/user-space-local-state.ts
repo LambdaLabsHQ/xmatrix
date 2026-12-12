@@ -21,20 +21,6 @@ export function tryWriteScopedStorage(key: string | null, value: string): boolea
   }
 }
 
-export function tryRemoveScopedStorage(key: string | null): boolean {
-  if (!key || typeof window === "undefined") return false;
-  try {
-    const storage = window.localStorage;
-    if (typeof storage.removeItem === "function") {
-      storage.removeItem(key);
-      return true;
-    }
-    return Reflect.deleteProperty(storage, key);
-  } catch {
-    return false;
-  }
-}
-
 export function listScopedStorageKeys(prefix: string | null): readonly string[] {
   if (!prefix || typeof window === "undefined") return [];
   try {

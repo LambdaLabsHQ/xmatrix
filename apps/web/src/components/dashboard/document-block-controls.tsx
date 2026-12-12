@@ -10,7 +10,7 @@ import type {
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
-import { ArrowDown, Check, FileText, Hash, ImagePlus, Loader2, Lock, Target, Users } from "lucide-react";
+import { ArrowDown, Check, Hash, ImagePlus, Loader2, Lock, Target, Users } from "lucide-react";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -209,12 +209,12 @@ export function DraftChannelHeaderBar({
 /**
  * Calm docked right-hand details rail for a new Flow draft so `xl+` viewports
  * never shift horizontally when pause auto-commit promotes the draft into a persisted Flow.
+ * Matches a freshly created Flow's `ChannelDetails`: no synthetic Summary block before a
+ * real summary exists, showing only Collaborators.
  */
 export function DraftFlowDetailsDrawer({
-  mode,
   author,
 }: {
-  readonly mode: "open" | "closed";
   readonly author: { readonly id: string; readonly name: string } | null;
 }) {
   return (
@@ -225,19 +225,6 @@ export function DraftFlowDetailsDrawer({
     >
       <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
         <div className="app-material-scroll-content min-h-full space-y-4 p-4">
-          <DetailBlock
-            title="Summary"
-            icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
-          >
-            <div className="space-y-1.5 text-[13px] leading-[1.65] text-muted-foreground">
-              <p>
-                {mode === "closed"
-                  ? "Private flow · only people you add can see it."
-                  : "Open flow · everyone in the Space can see it."}
-              </p>
-              <p>Durable decisions automatically crystallize into Memory.</p>
-            </div>
-          </DetailBlock>
           {author && (
             <DetailBlock
               title="Collaborators"

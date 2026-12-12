@@ -56,7 +56,6 @@ import {
   flatTextOffsetOfProseMirrorPos,
   pinTokenAnchor,
   proseMirrorPosOfFlatTextOffset,
-  purgeLegacyOrphanedPendingEntries,
   readEditableDomText,
   sealKernelTransaction,
   sealKeymapCommands,
@@ -752,8 +751,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   openDraftImageIdRef.current = openDraftImageId;
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !initialOpenMarkdown.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
-  const currentUserIdRef = useRef<string | undefined>(user?.id);
-  currentUserIdRef.current = user?.id;
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
   const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
@@ -3954,17 +3951,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (result.allowed) scheduleAutoCommit();
     };
 
-    function resolveOrphanedScope() {
-      const p = propsRef.current;
-      return {
-        userId: currentUserIdRef.current ?? "me",
-        spaceId: p.completion?.space?.id ?? p.completion?.channel?.spaceId ?? "default",
-        blockKey: `${p.crdtSession?.channelId ?? p.completion?.channel?.id ?? "draft"}:${p.blockId ?? p.draftId}`,
-      };
-    }
-
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
-    purgeLegacyOrphanedPendingEntries(resolveOrphanedScope());
     tcbDomEnvelope = attachTcbDomInputEnvelope(view.dom, {
       readAuthoritativeText: () => (view.isDestroyed ? "" : view.state.doc.textContent),
       applyTrustedInsert: (from, to, text, txToken) => {
