@@ -12,9 +12,24 @@ import { ONBOARDING_COPY, type OnboardingCopy } from "./onboarding-copy";
    screens follow the person's language. A display locale they saved for the
    Space wins; otherwise the browser's first language does. */
 
+const languageChangeListeners = new Set<() => void>();
+let languageChangeHandler: (() => void) | null = null;
+
 function subscribe(onChange: () => void): () => void {
-  window.addEventListener("languagechange", onChange);
-  return () => window.removeEventListener("languagechange", onChange);
+  if (languageChangeListeners.size === 0 && typeof window !== "undefined") {
+    languageChangeHandler = () => {
+      for (const listener of languageChangeListeners) listener();
+    };
+    window.addEventListener("languagechange", languageChangeHandler);
+  }
+  languageChangeListeners.add(onChange);
+  return () => {
+    languageChangeListeners.delete(onChange);
+    if (languageChangeListeners.size === 0 && languageChangeHandler && typeof window !== "undefined") {
+      window.removeEventListener("languagechange", languageChangeHandler);
+      languageChangeHandler = null;
+    }
+  };
 }
 
 function browserLanguage(): string {

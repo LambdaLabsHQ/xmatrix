@@ -79,13 +79,30 @@ export class BlockHistory {
   }
 }
 
-export function resolveInitialSelection(view: EditorView, target?: LiveBlockCaretTarget): Selection {
-  const doc = view.state.doc;
-  if (!target || target.kind === "end") return Selection.atEnd(doc);
+/**
+ * Resolves selections that depend only on the ProseMirror document (no DOM layout),
+ * so `EditorState.create` can initialize them directly without a post-mount dispatch.
+ * Returns `null` for layout-dependent targets (`coords`, `boundary`).
+ */
+export function resolveStaticInitialSelection(
+  doc: DocNode,
+  target?: LiveBlockCaretTarget,
+  options?: { readonly defaultToStart?: boolean },
+): Selection | null {
+  if (!target) return options?.defaultToStart ? Selection.atStart(doc) : Selection.atEnd(doc);
+  if (target.kind === "end") return Selection.atEnd(doc);
   if (target.kind === "start") return Selection.atStart(doc);
   if (target.kind === "offset") {
     const pos = proseMirrorPosOfMarkdownOffset(doc, target.offset);
     return TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)));
+  }
+  return null;
+}
+
+export function resolveInitialSelection(view: EditorView, target?: LiveBlockCaretTarget): Selection {
+  const doc = view.state.doc;
+  if (!target || target.kind === "end" || target.kind === "start" || target.kind === "offset") {
+    return resolveStaticInitialSelection(doc, target)!;
   }
   if (target.kind === "coords") {
     const found = view.posAtCoords({ left: target.left, top: target.top });
@@ -144,21 +161,64 @@ export function isAtVisualBoundary(view: EditorView, direction: "up" | "down"): 
   }
 }
 
+const MAX_INITIAL_DOC_CACHE = 512;
+const MAX_CACHED_DOC_CHARS = 65_536;
+const initialDocCache = new Map<string, DocNode>();
+const docHasTableCache = new WeakMap<DocNode, boolean>();
+
+export function docHasTable(doc: DocNode): boolean {
+  const cached = docHasTableCache.get(doc);
+  if (cached !== undefined) return cached;
+  let found = false;
+  doc.descendants((node) => {
+    if (found) return false;
+    if (node.type.spec.tableRole === "table") {
+      found = true;
+      return false;
+    }
+    return !node.isTextblock;
+  });
+  docHasTableCache.set(doc, found);
+  return found;
+}
+
 export function buildInitialDoc(initialBody: string): DocNode {
+  const canCache = initialBody.length <= MAX_CACHED_DOC_CHARS;
+  if (canCache) {
+    const cached = initialDocCache.get(initialBody);
+    if (cached) {
+      initialDocCache.delete(initialBody);
+      initialDocCache.set(initialBody, cached);
+      return cached;
+    }
+  }
   const doc = markdownToPageDoc(initialBody);
+  let result = doc;
   if (initialBody.endsWith("\n\n") && doc.lastChild && doc.lastChild.content.size > 0) {
     const state = EditorState.create({ schema: pageSchema, doc });
-    return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
+    result = state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
+  } else {
+    const trailingSpaces = trailingAsciiSpaces(initialBody);
+    if (trailingSpaces) {
+      const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
+      if (!plain.endsWith(trailingSpaces)) {
+        const endPos = Selection.atEnd(doc).to;
+        const $end = doc.resolve(endPos);
+        if ($end.parent.isTextblock) {
+          const state = EditorState.create({ schema: pageSchema, doc });
+          result = state.apply(state.tr.insertText(trailingSpaces, endPos)).doc;
+        }
+      }
+    }
   }
-  const trailingSpaces = trailingAsciiSpaces(initialBody);
-  if (!trailingSpaces) return doc;
-  const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
-  if (plain.endsWith(trailingSpaces)) return doc;
-  const endPos = Selection.atEnd(doc).to;
-  const $end = doc.resolve(endPos);
-  if (!$end.parent.isTextblock) return doc;
-  const state = EditorState.create({ schema: pageSchema, doc });
-  return state.apply(state.tr.insertText(trailingSpaces, endPos)).doc;
+  if (canCache) {
+    if (initialDocCache.size >= MAX_INITIAL_DOC_CACHE) {
+      const oldestKey = initialDocCache.keys().next().value;
+      if (oldestKey !== undefined) initialDocCache.delete(oldestKey);
+    }
+    initialDocCache.set(initialBody, result);
+  }
+  return result;
 }
 
 export function isInsideCompletionSurface(node: Node | null): boolean {
