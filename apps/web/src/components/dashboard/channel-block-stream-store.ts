@@ -359,10 +359,38 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     for (const notify of listeners) notify();
   }
 
+  function isUrgentBlockStateFrame(frame: unknown): boolean {
+    if (frame === null || typeof frame !== "object") return false;
+    const record = frame as {
+      type?: unknown;
+      channelId?: unknown;
+      blockId?: unknown;
+      status?: unknown;
+      body?: unknown;
+      append?: unknown;
+    };
+    if (record.type !== "channel_block_state" || record.channelId !== focusedChannelId) return false;
+    if (record.status !== "streaming") return true;
+    if (typeof record.blockId !== "string" || !record.blockId) return false;
+    const hasVisibleText =
+      (typeof record.body === "string" && record.body.trim().length > 0)
+      || (typeof record.append === "string" && record.append.trim().length > 0);
+    if (!hasVisibleText) return false;
+    const existing = entries.get(record.blockId);
+    const alreadyVisible = existing !== undefined
+      && existing.status === "streaming"
+      && existing.body.trim().length > 0;
+    return !alreadyVisible;
+  }
+
   return {
     receive(frame: unknown): void {
       if (focusedChannelId === null) return;
       pending.push(frame);
+      if (isUrgentBlockStateFrame(frame)) {
+        flush();
+        return;
+      }
       cancelFlush ??= schedule(flush);
     },
     flush,

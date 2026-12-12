@@ -4484,7 +4484,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           face={localCursorIdentity.face}
           hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
           editable
-          hideFlag={Boolean(selectionBar?.hideLocalCursorFlag)}
+          // A name flag above an empty insertion would cover the previous line.
+          hideFlag={Boolean(selectionBar?.hideLocalCursorFlag || (props.mode === "insert" && !props.startsConversation && isEmptyDoc))}
           typingStatusText={props.mode === "edit" ? "正在改" : "正在写"}
           idleStatusText={props.mode === "edit" ? "在看" : "正在写"}
         />

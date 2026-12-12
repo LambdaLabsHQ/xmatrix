@@ -8,6 +8,8 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
+import { FakeSocket, agentInstanceAttachment, socketFrame } from "./support/runtime-transport.mjs";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import {
   parseHumanHibernationAttachment,
   serializeHumanHibernationAttachment,
@@ -552,4 +554,245 @@ test("Phase 2 (#115-1): Human saves first (dirty=false), Agent closes append/rep
   assert.equal(replaceCommitCalls, 0, "overlapping stale Agent replace must not overwrite saved Human edit");
   assert.equal(h2.session.currentMarkdown(), "Human changed: First paragraph.");
   h2.replicaDoc.destroy();
+});
+
+test("AgentInstanceRuntimeTransport fast-lanes block_stream and live_output ahead of blocked channel_activity and drains before close", async () => {
+  let releaseActivity;
+  const activityBlocked = new Promise((resolve) => { releaseActivity = resolve; });
+  let releaseCloseStream;
+  const closeStreamBlocked = new Promise((resolve) => { releaseCloseStream = resolve; });
+  const events = [];
+  const liveFrames = [];
+  const sent = [];
+  const ws = {
+    readyState: 1,
+    send: (raw) => sent.push(JSON.parse(raw)),
+    close: () => {},
+  };
+
+  const transport = new AgentInstanceRuntimeTransport(
+    {
+      authenticate: async () => ({
+        principal: {
+          ownerUserId: "u-1",
+          agentId: "ch-1:1",
+          agentName: "antigravity",
+          spaceId: "sp-1",
+          runId: "run-1",
+          executionKey: "exec-1",
+          channelId: "ch-1",
+          machineId: "m-1",
+          hostId: "h-1",
+        },
+        run: {
+          runId: "run-1",
+          agentId: "ch-1:1",
+          instanceId: "ch-1:1",
+          executionKey: "exec-1",
+          channelId: "ch-1",
+          machineId: "m-1",
+          hostId: "h-1",
+          status: "running",
+          instanceStatus: "busy",
+          connectionVersion: 1,
+        },
+        connected: {
+          type: "agent_instance_connected",
+          agent: { id: "ch-1:1", name: "antigravity", agentType: "antigravity", status: "online" },
+          peers: [],
+        },
+      }),
+      refresh: async (_token, session) => session.principal,
+      execute: async (_session, message) => {
+        events.push(`start:${message.type}`);
+        if (message.type === "channel_activity") {
+          await activityBlocked;
+        } else if (message.type === "block_stream_close") {
+          await closeStreamBlocked;
+        }
+        events.push(`end:${message.type}`);
+        return undefined;
+      },
+      disconnected: async () => {
+        events.push("disconnected");
+      },
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      frame: (_session, message) => { liveFrames.push(message); },
+      wantedForMs: () => 60_000,
+    },
+  );
+
+  transport.accept(ws);
+  await transport.handleFrame(ws, JSON.stringify({
+    type: "agent_instance_connect",
+    token: "tok",
+    identityId: "ch-1:1",
+    name: "antigravity",
+    runtime: { kind: "antigravity", clientVersion: "5.1.5", protocolVersion: 2 },
+    runContext: { runId: "run-1", executionKey: "exec-1", autoJoinChannelId: "ch-1", machineId: "m-1", hostId: "h-1" },
+  }));
+  assert.equal(transport.controller.socket.isConnected(ws), true, "agent socket must be connected");
+
+  // 1) Start a slow PostgreSQL-backed channel_activity frame that blocks sockets.ordered.
+  const activityPromise = transport.handleFrame(ws, JSON.stringify({
+    type: "channel_activity",
+    channelId: "ch-1",
+    messageId: "work-1",
+    activity: { kind: "work", startedAt: "2026-12-12T17:00:00Z", endedAt: "2026-12-12T17:00:01Z", steps: [] },
+  }));
+
+  // 2) Send live_output + block_stream_open + block_stream_delta while channel_activity is STILL blocked.
+  await transport.handleFrame(ws, JSON.stringify({
+    type: "live_output",
+    channelId: "ch-1",
+    seq: 1,
+    segmentId: "seg-1",
+    state: "writing",
+  }));
+  assert.equal(liveFrames.length, 1, "live_output must bypass blocked sockets.ordered");
+
+  await transport.handleFrame(ws, JSON.stringify({
+    type: "block_stream_open",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    mode: "create",
+    initialText: "第一行",
+  }));
+  await transport.handleFrame(ws, JSON.stringify({
+    type: "block_stream_delta",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    seq: 1,
+    append: "续写",
+  }));
+  assert.deepEqual(
+    events,
+    [
+      "start:channel_activity",
+      "start:block_stream_open",
+      "end:block_stream_open",
+      "start:block_stream_delta",
+      "end:block_stream_delta",
+    ],
+    "block_stream_open and delta must execute in strict FIFO order without waiting behind channel_activity",
+  );
+
+  // 3) Start a slow block_stream_close and trigger handleClose: disconnect must wait for block_stream_close to settle.
+  const closeStreamPromise = transport.handleFrame(ws, JSON.stringify({
+    type: "block_stream_close",
+    requestId: "req-close",
+    channelId: "ch-1",
+    blockId: "blk-1",
+    finalBody: "第一行续写",
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  const closeBeforeActivity = events.includes("start:block_stream_close");
+  releaseActivity();
+  await activityPromise;
+  const socketClosePromise = transport.handleClose(ws, 1000, "done", true);
+  await Promise.resolve();
+  assert.equal(events.includes("disconnected"), false, "disconnected must wait for in-flight block_stream_close");
+  releaseCloseStream();
+  await Promise.all([closeStreamPromise, socketClosePromise]);
+  assert.ok(events.indexOf("end:block_stream_close") < events.indexOf("disconnected"));
+  assert.equal(closeBeforeActivity, false, "only previews bypass activity writes, the durable close must stay ordered");
+});
+
+test("ChannelLiveOutput flushes first visible channel_block_state immediately across cells without wasting fast path on empty open", () => {
+  const immediateDeliveries = [];
+  const batchedDeliveries = [];
+  const live = new ChannelLiveOutput({
+    want: () => {},
+    deliverLocal: () => {},
+    remote: {
+      holds: (userId) => userId === "remote-user",
+      deliver: (userId, encoded) => batchedDeliveries.push({ userId, frame: JSON.parse(encoded) }),
+      deliverImmediate: (userId, encodedFrames) =>
+        immediateDeliveries.push({ userId, frames: encodedFrames.map((f) => JSON.parse(f)) }),
+    },
+  });
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "remote-user" }, 1_000, { skipDeliver: true });
+
+  // Empty open shell stays batched so it never burns the immediate flush before real text arrives.
+  live.publishBlockState({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "b-empty-open",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "",
+  }, 1_010);
+  assert.equal(immediateDeliveries.length, 0);
+  assert.equal(batchedDeliveries.length, 1);
+
+  // First non-empty visible text flushes immediately across cells.
+  live.publishBlockState({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "b-empty-open",
+    entityVersion: 0,
+    liveRev: 2,
+    status: "streaming",
+    baseLiveRev: 1,
+    append: "首行正文",
+  }, 1_020);
+  assert.equal(immediateDeliveries.length, 1);
+  assert.equal(immediateDeliveries[0].frames[0].append, "首行正文");
+
+  // Steady-state delta stays batched.
+  live.publishBlockState({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "b-empty-open",
+    entityVersion: 0,
+    liveRev: 3,
+    status: "streaming",
+    baseLiveRev: 2,
+    append: "继续",
+  }, 1_030);
+  assert.equal(immediateDeliveries.length, 1);
+  assert.equal(batchedDeliveries.length, 2);
+
+  // Terminal persisted frame flushes immediately.
+  live.publishBlockState({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "b-empty-open",
+    entityVersion: 1,
+    liveRev: 0,
+    status: "persisted",
+    body: "首行正文继续",
+  }, 1_040);
+  assert.equal(immediateDeliveries.length, 2);
+  assert.equal(immediateDeliveries[1].frames[0].status, "persisted");
+});
+
+test("a preview cannot overtake a pending session refresh or run after unregister", async () => {
+  const refreshing = Promise.withResolvers();
+  const seen = [];
+  const transport = new AgentInstanceRuntimeTransport({
+    async refresh(_token, session) {
+      seen.push("refresh");
+      await refreshing.promise;
+      return session.principal;
+    },
+    async execute(_session, message) { seen.push(message.type); },
+  });
+  const ws = new FakeSocket();
+  assert.equal(transport.rehydrate(ws, agentInstanceAttachment()), true);
+  const send = (type, extra) => transport.handleFrame(ws, socketFrame(type, extra));
+  const open = (blockId) => send("block_stream_open", { channelId: "channel-1", mode: "create", blockId, initialText: "Hello" });
+  const pending = [send("refresh_auth", { token: "fixture" }), open("first"), send("unregister"), open("late")];
+  await new Promise((resolve) => setImmediate(resolve));
+  const beforeRefresh = [...seen];
+  refreshing.resolve();
+  await Promise.all(pending);
+  assert.deepEqual(beforeRefresh, ["refresh"]);
+  assert.deepEqual(seen, ["refresh", "block_stream_open", "unregister"]);
 });
