@@ -457,6 +457,22 @@ fn resolve_control_refs(channel_id: &str, control: &MarkedControl) -> Result<Mar
                 channel: channel.clone(),
             })
         }
+        MarkedControl::CommentCrystallize {
+            comment_id,
+            to,
+            channel,
+            launch,
+            wait,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            Ok(MarkedControl::CommentCrystallize {
+                comment_id: resolve_block_ref(target_channel, comment_id)?,
+                to: to.clone(),
+                channel: channel.clone(),
+                launch: *launch,
+                wait: *wait,
+            })
+        }
         MarkedControl::DeleteMessage {
             message_id,
             channel,
@@ -1319,6 +1335,7 @@ async fn deliver(send: Outgoing) {
                             MarkedControl::CommentCreate { channel, .. }
                             | MarkedControl::CommentReply { channel, .. }
                             | MarkedControl::CommentResolve { channel, .. }
+                            | MarkedControl::CommentCrystallize { channel, .. }
                             | MarkedControl::DeleteMessage { channel, .. }
                             | MarkedControl::ReactMessage { channel, .. }
                             | MarkedControl::ChannelSubscribe { channel, .. } => {
@@ -1386,15 +1403,19 @@ async fn deliver(send: Outgoing) {
                             clear_own_channel_block(target, Some(message_id));
                         }
                         if let Some(block_id) = outcome.block_id.as_deref() {
-                            let target = match &resolved_control {
-                                MarkedControl::CommentCreate { channel, .. }
-                                | MarkedControl::CommentReply { channel, .. }
-                                | MarkedControl::CommentResolve { channel, .. }
-                                | MarkedControl::ChannelSubscribe { channel, .. } => {
-                                    channel.as_deref().unwrap_or(&channel_id)
+                            let target = outcome.block_channel.as_deref().unwrap_or_else(|| {
+                                match &resolved_control {
+                                    MarkedControl::CommentCreate { channel, .. }
+                                    | MarkedControl::CommentReply { channel, .. }
+                                    | MarkedControl::CommentResolve { channel, .. }
+                                    | MarkedControl::CommentCrystallize { channel, .. }
+                                    | MarkedControl::PageCommentCrystallize { channel, .. }
+                                    | MarkedControl::ChannelSubscribe { channel, .. } => {
+                                        channel.as_deref().unwrap_or(&channel_id)
+                                    }
+                                    _ => channel_id.as_str(),
                                 }
-                                _ => channel_id.as_str(),
-                            };
+                            });
                             remember_channel_block(target, block_id, outcome.sequence, None);
                         }
                         controlled(&channel_id, &outcome.summary);

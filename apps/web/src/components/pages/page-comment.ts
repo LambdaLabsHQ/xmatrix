@@ -1,9 +1,12 @@
 import {
-  isAddressableAgentInstance,
+  formatPageCommentResolveMessage as formatPageCommentResolveMessageProtocol,
+  formatPageDiscussionResolveMessage as formatPageDiscussionResolveMessageProtocol,
   isAutoLaunchSummonText,
-  isLiveAgentStatus,
   pageReferenceToken,
+  selectPageDiscussionResolver as selectPageDiscussionResolverProtocol,
   type AgentInvocationSelection,
+  type CommentResolverCandidate,
+  type PageCommentReplySummary,
 } from "@xmatrix/protocol";
 
 const MENTION = /(^|\s)[@＠]([\p{L}\p{N}_.:-]+)/gu;
@@ -47,70 +50,14 @@ export function commentBody<Agent extends CommentTaker>(text: string, agents: re
     : conversationId ? { body: text, conversationId } : { body: `@auto ${text}` };
 }
 
-export interface PageResolverInstance {
-  readonly label?: string;
-  readonly agentName: string;
-  readonly status?: unknown;
-  readonly rest?: unknown;
-}
+export type PageResolverInstance = CommentResolverCandidate;
+export type { PageCommentReplySummary };
 
-function resolverMentionName(instance: PageResolverInstance): string {
-  return (instance.label || instance.agentName).trim();
-}
+/** Picks the single addressable Agent in a Page discussion (SSOT in `@xmatrix/protocol`). */
+export const selectPageDiscussionResolver = selectPageDiscussionResolverProtocol;
 
-/**
- * Picks the single addressable Agent in a Page discussion that should summarize
- * the conversation and crystallize its conclusions into the page:
- * idle live first, then busy live, then resting addressable, else `null` (`@auto`).
- */
-export function selectPageDiscussionResolver(input: {
-  readonly instances?: readonly PageResolverInstance[];
-  readonly listedAgents?: ReadonlyArray<{ readonly name: string; readonly status?: unknown }>;
-}): string | null {
-  const addressable = (input.instances ?? []).filter(
-    (inst) => isAddressableAgentInstance(inst) && resolverMentionName(inst).length > 0,
-  );
-  if (addressable.length > 0) {
-    const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
-    if (idleLive) return resolverMentionName(idleLive);
-    const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
-    if (anyLive) return resolverMentionName(anyLive);
-    return resolverMentionName(addressable[0]!);
-  }
-
-  const listed = (input.listedAgents ?? []).filter((agent) => agent.name.trim().length > 0);
-  if (listed.length > 0) {
-    const idleListed = listed.find((agent) => agent.status === "idle" || agent.status === "online");
-    if (idleListed) return idleListed.name.trim();
-    const liveListed = listed.find((agent) => isLiveAgentStatus(agent.status));
-    if (liveListed) return liveListed.name.trim();
-  }
-
-  return null;
-}
-
-/**
- * Formats the message sent into a Page discussion when a person initiates
- * resolution, asking AI to summarize, crystallize into the page, and resolve the link.
- */
-export function formatPageDiscussionResolveMessage(input: {
-  readonly pageId: string;
-  readonly blockId?: string | null;
-  readonly quote?: string | null;
-  readonly linkId: string;
-  readonly resolverAgentName?: string | null;
-}): string {
-  const mention = input.resolverAgentName?.trim() ? `@${input.resolverAgentName.trim()}` : "@auto";
-  const pageRef = pageReferenceToken(input.pageId, input.blockId || null);
-  const collapsedQuote = input.quote?.replace(/\s+/gu, " ").trim() ?? "";
-  const quotePart = collapsedQuote ? `（围绕「${collapsedQuote}」）` : "";
-  return `${mention} 发起解决：请总结这段讨论${quotePart}，将结论结晶写入 ${pageRef}，写完后标记该讨论已解决（link: ${input.linkId.trim()}）。`;
-}
-
-export interface PageCommentReplySummary {
-  readonly authorLabel: string;
-  readonly body: string;
-}
+/** Formats the crystallization request for a linked Page discussion (SSOT in `@xmatrix/protocol`). */
+export const formatPageDiscussionResolveMessage = formatPageDiscussionResolveMessageProtocol;
 
 /**
  * Formats the opening message when a person explicitly promotes an in-place Page comment
@@ -153,23 +100,5 @@ export function formatPromotedPageCommentMessage(input: {
   return parts.join("\n\n");
 }
 
-/**
- * Formats the message sent into a promoted/co-writer Channel when initiating AI resolution
- * on an in-place Page comment.
- */
-export function formatPageCommentResolveMessage(input: {
-  readonly pageId: string;
-  readonly blockId?: string | null;
-  readonly quote?: string | null;
-  readonly commentId: string;
-  readonly body: string;
-  readonly replies?: readonly PageCommentReplySummary[];
-  readonly resolverAgentName?: string | null;
-}): string {
-  const resolver = input.resolverAgentName?.trim();
-  const targetRef = pageReferenceToken(input.pageId, input.blockId || null);
-  const snippet = input.quote?.replace(/\s+/gu, " ").trim();
-  const threadLines = (input.replies ?? []).map((reply) => `- ${reply.authorLabel}: ${reply.body.trim()}`);
-  const header = `${resolver ? `@${resolver}` : "@auto"} 发起解决：请结合这条页面原位评论${snippet ? `（围绕「${snippet}」）` : ""}「${input.body.trim()}」将结论结晶写入 ${targetRef}，写完后将该评论标记为已解决（comment: ${input.commentId.trim()}）。`;
-  return threadLines.length > 0 ? `${header}\n\n原位回复：\n${threadLines.join("\n")}` : header;
-}
+/** Formats the crystallization request for an in-place Page comment (SSOT in `@xmatrix/protocol`). */
+export const formatPageCommentResolveMessage = formatPageCommentResolveMessageProtocol;

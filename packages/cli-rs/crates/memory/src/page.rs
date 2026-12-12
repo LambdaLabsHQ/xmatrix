@@ -1400,6 +1400,62 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
         }
         PageCommand::Migration { command } => cmd_page_migration(hub_url, token, command).await,
         PageCommand::Comment { command } => cmd_page_comment(hub_url, token, command).await,
+        PageCommand::Crystallize {
+            link_id,
+            to,
+            note,
+            launch,
+            wait,
+            final_for,
+            space,
+            json: as_json,
+        } => {
+            let space_id = resolve_space(hub_url, token, space).await?;
+            let mut payload = serde_json::Map::new();
+            if let Some(target) = to {
+                payload.insert("to".into(), serde_json::Value::String(target));
+            }
+            if let Some(note_text) = note {
+                payload.insert("note".into(), serde_json::Value::String(note_text));
+            }
+            if launch {
+                payload.insert("launch".into(), serde_json::Value::Bool(true));
+            }
+            if wait {
+                payload.insert("wait".into(), serde_json::Value::Bool(true));
+            }
+            if let Some(exec_id) = final_for {
+                payload.insert("finalForExecutionId".into(), serde_json::Value::String(exec_id));
+            }
+            let url = with_route(
+                hub_url,
+                &format!(
+                    "/api/spaces/{}/page-links/{}/crystallize",
+                    enc(&space_id),
+                    enc(&link_id)
+                ),
+            );
+            let res: serde_json::Value = http::request_json(
+                &url,
+                "POST",
+                Some(token),
+                Some(serde_json::Value::Object(payload)),
+            )
+            .await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let resolver = res["resolver"].as_str().unwrap_or("auto");
+                let trig = &res["triggerMessage"];
+                println!(
+                    "{} Initiated crystallization for page discussion {link_id} via @{resolver} [#{} ({})]",
+                    "✓".green().bold(),
+                    trig["sequence"].as_u64().unwrap_or(0),
+                    trig["messageId"].as_str().unwrap_or("")
+                );
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1569,6 +1625,73 @@ async fn cmd_page_comment(
                 println!(
                     "{} {verb} page {page} comment {comment_id}",
                     "✓".green().bold()
+                );
+            }
+            Ok(())
+        }
+        PageCommentCommand::Crystallize {
+            page,
+            comment_id,
+            to,
+            channel,
+            note,
+            launch,
+            wait,
+            final_for,
+            space,
+            json: as_json,
+        } => {
+            let space_id = resolve_space(hub_url, token, space).await?;
+            let mut payload = serde_json::Map::new();
+            if let Some(target) = to {
+                payload.insert("to".into(), serde_json::Value::String(target));
+            }
+            if let Some(channel_id) = channel {
+                payload.insert("channelId".into(), serde_json::Value::String(channel_id));
+            }
+            if let Some(note_text) = note {
+                payload.insert("note".into(), serde_json::Value::String(note_text));
+            }
+            if launch {
+                payload.insert("launch".into(), serde_json::Value::Bool(true));
+            }
+            if wait {
+                payload.insert("wait".into(), serde_json::Value::Bool(true));
+            }
+            if let Some(exec_id) = final_for {
+                payload.insert("finalForExecutionId".into(), serde_json::Value::String(exec_id));
+            }
+            let url = with_route(
+                hub_url,
+                &format!(
+                    "/api/spaces/{}/pages/{}/comments/{}/crystallize",
+                    enc(&space_id),
+                    enc(&page),
+                    enc(&comment_id)
+                ),
+            );
+            let res: serde_json::Value = http::request_json(
+                &url,
+                "POST",
+                Some(token),
+                Some(serde_json::Value::Object(payload)),
+            )
+            .await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res["mode"].as_str() == Some("self") {
+                println!(
+                    "{} Marked page {page} comment {comment_id} as resolving (self)",
+                    "✓".green().bold()
+                );
+            } else {
+                let resolver = res["resolver"].as_str().unwrap_or("auto");
+                let trig = &res["triggerMessage"];
+                println!(
+                    "{} Initiated crystallization on page {page} comment {comment_id} via @{resolver} [#{} ({})]",
+                    "✓".green().bold(),
+                    trig["sequence"].as_u64().unwrap_or(0),
+                    trig["messageId"].as_str().unwrap_or("")
                 );
             }
             Ok(())

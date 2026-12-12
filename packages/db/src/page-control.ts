@@ -3912,6 +3912,32 @@ export class PostgresPageRepository {
   }
 
   /**
+   * Reads a single page link, verifying both page permission and read access on its conversation.
+   */
+  async getLink(input: {
+    requestId: string;
+    spaceId: string;
+    principal: PagePrincipal;
+    linkId: string;
+    requireEdit?: boolean;
+  }): Promise<{ link: PageLink }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const linkId = bounded(input.linkId, "linkId");
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.link.get", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const found = (await tx.query<LinkRow>({
+        name: "page_link_get_v1",
+        text: `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1 AND link_id=$2`,
+        values: [spaceId, linkId], maxRows: 1,
+      }))[0];
+      if (!found) throw new PageControlError("page_link_not_found", 404);
+      await this.page(tx, spaceId, actor, found.page_id, input.requireEdit ? "edit" : "read");
+      await this.requireConversationReaders(tx, spaceId, found.conversation_id, actor, input.principal);
+      return { link: linkOf(found) };
+    });
+  }
+
+  /**
    * A discussion is resolved once its outcome is in the page, or reopened.
    * Whoever may edit the page does it, people and Agents alike.
    */

@@ -602,6 +602,43 @@ pub async fn cmd_channel_inline_comment(
             }
             Ok(())
         }
+        ChannelInlineCommentCommand::Crystallize {
+            channel_id,
+            comment_id,
+            to,
+            note,
+            launch,
+            wait,
+            final_for,
+            json,
+        } => {
+            let mut body = serde_json::Map::new();
+            if let Some(target) = to {
+                body.insert("to".into(), serde_json::Value::String(target));
+            }
+            if let Some(note_text) = note {
+                body.insert("note".into(), serde_json::Value::String(note_text));
+            }
+            insert_inline_comment_flags(&mut body, launch, wait, final_for);
+            let suffix = format!("/{}/crystallize", urlencoding::encode(&comment_id));
+            let res =
+                send_inline_comment_json(hub_url, token, &channel_id, "POST", &suffix, body)
+                    .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res["mode"].as_str() == Some("self") {
+                println!("Marked inline comment {comment_id} as resolving (self)");
+            } else {
+                let resolver = res["resolver"].as_str().unwrap_or("auto");
+                let trig = &res["triggerMessage"];
+                println!(
+                    "Initiated crystallization on comment {comment_id} via @{resolver} [#{} ({})]",
+                    trig["sequence"].as_u64().unwrap_or(0),
+                    trig["messageId"].as_str().unwrap_or("")
+                );
+            }
+            Ok(())
+        }
     }
 }
 

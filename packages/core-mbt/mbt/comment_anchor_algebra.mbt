@@ -1543,3 +1543,149 @@ pub fn comment_thread_visible_window(
     { visible_start: hidden, visible_count: max_collapsed, hidden_count: hidden }
   }
 }
+
+///|
+/// Authoritative crystallization-initiation decision for both Channel inline
+/// comments and Memory Page inline comments. Proved by Z3 via `moon prove`.
+///
+/// Status codes: 0 = open, 1 = resolving, 2 = resolved.
+/// Mode codes:
+///   0 = auto_delegate (prefer peer resolver, else summon `@auto`)
+///   1 = explicit_target (`to:@who`, launch iff `@auto` or unaddressed harness)
+///   2 = self_crystallize (`to:self`, agent marks `resolving` in place)
+/// Reject codes:
+///   0 = ok
+///   1 = already_resolving
+///   2 = already_resolved
+///   3 = self_mode_requires_agent
+///   4 = missing_target_channel
+pub(all) struct CommentCrystallizeDecision {
+  allowed : Bool
+  reject_code : Int
+  next_status : Int
+  posts_trigger_message : Bool
+  needs_launch : Bool
+  selects_peer_resolver : Bool
+}
+
+///|
+/// Proves fail-closed crystallization initiation invariants:
+///   1. Non-open comments (`resolving` / `resolved`) are rejected without side effects,
+///      preventing duplicate crystallization loops or re-crystallizing closed comments.
+///   2. `self_crystallize` requires an Agent caller, moves `open -> resolving`, and
+///      never posts a wake trigger or spawns a new Agent.
+///   3. Delegated crystallization (`auto_delegate` / `explicit_target`) requires a
+///      concrete target Channel before mutating status (no stranded `resolving` state).
+///   4. Launch necessity conservation: `needs_launch` is true iff delegating to `@auto`
+///      (no peer resolver available) or an explicit `@auto`/unaddressed harness target.
+#export_name("comment_crystallize_transition")
+pub fn comment_crystallize_transition(
+  current_status : Int,
+  caller_is_agent : Bool,
+  mode : Int,
+  has_peer_resolver : Bool,
+  target_is_auto_or_unaddressed : Bool,
+  has_target_channel : Bool,
+) -> CommentCrystallizeDecision where {
+  proof_require: current_status >= 0 && current_status <= 2,
+  proof_require: mode >= 0 && mode <= 2,
+  proof_ensure: res => res.next_status >= 0 && res.next_status <= 2,
+  proof_ensure: res => res.reject_code >= 0 && res.reject_code <= 4,
+  proof_ensure: res => if res.allowed {
+    res.reject_code == 0 && current_status == 0 && res.next_status == 1
+  } else {
+    res.reject_code >= 1 &&
+    res.next_status == current_status &&
+    !res.posts_trigger_message &&
+    !res.needs_launch &&
+    !res.selects_peer_resolver
+  },
+  proof_ensure: res => if current_status == 1 {
+    !res.allowed && res.reject_code == 1
+  } else if current_status == 2 {
+    !res.allowed && res.reject_code == 2
+  } else if mode == 2 && !caller_is_agent {
+    !res.allowed && res.reject_code == 3
+  } else if mode == 2 && caller_is_agent {
+    res.allowed && !res.posts_trigger_message && !res.needs_launch && !res.selects_peer_resolver
+  } else if !has_target_channel {
+    !res.allowed && res.reject_code == 4
+  } else if mode == 0 {
+    res.allowed &&
+    res.posts_trigger_message &&
+    res.selects_peer_resolver == has_peer_resolver &&
+    res.needs_launch == !has_peer_resolver
+  } else {
+    res.allowed &&
+    res.posts_trigger_message &&
+    !res.selects_peer_resolver &&
+    res.needs_launch == target_is_auto_or_unaddressed
+  },
+} {
+  if current_status == 1 {
+    {
+      allowed: false,
+      reject_code: 1,
+      next_status: 1,
+      posts_trigger_message: false,
+      needs_launch: false,
+      selects_peer_resolver: false,
+    }
+  } else if current_status == 2 {
+    {
+      allowed: false,
+      reject_code: 2,
+      next_status: 2,
+      posts_trigger_message: false,
+      needs_launch: false,
+      selects_peer_resolver: false,
+    }
+  } else if mode == 2 {
+    if caller_is_agent {
+      {
+        allowed: true,
+        reject_code: 0,
+        next_status: 1,
+        posts_trigger_message: false,
+        needs_launch: false,
+        selects_peer_resolver: false,
+      }
+    } else {
+      {
+        allowed: false,
+        reject_code: 3,
+        next_status: 0,
+        posts_trigger_message: false,
+        needs_launch: false,
+        selects_peer_resolver: false,
+      }
+    }
+  } else if !has_target_channel {
+    {
+      allowed: false,
+      reject_code: 4,
+      next_status: 0,
+      posts_trigger_message: false,
+      needs_launch: false,
+      selects_peer_resolver: false,
+    }
+  } else if mode == 0 {
+    {
+      allowed: true,
+      reject_code: 0,
+      next_status: 1,
+      posts_trigger_message: true,
+      needs_launch: !has_peer_resolver,
+      selects_peer_resolver: has_peer_resolver,
+    }
+  } else {
+    {
+      allowed: true,
+      reject_code: 0,
+      next_status: 1,
+      posts_trigger_message: true,
+      needs_launch: target_is_auto_or_unaddressed,
+      selects_peer_resolver: false,
+    }
+  }
+}

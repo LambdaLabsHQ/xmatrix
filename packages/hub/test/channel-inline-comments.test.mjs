@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatInlineCommentBlock } from "@xmatrix/protocol";
 import {
+  crystallizeRejectionHttp,
+  inlineCommentAuthorLike,
   locateQuoteInBlock,
+  pickPageCommentCrystallizeChannel,
   resolveInlineCommentTarget,
   resolveInlineCommentThread,
   resolvePageCommentAnchor,
@@ -120,5 +123,65 @@ test("agentRunHttpRouteAllowed permits Channel inline-comment routes", () => {
   const req = (method, path) => new Request(`https://hub.example${path}`, { method });
   assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/inline-comments"), run), true);
   assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/inline-comments/c-1/replies"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/inline-comments/c-1/crystallize"), run), true);
   assert.equal(agentRunHttpRouteAllowed(req("PATCH", "/api/channels/ch-1/inline-comments/c-1"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/spaces/sp-1/pages/p-1/comments/cmt-1/crystallize"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/spaces/sp-1/page-links/lnk-1/crystallize"), run), true);
+});
+
+test("crystallize Hub helpers map Z3 rejections and prioritize Page target channels deterministically", () => {
+  assert.equal(crystallizeRejectionHttp("already_resolving").status, 409);
+  assert.equal(crystallizeRejectionHttp("already_resolved").status, 409);
+  assert.equal(crystallizeRejectionHttp("self_mode_requires_agent").status, 400);
+  assert.equal(crystallizeRejectionHttp("missing_target_channel").status, 400);
+
+  assert.deepEqual(
+    inlineCommentAuthorLike({
+      messageId: "m-1",
+      body: "hi",
+      from: { kind: "agent", label: "claude:1", instanceId: "ch:2" },
+    }),
+    { senderKind: "agent", senderInstanceId: "ch:2", author: "claude:1" },
+  );
+
+  assert.equal(
+    pickPageCommentCrystallizeChannel({
+      explicitChannelId: "ch-explicit",
+      promotedConversationId: "ch-promoted",
+      callerChannelId: "ch-caller",
+    }),
+    "ch-explicit",
+  );
+  assert.equal(
+    pickPageCommentCrystallizeChannel({
+      promotedConversationId: "ch-promoted",
+      callerChannelId: "ch-caller",
+    }),
+    "ch-promoted",
+  );
+  assert.equal(
+    pickPageCommentCrystallizeChannel({
+      callerChannelId: "ch-caller",
+      pageLinks: [{ conversationId: "ch-link", blockId: "intro", resolvedAt: null }],
+    }),
+    "ch-caller",
+  );
+  assert.equal(
+    pickPageCommentCrystallizeChannel({
+      blockId: "arch",
+      pageLinks: [
+        { conversationId: "ch-resolved", blockId: "arch", resolvedAt: "2026-12-01T00:00:00Z" },
+        { conversationId: "ch-other", blockId: "intro", resolvedAt: null },
+        { conversationId: "ch-arch", blockId: "arch", resolvedAt: null },
+      ],
+    }),
+    "ch-arch",
+  );
+  assert.equal(
+    pickPageCommentCrystallizeChannel({
+      blockId: "arch",
+      pageLinks: [{ conversationId: "ch-resolved", blockId: "arch", resolvedAt: "2026-12-01T00:00:00Z" }],
+    }),
+    null,
+  );
 });
