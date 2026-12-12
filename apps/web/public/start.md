@@ -27,7 +27,7 @@ Your session can end after setup; nothing depends on you staying alive.
   human to compare it with the code printed by the CLI before approving.
 - Ask before anything privileged: `sudo`, launchd agents, systemd user services,
   OS schedulers (cron, Windows Task Scheduler).
-- Use only the official install URLs on xmatrix.sh unless the human explicitly
+- Use only the official install URLs on xmatrix.page (or legacy xmatrix.sh) unless the human explicitly
   approves a different deployment.
 - Be idempotent: every step is probe → do → verify. Always probe first and **skip
   steps that are already done** — the human may have run this before. Re-running this
@@ -52,11 +52,11 @@ Goal: the `xmatrix` binary is on PATH.
 - Probe: `xmatrix --version` succeeds → skip to Step 2.
 - Do (macOS/Linux):
 
-  `curl -fsSL https://xmatrix.sh/install.sh | bash`
+  `curl -fsSL https://xmatrix.page/install.sh | bash`
 
 - Do (Windows PowerShell):
 
-  `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"`
+  `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"`
 
 - The installer always sets up the daemon — that is decision **D2**; tell the human up
   front that it installs a login service which keeps this machine reachable and launches

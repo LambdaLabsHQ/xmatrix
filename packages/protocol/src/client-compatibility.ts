@@ -29,6 +29,14 @@ export interface ClientCompatibilityIdentity {
   platform?: string;
 }
 
+export interface ClientCompatibilityAdvisory {
+  code: "client_update_recommended";
+  recommendedVersion: string;
+  upgradeUrl: string;
+  updateCommand?: "xmatrix update";
+  message: string;
+}
+
 export interface ClientCompatibilityDecision {
   compatible: boolean;
   code: "compatible" | "client_upgrade_required";
@@ -40,6 +48,7 @@ export interface ClientCompatibilityDecision {
   retryable: false;
   upgradeUrl: string;
   updateCommand?: "xmatrix update";
+  advisory?: ClientCompatibilityAdvisory;
   error?: string;
 }
 
@@ -54,6 +63,10 @@ const policy = policyJson as {
   schemaVersion: number;
   protocolVersion: number;
   minimumVersions: Record<ClientCompatibilityComponent, string>;
+  recommendedVersions?: {
+    components?: Partial<Record<ClientCompatibilityComponent, string>>;
+    platforms?: Record<string, string>;
+  };
   upgradeUrl: string;
 };
 
@@ -61,6 +74,10 @@ export const CLIENT_COMPATIBILITY_POLICY = Object.freeze({
   schemaVersion: policy.schemaVersion,
   protocolVersion: policy.protocolVersion,
   minimumVersions: Object.freeze({ ...policy.minimumVersions }),
+  recommendedVersions: Object.freeze({
+    components: Object.freeze({ ...policy.recommendedVersions?.components }),
+    platforms: Object.freeze({ ...policy.recommendedVersions?.platforms }),
+  }),
   upgradeUrl: policy.upgradeUrl,
 });
 
@@ -133,6 +150,7 @@ export function evaluateClientCompatibility(value: unknown): ClientCompatibility
     cmp,
   );
   if (reason !== "compatible") return incompatibleDecision(identity ?? value, reason);
+  const advisory = recommendedClientAdvisory(identity!);
   return {
     compatible: true,
     code: "compatible",
@@ -143,6 +161,35 @@ export function evaluateClientCompatibility(value: unknown): ClientCompatibility
     protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
     retryable: false,
     upgradeUrl: CLIENT_COMPATIBILITY_POLICY.upgradeUrl,
+    ...(advisory ? { advisory } : {}),
+  };
+}
+
+function recommendedVersionFor(identity: ClientCompatibilityIdentity): string | undefined {
+  const componentFloor = CLIENT_COMPATIBILITY_POLICY.recommendedVersions.components[identity.component];
+  const platformKey = identity.platform?.trim().toLowerCase();
+  const platformFloor = platformKey
+    ? CLIENT_COMPATIBILITY_POLICY.recommendedVersions.platforms[platformKey]
+    : undefined;
+  if (!componentFloor) return platformFloor;
+  if (!platformFloor) return componentFloor;
+  return compareClientVersions(platformFloor, componentFloor) === 1 ? platformFloor : componentFloor;
+}
+
+function recommendedClientAdvisory(identity: ClientCompatibilityIdentity): ClientCompatibilityAdvisory | undefined {
+  const recommendedVersion = recommendedVersionFor(identity);
+  if (!recommendedVersion) return undefined;
+  if (compareClientVersions(identity.version, recommendedVersion) !== -1) return undefined;
+  const subject = identity.platform === "chrome-extension" ? "xMatrix Chrome extension"
+    : identity.component === "daemon" ? "xMatrix daemon"
+    : identity.component === "cli" ? "xMatrix CLI"
+    : "xMatrix app";
+  return {
+    code: "client_update_recommended",
+    recommendedVersion,
+    upgradeUrl: CLIENT_COMPATIBILITY_POLICY.upgradeUrl,
+    ...(identity.component === "cli" || identity.component === "daemon" ? { updateCommand: "xmatrix update" as const } : {}),
+    message: `Update your ${subject} to ${recommendedVersion} or later for direct xmatrix.page support.`,
   };
 }
 

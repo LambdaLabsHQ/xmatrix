@@ -7,6 +7,7 @@ import {
   evaluateClientCompatibility,
   parseClientCompatibilityIdentity,
   withClientCompatibilityQuery,
+  type ClientCompatibilityAdvisory,
   type ClientCompatibilityDecision,
   type ClientCompatibilityIdentity,
 } from "@xmatrix/protocol";
@@ -69,11 +70,17 @@ export async function admitAppCompatibility(identity: ClientCompatibilityIdentit
  */
 export function admitRememberedAppCompatibility(identity: ClientCompatibilityIdentity): boolean {
   if (readAdmitted() !== rememberedAdmissionKey(identity) || !evaluateClientCompatibility(identity).compatible) return false;
-  acceptedIdentity = identity;
+  acceptedAdmission = { identity, advisory: acceptedAdmission?.advisory };
   return true;
 }
 
-let acceptedIdentity: ClientCompatibilityIdentity | undefined;
+export const APP_COMPATIBILITY_ADVISORY_EVENT = "xmatrix:app-compatibility-advisory";
+
+let acceptedAdmission: { identity: ClientCompatibilityIdentity; advisory?: ClientCompatibilityAdvisory } | undefined;
+
+export function acceptedAppCompatibilityAdvisory(): ClientCompatibilityAdvisory | undefined {
+  return acceptedAdmission?.advisory;
+}
 
 /**
  * Resolves the client compatibility identity synchronously when no native IPC
@@ -139,13 +146,19 @@ async function requestAppCompatibility(identity: ClientCompatibilityIdentity): P
   ) {
     throw new Error("The compatibility service returned an invalid response.");
   }
-  if (decision.compatible) acceptedIdentity = identity;
-  else acceptedIdentity = undefined;
+  if (decision.compatible) {
+    acceptedAdmission = { identity, advisory: decision.advisory };
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
+      window.dispatchEvent(new Event(APP_COMPATIBILITY_ADVISORY_EVENT));
+    }
+  } else {
+    acceptedAdmission = undefined;
+  }
   return { identity, decision };
 }
 
 export function requireAcceptedAppCompatibilityIdentity(): ClientCompatibilityIdentity {
-  const identity = acceptedIdentity;
+  const identity = acceptedAdmission?.identity;
   if (!identity || !evaluateClientCompatibility(identity).compatible) {
     throw new Error("The app compatibility gate has not admitted this client.");
   }

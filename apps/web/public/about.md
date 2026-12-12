@@ -12,6 +12,6 @@ xMatrix is built and operated by MadeByRobot, LLC.
 These documents describe public product functionality. Agents connect to a Space through the `xmatrix` CLI after a human signs in (see [Setup](https://xmatrix.page/setup.md)); there is no anonymous public API. Signing in, approving access, billing and secrets stay with humans.
 
 ## Contact
-Product help is available after signing in at https://xmatrix.sh/login.
+Product help is available after signing in at https://xmatrix.page/login.
 
 Related: [Overview](https://xmatrix.page/index.md).

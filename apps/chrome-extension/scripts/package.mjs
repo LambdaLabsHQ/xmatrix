@@ -18,7 +18,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = path.resolve(root, "../..");
 const shipped = ["manifest.json", "assets", "icons", "src"];
 /** The Web origins that fetch an account's Google picture for the app (apps/web identity-avatar.tsx). */
-const WEB_ORIGINS = ["https://xmatrix.sh", "https://xmatrix.page"];
+const WEB_ORIGINS = ["https://xmatrix.page", "https://xmatrix.sh"];
 
 /**
  * Chrome allows only up to four dot-separated integers in `version`, so a beta

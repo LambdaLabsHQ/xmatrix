@@ -47,11 +47,11 @@ final class AppConfiguration {
    * other channel's Web or any other host under xmatrix.sh.
    */
   private static String[] trustedWebHosts(String webHost) {
-    if (STABLE_WEB_HOST.equals(webHost) || "xmatrix.page".equals(webHost)) {
-      return new String[] { "xmatrix.sh", "www.xmatrix.sh", "xmatrix.page", "www.xmatrix.page" };
+    if (STABLE_WEB_HOST.equals(webHost) || "xmatrix.sh".equals(webHost)) {
+      return new String[] { "xmatrix.page", "www.xmatrix.page", "xmatrix.sh", "www.xmatrix.sh" };
     }
-    if (BETA_WEB_HOST.equals(webHost) || "beta.xmatrix.page".equals(webHost)) {
-      return new String[] { "beta.xmatrix.sh", "beta.xmatrix.page" };
+    if (BETA_WEB_HOST.equals(webHost) || "beta.xmatrix.sh".equals(webHost)) {
+      return new String[] { "beta.xmatrix.page", "beta.xmatrix.sh" };
     }
     return new String[] { webHost };
   }

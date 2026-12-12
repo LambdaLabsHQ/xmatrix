@@ -351,7 +351,7 @@ INSTALL_DIR="${XMATRIX_INSTALL_DIR:-$(default_install_dir)}"
 PATH_ACTION="already"
 PATH_PROFILE=""
 CONFLICT_PATH=""
-RELEASE_API_URL="${XMATRIX_RELEASE_API_URL:-https://xmatrix.sh/api/cli/releases/latest}"
+RELEASE_API_URL="${XMATRIX_RELEASE_API_URL:-https://xmatrix.page/api/cli/releases/latest}"
 
 _curl() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
