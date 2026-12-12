@@ -58,7 +58,7 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, isSummonAlreadyLanded, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields } from "./auto-launch-completion";
+import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, isSummonAlreadyLanded, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields, type CompletionSummon } from "./auto-launch-completion";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -83,6 +83,7 @@ import {
   resolveSlashCompletion,
   type SlashCommandCandidate,
   type SlashCommandTarget,
+  type SlashCompletionResult,
 } from "@/components/dashboard/slash-complete";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationMentionCandidates } from "./registration-mention-candidates";
@@ -178,6 +179,19 @@ export type ComposerCompletionInput = ComposerContextFields & {
   fieldRef: RefObject<ComposerField | null>;
   /** Where the completion list attaches: docked in a capsule or floating over prose. */
   panelPlacement?: "above" | "below" | "popover";
+  /** Whether leading `/` in `draft` may activate top-level slash command completion (default `true`). */
+  allowSlashCommands?: boolean;
+  /** Optional textblock-aware override for suppressing passive launch continuation on already-landed summons. */
+  isSummonLanded?: (summon: Pick<CompletionSummon, "start" | "end"> | undefined) => boolean;
+};
+
+const DISABLED_SLASH_COMPLETION: SlashCompletionResult = {
+  active: null,
+  stage: "command",
+  stageLabel: "",
+  commands: [],
+  targets: [],
+  command: null,
 };
 
 export type ComposerCompletionApi = {
@@ -278,6 +292,8 @@ export function useComposerCompletion({
   instanceTargetScope = "channel",
   fieldRef,
   panelPlacement = "above",
+  allowSlashCommands = true,
+  isSummonLanded,
   onConfigureAppConnector,
   onEditHarnessProfile,
 }: ComposerCompletionInput): ComposerCompletionApi {
@@ -295,9 +311,11 @@ export function useComposerCompletion({
     expanded: emptyExpandedKinds,
   }));
   const [afterLaunchPick, setAfterLaunchPick] = useState<{ body: string; cursor: number } | null>(null);
+  const summonAlreadyLanded = (summon: Pick<CompletionSummon, "start" | "end"> | undefined): boolean =>
+    isSummonLanded ? isSummonLanded(summon) : isSummonAlreadyLanded(landedDraft, draft, summon);
   const rawBoundarySummon = cursor > 0 && SINGLE_HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
     ? summonAtCompletion(draft.slice(0, cursor), cursor) : undefined;
-  const boundarySummon = rawBoundarySummon && !isSummonAlreadyLanded(landedDraft, draft, rawBoundarySummon)
+  const boundarySummon = rawBoundarySummon && !summonAlreadyLanded(rawBoundarySummon)
     ? rawBoundarySummon : undefined;
   const afterPickMatches = afterLaunchPick?.body === draft && afterLaunchPick.cursor === cursor;
   const afterPickLanded = afterPickMatches && Boolean(rawBoundarySummon) && !boundarySummon;
@@ -307,9 +325,7 @@ export function useComposerCompletion({
   const rawFieldCompletion = findLaunchFieldCompletion(draft, cursor);
   const fieldCompletion = rawFieldCompletion && (
     rawFieldCompletion.query.includes(":")
-    || !isSummonAlreadyLanded(
-      landedDraft,
-      draft,
+    || !summonAlreadyLanded(
       summonAtCompletion(draft.slice(0, rawFieldCompletion.start), rawFieldCompletion.start),
     )
   )
@@ -488,8 +504,8 @@ export function useComposerCompletion({
      would also answer, and there the slash stage is the one that knows the
      answer has to be rewritten into `@instance /model`. */
   const slashCompletion = useMemo(
-    () => resolveSlashCompletion(draft, cursor, channel, localContext),
-    [channel, cursor, draft, localContext]
+    () => (allowSlashCommands ? resolveSlashCompletion(draft, cursor, channel, localContext) : DISABLED_SLASH_COMPLETION),
+    [allowSlashCommands, channel, cursor, draft, localContext]
   );
   const slashActive = Boolean(slashCompletion.active);
   const slashItems = useMemo(

@@ -31,6 +31,11 @@ import {
 } from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
+import {
+  activeTextblockSnapshot,
+  createTextblockCompletionField,
+  type ActiveTextblockSnapshot,
+} from "@/components/document/document-textblock-completion";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { remoteChangesKey } from "@/components/document/document-editor-plugins";
 import {
@@ -406,23 +411,6 @@ function matchingItems(query: string, canUploadMedia: boolean): InsertItem[] {
 
 const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
 
-function activeTextblockSnapshot(state: EditorState): {
-  readonly blockStart: number;
-  readonly text: string;
-  readonly start: number;
-  readonly end: number;
-} | null {
-  if (!state.selection.empty) return null;
-  const { $from } = state.selection;
-  if (!$from.parent.isTextblock || $from.parent.type.spec.code) return null;
-  if (state.storedMarks?.some((mark) => mark.type === pageSchema.marks.code)
-    || $from.marks().some((mark) => mark.type === pageSchema.marks.code)) return null;
-  const blockStart = $from.start();
-  const text = $from.parent.textBetween(0, $from.parent.content.size, undefined, "\uFFFC");
-  const start = $from.parentOffset;
-  return { blockStart, text, start, end: start };
-}
-
 export interface PageEditorProps {
   session: PageLiveSession;
   /** Who wrote what, revealed on hover in the left margin gutter. */
@@ -748,7 +736,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
 
   // Full `@` / launch-condition (`machine:` / `model:` / `effort:` / `repo:` / `workspace:`) & App completion
   // ported directly onto the active Yjs textblock of the Page editor.
-  const activeBlockRef = useRef<{ blockStart: number; text: string; start: number; end: number } | null>(null);
+  const activeBlockRef = useRef<ActiveTextblockSnapshot | null>(null);
   const [blockDraftText, setBlockDraftText] = useState("");
   const pageFieldRef = useRef<ComposerField | null>(null);
   const applyPageBlockDraft = useCallback((nextText: string, nextCursor?: number) => {
@@ -801,6 +789,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     enabled: Boolean(canEdit && pageComposerContext?.space),
     instanceTargetScope: "none",
     panelPlacement: "popover",
+    allowSlashCommands: false,
     onConfigureAppConnector: () => {
       const spaceId = pageComposerContext?.space?.id;
       if (spaceId) pageComposerContext?.onOpenAppsForSpace?.(spaceId);
@@ -1213,42 +1202,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     view.current = editor;
     lastAppliedEditableRef.current = editable.current;
     pendingEditableSyncRef.current = null;
-    const adapter: ComposerField = {
-      element: editor.dom,
-      get value() {
-        return activeBlockRef.current?.text ?? "";
-      },
-      set value(next: string) {
-        applyPageBlockDraft(next);
-      },
-      get selectionStart() {
-        return activeBlockRef.current?.start ?? 0;
-      },
-      get selectionEnd() {
-        return activeBlockRef.current?.end ?? 0;
-      },
-      get disabled() {
-        return !editable.current;
-      },
-      setSelectionRange(start: number, end: number) {
-        if (editor.isDestroyed) return;
-        const latest = activeTextblockSnapshot(editor.state);
-        if (!latest) return;
-        const maxOffset = latest.text.length;
-        const from = latest.blockStart + Math.max(0, Math.min(start, maxOffset));
-        const to = latest.blockStart + Math.max(0, Math.min(end, maxOffset));
-        editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)));
-        pageComposerCompletionRef.current.syncCursor(adapter);
-      },
-      focus(options?: FocusOptions) {
-        if (editor.isDestroyed) return;
-        editor.dom.focus(options);
-        editor.focus();
-      },
-      blur() {
-        if (!editor.isDestroyed) editor.dom.blur();
-      },
-    };
+    const adapter = createTextblockCompletionField({
+      view: editor,
+      isDisabled: () => !editable.current,
+      onValueSet: (next) => applyPageBlockDraft(next),
+      onSelectionSync: (field) => pageComposerCompletionRef.current.syncCursor(field),
+    });
     pageFieldRef.current = adapter;
     setDrawn({ view: editor, doc: editor.state.doc });
     showToolbar(readToolbar(editor, imeGuard.isBusy(editor)));

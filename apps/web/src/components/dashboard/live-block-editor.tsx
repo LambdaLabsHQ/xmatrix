@@ -65,9 +65,18 @@ import {
   type DomEnvelopeController,
   type OrphanedPendingInput,
 } from "./tcb-editor-input-bridge";
-import { planStaleSafeCompletionPatch } from "./tcb-editor-pure-reducers";
 import { buildProgramsMap, programChips, programsKey, type AnswerPageProgramCard } from "@/components/pages/page-program-chips";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
+import {
+  activeTextblockSnapshot,
+  createMarkdownBlockComposerField,
+  createTextblockCompletionField,
+  isTextblockSummonLanded,
+  planTextblockCompletionEdit,
+  resolveTextblockSelectionMarkdownSpan,
+  type ActiveTextblockSnapshot,
+  type TextblockCompletionApplyResult,
+} from "@/components/document/document-textblock-completion";
 import type { DocumentBlockFoldStore } from "@/components/document/block-fold-store";
 import {
   buildSharedFormattingBindings,
@@ -178,8 +187,6 @@ import {
   LIVE_BLOCK_KEEPALIVE_MS,
   markdownCursorOffsetsOf,
   minimalDocDiffTransaction,
-  minimalTextPatch,
-  narrowMarkdownPatchForProseMirror,
   planReferenceBindingRewrites,
   proseMirrorPosOfMarkdownOffset,
   reconcileCrdtAttachBody,
@@ -691,7 +698,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     });
   };
   const localCursorSyncRef = useRef<(() => void) | null>(null);
-  const fieldRef = useRef<ComposerField | null>(null);
+  const completionFieldRef = useRef<ComposerField | null>(null);
+  const activeCompletionBlockRef = useRef<ActiveTextblockSnapshot | null>(null);
   const imeGuardRef = useRef<DocumentImeGuard | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
@@ -712,6 +720,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   reportHumanCursorRef.current = reportHumanCursor;
 
   const [draftText, setDraftText] = useState(() => props.initialBody);
+  const [completionDraft, setCompletionDraft] = useState<{ readonly text: string; readonly allowSlash: boolean }>({ text: "", allowSlash: true });
   const [landedDraft, setLandedDraft] = useState<string>(() => (
     props.mode === "edit"
       ? editableMarkdownOf(buildInitialDoc(props.initialBaselineBody ?? props.initialBody))
@@ -1038,7 +1047,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       refreshImageViews();
     },
   };
-  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number, baseDraft?: string) => string | null>(() => null);
+  const applyExternalDraftRef = useRef<
+    (next: string, nextCursor?: number, base?: string, selected?: { readonly start: number; readonly end: number; readonly text: string }) => TextblockCompletionApplyResult | null
+  >(() => null);
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
   const completionEnabled = Boolean(props.completion?.enabled);
@@ -1150,18 +1161,34 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!hasMentionToken || !invocationScope) return "";
     return liveBlockInvocationSpanSignature(collectLiveBlockInvocationSegments(draftText, invocationScope));
   }, [hasMentionToken, draftText, invocationScope]);
+  const updateCompletionDraft = (text: string, allowSlash: boolean) => {
+    setCompletionDraft((prev) => (prev.text === text && prev.allowSlash === allowSlash ? prev : { text, allowSlash }));
+  };
   const completion = useComposerCompletion({
-    draft: draftText,
+    draft: completionDraft.text,
     landedDraft,
+    allowSlashCommands: completionDraft.allowSlash,
+    isSummonLanded: (summon) => {
+      const currentView = viewRef.current;
+      const snap = activeCompletionBlockRef.current;
+      return Boolean(currentView && !currentView.isDestroyed && snap)
+        && isTextblockSummonLanded(currentView!.state.doc, landedDraft, snap!.blockStart, completionDraft.text, summon);
+    },
     onDraftChange: (next, nextCursor) => {
-      const applied = applyExternalDraftRef.current(next, nextCursor, draftText) ?? draftText;
-      updatePicks(updateComposerInvocationDraft(picksRef.current, applied));
-      setDraftText(applied);
+      const applied = applyExternalDraftRef.current(next, nextCursor, completionDraft.text);
+      if (!applied) return;
+      updateCompletionDraft(applied.blockText, applied.allowSlash);
+      updatePicks(updateComposerInvocationDraft(picksRef.current, applied.fullMarkdown));
+      setDraftText(applied.fullMarkdown);
     },
     onInvocationSelect: (next, selected, label) => {
-      const applied = applyExternalDraftRef.current(next, undefined, draftText) ?? draftText;
-      updatePicks(selectComposerInvocation(picksRef.current, applied, selected, label));
-      setDraftText(applied);
+      const applied = applyExternalDraftRef.current(next, undefined, completionDraft.text, selected);
+      if (!applied) return;
+      updateCompletionDraft(applied.blockText, applied.allowSlash);
+      updatePicks(applied.selectedMdSpan
+        ? selectComposerInvocation(picksRef.current, applied.fullMarkdown, { ...selected, ...applied.selectedMdSpan }, label)
+        : updateComposerInvocationDraft(picksRef.current, applied.fullMarkdown));
+      setDraftText(applied.fullMarkdown);
     },
     channel: liveChannel,
     space: props.completion?.space ?? null,
@@ -1176,7 +1203,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (spaceId) props.completion?.onOpenAppsForSpace?.(spaceId);
     },
     onEditHarnessProfile: props.completion?.onEditHarnessProfile,
-    fieldRef,
+    fieldRef: completionFieldRef,
   });
   const completionRef = useRef(completion);
   completionRef.current = completion;
@@ -2549,6 +2576,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       uploadHandle.current = liveUploadHandle;
     }
 
+    const syncCompletionBlock = (targetView: EditorView) => {
+      const snap = activeTextblockSnapshot(targetView.state);
+      activeCompletionBlockRef.current = snap;
+      if (!snap) { if (completionRef.current.cursor !== -1) completionRef.current.setCursor(-1); return; }
+      updateCompletionDraft(snap.text, snap.isFirstTopLevelBlock);
+      if (completionFieldRef.current) completionRef.current.syncCursor(completionFieldRef.current);
+    };
+
     const updateMentionMenu = (targetView: EditorView = view) => {
       const { selection, doc } = targetView.state;
       if (propsRef.current.completion?.enabled) {
@@ -2556,6 +2591,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         // letters never flash the `@` dropdown; `compositionend` syncs once settled.
         if (isImeBusy(targetView)) return;
         if (!selection.empty || isLiveBlockCodeSelection(targetView.state)) {
+          activeCompletionBlockRef.current = null;
           if (completionRef.current.cursor !== -1) completionRef.current.setCursor(-1);
           return;
         }
@@ -2564,10 +2600,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           && !completionRef.current.isCompletionOpen
           && !textblockMayActivateCompletion(targetView.state)
         ) {
+          activeCompletionBlockRef.current = null;
           if (completionRef.current.cursor !== -1) completionRef.current.setCursor(-1);
           return;
         }
-        if (fieldRef.current) completionRef.current.syncCursor(fieldRef.current);
+        syncCompletionBlock(targetView);
         if (anyCompletionPopoverOpenRef.current) syncCaretRectRef.current();
         return;
       }
@@ -3796,89 +3833,46 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     setEditorView(view);
     const unregisterLiveView = registerLiveBlockEditorView(view.dom, view);
 
-    const fieldAdapter: ComposerField = {
-      element: view.dom,
-      get value() {
-        return view.isDestroyed ? "" : editableMarkdownOf(view.state.doc);
-      },
-      set value(_next: string) {
-        // Unidirectional TCB boundary: whole-body string assignment via `ComposerField.value = ...`
-        // is fail-closed and never dispatches an unverified ProseMirror overwrite.
-      },
-      get selectionStart() {
-        if (view.isDestroyed) return 0;
-        const { from, to, head } = view.state.selection;
-        return markdownCursorOffsetsOf(view.state.doc, from, to, head).selectionStart;
-      },
-      get selectionEnd() {
-        if (view.isDestroyed) return 0;
-        const { from, to, head } = view.state.selection;
-        return markdownCursorOffsetsOf(view.state.doc, from, to, head).selectionEnd;
-      },
-      get disabled() {
-        return false;
-      },
-      setSelectionRange(start: number, end: number) {
-        if (view.isDestroyed) return;
-        const md = editableMarkdownOf(view.state.doc);
-        const pmStart = proseMirrorPosOfMarkdownOffset(view.state.doc, start, md);
-        const pmEnd = start === end ? pmStart : proseMirrorPosOfMarkdownOffset(view.state.doc, end, md);
-        const tr = view.state.tr.setSelection(TextSelection.create(view.state.doc, pmStart, pmEnd));
-        view.dispatch(tr);
-        if (propsRef.current.completion?.enabled) {
-          completionRef.current.syncCursor(fieldAdapter);
-        }
-      },
-      focusEndWithoutCompletion() {
-        if (view.isDestroyed) return;
-        const end = Selection.atEnd(view.state.doc);
-        if (!view.state.selection.eq(end)) {
-          const tr = view.state.tr.setSelection(end).setMeta("liveBlockSync", true);
-          view.dispatch(tr);
-        }
+    (view.dom as HTMLElement & { composerField?: ComposerField }).composerField = createMarkdownBlockComposerField({
+      view,
+      onSelectionSync: () => { if (propsRef.current.completion?.enabled) syncCompletionBlock(view); },
+      onFocusEndWithoutCompletion: () => {
         if (propsRef.current.completion?.enabled) {
           completionRef.current.dismissCompletion();
           completionRef.current.setCursor(-1);
         }
         setMentionQuery(null);
-        view.dom.focus();
-        if (!view.hasFocus()) view.focus();
       },
-      focus(options?: FocusOptions) {
-        if (view.isDestroyed) return;
-        view.dom.focus(options);
-        if (!view.hasFocus()) view.focus();
-      },
-      blur() {
-        if (!view.isDestroyed) view.dom.blur();
-      },
-    };
-    fieldRef.current = fieldAdapter;
-    (view.dom as HTMLElement & { composerField?: ComposerField }).composerField = fieldAdapter;
+    });
+    completionFieldRef.current = createTextblockCompletionField({
+      view,
+      isDisabled: () => false,
+      onSelectionSync: () => { if (propsRef.current.completion?.enabled) syncCompletionBlock(view); },
+    });
 
-    applyExternalDraftRef.current = (next: string, nextCursor?: number, baseDraft?: string): string | null => {
+    applyExternalDraftRef.current = (nextBlockText, nextCursor, baseBlockText, selectedSpan) => {
       if (view.isDestroyed) return null;
-      const cur = editableMarkdownOf(view.state.doc);
-      if (cur === next) return cur;
-      const planned = baseDraft !== undefined
-        ? planStaleSafeCompletionPatch(cur, baseDraft, next)
-        : { ...minimalTextPatch(cur, next), allowed: true as const };
-      if (!planned.allowed) {
-        return cur;
+      const snap = activeTextblockSnapshot(view.state);
+      if (!snap) return null;
+      const planned = planTextblockCompletionEdit({ snap, nextBlockText, nextCursor, baseBlockText, selectedSpan });
+      if (planned.kind !== "apply") {
+        return { blockText: snap.text, fullMarkdown: editableMarkdownOf(view.state.doc), allowSlash: snap.isFirstTopLevelBlock };
       }
-      const patch = narrowMarkdownPatchForProseMirror(cur, planned);
-      const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, cur);
-      const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, cur);
-      const tr = sealKernelTransaction(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
-      if (nextCursor !== undefined && (baseDraft === undefined || cur === baseDraft)) {
-        const cursorDelta = nextCursor - (patch.start + patch.insert.length);
-        const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
-        tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+      const tr = sealKernelTransaction(view.state.tr.insertText(planned.insert, planned.pmFrom, planned.pmTo));
+      if (planned.targetCaretPos !== null) {
+        const clamped = Math.max(0, Math.min(planned.targetCaretPos, tr.doc.content.size));
+        tr.setSelection(TextSelection.near(tr.doc.resolve(clamped)));
       }
       tr.setMeta("liveBlockExternal", true);
       view.dispatch(tr);
       view.focus();
-      return editableMarkdownOf(view.state.doc);
+      const updatedSnap = activeTextblockSnapshot(view.state);
+      activeCompletionBlockRef.current = updatedSnap;
+      const fullMarkdown = editableMarkdownOf(view.state.doc);
+      const selectedMdSpan = selectedSpan && planned.selectedLocalSpan
+        ? resolveTextblockSelectionMarkdownSpan(view.state.doc, fullMarkdown, snap.blockStart, planned.selectedLocalSpan, selectedSpan.text)
+        : undefined;
+      return { blockText: updatedSnap?.text ?? nextBlockText, fullMarkdown, allowSlash: updatedSnap?.isFirstTopLevelBlock ?? snap.isFirstTopLevelBlock, selectedMdSpan };
     };
 
     applyMentionRef.current = (candidate: InlineMentionCandidate) => {
@@ -4061,8 +4055,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // Opening an existing block in edit mode (including post-pause promotion
       // from insert -> edit) must never spontaneously pop open `@` completion.
       if (propsRef.current.mode === "insert") {
-        completionRef.current.syncCursor(fieldAdapter);
+        syncCompletionBlock(view);
       } else {
+        activeCompletionBlockRef.current = null;
         completionRef.current.setCursor(-1);
       }
     }
@@ -4436,7 +4431,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (uploadHandle?.current === liveUploadHandle) {
         uploadHandle.current = null;
       }
-      fieldRef.current = null;
+      completionFieldRef.current = null;
+      activeCompletionBlockRef.current = null;
       viewRef.current = null;
       setEditorView(null);
       unregisterLiveView();
