@@ -20,7 +20,9 @@ pub async fn connect(
 ) -> Result<ClientWebSocket> {
     let url = request.uri().to_string();
     let Some((host, port)) = target(&url) else {
-        return tokio_tungstenite::connect_async(request)
+        // An activity frame can immediately precede the first words. Keep
+        // plain relays on the same low-latency policy as secure ones.
+        return tokio_tungstenite::connect_async_with_config(request, None, true)
             .await
             .map(|value| value.0)
             .map_err(|error| http::websocket_connect_error("WebSocket handshake failed", error));
@@ -62,6 +64,8 @@ pub async fn connect(
     } else {
         connect_tcp_happy_eyeballs(&host, port).await?
     };
+    // Apply to the selected TCP socket for both direct and CONNECT routes.
+    let _ = stream.set_nodelay(true);
     tokio_tungstenite::client_async_tls(request, stream)
         .await
         .map(|value| value.0)
@@ -308,10 +312,7 @@ async fn connect_one(addr: SocketAddr) -> std::result::Result<tokio::net::TcpStr
     )
     .await
     {
-        Ok(Ok(stream)) => {
-            let _ = stream.set_nodelay(true);
-            Ok(stream)
-        }
+        Ok(Ok(stream)) => Ok(stream),
         Ok(Err(error)) => Err(error.to_string()),
         Err(_) => Err(format!("connect to {addr} timed out")),
     }
@@ -375,6 +376,21 @@ fn proxy_for(host: &str, proxy: Option<String>, no_proxy: Option<String>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_socket_sends_small_frames_without_waiting_for_an_ack() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        });
+        let client = connect(url.into_client_request().unwrap()).await.unwrap();
+        let _peer = server.await.unwrap();
+        assert!(client.get_ref().get_ref().nodelay().unwrap());
+    }
 
     #[test]
     fn parses_secure_websocket_target() {

@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: keep small CLI relay frames moving on proxied and local connections
+
+The CLI now requests TCP_NODELAY on HTTP CONNECT tunnels and plain WebSocket relay connections, matching direct secure relays. A short first reply can follow a cursor or activity update without waiting for that packet's acknowledgement. The existing pacing for later text, wire format and retry policy stay unchanged. Recovery is a CI-validated CLI beta reverting this change.
+
 ## Unreleased: keep visible Flow replies out of offscreen activity
 
 Web checks recent activity against the viewport after the virtual list mounts new rows. This avoids creating and measuring an unnecessary jump button while the first words appear. Updates outside the viewport keep their jump target, and resizing the list or changing channels clears stale indicators. Recovery is a CI-validated Web beta reverting this change.
