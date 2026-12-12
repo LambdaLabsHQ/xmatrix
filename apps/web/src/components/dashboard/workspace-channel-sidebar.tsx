@@ -84,11 +84,15 @@ import {
   channelHasUnreadMention,
   channelUnreadCount,
   rowUnreadCount,
-  channelUnreadMentionJumpId,
   rankCatalogChannels,
 } from "./workspace-shell-helpers-extra";
 
-import { ChannelRowPreview } from "./channel-row-preview";
+import {
+  ChannelRowPreview,
+  channelWaitsOnReader,
+  resolveChannelRowJumpTarget,
+  rowPreviewChannel,
+} from "./channel-row-preview";
 import { useChannelAsTimelineShows } from "./presented-channel-tail";
 import { MentionMark } from "./mention-mark";
 import { CONVERSATION_QUERY, INTAKE_QUERY, type SpaceChannelCatalog } from "./use-channel-catalog-paging";
@@ -100,6 +104,7 @@ import {
   SPLIT_TOOL_VIEWS,
   viewLabels,
   type AppView,
+  type ChannelNavigationOptions,
 } from "./workspace-shell-navigation";
 
 import {
@@ -244,7 +249,7 @@ export type ChannelSidebarProps = {
   onMarkDone: (channelId: string) => void;
   onCopyChannelLink: (channel: ChannelSnapshot) => Promise<void>;
   onSelectSpace: (spaceId: string) => void;
-  onSelect: (channelId: string, messageId?: string) => void;
+  onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
   catalogPaging: SpaceChannelCatalog;
   /** Durable catalog rows, painted until this Space's live answer arrives. */
   fallbackChannels?: readonly ChannelSnapshot[];
@@ -452,9 +457,14 @@ export const ChannelSidebar = memo(function ChannelSidebar({
      re-renders the rows it concerns instead of the whole list. */
   const selectConversationRow = useStableCallback((channel: ChannelSnapshot) => {
     const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-    onSelect(channel.id, channelUnreadMentionJumpId(channel, events, mentionClearedAt, unreadCount));
+    invokeChannelRowSelect(channel, {
+      onSelect,
+      hasUnreadMention: channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount),
+    });
   });
-  const selectIntakeRow = useStableCallback((channel: ChannelSnapshot) => onSelect(channel.id));
+  const selectIntakeRow = useStableCallback((channel: ChannelSnapshot) => {
+    invokeChannelRowSelect(channel, { onSelect, hasUnreadMention: false });
+  });
   const togglePinnedRow = useStableCallback((channel: ChannelSnapshot) => onTogglePinned(channel.id));
   const markDoneRow = useStableCallback((channel: ChannelSnapshot) => onMarkDone(channel.id));
   const channelEventsRef = useRef<ReadonlyMap<string, readonly ObservabilityEvent[]>>(new Map());
@@ -1065,20 +1075,23 @@ export function SidebarSpaceHeader({
 export { SpaceAvatar, spaceAvatarStyle, spaceDisambiguatorId } from "./workspace-shell-chrome";
 import { SpaceAvatar, spaceDisambiguatorId } from "./workspace-shell-chrome";
 
-/** The conversation holds a mention, reply or broadcast its reader has not dealt with. */
-export function channelWaitsOnReader(channel: ChannelSnapshot): boolean {
-  return (channel.attention?.unreadAttentionCount ?? 0) > 0;
+function invokeChannelRowSelect(
+  channel: ChannelSnapshot,
+  params: {
+    readonly onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
+    readonly hasUnreadMention: boolean;
+  },
+): void {
+  const target = resolveChannelRowJumpTarget({ channel, hasUnreadMention: params.hasUnreadMention });
+  params.onSelect(
+    channel.id,
+    target?.messageId,
+    target ? { sequence: target.sequence, includeUrlHash: target.includeUrlHash } : undefined,
+  );
 }
 
-/**
- * A conversation that waits on the reader previews the message that waits,
- * who is waiting and on what, rather than whatever was said last.
- */
-function rowPreviewChannel(channel: ChannelSnapshot): ChannelSnapshot {
-  const waiting = channel.attention?.lastMessage;
-  return channelWaitsOnReader(channel) && waiting && waiting.messageId === channel.attention?.lastMessageId
-    ? { ...channel, lastMessage: waiting } : channel;
-}
+/** The conversation holds a mention, reply or broadcast its reader has not dealt with. */
+export { channelWaitsOnReader };
 
 /**
  * A conversation list's sections: the conversations waiting on the reader
@@ -1834,7 +1847,7 @@ export function MobileChannelChatList({
   /** The reader is done with what waits on them in this conversation. */
   onMarkDone: (channelId: string) => void;
   onCopyChannelLink: (channel: ChannelSnapshot) => Promise<void>;
-  onSelect: (channelId: string, messageId?: string) => void;
+  onSelect: (channelId: string, messageId?: string, options?: ChannelNavigationOptions) => void;
 }) {
   const [actionChannelId, setActionChannelId] = useState<string | null>(null);
   const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
@@ -1860,7 +1873,10 @@ export function MobileChannelChatList({
   const closeChannelActions = useCallback(() => setActionChannelId(null), []);
   const openConversation = useStableCallback((channel: ChannelSnapshot) => {
     const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-    onSelect(channel.id, channelUnreadMentionJumpId(channel, events, mentionClearedAt, unreadCount));
+    invokeChannelRowSelect(channel, {
+      onSelect,
+      hasUnreadMention: channelHasUnreadMention(channel, events, mentionClearedAt, unreadCount),
+    });
   });
   const openConversationActions = useCallback((channel: ChannelSnapshot) => setActionChannelId(channel.id), []);
   const channelEventsRef = useRef<ReadonlyMap<string, readonly ObservabilityEvent[]>>(new Map());

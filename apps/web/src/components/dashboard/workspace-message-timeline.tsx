@@ -237,6 +237,7 @@ export type TimelineJumpOptions = {
 };
 export type TimelineJumpHandle = {
   scrollToMessage: (messageId: string, options?: TimelineJumpOptions) => TimelineJumpOutcome;
+  isTailRow?: (messageId: string) => boolean;
 };
 
 interface TimelineVirtuosoContext {
@@ -337,6 +338,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenPage,
   onJumpToMessage,
   onMessageExposed,
+  openingJumpTarget,
   highlightMessageId,
   threadRootMessage,
   threadRootChannel,
@@ -401,6 +403,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     target?: TimelineJumpTarget,
   ) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
+  openingJumpTarget?: { readonly messageId: string; readonly source: "explicit" | "preview" };
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
   threadRootChannel?: ChannelSnapshot;
@@ -1001,6 +1004,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     liveInstanceById,
     stalledInstanceIds,
     filteredBlockAliases,
+    commentTargetsByBlockId,
     persistedWorkByInstance,
     agentCursorsByBlock,
     commentCursorsByThread,
@@ -1065,6 +1069,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       liveInstanceById,
       stalledInstanceIds,
       filteredBlockAliases: blockAliases,
+      commentTargetsByBlockId,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
       commentCursorsByThread: projection.commentCursorsByThread,
@@ -1120,13 +1125,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     return ids;
   }, [agentCursorsByBlock]);
+  const openingTargetRowIndex = useMemo(
+    () => (openingJumpTarget?.messageId
+      ? findTimelineJumpRowIndex(rows, openingJumpTarget.messageId, filteredBlockAliases)
+      : -1),
+    [filteredBlockAliases, openingJumpTarget?.messageId, rows],
+  );
   const openingAnchor = useMemo(
     () => resolveDocumentOpeningAnchor({
       rows,
       openRedexes,
       activeCursorBlockIds,
+      targetRowIndex: openingTargetRowIndex >= 0 ? openingTargetRowIndex : null,
+      targetSource: openingJumpTarget?.source,
     }),
-    [rows, openRedexes, activeCursorBlockIds],
+    [rows, openRedexes, activeCursorBlockIds, openingTargetRowIndex, openingJumpTarget?.source],
   );
   const redexJumpCursorRef = useRef(0);
   const jumpToNextOpenRedex = useCallback(() => {
@@ -1589,7 +1602,31 @@ export const MessageTimeline = memo(function MessageTimeline({
     const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index < 0) return "unavailable";
     const matchedRow = rows[index]!;
-    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target);
+    const commentThreadId = commentTargetsByBlockId.get(messageId)?.threadId;
+    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target, commentThreadId);
+    let expandingGroup = false;
+    if (matchedRow.autoFold?.collapsed && !expandedAutoFoldIds.has(matchedRow.autoFold.id)) {
+      expandAutoFoldGroup(matchedRow.autoFold.id);
+      expandingGroup = true;
+    }
+    if (matchedRow.connectorCalls?.length && !expandedAutoFoldIds.has(matchedRow.id)) {
+      expandAutoFoldGroup(matchedRow.id);
+      expandingGroup = true;
+    }
+    if (matchedRow.ownedConnectorGroups?.length) {
+      for (const group of matchedRow.ownedConnectorGroups) {
+        const calls = group.connectorCalls ?? [group];
+        if (
+          !expandedAutoFoldIds.has(group.id)
+          && calls.some((call) =>
+            call.messageId === messageId
+            || call.connectorResults?.some((receipt) => receipt.messageId === messageId))
+        ) {
+          expandAutoFoldGroup(group.id);
+          expandingGroup = true;
+        }
+      }
+    }
     const jumpKey = timelineJumpKey(options?.requestId, messageId, target);
     if (jumpStartRef.current?.key !== jumpKey) {
       jumpScrollTargetRef.current = null;
@@ -1597,34 +1634,27 @@ export const MessageTimeline = memo(function MessageTimeline({
       jumpStartRef.current = {
         key: jumpKey,
         wasInView:
-          !isHeadingJump
+          !expandingGroup
+          && !isHeadingJump
           && (target.kind !== "cursor" || initial.hasCursorEl)
+          && (!commentThreadId || Boolean(initial.hasCommentEl))
           && timelineRowIsInFullView(initial.focusEl, container),
       };
-    }
-    if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
-    if (matchedRow.connectorCalls?.length) expandAutoFoldGroup(matchedRow.id);
-    if (matchedRow.ownedConnectorGroups?.length) {
-      for (const group of matchedRow.ownedConnectorGroups) {
-        const calls = group.connectorCalls ?? [group];
-        if (calls.some((call) =>
-          call.messageId === messageId
-          || call.connectorResults?.some((receipt) => receipt.messageId === messageId))) {
-          expandAutoFoldGroup(group.id);
-        }
-      }
     }
     cancelAutoFillPin();
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
     if (opening) {
       const current = resolveTarget();
-      if (!isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
+      if (!expandingGroup && !isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
         jumpStartRef.current = null;
         return "landed";
       }
       jumpAwaitsOpeningRef.current = true;
       return "opening";
+    }
+    if (expandingGroup) {
+      return "settling";
     }
     const holdLanded = (rowEl: HTMLElement | null) => {
       jumpScrollTargetRef.current = null;
@@ -1650,10 +1680,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     return "settling";
   });
 
+  const isTailRow = useStableCallback((messageId: string): boolean => {
+    if (rows.length === 0) return false;
+    const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
+    if (index !== rows.length - 1) return false;
+    if (commentTargetsByBlockId.has(messageId)) return false;
+    const tail = rows[index]!;
+    if (tail.autoFold?.collapsed || tail.connectorCalls?.length) return false;
+    return true;
+  });
+
   useLayoutEffect(() => {
-    timelineJumpRef.current = { scrollToMessage };
+    timelineJumpRef.current = { scrollToMessage, isTailRow };
     return () => { timelineJumpRef.current = null; };
-  }, [scrollToMessage, timelineJumpRef]);
+  }, [isTailRow, scrollToMessage, timelineJumpRef]);
 
   const olderPrefetchThresholdPx = Math.max(
     2_400,
@@ -2472,7 +2512,18 @@ export const MessageTimeline = memo(function MessageTimeline({
         && (message.messageId === highlightMessageId
           || message.connectorResults?.some((r) => r.messageId === highlightMessageId)
           || message.problem && message.folded?.some((n) => n.messageId === highlightMessageId)
-          || message.foldedStalledNotices?.some((n) => n.messageId === highlightMessageId)),
+          || message.foldedStalledNotices?.some((n) => n.messageId === highlightMessageId)
+          || message.ownedNornCards?.some((card) => card.messageId === highlightMessageId)
+          || message.ownedGitHubSlips?.some((slip) => (
+            slip.kind === "workflow_run"
+              ? slip.item.messageId === highlightMessageId
+              : slip.items.some((item) => item.messageId === highlightMessageId)
+          ))
+          || message.attachedWorkTraces?.some((trace) => trace.messageId === highlightMessageId)
+          || message.attachedConnectorTraces?.some((trace) =>
+            trace.messageId === highlightMessageId
+            || trace.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId))
+          || Boolean(message.messageId && filteredBlockAliases.get(highlightMessageId) === message.messageId)),
     );
     const hasInsetLine = isWriteTarget;
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
