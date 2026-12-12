@@ -308,6 +308,7 @@ export class AgentInstanceRuntimeTransport {
     /** Whether this cell may hold a socket of the owner an Instance authenticated under. */
     private readonly admit?: RuntimeSocketAdmit,
     private readonly liveOutput?: AgentInstanceLiveOutputHandler,
+    private readonly keepAlive?: (task: Promise<unknown>) => void,
   ) {
     this.backend = backend;
 
@@ -1043,13 +1044,16 @@ export class AgentInstanceRuntimeTransport {
       // Authority + Human presence path a clean websocket close would have taken.
       // Drop the live fanout entry before presence overlay so a lingering
       // socket cannot put this Instance back on the work dock.
-      void Promise.resolve(
+      const cleanup = Promise.resolve(
         this.backend.disconnected?.(session, { code: 1000, reason, wasClean: true }),
-      ).then(() => {
-        if (!agentInstanceHasLiveReplacement(this.liveSessions(), session.run.instanceId)) {
-          return this.onPresenceChange?.({ reason: "disconnect", session });
-        }
-      });
+      )
+        .then(() => {
+          if (!agentInstanceHasLiveReplacement(this.liveSessions(), session.run.instanceId)) {
+            return this.onPresenceChange?.({ reason: "disconnect", session });
+          }
+        })
+        .catch(() => undefined);
+      this.keepAlive?.(cleanup);
     }
     return found;
   }

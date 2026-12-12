@@ -2805,6 +2805,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         };
       }
       const appliedEntry = payload.applied?.[0];
+      if (
+        (action.kind === "stop" || action.kind === "stop_all") &&
+        (payload.applied.length === 0 || payload.applied.some((entry) => entry.status === "skipped"))
+      ) {
+        // Authority reports the target Instance is already offline; reconcile
+        // exact held records immediately so stale resident rows clear on click.
+        void s.reconcileInstances?.(channelId);
+      }
       return {
         ok: true,
         ...(appliedEntry?.detail ? { agentName: appliedEntry.detail } : {}),

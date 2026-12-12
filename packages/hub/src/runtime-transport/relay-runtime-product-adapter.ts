@@ -401,6 +401,7 @@ export function createRelayRuntimeProductAdapter(
       wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),
       clearAgent: (instanceId, channelId) => liveOutput.clearAgent(instanceId, channelId),
     },
+    context.waitUntil ? (task) => context.waitUntil!(task) : undefined,
   );
   machineDaemon = new MachineDaemonRuntimeTransport(
     factory.machineDaemon(instanceId => {

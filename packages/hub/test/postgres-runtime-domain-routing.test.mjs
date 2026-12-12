@@ -39,12 +39,15 @@ function runtimeDatabase(queries) {
             channel_id: "channel-1", space_id: "space-1", mode: "open",
             metadata_json: {}, version: 1,
           }];
-          if (query.name === "runtime_kill_targets_v7") return [{
+          if (query.name === "runtime_kill_targets_v8") return [{
             instance_id: "instance-1", run_id: "run-1", channel_instance_id: 1,
             owner_user_id: "user-1",
             machine_owner_user_id: "user-1", agent_name: "codex",
             metadata_json: { machineId: "machine-1", hostId: "host-1",
               executionKey: "execution-1" },
+          }];
+          if (query.name === "runtime_resting_stop_v3") return [{
+            instance_id: "instance-1", channel_instance_id: 1, agent_name: "codex",
           }];
           if (query.name === "runtime_reborn_target_v5" || query.name === "runtime_reborn_target_by_id_v1") return [{
             instance_id: "instance-1", instance_status: "online", channel_instance_id: 1,
@@ -94,13 +97,29 @@ test("Channel Agent control targets are registered Runs' Instances", async () =>
     agentName: "codex", harness: "codex", ownerUserId: "user-1",
     workspace: { machineId: "machine-1", canonicalCwd: "/srv/repo" }, metadata: {},
   });
-  const killTargetsQuery = queries.find((query) => query.name === "runtime_kill_targets_v7");
+  const killTargetsQuery = queries.find((query) => query.name === "runtime_kill_targets_v8");
   assert.match(killTargetsQuery?.text ?? "", /target\.run_status IN \('starting','running','stopping'\)/u);
   // A Run a `/kill all` append fenced stays a target until its host confirms.
   assert.match(killTargetsQuery?.text ?? "", /OR target\.metadata_json \? 'stopRequest'/u);
-  // A target is a registered Run's Instance.
+  // A target is a registered Run's Instance, and remains stoppable even if its Space registration row was removed.
   assert.match(killTargetsQuery?.text ?? "", /JOIN data\.run_agent_registrations b/u);
+  assert.match(killTargetsQuery?.text ?? "", /LEFT JOIN data\.space_agent_registrations sr/u);
   assert.doesNotMatch(killTargetsQuery?.text ?? "", /agent_profile/u);
+
+  const stoppedResting = await runtime(queries).stopRestingInstances({
+    requestId: "rest-stop-by-id",
+    channelId: "channel-1",
+    actorUserId: "user-1",
+    mention: "renamed:1",
+    instanceId: "instance-1",
+  });
+  assert.deepEqual(stoppedResting, {
+    stopped: [{ instanceId: "instance-1", mentionTarget: "codex:1" }],
+  });
+  const restingStopQuery = queries.find((query) => query.name === "runtime_resting_stop_v3");
+  assert.match(restingStopQuery?.text ?? "", /LEFT JOIN data\.space_agent_registrations sr/u);
+  assert.match(restingStopQuery?.text ?? "", /\$8::text IS NOT NULL AND i\.instance_id=\$8/u);
+  assert.equal(restingStopQuery?.values?.[7], "instance-1");
   // An Instance is found only through its registration.
   const rebornTargetQuery = queries.find((query) => query.name === "runtime_reborn_target_v5");
   assert.match(rebornTargetQuery?.text ?? "", /JOIN data\.run_agent_registrations b/u);

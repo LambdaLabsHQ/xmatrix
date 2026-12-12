@@ -1759,14 +1759,15 @@ export class PostgresRuntimeRepository {
     return this.spaces.transaction(requestId, "runtime.kill-targets", placement, async (tx) => {
       await runtimeChannelCapability(tx, channelId, actorUserId, "runtime_terminalize");
       // A registered Run is identified by its Space registration and its Instance.
-      const rows = await tx.query<QueryResultRow>({ name: "runtime_kill_targets_v7", text: `SELECT * FROM (
+      const rows = await tx.query<QueryResultRow>({ name: "runtime_kill_targets_v8", text: `SELECT * FROM (
           SELECT i.instance_id,i.run_id,i.channel_instance_id,r.owner_user_id,
-            r.metadata_json,b.owner_user_id AS machine_owner_user_id,sr.display_name AS agent_name,
+            r.metadata_json,b.owner_user_id AS machine_owner_user_id,
+            COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name,
             r.status AS run_status,i.status AS instance_status
           FROM data.instances i
           JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
           JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
-          JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
+          LEFT JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
             AND sr.machine_id=b.machine_id AND sr.harness=b.harness
           WHERE i.channel_id=$1) target
         WHERE (($6::text IS NOT NULL AND target.instance_id=$6 AND target.run_id=$7::text)
@@ -1816,11 +1817,12 @@ export class PostgresRuntimeRepository {
    * caller stops through the daemon instead.
    */
   async stopRestingInstances(input: { requestId: string; channelId: string; actorUserId: string;
-    mention?: string; exclude?: readonly string[]; handoffSource?: { instanceId: string; runId: string } }) {
+    mention?: string; instanceId?: string; exclude?: readonly string[]; handoffSource?: { instanceId: string; runId: string } }) {
     const requestId = text(input.requestId, "requestId", 200);
     const channelId = text(input.channelId, "channelId", 300);
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
     const mention = input.mention === undefined ? null : text(input.mention, "mention", 300).toLowerCase();
+    const instanceId = input.instanceId === undefined ? null : text(input.instanceId, "instanceId", 300);
     const exclude = [...new Set(input.exclude ?? [])].map((value) => text(value, "exclude", 300));
     const handoffInstanceId = input.handoffSource ? text(input.handoffSource.instanceId, "instanceId", 300) : null;
     const handoffRunId = input.handoffSource ? text(input.handoffSource.runId, "runId", 300) : null;
@@ -1844,22 +1846,26 @@ export class PostgresRuntimeRepository {
             AND state IN ('waiting','prepared') LIMIT 1`, values: [handoffInstanceId, channelId], maxRows: 1 });
         if (pending.length) throw new RuntimeControlError("reborn_pending", 409, "Handoff source is already continuing");
       }
-      const rows = await tx.query<QueryResultRow>({ name: "runtime_resting_stop_v2", text: `WITH target AS (
-          SELECT i.instance_id,i.channel_instance_id,sr.display_name AS agent_name
+      const rows = await tx.query<QueryResultRow>({ name: "runtime_resting_stop_v3", text: `WITH target AS (
+          SELECT i.instance_id,i.channel_instance_id,
+            COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name
           FROM data.instances i
           JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
           JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
-          JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
+          LEFT JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
             AND sr.machine_id=b.machine_id AND sr.harness=b.harness
           WHERE i.channel_id=$1 AND i.status='offline' AND i.rest_state IN ('sleeping','interrupted','wake_failed')
             AND NOT (i.instance_id=ANY($4::text[]))
-            AND ($3::text IS NULL OR lower(sr.display_name||':'||i.channel_instance_id::text)=$3)
+            AND (
+              ($8::text IS NOT NULL AND i.instance_id=$8)
+              OR ($8::text IS NULL AND ($3::text IS NULL OR lower(COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent')||':'||i.channel_instance_id::text)=$3))
+            )
             AND ($6::text IS NULL OR (i.instance_id=$6 AND i.run_id=$7::text))
           ORDER BY i.channel_instance_id,i.instance_id LIMIT 1000 FOR UPDATE OF i)
         UPDATE data.instances i SET rest_state='stopped',version=i.version+1,updated_at=GREATEST(i.updated_at,$5)
         FROM target WHERE i.instance_id=target.instance_id
         RETURNING i.instance_id,target.channel_instance_id,target.agent_name`,
-      values: [channelId, placement.spaceId, mention, exclude, new Date().toISOString(), handoffInstanceId, handoffRunId], maxRows: 1_000 });
+      values: [channelId, placement.spaceId, mention, exclude, new Date().toISOString(), handoffInstanceId, handoffRunId, instanceId], maxRows: 1_000 });
       return { stopped: rows.map((row) => ({ instanceId: String(row.instance_id),
         mentionTarget: `${String(row.agent_name)}:${Number(row.channel_instance_id)}` })) };
     });

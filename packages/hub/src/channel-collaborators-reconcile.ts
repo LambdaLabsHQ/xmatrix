@@ -25,6 +25,7 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { publishChannelPresenceChanged } from "./channel-live-judgment";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
@@ -985,7 +986,11 @@ export function createChannelCollaboratorReconcilePort(input: {
           };
         }
         if (intervention.stopResting) {
-          const stopped = await intervention.stopResting(channelId, { mention: target, exclude: [] });
+          const stopped = await intervention.stopResting(channelId, {
+            mention: target,
+            ...(instanceId ? { instanceId } : {}),
+            exclude: [],
+          });
           if (stopped.length > 0) {
             await wakeAgentLaunchCoordinator(env, channelId, ["norn"]).catch(() => null);
             return {
@@ -996,10 +1001,21 @@ export function createChannelCollaboratorReconcilePort(input: {
             };
           }
         }
+        // The Instance is already terminal/offline in Authority, yet the caller
+        // still attempted to stop it (typically because a client holds a stale
+        // resident record). Re-push its authoritative terminal record now so
+        // every connected viewer retires the ghost immediately.
+        const reconcileInstanceId = instanceId?.trim() || (ordinal !== undefined ? `${channelId}:${ordinal}` : undefined);
+        await publishChannelPresenceChanged(
+          env,
+          channelId,
+          reconcileInstanceId ? [reconcileInstanceId] : [],
+        ).catch(() => null);
         return {
           kind: "stop",
           target,
           status: "skipped",
+          ...(reconcileInstanceId ? { instanceId: reconcileInstanceId } : {}),
           detail: `@${target} is already offline`,
         };
       } catch (error) {
