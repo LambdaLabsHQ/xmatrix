@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   configuredHubConnectSources,
+  configuredHubImageSources,
   configuredHubOrigin,
 } from "./next-config-environment.mjs";
 
@@ -29,6 +30,12 @@ test("CSP includes both AUTH_BASE_URL and HUB_URL when browser auth uses a dedic
     NEXT_PUBLIC_XMATRIX_HUB_URL: "https://xmatrix-hub.xmatrix.sh",
   };
   const primary = configuredHubOrigin(env);
+  assert.deepEqual(configuredHubImageSources(env), [
+    "https://auth.xmatrix.page",
+    "https://xmatrix-hub.xmatrix.sh/api/avatars/",
+  ]);
+  assert.deepEqual(configuredHubImageSources({ NEXT_PUBLIC_AUTH_BASE_URL: "https://auth.test" }), ["https://auth.test"]);
+  assert.throws(() => configuredHubImageSources({ ...env, NEXT_PUBLIC_XMATRIX_HUB_URL: "https://hub.test/path" }));
   assert.deepEqual(configuredHubConnectSources(primary, env), [
     "https://auth.xmatrix.page",
     "wss://auth.xmatrix.page",
