@@ -1,15 +1,12 @@
 const assert = require("node:assert/strict");
-const path = require("node:path");
 const test = require("node:test");
+const { desktopUpdaterEventStep } = require("@xmatrix/protocol");
 
-const mainSourcePath = path.join(__dirname, "main.ts");
 let readableUpdateErrorMessage;
-let shouldShowUpdateRecovery;
 
 test.before(async () => {
   const loaded = await import("./update-errors.ts");
   readableUpdateErrorMessage = loaded.readableUpdateErrorMessage;
-  shouldShowUpdateRecovery = loaded.shouldShowUpdateRecovery;
 });
 
 test("readableUpdateErrorMessage explains macOS signature validation failures", () => {
@@ -36,48 +33,50 @@ test("readableUpdateErrorMessage preserves bounded actionable errors", () => {
   );
 });
 
-test("shouldShowUpdateRecovery covers every user-initiated update phase", () => {
-  assert.equal(
-    shouldShowUpdateRecovery({
-      manualUpdateCheck: true,
-      manualDownloadInProgress: false,
-      state: "checking",
-    }),
-    true
-  );
-  assert.equal(
-    shouldShowUpdateRecovery({
-      manualUpdateCheck: false,
-      manualDownloadInProgress: true,
-      state: "downloaded",
-    }),
-    true
-  );
-  assert.equal(
-    shouldShowUpdateRecovery({
-      manualUpdateCheck: false,
-      manualDownloadInProgress: false,
-      state: "installing",
-    }),
-    true
-  );
-  assert.equal(
-    shouldShowUpdateRecovery({
-      manualUpdateCheck: false,
-      manualDownloadInProgress: false,
-      state: "downloading",
-    }),
-    false
-  );
-});
+test("desktopUpdaterEventStep retains manual update context through download and native macOS validation", () => {
+  const available = desktopUpdaterEventStep({
+    event: "update_available",
+    manualCheck: true,
+    manualDownload: false,
+    currentStatus: "checking",
+  });
+  assert.equal(available.nextStatus, "downloading");
+  assert.equal(available.nextManualCheck, false);
+  assert.equal(available.nextManualDownload, true);
+  assert.equal(available.notifyUser, true);
 
-test("main process retains manual update context through native macOS validation", () => {
-  const source = require("node:fs").readFileSync(mainSourcePath, "utf8");
-  const downloadedHandler = source.slice(
-    source.indexOf('autoUpdater.on("update-downloaded"'),
-    source.indexOf('autoUpdater.on("error"')
-  );
-  assert.doesNotMatch(downloadedHandler, /updateDownloadStartedFromManualCheck\s*=\s*false/);
-  assert.match(source, /shouldShowUpdateRecovery\(\{[\s\S]*manualDownloadInProgress:/);
-  assert.match(source, /void showUpdateErrorDialog\(message\)/);
+  const downloaded = desktopUpdaterEventStep({
+    event: "update_downloaded",
+    manualCheck: available.nextManualCheck,
+    manualDownload: available.nextManualDownload,
+    currentStatus: available.nextStatus,
+  });
+  assert.equal(downloaded.nextStatus, "downloaded");
+  assert.equal(downloaded.nextManualDownload, true);
+  assert.equal(downloaded.notifyUser, true);
+
+  const errorAfterManualDownload = desktopUpdaterEventStep({
+    event: "update_error",
+    manualCheck: false,
+    manualDownload: downloaded.nextManualDownload,
+    currentStatus: downloaded.nextStatus,
+  });
+  assert.equal(errorAfterManualDownload.showRecoveryDialog, true);
+  assert.equal(errorAfterManualDownload.nextManualDownload, false);
+
+  const errorDuringInstall = desktopUpdaterEventStep({
+    event: "update_error",
+    manualCheck: false,
+    manualDownload: false,
+    currentStatus: "installing",
+  });
+  assert.equal(errorDuringInstall.showRecoveryDialog, true);
+
+  const quietBackgroundError = desktopUpdaterEventStep({
+    event: "update_error",
+    manualCheck: false,
+    manualDownload: false,
+    currentStatus: "downloading",
+  });
+  assert.equal(quietBackgroundError.showRecoveryDialog, false);
 });

@@ -595,6 +595,22 @@ export function default_model_catalog_index(explicit_default_idx: MoonBit.Int,
                                             catalog_len: MoonBit.Int,
                                             allow_param_fallback: MoonBit.Bool): MoonBit.Int;
 
+export function desktop_updater_event_step(event: MoonBit.Int,
+                                           manual_check: MoonBit.Bool,
+                                           manual_download: MoonBit.Bool,
+                                           current_status: MoonBit.Int): any;
+
+export function desktop_updater_check_admission(checks_enabled: MoonBit.Bool,
+                                                current_status: MoonBit.Int,
+                                                checking_in_flight: MoonBit.Bool,
+                                                manual_check: MoonBit.Bool): any;
+
+export function desktop_updater_init_step(init_phase: MoonBit.Int,
+                                          event: MoonBit.Int,
+                                          checks_enabled: MoonBit.Bool,
+                                          is_quitting: MoonBit.Bool,
+                                          current_status: MoonBit.Int): any;
+
 export function workspace_launch_target_allowed(is_xmatrix_owned_dir: MoonBit.Bool): MoonBit.Bool;
 
 export function page_publish_gate_status(is_admin_or_owner: MoonBit.Bool,
