@@ -35,9 +35,9 @@ RELEASE_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT_DIR/versio
 BETA_VERSION='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.[1-9][0-9]*$'
 STABLE_VERSION='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 if [[ "$RELEASE_VERSION" =~ $BETA_VERSION ]]; then
-  WEB_URL="https://beta.xmatrix.sh/app"
+  WEB_URL="https://beta.xmatrix.page/app"
 elif [[ "$RELEASE_VERSION" =~ $STABLE_VERSION ]]; then
-  WEB_URL="https://xmatrix.sh/app"
+  WEB_URL="https://xmatrix.page/app"
 else
   echo "version.json version '$RELEASE_VERSION' is neither a stable X.Y.Z nor a beta X.Y.Z-beta.N." >&2
   exit 2

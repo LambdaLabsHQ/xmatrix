@@ -117,6 +117,7 @@ import { useDockTabSlide } from "./use-dock-tab-slide";
 import { closeViewSelection } from "./url-query-state";
 import { ConnectionStatus } from "./connection-status";
 import { DiagnosticsConsentPrompt } from "./diagnostics-consent-prompt";
+import { LegacyMigrationBanner } from "./legacy-migration-banner";
 import { markStartup, reportStartupTiming, STARTUP_REPORT_SETTLE_MS } from "@/lib/startup-timing";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { Loader2, Maximize2, X } from "lucide-react";
@@ -3705,6 +3706,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ) : (
             toolSurface
           )}
+          <LegacyMigrationBanner
+            desktopContext={desktopContext}
+            desktopUpdateStatus={desktopUpdateStatus}
+            checkingDesktopUpdates={model.checkingDesktopUpdates}
+            onCheckDesktopUpdates={() => void model.checkDesktopUpdates()}
+            onInstallDesktopUpdate={requestDesktopUpdateInstall}
+            mobileDockVisible={!companion && (isIOSNativeShell ? iosNativeDockVisible : mobileTabRootVisible)}
+            mobileFabVisible={!companion && Boolean(mobileCreate)}
+          />
           <DiagnosticsConsentPrompt
             token={token}
             onOpenSettings={openDiagnosticsSettings}

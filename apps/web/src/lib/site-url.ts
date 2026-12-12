@@ -1,5 +1,5 @@
 /** Origin of the Web app, where sign-in and every signed-in surface live. */
-export const appUrl = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://xmatrix.sh");
+export const appUrl = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://xmatrix.page");
 
 /**
  * Public origin of the marketing site; metadata, canonical URLs, robots and sitemap resolve against it. A deployment

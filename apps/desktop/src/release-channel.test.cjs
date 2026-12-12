@@ -10,9 +10,9 @@ test.before(async () => {
 });
 
 test("a desktop build follows the channel its own version names", () => {
-  assert.equal(desktopUpdateFeedUrl("1.0.606-beta.3"), "https://xmatrix.sh/api/desktop/releases/dev");
-  assert.equal(desktopUpdateFeedUrl("1.1.0"), "https://xmatrix.sh/api/desktop/releases/stable");
-  assert.equal(desktopUpdateFeedUrl("1.1.0+build.7"), "https://xmatrix.sh/api/desktop/releases/stable");
+  assert.equal(desktopUpdateFeedUrl("1.0.606-beta.3"), "https://xmatrix.page/api/desktop/releases/dev");
+  assert.equal(desktopUpdateFeedUrl("1.1.0"), "https://xmatrix.page/api/desktop/releases/stable");
+  assert.equal(desktopUpdateFeedUrl("1.1.0+build.7"), "https://xmatrix.page/api/desktop/releases/stable");
 });
 
 test("a build loads and trusts only its own channel's Web, by exact origin", () => {
@@ -22,10 +22,10 @@ test("a build loads and trusts only its own channel's Web, by exact origin", () 
     "https://beta.xmatrix.sh.evil.example/app", "https://xmatrix.sh.evil.example/app", "https://evilxmatrix.sh/app",
     "https://beta-xmatrix.sh/app"];
   const builds = [
-    { version: "1.0.606-beta.3", opens: "https://beta.xmatrix.sh/app",
+    { version: "1.0.606-beta.3", opens: "https://beta.xmatrix.page/app",
       trusts: ["https://beta.xmatrix.sh/app?channel=c1", "https://beta.xmatrix.page/app?channel=c1"],
       refuses: ["https://xmatrix.sh/app", "https://www.xmatrix.sh/app", "https://xmatrix.page/app", "https://www.xmatrix.page/app"] },
-    { version: "1.1.0", opens: "https://xmatrix.sh/app",
+    { version: "1.1.0", opens: "https://xmatrix.page/app",
       trusts: ["https://xmatrix.sh/app?channel=c1", "https://www.xmatrix.sh/login", "https://xmatrix.page/app?channel=c1", "https://www.xmatrix.page/login"],
       refuses: ["https://beta.xmatrix.sh/app", "https://beta.xmatrix.page/app"] },
   ];

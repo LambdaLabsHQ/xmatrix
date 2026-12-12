@@ -13,8 +13,8 @@ public final class AppConfigurationTest {
 
   @Test
   public void aBuildsVersionPicksTheWebItLoads() {
-    assertEquals("xmatrix.sh", STABLE);
-    assertEquals("beta.xmatrix.sh", BETA);
+    assertEquals("xmatrix.page", STABLE);
+    assertEquals("beta.xmatrix.page", BETA);
     assertEquals(BETA, AppConfiguration.webHost("1.2.0-beta.3-debug"));
     for (String version : new String[] { "1.2.0-debug", "1.2.0-rc.1", "1.2.0-beta.0", "", null }) {
       assertEquals(String.valueOf(version), STABLE, AppConfiguration.webHost(version));
