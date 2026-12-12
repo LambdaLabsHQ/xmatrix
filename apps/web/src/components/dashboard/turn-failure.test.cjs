@@ -89,3 +89,13 @@ test("stalled-turn notices parse structured metadata and are cleared by later sp
   assert.equal(turnFailuresContinuedByLaterSpeech([stalled, otherAgentSpeech]).size, 0);
   assert.equal(turnFailuresContinuedByLaterSpeech([sameAgentSpeech, stalled]).size, 0);
 });
+
+test("recovery retires only the legacy action that names this exact failed turn", () => {
+  const failure = { id: "row", messageId: "fact", senderKind: "agent", senderInstanceId: "agent",
+    metadata: { xmatrixTurnFailure: true, xmatrixFailureEvidence: agentFailureEvidence("timed out") } };
+  const offer = { id: "action", metadata: { xmatrixSystemNotice: true, xmatrixProvenance: "system_fact",
+    kind: "xmatrix.quota-retry-offer", xmatrixQuotaRetryId: "a".repeat(64), sourceMessageId: "fact" } };
+  const other = { id: "independent", metadata: { ...offer.metadata, sourceMessageId: "another" } };
+  const reply = { id: "answer", senderKind: "agent", senderInstanceId: "agent" };
+  assert.deepEqual([...turnFailuresContinuedByLaterSpeech([failure, offer, other, reply])], ["row", "action"]);
+});

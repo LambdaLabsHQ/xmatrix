@@ -5,7 +5,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
-import { attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { agentProblemOf, attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { matchClaimableOutgoing } from "./outgoing-message-claim";
@@ -776,6 +776,10 @@ export function buildTimeline(
       replyTo,
       attachments: displayAttachments,
       metadata: messageRichMetadata(message),
+      ...(message.metadata?.xmatrixSystemNotice === true && !relayedReply && !message.recalledAt ? {
+        problemIdentity: agentProblemOf({ metadata: message.metadata, body: message.body, senderId: senderIdentityId, senderInstanceId, senderModelId }),
+        problemUpdate: message.commandResult?.problem,
+      } : {}),
       mentionReadStatuses: effectiveMentionReadStatuses(
         message,
         currentUserIdentityId,

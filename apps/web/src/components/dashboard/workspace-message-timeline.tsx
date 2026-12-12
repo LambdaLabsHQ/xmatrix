@@ -2384,6 +2384,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       highlightMessageId
         && (message.messageId === highlightMessageId
           || message.connectorResults?.some((r) => r.messageId === highlightMessageId)
+          || message.problem && message.folded?.some((n) => n.messageId === highlightMessageId)
           || message.foldedStalledNotices?.some((n) => n.messageId === highlightMessageId)),
     );
     const hasInsetLine = isWriteTarget;
@@ -2512,7 +2513,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         {message.connectorResults?.map((receipt) => (
           <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
-        {message.foldedStalledNotices?.filter((entry) => entry.messageId && entry.messageId !== message.messageId).map((entry) => (
+        {(message.problem ? message.folded : message.foldedStalledNotices)?.filter((entry) => entry.messageId && entry.messageId !== message.messageId).map((entry) => (
           <span key={entry.id} id={messageAnchorId(entry)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
         <RowCursorContext.Provider value={cursorAssignment}>

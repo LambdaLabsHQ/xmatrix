@@ -109,8 +109,8 @@ export function QuotaRetryNotice({
       title={turnFailureSummary(body) || (zh ? "供应商账号已达到用量上限" : "Provider account usage limit reached")}
       explanation={
         zh
-          ? "目前没有其他 Agent 能接手。你可以选择等待，xMatrix 会在确认额度恢复后自动重试。关闭网页也会保留，等待最多 35 天。"
-          : "No other Agent can take over right now. Choose to wait and xMatrix will retry once it confirms quota is available. You can close this page. Waiting lasts up to 35 days."
+          ? "你可以选择自动重试，xMatrix 会在确认有可用额度后继续任务。关闭网页也会保留，等待最多 35 天。"
+          : "Choose automatic retry and xMatrix will continue the task once it confirms quota is available. You can close this page. Waiting lasts up to 35 days."
       }
       status={
         state
