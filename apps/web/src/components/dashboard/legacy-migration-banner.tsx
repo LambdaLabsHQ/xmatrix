@@ -7,6 +7,7 @@ import {
   acceptedAppCompatibilityAdvisory,
 } from "@/lib/app-client-compatibility";
 import { getDesktopBridge, type DesktopContext, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
+import { openDesktopDirectInstaller } from "@/lib/desktop/updater-recovery";
 import { extensionEmbedParent } from "@/lib/extension-embed";
 import {
   captureLegacyHostVisit,
@@ -97,6 +98,22 @@ export function LegacyMigrationBanner({
 
   const renderAction = () => {
     if (notice.kind === "desktop-update") {
+      if (notice.requiresManualReinstall) {
+        return (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 font-semibold text-foreground underline underline-offset-2 transition-opacity hover:opacity-80"
+            onClick={() => void openDesktopDirectInstaller({
+              bridge,
+              version: desktopContext?.version || desktopUpdateStatus?.currentVersion,
+              platform: desktopContext?.platform || bridge?.platform,
+            })}
+          >
+            Download installer
+            <ExternalLink className="size-3" aria-hidden />
+          </button>
+        );
+      }
       if (desktopUpdateStatus?.state === "downloaded") {
         return (
           <button

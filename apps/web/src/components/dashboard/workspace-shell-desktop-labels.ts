@@ -2,6 +2,10 @@
  * Pure desktop status copy helpers (no workspace UI view module imports).
  */
 import type { DesktopDaemonStatus, DesktopUpdateStatus } from "@/lib/desktop/bridge";
+import {
+  DESKTOP_BROKEN_UPDATER_DESCRIPTION,
+  desktopUpdaterNeedsManualReinstall,
+} from "@/lib/desktop/updater-recovery";
 import { userErrorMessage } from "../../lib/user-facing-error";
 
 export function desktopUpdateLabel(
@@ -12,6 +16,7 @@ export function desktopUpdateLabel(
   if (!desktopAvailable) return "Desktop unavailable";
   if (!bridgeAvailable) return "Manual only";
   if (!status) return "Loading";
+  if (desktopUpdaterNeedsManualReinstall({ status })) return "Reinstall required";
 
   switch (status.state) {
     case "checking":
@@ -62,6 +67,9 @@ export function desktopUpdateDescription(
   }
   if (!status) {
     return "Loading desktop update status.";
+  }
+  if (desktopUpdaterNeedsManualReinstall({ status })) {
+    return DESKTOP_BROKEN_UPDATER_DESCRIPTION;
   }
   if (status.message) {
     return status.message;

@@ -5,6 +5,7 @@ import { Download } from "lucide-react";
 import Image from "next/image";
 import { WoodPanel } from "@/components/ui/material-surfaces";
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+import { detectIntelMac } from "@/lib/desktop/updater-recovery";
 import { type SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
 import { appHref } from "@/lib/site-url";
@@ -23,17 +24,7 @@ export function detectPlatform(): Platform {
   return "unknown";
 }
 
-// Every Mac browser reports "Intel Mac OS X"; only Chromium can tell the CPU
-// apart, through User-Agent Client Hints. Elsewhere Apple Silicon is the default
-// and the Intel build is one link away.
-export async function detectIntelMac() {
-  const uaData = (navigator as Navigator & {
-    userAgentData?: { getHighEntropyValues(hints: string[]): Promise<{ architecture?: string }> };
-  }).userAgentData;
-  if (!uaData) return false;
-  const { architecture } = await uaData.getHighEntropyValues(["architecture"]);
-  return architecture === "x86";
-}
+export { detectIntelMac };
 
 type DownloadLinksCopy = Pick<
   DownloadPageCopy,
