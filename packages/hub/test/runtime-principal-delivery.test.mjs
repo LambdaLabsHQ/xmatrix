@@ -37,7 +37,7 @@ function humanCell(userId, { focusedChannelId = null, presenceCoverage = false }
   const socket = new FakeSocket();
   assert.equal(human.rehydrate(socket, { version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(), session: {
     user: { id: userId, email: `${userId}@example.test` }, connectedAt: now, lastSeenAt: now, focusedChannelId,
-    deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2,
+    deviceClient: "web", clientVersion: "5.0.2", clientProtocolVersion: 2,
     ...(presenceCoverage ? { presenceCoverage: true } : {}),
   } }), true);
   return { human, socket };
@@ -276,7 +276,7 @@ function viewerSocket(cells, { owners = ["owner-1"], readable = true, usage } = 
   const socket = new FakeSocket();
   assert.equal(human.rehydrate(socket, { version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(),
     session: { user: { id: "viewer-1", email: "viewer-1@example.test" }, connectedAt: now, lastSeenAt: now,
-      focusedChannelId: null, deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2 } }), true);
+      focusedChannelId: null, deviceClient: "web", clientVersion: "5.0.2", clientProtocolVersion: 2 } }), true);
   return {
     socket, reads, quotaRefreshes, cells: () => calls.map((call) => call.cell),
     focus: (channelId = "channel-1") => human.handleFrame(socket, JSON.stringify({ type: "user_focus_channel", requestId: `focus-${channelId}`, channelId })),
@@ -406,7 +406,7 @@ test("a Channel snapshot that speaks only for Agents goes only to sockets that r
   const legacy = new FakeSocket();
   assert.equal(human.rehydrate(legacy, { version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(), session: {
     user: { id: "reader", email: "reader@example.test" }, connectedAt: now, lastSeenAt: now, focusedChannelId: "channel-1",
-    deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2 } }), true);
+    deviceClient: "web", clientVersion: "5.0.2", clientProtocolVersion: 2 } }), true);
   const card = { type: "enhanced_presence", agent: { id: "agent-1" } };
   const channel = { type: "channel_updated", channel: { id: "channel-1", memberPresence: {}, presenceCoverage: "agents" } };
   human.deliverAgentPresence("reader", "channel-1", card, channel);
@@ -428,7 +428,7 @@ function humanAuthority(userId) {
 }
 
 const humanConnect = JSON.stringify({ type: "human_connect", requestId: "connect", token: "token",
-  device: { client: "web", version: "1.8.0", protocolVersion: 2 } });
+  device: { client: "web", version: "5.0.2", protocolVersion: 2 } });
 
 test("a person's socket is admitted only in their own cell", async () => {
   const admit = (ownerUserId) => ownerUserId === "reader" ? "admitted" : "foreign_cell";
@@ -495,7 +495,7 @@ test("an Agent Instance of another owner is refused before it binds", async () =
 
 const humanAttachment = (userId) => ({ version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(), session: {
   user: { id: userId, email: `${userId}@example.test` }, connectedAt: now, lastSeenAt: now, focusedChannelId: null,
-  deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2 } });
+  deviceClient: "web", clientVersion: "5.0.2", clientProtocolVersion: 2 } });
 const ownerOnly = (ownerUserId) => ownerUserId === "owner" ? "admitted" : "foreign_cell";
 
 test("a Human socket back from hibernation in a cell not theirs is closed unserved: a frame it had queued does nothing", async () => {
@@ -728,7 +728,7 @@ test("Instance records negotiate per Human socket and preserve their capability 
   const modern = new FakeSocket();
   human.accept(modern);
   await human.handleFrame(modern, JSON.stringify({ type: "human_connect", token: "token", device: {
-    client: "web", version: "1.8.0", protocolVersion: 2, capabilities: ["instance_records_v1", "presence_digest"],
+    client: "web", version: "5.0.2", protocolVersion: 2, capabilities: ["instance_records_v1", "presence_digest"],
   } }));
   const legacy = new FakeSocket();
   const attachment = human.hibernationAttachment(modern);

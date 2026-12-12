@@ -130,7 +130,7 @@ async function connectUser(worker, token = MOCK_TOKEN) {
   ws.send(JSON.stringify({
     type: "human_connect",
     token,
-    device: { client: "desktop", version: "0.16.698", protocolVersion: 2 },
+    device: { client: "desktop", version: "5.0.2", protocolVersion: 2 },
   }));
   await inbox.waitFor((message) => message.type === "human_connected", "human_connected");
   return { ws, inbox };

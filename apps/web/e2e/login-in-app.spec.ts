@@ -15,7 +15,7 @@ async function openAsPhoneApp(page: Page, options: { inPlace: boolean; answerSta
     shell.__authorizeRequests = [];
     shell.xmatrixDesktop = {
       client, platform: client === "ios" ? "ios" : "darwin",
-      getContext: async () => ({ client, platform: client === "ios" ? "ios" : "darwin", version: "1.0.600" }),
+      getContext: async () => ({ client, platform: client === "ios" ? "ios" : "darwin", version: "5.0.2" }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: false }),

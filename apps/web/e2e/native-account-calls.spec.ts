@@ -12,7 +12,7 @@ test("a native app's account calls go through its own session route, not to the 
     shell.__xmatrixDisableMockAuth = true;
     shell.xmatrixDesktop = {
       client: "desktop", platform: "darwin",
-      getContext: async () => ({ client: "desktop", platform: "darwin", version: "1.0.560" }),
+      getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2" }),
       setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
       openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
     };

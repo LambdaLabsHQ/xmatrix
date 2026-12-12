@@ -91,7 +91,7 @@ test("every socket domain requires compatibility before a Runtime Durable Object
 
   const browserUrl = new URL("https://hub.test/ws/humans");
   browserUrl.searchParams.set("x-xmatrix-client-component", "app");
-  browserUrl.searchParams.set("x-xmatrix-client-version", "0.16.698");
+  browserUrl.searchParams.set("x-xmatrix-client-version", "5.0.2");
   browserUrl.searchParams.set("x-xmatrix-client-protocol", "2");
   assert.equal(
     gate.clientCompatibilityDecisionForRequest(new Request(browserUrl)).compatible,

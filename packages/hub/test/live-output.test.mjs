@@ -40,7 +40,7 @@ function personSocket(
   const at = new Date().toISOString();
   return new AttachedSocket({ version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(),
     session: { user: { id: userId, email: `${userId}@example.test` }, connectedAt: at, lastSeenAt: at, focusedChannelId,
-      deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2,
+      deviceClient: "web", clientVersion: "5.0.2", clientProtocolVersion: 2,
       ...(capable ? { instanceLive: true } : {}),
       ...(workingPresence ? { workingPresence: true } : {}),
       ...(liveBlockDraft ? { liveBlockDraft: true } : {}) } });
@@ -328,7 +328,7 @@ async function connectAndRehydrateHuman(capabilities) {
   const socket = new AttachedSocket();
   awake.accept(socket);
   await awake.handleFrame(socket, JSON.stringify({ type: "human_connect", requestId: "connect", token: "test-token",
-    device: { client: "web", version: "1.8.0", protocolVersion: 2, capabilities } }));
+    device: { client: "web", version: "5.0.2", protocolVersion: 2, capabilities } }));
   await awake.handleFrame(socket, JSON.stringify({ type: "user_focus_channel", requestId: "focus", channelId: "channel-1" }));
   const woken = new HumanRuntimeTransport(backend);
   assert.equal(woken.rehydrate(socket, awake.hibernationAttachment(socket)), true);

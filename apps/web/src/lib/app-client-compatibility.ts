@@ -3,6 +3,7 @@
 import {
   CLIENT_COMPATIBILITY_POLICY,
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
+  compareClientVersions,
   deriveHumanConnectionUrl,
   evaluateClientCompatibility,
   parseClientCompatibilityIdentity,
@@ -91,9 +92,16 @@ export function detectSyncAppCompatibilityIdentity(): ClientCompatibilityIdentit
   if (typeof window === "undefined") return null;
   const bridge = getDesktopBridge();
   if (!bridge) {
+    // Un-stamped `main` checkouts keep `version.json` at `1.0.0` (the release train
+    // stamps real versions into `<meta name="xmatrix-release-version">` / builds).
+    // Floor only the un-stamped fallback at this checkout's own minimum app policy.
+    const fallbackVersion =
+      compareClientVersions(canonicalVersion.version, CLIENT_COMPATIBILITY_POLICY.minimumVersions.app) === -1
+        ? CLIENT_COMPATIBILITY_POLICY.minimumVersions.app
+        : canonicalVersion.version;
     return {
       component: "app",
-      version: currentWebVersion(canonicalVersion.version),
+      version: currentWebVersion(fallbackVersion),
       protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
       // The app packaged in the Chrome extension is that client everywhere it names itself (extension-embed.ts).
       platform: extensionEmbedParent() ? EXTENSION_CLIENT_PLATFORM : browserPlatform(),

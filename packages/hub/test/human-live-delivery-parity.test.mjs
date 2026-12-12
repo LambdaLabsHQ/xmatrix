@@ -266,13 +266,13 @@ test("HumanRuntimeTransport drops unfocused presence, activity, non-attention ev
     type: "human_connect",
     token: "t",
     requestId: "r-mob",
-    device: { client: "ios", platform: "ios", version: "5.0.1", protocolVersion: 2, capabilities },
+    device: { client: "ios", platform: "ios", version: "5.0.2", protocolVersion: 2, capabilities },
   }));
   await port.handleFrame(desktopWs, JSON.stringify({
     type: "human_connect",
     token: "t",
     requestId: "r-desk",
-    device: { client: "desktop", platform: "macos", version: "5.0.1", protocolVersion: 2, capabilities },
+    device: { client: "desktop", platform: "macos", version: "5.0.2", protocolVersion: 2, capabilities },
   }));
   await port.handleFrame(mobileWs, JSON.stringify({ type: "user_focus_channel", requestId: "f-1", channelId: "ch-focused" }));
   await port.handleFrame(desktopWs, JSON.stringify({ type: "user_focus_channel", requestId: "f-2", channelId: "ch-focused" }));
