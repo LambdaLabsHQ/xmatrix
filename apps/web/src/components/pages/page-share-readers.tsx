@@ -15,7 +15,7 @@ import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
-import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
+import { ShareLinkHeader, ShareRow, ShareSectionHeading, ShareSwitch } from "./page-chrome";
 
 /**
  * Who reads a page (pages-and-conversations.md §5.5), as Share shows it. One link opens the page for
@@ -150,22 +150,70 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
       }
     : undefined;
   const people = members.length;
-  const space = (
-    <ShareRow icon={restricted ? Lock : Users} title={restricted ? "Only people given access" : "Everyone in this Space"}
-      detail={restricted ? "Owners, admins and the members named below."
-        : `${people === 1 ? "1 person" : `${people} people`} and their Agents`}>
-      <CopyButton
+  const peopleDetail = `${people === 1 ? "1 person" : `${people} people`} and their Agents`;
+  const ownRestriction = state?.accessMode === "restricted";
+  const toggleRestriction = useMutation({
+    mutationFn: () =>
+      pageApi.update(spaceId, pageId, token, { accessMode: ownRestriction ? "open" : "restricted" }).then(() => settle()),
+  });
+  const restrictionError = toggleRestriction.error
+    ? userErrorMessage(toggleRestriction.error, "Couldn't change who can read this page")
+    : null;
+  const header = (
+    <>
+      <ShareLinkHeader
         text={shareLink}
-        label="Copy link"
         busy={waitingForPublicId}
         disabled={waitingForPublicId}
         onResolveText={resolveCopyLink}
-        className="h-8 min-w-0 px-3 text-[13px]"
       />
-    </ShareRow>
+      <ShareSectionHeading>Access</ShareSectionHeading>
+    </>
   );
-  if (!admin) return space;
-  const ownRestriction = state?.accessMode === "restricted";
+  const spaceDetail = state?.restrictedBy
+    ? `Restricted by “${state.restrictedBy.title}”.`
+    : restricted
+      ? "Owners, admins and the members named below."
+      : peopleDetail;
+  const spaceRow = (
+    <>
+      <ShareRow
+        icon={restricted ? Lock : Users}
+        title={restricted ? "Only people given access" : "Everyone in this Space"}
+        detail={spaceDetail}
+      >
+        {admin && !state?.restrictedBy && (
+          <DialogButton
+            type="button"
+            busy={toggleRestriction.isPending}
+            disabled={!state || toggleRestriction.isPending}
+            aria-label="Only people given access read this page"
+            aria-pressed={ownRestriction}
+            title={resolvedPublished && !ownRestriction
+              ? "Restrict to chosen members (also takes the public link down)"
+              : undefined}
+            onClick={() => toggleRestriction.mutate()}
+            className="h-7 min-w-0 shrink-0 px-2.5 text-[12px]"
+          >
+            {ownRestriction ? "Make open" : "Restrict"}
+          </DialogButton>
+        )}
+      </ShareRow>
+      {restrictionError && (
+        <ShareBody>
+          <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{restrictionError}</p>
+        </ShareBody>
+      )}
+    </>
+  );
+  if (!admin) {
+    return (
+      <>
+        {header}
+        {spaceRow}
+      </>
+    );
+  }
   const setAccess = (access: PageSharing["people"]) =>
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());
@@ -218,28 +266,9 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   };
   return (
     <>
-      {space}
-      <ShareRow icon={Lock} title="Restrict to people you choose"
-        detail={state?.restrictedBy ? `Restricted by “${state.restrictedBy.title}”.`
-          : resolvedPublished && !ownRestriction ? "Also takes the public link down." : "Others in the Space stop reading it."}>
-        <ShareSwitch label="Only people given access read this page" checked={ownRestriction}
-          disabled={!state || Boolean(state.restrictedBy)}
-          failure="Couldn't change who can read this page"
-          onChange={() => pageApi.update(spaceId, pageId, token, { accessMode: ownRestriction ? "open" : "restricted" })
-            .then(() => settle())} />
-      </ShareRow>
+      {header}
+      {spaceRow}
       {state && ownRestriction && <SharePeople sharing={state} members={members} onChange={setAccess} />}
-      <ShareGuestSection
-        guests={state?.guests ?? []}
-        ready={Boolean(state)}
-        onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
-          await settle(result.sharing);
-          return result;
-        })}
-        onRemove={(email) => pageApi.removeGuest(spaceId, pageId, token, email).then((result) => settle(result.sharing))}
-        addErrorAction="Couldn't share this page"
-        removeErrorAction="Couldn't stop sharing this page"
-      />
       <SharePublicSection
         published={resolvedPublished}
         restricted={restricted}
@@ -264,6 +293,17 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
           const baseTag = snapshotTag;
           return pageApi.setPublicHistory(spaceId, pageId, token, enabled).then((result) => settlePublication(baseTag, result.page));
         }}
+      />
+      <ShareGuestSection
+        guests={state?.guests ?? []}
+        ready={Boolean(state)}
+        onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
+          await settle(result.sharing);
+          return result;
+        })}
+        onRemove={(email) => pageApi.removeGuest(spaceId, pageId, token, email).then((result) => settle(result.sharing))}
+        addErrorAction="Couldn't share this page"
+        removeErrorAction="Couldn't stop sharing this page"
       />
     </>
   );
@@ -404,7 +444,7 @@ export function ShareGuestSection({
             style={FLAT_FIELD}
             disabled={!ready || add.isPending} onChange={(event) => setDraft(event.target.value)} />
           <DialogButton type="submit" icon={UserPlus} busy={add.isPending} disabled={!ready || !draft.trim()}
-            className="h-8 min-w-0 shrink-0 px-3 text-[13px]">Share</DialogButton>
+            className="h-8 min-w-0 shrink-0 px-3 text-[13px]">Invite</DialogButton>
         </form>
         {failed.length > 0 && (
           <p role="status" className={cn(NOTE, statusInkClass("alert"))}>
@@ -484,7 +524,7 @@ export function SharePublicSection({
           onChange={onToggle} />
       </ShareRow>
       {published && (
-        <ShareBody>
+        <div className="mb-2.5 ml-11 flex flex-col gap-2.5 rounded-xl border border-solid border-[var(--border)] bg-[color-mix(in_oklab,var(--foreground)_3%,transparent)] p-3">
           <a
             href={`${publicLink}?preview=1`}
             target="_blank"
@@ -527,7 +567,9 @@ export function SharePublicSection({
           )}
           {slugError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{slugError}</p>}
           {!restricted && onTogglePublicHistory && (
-            <div className="flex flex-col gap-2 pt-1">
+            <>
+              <div role="separator" className="h-px bg-[var(--border)]" />
+              <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2 text-[13px]">
                   <History className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -579,12 +621,13 @@ export function SharePublicSection({
                 </div>
               )}
               {historyError && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{historyError}</p>}
-            </div>
+              </div>
+            </>
           )}
           <p role="note" data-testid="page-share-public-warning" className={cn(NOTE, statusInkClass("attention"))}>
             {warningText}
           </p>
-        </ShareBody>
+        </div>
       )}
     </>
   );
