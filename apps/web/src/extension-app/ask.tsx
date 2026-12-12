@@ -3,7 +3,7 @@
  * this page beside a selection or docked flush to the right viewport edge).
  *
  * Three coherent states:
- * 1. `ask`: the App's floating glass composer capsule under selected text.
+ * 1. `ask`: the paper input and conversation picker beside selected text.
  * 2. `thread`: pressing Enter expands on Frame 0 straight into the real
  *    packaged xMatrix App (`./index.html?inline=1`) via its own 0ms optimistic
  *    `beginConversation` + `sendNewConversationMessage` flow.
@@ -112,6 +112,11 @@ function AskCompletionCacheBridge({ userId, spaceId }: { userId: string; spaceId
 
   return null;
 }
+
+// Report the preferred frame width even when a narrow tab constrains the
+// rendered sheet. Otherwise the iframe cannot grow again after a resize.
+const SIDE_INSET = 24;
+const FRAME_WIDTH = 480 + 2 * SIDE_INSET;
 
 type SurfaceMode = "ask" | "thread" | "dock";
 
@@ -503,13 +508,13 @@ function Surface() {
       syncPanelState();
       const rect = element.getBoundingClientRect();
       const box = element.querySelector<HTMLElement>("[data-ask-box], .app-composer-box")?.getBoundingClientRect();
-      const width = Math.ceil(rect.width);
       const height = Math.ceil(rect.height);
       const isPinnedSurface = modeRef.current === "ask" || modeRef.current === "thread";
+      const width = isPinnedSurface ? FRAME_WIDTH : Math.ceil(rect.width);
       const topInset = isPinnedSurface ? 12 : box ? Math.max(0, Math.round(box.top - rect.top)) : 12;
       const bottomInset = isPinnedSurface ? 36 : box ? Math.max(0, Math.round(rect.bottom - box.bottom)) : 24;
-      const leftInset = isPinnedSurface ? 24 : box ? Math.max(0, Math.round(box.left - rect.left)) : 12;
-      const rightInset = isPinnedSurface ? 24 : box ? Math.max(0, Math.round(rect.right - box.right)) : 12;
+      const leftInset = isPinnedSurface ? SIDE_INSET : box ? Math.max(0, Math.round(box.left - rect.left)) : 12;
+      const rightInset = isPinnedSurface ? SIDE_INSET : box ? Math.max(0, Math.round(rect.right - box.right)) : 12;
       const size = `${modeRef.current}:${width}x${height}:${topInset},${bottomInset},${leftInset},${rightInset}`;
       if (height <= 0 || width <= 0 || size === toldSize.current) return;
       toldSize.current = size;
@@ -783,14 +788,14 @@ function Surface() {
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
   const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"
-    : "xmatrix-app box-content w-[30rem]";
+    : "xmatrix-app box-border w-full";
   const frameStyle = mode === "dock"
     ? { padding: "16px 0 20px 24px" }
-    : mode === "thread"
-      ? { padding: "12px 24px 36px 24px" }
-      : maxPanelHeight
-        ? { padding: "12px 24px 36px 24px", ["--app-composer-panel-max-height" as string]: `${maxPanelHeight}px` }
-        : { padding: "12px 24px 36px 24px" };
+    : {
+        maxWidth: FRAME_WIDTH,
+        padding: `12px ${SIDE_INSET}px 36px`,
+        ...(mode === "ask" && maxPanelHeight ? { ["--app-composer-panel-max-height" as string]: `${maxPanelHeight}px` } : {}),
+      };
 
   const stageStyle = mode === "ask" || mode === "thread"
     ? {
