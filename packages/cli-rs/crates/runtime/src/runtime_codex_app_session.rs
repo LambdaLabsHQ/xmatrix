@@ -1329,7 +1329,8 @@ impl CodexAppSession {
             match tokio_tungstenite::connect_async_with_config(
                 &ws_url,
                 Some(provider_websocket_config()),
-                false,
+                // A thread request may immediately follow the initialized notification.
+                true,
             )
             .await
             {
