@@ -390,6 +390,8 @@ function postgresJwtPlugin(env: Env, postgres: boolean): ReturnType<typeof jwt> 
     },
     jwt: {
       issuer: hubAuthBaseUrl(env),
+      // Better Auth defaults to the browser origin when AUTH_URL is separate.
+      audience: hubAuthBaseUrl(env),
       // Keep this aligned with the CLI refresh cadence. The migration adapter
       // must preserve the D1 authority's token lifetime exactly.
       expirationTime: "1 hour",
