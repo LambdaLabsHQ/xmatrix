@@ -1,0 +1,1 @@
+xMatrix 5.1.5 is a unified release across Web, Desktop, CLI, iOS, and Android that completes the `xmatrix.page` client and update-feed migration, adds legacy `xmatrix.sh` upgrade notices, pre-enables `hub.xmatrix.page` dual-origin trust across all clients, and brings the iOS push-notification launch crash fix to the App Store.
