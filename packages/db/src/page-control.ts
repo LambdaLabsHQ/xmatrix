@@ -3884,7 +3884,7 @@ export class PostgresPageRepository {
     actor: Actor,
     principal: PagePrincipal,
   ): Promise<void> {
-    const readers = principal.kind === "agent"
+    const readers = principal.kind === "agent" && principal.runProof
       ? [{ kind: "agent" as const, id: principal.id }, { kind: "user" as const, id: actor.userId }]
       : [{ kind: "user" as const, id: actor.userId }];
     for (const reader of readers) {
@@ -4013,7 +4013,7 @@ export class PostgresPageRepository {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const { canEdit } = await this.page(tx, spaceId, actor, pageId, needsEdit ? "edit" : "read");
       if (promotedConversationId !== undefined) {
-        const readers = input.principal.kind === "agent"
+        const readers = input.principal.kind === "agent" && input.principal.runProof
           ? [{ kind: "agent" as const, id: input.principal.id }, { kind: "user" as const, id: actor.userId }]
           : [{ kind: "user" as const, id: actor.userId }];
         for (const reader of readers) {
@@ -4131,7 +4131,7 @@ export class PostgresPageRepository {
     return this.inSpace(bounded(input.requestId, "requestId"), "page.unlink_page", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       await this.page(tx, spaceId, actor, pageId, "read");
-      const readers = input.principal.kind === "agent"
+      const readers = input.principal.kind === "agent" && input.principal.runProof
         ? [{ kind: "agent" as const, id: input.principal.id }, { kind: "user" as const, id: actor.userId }]
         : [{ kind: "user" as const, id: actor.userId }];
       for (const reader of readers) {
