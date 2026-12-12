@@ -199,6 +199,7 @@ function Surface() {
   // warms on drag-start/ask-focus/thread-open, and releases on side-panel open, background tab, or idle timeout.
   const [warmApp, setWarmApp] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [tabHasThread, setTabHasThread] = useState(false);
   const [tabHidden, setTabHidden] = useState(false);
   const [space, setSpace] = useState<SerializedSpace | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -286,6 +287,7 @@ function Surface() {
         xmatrixAsk?: unknown;
         mode?: unknown;
         panelOpen?: unknown;
+        hasThread?: unknown;
         placement?: unknown;
         maxPanelHeight?: unknown;
         hidden?: unknown;
@@ -301,7 +303,10 @@ function Surface() {
           setLivePage(null);
           setExpandingFromAsk(false);
           const nextPanelOpen = data.panelOpen === true;
+          const nextHasThread = data.hasThread === true;
           setPanelOpen(nextPanelOpen);
+          setTabHasThread(nextHasThread);
+          if (!nextHasThread) setActiveThread(null);
           const nextMode: SurfaceMode = !nextPanelOpen && data.mode === "thread" ? "thread" : "ask";
           if (nextMode === "thread") {
             setPendingStart(null);
@@ -399,19 +404,11 @@ function Surface() {
       markExtensionAskSurface(next.token);
       setContext({ ...next, round });
       setPanelOpen(Boolean(next.panelOpen));
+      setTabHasThread(Boolean(next.thread));
       setOutboxFailures(Array.isArray(next.outboxFailures) ? next.outboxFailures : []);
-      // Default destination: this tab's own Flow when bound; otherwise inherited/continuable other-tab Flows.
-      const offers: ContinuableThread[] = next.thread
-        ? [{
-          spaceId: next.thread.spaceId,
-          channelId: next.thread.channelId,
-          title: next.thread.title,
-          snapshot: next.thread.snapshot ?? null,
-          inherited: true,
-          currentTab: true,
-        }]
-        : (next.continueThreads ?? []);
-      const offered = `${next.thread ? "self:" : "other:"}${offers.map((item) => item.channelId).join(" ")}`;
+      // Only tabs without a Flow of their own offer other open tabs' Flows to join.
+      const offers = next.thread ? [] : (next.continueThreads ?? []);
+      const offered = offers.map((item) => item.channelId).join(" ");
       if (continueOfferRef.current !== offered) {
         continueOfferRef.current = offered;
         setDestinationId(offers.find((item) => item.inherited)?.channelId ?? null);
@@ -598,17 +595,16 @@ function Surface() {
       return;
     }
 
-    const joined: ContinuableThread | null = destinationId
-      ? (context.thread?.channelId === destinationId
-        ? {
-          spaceId: context.thread.spaceId,
-          channelId: context.thread.channelId,
-          title: context.thread.title,
-          snapshot: context.thread.snapshot ?? null,
-          currentTab: true,
-        }
-        : context.continueThreads?.find((item) => item.channelId === destinationId) ?? null)
-      : null;
+    const joined: ContinuableThread | null = context.thread
+      ? {
+        spaceId: context.thread.spaceId,
+        channelId: context.thread.channelId,
+        title: context.thread.title,
+        snapshot: context.thread.snapshot ?? null,
+      }
+      : destinationId
+        ? context.continueThreads?.find((item) => item.channelId === destinationId) ?? null
+        : null;
     if (joined) {
       // Continue this tab's own Flow or join another tab's Flow. The service worker binds the tab and sends
       // (it outlives this page); the card shows the Flow at once with the question as its sending row.
@@ -717,6 +713,7 @@ function Surface() {
   }, []);
 
   const handleThreadBound = useCallback((bound: InlineThreadTarget) => {
+    setTabHasThread(true);
     setActiveThread((current) => ({
       spaceId: bound.spaceId,
       channelId: bound.channelId,
@@ -728,6 +725,8 @@ function Surface() {
   const handleThreadCleared = useCallback((unsentDraft?: string, errorMessage?: string) => {
     startInFlightRef.current = false;
     startReportedBusyRef.current = false;
+    setTabHasThread(false);
+    setContext((current) => (current ? { ...current, thread: null } : current));
     setActiveThread(null);
     setPendingStart(null);
     setPendingMessage(null);
@@ -772,19 +771,9 @@ function Surface() {
 
   const isPanelOpen = panelOpen || Boolean(context?.panelOpen);
   const pickerThreads = useMemo<readonly ContinuableThread[]>(() => {
-    if (isPanelOpen || !context) return [];
-    if (context.thread) {
-      return [{
-        spaceId: context.thread.spaceId,
-        channelId: context.thread.channelId,
-        title: context.thread.title,
-        snapshot: context.thread.snapshot ?? null,
-        inherited: true,
-        currentTab: true,
-      }];
-    }
+    if (isPanelOpen || !context || context.thread || activeThread?.channelId || tabHasThread) return [];
     return context.continueThreads ?? [];
-  }, [context, isPanelOpen]);
+  }, [activeThread?.channelId, context, isPanelOpen, tabHasThread]);
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
   const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"

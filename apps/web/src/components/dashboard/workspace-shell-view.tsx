@@ -37,7 +37,7 @@ import { useExtensionCompanion } from "./use-extension-companion";
 import { channelAppPath } from "./channel-links";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { currentWebBuildId } from "@/lib/web-release-meta";
-import { announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
+import { announceEmbedClearPageThread, announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
 import { InvocationInspectorProvider } from "./invocation-inspector-context";
 import { channelRecentActivityMs } from "./workspace-shell-helpers-extra";
@@ -1494,7 +1494,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       void openEmbedAddress(path);
     },
     onAskPage: () => {
-      if (!composingConversation) startNewConversation();
+      if (composingConversation) return;
+      lastBoundThreadPathRef.current = null;
+      announceEmbedClearPageThread();
+      startNewConversation();
     },
     onOpenInApp: () => openEmbedInTab(selectedChannel && !composingConversation
       ? new URL(channelAppPath(selectedChannel, spaces), appAddressOrigin()).toString() : appAddressHref()),
