@@ -318,15 +318,25 @@ test("shows the right-edge dock tab when the side panel closes on a page with an
   assert.equal(harness.frame().style.right, "0px");
   assert.equal(harness.frame().style.visibility, "visible");
 
-  // Side panel opens -> hides dock visually, waits for panel-release before releasing warm App, and ignores text selections (no quote pill).
+  // Side panel opens -> hides dock visually, waits for panel-release before releasing warm App.
   harness.sendExtensionMessage({ type: "panel-state", open: true, hasThread: true });
   assert.equal(harness.frame().style.visibility, "hidden");
   harness.sendExtensionMessage({ type: "panel-release" });
   assert.equal(harness.lastPosted().xmatrixAsk, "release");
 
+  // While side panel is open, selecting text opens the minimal 1-line floating ask bar with `panelOpen: true`,
+  // and dismissing it hides cleanly without flashing the right-edge dock tab.
   await harness.select("quoted passage", { top: 200, bottom: 224, left: 160, width: 180, height: 24 });
-  assert.equal(harness.lastPosted().xmatrixAsk, "release");
+  const panelPrepared = harness.lastPosted();
+  assert.equal(panelPrepared.xmatrixAsk, "prepared");
+  assert.equal(panelPrepared.mode, "ask");
+  assert.equal(panelPrepared.panelOpen, true);
+  harness.reportSize({ width: 520, height: 100, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  assert.equal(harness.frame().style.visibility, "visible");
+
+  harness.pressEscape();
   assert.equal(harness.frame().style.visibility, "hidden");
+  assert.notEqual(harness.lastPosted().xmatrixAsk, "dock");
 });
 
 test("mounts directly into right-edge dock when page already has a thread and panel is closed", async () => {
@@ -342,7 +352,7 @@ test("mounts directly into right-edge dock when page already has a thread and pa
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 });
 
-test("selecting text on a page that already has a conversation opens the full inline thread card, not a bare ask box", async () => {
+test("selecting text on a page that already has a conversation opens the ask bar targeting that Flow so the new passage is preserved", async () => {
   let pageHasThread = true;
   const harness = mountSelectionScript({
     width: 1280,
@@ -355,37 +365,42 @@ test("selecting text on a page that already has a conversation opens the full in
   harness.ready();
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 
-  // Highlighting a single short sentence in the upper half opens the full conversation card below it.
+  // Highlighting a new passage on a page with an active Flow opens the floating ask bar (with hasThread: true)
+  // so the user can ask about the newly selected text into this page's Flow.
   await harness.select("another passage on same page", { top: 220, bottom: 244, left: 160, width: 220, height: 24 });
-  const preparedThread = harness.lastPosted();
-  assert.equal(preparedThread.xmatrixAsk, "prepared");
-  assert.equal(preparedThread.mode, "thread");
-  assert.equal(preparedThread.placement, "below");
+  const preparedAskExisting = harness.lastPosted();
+  assert.equal(preparedAskExisting.xmatrixAsk, "prepared");
+  assert.equal(preparedAskExisting.mode, "ask");
+  assert.equal(preparedAskExisting.hasThread, true);
+  assert.equal(preparedAskExisting.panelOpen, false);
+  assert.equal(preparedAskExisting.placement, "below");
 
   // Escape returns to right-edge dock.
   harness.pressEscape();
   assert.equal(harness.lastPosted().xmatrixAsk, "dock");
 
-  // Highlighting a single sentence near the bottom of the viewport flips the full thread card cleanly above it.
+  // Highlighting near the bottom of the viewport flips the ask bar cleanly above it.
   await harness.select("bottom sentence on same page", { top: 620, bottom: 644, left: 160, width: 200, height: 24 });
   const preparedAbove = harness.lastPosted();
   assert.equal(preparedAbove.xmatrixAsk, "prepared");
-  assert.equal(preparedAbove.mode, "thread");
+  assert.equal(preparedAbove.mode, "ask");
+  assert.equal(preparedAbove.hasThread, true);
   assert.equal(preparedAbove.placement, "above");
-  harness.reportSize({ width: 528, height: 488, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
+  harness.reportSize({ width: 528, height: 120, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
   assert.equal(
     parseFloat(harness.frame().style.top) + parseFloat(harness.frame().style.height) - 36,
     612,
-    "thread card bottom stays 8px above the bottom selection without covering it",
+    "ask bar bottom stays 8px above the bottom selection without covering it",
   );
   harness.pressEscape();
 
-  // On an SPA route change to a page without a thread, askPrepare reconciles back to a fresh ask capsule.
+  // On an SPA route change to a page without a thread, askPrepare reconciles hasThread back to false.
   pageHasThread = false;
   await harness.select("brand new page passage", { top: 180, bottom: 204, left: 160, width: 200, height: 24 });
   const preparedAsk = harness.lastPosted();
   assert.equal(preparedAsk.xmatrixAsk, "prepared");
   assert.equal(preparedAsk.mode, "ask");
+  assert.equal(preparedAsk.hasThread, false);
 });
 
 async function mountThreadedSelection({ ready = true } = {}) {
@@ -401,27 +416,30 @@ async function mountThreadedSelection({ ready = true } = {}) {
   return harness;
 }
 
-test("mouse drag or Shift+Arrow keyboard selection updates an open inline thread without flashing dock", async () => {
+test("mouse drag or Shift+Arrow keyboard selection while an inline thread is open transitions to ask without flashing dock", async () => {
   const harness = await mountThreadedSelection();
 
   await harness.select("first highlighted sentence", { top: 180, bottom: 204, left: 160, width: 200, height: 24 });
+  harness.sendFromFrame({ type: "mode", mode: "thread" });
   harness.reportSize({ width: 528, height: 488, topInset: 12, bottomInset: 36, leftInset: 24, rightInset: 24 });
   const beforeCount = harness.posted().length;
 
-  // Dragging a new selection while the thread card is open transitions directly to the new selection without docking.
+  // Dragging a new selection while the thread card is open transitions directly to ask for the new passage without docking.
   await harness.dragSelect("second highlighted sentence", { top: 300, bottom: 324, left: 160, width: 220, height: 24 });
   const postedDuringDrag = harness.posted().slice(beforeCount);
   assert.ok(!postedDuringDrag.some((msg) => msg.xmatrixAsk === "dock"), "dock tab never flashes during re-selection");
   assert.equal(postedDuringDrag.at(-1)?.xmatrixAsk, "prepared");
-  assert.equal(postedDuringDrag.at(-1)?.mode, "thread");
+  assert.equal(postedDuringDrag.at(-1)?.mode, "ask");
+  assert.equal(postedDuringDrag.at(-1)?.hasThread, true);
 
-  // D2: Keyboard Shift+Arrow selection while the thread card is open also updates the passage directly.
+  // D2: Keyboard Shift+Arrow selection while the thread card is open also opens ask for the expanded passage.
+  harness.sendFromFrame({ type: "mode", mode: "thread" });
   const beforeKeyCount = harness.posted().length;
   await harness.keyboardSelect("keyboard expanded sentence", { top: 300, bottom: 324, left: 160, width: 280, height: 24 });
   const postedDuringKey = harness.posted().slice(beforeKeyCount);
   assert.ok(!postedDuringKey.some((msg) => msg.xmatrixAsk === "dock"));
   assert.equal(postedDuringKey.at(-1)?.xmatrixAsk, "prepared");
-  assert.equal(postedDuringKey.at(-1)?.mode, "thread");
+  assert.equal(postedDuringKey.at(-1)?.mode, "ask");
 
   // Closing via × (`mode: "dock"`) docks cleanly.
   harness.sendFromFrame({ type: "mode", mode: "dock" });
@@ -437,6 +455,7 @@ test("drag-start prewarms a docked thread and SPA page-updated forwards new URL/
   assert.ok(harness.posted().some((msg) => msg.xmatrixAsk === "prewarm"), "prewarm sent during selection drag");
 
   // SPA navigation while thread card is open forwards page-updated immediately (Item 2).
+  harness.sendFromFrame({ type: "mode", mode: "thread" });
   harness.sendExtensionMessage({ type: "page-updated", title: "Next Tweet", href: "https://x.com/daniel/status/2" });
   assert.equal(harness.lastPosted().xmatrixAsk, "page-updated");
   assert.equal(harness.lastPosted().title, "Next Tweet");
