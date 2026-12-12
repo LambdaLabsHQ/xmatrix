@@ -133,6 +133,25 @@ test('Sentry Public Integration identity requires both identifiers and the canon
   }
 });
 
+test('Google sign-in deploys as a separate pair from the Google connector', () => {
+  const login = { GOOGLE_CLIENT_ID: '123-login.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'fixture-login-secret' };
+  const connector = { CONNECTOR_GOOGLE_CLIENT_ID: '456-picker.apps.googleusercontent.com', CONNECTOR_GOOGLE_CLIENT_SECRET: 'fixture-picker-secret' };
+  for (const key of Object.keys(login)) assert.ok(workflow.includes(' ' + key + ': ${{ secrets.' + key + ' }}'));
+  for (const config of [login, { ...login, ...connector }]) {
+    const valid = run(config);
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.deepEqual(JSON.parse(valid.stdout), { ...base, ...config });
+  }
+  assertNoPartialPayload(Object.entries(login), /Invalid production Google sign-in/);
+  for (const override of [{ GOOGLE_CLIENT_ID: connector.CONNECTOR_GOOGLE_CLIENT_ID },
+    { GOOGLE_CLIENT_ID: 'bad-id' }, { GOOGLE_CLIENT_SECRET: ' fixture-login-secret' }]) {
+    const result = run({ ...login, ...connector, ...override });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.ok(!result.stderr.includes(login.GOOGLE_CLIENT_SECRET));
+  }
+});
+
 test('Google Picker parameters require a complete application and public configuration pair', () => {
   const google = { CONNECTOR_GOOGLE_CLIENT_ID: 'fixture-google-client', CONNECTOR_GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
     CONNECTOR_GOOGLE_PICKER_API_KEY: 'fixture_public_picker_key_123456', CONNECTOR_GOOGLE_PICKER_APP_ID: '218762573462' };
