@@ -175,10 +175,31 @@ export { pageSessionId } from "./page-session-id";
 
 export function pagePrincipalFromSession(principal: PageSessionPrincipal): PagePrincipal {
   if (principal.kind === "agent" && principal.runProof) {
-    return { kind: "agent", id: principal.id, label: principal.label, runProof: principal.runProof };
+    return {
+      kind: "agent",
+      id: principal.id,
+      label: principal.label,
+      ...(principal.harness ? { harness: principal.harness } : {}),
+      runProof: principal.runProof,
+    };
   }
-  return { kind: "user", id: principal.id, label: principal.label,
-    ...(principal.application ? { application: principal.application } : {}) };
+  if (principal.kind === "agent" && principal.ownerUserId) {
+    return {
+      kind: "agent",
+      id: principal.id,
+      label: principal.label,
+      ...(principal.harness ? { harness: principal.harness } : {}),
+      ownerUserId: principal.ownerUserId,
+    };
+  }
+  return {
+    kind: "user",
+    id: principal.id,
+    label: principal.label,
+    ...(principal.application ? { application: principal.application } : {}),
+    ...(principal.system ? { system: true as const } : {}),
+    ...(principal.authorId ? { authorId: principal.authorId } : {}),
+  };
 }
 
 /**

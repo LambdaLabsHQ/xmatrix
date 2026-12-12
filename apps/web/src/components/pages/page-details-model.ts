@@ -1,4 +1,5 @@
 import {
+  faceOfPageAuthor,
   pageAuthorLabel,
   type FaceOf,
   type PageAuthor,
@@ -306,9 +307,7 @@ export function buildPageCollaborators({
       avatarStatus: undefined,
       kind,
       canJump: false,
-      face: kind === "agent"
-        ? { kind: "agent", name: label, id: author.id }
-        : { kind: "user", id: author.id, name: label },
+      face: faceOfPageAuthor({ ...author, label }),
     });
   }
 

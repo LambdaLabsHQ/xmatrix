@@ -249,7 +249,7 @@
     const bottomInset = Number.isFinite(insets?.bottomInset) ? insets.bottomInset : DEFAULT_BOTTOM_INSET;
     const leftInset = Number.isFinite(insets?.leftInset) ? insets.leftInset : DEFAULT_SIDE_INSET;
     const rightInset = Number.isFinite(insets?.rightInset) ? insets.rightInset : DEFAULT_SIDE_INSET;
-    const frameWidth = Math.min(width, innerWidth + leftInset + rightInset);
+    const frameWidth = Math.min(width, innerWidth - 2 * EDGE_MARGIN + leftInset + rightInset);
     const minLeft = EDGE_MARGIN - leftInset;
     const maxLeft = innerWidth - EDGE_MARGIN - (frameWidth - rightInset);
     const left = Math.max(minLeft, Math.min(anchor.left - leftInset, maxLeft));

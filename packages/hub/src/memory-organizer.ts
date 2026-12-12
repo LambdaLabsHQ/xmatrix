@@ -36,6 +36,7 @@ import {
   type MemoryOrganizerTreePage,
 } from "./memory-organizer-policy";
 import { pageRepositoryOptions } from "./page-blocks-flag";
+import type { PageSessionPrincipal } from "./page-session";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { countActiveDreamAgents } from "./space-dream-policy";
 import { spaceLanguage, type SpaceLanguage } from "./space-language";
@@ -584,9 +585,14 @@ export async function memoryOrganizerAnswered(
     if (!applied) return;
     const { updatedBody, resolvedSectionIds } = applied;
 
-    const principal = guard === "suggest_only"
-      ? { kind: "agent" as const, id: `memory-organizer:${task.result.presetId}`, label: `Memory Organizer (${task.result.presetId})` }
-      : { kind: "user" as const, id: task.ownerUserId, label: `Memory Organizer (${task.result.presetId})` };
+    const presetId = task.result.presetId;
+    const principal: PageSessionPrincipal = {
+      kind: "agent",
+      id: `memory-organizer:${presetId}`,
+      label: `Memory Organizer (${presetId})`,
+      harness: presetId,
+      ownerUserId: task.ownerUserId,
+    };
 
     const editResp = await sessionCall(env, request.spaceId, target.pageId, "/internal/edit", {
       principal,
@@ -695,10 +701,18 @@ export async function memoryOrganizerAnswered(
     targetCanEdit: true,
   });
 
+  const presetId = task.result.presetId;
+  const organizerPrincipal: PagePrincipal = {
+    kind: "agent",
+    id: `memory-organizer:${presetId}`,
+    label: `Memory Organizer (${presetId})`,
+    harness: presetId,
+    ownerUserId: task.ownerUserId,
+  };
   const created = await repo.create({
     requestId: crypto.randomUUID(),
     spaceId: request.spaceId,
-    principal: owner,
+    principal: organizerPrincipal,
     title: decision.title,
     body: decision.body,
     accessMode: newPageAccessMode,
