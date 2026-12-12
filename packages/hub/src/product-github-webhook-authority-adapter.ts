@@ -23,6 +23,7 @@ import {
   githubPullRequestEventMessage,
   githubPullRequestPendingReviewUpdate,
   githubPullRequestRunningCiSha,
+  githubPullRequestRunningCiStartedAt,
   githubSettledCheckSuiteSha,
   githubWebhookIssueNumbers,
   reportPullRequestSubscriptionFailure,
@@ -354,6 +355,7 @@ export async function dispatchProductGitHubWebhook(input: {
   /* Each pull request must still have this head; share reads across its routes. */
   const settledSha = githubSettledCheckSuiteSha(input.event, input.payload);
   const runningCiSha = githubPullRequestRunningCiSha(input.event, input.payload);
+  const runningCiStartedAt = githubPullRequestRunningCiStartedAt(input.event, input.payload);
   const pendingReviewUpdate = githubPullRequestPendingReviewUpdate(input.event, input.payload);
   const verdicts = new Map<number, Promise<GitHubCommitCheckVerdict | undefined>>();
   const closed = githubPullRequestClosed(input.event, input.payload);
@@ -386,6 +388,7 @@ export async function dispatchProductGitHubWebhook(input: {
             url: string;
             status: "running" | "passed" | "failed" | "cancelled";
             verdict?: string;
+            startedAt?: string;
           } | undefined;
           if (ctx.cancelled) {
             const successor = await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
@@ -403,6 +406,7 @@ export async function dispatchProductGitHubWebhook(input: {
                 url: successor.url || `https://github.com/${repositoryName}/actions/runs/${successor.id}`,
                 status: successorCompleted ? workflowRunConclusionStatus(successor.conclusion) : "running",
                 ...(successorVerdict ? { verdict: successorVerdict } : {}),
+                ...(successor.startedAt ? { startedAt: successor.startedAt } : {}),
               };
               if (!successorCompleted) {
                 const carriedFeatures = withGitHubSubscriptionAnchor(
@@ -440,6 +444,7 @@ export async function dispatchProductGitHubWebhook(input: {
                   url: ctx.run.url,
                   status: ctx.completed ? workflowRunConclusionStatus(ctx.conclusion) : "running",
                   ...(ctx.completed ? { verdict: ctx.verdict } : {}),
+                  ...(ctx.startedAt ? { startedAt: ctx.startedAt } : {}),
                 },
                 ...(successorEntry ? { successor: successorEntry } : {}),
               });
@@ -587,7 +592,12 @@ export async function dispatchProductGitHubWebhook(input: {
         if (runningCiSha) {
           await upsertPr(
             `product:github-pr:ci-run:${runningCiSha.slice(0, 7)}:${number!}:${input.delivery}:${route.channelId}`,
-            { ...prBase, kind: "ci_running", sha: runningCiSha },
+            {
+              ...prBase,
+              kind: "ci_running",
+              sha: runningCiSha,
+              ...(runningCiStartedAt ? { startedAt: runningCiStartedAt } : {}),
+            },
             { allowTerminal: false },
           );
           return 1;

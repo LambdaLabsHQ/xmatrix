@@ -208,3 +208,79 @@ test("subscribing tells the Agent whether to wait and records subscriber instanc
   assert.equal((await subscribeRunToWorkflowRun({}, subscriber, dependencies(running, false))).subscription,
     "unreachable");
 });
+
+test("workflow run facts persist startedAt from webhook, initial subscribe, and successor handoff", async () => {
+  const h = harness([runRoute]);
+  await dispatchProductGitHubWebhook(
+    runEvent("in_progress", { run_started_at: "2026-12-12T20:55:00Z", created_at: "2026-12-12T20:54:50Z" }),
+    h.dependencies,
+  );
+  assert.equal(
+    h.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun.runs[0].startedAt,
+    "2026-12-12T20:55:00Z",
+    "webhook run_started_at is preferred over created_at",
+  );
+
+  // Re-run attempt 2 updates startedAt to the new attempt's run_started_at.
+  await dispatchProductGitHubWebhook(
+    {
+      ...runEvent("in_progress", { run_attempt: 2, run_started_at: "2026-12-12T21:02:00Z" }),
+      delivery: "d-attempt-2",
+    },
+    h.dependencies,
+  );
+  assert.equal(
+    h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun.runs[0].startedAt,
+    "2026-12-12T21:02:00Z",
+  );
+
+  // Successor carries its own startedAt when taking over a cancelled run.
+  h.dependencies.successor = async () => ({
+    id: 909,
+    status: "in_progress",
+    conclusion: "",
+    name: "Release cli",
+    runNumber: 91,
+    url: "https://github.com/acme/app/actions/runs/909",
+    startedAt: "2026-12-12T21:04:10Z",
+  });
+  await dispatchProductGitHubWebhook(
+    { ...runEvent("completed", { conclusion: "cancelled", workflow_id: 7, head_branch: "main" }), delivery: "d-cancel" },
+    h.dependencies,
+  );
+  assert.equal(
+    h.upserted[2].outcome.appMetadata.xmatrixGitHubWorkflowRun.runs[1].startedAt,
+    "2026-12-12T21:04:10Z",
+  );
+
+  // Initial subscription via xmatrix channel subscribe writes startedAt into the initial fact block.
+  const store = createInMemoryGitHubFactStore();
+  await subscribeRunToWorkflowRun(
+    {},
+    {
+      spaceId: "space-1",
+      channelId: "channel-1",
+      ownerUserId: "user-1",
+      commandId: "c-init-started",
+      url: "https://github.com/acme/app/actions/runs/910",
+    },
+    {
+      findConnection: async () => ({ id: "connection-1", status: "configured" }),
+      installationFor: async () => "42",
+      readRun: async () => ({
+        status: "in_progress",
+        conclusion: "",
+        name: "Production Release train from fbefdcd",
+        runNumber: 6003,
+        url: "https://github.com/acme/app/actions/runs/910",
+        startedAt: "2026-12-12T21:00:05Z",
+      }),
+      command: async () => {},
+      upsertFact: store.upsertFact,
+    },
+  );
+  assert.equal(
+    store.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun.runs[0].startedAt,
+    "2026-12-12T21:00:05Z",
+  );
+});

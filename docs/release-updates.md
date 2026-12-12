@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: remove synthetic Summary card from New flow right-hand details rail
+
+Removes the placeholder `Summary` card ("Open flow · everyone in the Space can see it. / Durable decisions automatically crystallize into Memory.") from `DraftFlowDetailsDrawer` in `apps/web/src/components/dashboard/document-block-controls.tsx` (and its unused `mode` prop from `apps/web/src/components/dashboard/workspace-shell-view.tsx`). A brand-new Flow draft now renders only `Collaborators` in the docked right-hand rail, matching a freshly created Flow's `ChannelDetails` (which hides `Summary` until a real summary exists) while keeping `xl+` paper column alignment steady across pause auto-commit. Covered by `apps/web/e2e/new-conversation.spec.ts`. Web only. Recovery is a CI-validated beta reverting this PR.
+
 ## Unreleased: preserve local Flow drafts across editor upgrades
 
 Older Web clients sometimes stored interrupted input or a full rejected save only in this browser. Opening the editor leaves those records intact. In the same browser and account, open the original Flow’s **Version history** (under **More** on phones) and expand **Local drafts on this device** to copy any missing text. Check the current document first because an unconfirmed save may have succeeded. The viewer never inserts, uploads or deletes text. It cannot recover records already erased by an earlier build. Web only. If needed, ship a CI-validated Web beta removing the viewer while keeping storage untouched.

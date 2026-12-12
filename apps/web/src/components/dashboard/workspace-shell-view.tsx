@@ -2845,7 +2845,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       <>
         {!companion && isDraftSurface && canDockDesktopDetails && (
           <DraftFlowDetailsDrawer
-            mode={newConversationMode}
             author={user ? { id: user.id, name: user.name || user.email || "You" } : null}
           />
         )}
