@@ -151,6 +151,23 @@ test("connector JSON with a bare URL remains an executable statement, not quoted
   }
 });
 
+test("multiline pretty-printed connector JSON with emails and escapes stays an executable invocation", () => {
+  const prettyJson = JSON.stringify({
+    site: { type: "INET_DOMAIN", identifier: "xmatrix.page" },
+    owners: ["yimingdz@gmail.com", "hello@xmatrix.sh"],
+    note: 'say "hi" &amp; [docs](https://xmatrix.page)',
+  }, null, 2);
+  const body = `@googlesearchconsole:api_write:PUT:/siteVerification/v1/webResource/dns%3A%2F%2Fxmatrix.page digest=c6ec4b intent="Add hello@xmatrix.sh alongside yimingdz@gmail.com"\n${prettyJson}`;
+  const invocation = parseConnectorInvocation(body);
+  assert.equal(invocation?.provider, "googlesearchconsole");
+  assert.equal(invocation?.action, "api_write");
+  assert.equal(invocation?.start, 0);
+  assert.equal(parseConnectorActionCommand("googlesearchconsole", body)?.actionId, "api_write");
+  // Indented code block before the command line still rejects the command.
+  assert.equal(parseConnectorInvocation(`\n    ${body}`), undefined);
+  assert.equal(parseConnectorInvocation(`> ${body}`), undefined);
+});
+
 test("a zero-width escape after the @ is the command the Hub runs, so it is highlighted too", () => {
   const body = "@\u200Bcloudflare:query_database:acct/nomadcafe-d1 SELECT 1\nLIMIT 3";
   assert.deepEqual(parseConnectorActionCommand("cloudflare", body), {

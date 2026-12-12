@@ -30,13 +30,20 @@ all-lines-or-none rule and eight-statement limit. Handoff consumes its successor
 address as part of one invocation. Code, quotations, links and escaped addresses
 do not become operational commands.
 
-GFM can turn a URL inside JSON into an autolink without source positions.
-Context filtering recovers offsets only when the nearest positioned ancestor's
-text and known plain autolinks reconstruct its source exactly. Link offsets then
-follow the children's cumulative UTF-16 lengths, rather than searching for another
-copy of the URL. Overlapping exclusions are merged. Entities, escapes, unsupported
-structure or other unmappable unpositioned literals still reject the whole
-message, and addresses inside recovered links remain ineligible.
+GFM can turn a URL or email inside JSON or a multiline paragraph into an autolink
+without source positions. Context filtering recovers offsets only when the nearest
+positioned ancestor's text and known plain autolinks reconstruct its source
+verbatim, allowing only CommonMark's stripped horizontal whitespace around line
+breaks and paragraph ends. Link offsets then follow exact UTF-16 source positions
+rather than searching for another copy of the URL. Overlapping exclusions are
+merged. Entities, escapes, unsupported structure or other unmappable unpositioned
+literals still reject the whole message, and addresses inside recovered links
+remain ineligible. Standalone connector statements evaluate operational context
+against their first statement line (including leading whitespace before it) so
+multiline JSON/GraphQL/Markdown payloads on later lines cannot fail-close the
+command on line 1. CJK autolink splitting rebases sub-parsed node positions into
+the original source coordinates (or strips positions when the split autolink was
+unpositioned) so split links never shadow earlier mentions.
 
 The Hub's post-commit entry point selects lifecycle and runtime executors from
 this plan. HTTP, WebSocket and scheduled messages continue through the same
