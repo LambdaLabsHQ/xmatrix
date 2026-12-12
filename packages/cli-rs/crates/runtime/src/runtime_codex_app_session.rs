@@ -2968,12 +2968,22 @@ impl CodexAppSession {
                 }
                 Some("item/agentMessage/delta") if same_active_turn => {
                     if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                        let item_id = params.get("itemId").and_then(Value::as_str);
+                        // Feed live channel streaming immediately on every token (matching Claude)
+                        // instead of waiting behind the 400ms / 160-byte trace coalesce buffer.
+                        if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
+                            crate::runtime_live_output::text_with_message_id(
+                                relay,
+                                agent,
+                                channel_id,
+                                item_id,
+                                delta,
+                            );
+                        }
                         if let Some(item_id) = codex_response_item_id(params) {
                             raw_response_streamed_items.insert(item_id);
                         }
-                        let item_phase = params
-                            .get("itemId")
-                            .and_then(Value::as_str)
+                        let item_phase = item_id
                             .and_then(|item_id| message_phases.get(item_id))
                             .map(String::as_str);
                         if item_phase == Some(codex_primary_output_phase().as_str()) {
@@ -2982,10 +2992,7 @@ impl CodexAppSession {
                             progress.fallback_output.push_str(delta);
                         }
                         if progress.delta_buffer.is_empty() {
-                            progress.delta_item_id = params
-                                .get("itemId")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
+                            progress.delta_item_id = item_id.map(str::to_string);
                         }
                         progress.delta_buffer.push_str(delta);
                         if progress.delta_buffer.len() >= CODEX_TRACE_DELTA_FLUSH_BYTES
@@ -3366,6 +3373,7 @@ async fn send_codex_assistant_delta(
         "threadId": thread_id,
         "turnId": turn_id,
         "delta": delta,
+        "liveStreamed": true,
     });
     if let Some(message_id) = message_id {
         payload["messageId"] = serde_json::json!(message_id);
