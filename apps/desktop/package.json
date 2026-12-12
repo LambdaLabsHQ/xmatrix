@@ -43,7 +43,7 @@
     "publish": [
       {
         "provider": "generic",
-        "url": "https://xmatrix.sh/api/desktop/releases/stable"
+        "url": "https://xmatrix.page/api/desktop/releases/stable"
       }
     ],
     "directories": {

@@ -2,7 +2,7 @@
 
 Canonical page: https://xmatrix.page/download
 
-- **Web app**: https://xmatrix.sh/app on any device.
+- **Web app**: https://xmatrix.page/app on any device.
 - **macOS** (Apple Silicon and Intel): DMG or ZIP, Stable or Dev (preview) channel.
 - **Windows**: desktop app installer (EXE), Stable or Dev.
 - **iPhone and iPad**: [App Store](https://apps.apple.com/app/id6766625147).
