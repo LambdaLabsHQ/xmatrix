@@ -218,8 +218,8 @@ final class AppSignIn: NSObject {
                 userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    /// The Hub origins that the beta and stable Webs sign in through (legacy .sh and dedicated .page auth alias).
-    private static let hubHosts: Set<String> = ["xmatrix-hub.xmatrix.sh", "auth.xmatrix.page"]
+    /// The Hub origins that the beta and stable Webs sign in through (legacy .sh, dedicated .page auth alias, and .page Hub).
+    private static let hubHosts: Set<String> = ["xmatrix-hub.xmatrix.sh", "auth.xmatrix.page", "hub.xmatrix.page"]
 
     /// The Hub's sign-in start page, on an allowed Hub https origin: the only page the sheet opens.
     static func isHubSignInStart(_ url: URL) -> Bool {

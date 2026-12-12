@@ -313,3 +313,34 @@ test("web.legacyOrigins and web.beta.legacyOrigins keep previous domains mounted
     web: { origin: "https://acme.page", legacyOrigins: ["https://acme.page"] },
   }), env), /web\.legacyOrigins\[0\] must be its own origin/u);
 });
+
+test("hub.legacyOrigins attaches transition Hub domains and derives LEGACY_HUB_URLS", () => {
+  const resolved = resolveProfile(profile({
+    hub: {
+      origin: "https://hub.acme.page",
+      authOrigin: "https://auth.acme.page",
+      legacyOrigins: ["https://hub.acme.sh"],
+      vars: { AUTH_COOKIE_DOMAIN: ".acme.page" },
+    },
+    web: {
+      origin: "https://acme.page",
+      legacyOrigins: ["https://acme.sh"],
+    },
+  }), env);
+  const renderedHub = renderHubConfig(hubBase, resolved);
+  assert.deepEqual(renderedHub.routes, [
+    { pattern: "hub.acme.page", custom_domain: true },
+    { pattern: "auth.acme.page", custom_domain: true },
+    { pattern: "hub.acme.sh", custom_domain: true },
+  ]);
+  assert.equal(renderedHub.vars.HUB_URL, "https://hub.acme.page");
+  assert.equal(renderedHub.vars.AUTH_URL, "https://auth.acme.page");
+  assert.equal(renderedHub.vars.LEGACY_HUB_URLS, "https://hub.acme.sh");
+
+  assert.throws(() => resolveProfile(profile({
+    hub: { legacyOrigins: ["https://hub.acme.example"] },
+  }), env), /hub\.legacyOrigins\[0\] must be its own origin/u);
+  assert.throws(() => resolveProfile(profile({
+    hub: { vars: { LEGACY_HUB_URLS: "https://hub.acme.sh" } },
+  }), env), /derived from the origins/u);
+});

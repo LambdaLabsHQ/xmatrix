@@ -3,7 +3,7 @@ import { createAuthMiddleware } from "better-auth/api";
 import { twoFactor } from "better-auth/plugins";
 
 import { APP_SIGN_IN_FINISH_PATH } from "@xmatrix/protocol";
-import { appOrigin, browserAuthBaseUrl, hubAuthBaseUrl } from "./deployment-origins";
+import { appOrigin, browserAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
 
 /**
@@ -73,7 +73,7 @@ export function secondFactorPage(env: Env, destination: string | undefined): str
 }
 
 function isAppSignInFinish(env: Env, target: URL): boolean {
-  const allowedOrigins = new Set([new URL(browserAuthBaseUrl(env)).origin, new URL(hubAuthBaseUrl(env)).origin]);
+  const allowedOrigins = new Set([new URL(browserAuthBaseUrl(env)).origin, ...hubAuthOrigins(env).map((origin) => new URL(origin).origin)]);
   return allowedOrigins.has(target.origin) && target.pathname === APP_SIGN_IN_FINISH_PATH;
 }
 

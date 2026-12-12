@@ -58,6 +58,18 @@ test("a receipt's Web is the one its channel deploys", () => {
   }
 });
 
+test("a hub receipt accepts both legacy .sh and cutover .page Hub origins", () => {
+  for (const hubUrl of ["https://xmatrix-hub.xmatrix.sh", "https://hub.xmatrix.page"]) {
+    const identity = { ...expected, scope: "hub" };
+    const candidate = { ...receipt, scope: "hub", components: ["hub"], webUrl: undefined, hubUrl };
+    assert.equal(verifyProductionDeploymentReceipt(candidate, identity), candidate);
+  }
+  assert.throws(() => verifyProductionDeploymentReceipt(
+    { ...receipt, scope: "hub", components: ["hub"], webUrl: undefined, hubUrl: "https://hub.other.example" },
+    { ...expected, scope: "hub" },
+  ), /different deployed surface/u);
+});
+
 function runReceiptCommand(candidate, identity) {
   const directory = mkdtempSync(path.join(tmpdir(), "xmatrix-receipt-check-"));
   try {
