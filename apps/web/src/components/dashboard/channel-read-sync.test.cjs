@@ -4,6 +4,23 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { channelReadSync, readCountsFromHub } = require("./channel-read-sync.ts");
 
+const { createChannelReadCounts } = require("./channel-read-counts.ts");
+
+test("the list and a newly mounted receipt see the same device cursor, including resets", () => {
+  const counts = createChannelReadCounts({ open: 8 });
+  const changes = [];
+  const unsubscribe = counts.subscribe(() => changes.push(counts.getSnapshot()));
+  counts.set((prior) => prior);
+  counts.set((prior) => ({ ...prior, open: 9 }));
+  const late = counts.getSnapshot();
+  counts.set({});
+  unsubscribe();
+  counts.set({ next: 1 });
+  assert.deepEqual(late, { open: 9 });
+  assert.deepEqual(changes, [late, {}]);
+  assert.deepEqual(counts.getSnapshot(), { next: 1 });
+});
+
 function controlledTimers() {
   let nextId = 1;
   const timers = [];
