@@ -63,6 +63,53 @@ const MESSAGE_SKELETON_ROWS: ReadonlyArray<ReadonlyArray<string>> = [
   ["62%"], ["94%", "88%", "41%"], ["36%"], ["90%", "57%"], ["48%"], ["96%", "91%", "84%", "33%"],
   ["71%"], ["92%", "64%"], ["28%"], ["95%", "89%", "52%"], ["58%"], ["93%", "46%"], ["39%"], ["86%"],
 ];
+const OLDER_MESSAGE_SKELETON_ROWS: ReadonlyArray<ReadonlyArray<string>> = [
+  ["78%", "52%"], ["92%", "84%", "44%"], ["64%"],
+];
+
+function renderMessageSkeletonRows(
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  compactLayout: boolean,
+  inPageMargin = false,
+) {
+  const frameClassName = compactLayout
+    ? "app-message-row group relative block px-4"
+    : inPageMargin
+      ? MESSAGE_ROW_CLASS_NAME
+      : cn(DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME);
+  return rows.map((lines, index) => (
+    <div key={index} className={cn(frameClassName, MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
+      <div className={MESSAGE_COLUMN_CLASS_NAME}>
+        <div className={RICH_MESSAGE_CLASS_NAME}>
+          <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
+            {lines.map((width, line) => (
+              <Fragment key={line}>{line > 0 && <br />}<span className="app-skeleton-bar app-message-skeleton-line" style={{ width }} /></Fragment>
+            ))}
+          </p>
+        </div>
+      </div>
+    </div>
+  ));
+}
+
+export function OlderMessagesSkeleton({
+  compactLayout = false,
+  inPageMargin = false,
+}: {
+  compactLayout?: boolean;
+  inPageMargin?: boolean;
+}) {
+  return (
+    <div
+      data-testid="older-history-loader"
+      className="pointer-events-none"
+      role="status"
+      aria-label="Loading older messages"
+    >
+      {renderMessageSkeletonRows(OLDER_MESSAGE_SKELETON_ROWS, compactLayout, inPageMargin)}
+    </div>
+  );
+}
 
 export function MessageTimelineSkeleton({
   messageCount,
@@ -86,19 +133,7 @@ export function MessageTimelineSkeleton({
       role="status"
       aria-label={known ? `Loading history for ${known.toLocaleString()} messages` : "Loading messages"}
     >
-      {rows.map((lines, index) => (
-        <div key={index} className={cn(compactLayout ? "app-message-row group relative block px-4" : cn(DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME), MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
-          <div className={MESSAGE_COLUMN_CLASS_NAME}>
-            <div className={RICH_MESSAGE_CLASS_NAME}>
-              <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-                {lines.map((width, line) => (
-                  <Fragment key={line}>{line > 0 && <br />}<span className="app-skeleton-bar app-message-skeleton-line" style={{ width }} /></Fragment>
-                ))}
-              </p>
-            </div>
-          </div>
-        </div>
-      ))}
+      {renderMessageSkeletonRows(rows, compactLayout)}
       {reserveDesktopTail && !short && (
         <div aria-hidden="true" className={cn("shrink-0", DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME)} />
       )}
