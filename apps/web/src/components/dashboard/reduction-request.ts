@@ -10,14 +10,16 @@ import {
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   compareInlineCommentReplyEntries,
+  formatChannelCommentResolveMessage as formatChannelCommentResolveMessageProtocol,
   formatInlineCommentBlock,
-  isAddressableAgentInstance,
-  isLiveAgentStatus,
   MAX_INLINE_COMMENT_QUOTE_CHARS,
   parseChannelDocumentCommentPayload,
   parseInlineCommentBlock,
   sanitizeInlineCommentQuote,
+  selectCommentResolverAgent as selectCommentResolverAgentProtocol,
   withInlineCommentStatus,
+  type CommentAuthorMessageLike,
+  type CommentResolverCandidate,
 } from "@xmatrix/protocol";
 
 /**
@@ -129,94 +131,19 @@ export function markReductionRequestResolved(rawBody: string): string {
   return withReductionRequestStatus(rawBody, "resolved");
 }
 
-export interface CommentResolverCandidate {
-  readonly id: string;
-  readonly label?: string;
-  readonly agentName: string;
-  readonly status?: unknown;
-  readonly rest?: unknown;
-}
-
-export interface CommentAuthorMessageLike {
-  readonly senderKind?: string;
-  readonly senderInstanceId?: string;
-  readonly author?: string;
-}
-
-function candidateMentionName(candidate: CommentResolverCandidate): string {
-  return (candidate.label || candidate.agentName).trim();
-}
-
-function matchAuthorCandidate(
-  message: CommentAuthorMessageLike | null | undefined,
-  addressable: readonly CommentResolverCandidate[],
-): CommentResolverCandidate | undefined {
-  if (!message) return undefined;
-  const instanceId = message.senderInstanceId?.trim();
-  if (instanceId) {
-    const byId = addressable.find((inst) => inst.id === instanceId);
-    if (byId) return byId;
-  }
-  if (message.senderKind === "agent" && message.author?.trim()) {
-    const authorLower = message.author.trim().toLowerCase();
-    return addressable.find((inst) => candidateMentionName(inst).toLowerCase() === authorLower);
-  }
-  return undefined;
-}
+export type { CommentAuthorMessageLike, CommentResolverCandidate };
 
 /**
  * Picks the single addressable Agent Instance in the Channel that should summarize
- * and crystallize a comment thread when a person initiates resolution:
- * 1. Most recent addressable Agent that participated in the comment thread;
- * 2. Addressable Agent that authored the anchored target block;
- * 3. Idle live addressable Agent, else any live addressable Agent, else resting addressable Agent;
- * 4. `null` when the Channel has no addressable Agent (caller falls back to `@auto`).
+ * and crystallize a comment thread when a person initiates resolution (SSOT in `@xmatrix/protocol`).
  */
-export function selectCommentResolverAgent(input: {
-  readonly instances: readonly CommentResolverCandidate[];
-  readonly threadMessages?: readonly CommentAuthorMessageLike[];
-  readonly targetMessage?: CommentAuthorMessageLike | null;
-}): string | null {
-  const addressable = input.instances.filter(
-    (inst) => isAddressableAgentInstance(inst) && candidateMentionName(inst).length > 0,
-  );
-  if (addressable.length === 0) return null;
-
-  const threadMessages = input.threadMessages ?? [];
-  for (let i = threadMessages.length - 1; i >= 0; i -= 1) {
-    const matched = matchAuthorCandidate(threadMessages[i], addressable);
-    if (matched) return candidateMentionName(matched);
-  }
-
-  const targetMatched = matchAuthorCandidate(input.targetMessage, addressable);
-  if (targetMatched) return candidateMentionName(targetMatched);
-
-  const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
-  if (idleLive) return candidateMentionName(idleLive);
-
-  const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
-  if (anyLive) return candidateMentionName(anyLive);
-
-  return candidateMentionName(addressable[0]!);
-}
+export const selectCommentResolverAgent = selectCommentResolverAgentProtocol;
 
 /**
  * Formats the in-thread resolution request sent when a person clicks Resolve on
- * a Channel inline comment, handing summarization and crystallization to AI.
+ * a Channel inline comment, handing summarization and crystallization to AI (SSOT in `@xmatrix/protocol`).
  */
-export function formatChannelCommentResolveMessage(input: {
-  readonly commentMessageId: string;
-  readonly targetMessageId?: string;
-  readonly quote?: string;
-  readonly resolverAgentName?: string | null;
-}): string {
-  const mention = input.resolverAgentName?.trim() ? `@${input.resolverAgentName.trim()}` : "@auto";
-  const quote = input.quote ? sanitizeQuoteLine(input.quote) : "";
-  const quotePart = quote ? `（围绕「${quote}」）` : "";
-  const targetId = input.targetMessageId?.trim();
-  const targetPart = targetId ? `原块 \`${targetId}\`` : "原段正文";
-  return `${mention} 发起解决：请总结这条评论讨论${quotePart}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
-}
+export const formatChannelCommentResolveMessage = formatChannelCommentResolveMessageProtocol;
 
 /**
  * Formats the opening message of a newly promoted Channel ("拆出频道 / Turn into Channel")

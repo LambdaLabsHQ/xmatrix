@@ -2589,3 +2589,49 @@ test "region window render: top spacer conservation and per-block reveal isolati
   assert_eq(manual_retry.action, 1)
   assert_eq(manual_retry.allow_layout_mutation, true)
 }
+
+///|
+test "comment_crystallize_transition: fail-closed status, peer/auto launch conservation, and self mode" {
+  let already_resolving = @core.comment_crystallize_transition(1, true, 0, true, false, true)
+  assert_eq(already_resolving.allowed, false)
+  assert_eq(already_resolving.reject_code, 1)
+  assert_eq(already_resolving.posts_trigger_message, false)
+
+  let already_resolved = @core.comment_crystallize_transition(2, true, 0, true, false, true)
+  assert_eq(already_resolved.allowed, false)
+  assert_eq(already_resolved.reject_code, 2)
+
+  let self_human = @core.comment_crystallize_transition(0, false, 2, false, false, true)
+  assert_eq(self_human.allowed, false)
+  assert_eq(self_human.reject_code, 3)
+
+  let self_agent = @core.comment_crystallize_transition(0, true, 2, false, false, false)
+  assert_eq(self_agent.allowed, true)
+  assert_eq(self_agent.next_status, 1)
+  assert_eq(self_agent.posts_trigger_message, false)
+  assert_eq(self_agent.needs_launch, false)
+
+  let no_channel = @core.comment_crystallize_transition(0, true, 0, true, false, false)
+  assert_eq(no_channel.allowed, false)
+  assert_eq(no_channel.reject_code, 4)
+
+  let auto_with_peer = @core.comment_crystallize_transition(0, true, 0, true, false, true)
+  assert_eq(auto_with_peer.allowed, true)
+  assert_eq(auto_with_peer.posts_trigger_message, true)
+  assert_eq(auto_with_peer.selects_peer_resolver, true)
+  assert_eq(auto_with_peer.needs_launch, false)
+
+  let auto_without_peer = @core.comment_crystallize_transition(0, true, 0, false, false, true)
+  assert_eq(auto_without_peer.allowed, true)
+  assert_eq(auto_without_peer.posts_trigger_message, true)
+  assert_eq(auto_without_peer.selects_peer_resolver, false)
+  assert_eq(auto_without_peer.needs_launch, true)
+
+  let explicit_peer = @core.comment_crystallize_transition(0, true, 1, false, false, true)
+  assert_eq(explicit_peer.allowed, true)
+  assert_eq(explicit_peer.needs_launch, false)
+
+  let explicit_auto = @core.comment_crystallize_transition(0, true, 1, false, true, true)
+  assert_eq(explicit_auto.allowed, true)
+  assert_eq(explicit_auto.needs_launch, true)
+}

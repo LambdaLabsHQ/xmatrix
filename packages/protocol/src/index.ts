@@ -326,6 +326,7 @@ export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
 export {
   commentAstRunMapRange,
+  commentCrystallizeTransition,
   commentPickNearestOccurrence,
   commentSlotPlacementDecision,
   crossSpaceGrantDecide,

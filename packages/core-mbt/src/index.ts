@@ -3450,6 +3450,72 @@ export function commentThreadVisibleWindow(i: {
   };
 }
 
+export type CommentCrystallizeMode = "auto_delegate" | "explicit_target" | "self_crystallize";
+export type CommentCrystallizeRejectCode =
+  | "ok"
+  | "already_resolving"
+  | "already_resolved"
+  | "self_mode_requires_agent"
+  | "missing_target_channel";
+
+const COMMENT_CRYSTALLIZE_MODES: readonly CommentCrystallizeMode[] = [
+  "auto_delegate",
+  "explicit_target",
+  "self_crystallize",
+];
+const COMMENT_CRYSTALLIZE_REJECTS: readonly CommentCrystallizeRejectCode[] = [
+  "ok",
+  "already_resolving",
+  "already_resolved",
+  "self_mode_requires_agent",
+  "missing_target_channel",
+];
+const COMMENT_CRYSTALLIZE_STATUSES = ["open", "resolving", "resolved"] as const;
+
+export interface CommentCrystallizeDecision {
+  readonly allowed: boolean;
+  readonly rejectCode: CommentCrystallizeRejectCode;
+  readonly nextStatus: (typeof COMMENT_CRYSTALLIZE_STATUSES)[number];
+  readonly postsTriggerMessage: boolean;
+  readonly needsLaunch: boolean;
+  readonly selectsPeerResolver: boolean;
+}
+
+export function commentCrystallizeTransition(i: {
+  readonly currentStatus: "open" | "resolving" | "resolved";
+  readonly callerIsAgent: boolean;
+  readonly mode: CommentCrystallizeMode;
+  readonly hasPeerResolver: boolean;
+  readonly targetIsAutoOrUnaddressed: boolean;
+  readonly hasTargetChannel: boolean;
+}): CommentCrystallizeDecision {
+  const statusCode = i.currentStatus === "resolving" ? 1 : i.currentStatus === "resolved" ? 2 : 0;
+  const modeCode = Math.max(0, COMMENT_CRYSTALLIZE_MODES.indexOf(i.mode));
+  const raw = mbt.comment_crystallize_transition(
+    statusCode,
+    Boolean(i.callerIsAgent),
+    modeCode,
+    Boolean(i.hasPeerResolver),
+    Boolean(i.targetIsAutoOrUnaddressed),
+    Boolean(i.hasTargetChannel),
+  ) as {
+    allowed: boolean;
+    reject_code: number;
+    next_status: number;
+    posts_trigger_message: boolean;
+    needs_launch: boolean;
+    selects_peer_resolver: boolean;
+  };
+  return {
+    allowed: Boolean(raw.allowed),
+    rejectCode: COMMENT_CRYSTALLIZE_REJECTS[raw.reject_code] ?? "already_resolving",
+    nextStatus: COMMENT_CRYSTALLIZE_STATUSES[raw.next_status] ?? i.currentStatus,
+    postsTriggerMessage: Boolean(raw.posts_trigger_message),
+    needsLaunch: Boolean(raw.needs_launch),
+    selectsPeerResolver: Boolean(raw.selects_peer_resolver),
+  };
+}
+
 // --- Unified Block Stream Monotonic Semilattice (`block_stream_v1`) ---
 
 const BLOCK_STREAM_MERGE_ACTIONS = [
