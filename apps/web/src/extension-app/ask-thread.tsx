@@ -45,8 +45,7 @@ export function InlineThreadCard({
   stagedQuote = null,
   hostSelectionClearedSeq = 0,
   shownSeq = 0,
-  initialEarlyText = "",
-  onConsumeInitialEarlyText,
+  earlyInput,
   passage,
   token,
   user,
@@ -71,8 +70,7 @@ export function InlineThreadCard({
   stagedQuote?: EmbedStagedQuote | null;
   hostSelectionClearedSeq?: number;
   shownSeq?: number;
-  initialEarlyText?: string;
-  onConsumeInitialEarlyText?: () => void;
+  earlyInput: HTMLTextAreaElement;
   passage: { text: string; label: string; href: string } | null;
   token: string;
   user: AuthUser;
@@ -88,8 +86,7 @@ export function InlineThreadCard({
   onPendingSendsChange?: (count: number) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const earlyInputRef = useRef<HTMLTextAreaElement>(null);
-  const earlyComposingRef = useRef(false);
+  const composing = () => earlyInput.dataset.composing === "true";
   const earlySentOffsetRef = useRef(0);
   const earlyHandoffTimerRef = useRef<number | null>(null);
   const handoffRequestedRef = useRef(false);
@@ -157,49 +154,51 @@ export function InlineThreadCard({
     return `./index.html?${params.toString()}`;
   });
 
+  // Leave focus on the input until the destination editor takes it. Focusing the
+  // child window first would send any intervening keystrokes to its empty body.
+  const postToComposer = (message: Record<string, unknown>) => {
+    iframeRef.current?.contentWindow?.postMessage({ protocol: EMBED_PROTOCOL, ...message }, window.location.origin);
+  };
+  const clearEarlyHandoffTimer = () => {
+    if (earlyHandoffTimerRef.current !== null) {
+      window.clearTimeout(earlyHandoffTimerRef.current);
+      earlyHandoffTimerRef.current = null;
+    }
+  };
+  const flushEarlyDeltaAndFocus = (requestFocus: boolean) => {
+    if (!composerReadyRef.current || composing() || !visibleRef.current) return;
+    clearEarlyHandoffTimer();
+    const el = earlyInput;
+    const currentValue = el?.value ?? "";
+    const delta = currentValue.slice(earlySentOffsetRef.current);
+    if (delta) {
+      earlySentOffsetRef.current = currentValue.length;
+      latestRef.current.onEngaged?.();
+      const shouldFocus = requestFocus && !handoffRequestedRef.current;
+      if (shouldFocus) {
+        handoffRequestedRef.current = true;
+      }
+      postToComposer({ type: "seed-early-input", text: delta, ...(shouldFocus ? { focus: true } : {}) });
+      return;
+    }
+    if (requestFocus && !handoffRequestedRef.current) {
+      handoffRequestedRef.current = true;
+      postToComposer({ type: "focus-composer" });
+    }
+  };
+  const scheduleEarlyHandoff = (delayMs = 120) => {
+    clearEarlyHandoffTimer();
+    if (!composerReadyRef.current || composing() || !visibleRef.current) return;
+    earlyHandoffTimerRef.current = window.setTimeout(() => {
+      earlyHandoffTimerRef.current = null;
+      flushEarlyDeltaAndFocus(true);
+    }, delayMs);
+  };
+
   // Speak `xmatrix-embed/1` with the embedded `./index.html` frame (same protocol as sidepanel.js).
   useEffect(() => {
     const appOrigin = window.location.origin;
-    const postToApp = (message: Record<string, unknown>) => {
-      iframeRef.current?.contentWindow?.postMessage({ protocol: EMBED_PROTOCOL, ...message }, appOrigin);
-    };
-    const clearEarlyHandoffTimer = () => {
-      if (earlyHandoffTimerRef.current !== null) {
-        window.clearTimeout(earlyHandoffTimerRef.current);
-        earlyHandoffTimerRef.current = null;
-      }
-    };
-    const flushEarlyDeltaAndFocus = (requestFocus: boolean) => {
-      if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
-      clearEarlyHandoffTimer();
-      const el = earlyInputRef.current;
-      const currentValue = el?.value ?? "";
-      const delta = currentValue.slice(earlySentOffsetRef.current);
-      if (delta) {
-        earlySentOffsetRef.current = currentValue.length;
-        latestRef.current.onEngaged?.();
-        const shouldFocus = requestFocus && !handoffRequestedRef.current;
-        if (shouldFocus) {
-          handoffRequestedRef.current = true;
-          iframeRef.current?.contentWindow?.focus();
-        }
-        postToApp({ type: "seed-early-input", text: delta, ...(shouldFocus ? { focus: true } : {}) });
-        return;
-      }
-      if (requestFocus && !handoffRequestedRef.current) {
-        handoffRequestedRef.current = true;
-        iframeRef.current?.contentWindow?.focus();
-        postToApp({ type: "focus-composer" });
-      }
-    };
-    const scheduleEarlyHandoff = (delayMs = 120) => {
-      clearEarlyHandoffTimer();
-      if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
-      earlyHandoffTimerRef.current = window.setTimeout(() => {
-        earlyHandoffTimerRef.current = null;
-        flushEarlyDeltaAndFocus(true);
-      }, delayMs);
-    };
+    const postToApp = postToComposer;
     const pushInitialState = () => {
       const { thread: t, pendingStart: start, pendingMessage: pending, stagedQuote: staged, passage: p } = latestRef.current;
       const path = t?.spaceId && t?.channelId
@@ -268,6 +267,8 @@ export function InlineThreadCard({
       } else if (data.type === "quote-state" && (data.state === "staged" || data.state === "latched" || data.state === "none")) {
         if (data.state === "latched") latestRef.current.onEngaged?.();
         const quoteId = typeof data.id === "number" && Number.isFinite(data.id) ? data.id : undefined;
+        // Do not echo a local dismissal back as a second unstage on the new editor.
+        if (data.state !== "staged" && quoteId === lastSentStageIdRef.current) lastSentStageIdRef.current = null;
         latestRef.current.onQuoteStateChange?.(data.state, quoteId);
       } else if (data.type === "content-height" && typeof data.height === "number" && Number.isFinite(data.height) && data.height > 0) {
         setContentHeight(Math.ceil(data.height));
@@ -279,10 +280,10 @@ export function InlineThreadCard({
           clearEarlyHandoffTimer();
           handoffRequestedRef.current = false;
           setComposerFocused(false);
-        } else if (visibleRef.current && !earlyComposingRef.current) {
+        } else if (visibleRef.current && !composing()) {
           // If the user is already typing rapidly in the early-input catcher, wait for a brief
           // 120ms pause before moving focus across iframes so Chromium never drops mid-burst keys.
-          const hasBuffered = (earlyInputRef.current?.value.length ?? 0) > earlySentOffsetRef.current;
+          const hasBuffered = (earlyInput?.value.length ?? 0) > earlySentOffsetRef.current;
           if (hasBuffered) scheduleEarlyHandoff(120);
           else flushEarlyDeltaAndFocus(true);
         }
@@ -290,7 +291,7 @@ export function InlineThreadCard({
         clearEarlyHandoffTimer();
         // Flush any trailing characters typed in the ~1-2 frame postMessage handoff
         // window BEFORE unmounting the early-input catcher so 0 keys are dropped.
-        const el = earlyInputRef.current;
+        const el = earlyInput;
         const currentValue = el?.value ?? "";
         const trailing = currentValue.slice(earlySentOffsetRef.current);
         if (trailing) {
@@ -487,20 +488,34 @@ export function InlineThreadCard({
     return () => { live = false; };
   }, [visible, thread?.channelId, tabId]);
 
-  // Seed the mounted early-input catcher with any characters captured in ask.tsx
-  // before `askContext` finished loading on a cold open, then clear the parent seed.
   useEffect(() => {
-    if (!initialEarlyText || !earlyInputRef.current) return;
-    const el = earlyInputRef.current;
-    if (!el.value) {
-      el.value = initialEarlyText;
-      el.setSelectionRange(el.value.length, el.value.length);
-    } else if (!el.value.startsWith(initialEarlyText)) {
-      el.value = initialEarlyText + el.value;
-      el.setSelectionRange(el.value.length, el.value.length);
-    }
-    onConsumeInitialEarlyText?.();
-  }, [initialEarlyText, onConsumeInitialEarlyText]);
+    const onInput = () => {
+      if (!visibleRef.current) return;
+      if (earlyInput.value) latestRef.current.onEngaged?.();
+      if (!composing()) scheduleEarlyHandoff();
+    };
+    const onCompositionEnd = () => window.requestAnimationFrame(() => flushEarlyDeltaAndFocus(true));
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !composing() && !earlyInput.value) {
+        event.preventDefault();
+        latestRef.current.onMinimize();
+      }
+    };
+    earlyInput.addEventListener("input", onInput);
+    earlyInput.addEventListener("compositionend", onCompositionEnd);
+    earlyInput.addEventListener("keydown", onKey);
+    return () => {
+      earlyInput.removeEventListener("input", onInput);
+      earlyInput.removeEventListener("compositionend", onCompositionEnd);
+      earlyInput.removeEventListener("keydown", onKey);
+    };
+  }, [earlyInput]);
+
+  // Reclaim focus once per new selection, never on ordinary renders or while
+  // the browser is still composing a character.
+  useEffect(() => {
+    if (visible && stagedQuote && !composing()) handoffRequestedRef.current = false;
+  }, [visible, stagedQuote?.id, shownSeq]);
 
   // Keep the visually-hidden early-input catcher mounted & focused until the nested
   // App explicitly confirms `composer-focused`, and NEVER interrupt an active IME
@@ -511,99 +526,22 @@ export function InlineThreadCard({
         window.clearTimeout(earlyHandoffTimerRef.current);
         earlyHandoffTimerRef.current = null;
       }
-      earlyComposingRef.current = false;
       earlySentOffsetRef.current = 0;
       handoffRequestedRef.current = false;
       setComposerFocused(false);
-      if (earlyInputRef.current) earlyInputRef.current.value = "";
+      if (!composing() && !document.hasFocus()) earlyInput.value = "";
       return;
     }
-    const hasBuffered = (earlyInputRef.current?.value.length ?? 0) > earlySentOffsetRef.current;
-    if (composerReady && !earlyComposingRef.current && !handoffRequestedRef.current && !hasBuffered) {
-      handoffRequestedRef.current = true;
-      iframeRef.current?.contentWindow?.focus();
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "focus-composer",
-      }, window.location.origin);
-      return;
+    if (!composing() && !composerFocused) {
+      earlyInput?.focus({ preventScroll: true });
     }
-    if (!composerReady && !composerFocused && !earlyComposingRef.current) {
-      try {
-        earlyInputRef.current?.focus({ preventScroll: true });
-      } catch {
-        earlyInputRef.current?.focus();
-      }
+    if (!composerReady || composing()) return;
+    if ((earlyInput?.value.length ?? 0) > earlySentOffsetRef.current) {
+      scheduleEarlyHandoff();
+    } else {
+      flushEarlyDeltaAndFocus(true);
     }
-  }, [visible, composerReady, composerFocused, stagedQuote?.id]);
-
-  // When a new passage is staged OR the outer frame transitions from visibility:hidden to
-  // visibility:visible, reclaim focus cleanly once no early IME composition is active.
-  useEffect(() => {
-    if (!visible || earlyComposingRef.current) return;
-    const hasBuffered = (earlyInputRef.current?.value.length ?? 0) > earlySentOffsetRef.current;
-    if (hasBuffered) return;
-    if (appReady && composerReady) {
-      iframeRef.current?.contentWindow?.focus();
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "focus-composer",
-      }, window.location.origin);
-      return;
-    }
-    try {
-      earlyInputRef.current?.focus({ preventScroll: true });
-    } catch {
-      earlyInputRef.current?.focus();
-    }
-  }, [visible, appReady, composerReady, stagedQuote?.id, shownSeq]);
-
-  const flushEarlyInputIfReady = (requestFocus = false) => {
-    if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
-    if (earlyHandoffTimerRef.current !== null) {
-      window.clearTimeout(earlyHandoffTimerRef.current);
-      earlyHandoffTimerRef.current = null;
-    }
-    const el = earlyInputRef.current;
-    const currentValue = el?.value ?? "";
-    const delta = currentValue.slice(earlySentOffsetRef.current);
-    if (delta) {
-      earlySentOffsetRef.current = currentValue.length;
-      latestRef.current.onEngaged?.();
-      const shouldFocus = requestFocus && !handoffRequestedRef.current;
-      if (shouldFocus) {
-        handoffRequestedRef.current = true;
-        iframeRef.current?.contentWindow?.focus();
-      }
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "seed-early-input",
-        text: delta,
-        ...(shouldFocus ? { focus: true } : {}),
-      }, window.location.origin);
-      return;
-    }
-    if (requestFocus && !handoffRequestedRef.current) {
-      handoffRequestedRef.current = true;
-      iframeRef.current?.contentWindow?.focus();
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "focus-composer",
-      }, window.location.origin);
-    }
-  };
-
-  const scheduleEarlyInputHandoff = (delayMs = 120) => {
-    if (earlyHandoffTimerRef.current !== null) {
-      window.clearTimeout(earlyHandoffTimerRef.current);
-      earlyHandoffTimerRef.current = null;
-    }
-    if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
-    earlyHandoffTimerRef.current = window.setTimeout(() => {
-      earlyHandoffTimerRef.current = null;
-      flushEarlyInputIfReady(true);
-    }, delayMs);
-  };
+  }, [visible, composerReady, composerFocused, shownSeq, stagedQuote?.id]);
 
   const cardTitle = thread?.title || passage?.label || "xMatrix";
 
@@ -671,43 +609,6 @@ export function InlineThreadCard({
         ) : null}
 
         <div className="relative min-h-0 flex-1 w-full bg-white">
-          {visible && !composerFocused ? (
-            <textarea
-              ref={earlyInputRef}
-              aria-label="Type your message"
-              tabIndex={0}
-              onCompositionStart={() => {
-                earlyComposingRef.current = true;
-                latestRef.current.onEngaged?.();
-              }}
-              onCompositionEnd={() => {
-                earlyComposingRef.current = false;
-                // Wait one frame after compositionend so the browser finishes updating
-                // `el.value` (empty on Esc cancel, committed characters on candidate pick).
-                window.requestAnimationFrame(() => {
-                  flushEarlyInputIfReady(true);
-                });
-              }}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (value.length > earlySentOffsetRef.current) {
-                  latestRef.current.onEngaged?.();
-                  if (!earlyComposingRef.current && composerReadyRef.current) {
-                    const lastChar = value[value.length - 1];
-                    if (lastChar === "@" || lastChar === "\n") flushEarlyInputIfReady(true);
-                    else scheduleEarlyInputHandoff(120);
-                  }
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !earlyComposingRef.current && !event.currentTarget.value) {
-                  event.preventDefault();
-                  latestRef.current.onMinimize();
-                }
-              }}
-              className="sr-only"
-            />
-          ) : null}
           <iframe
             ref={iframeRef}
             src={frameSrc}

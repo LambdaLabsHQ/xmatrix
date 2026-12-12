@@ -404,8 +404,12 @@
     }
     layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
     prepareAskFrameBox();
-    // Claim focus on the same mouseup frame so fast typing (<60ms) lands inside
-    // ask.html's early-input catcher instead of leaking onto the host webpage.
+    // A visibility:hidden iframe cannot receive input. Keep it clipped until
+    // layout arrives, but allow the extension's text field to take focus now.
+    if (frame && nextMode === "thread" && frame.style.visibility === "hidden") {
+      frame.style.clipPath = "inset(50%)";
+      frame.style.visibility = "visible";
+    }
     try {
       frame?.focus?.({ preventScroll: true });
     } catch {

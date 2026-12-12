@@ -232,7 +232,7 @@ function editSelectorSpec(sel) {
 }
 
 function extractCssModel() {
-  const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-view.ts");
   const proseTypographySrc = readFile("apps/web/src/components/dashboard/document-prose-typography.ts");
   const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
@@ -772,6 +772,8 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
   const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
   const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx")
+    + readFile("apps/web/src/components/dashboard/live-block-view.ts")
+    + readFile("apps/web/src/components/dashboard/live-block-session.ts")
     + "\n"
     + readFile("apps/web/src/components/dashboard/use-live-block-reference-targets.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");

@@ -39,7 +39,7 @@ import type { ComposerSendSnapshot } from "@/components/dashboard/workspace-shel
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import { LiquidGlassLensDefs } from "@/components/ui/liquid-glass-lens";
 import { GrantedAuthProvider } from "@/lib/auth-context";
-import { markExtensionAskSurface, type EmbedPendingMessage, type EmbedStagedQuote, type EmbedStartConversation } from "@/lib/extension-embed";
+import { copyHostPassage, markExtensionAskSurface, type EmbedPendingMessage, type EmbedStagedQuote, type EmbedStartConversation } from "@/lib/extension-embed";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -197,8 +197,6 @@ function Surface() {
   const [stagedQuote, setStagedQuote] = useState<EmbedStagedQuote | null>(null);
   const [hostSelectionClearedSeq, setHostSelectionClearedSeq] = useState(0);
   const [shownSeq, setShownSeq] = useState(0);
-  const preMountEarlyRef = useRef<HTMLTextAreaElement>(null);
-  const [preMountEarlyText, setPreMountEarlyText] = useState("");
   const hostSelectionCopyRef = useRef<{ text: string; html?: string; active: boolean } | null>(null);
   const stagedQuoteSeqRef = useRef(0);
   const stageFetchSeqRef = useRef(0);
@@ -297,16 +295,7 @@ function Surface() {
     const onCopy = (event: ClipboardEvent) => {
       const copy = hostSelectionCopyRef.current;
       if (!copy?.active || !copy.text || (modeRef.current !== "ask" && modeRef.current !== "thread")) return;
-      const active = document.activeElement;
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-        if ((active.selectionStart ?? 0) !== (active.selectionEnd ?? 0)) return;
-      }
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
-      if (!event.clipboardData) return;
-      event.preventDefault();
-      event.clipboardData.setData("text/plain", copy.text);
-      if (copy.html) event.clipboardData.setData("text/html", copy.html);
+      copyHostPassage(event, copy);
     };
     document.addEventListener("copy", onCopy);
     return () => document.removeEventListener("copy", onCopy);
@@ -804,8 +793,7 @@ function Surface() {
   const minimizeToDock = useCallback(() => {
     setExpandingFromAsk(false);
     setStagedQuote(null);
-    setPreMountEarlyText("");
-    if (preMountEarlyRef.current) preMountEarlyRef.current.value = "";
+    earlyInput.value = "";
     hostSelectionCopyRef.current = null;
     setMode("dock");
     tellFrame({ type: "mode", mode: "dock" });
@@ -890,15 +878,8 @@ function Surface() {
     return context.continueThreads ?? [];
   }, [activeThread?.channelId, context, isPanelOpen, tabHasThread]);
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
-  // Before `askContext` finishes on a cold open, focus a Frame-0 early-input catcher
-  // so typing within ~40-60ms of mouseup never drops the first character.
   useEffect(() => {
-    if (mode !== "thread" || mountThreadFrame) return;
-    try {
-      preMountEarlyRef.current?.focus({ preventScroll: true });
-    } catch {
-      preMountEarlyRef.current?.focus();
-    }
+    if (mode === "thread" && !mountThreadFrame) earlyInput.focus({ preventScroll: true });
   }, [mode, mountThreadFrame, shownSeq]);
   const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"
@@ -986,23 +967,6 @@ function Surface() {
           </GrantedAuthProvider>
         ) : mode === "thread" && !mountThreadFrame ? (
           <div data-ask-box="true" className="h-[280px] w-full rounded-[20px] bg-white">
-            <textarea
-              ref={preMountEarlyRef}
-              aria-label="Type your message"
-              tabIndex={0}
-              value={preMountEarlyText}
-              onChange={(event) => {
-                setPreMountEarlyText(event.currentTarget.value);
-                if (event.currentTarget.value.length > 0) tellFrame({ type: "engaged" });
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !event.currentTarget.value) {
-                  event.preventDefault();
-                  minimizeToDock();
-                }
-              }}
-              className="sr-only"
-            />
           </div>
         ) : mode !== "thread" && problem ? (
           <p role="alert" className="text-sm font-medium text-destructive">{problem}</p>
@@ -1019,8 +983,7 @@ function Surface() {
             stagedQuote={stagedQuote}
             hostSelectionClearedSeq={hostSelectionClearedSeq}
             shownSeq={shownSeq}
-            initialEarlyText={preMountEarlyText}
-            onConsumeInitialEarlyText={() => setPreMountEarlyText("")}
+            earlyInput={earlyInput}
             passage={effectivePassage}
             token={context.token}
             user={context.user}
@@ -1041,7 +1004,9 @@ function Surface() {
   );
 }
 
-createRoot(document.body).render(
+// This field survives script loading, rendering the shell and mounting the editor.
+const earlyInput = document.querySelector<HTMLTextAreaElement>("#ask-input")!;
+createRoot(document.getElementById("ask-root")!).render(
   <>
     <LiquidGlassFilter />
     <LiquidGlassLensDefs />

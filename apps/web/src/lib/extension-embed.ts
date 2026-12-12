@@ -878,3 +878,17 @@ export function embedClientCompatibilityHeaders(): Record<string, string> {
     platform: EXTENSION_CLIENT_PLATFORM,
   });
 }
+
+/** Keep native copy for a selection inside the card, including a pending IME field. */
+export function copyHostPassage(event: ClipboardEvent, passage: { text: string; html?: string | null }) {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    if ((active.selectionStart ?? 0) !== (active.selectionEnd ?? 0)) return;
+  }
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
+  if (!event.clipboardData) return;
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", passage.text);
+  if (passage.html) event.clipboardData.setData("text/html", passage.html);
+}

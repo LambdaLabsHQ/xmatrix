@@ -41,6 +41,7 @@ import { currentWebBuildId } from "@/lib/web-release-meta";
 import {
   announceEmbedClearPageThread,
   announceEmbedComposerFocused,
+  copyHostPassage,
   announceEmbedComposerReady,
   announceEmbedContentHeight,
   announceEmbedEngaged,
@@ -1465,14 +1466,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const inlineEngagedRef = useRef(false);
   inlineEngagedRef.current = inlineEngaged;
   const tailMaterializeLeadRef = useRef<(() => boolean) | null>(null);
+  const tailFocusRef = useRef<(() => void) | null>(null);
   const tailSeedEarlyInputRef = useRef<((text: string, focus?: boolean) => void) | null>(null);
   const tailActiveBoundBlockIdRef = useRef<string | null>(null);
   const pendingEarlyInputRef = useRef<{ text: string; focus: boolean }[]>([]);
-  const tailFocusSeedRef = useRef(0);
-  const [tailFocusRequest, setTailFocusRequest] = useState<{
-    readonly seed: number;
-    readonly caret: { readonly kind: "end" };
-  } | null>(null);
   const markInlineEngaged = useCallback(() => {
     if (!inlinePopover) return;
     if (!inlineEngagedRef.current) {
@@ -1516,16 +1513,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const onCopy = (event: ClipboardEvent) => {
       const sq = stagedQuoteRef.current;
       if (!sq?.hostSelectionActive || !sq.text) return;
-      const active = document.activeElement;
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-        if ((active.selectionStart ?? 0) !== (active.selectionEnd ?? 0)) return;
-      }
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
-      if (!event.clipboardData) return;
-      event.preventDefault();
-      event.clipboardData.setData("text/plain", sq.text);
-      if (sq.html) event.clipboardData.setData("text/html", sq.html);
+      copyHostPassage(event, sq);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -1549,7 +1537,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       }
     });
     const stopFocus = subscribeEmbedFocusComposer(() => {
-      setTailFocusRequest({ seed: (tailFocusSeedRef.current += 1), caret: { kind: "end" } });
+      tailFocusRef.current?.();
       scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
     });
     return () => {
@@ -2835,7 +2823,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     ? !isMobileViewport
                     : Boolean(activeTailDraft)
               }
-              focusRequest={inlinePopover ? tailFocusRequest : undefined}
               onFocusChange={inlinePopover ? (focused) => {
                 if (focused) announceEmbedComposerFocused();
               } : undefined}
@@ -2846,6 +2833,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onStagedAppendConsumed={inlinePopover ? handleStagedQuoteConsumed : undefined}
               onUserInputEngaged={inlinePopover ? markInlineEngaged : undefined}
               materializeLeadRef={inlinePopover ? tailMaterializeLeadRef : undefined}
+              focusComposerRef={inlinePopover ? tailFocusRef : undefined}
               seedEarlyInputRef={inlinePopover ? tailSeedEarlyInputRef : undefined}
               onEmptyEnter={inlinePopover && boundChannelId !== null && stagedLeadMarkdown
                 ? () => {
@@ -3055,7 +3043,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     showTailSlot,
     stagedQuote,
     tailDraftKey,
-    tailFocusRequest,
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);

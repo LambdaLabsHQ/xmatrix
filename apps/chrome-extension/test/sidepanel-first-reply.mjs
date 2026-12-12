@@ -376,13 +376,14 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   // Bind an existing Flow to this tab and verify selecting text opens the inline live document directly.
   const [page] = context.pages();
   await page.goto(hubUrl);
-  const tabId = await worker.evaluate(async ({ spaceId, channelId, title, href }) => {
+  const bindActiveTab = () => worker.evaluate(async ({ spaceId, channelId, title, href }) => {
     const [tab] = await chrome.tabs.query({ active: true });
     await chrome.storage.local.set({
       [`askThread:${tab.id}`]: { spaceId, channelId, title, page: href },
     });
     return tab.id;
   }, { spaceId: space.id, channelId: boundChannel.id, title: boundChannel.name, href: `${hubUrl}/` });
+  const tabId = await bindActiveTab();
   await injectSelection(worker);
 
   // 1) Selecting text on bound-Flow page opens InlineThreadCard directly (no Ask bar, no Ask in picker).
@@ -463,7 +464,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   assert.equal(postedMessages[0].metadata?.browserPage?.href, `${hubUrl}/`);
   await expect(slip).toHaveCount(0);
 
-  const landed = tailEditor.locator("blockquote").first();
+  const landed = app.locator('[data-attributed-quote="body"]').filter({ hasText: "First quoted sentence here" }).first();
   await expect(landed).toBeInViewport({ ratio: 1 });
   await expect.poll(async () => Math.abs((await landed.boundingBox()).y - previewY)).toBeLessThan(12);
 
@@ -525,12 +526,7 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   // every character arrives in exact order with zero drops or duplicates.
   const fastTab = await context.newPage();
   await fastTab.goto(hubUrl);
-  await worker.evaluate(async ({ spaceId, channelId, title, href }) => {
-    const [tab] = await chrome.tabs.query({ active: true });
-    await chrome.storage.local.set({
-      [`askThread:${tab.id}`]: { spaceId, channelId, title, page: href },
-    });
-  }, { spaceId: space.id, channelId: boundChannel.id, title: boundChannel.name, href: `${hubUrl}/` });
+  await bindActiveTab();
   await injectSelection(worker);
   await fastTab.locator("#p2").click({ clickCount: 3 });
   await fastTab.waitForTimeout(60);
