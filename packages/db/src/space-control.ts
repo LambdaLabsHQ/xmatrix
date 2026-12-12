@@ -3410,9 +3410,10 @@ export class PostgresSpaceControlRepository {
         entityVersion += 1;
         const legacyLockedSlug = derivePublicSlugFromTitle(root.name) ?? "";
         const updated = await transaction.query<ChannelRow>({
-          name: "channel_configure_v6",
+          name: "channel_configure_v7",
           text: `UPDATE data.channels SET name = $2, name_key = $3, mode = $4, metadata_json = $5::jsonb,
               public_slug = CASE WHEN $9::text IS NOT NULL AND published_at IS NOT NULL AND public_slug IS NULL AND name <> $2 THEN $9 ELSE public_slug END,
+              public_history_enabled = CASE WHEN $4 <> 'open' THEN FALSE ELSE public_history_enabled END,
               version = $6, updated_at = $7,
               activity_at=GREATEST(COALESCE(activity_at,updated_at),$7::timestamptz)
             WHERE channel_id = $1 AND version = $8

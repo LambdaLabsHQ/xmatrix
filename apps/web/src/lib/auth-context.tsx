@@ -498,6 +498,10 @@ export function useAuthToken(): string | null {
   return useContext(AuthContext)?.session?.access_token ?? null;
 }
 
+export function useOptionalAuthUserId(): string | null {
+  return useContext(AuthContext)?.user?.id ?? null;
+}
+
 export function useAuth(): AuthContextValue {
   const context = useContext(AuthContext);
   if (!context) {

@@ -86,6 +86,7 @@ export {
 export {
   PostgresChannelSharingRepository,
   type ChannelGuestRecord,
+  type ChannelPublicHistoryData,
   type ChannelReaderMeta,
   type ChannelSharingState,
 } from "./channel-sharing-control.js";
