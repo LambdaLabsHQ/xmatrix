@@ -37,6 +37,7 @@ import { XMATRIX_MESSAGE_SENDER_SNAPSHOT } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { findReusableChannelInstance, precheckRegistrationInput, wakeRestingInstances } from "./registration-launch-dispatch";
 import { runPrincipalOf } from "./run-principal";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import {
   analyzeSpaceDreamEntropy,
   buildSpaceDreamFlowPrompt,
@@ -416,7 +417,14 @@ export async function triggerSpaceDream(
     channelId,
     actorUserId: input.userId,
     policy: "idle",
-  }).catch(() => undefined);
+  }).catch((error: unknown) => {
+    captureServerErrorDiagnostic("space_dream.find_reusable_instance", error, {
+      spaceId: input.spaceId,
+      channelId,
+      dreamId,
+    });
+    return undefined;
+  });
 
   if (!reusable) {
     // Verify an authorized online Agent can accept this Dream before appending a trigger block.

@@ -33,7 +33,7 @@ integration("findReusableInstance enforces Space membership, caller launch autho
     await sql(`
       ALTER TABLE data.instances ADD COLUMN IF NOT EXISTS presentation_json jsonb NOT NULL DEFAULT '{}'::jsonb;
       CREATE TABLE data.space_members (space_id text, user_id text, role text);
-      CREATE TABLE data.channels (channel_id text, space_id text, mode text, metadata_json jsonb, version bigint, archived_at timestamptz);
+      CREATE TABLE data.channels (channel_id text, space_id text, mode text, metadata_json jsonb, version bigint);
       CREATE TABLE data.channel_access (channel_id text, space_id text, subject_kind text, subject_id text);
       CREATE TABLE data.machines (owner_user_id text, machine_id text, name text, retired_at timestamptz);
     `);
@@ -53,8 +53,8 @@ integration("findReusableInstance enforces Space membership, caller launch autho
         ('space-1', 'viewer-1', 'viewer');
 
       INSERT INTO data.channels VALUES
-        ('ch-intake', 'space-1', 'open', '{"intakeOf":"participant-1"}'::jsonb, 1, NULL),
-        ('ch-closed', 'space-1', 'closed', '{}'::jsonb, 1, NULL);
+        ('ch-intake', 'space-1', 'open', '{"intakeOf":"participant-1"}'::jsonb, 1),
+        ('ch-closed', 'space-1', 'closed', '{}'::jsonb, 1);
 
       INSERT INTO data.channel_access VALUES
         ('ch-closed', 'space-1', 'user', 'owner-1');
