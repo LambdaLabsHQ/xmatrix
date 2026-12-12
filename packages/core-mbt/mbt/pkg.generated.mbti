@@ -562,13 +562,11 @@ pub fn scan_trailing_field_prefix_word(FixedArray[Int32]) -> SpanBounds
 
 pub fn scroll_anchor_offset_delta_x10(Bool, Int32, Int32, Bool, Int32, Bool, Int32, Int32) -> Int32
 
-pub fn scroll_bounded_layout_correction_x10(Int32, Int32) -> Int32
-
 pub fn scroll_plan_deviation_step_x10(Int32, Int32, Int32, Bool) -> ScrollDeviationPlan
 
-pub fn scroll_plan_reading_compensate_x10(Int32, Int32, Int32, Bool, Bool, Int32) -> ScrollReadingCompensatePlan
+pub fn scroll_plan_reading_compensate_x10(Int32, Int32, Bool, Bool) -> ScrollReadingCompensatePlan
 
-pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> ScrollReadingScrollEventPlan
+pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Bool) -> ScrollReadingScrollEventPlan
 
 pub fn selection_bar_vertical_placement(Int32, Int32, Int32, Int32, Int32) -> SelectionBarVerticalPlacement
 
@@ -1043,7 +1041,6 @@ pub(all) struct ScrollDeviationPlan {
 pub(all) struct ScrollReadingCompensatePlan {
   action : Int32
   correction_x10 : Int32
-  record_echo : Bool
   capture_after : Bool
 }
 

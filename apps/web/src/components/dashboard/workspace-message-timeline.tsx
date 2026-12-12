@@ -1627,10 +1627,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnNearTop();
   });
 
+  const cancelPendingTailPinRef = useRef<(() => void) | null>(null);
   const handleTimelineScrollGesture = useStableCallback(() => {
     timelineUserGestureRef.current = true;
     postPrependWaitForUpwardGestureRef.current = false;
     cancelAutoFillPin();
+    cancelPendingTailPinRef.current?.();
     stableOnScrollGesture();
     if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) {
       requestOlderHistoryIfEligible();
@@ -2883,7 +2885,26 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!wasNearBottomRef.current && !tailFocused) {
       return;
     }
+    let cancelled = false;
+    let frame = 0;
+    let frame2 = 0;
+    let timer = 0;
+    let timer2 = 0;
+    const cancelPendingTailPin = () => {
+      if (cancelled) return;
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+      window.cancelAnimationFrame(frame2);
+      window.clearTimeout(timer);
+      window.clearTimeout(timer2);
+      if (cancelPendingTailPinRef.current === cancelPendingTailPin) {
+        cancelPendingTailPinRef.current = null;
+      }
+    };
+    cancelPendingTailPinRef.current?.();
+    cancelPendingTailPinRef.current = cancelPendingTailPin;
     const pinTailInView = (force = false) => {
+      if (cancelled || !wasNearBottomRef.current) return;
       const root = timelineScrollRef.current;
       if (!root) return;
       const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
@@ -2905,18 +2926,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     // Wait for Frame 1 ResizeObserver (which runs after Frame 1 rAF) so Virtuoso
     // replaces its defaultItemHeight estimate with the new row's measured height
     // before we pin scrollTop; scrolling in Frame 1 rAF overshoots and remounts top rows.
-    let frame2 = 0;
-    const frame = window.requestAnimationFrame(() => {
+    frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
       frame2 = window.requestAnimationFrame(() => pinTailInView());
     });
-    const timer = window.setTimeout(() => pinTailInView(), 80);
-    const timer2 = window.setTimeout(() => pinTailInView(), 220);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.cancelAnimationFrame(frame2);
-      window.clearTimeout(timer);
-      window.clearTimeout(timer2);
-    };
+    timer = window.setTimeout(() => pinTailInView(), 80);
+    timer2 = window.setTimeout(() => pinTailInView(), 220);
+    return cancelPendingTailPin;
   }, [channel?.id, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, tailInList, timelineScrollRef, timelineScrollRoot]);
 
   const jumpToTailDraft = useStableCallback(() => {
@@ -3306,7 +3322,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   data-timeline-top-slot
                   data-open-redex-count={openRedexes.length || undefined}
                   className={cn(
-                    "z-20 flex shrink-0 items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
+                    "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)] [&>button]:pointer-events-auto",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >
@@ -3347,6 +3363,9 @@ export const MessageTimeline = memo(function MessageTimeline({
                   if (!opening && !settling && !nearBottom && movedUp) {
                     timelineUserGestureRef.current = true;
                     cancelAutoFillPin();
+                    cancelPendingTailPinRef.current?.();
+                  } else if (!nearBottom) {
+                    cancelPendingTailPinRef.current?.();
                   }
                   readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
