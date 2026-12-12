@@ -366,11 +366,7 @@ export function InlineThreadCard({
       const href = sq?.href || p?.href || "";
       const label = sq?.label || p?.label || "";
       const metadata = href ? browserPageMetadata({ title: label, href }) : undefined;
-      const clientMessageId = (
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : `out-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-      );
+      const clientMessageId = crypto.randomUUID();
       void rpc("outboxRegister", {
         clientMessageId,
         userId: u.id,
@@ -531,6 +527,10 @@ export function InlineThreadCard({
       if (earlyInput.value) latestRef.current.onEngaged?.();
       if (!composing()) scheduleEarlyHandoff();
     };
+    const onCompositionStart = () => {
+      clearEarlyHandoffTimer();
+      handoffRequestedRef.current = false;
+    };
     const onCompositionEnd = () => window.requestAnimationFrame(() => flushEarlyDeltaAndFocus(true));
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !composing() && !earlyInput.value) {
@@ -539,10 +539,12 @@ export function InlineThreadCard({
       }
     };
     earlyInput.addEventListener("input", onInput);
+    earlyInput.addEventListener("compositionstart", onCompositionStart);
     earlyInput.addEventListener("compositionend", onCompositionEnd);
     earlyInput.addEventListener("keydown", onKey);
     return () => {
       earlyInput.removeEventListener("input", onInput);
+      earlyInput.removeEventListener("compositionstart", onCompositionStart);
       earlyInput.removeEventListener("compositionend", onCompositionEnd);
       earlyInput.removeEventListener("keydown", onKey);
     };
@@ -569,7 +571,7 @@ export function InlineThreadCard({
       if (!composing() && !document.hasFocus()) earlyInput.value = "";
       return;
     }
-    if (!composing() && !composerFocused) {
+    if (!composing() && !composerFocused && !handoffRequestedRef.current) {
       earlyInput?.focus({ preventScroll: true });
     }
     if (!composerReady || composing()) return;

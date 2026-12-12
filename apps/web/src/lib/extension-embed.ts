@@ -222,66 +222,32 @@ export type EmbedOutboxEntry = {
   draftMutable?: boolean;
 };
 
-/** Registers an in-flight send with the extension service worker so page close/navigation cannot drop it. */
-export function announceEmbedOutboxRegister(entry: EmbedOutboxEntry) {
-  if (isExtensionInlinePopover()) {
-    const runtime = browserExtensionRuntime();
-    if (runtime) {
-      const hostTabId = resolveInlineHostTabId();
-      try {
-        (runtime.sendMessage as unknown as (msg: unknown) => unknown)({
-          type: "outboxRegister",
-          args: {
-            ...entry,
-            ...(hostTabId !== null ? { tabId: hostTabId } : {}),
-            source: "inline",
-          },
-        });
-        return;
-      } catch {
-        // Fall through to parent postMessage if runtime IPC is unavailable.
-      }
-    }
+// Direct IPC survives removal of the parent iframe. Other embeds use their parent bridge.
+function sendInlineOutbox(type: "outboxRegister" | "outboxAck", args: Record<string, unknown>): boolean {
+  if (!isExtensionInlinePopover()) return false;
+  const runtime = browserExtensionRuntime();
+  if (!runtime) return false;
+  try {
+    void runtime.sendMessage({ type, args }).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
   }
+}
+
+export function announceEmbedOutboxRegister(entry: EmbedOutboxEntry) {
+  const hostTabId = isExtensionInlinePopover() ? resolveInlineHostTabId() : null;
+  if (sendInlineOutbox("outboxRegister", {
+    ...entry,
+    ...(hostTabId !== null ? { tabId: hostTabId } : {}),
+    source: "inline",
+  })) return;
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "outbox-register", entry });
 }
 
-/** Asks the extension service worker to immediately flush queued outbox entries for this inline tab (e.g. on pagehide). */
-export function announceEmbedOutboxFlushTab() {
-  if (isExtensionInlinePopover()) {
-    const runtime = browserExtensionRuntime();
-    if (runtime) {
-      try {
-        (runtime.sendMessage as unknown as (msg: unknown) => unknown)({
-          type: "outboxFlushTab",
-          args: { source: "inline" },
-        });
-        return;
-      } catch {
-        // Fall through.
-      }
-    }
-  }
-}
-
-/** Confirms (or discards) an in-flight send with the extension service worker so it won't retry. */
 export function announceEmbedOutboxAck(clientMessageId: string) {
-  if (!clientMessageId) return;
-  if (isExtensionInlinePopover()) {
-    const runtime = browserExtensionRuntime();
-    if (runtime) {
-      try {
-        (runtime.sendMessage as unknown as (msg: unknown) => unknown)({
-          type: "outboxAck",
-          args: { clientMessageId },
-        });
-        return;
-      } catch {
-        // Fall through to parent postMessage.
-      }
-    }
-  }
+  if (!clientMessageId || sendInlineOutbox("outboxAck", { clientMessageId })) return;
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "outbox-ack", clientMessageId });
 }
@@ -394,11 +360,17 @@ export function announceEmbedComposerFocused() {
   if (parent) postToParent(parent, { type: "composer-focused" });
 }
 
+// The input can enter composition *after* posting a focus request. Recheck in
+// the receiving task before focusing the editor and forcing the candidate into text.
+function shellIsComposing(): boolean {
+  return Boolean(extensionEmbedParent() && window.parent.document?.getElementById("ask-input")?.dataset.composing === "true");
+}
+
 /** Receives early keystrokes / IME-committed text captured by `ask.html` before the embedded tail editor finished mounting. */
 export function subscribeEmbedEarlyInput(onInput: (input: { text: string; focus?: boolean }) => void): () => void {
   return subscribeParent("seed-early-input", (data) => {
     if (typeof data.text === "string" && data.text.length > 0 && data.text.length <= MAX_PASSAGE_CHARS) {
-      onInput({ text: data.text, ...(data.focus === true ? { focus: true } : {}) });
+      onInput({ text: data.text, ...(data.focus === true && !shellIsComposing() ? { focus: true } : {}) });
     }
   });
 }
@@ -406,7 +378,7 @@ export function subscribeEmbedEarlyInput(onInput: (input: { text: string; focus?
 /** Receives explicit focus handoff commands from the inline card shell once any early IME composition has settled. */
 export function subscribeEmbedFocusComposer(onFocus: () => void): () => void {
   return subscribeParent("focus-composer", () => {
-    onFocus();
+    if (!shellIsComposing()) onFocus();
   });
 }
 
@@ -774,11 +746,12 @@ export function answerEmbedBrowserReadApproval(requestId: string, allow: boolean
 
 type ChromeExternalRuntime = {
   lastError?: { message?: string };
-  sendMessage: (
+  sendMessage(message: Record<string, unknown>): Promise<unknown>;
+  sendMessage(
     extensionId: string,
     message: Record<string, unknown>,
     callback: (response?: { ok?: boolean; value?: unknown }) => void,
-  ) => void;
+  ): void;
 };
 
 const PLAY_BUCKET_PATTERN = /^pubsite_prod(?:_rev)?_[0-9]{6,30}$/u;

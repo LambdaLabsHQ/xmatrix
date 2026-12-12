@@ -2854,11 +2854,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                       clearTailDraftOutbox();
                       return;
                     }
-                    const clientMessageId = tailDraftOutboxIdRef.current ?? (
-                      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-                        ? crypto.randomUUID()
-                        : `out-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-                    );
+                    const clientMessageId = tailDraftOutboxIdRef.current ?? crypto.randomUUID();
                     tailDraftOutboxIdRef.current = clientMessageId;
                     const browserPage = embedBrowserPage();
                     const metadata = browserPage ? browserPageMetadata(browserPage) : undefined;

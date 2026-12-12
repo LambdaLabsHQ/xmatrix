@@ -1370,7 +1370,16 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   };
 
   // Transactions and delayed commits must see the same mutable cells.
+  // Focus and initialization can dispatch transactions synchronously during mount.
+  let view: EditorView;
+  let scheduleCrdtAttach: () => void;
+  let updateMentionMenu: (active: EditorView) => void;
   const session = {
+    attachView(editor: EditorView, schedule: () => void, updateMenu: (active: EditorView) => void) {
+      view = editor;
+      scheduleCrdtAttach = schedule;
+      updateMentionMenu = updateMenu;
+    },
     reportConfirmedDraft, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
     clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership,
     landedMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,
@@ -1438,7 +1447,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     set blurCommitTimer(value: typeof blurCommitTimer) { blurCommitTimer = value; },
   };
   const {
-    view, scheduleCrdtAttach, updateMentionMenu, unsubscribeAttachmentPicker,
+    unsubscribeAttachmentPicker,
     activePendingUploads, activeCommittedAttachmentsByPlace, uploadHandle, liveUploadHandle,
     unregisterLiveView, readViewResources,
   } = mountLiveBlockView(bindings, session);

@@ -7,6 +7,7 @@
   };
   field.addEventListener("compositionstart", () => { field.dataset.composing = "true"; });
   field.addEventListener("compositionend", () => { delete field.dataset.composing; });
-  window.addEventListener("focus", focus);
+  window.addEventListener("focus", focus, { once: true });
+  document.addEventListener("keydown", focus, true);
   focus();
 })();

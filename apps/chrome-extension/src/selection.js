@@ -63,7 +63,7 @@
 
   /**
    * Captures the active selection's rich HTML strictly in memory (never written to
-   * chrome.storage or sent to the service worker) so Cmd+C inside the focused
+   * chrome.storage, retained only in extension memory) so Cmd+C inside the focused
    * extension surface can preserve formatted rich copy.
    */
   function captureSelectionHtml() {
@@ -381,6 +381,11 @@
       frame.style.clipPath = "none";
     }
     ensureFrame();
+    if (hasThread && !panelOpen && frame) {
+      frame.style.clipPath = "inset(50%)";
+      frame.style.visibility = "visible";
+      frame.focus({ preventScroll: true });
+    }
     const prepared = await chrome.runtime.sendMessage({
       type: "askPrepare",
       text,

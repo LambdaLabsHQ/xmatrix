@@ -392,23 +392,21 @@ test("draftMutable entries update body while typing, seal immutable on commit, a
     },
   });
 
-  await outbox.register({
+  const destination = {
     clientMessageId: "cm-draft-1",
     userId: "u1",
     tabId: 40,
     source: "inline",
     channelId: "ch-40",
     spaceId: "sp-1",
+  };
+  await outbox.register({
+    ...destination,
     body: "> Quote\n\n— [Doc](https://example.test)\n\n第一句",
     draftMutable: true,
   });
   await outbox.register({
-    clientMessageId: "cm-draft-1",
-    userId: "u1",
-    tabId: 40,
-    source: "inline",
-    channelId: "ch-40",
-    spaceId: "sp-1",
+    ...destination,
     body: "> Quote\n\n— [Doc](https://example.test)\n\n第一句补充",
     draftMutable: true,
   });
@@ -418,21 +416,11 @@ test("draftMutable entries update body while typing, seal immutable on commit, a
 
   // Sealing (without draftMutable) locks the final committed body against further mutation.
   await outbox.register({
-    clientMessageId: "cm-draft-1",
-    userId: "u1",
-    tabId: 40,
-    source: "inline",
-    channelId: "ch-40",
-    spaceId: "sp-1",
+    ...destination,
     body: "> Quote\n\n— [Doc](https://example.test)\n\n最终提交",
   });
   await outbox.register({
-    clientMessageId: "cm-draft-1",
-    userId: "u1",
-    tabId: 40,
-    source: "inline",
-    channelId: "ch-40",
-    spaceId: "sp-1",
+    ...destination,
     body: "Should not overwrite after seal",
     draftMutable: true,
   });

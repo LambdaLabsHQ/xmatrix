@@ -1618,6 +1618,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
     },
   });
+  session.attachView(view, scheduleCrdtAttach, updateMentionMenu);
   if (mountedEditorDom) {
     host.appendChild(mountedEditorDom);
   }
@@ -2047,7 +2048,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   }
 
   return {
-    view, scheduleCrdtAttach, updateMentionMenu, unsubscribeAttachmentPicker,
+    unsubscribeAttachmentPicker,
     activePendingUploads, activeCommittedAttachmentsByPlace, uploadHandle, liveUploadHandle,
     unregisterLiveView,
     // CRDT may attach or detach after mounting. Read the live handles at teardown.
