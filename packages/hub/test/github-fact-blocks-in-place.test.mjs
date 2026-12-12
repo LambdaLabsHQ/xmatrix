@@ -187,7 +187,7 @@ function setupTwoLiveAgents() {
     },
     connectedAt: now,
     lastSeenAt: now,
-    clientVersion: "4.16.1",
+    clientVersion: "5.0.2",
     clientProtocolVersion: 2,
   });
   assert.equal(

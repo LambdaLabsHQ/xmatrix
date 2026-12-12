@@ -70,7 +70,7 @@ export function agentInstanceAttachment({ principal: identity = {}, run = {}, se
       },
       connectedAt: now,
       lastSeenAt: now,
-      clientVersion: "0.16.698",
+      clientVersion: "5.0.2",
       clientProtocolVersion: 2,
       ...session,
     },

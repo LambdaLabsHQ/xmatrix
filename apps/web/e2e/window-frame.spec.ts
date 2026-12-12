@@ -22,12 +22,12 @@ async function openAsMacDesktop(page: Page, { fullScreen = false } = {}) {
     state.__setFullScreen = (next: boolean) => listeners.forEach((listener) => listener(next));
     state.xmatrixDesktop = {
       client: "desktop", platform: "darwin",
-      getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2" }),
+      getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.1.1" }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: true }),
       checkForUpdates: async () => undefined,
-      getUpdateStatus: async () => ({ state: "downloaded", enabled: true, currentVersion: "5.0.2", version: "9.9.9" }),
+      getUpdateStatus: async () => ({ state: "downloaded", enabled: true, currentVersion: "5.1.1", version: "9.9.9" }),
       installUpdate: async () => {
         state.__installs = Number(state.__installs ?? 0) + 1;
         return { state: "installing", enabled: true, version: "9.9.9" };

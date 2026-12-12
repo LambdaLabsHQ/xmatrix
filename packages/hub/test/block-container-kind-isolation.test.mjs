@@ -112,7 +112,7 @@ test("Human working_presence and live watch reject page ids that are not authori
       lastSeenAt: at,
       focusedChannelId: null,
       deviceClient: "web",
-      clientVersion: "4.16.1",
+      clientVersion: "5.0.2",
       clientProtocolVersion: 2,
       instanceLive: true,
       workingPresence: true,
