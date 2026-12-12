@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import {
   gitHubFileUrl, pageMediaFile, pageTitleLine, parseGitHubFileReference, parsePageMedia,
-  sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES, type PublicPage,
+  sanitizePageTitle, unifiedSharePath, WEB_PROXY_ROUTES, type PublicPage, type PublicShareKind,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
@@ -17,6 +17,7 @@ import {
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
 import { appHref, publicSiteUrl, shareSiteUrl } from "@/lib/site-url";
+import { PublicPageHistoryTrigger } from "./public-page-history";
 import { PublicPageFaces } from "./public-page-live";
 import { OpenInAppLink, PublicPageOutline, ShareChildLink } from "./public-page-outline";
 
@@ -124,10 +125,12 @@ export const PUBLIC_PAGE_TITLE_CLASS =
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
  */
-export function PublicPageDocument({ page, present, live, signedIn = false, jsonLd, publicEtag, canonicalSegment, openInAppHref }: {
+export function PublicPageDocument({ page, present, live, signedIn = false, kind = "page", jsonLd, publicEtag, canonicalSegment, openInAppHref }: {
   page: PublicPage; present: PublicPagePresent[]; live: ReactNode;
   /** Read by someone signed in, whose session reads what the page shows; otherwise as anyone. */
   signedIn?: boolean;
+  /** Whether this reader document is a Memory Page or a Flow Channel. */
+  kind?: PublicShareKind;
   /** Pre-escaped `schema.org/Article` JSON-LD for public pages. */
   jsonLd?: string;
   /** Authoritative Hub ETag read and stripped by `worker.mjs` for strict-consistency edge caching. */
@@ -170,6 +173,15 @@ export function PublicPageDocument({ page, present, live, signedIn = false, json
           <span className="public-page-crumb truncate font-[550] text-foreground" aria-current="page">{page.title}</span>
         </nav>
         <div className="flex shrink-0 items-center gap-3">
+          {page.publicHistoryEnabled === true && (
+            <PublicPageHistoryTrigger
+              kind={kind}
+              spaceId={page.spaceId}
+              targetId={page.pageId}
+              publicId={page.publicId}
+              headRevision={page.headRevision}
+            />
+          )}
           {!signedIn && openInAppHref && (
             <OpenInAppLink
               href={openInAppHref}

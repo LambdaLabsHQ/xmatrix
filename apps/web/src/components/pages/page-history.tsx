@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { actionClass } from "@/components/ui/action-tone";
 import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
-import { useAuth } from "@/lib/auth-context";
+import { useOptionalAuthUserId } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageRevision } from "@/lib/pages/page-client";
 import { sameValue } from "@/lib/same-value";
@@ -48,6 +48,7 @@ export interface PageHistoryState {
   version: PageRevision | null;
   /** The chosen version's text, and what it changed; null until both sides are read. */
   shown: (PageDocDiff & { after: string }) | null;
+  loading: boolean;
   failed: boolean;
   /** Whether what changed is marked in the text, or the version reads as it was. */
   marked: boolean;
@@ -81,12 +82,11 @@ export interface DocumentHistorySource {
 export function useDocumentHistory({ open, headRevision, since, source, onRestored }: {
   open: boolean;
   headRevision: number | null;
-  since: number | null;
+  since: number | "oldest" | null;
   source: DocumentHistorySource | null;
   onRestored?: () => void;
 }): PageHistoryState {
-  const { user } = useAuth();
-  const userId = user?.id ?? "anonymous";
+  const userId = useOptionalAuthUserId() ?? "anonymous";
   const reading = open && Boolean(source);
   const historyKey = source ? [...source.cacheScope, headRevision ?? 0] : ["none"];
   const history = useQuery({
@@ -96,9 +96,18 @@ export function useDocumentHistory({ open, headRevision, since, source, onRestor
   });
   const revisions = history.data ?? NO_REVISIONS;
   const effectiveHead = headRevision ?? revisions[0]?.revision ?? null;
+  const effectiveSince = useMemo(() => {
+    if (since !== "oldest") return since;
+    let oldest: number | null = null;
+    for (const revision of revisions) {
+      if (revision.kind === "suggestion") continue;
+      if (oldest === null || revision.revision < oldest) oldest = revision.revision;
+    }
+    return oldest;
+  }, [revisions, since]);
   // A suggestion waits beside the page; it is not a version the page has been.
-  const news = useMemo(() => since === null ? NO_REVISIONS
-    : revisions.filter((revision) => revision.revision > since && revision.kind !== "suggestion"), [revisions, since]);
+  const news = useMemo(() => effectiveSince === null ? NO_REVISIONS
+    : revisions.filter((revision) => revision.revision > effectiveSince && revision.kind !== "suggestion"), [revisions, effectiveSince]);
   const [picked, setPicked] = useState<Choice | null>(null);
   const [marked, setMarked] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -115,7 +124,7 @@ export function useDocumentHistory({ open, headRevision, since, source, onRestor
   const choice: Choice | null = picked ?? (news.length ? "since" : revisions[0]?.revision ?? null);
   const version = typeof choice === "number" ? revisions.find((revision) => revision.revision === choice) ?? null : null;
   // A version reads as what it changed from the one it was based on; before the first, the page was empty.
-  const range = choice === "since" && since !== null && effectiveHead !== null ? { from: since, to: effectiveHead }
+  const range = choice === "since" && effectiveSince !== null && effectiveHead !== null ? { from: effectiveSince, to: effectiveHead }
     : version ? { from: version.basedOnRevision ?? version.revision - 1, to: version.revision } : null;
   const wanted = range ? [...new Set([range.from, range.to])].filter((revision) => revision > 0) : [];
   const read = useQueries({
@@ -148,7 +157,8 @@ export function useDocumentHistory({ open, headRevision, since, source, onRestor
       }
     };
   return {
-    revisions, news, since, choice, choose: setPicked, version, shown, failed: read.failed || history.isError, marked,
+    revisions, news, since: effectiveSince, choice, choose: setPicked, version, shown, loading: history.isPending,
+    failed: read.failed || history.isError, marked,
     mark: setMarked, restore, error, host, replay, setReplay, speed, setSpeed,
     jump: (index) => host.current?.children[index]?.scrollIntoView({ block: "center", behavior: "smooth" }),
   };

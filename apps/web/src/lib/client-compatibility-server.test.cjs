@@ -29,12 +29,19 @@ test("the app admission cookie round-trips only a currently compatible app", asy
   );
 });
 
-test("only update and authentication proxy routes bypass app admission", async () => {
+test("only update, authentication, and public history proxy routes bypass app admission", async () => {
   const compatibility = await loadModule();
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/channels"), true);
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/relay-v2/runtime/session"), true);
+  assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/public/pages/abcd1234efgh"), true);
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/auth/me"), false);
   assert.equal(compatibility.appCompatibilityRequiredForProxyRoute("/api/space-invites/token"), false);
+  for (const kind of ["pages", "channels"]) {
+    for (const ref of [`${kind}/abcd1234efgh`, `spaces/sp1/${kind}/doc1`]) {
+      assert.equal(compatibility.appCompatibilityRequiredForProxyRoute(`/api/public/${ref}/history`), false);
+      assert.equal(compatibility.appCompatibilityRequiredForProxyRoute(`/api/public/${ref}/revisions/1`), false);
+    }
+  }
 });
 
 test("the Web proxy uses the browser-visible Hub origin, never a private worker override", async () => {

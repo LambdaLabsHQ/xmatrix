@@ -30,6 +30,8 @@ export interface PageSummary {
   publicId?: string | null;
   /** Optional custom ASCII kebab-case slug chosen by a Space owner or admin. */
   publicSlug?: string | null;
+  /** Whether the author explicitly opted in to expose version history publicly (default false). */
+  publicHistoryEnabled?: boolean;
   /** The page that states how the Space is run (docs/design/open-project-governance.md §4). */
   governance: boolean;
   /**
@@ -485,6 +487,8 @@ export interface PublicPage {
   publicId?: string | null;
   /** Optional custom ASCII kebab-case slug chosen by a Space owner or admin. */
   publicSlug?: string | null;
+  /** Whether the author explicitly opted in to expose version history publicly (default false). */
+  publicHistoryEnabled?: boolean;
   title: string;
   body: string;
   headRevision: number;
@@ -516,6 +520,7 @@ export interface ChannelSharingState {
   readonly publishedAt: string | null;
   readonly publicId?: string | null;
   readonly publicSlug?: string | null;
+  readonly publicHistoryEnabled?: boolean;
   readonly agentSuggestOnly: boolean;
   readonly guests: readonly ChannelGuestRecord[];
 }
@@ -545,6 +550,7 @@ export interface PageSharing {
   published: boolean;
   publicId?: string | null;
   publicSlug?: string | null;
+  publicHistoryEnabled?: boolean;
 }
 
 export interface PageLink {
