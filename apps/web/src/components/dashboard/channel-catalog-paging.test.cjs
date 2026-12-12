@@ -665,6 +665,27 @@ function loadPageFromCache() {
   return evalTypeScriptModule(source, { bindings: {} }).pageFromCache;
 }
 
+test("startup sees loading, errors, empty pages and size changes but ignores reordered rows", () => {
+  const source = extractFunctionSource(pagingSource, "catalogStatusReader", { fileName: "use-channel-catalog-paging.ts" });
+  const { catalogStatusReader } = evalTypeScriptModule(source + "\nexports.catalogStatusReader = catalogStatusReader;", {
+    bindings: { CONVERSATION_QUERY: { view: "flat", filter: "all" } },
+  });
+  let page = { loaded: false, loading: true, error: null, rows: [] };
+  const read = catalogStatusReader({ page: () => page });
+  assert.deepEqual(read(), { loaded: false, loading: true, error: null, size: 0 });
+  page = { ...page, loading: false, error: "unavailable" };
+  assert.equal(read().error, "unavailable");
+  page = { ...page, loaded: true, error: null };
+  assert.deepEqual(read(), { loaded: true, loading: false, error: null, size: 0 });
+  page = { ...page, rows: [catalogRow("a", 1), catalogRow("b", 2)] };
+  const ready = read();
+  assert.equal(ready.size, 2);
+  page = { ...page, rows: [...page.rows].reverse() };
+  assert.equal(read(), ready);
+  page = { ...page, loading: true };
+  assert.notEqual(read(), ready);
+});
+
 test("a page is loaded once the catalog has answered, even when it is empty", () => {
   const pageFromCache = loadPageFromCache();
   const cacheOf = (data) => ({

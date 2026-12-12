@@ -305,6 +305,7 @@ export function AppWindowPreview({
     const page = { rows, nextCursor: null, counts: { active: 1, unread: 0, mentions: 0 }, loading: false, loaded: true, error: null };
     return {
       spaceId: space.id,
+      subscribe: () => () => {},
       page: () => page,
       load: async () => undefined,
       resolve: async () => ({ protocolVersion: 1 as const, channels, pathsByChannelId: {} }),

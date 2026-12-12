@@ -92,7 +92,7 @@ import {
 import { ChannelRowPreview } from "./channel-row-preview";
 import { useChannelAsTimelineShows } from "./presented-channel-tail";
 import { MentionMark } from "./mention-mark";
-import { CONVERSATION_QUERY, INTAKE_QUERY, type SpaceChannelCatalog } from "./use-channel-catalog-paging";
+import { CONVERSATION_QUERY, INTAKE_QUERY, useCatalogPage, type SpaceChannelCatalog } from "./use-channel-catalog-paging";
 
 import {
   dockTabOf,
@@ -302,7 +302,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     y: number;
     state: "idle" | "copied" | "failed";
   } | null>(null);
-  const rootCatalogPage = catalogPaging.page(CONVERSATION_QUERY);
+  const rootCatalogPage = useCatalogPage(catalogPaging, CONVERSATION_QUERY);
   useEffect(() => {
     void catalogPaging.load(CONVERSATION_QUERY);
   }, [catalogPaging]);
@@ -313,7 +313,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       ?.find((member) => member.userId === currentUserId)?.role;
     return role === "owner" || role === "admin";
   }, [currentSpaceId, currentUserId, spaces]);
-  const intakeCatalogPage = catalogPaging.page(INTAKE_QUERY);
+  const intakeCatalogPage = useCatalogPage(catalogPaging, INTAKE_QUERY);
   // After the conversations themselves: intake never delays the first list.
   const conversationsLoaded = rootCatalogPage.loaded;
   useEffect(() => {
@@ -1844,7 +1844,7 @@ export function MobileChannelChatList({
   useEffect(() => {
     setEarlierFlowsOpen(false);
   }, [currentSpaceId]);
-  const page = catalogPaging.page(CONVERSATION_QUERY);
+  const page = useCatalogPage(catalogPaging, CONVERSATION_QUERY);
   useEffect(() => {
     void catalogPaging.load(CONVERSATION_QUERY);
   }, [catalogPaging]);

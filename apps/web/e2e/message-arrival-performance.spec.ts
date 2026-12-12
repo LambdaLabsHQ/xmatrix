@@ -167,11 +167,8 @@ test("a minute of messages into a thousand conversations costs each of them once
   // A message never reads the list again; Channels nobody knew are asked for once a window.
   expect(listReads).toBe(0);
   expect(resolves).toBeLessThanOrEqual((SECONDS * 1000) / CATALOG_WINDOW_MS + 5);
-  // The shell renders with the catalog window and the open conversation's
-  // messages, a row with its own messages and when it enters the list: none of
-  // them once per message for every row there is.
-  // Catalog publication and list changes may each render the workspace.
-  // Device read counts and deferred rail updates belong to their readers.
+  // The workspace follows changes to the Channel entities and open history.
+  // Catalog order, device read counts and deferred details have local readers.
   const windowsOfMessages = (SECONDS * 1000) / CATALOG_WINDOW_MS;
   expect(renders.workspaceViews).toBeLessThanOrEqual(3 * windowsOfMessages + 2 * toOpen);
   expect(renders.navRows).toBeLessThanOrEqual(3 * toOthers + 6 * toOpen);

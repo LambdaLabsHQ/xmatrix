@@ -10,7 +10,7 @@ Restores condition-first `@` summons (`@machine:...`, `@repo:...`, `@model:...`,
 
 ## Unreleased: keep the workspace steady during live replies
 
-The Flow lists subscribe directly to read counts. The conversation listens when it displays mention receipts or a thread. Deferred updates to the details rail stay inside that rail. New replies follow the measured end of the list so a busy browser does not scroll past it and remount older messages. Web only. Recovery is a CI-validated beta reverting this change.
+The Flow lists subscribe directly to read counts and catalog ordering. Startup tracks readiness and list size. The conversation listens when it displays mention receipts or a thread. Deferred updates to the details rail stay inside that rail. New replies follow the measured end of the list so a busy browser does not scroll past it and remount older messages. Jumping to a message no longer starts a competing history load while the list is positioning it. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: keep existing Flow messages still as replies arrive
 

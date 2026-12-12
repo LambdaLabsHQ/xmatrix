@@ -1367,6 +1367,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [timelineScrollRef]);
 
   const wasNearBottomRef = useRef(true);
+  const lastObservedTimelineScrollTopRef = useRef(0);
   const jumpScrollTargetRef = useRef<string | null>(null);
   const jumpStartRef = useRef<{ key: string; wasInView: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -1592,6 +1593,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target);
     const jumpKey = timelineJumpKey(options?.requestId, messageId, target);
     if (jumpStartRef.current?.key !== jumpKey) {
+      // A link takes over from earlier scroll gestures. The jump itself
+      // requests history until its target is loaded.
+      timelineUserGestureRef.current = false;
       jumpScrollTargetRef.current = null;
       const initial = resolveTarget();
       jumpStartRef.current = {
@@ -1627,6 +1631,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       return "opening";
     }
     const holdLanded = (rowEl: HTMLElement | null) => {
+      // The scroll event for this landing can arrive after the jump is
+      // consumed. It must not start a prepend while the virtualizer is
+      // still centering the target by its pre-prepend index.
+      if (container) lastObservedTimelineScrollTopRef.current = container.scrollTop;
       jumpScrollTargetRef.current = null;
       jumpStartRef.current = null;
       if (rowEl?.id) readingAnchor.hold(rowEl.id);
@@ -1659,7 +1667,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     2_400,
     Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),
   );
-  const lastObservedTimelineScrollTopRef = useRef(0);
 
   const armPrependSettle = useCallback(() => {
     cancelPrependSettle();
@@ -1690,6 +1697,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const cancelPendingTailPinRef = useRef<(() => void) | null>(null);
   const handleTimelineScrollGesture = useStableCallback(() => {
+    jumpStartRef.current = null;
+    jumpScrollTargetRef.current = null;
     timelineUserGestureRef.current = true;
     postPrependWaitForUpwardGestureRef.current = false;
     cancelAutoFillPin();
@@ -3465,7 +3474,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onScroll={(event) => {
                   const scrollTop = event.currentTarget.scrollTop;
                   const nearBottom = isTimelineNearBottom(event.currentTarget);
-                  const movedUp = scrollTop < lastObservedTimelineScrollTopRef.current - 1;
+                  const movedUp = !jumpStartRef.current && scrollTop < lastObservedTimelineScrollTopRef.current - 1;
                   lastObservedTimelineScrollTopRef.current = scrollTop;
                   wasNearBottomRef.current = nearBottom;
                   if (!opening && !settling && !nearBottom && movedUp) {

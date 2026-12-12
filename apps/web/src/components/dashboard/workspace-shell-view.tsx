@@ -155,6 +155,7 @@ import {
   usePendingChannelNavigation,
   CONVERSATION_QUERY,
   useChannelCatalogPaging,
+  useConversationCatalogStatus,
   StartupShell,
 } from "./workspace-shell-modules";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
@@ -482,7 +483,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setSelectedChannelId,
   });
   const currentSpaceCatalog = channelCatalogPaging.forSpace(currentSpaceId);
-  const startupRootPage = currentSpaceCatalog.page(CONVERSATION_QUERY);
+  const startupRootPage = useConversationCatalogStatus(currentSpaceCatalog);
   useEffect(() => {
     // Explicit list loads remain foreground work while catalog counts, branch
     // speculation and other domains wait. Empty/error results must also release.
@@ -502,10 +503,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // actions continue to use `channels`; only the list surfaces receive these
   // fallbacks. The scoped response wins over disk because it is fresh for the
   // current Space, but it still cannot prove another Space's channel is absent.
-  const onboardingCatalog = currentSpaceCatalog.page(CONVERSATION_QUERY);
   const channelsLoaded = Boolean(token && currentSpaceId) && !loadingWorkspace &&
-    onboardingCatalog.loaded && !onboardingCatalog.loading && !onboardingCatalog.error;
-  const catalogPending = !channelsLoaded && !onboardingCatalog.error;
+    startupRootPage.loaded && !startupRootPage.loading && !startupRootPage.error;
+  const catalogPending = !channelsLoaded && !startupRootPage.error;
   const registrationCatalog = useAgentRegistrationCatalog(currentSpaceId ?? "", token ?? "",
     Boolean(token && currentSpaceId));
   const spaceAgents = useMemo(
@@ -570,7 +570,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ]
   );
   const spaceChannelCount = currentSpaceId
-    ? Math.max(onboardingCatalog.rows.length,
+    ? Math.max(startupRootPage.size,
       channels.filter((channel) => channel.spaceId === currentSpaceId).length)
     : channels.length;
   // Once an agent is bound the shell would fall back to "No conversations yet",
