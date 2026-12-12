@@ -1,6 +1,7 @@
 import type { ConnectorAction } from "../provider";
 import { record } from "../command-support";
 import { createDeclarativeGatewayActions } from "../gateway";
+import { describeGoogleError } from "../google-provider-error";
 import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import { quoteRetrievedText } from "./common";
 import { googleHeaders } from "./google-headers";
@@ -16,17 +17,22 @@ import { cell, isoDate, keyedOptions, mappedChoices, trailingDays } from "./goog
 const ADMIN = "https://analyticsadmin.googleapis.com/v1beta";
 const DATA = "https://analyticsdata.googleapis.com/v1beta";
 const PROPERTY = /^(?:properties\/)?(\d{1,20})$/u;
+const PROPERTY_ID = { property: /^\d{1,20}$/u };
 /* Report dimensions by the short names people use, in the order they are listed. */
 const DIMENSIONS: Record<string, string> = {
   date: "date", month: "yearMonth", page: "landingPagePlusQueryString", channel: "sessionDefaultChannelGroup",
-  source: "sessionSource", medium: "sessionMedium", country: "country", device: "deviceCategory",
+  source: "sessionSource", source_group: "sessionSourceGroup", medium: "sessionMedium", country: "country",
+  device: "deviceCategory", query: "organicGoogleSearchQuery",
   /* App streams (a Firebase project's iOS and Android apps). */
   platform: "platform", os: "operatingSystem", version: "appVersion", event: "eventName", stream: "streamName",
 };
-/* `metrics=traffic` reads like a website; `metrics=app` counts an app's users, installs (first opens) and events. */
+/* Linked Search Console metrics in GA4 are only compatible with these dimensions. */
+const SEARCH_DIMENSIONS = new Set(["page", "query", "country", "device"]);
+/* `metrics=traffic` reads like a website; `metrics=app` counts an app's users, installs (first opens) and events; `metrics=search` reads linked Search Console organic search performance. */
 const METRIC_SETS: Record<string, string[]> = {
   traffic: ["sessions", "totalUsers", "engagedSessions", "engagementRate", "keyEvents"],
   app: ["activeUsers", "newUsers", "sessions", "eventCount", "userEngagementDuration"],
+  search: ["organicGoogleSearchClicks", "organicGoogleSearchImpressions", "organicGoogleSearchClickThroughRate", "organicGoogleSearchAveragePosition"],
 };
 /* `channel=organic` keeps sessions Google files under one default channel group. */
 const CHANNELS: Record<string, string> = {
@@ -48,10 +54,19 @@ export interface AnalyticsReportOptions { dimensions: string[]; startDate: strin
 /** `by=date,page days=28 limit=50 channel=organic metrics=app`; every key is optional. Dates are whole UTC days ending today. */
 export function analyticsReportOptions(input: string, now = Date.now()): AnalyticsReportOptions | string {
   const options = keyedOptions(input, ["by", "days", "limit", "channel", "metrics"],
-    "use by=<date,page,…|none> days=<1-1095> limit=<1-250> channel=<organic,…> metrics=<traffic|app>");
+    "use by=<date,page,…|none> days=<1-1095> limit=<1-250> channel=<organic,…> metrics=<traffic|app|search>");
   if (typeof options === "string") return options;
-  const by = options.get("by") ?? "date";
-  const dimensions = mappedChoices(by === "none" ? [] : by.split(","), DIMENSIONS, 3);
+  const set = options.get("metrics") ?? "traffic";
+  if (!Object.hasOwn(METRIC_SETS, set)) return `metrics is one of ${Object.keys(METRIC_SETS).join(", ")}`;
+  const by = options.get("by") ?? (set === "search" ? "page" : "date");
+  const byChoices = by === "none" ? [] : by.split(",");
+  if (set === "search" && byChoices.some(choice => !SEARCH_DIMENSIONS.has(choice))) {
+    return "metrics=search supports by=none or up to three of page, query, country, device";
+  }
+  if (set !== "search" && byChoices.includes("query")) {
+    return "by=query requires metrics=search";
+  }
+  const dimensions = mappedChoices(byChoices, DIMENSIONS, 3);
   if (!dimensions) {
     return `by is none or up to three of ${Object.keys(DIMENSIONS).join(", ")}`;
   }
@@ -61,8 +76,9 @@ export function analyticsReportOptions(input: string, now = Date.now()): Analyti
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ROWS) return `limit is a whole number from 1 to ${MAX_ROWS}`;
   const channels = mappedChoices(options.has("channel") ? [options.get("channel")!] : [], CHANNELS);
   if (!channels) return `channel is one of ${Object.keys(CHANNELS).join(", ")}`;
-  const set = options.get("metrics") ?? "traffic";
-  if (!Object.hasOwn(METRIC_SETS, set)) return `metrics is one of ${Object.keys(METRIC_SETS).join(", ")}`;
+  if (set === "search" && channels.length) {
+    return "metrics=search reads linked Search Console organic data and cannot be combined with channel=";
+  }
   const { start, end } = trailingDays(days, now);
   return { dimensions, startDate: isoDate(start), endDate: isoDate(end),
     limit, ...(channels.length ? { channel: channels[0]! } : {}), ...(set === "traffic" ? {} : { metrics: METRIC_SETS[set]! }) };
@@ -103,20 +119,31 @@ const GA_GATEWAY = createDeclarativeGatewayActions({
   providerName: SERVICE,
   requires: ["oauthToken"],
   resolveUrl: (_credentials, path) => {
-    const isData = /:(?:runReport|runRealtimeReport|runPivotReport|batchRunReports|getMetadata)$/u.test(path);
+    const isData = /(?:\/metadata|:(?:runReport|runRealtimeReport|runPivotReport|batchRunReports|checkCompatibility))$/u.test(path);
     return providerUrl(isData ? "https://analyticsdata.googleapis.com" : "https://analyticsadmin.googleapis.com", path);
   },
   headers: credentials => googleHeaders(credentials, SERVICE),
+  describeError: describeGoogleError,
   recipes: [
-    "Read-only (`analytics.readonly` scope). Admin routes go to `analyticsadmin.googleapis.com`; `:runReport` / `:runRealtimeReport` go to `analyticsdata.googleapis.com`.",
+    "Read-only (`analytics.readonly` scope). Admin routes go to `analyticsadmin.googleapis.com`; `/metadata`, `:runReport`, `:runRealtimeReport`, `:runPivotReport`, `:batchRunReports` and `:checkCompatibility` go to `analyticsdata.googleapis.com`.",
+    "Use `GET:/v1beta/properties/<id>/metadata select=metrics[].apiName` to inspect live available Data API metrics and custom dimensions/metrics on a property.",
+    "Linked Search Console organic metrics (`metrics=search` or `organicGoogleSearch*`) require a Search Console link created in the GA4 Admin UI (Admin API has no `searchConsoleLinks` endpoint); for Search Generative AI metrics (AI Overviews / AI Mode), use `@googlesearchconsole:query:<property> scope=generativeAi` until exposed in GA4 Data API.",
   ],
   routes: [
     { method: "GET", pattern: "/v1beta/accountSummaries", effect: "read", summary: "List GA4 account and property summaries" },
-    { method: "GET", pattern: "/v1beta/properties/{property}", effect: "read", params: { property: /^\d{1,20}$/u }, summary: "Read GA4 property settings" },
-    { method: "GET", pattern: "/v1beta/properties/{property}/dataStreams", effect: "read", params: { property: /^\d{1,20}$/u }, summary: "List web/iOS/Android data streams" },
-    { method: "GET", pattern: "/v1beta/properties/{property}/keyEvents", effect: "read", params: { property: /^\d{1,20}$/u }, summary: "List configured key events (conversions)" },
-    { method: "GET", pattern: "/v1beta/properties/{property}/metadata", effect: "read", params: { property: /^\d{1,20}:getMetadata$/u }, summary: "Read custom dimensions and metrics (:getMetadata)" },
-    { method: "POST", pattern: "/v1beta/properties/{propertyAndVerb}", effect: "read", params: { propertyAndVerb: /^\d{1,20}:(?:runReport|runRealtimeReport|runPivotReport)$/u }, summary: "Run custom GA4 report (`POST:/v1beta/properties/12345:runReport`)" },
+    { method: "GET", pattern: "/v1beta/properties/{property}", effect: "read", params: PROPERTY_ID, summary: "Read GA4 property settings" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/dataStreams", effect: "read", params: PROPERTY_ID, summary: "List web/iOS/Android data streams" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/keyEvents", effect: "read", params: PROPERTY_ID, summary: "List configured key events (conversions)" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/googleAdsLinks", effect: "read", params: PROPERTY_ID, summary: "List linked Google Ads accounts" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/firebaseLinks", effect: "read", params: PROPERTY_ID, summary: "List linked Firebase projects" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/customDimensions", effect: "read", params: PROPERTY_ID, summary: "List property custom dimensions" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/customMetrics", effect: "read", params: PROPERTY_ID, summary: "List property custom metrics" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/metadata", effect: "read", params: PROPERTY_ID, summary: "Read live Data API dimensions and metrics (`GET:/v1beta/properties/12345/metadata`)" },
+    { method: "POST", pattern: "/v1beta/properties/{property}:runReport", effect: "read", params: PROPERTY_ID, summary: "Run custom GA4 report (`POST:/v1beta/properties/12345:runReport`)" },
+    { method: "POST", pattern: "/v1beta/properties/{property}:runRealtimeReport", effect: "read", params: PROPERTY_ID, summary: "Run realtime GA4 report (`POST:/v1beta/properties/12345:runRealtimeReport`)" },
+    { method: "POST", pattern: "/v1beta/properties/{property}:runPivotReport", effect: "read", params: PROPERTY_ID, summary: "Run pivot GA4 report (`POST:/v1beta/properties/12345:runPivotReport`)" },
+    { method: "POST", pattern: "/v1beta/properties/{property}:batchRunReports", effect: "read", params: PROPERTY_ID, summary: "Run multiple GA4 reports in one call (`POST:/v1beta/properties/12345:batchRunReports`)" },
+    { method: "POST", pattern: "/v1beta/properties/{property}:checkCompatibility", effect: "read", params: PROPERTY_ID, summary: "Check dimension and metric compatibility (`POST:/v1beta/properties/12345:checkCompatibility`)" },
   ],
 });
 
@@ -128,7 +155,7 @@ export const GOOGLE_ANALYTICS_ACTIONS: Record<string, ConnectorAction> = {
       return statement.target === "*" && !statement.text.trim() ? {} : "use @googleanalytics:list_properties:*";
     },
     async execute({ credentials }) {
-      const result = await providerJson(`${ADMIN}/accountSummaries?pageSize=200`, { headers: googleHeaders(credentials, SERVICE) });
+      const result = await providerJson(`${ADMIN}/accountSummaries?pageSize=200`, { describeError: describeGoogleError, headers: googleHeaders(credentials, SERVICE) });
       if (result.accountSummaries !== undefined && !Array.isArray(result.accountSummaries)) {
         throw new ProviderRequestError(502, "Google did not return a Google Analytics account list");
       }
@@ -157,7 +184,7 @@ export const GOOGLE_ANALYTICS_ACTIONS: Record<string, ConnectorAction> = {
     async execute({ credentials }, input) {
       const options = JSON.parse(input.options!) as AnalyticsReportOptions;
       const result = await providerJson(`${DATA}/${input.property}:runReport`, { method: "POST",
-        headers: googleHeaders(credentials, SERVICE), json: analyticsReportBody(options) });
+        describeError: describeGoogleError, headers: googleHeaders(credentials, SERVICE), json: analyticsReportBody(options) });
       if (!Array.isArray(result.metricHeaders) || (result.rows !== undefined && !Array.isArray(result.rows))) {
         throw new ProviderRequestError(502, "Google did not return a Google Analytics report");
       }
@@ -166,7 +193,12 @@ export const GOOGLE_ANALYTICS_ACTIONS: Record<string, ConnectorAction> = {
         readable(options.dimensions, [...values(row, "dimensionValues"), ...values(row, "metricValues")]).join("\t"));
       const totals = Array.isArray(result.totals) ? readable([], values(result.totals[0], "metricValues")) : [];
       const lines = [header.join("\t"), ...rows, ...(totals.length ? [`TOTAL\t${totals.join("\t")}`] : [])];
-      return { summary: `Google Analytics ${options.metrics ? "app activity (newUsers counts first opens)" : "traffic"} for ${input.property}${options.channel ? ` (${options.channel} sessions)` : ""}, ` +
+      const kind = options.metrics?.[0] === "organicGoogleSearchClicks"
+        ? "linked Search Console organic search"
+        : options.metrics
+          ? "app activity (newUsers counts first opens)"
+          : "traffic";
+      return { summary: `Google Analytics ${kind} for ${input.property}${options.channel ? ` (${options.channel} sessions)` : ""}, ` +
         `${options.startDate} to ${options.endDate} in the property time zone (recent days are still being processed):\n` +
         quoteRetrievedText(rows.length ? lines.join("\n") : "(no data for this range)") };
     },
@@ -175,7 +207,7 @@ export const GOOGLE_ANALYTICS_ACTIONS: Record<string, ConnectorAction> = {
 
 /** Confirm the grant with a real read; the property list is not stored. */
 export async function verifyGoogleAnalytics(credentials: Readonly<Record<string, string>>): Promise<void> {
-  const result = await providerJson(`${ADMIN}/accountSummaries?pageSize=1`, { headers: googleHeaders(credentials, SERVICE) });
+  const result = await providerJson(`${ADMIN}/accountSummaries?pageSize=1`, { describeError: describeGoogleError, headers: googleHeaders(credentials, SERVICE) });
   if (result.accountSummaries !== undefined && !Array.isArray(result.accountSummaries)) {
     throw new ProviderRequestError(502, "Google did not confirm Google Analytics access");
   }
