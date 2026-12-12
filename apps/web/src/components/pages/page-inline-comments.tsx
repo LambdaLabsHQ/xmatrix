@@ -95,38 +95,51 @@ function fallbackPosForSection(doc: DocNode, blockId: string, defaultPos: number
   return Math.min(block.pos + heading.nodeSize, doc.content.size);
 }
 
+function stripSimpleInlineMarkdown(quote: string): string {
+  return quote
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/[*_`~]+/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 function findQuoteRangeInSection(
   doc: DocNode,
   quote: string,
   minPos: number,
   maxPos: number,
 ): { from: number; to: number } | null {
+  const plainFallback = stripSimpleInlineMarkdown(quote);
+  const candidates = plainFallback && plainFallback !== quote ? [quote, plainFallback] : [quote];
   let found: { from: number; to: number } | null = null;
-  doc.nodesBetween(minPos, maxPos, (node, pos) => {
-    if (found) return false;
-    if (!node.isTextblock) return true;
-    const text = node.textContent;
-    const index = text.indexOf(quote);
-    if (index === -1) return false;
-    let offset = 0;
-    let from = -1;
-    let to = -1;
-    const targetEnd = index + quote.length;
-    node.descendants((child, childPos) => {
-      if (!child.isText || !child.text) return;
-      const start = offset;
-      const end = offset + child.text.length;
-      if (from === -1 && end > index) from = pos + 1 + childPos + Math.max(0, index - start);
-      if (to === -1 && end >= targetEnd) to = pos + 1 + childPos + Math.max(0, targetEnd - start);
-      offset = end;
-    });
-    if (from !== -1 && to !== -1 && from < to) {
-      found = { from, to };
+  for (const needle of candidates) {
+    doc.nodesBetween(minPos, maxPos, (node, pos) => {
+      if (found) return false;
+      if (!node.isTextblock) return true;
+      const text = node.textContent;
+      const index = text.indexOf(needle);
+      if (index === -1) return false;
+      let offset = 0;
+      let from = -1;
+      let to = -1;
+      const targetEnd = index + needle.length;
+      node.descendants((child, childPos) => {
+        if (!child.isText || !child.text) return;
+        const start = offset;
+        const end = offset + child.text.length;
+        if (from === -1 && end > index) from = pos + 1 + childPos + Math.max(0, index - start);
+        if (to === -1 && end >= targetEnd) to = pos + 1 + childPos + Math.max(0, targetEnd - start);
+        offset = end;
+      });
+      if (from !== -1 && to !== -1 && from < to) {
+        found = { from, to };
+        return false;
+      }
       return false;
-    }
-    return false;
-  });
-  return found;
+    });
+    if (found) return found;
+  }
+  return null;
 }
 
 function resolveInlineEntryRange(

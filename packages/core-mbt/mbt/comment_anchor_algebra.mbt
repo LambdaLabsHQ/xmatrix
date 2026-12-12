@@ -1492,3 +1492,54 @@ pub fn comment_visual_line_compare(
     0
   }
 }
+
+///|
+/// Bounded visible window for an inline comment thread (Flow and Memory Page).
+/// Guarantees anti-bloat collapsing: by default only the latest `max_collapsed`
+/// entries (typically 2) are shown while earlier entries collapse cleanly into
+/// an expand toggle without dropping or duplicating any entry.
+pub struct CommentThreadWindow {
+  visible_start : Int
+  visible_count : Int
+  hidden_count : Int
+}
+
+///|
+/// Computes the visible slice `[visible_start, visible_start + visible_count)`
+/// and collapsed prefix count `hidden_count` for an inline comment thread.
+///
+/// Proved invariants:
+///   1. Exact entry conservation: `hidden_count + visible_count == total_entries`
+///      and `visible_start == hidden_count`.
+///   2. Collapsed bound: when `!expanded`, `visible_count <= max_collapsed`, and
+///      whenever `total_entries > max_collapsed`, strictly the last
+///      `max_collapsed` entries remain visible (`hidden_count == total_entries - max_collapsed`).
+///   3. Expanded completeness: when `expanded` or `total_entries <= max_collapsed`,
+///      every entry is visible (`hidden_count == 0 && visible_count == total_entries`).
+#export_name("comment_thread_visible_window")
+pub fn comment_thread_visible_window(
+  total_entries : Int,
+  max_collapsed : Int,
+  expanded : Bool,
+) -> CommentThreadWindow where {
+  proof_require: total_entries >= 0 && total_entries <= 100_000,
+  proof_require: max_collapsed >= 1 && max_collapsed <= 100,
+  proof_ensure: res => res.visible_start >= 0 &&
+    res.visible_count >= 0 &&
+    res.hidden_count >= 0 &&
+    res.visible_start == res.hidden_count &&
+    res.hidden_count + res.visible_count == total_entries &&
+    (if expanded || total_entries <= max_collapsed {
+      res.hidden_count == 0 && res.visible_count == total_entries
+    } else {
+      res.visible_count == max_collapsed &&
+      res.hidden_count == total_entries - max_collapsed
+    }),
+} {
+  if expanded || total_entries <= max_collapsed {
+    { visible_start: 0, visible_count: total_entries, hidden_count: 0 }
+  } else {
+    let hidden = total_entries - max_collapsed
+    { visible_start: hidden, visible_count: max_collapsed, hidden_count: hidden }
+  }
+}

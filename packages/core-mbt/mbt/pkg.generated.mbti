@@ -158,6 +158,8 @@ pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
 
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
 
+pub fn comment_thread_visible_window(Int32, Int32, Bool) -> CommentThreadWindow
+
 pub fn comment_timeline_hosting_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentTimelineHostingDecision
 
 pub fn comment_visual_line_compare(Int32, Int32, Int32, Int32, Int32) -> Int32
@@ -755,6 +757,12 @@ pub(all) struct CommentSlotPlacement {
   widget_pos : Int32
   highlight_from : Int32
   highlight_to : Int32
+}
+
+pub struct CommentThreadWindow {
+  visible_start : Int32
+  visible_count : Int32
+  hidden_count : Int32
 }
 
 pub(all) struct CommentTimelineHostingDecision {
