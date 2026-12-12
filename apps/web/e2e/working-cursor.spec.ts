@@ -1358,7 +1358,10 @@ test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatu
     )).map((msg, idx) => ({ ...msg, sequence: idx + 3 })),
   ];
 
-  const send = await openWorkingAgentsSpace(page, space, history, "Filler paragraph 24:");
+  // Opening focuses the active work. Move it above the viewport just as a reader would.
+  const send = await openWorkingAgentsSpace(page, space, history, history[0]!.body);
+  await page.getByRole("button", { name: "Jump to end" }).click();
+  await expectInTimelineViewport(page.locator('[id="message:offscreen-fill-24"]'));
   send({
     type: "working_presence",
     channelId: E2E_CHANNEL.id,
@@ -1580,6 +1583,24 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   await expect(row1).toBeVisible();
   await expect(row2).toBeVisible();
 
+  // Cursor widgets must arrive non-editable. Rewriting that boundary
+  // when a flag mounts or changes state forces style work in the live editor.
+  const boundary = await page.evaluateHandle(() => {
+    const changes: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        const el = record.target;
+        if (el instanceof HTMLElement && el.dataset.workingCursorCaret === "true") {
+          changes.push(el.dataset.cursorActorKey ?? "unknown");
+        }
+      }
+    });
+    observer.observe(document.querySelector(".app-message-timeline")!, {
+      subtree: true, attributes: true, attributeFilter: ["contenteditable"],
+    });
+    return { observer, changes };
+  });
+
   // Spy on Element.prototype.animate for collaborative cursors so we assert exact Web Animations FLIP invocations.
   await page.evaluate(() => {
     const log: Array<{ actorKey: string | null; duration: number | null; keyframes: unknown }> = [];
@@ -1666,6 +1687,14 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   await expect(caret2).toBeVisible();
   await expect(caret1).toHaveCount(0);
   await expect(row2.locator('[data-reading-selection="true"]')).toHaveCount(0);
+
+  await expect(caret2).toHaveAttribute("contenteditable", "false");
+  await expect(caret2).toHaveAttribute("data-inline-caret-flag", "true");
+  expect(await boundary.evaluate(({ observer, changes }) => {
+    observer.disconnect();
+    return changes;
+  })).toEqual([]);
+  await boundary.dispose();
 
   const normalLog = await page.evaluate(() => (
     (window as unknown as { __cursorAnimLog?: Array<{ actorKey: string | null; duration: number | null; keyframes: Array<{ transform?: string }> }> }).__cursorAnimLog ?? []
