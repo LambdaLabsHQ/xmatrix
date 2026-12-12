@@ -1,10 +1,15 @@
 import type { Context, Hono } from "hono";
 import {
+  classifyCrystallizeTarget,
+  commentCrystallizeTransition,
+  formatChannelCommentResolveMessage,
   formatInlineCommentBlock,
   messagePublicationEvidence,
   parseChannelInlineCommentCreateRequest,
+  parseChannelInlineCommentCrystallizeRequest,
   parseChannelInlineCommentReplyRequest,
   parseChannelInlineCommentUpdateRequest,
+  selectCommentResolverAgent,
   summonMentions,
   withInlineCommentStatus,
   type InstanceRecord,
@@ -13,6 +18,8 @@ import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-laun
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import type { AuthUser } from "./auth";
 import {
+  crystallizeRejectionHttp,
+  inlineCommentAuthorLike,
   resolveInlineCommentTarget,
   resolveInlineCommentThread,
   type ChannelInlineCommentMessageRow,
@@ -92,7 +99,20 @@ async function readChannelCommentRows(
   return { ok: true, rows: [...raw] };
 }
 
-async function commitInlineCommentMessage(
+export async function loadChannelResolverInstances(
+  env: Env,
+  channelId: string,
+  principal: MutationActor["principal"],
+): Promise<readonly InstanceRecord[]> {
+  return await getChannel(env, { channelId, principal, purpose: "comment-crystallize-resolver" })
+    .then((result) => {
+      const records = (result.channel as { instanceRecords?: InstanceRecord[] }).instanceRecords;
+      return Array.isArray(records) ? records : [];
+    })
+    .catch(() => []);
+}
+
+export async function commitChannelInlineMessage(
   c: RouteContext,
   input: {
     readonly authUser: AuthUser;
@@ -325,7 +345,15 @@ async function resolveInlineCommentRequest<T>(
 ) {
   const channelId = c.req.param("channelId") ?? "";
   const authUser = await requireAuth(c.req.raw, c.env);
-  const rawJson = await c.req.json().catch(() => undefined);
+  const rawText = await c.req.text();
+  let rawJson: unknown = undefined;
+  if (rawText.trim().length > 0) {
+    try {
+      rawJson = JSON.parse(rawText);
+    } catch {
+      return { ok: false as const, response: c.json({ error: invalidMessage, code: "invalid_request" }, 400) };
+    }
+  }
   const input = parseBody(rawJson);
   if (!input) {
     return { ok: false as const, response: c.json({ error: invalidMessage, code: "invalid_request" }, 400) };
@@ -406,7 +434,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       status: "open",
       content: input.body,
     });
-    const committed = await commitInlineCommentMessage(c, {
+    const committed = await commitChannelInlineMessage(c, {
       authUser,
       actor,
       channelId,
@@ -446,7 +474,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
     if (!ctx.ok) return ctx.response;
     const { authUser, actor, channelId, input, thread } = ctx;
 
-    const committed = await commitInlineCommentMessage(c, {
+    const committed = await commitChannelInlineMessage(c, {
       authUser,
       actor,
       channelId,
@@ -486,7 +514,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
 
     let noteReply: { readonly messageId: string; readonly sequence: number } | undefined;
     if (input.note) {
-      const committedNote = await commitInlineCommentMessage(c, {
+      const committedNote = await commitChannelInlineMessage(c, {
         authUser,
         actor,
         channelId,
@@ -537,5 +565,177 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       200,
       NO_STORE,
     );
+  }));
+
+  app.post("/api/channels/:channelId/inline-comments/:commentId/crystallize", (c) => jsonErrors(c, async () => {
+    const ctx = await resolveInlineCommentThreadRequest(
+      c,
+      parseChannelInlineCommentCrystallizeRequest,
+      "Invalid inline comment crystallize request",
+    );
+    if (!ctx.ok) return ctx.response;
+    const { authUser, actor, channelId, input, rows, thread } = ctx;
+
+    const targetSpec = classifyCrystallizeTarget(input.to);
+    if (!targetSpec.ok) {
+      return c.json({ error: targetSpec.error, code: "invalid_request" }, 400);
+    }
+
+    let peerResolver: string | null = null;
+    if (targetSpec.mode === "auto_delegate") {
+      const instances = await loadChannelResolverInstances(c.env, channelId, actor.principal);
+      const targetRow = rows.find((row) => row.messageId === thread.parsed.targetMessageId);
+      peerResolver = selectCommentResolverAgent({
+        instances,
+        threadMessages: [thread.root, ...thread.replies].map(inlineCommentAuthorLike),
+        targetMessage: inlineCommentAuthorLike(targetRow),
+        excludeInstanceId: authUser.agentRun?.instanceId ?? null,
+      });
+    }
+
+    const decision = commentCrystallizeTransition({
+      currentStatus: thread.parsed.status,
+      callerIsAgent: Boolean(authUser.agentRun),
+      mode: targetSpec.mode,
+      hasPeerResolver: peerResolver !== null,
+      targetIsAutoOrUnaddressed: targetSpec.targetIsAutoOrUnaddressed,
+      hasTargetChannel: true,
+    });
+    if (!decision.allowed && decision.rejectCode !== "ok") {
+      const rejected = crystallizeRejectionHttp(decision.rejectCode);
+      return c.json({ error: rejected.error, code: rejected.code }, rejected.status);
+    }
+
+    const previousBody = thread.root.body;
+    const nextBody = withInlineCommentStatus(previousBody, "resolving");
+    const actorSnapshot = {
+      ...actor.from,
+      ...(actor.run?.instanceId ? { instanceId: actor.run.instanceId } : {}),
+    };
+    const editResult = await channelMessageResult(() =>
+      channelMessageCommand(c.env, channelId, "edit-message", {
+        commandId: productCommandId(c.req.raw, "inline-comment-crystallize-status", thread.root.messageId),
+        messageId: thread.root.messageId,
+        channelId,
+        body: nextBody,
+        baseBody: previousBody,
+        actorSnapshot,
+        principal: actor.principal,
+      }),
+    );
+    if (!editResult.ok) return editResult.response;
+
+    const rollbackRootStatus = async () => {
+      await channelMessageCommand(c.env, channelId, "edit-message", {
+        commandId: `${productCommandId(c.req.raw, "inline-comment-crystallize-rollback", thread.root.messageId)}:${crypto.randomUUID()}`,
+        messageId: thread.root.messageId,
+        channelId,
+        body: previousBody,
+        baseBody: nextBody,
+        actorSnapshot,
+        principal: actor.principal,
+      }).catch(() => undefined);
+    };
+
+    if (actor.run) {
+      recordChannelBlockAttention(c, actor.run, channelId, thread.root.messageId, "editing");
+    }
+
+    if (!decision.postsTriggerMessage) {
+      let noteReply: { readonly messageId: string; readonly sequence: number } | undefined;
+      if (input.note) {
+        try {
+          const committedNote = await commitChannelInlineMessage(c, {
+            authUser,
+            actor,
+            channelId,
+            body: input.note,
+            ...thread.replyPlacement,
+            ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
+            commandPrefix: "inline-comment-crystallize-note",
+          });
+          if (!committedNote.ok) {
+            await rollbackRootStatus();
+            return committedNote.response;
+          }
+          noteReply = { messageId: committedNote.messageId, sequence: committedNote.sequence };
+        } catch (error) {
+          await rollbackRootStatus();
+          throw error;
+        }
+      }
+      return c.json(
+        {
+          ok: true,
+          mode: "self",
+          comment: {
+            messageId: thread.root.messageId,
+            sequence: thread.root.sequence,
+            targetMessageId: thread.parsed.targetMessageId,
+            quote: thread.parsed.quote,
+            status: "resolving",
+          },
+          ...(noteReply ? { noteReply } : {}),
+        },
+        200,
+        NO_STORE,
+      );
+    }
+
+    const resolverAgentName = targetSpec.mode === "explicit_target"
+      ? targetSpec.resolverName
+      : decision.selectsPeerResolver
+        ? peerResolver
+        : null;
+    const effectiveLaunch = Boolean(input.launch || decision.needsLaunch);
+    const triggerBody = formatChannelCommentResolveMessage({
+      commentMessageId: thread.root.messageId,
+      targetMessageId: thread.parsed.targetMessageId,
+      quote: thread.parsed.quote,
+      resolverAgentName,
+      ...(input.note ? { note: input.note } : {}),
+    });
+
+    try {
+      const committed = await commitChannelInlineMessage(c, {
+        authUser,
+        actor,
+        channelId,
+        body: triggerBody,
+        ...thread.replyPlacement,
+        ...(effectiveLaunch ? { launch: true } : {}),
+        ...(input.wait !== undefined ? { wait: input.wait } : {}),
+        ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
+        commandPrefix: "inline-comment-crystallize",
+      });
+      if (!committed.ok) {
+        await rollbackRootStatus();
+        return committed.response;
+      }
+      return c.json(
+        {
+          ok: true,
+          mode: "delegated",
+          resolver: resolverAgentName ?? "auto",
+          launch: effectiveLaunch,
+          comment: {
+            messageId: thread.root.messageId,
+            sequence: thread.root.sequence,
+            targetMessageId: thread.parsed.targetMessageId,
+            quote: thread.parsed.quote,
+            status: "resolving",
+          },
+          triggerMessage: {
+            messageId: committed.messageId,
+            sequence: committed.sequence,
+          },
+        },
+        200,
+        NO_STORE,
+      );
+    } catch (error) {
+      await rollbackRootStatus();
+      throw error;
+    }
   }));
 }

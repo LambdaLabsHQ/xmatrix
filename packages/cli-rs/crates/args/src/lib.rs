@@ -1629,6 +1629,31 @@ pub enum ChannelInlineCommentCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Initiate AI crystallization on an open inline comment (sets `status: resolving` and triggers resolver)
+    Crystallize {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment root messageId (or any reply messageId in the thread)
+        comment_id: String,
+        /// Target resolver (`@agent:instance`, `@auto`, or `self` to mark resolving while you crystallize it)
+        #[arg(long)]
+        to: Option<String>,
+        /// Optional guidance or focus note attached to the crystallization request
+        #[arg(long = "message", short = 'm')]
+        note: Option<String>,
+        /// Summon a new Agent instance if needed (automatically enabled for `@auto` / unaddressed harness)
+        #[arg(long)]
+        launch: bool,
+        /// Mark the crystallization trigger as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this action finishes the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2144,10 +2169,36 @@ pub enum PageCommand {
         #[command(subcommand)]
         command: PageMigrationCommand,
     },
-    /// List, add, reply to, or resolve passage-anchored inline comments on a Memory Page
+    /// List, add, reply to, crystallize, or resolve passage-anchored inline comments on a Memory Page
     Comment {
         #[command(subcommand)]
         command: PageCommentCommand,
+    },
+    /// Initiate AI crystallization for an open linked Page discussion (`linkId`)
+    Crystallize {
+        /// Page discussion link ID
+        link_id: String,
+        /// Target resolver (`@agent:instance` or `@auto`; omit to auto-pick best peer or `@auto`)
+        #[arg(long)]
+        to: Option<String>,
+        /// Optional guidance or focus note attached to the crystallization request
+        #[arg(long = "message", short = 'm')]
+        note: Option<String>,
+        /// Summon a new Agent instance if needed
+        #[arg(long)]
+        launch: bool,
+        /// Mark the crystallization trigger as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this action finishes the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -2218,6 +2269,37 @@ pub enum PageCommentCommand {
         /// Reopen a resolved comment instead of resolving it
         #[arg(long)]
         reopen: bool,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print raw JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Initiate AI crystallization on an open inline comment on a Page
+    Crystallize {
+        /// Page ID
+        page: String,
+        /// Comment ID
+        comment_id: String,
+        /// Target resolver (`@agent:instance`, `@auto`, or `self` to mark resolving while you crystallize it)
+        #[arg(long)]
+        to: Option<String>,
+        /// Target Channel ID to dispatch the crystallization request into (optional)
+        #[arg(long)]
+        channel: Option<String>,
+        /// Optional guidance or focus note attached to the crystallization request
+        #[arg(long = "message", short = 'm')]
+        note: Option<String>,
+        /// Summon a new Agent instance if needed
+        #[arg(long)]
+        launch: bool,
+        /// Mark the crystallization trigger as waiting for a response
+        #[arg(long)]
+        wait: bool,
+        /// Execution reference ID if this action finishes the turn
+        #[arg(long = "final-for")]
+        final_for: Option<String>,
         /// Space ID (defaults to this Run's conversation's Space)
         #[arg(long)]
         space: Option<String>,
