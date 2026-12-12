@@ -38,6 +38,7 @@ import {
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import { ImagePlus } from "lucide-react";
+import { isExtensionInlinePopover } from "@/lib/extension-embed";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openBrowserFileInput,openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { errorFromResponse,xmatrixRawResponse } from "@/lib/query/api-client";
@@ -3242,7 +3243,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [channel?.id, crdtSessionPool, isRowStreaming, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
-  const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
+  // The inline card already sizes itself to its editor. A desktop refocus
+  // target below that editor would push the quote off the top on scroll-to-end.
+  const showDesktopTailRefocusSpacer = Boolean(
+    desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined && !isExtensionInlinePopover(),
+  );
   const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined);
   const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
   const openOrFocusTailDraft = useStableCallback(() => {

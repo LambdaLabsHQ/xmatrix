@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, PanelRightOpen, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
-import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
+import type { EmbedPendingMessage, EmbedStagedQuote, EmbedStartConversation } from "@/lib/extension-embed";
 
 const EMBED_PROTOCOL = "xmatrix-embed/1";
 const CHANNEL_PATH_RE = /^\/app\/([A-Za-z0-9_-]{1,128})\/channels\/([A-Za-z0-9_-]{1,128})$/u;
@@ -42,6 +42,11 @@ export function InlineThreadCard({
   morphStartHeight = 52,
   pendingStart = null,
   pendingMessage,
+  stagedQuote = null,
+  hostSelectionClearedSeq = 0,
+  shownSeq = 0,
+  initialEarlyText = "",
+  onConsumeInitialEarlyText,
   passage,
   token,
   user,
@@ -50,6 +55,8 @@ export function InlineThreadCard({
   askExtension,
   onDockToSidePanel,
   onMinimize,
+  onEngaged,
+  onQuoteStateChange,
   onThreadBound,
   onThreadCleared,
   onPendingSendsChange,
@@ -61,6 +68,11 @@ export function InlineThreadCard({
   morphStartHeight?: number;
   pendingStart?: EmbedStartConversation | null;
   pendingMessage: EmbedPendingMessage | null;
+  stagedQuote?: EmbedStagedQuote | null;
+  hostSelectionClearedSeq?: number;
+  shownSeq?: number;
+  initialEarlyText?: string;
+  onConsumeInitialEarlyText?: () => void;
   passage: { text: string; label: string; href: string } | null;
   token: string;
   user: AuthUser;
@@ -69,22 +81,37 @@ export function InlineThreadCard({
   askExtension: <T>(type: string, args?: unknown) => Promise<T>;
   onDockToSidePanel: (options?: { messageId?: string }) => void;
   onMinimize: () => void;
+  onEngaged?: () => void;
+  onQuoteStateChange?: (state: "staged" | "latched" | "none", id?: number) => void;
   onThreadBound?: (thread: InlineThreadTarget) => void;
   onThreadCleared?: (unsentDraft?: string, error?: string) => void;
   onPendingSendsChange?: (count: number) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const earlyInputRef = useRef<HTMLTextAreaElement>(null);
+  const earlyComposingRef = useRef(false);
+  const earlySentOffsetRef = useRef(0);
+  const earlyHandoffTimerRef = useRef<number | null>(null);
+  const handoffRequestedRef = useRef(false);
   const appReadyRef = useRef(false);
+  const composerReadyRef = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const openedPathRef = useRef<string | null>(null);
   const startedIdRef = useRef<string | null>(null);
   const lastSentPageRef = useRef<string | null>(null);
+  const lastSentStageIdRef = useRef<number | null>(null);
   const [appReady, setAppReady] = useState(false);
+  const [composerReady, setComposerReady] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
   const [boundTabCount, setBoundTabCount] = useState(0);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
 
   const latestRef = useRef({
     thread,
     pendingStart,
     pendingMessage,
+    stagedQuote,
     passage,
     token,
     user,
@@ -92,6 +119,8 @@ export function InlineThreadCard({
     askExtension,
     onDockToSidePanel,
     onMinimize,
+    onEngaged,
+    onQuoteStateChange,
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
@@ -100,6 +129,7 @@ export function InlineThreadCard({
     thread,
     pendingStart,
     pendingMessage,
+    stagedQuote,
     passage,
     token,
     user,
@@ -107,6 +137,8 @@ export function InlineThreadCard({
     askExtension,
     onDockToSidePanel,
     onMinimize,
+    onEngaged,
+    onQuoteStateChange,
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
@@ -131,8 +163,45 @@ export function InlineThreadCard({
     const postToApp = (message: Record<string, unknown>) => {
       iframeRef.current?.contentWindow?.postMessage({ protocol: EMBED_PROTOCOL, ...message }, appOrigin);
     };
+    const clearEarlyHandoffTimer = () => {
+      if (earlyHandoffTimerRef.current !== null) {
+        window.clearTimeout(earlyHandoffTimerRef.current);
+        earlyHandoffTimerRef.current = null;
+      }
+    };
+    const flushEarlyDeltaAndFocus = (requestFocus: boolean) => {
+      if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
+      clearEarlyHandoffTimer();
+      const el = earlyInputRef.current;
+      const currentValue = el?.value ?? "";
+      const delta = currentValue.slice(earlySentOffsetRef.current);
+      if (delta) {
+        earlySentOffsetRef.current = currentValue.length;
+        latestRef.current.onEngaged?.();
+        const shouldFocus = requestFocus && !handoffRequestedRef.current;
+        if (shouldFocus) {
+          handoffRequestedRef.current = true;
+          iframeRef.current?.contentWindow?.focus();
+        }
+        postToApp({ type: "seed-early-input", text: delta, ...(shouldFocus ? { focus: true } : {}) });
+        return;
+      }
+      if (requestFocus && !handoffRequestedRef.current) {
+        handoffRequestedRef.current = true;
+        iframeRef.current?.contentWindow?.focus();
+        postToApp({ type: "focus-composer" });
+      }
+    };
+    const scheduleEarlyHandoff = (delayMs = 120) => {
+      clearEarlyHandoffTimer();
+      if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
+      earlyHandoffTimerRef.current = window.setTimeout(() => {
+        earlyHandoffTimerRef.current = null;
+        flushEarlyDeltaAndFocus(true);
+      }, delayMs);
+    };
     const pushInitialState = () => {
-      const { thread: t, pendingStart: start, pendingMessage: pending, passage: p } = latestRef.current;
+      const { thread: t, pendingStart: start, pendingMessage: pending, stagedQuote: staged, passage: p } = latestRef.current;
       const path = t?.spaceId && t?.channelId
         ? `/app/${encodeURIComponent(t.spaceId)}/channels/${encodeURIComponent(t.channelId)}`
         : null;
@@ -153,6 +222,10 @@ export function InlineThreadCard({
           ...(t?.snapshot ? { channel: t.snapshot } : {}),
           ...(pending ? { pending } : {}),
         });
+      }
+      if (staged) {
+        lastSentStageIdRef.current = staged.id;
+        postToApp({ type: "stage-quote", ...staged });
       }
     };
 
@@ -190,6 +263,44 @@ export function InlineThreadCard({
         pushInitialState();
       } else if (data.type === "minimize") {
         minimize();
+      } else if (data.type === "engaged") {
+        latestRef.current.onEngaged?.();
+      } else if (data.type === "quote-state" && (data.state === "staged" || data.state === "latched" || data.state === "none")) {
+        if (data.state === "latched") latestRef.current.onEngaged?.();
+        const quoteId = typeof data.id === "number" && Number.isFinite(data.id) ? data.id : undefined;
+        latestRef.current.onQuoteStateChange?.(data.state, quoteId);
+      } else if (data.type === "content-height" && typeof data.height === "number" && Number.isFinite(data.height) && data.height > 0) {
+        setContentHeight(Math.ceil(data.height));
+      } else if (data.type === "composer-ready") {
+        const nextReady = data.ready === true;
+        composerReadyRef.current = nextReady;
+        setComposerReady(nextReady);
+        if (!nextReady) {
+          clearEarlyHandoffTimer();
+          handoffRequestedRef.current = false;
+          setComposerFocused(false);
+        } else if (visibleRef.current && !earlyComposingRef.current) {
+          // If the user is already typing rapidly in the early-input catcher, wait for a brief
+          // 120ms pause before moving focus across iframes so Chromium never drops mid-burst keys.
+          const hasBuffered = (earlyInputRef.current?.value.length ?? 0) > earlySentOffsetRef.current;
+          if (hasBuffered) scheduleEarlyHandoff(120);
+          else flushEarlyDeltaAndFocus(true);
+        }
+      } else if (data.type === "composer-focused") {
+        clearEarlyHandoffTimer();
+        // Flush any trailing characters typed in the ~1-2 frame postMessage handoff
+        // window BEFORE unmounting the early-input catcher so 0 keys are dropped.
+        const el = earlyInputRef.current;
+        const currentValue = el?.value ?? "";
+        const trailing = currentValue.slice(earlySentOffsetRef.current);
+        if (trailing) {
+          earlySentOffsetRef.current = currentValue.length;
+          latestRef.current.onEngaged?.();
+          postToApp({ type: "seed-early-input", text: trailing });
+        }
+        if (el) el.value = "";
+        earlySentOffsetRef.current = 0;
+        setComposerFocused(true);
       } else if (data.type === "dock-to-panel") {
         dockToPanel(typeof data.messageId === "string" && data.messageId ? { messageId: data.messageId } : undefined);
       } else if (data.type === "pending-sends" && typeof data.count === "number") {
@@ -239,6 +350,7 @@ export function InlineThreadCard({
 
     window.addEventListener("message", onMessage);
     return () => {
+      clearEarlyHandoffTimer();
       appReadyRef.current = false;
       window.removeEventListener("message", onMessage);
     };
@@ -287,6 +399,7 @@ export function InlineThreadCard({
     if (!appReady || !channelPath) return;
     if (openedPathRef.current === channelPath && !pendingMessage) return;
     openedPathRef.current = channelPath;
+    setContentHeight(null);
     const appOrigin = window.location.origin;
     iframeRef.current?.contentWindow?.postMessage({
       protocol: EMBED_PROTOCOL,
@@ -297,9 +410,47 @@ export function InlineThreadCard({
     }, appOrigin);
   }, [appReady, channelPath, thread?.snapshot, pendingMessage]);
 
+  // Sync transient staged quote (and unstage) to the embedded live document without remounting.
+  useEffect(() => {
+    if (!appReady) return;
+    const appOrigin = window.location.origin;
+    if (stagedQuote) {
+      if (lastSentStageIdRef.current === stagedQuote.id) return;
+      lastSentStageIdRef.current = stagedQuote.id;
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "stage-quote",
+        ...stagedQuote,
+      }, appOrigin);
+      return;
+    }
+    if (lastSentStageIdRef.current !== null) {
+      lastSentStageIdRef.current = null;
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "unstage-quote",
+      }, appOrigin);
+    }
+  }, [appReady, stagedQuote]);
+
+  useEffect(() => {
+    if (!appReady || !hostSelectionClearedSeq) return;
+    const appOrigin = window.location.origin;
+    iframeRef.current?.contentWindow?.postMessage({
+      protocol: EMBED_PROTOCOL,
+      type: "host-selection-cleared",
+    }, appOrigin);
+  }, [appReady, hostSelectionClearedSeq]);
+
+  const adaptiveCardHeight = contentHeight !== null
+    ? `min(30.5rem, max(13.5rem, min(calc(100vh - 48px), ${contentHeight + 48}px)))`
+    : expanding
+      ? "min(30.5rem, max(16rem, calc(100vh - 48px)))"
+      : "min(22rem, max(13.5rem, calc(100vh - 48px)))";
+
   const morphStyle = {
     ["--ask-morph-start-h" as string]: `${morphStartHeight}px`,
-    ["--ask-morph-end-h" as string]: "min(30.5rem, max(16rem, calc(100vh - 48px)))",
+    ["--ask-morph-end-h" as string]: adaptiveCardHeight,
   } as const;
 
   const containerStyle = visible
@@ -336,6 +487,124 @@ export function InlineThreadCard({
     return () => { live = false; };
   }, [visible, thread?.channelId, tabId]);
 
+  // Seed the mounted early-input catcher with any characters captured in ask.tsx
+  // before `askContext` finished loading on a cold open, then clear the parent seed.
+  useEffect(() => {
+    if (!initialEarlyText || !earlyInputRef.current) return;
+    const el = earlyInputRef.current;
+    if (!el.value) {
+      el.value = initialEarlyText;
+      el.setSelectionRange(el.value.length, el.value.length);
+    } else if (!el.value.startsWith(initialEarlyText)) {
+      el.value = initialEarlyText + el.value;
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+    onConsumeInitialEarlyText?.();
+  }, [initialEarlyText, onConsumeInitialEarlyText]);
+
+  // Keep the visually-hidden early-input catcher mounted & focused until the nested
+  // App explicitly confirms `composer-focused`, and NEVER interrupt an active IME
+  // composition (waiting for `compositionend` + next frame before handing off focus).
+  useEffect(() => {
+    if (!visible) {
+      if (earlyHandoffTimerRef.current !== null) {
+        window.clearTimeout(earlyHandoffTimerRef.current);
+        earlyHandoffTimerRef.current = null;
+      }
+      earlyComposingRef.current = false;
+      earlySentOffsetRef.current = 0;
+      handoffRequestedRef.current = false;
+      setComposerFocused(false);
+      if (earlyInputRef.current) earlyInputRef.current.value = "";
+      return;
+    }
+    const hasBuffered = (earlyInputRef.current?.value.length ?? 0) > earlySentOffsetRef.current;
+    if (composerReady && !earlyComposingRef.current && !handoffRequestedRef.current && !hasBuffered) {
+      handoffRequestedRef.current = true;
+      iframeRef.current?.contentWindow?.focus();
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "focus-composer",
+      }, window.location.origin);
+      return;
+    }
+    if (!composerReady && !composerFocused && !earlyComposingRef.current) {
+      try {
+        earlyInputRef.current?.focus({ preventScroll: true });
+      } catch {
+        earlyInputRef.current?.focus();
+      }
+    }
+  }, [visible, composerReady, composerFocused, stagedQuote?.id]);
+
+  // When a new passage is staged OR the outer frame transitions from visibility:hidden to
+  // visibility:visible, reclaim focus cleanly once no early IME composition is active.
+  useEffect(() => {
+    if (!visible || earlyComposingRef.current) return;
+    const hasBuffered = (earlyInputRef.current?.value.length ?? 0) > earlySentOffsetRef.current;
+    if (hasBuffered) return;
+    if (appReady && composerReady) {
+      iframeRef.current?.contentWindow?.focus();
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "focus-composer",
+      }, window.location.origin);
+      return;
+    }
+    try {
+      earlyInputRef.current?.focus({ preventScroll: true });
+    } catch {
+      earlyInputRef.current?.focus();
+    }
+  }, [visible, appReady, composerReady, stagedQuote?.id, shownSeq]);
+
+  const flushEarlyInputIfReady = (requestFocus = false) => {
+    if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
+    if (earlyHandoffTimerRef.current !== null) {
+      window.clearTimeout(earlyHandoffTimerRef.current);
+      earlyHandoffTimerRef.current = null;
+    }
+    const el = earlyInputRef.current;
+    const currentValue = el?.value ?? "";
+    const delta = currentValue.slice(earlySentOffsetRef.current);
+    if (delta) {
+      earlySentOffsetRef.current = currentValue.length;
+      latestRef.current.onEngaged?.();
+      const shouldFocus = requestFocus && !handoffRequestedRef.current;
+      if (shouldFocus) {
+        handoffRequestedRef.current = true;
+        iframeRef.current?.contentWindow?.focus();
+      }
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "seed-early-input",
+        text: delta,
+        ...(shouldFocus ? { focus: true } : {}),
+      }, window.location.origin);
+      return;
+    }
+    if (requestFocus && !handoffRequestedRef.current) {
+      handoffRequestedRef.current = true;
+      iframeRef.current?.contentWindow?.focus();
+      iframeRef.current?.contentWindow?.postMessage({
+        protocol: EMBED_PROTOCOL,
+        type: "focus-composer",
+      }, window.location.origin);
+    }
+  };
+
+  const scheduleEarlyInputHandoff = (delayMs = 120) => {
+    if (earlyHandoffTimerRef.current !== null) {
+      window.clearTimeout(earlyHandoffTimerRef.current);
+      earlyHandoffTimerRef.current = null;
+    }
+    if (!composerReadyRef.current || earlyComposingRef.current || !visibleRef.current) return;
+    earlyHandoffTimerRef.current = window.setTimeout(() => {
+      earlyHandoffTimerRef.current = null;
+      flushEarlyInputIfReady(true);
+    }, delayMs);
+  };
+
   const cardTitle = thread?.title || passage?.label || "xMatrix";
 
   return (
@@ -353,9 +622,14 @@ export function InlineThreadCard({
             : "ask-thread-card ask-thread-card-open flex w-full flex-col overflow-hidden rounded-[20px] bg-white text-foreground shadow-[0_10px_28px_rgba(32,24,16,0.14),0_1px_5px_rgba(32,24,16,0.06)]"}
         style={{ height: visible ? "var(--ask-morph-end-h)" : "100%" }}
       >
-        <div className={expanding
-          ? "ask-thread-header-enter flex h-10 shrink-0 items-center gap-2 bg-white px-4"
-          : "flex h-10 shrink-0 items-center gap-2 bg-white px-4"}
+        <div
+          onPointerDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('button[aria-label="Minimize to right edge"]')) return;
+            onEngaged?.();
+          }}
+          className={expanding
+            ? "ask-thread-header-enter flex h-10 shrink-0 items-center gap-2 bg-white px-4"
+            : "flex h-10 shrink-0 items-center gap-2 bg-white px-4"}
         >
           {/* oxlint-disable-next-line next/no-img-element */}
           <img src="../assets/mark.png" alt="" className="size-4 shrink-0 rounded-[4px]" />
@@ -397,6 +671,43 @@ export function InlineThreadCard({
         ) : null}
 
         <div className="relative min-h-0 flex-1 w-full bg-white">
+          {visible && !composerFocused ? (
+            <textarea
+              ref={earlyInputRef}
+              aria-label="Type your message"
+              tabIndex={0}
+              onCompositionStart={() => {
+                earlyComposingRef.current = true;
+                latestRef.current.onEngaged?.();
+              }}
+              onCompositionEnd={() => {
+                earlyComposingRef.current = false;
+                // Wait one frame after compositionend so the browser finishes updating
+                // `el.value` (empty on Esc cancel, committed characters on candidate pick).
+                window.requestAnimationFrame(() => {
+                  flushEarlyInputIfReady(true);
+                });
+              }}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value.length > earlySentOffsetRef.current) {
+                  latestRef.current.onEngaged?.();
+                  if (!earlyComposingRef.current && composerReadyRef.current) {
+                    const lastChar = value[value.length - 1];
+                    if (lastChar === "@" || lastChar === "\n") flushEarlyInputIfReady(true);
+                    else scheduleEarlyInputHandoff(120);
+                  }
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !earlyComposingRef.current && !event.currentTarget.value) {
+                  event.preventDefault();
+                  latestRef.current.onMinimize();
+                }
+              }}
+              className="sr-only"
+            />
+          ) : null}
           <iframe
             ref={iframeRef}
             src={frameSrc}

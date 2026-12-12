@@ -498,6 +498,32 @@ export interface LiveBlockEditorProps {
   } | null;
   /** Notifies the host when DOM focus enters or leaves this live block. */
   readonly onFocusChange?: (focused: boolean) => void;
+  /**
+   * Transient staged quote Markdown (`discussionHead(...)`) waiting above an unbound
+   * insert editor. Atomically prepended into the ProseMirror doc and committed body
+   * only when the user actually commits real prose (never leaked while empty/IME).
+   */
+  readonly stagedLeadMarkdown?: string | null;
+  /** Called synchronously once `stagedLeadMarkdown` has been materialized into the doc/commit. */
+  readonly onStagedLeadConsumed?: () => void;
+  /**
+   * Transient staged quote Markdown waiting below an active writing session (multi-quote).
+   * Spliced into the end of the doc only when the user commits new input or presses Enter.
+   */
+  readonly stagedAppendMarkdown?: string | null;
+  /** Called synchronously once `stagedAppendMarkdown` has been spliced into the doc. */
+  readonly onStagedAppendConsumed?: () => void;
+  /**
+   * Called on Enter / Mod-Enter when an unbound insert editor is empty (and not composing)
+   * so a staged quote can be explicitly committed on its own.
+   */
+  readonly onEmptyEnter?: () => boolean;
+  /** Fires on deliberate user interaction (pointerdown, IME start, or real text edit) inside the editor. */
+  readonly onUserInputEngaged?: () => void;
+  /** Imperative hook letting the host materialize `stagedLeadMarkdown` before staging a follow-up quote. */
+  readonly materializeLeadRef?: MutableRefObject<(() => boolean) | null>;
+  /** Imperative hook letting the host inject early keystrokes captured before mount into the live editor. */
+  readonly seedEarlyInputRef?: MutableRefObject<((text: string, focus?: boolean) => void) | null>;
   /** Intercepts internal app links on single click (dragging across a link selects text instead). */
   readonly onOpenInternalAppLink?: (href: string) => boolean;
   /** Non-Yjs collaborative cursor (Agent working/reading/parked or remote edit draft) rendered in-place. */
@@ -1498,7 +1524,126 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
 
     const currentMarkdown = (targetView: EditorView = view) => editableMarkdownOf(targetView.state.doc);
+    let stagedAppendAnchorMd: string | null = null;
+    let lastSeenStagedAppend: string | null = null;
+
+    const ensureStagedAppendAnchor = (targetView: EditorView = view) => {
+      const nextAppend = propsRef.current.stagedAppendMarkdown || null;
+      if (nextAppend !== lastSeenStagedAppend) {
+        lastSeenStagedAppend = nextAppend;
+        stagedAppendAnchorMd = nextAppend ? currentMarkdown(targetView) : null;
+      }
+    };
+
+    const insertStagedAppendAtEnd = (targetView: EditorView, trailingText = ""): boolean => {
+      const appendMd = propsRef.current.stagedAppendMarkdown;
+      if (!appendMd || targetView.isDestroyed) return false;
+      const baseMd = currentMarkdown(targetView).trimEnd();
+      const combined = baseMd
+        ? `${baseMd}\n\n${appendMd}${trailingText}`
+        : `${appendMd}${trailingText}`;
+      const nextDoc = buildInitialDoc(combined);
+      const tr = targetView.state.tr.replaceWith(0, targetView.state.doc.content.size, nextDoc.content);
+      tr.setSelection(Selection.atEnd(tr.doc));
+      tr.setMeta("liveBlockSync", true);
+      tr.setMeta("liveBlockExternal", true);
+      targetView.dispatch(sealKernelTransaction(tr));
+      hasUserDocChange = true;
+      setDraftText(editableMarkdownOf(targetView.state.doc));
+      setIsEmptyDoc(false);
+      stagedAppendAnchorMd = null;
+      lastSeenStagedAppend = null;
+      propsRef.current.onStagedAppendConsumed?.();
+      propsRef.current.onUserInputEngaged?.();
+      return true;
+    };
+
+    const materializeStagedLeadInView = (targetView: EditorView = view): string | null => {
+      const lead = propsRef.current.stagedLeadMarkdown;
+      if (!lead || propsRef.current.mode !== "insert" || boundBlockId !== null) return null;
+      if (!targetView.isDestroyed) {
+        const leadDoc = buildInitialDoc(lead.trimEnd());
+        if (leadDoc.content.size > 0) {
+          const tr = targetView.state.tr.insert(0, leadDoc.content);
+          tr.setMeta("liveBlockSync", true);
+          tr.setMeta("liveBlockExternal", true);
+          targetView.dispatch(sealKernelTransaction(tr));
+          const updatedMd = editableMarkdownOf(targetView.state.doc);
+          setDraftText(updatedMd);
+          setIsEmptyDoc(updatedMd.trim().length === 0);
+        }
+      }
+      propsRef.current.onStagedLeadConsumed?.();
+      return lead;
+    };
+
+    if (propsRef.current.materializeLeadRef) {
+      propsRef.current.materializeLeadRef.current = () => {
+        if (dismissed || view.isDestroyed) return false;
+        return materializeStagedLeadInView(view) !== null;
+      };
+    }
+
+    let earlyInsertedCount = 0;
+
+    if (propsRef.current.seedEarlyInputRef) {
+      propsRef.current.seedEarlyInputRef.current = (text: string, shouldFocus = false) => {
+        if (dismissed || view.isDestroyed || !text) return;
+        ensureStagedAppendAnchor(view);
+        if (propsRef.current.stagedAppendMarkdown && insertStagedAppendAtEnd(view, text)) {
+          if (shouldFocus) {
+            view.dom.focus({ preventScroll: true });
+            view.focus();
+          }
+          scheduleAutoCommit(view);
+          return;
+        }
+        // Every early-input chunk came strictly BEFORE keystrokes typed directly into
+        // ProseMirror, so insert at the advancing prefix cursor (`startPos + earlyInsertedCount`)
+        // to preserve exact character order even across a 1-frame focus handoff.
+        const startPos = Selection.atStart(view.state.doc).from;
+        const endPos = Selection.atEnd(view.state.doc).from;
+        const insertPos = Math.min(endPos, startPos + earlyInsertedCount);
+        const wasAtEnd = view.state.selection.from >= endPos;
+        const tr = view.state.tr.insertText(text, insertPos, insertPos);
+        earlyInsertedCount += text.length;
+        if (wasAtEnd || shouldFocus) {
+          tr.setSelection(Selection.atEnd(tr.doc));
+        }
+        view.dispatch(sealKernelTransaction(tr));
+        if (shouldFocus) {
+          view.dom.focus({ preventScroll: true });
+          view.focus();
+        }
+        scheduleAutoCommit(view);
+      };
+    }
+
     const syncUiAfterIme = (activeView: EditorView) => {
+      ensureStagedAppendAnchor(activeView);
+      const pendingAppend = propsRef.current.stagedAppendMarkdown;
+      if (pendingAppend && stagedAppendAnchorMd !== null) {
+        const nowMd = currentMarkdown(activeView);
+        if (nowMd.length > stagedAppendAnchorMd.length && nowMd.startsWith(stagedAppendAnchorMd)) {
+          const added = nowMd.slice(stagedAppendAnchorMd.length);
+          if (added.trim().length > 0) {
+            const base = stagedAppendAnchorMd.trimEnd();
+            const combined = base ? `${base}\n\n${pendingAppend}${added}` : `${pendingAppend}${added}`;
+            const nextDoc = buildInitialDoc(combined);
+            const tr = activeView.state.tr.replaceWith(0, activeView.state.doc.content.size, nextDoc.content);
+            tr.setSelection(Selection.atEnd(tr.doc));
+            tr.setMeta("liveBlockSync", true);
+            tr.setMeta("liveBlockExternal", true);
+            activeView.dispatch(sealKernelTransaction(tr));
+            hasUserDocChange = true;
+            setDraftText(editableMarkdownOf(activeView.state.doc));
+            setIsEmptyDoc(false);
+            stagedAppendAnchorMd = null;
+            lastSeenStagedAppend = null;
+            propsRef.current.onStagedAppendConsumed?.();
+          }
+        }
+      }
       if (deferredCommitAfterIme) {
         const deferred = deferredCommitAfterIme;
         deferredCommitAfterIme = null;
@@ -1524,6 +1669,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           completionRef.current.dismissLaunchContinuation();
         }
         clearEditTimers();
+        ensureStagedAppendAnchor(view);
+        propsRef.current.onUserInputEngaged?.();
       },
       onBareImeKey: () => {
         writeLoop.cancelTimers();
@@ -2054,12 +2201,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const prevDirty = hasUserDocChange;
       const prevPicks = picksRef.current;
       const httpBaseBody = lastConfirmedServerBody;
+      let consumedStagedLead: string | null = null;
+      if (propsRef.current.mode === "insert" && !isBoundInsert && propsRef.current.stagedLeadMarkdown) {
+        consumedStagedLead = materializeStagedLeadInView(view);
+      }
+      const effectiveMd = consumedStagedLead ? `${consumedStagedLead}${md}` : md;
       if (propsRef.current.mode === "edit") {
         hasReceivedPostCommitSync = false;
       }
       if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
-      recordCommandLanding(md);
-      landBaseline(md);
+      recordCommandLanding(effectiveMd);
+      landBaseline(effectiveMd);
       hasUserDocChange = holdsCommands;
       setCommitError(null);
       if (shouldCloseAfter) {
@@ -2067,7 +2219,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         clearTimers();
         emitDraft(false, true);
       }
-      const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
+      const rawBuilt = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
+      const builtBody = consumedStagedLead ? `${consumedStagedLead}${rawBuilt.body}` : rawBuilt.body;
+      const meta: LiveBlockCommitMeta = consumedStagedLead && rawBuilt.meta.selections?.length
+        ? {
+            ...rawBuilt.meta,
+            selections: rawBuilt.meta.selections.map((sel) => ({
+              ...sel,
+              start: sel.start + consumedStagedLead!.length,
+              end: sel.end + consumedStagedLead!.length,
+            })),
+          }
+        : rawBuilt.meta;
       const attachmentPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert) && attachments.length > 0
         ? buildAttachmentPlaceMap(attachments).placeById
         : null;
@@ -2721,6 +2884,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const handleSplitEnter = (): boolean => {
       if (isImeBusy()) return false;
+      if (
+        propsRef.current.mode === "insert"
+        && boundBlockId === null
+        && currentMarkdown().trim().length === 0
+        && propsRef.current.onEmptyEnter?.()
+      ) {
+        return true;
+      }
+      if (propsRef.current.stagedAppendMarkdown && view.state.selection.empty && view.state.selection.from >= Selection.atEnd(view.state.doc).from) {
+        if (insertStagedAppendAtEnd(view, "")) {
+          scheduleAutoCommit(view);
+          return true;
+        }
+      }
       return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(
         view.state,
         (tr) => view.dispatch(sealKernelTransaction(tr)),
@@ -3104,6 +3281,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         "Mod-y": runRedo,
         "Mod-Enter": () => {
           if (isImeBusy()) return false;
+          if (
+            propsRef.current.mode === "insert"
+            && boundBlockId === null
+            && currentMarkdown().trim().length === 0
+            && propsRef.current.onEmptyEnter?.()
+          ) {
+            return true;
+          }
           commitIfDirty("shortcut", true);
           return true;
         },
@@ -3530,6 +3715,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
         return completionRef.current.handleCompletionKeyDown(keyEvent(event));
       },
+      handleTextInput: (inputView, from, _to, text) => {
+        if (isImeBusy(inputView)) return false;
+        ensureStagedAppendAnchor(inputView);
+        if (
+          propsRef.current.stagedAppendMarkdown
+          && inputView.state.selection.empty
+          && from >= Selection.atEnd(inputView.state.doc).from
+          && text.length > 0
+        ) {
+          if (insertStagedAppendAtEnd(inputView, text)) {
+            scheduleAutoCommit(inputView);
+            return true;
+          }
+        }
+        return false;
+      },
       handlePaste: (pasteView, event) => {
         const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
         if (!uploader) return false;
@@ -3600,6 +3801,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return false;
         },
         pointerdown: (ptrView, event) => {
+          propsRef.current.onUserInputEngaged?.();
           const pe = event as PointerEvent;
           if (!isPersistentEdit() || pe.button !== 0) return false;
           const target = event.target instanceof Element ? event.target : null;
@@ -3846,6 +4048,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           hasUserDocChange = true;
           lastUserInputAt = Date.now();
+          if (!transaction.getMeta("liveBlockExternal") && !transaction.getMeta("liveBlockSync")) {
+            propsRef.current.onUserInputEngaged?.();
+          }
           if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
             scheduleCrdtAttach();
           }
@@ -3872,7 +4077,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (!transaction.getMeta("liveBlockInit") && !transaction.getMeta("liveBlockSync")) {
             updateMentionMenu(this);
           }
-          if (!isImeBusy(this)) {
+          if (
+            !isImeBusy(this)
+            && !transaction.getMeta("liveBlockInit")
+            && !transaction.getMeta("liveBlockSync")
+            && (!isPersistentEdit() || this.hasFocus() || hasUserDocChange)
+          ) {
             emitDraft(true, false, this, true);
           }
         }
@@ -4288,12 +4498,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         scheduleAutoCommit();
       }
     });
-    if (!isPersistentEdit() || propsRef.current.autoFocus !== false || hasUserDocChange) {
+    if (
+      !propsRef.current.suppressChannelPresence
+      && (
+        isPersistentEdit()
+          ? (propsRef.current.autoFocus !== false || hasUserDocChange)
+          : (propsRef.current.mode === "edit" || hasUserDocChange || currentMarkdown().trim().length > 0)
+      )
+    ) {
       emitDraft(true, true);
       ensureKeepaliveTimer();
     }
 
     return () => {
+      if (propsRef.current.materializeLeadRef) {
+        propsRef.current.materializeLeadRef.current = null;
+      }
+      if (propsRef.current.seedEarlyInputRef) {
+        propsRef.current.seedEarlyInputRef.current = null;
+      }
       if (propsRef.current.onCaptureTableScrollOffsets && docHasTable(view.state.doc)) {
         propsRef.current.onCaptureTableScrollOffsets(captureTableScrollOffsets(view.dom));
       }

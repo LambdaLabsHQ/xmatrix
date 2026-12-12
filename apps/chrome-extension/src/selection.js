@@ -51,6 +51,39 @@
   let askPanelOpen = false;
   let askCollapsedHeight = 0;
   let pendingResetDraftAfterDrag = false;
+  /** Whether the user has actively interacted with an open inline thread card (pins it against scroll/outside-click dismiss). */
+  let threadEngaged = false;
+  let threadOpenedAt = 0;
+  let threadOpenScrollY = 0;
+  let pendingPeekDismissOnMouseUp = false;
+  let hostSelectionActive = false;
+  let selectionSeq = 0;
+
+  const MAX_COPY_HTML_CHARS = 64 * 1024;
+
+  /**
+   * Captures the active selection's rich HTML strictly in memory (never written to
+   * chrome.storage or sent to the service worker) so Cmd+C inside the focused
+   * extension surface can preserve formatted rich copy.
+   */
+  function captureSelectionHtml() {
+    try {
+      const selection = globalThis.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return "";
+      const container = document.createElement("div");
+      for (let i = 0; i < selection.rangeCount; i += 1) {
+        container.appendChild(selection.getRangeAt(i).cloneContents());
+      }
+      const html = container.innerHTML;
+      return html && html.length <= MAX_COPY_HTML_CHARS ? html : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function clearStoredPassage(seq = selectionSeq) {
+    chrome.runtime.sendMessage({ type: "askClearPassage", seq }).catch(() => undefined);
+  }
 
   /**
    * The box is made, hidden, as soon as the person starts selecting, so its
@@ -130,13 +163,18 @@
   /** Fully hidden, not removed: the next selection opens it again at once. */
   function hide({ resetDraft = true } = {}) {
     const wasAsk = mode === "ask";
+    const wasThread = mode === "thread";
     if (frame) {
       if (resetDraft && (wasAsk || pendingResetDraftAfterDrag) && frameReady) {
         frame.contentWindow?.postMessage({ xmatrixAsk: "reset-draft" }, ORIGIN);
       }
+      if (wasThread && frameReady) {
+        frame.contentWindow?.postMessage({ xmatrixAsk: "unstage-quote" }, ORIGIN);
+      }
       frame.style.visibility = "hidden";
       frame.style.clipPath = "none";
     }
+    if (resetDraft && (wasAsk || wasThread)) clearStoredPassage();
     if (frame && document.activeElement === frame) frame.blur();
     mode = "hidden";
     shown = "";
@@ -144,6 +182,9 @@
     lastFrameHeight = 0;
     askPanelOpen = false;
     askCollapsedHeight = 0;
+    threadEngaged = false;
+    pendingPeekDismissOnMouseUp = false;
+    hostSelectionActive = false;
     pendingResetDraftAfterDrag = !resetDraft && wasAsk;
     pendingMessage = null;
   }
@@ -206,7 +247,11 @@
   function showDock() {
     askPanelOpen = false;
     askCollapsedHeight = 0;
+    threadEngaged = false;
+    pendingPeekDismissOnMouseUp = false;
+    hostSelectionActive = false;
     if (panelOpen || !hasThread) return hide();
+    clearStoredPassage();
     if (frame && document.activeElement === frame) frame.blur();
     mode = "dock";
     shown = "";
@@ -266,6 +311,7 @@
       const clampedTop = Math.max(EDGE_MARGIN - topInset, Math.min(top, bottomLimit));
       lastFrameHeight = frameHeight;
       if (mode === "ask" && !askPanelOpen) askCollapsedHeight = height;
+      const wasHidden = frame.style.visibility !== "visible";
       frame.style.right = "auto";
       frame.style.top = `${clampedTop}px`;
       frame.style.left = `${left}px`;
@@ -273,6 +319,14 @@
       frame.style.height = `${frameHeight}px`;
       applySurfaceClipPath(frameHeight, height);
       frame.style.visibility = "visible";
+      if (wasHidden && mode === "thread") {
+        try {
+          frame.focus?.({ preventScroll: true });
+        } catch {
+          frame.focus?.();
+        }
+        frame.contentWindow?.postMessage({ xmatrixAsk: "shown" }, ORIGIN);
+      }
       return;
     }
 
@@ -306,41 +360,65 @@
   }
 
   /**
-   * Opens the floating ask surface beside `rect` for selected `text`:
+   * Opens the floating surface beside `rect` for selected `text`:
+   * - Always stores the passage via trusted extension IPC (`askPrepare`) — NEVER
+   *   sends quote text/HTML/URL over window.postMessage where a hostile page could
+   *   spoof it. `postMessage` carries only surface state and monotonic `seq`.
+   * - Tab already has a bound Flow and side panel is closed -> opens the inline
+   *   live document card (`thread`) directly in Peek state;
    * - Brand-new page with no conversation yet -> floating `ask` capsule;
-   * - Tab already has a conversation (panel closed) -> floating `ask` capsule targeting
-   *   this tab's Flow directly (without the new-tab destination picker) so the newly
-   *   selected passage is never dropped; pressing Enter expands in place into the inline
-   *   live document card;
-   * - Side panel already open -> minimal 1-line floating `ask` bar beside the selection
-   *   whose Enter sends straight into the open side panel and hides cleanly.
+   * - Side panel already open -> minimal 1-line floating `ask` bar beside the selection.
    */
-  async function open(text, rect) {
+  async function open(text, rect, html = "") {
+    const seq = ++selectionSeq;
     pendingResetDraftAfterDrag = false;
+    pendingPeekDismissOnMouseUp = false;
     anchor = rect;
     shown = text;
+    hostSelectionActive = true;
     if (mode === "dock" && frame) {
       frame.style.visibility = "hidden";
       frame.style.clipPath = "none";
     }
-    mode = "ask";
     ensureFrame();
-    const prepared = await chrome.runtime.sendMessage({ type: "askPrepare", text, title: document.title, url: location.href,
-      referrer: document.referrer });
-    if (shown !== text || mode !== "ask") return;
+    const prepared = await chrome.runtime.sendMessage({
+      type: "askPrepare",
+      text,
+      ...(html ? { html } : {}),
+      title: document.title,
+      url: location.href,
+      referrer: document.referrer,
+      seq,
+    });
+    if (seq !== selectionSeq || shown !== text) return;
     if (prepared?.ok && prepared.value) {
       if (typeof prepared.value.panelOpen === "boolean") panelOpen = prepared.value.panelOpen;
       if (typeof prepared.value.hasThread === "boolean") hasThread = prepared.value.hasThread;
     }
+    const nextMode = hasThread && !panelOpen ? "thread" : "ask";
+    mode = nextMode;
+    if (nextMode === "thread") {
+      threadEngaged = false;
+      threadOpenedAt = Date.now();
+      threadOpenScrollY = window.scrollY;
+    }
     layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
     prepareAskFrameBox();
+    // Claim focus on the same mouseup frame so fast typing (<60ms) lands inside
+    // ask.html's early-input catcher instead of leaking onto the host webpage.
+    try {
+      frame?.focus?.({ preventScroll: true });
+    } catch {
+      frame?.focus?.();
+    }
     pendingMessage = {
       xmatrixAsk: "prepared",
-      mode: "ask",
+      mode: nextMode,
       panelOpen,
       hasThread,
       placement: layout.placement,
       maxPanelHeight: layout.maxPanelHeight,
+      seq,
     };
     deliver();
   }
@@ -350,10 +428,40 @@
     const text = String(globalThis.getSelection() ?? "").trim();
     const rect = selectionRect();
     if (mode === "thread") {
-      // D1/D2: keep an open inline conversation card alive on plain clicks/empty selections,
-      // and open the floating ask bar beside any newly selected passage so it can be appended.
-      if (text.length >= 2 && rect && !inEditable() && text !== shown) {
-        open(text, rect).catch(() => undefined);
+      if (text.length >= 2 && rect && !inEditable()) {
+        pendingPeekDismissOnMouseUp = false;
+        const html = captureSelectionHtml();
+        const seq = ++selectionSeq;
+        shown = text;
+        hostSelectionActive = true;
+        // Claim focus on the same mouseup frame so fast typing right after
+        // re-selecting lands inside the card instead of the host webpage.
+        try {
+          frame?.focus?.({ preventScroll: true });
+        } catch {
+          frame?.focus?.();
+        }
+        // Store the passage via trusted extension IPC and signal ask.html to read it
+        // without moving the open card anchor.
+        chrome.runtime.sendMessage({
+          type: "askPrepare",
+          text,
+          ...(html ? { html } : {}),
+          title: document.title,
+          url: location.href,
+          referrer: document.referrer,
+          seq,
+        }).then(() => {
+          if (seq !== selectionSeq || mode !== "thread") return;
+          if (frame && frameReady) {
+            frame.contentWindow?.postMessage({ xmatrixAsk: "stage-quote", seq }, ORIGIN);
+          }
+        }).catch(() => undefined);
+        return;
+      }
+      if (pendingPeekDismissOnMouseUp) {
+        pendingPeekDismissOnMouseUp = false;
+        if (!threadEngaged) dismiss();
       }
       return;
     }
@@ -367,7 +475,8 @@
     }
     pendingResetDraftAfterDrag = false;
     if (text === shown && mode === "ask") return;
-    open(text, rect).catch(() => dismiss());
+    const html = captureSelectionHtml();
+    open(text, rect, html).catch(() => dismiss());
   }
 
   listen(window, "message", (event) => {
@@ -387,12 +496,19 @@
         askPanelOpen = Boolean(event.data.open);
         if (lastFrameHeight > 0 && lastSize) applySurfaceClipPath(lastFrameHeight, lastSize.height);
       }
+    } else if (event.data.type === "engaged") {
+      if (mode === "thread") {
+        threadEngaged = true;
+        pendingPeekDismissOnMouseUp = false;
+      }
     } else if (event.data.type === "mode") {
       if (event.data.mode === "thread") {
         askPanelOpen = false;
         askCollapsedHeight = 0;
         mode = "thread";
         hasThread = true;
+        threadEngaged = true;
+        pendingPeekDismissOnMouseUp = false;
         if (!anchor) anchor = { top: 64, bottom: 64, left: Math.max(EDGE_MARGIN, innerWidth - 520) };
       } else if (event.data.mode === "ask") {
         askPanelOpen = false;
@@ -434,13 +550,14 @@
     if (lastSize) place(lastSize.width, lastSize.height, lastSize);
   });
 
-  // D1: A click on the page hides a bare ask capsule, while an active inline
-  // conversation card stays open while the user reads/scrolls/copies (closed via ×, Escape, or ◫).
-  // Item 6: On mousedown during `ask`, defer `reset-draft` until mouseup so dragging a new
-  // selection on the webpage preserves whatever the user already typed in the capsule.
+  // D1: A click on the page hides a bare ask capsule; an unengaged Peek thread card
+  // waits until mouseup so dragging a new selection updates the staged quote in place
+  // without flashing to the dock, while a plain click on blank space returns to dock.
+  // Once engaged, the inline card stays pinned while reading/scrolling (closed via ×, Escape, or ◫).
   listen(document, "mousedown", (event) => {
     if (event.target === frame) return;
     if (mode === "ask") hide({ resetDraft: false });
+    else if (mode === "thread" && !threadEngaged) pendingPeekDismissOnMouseUp = true;
   }, true);
   listen(window, "blur", () => {
     if (pendingResetDraftAfterDrag) {
@@ -455,6 +572,12 @@
     const collapsed = globalThis.getSelection()?.isCollapsed !== false;
     if (collapsed || inEditable()) {
       prewarmedDrag = false;
+      if (collapsed && hostSelectionActive) {
+        hostSelectionActive = false;
+        if (frame && frameReady && (mode === "ask" || mode === "thread")) {
+          frame.contentWindow?.postMessage({ xmatrixAsk: "host-selection-cleared" }, ORIGIN);
+        }
+      }
       return;
     }
     if (hasThread && !panelOpen && mode === "dock" && frame && frameReady && !prewarmedDrag) {
@@ -492,10 +615,19 @@
       setTimeout(onSelection, 0);
     }
   });
-  // Scrolling moves the passage away from a selection capsule no one is writing in,
-  // but NEVER closes an active inline conversation or the right-edge dock tab.
-  listen(document, "scroll", () => {
-    if (mode === "ask" && document.activeElement !== frame) dismiss();
+  // Scrolling dismisses a bare selection capsule or an unengaged Peek thread card,
+  // but NEVER closes an engaged inline conversation or the right-edge dock tab.
+  listen(document, "scroll", (event) => {
+    if (mode === "ask" && document.activeElement !== frame) {
+      dismiss();
+    } else if (
+      mode === "thread"
+      && !threadEngaged
+      && Date.now() - threadOpenedAt > 160
+      && (event.target !== document || Math.abs(window.scrollY - threadOpenScrollY) >= 4)
+    ) {
+      dismiss();
+    }
   }, { capture: true, passive: true });
 
   // Context menu "Ask about…" and side-panel open/close notifications from background.js.
