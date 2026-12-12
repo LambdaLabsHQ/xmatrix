@@ -967,8 +967,17 @@ export function restoreTableScrollOffsets(
  */
 export function revealCaretInHorizontalTable(view: EditorView): void {
   if (view.isDestroyed || !view.hasFocus()) return;
+  const { $head } = view.state.selection;
+  let insideTable = false;
+  for (let depth = $head.depth; depth > 0; depth -= 1) {
+    if ($head.node(depth).type.spec.tableRole === "table") {
+      insideTable = true;
+      break;
+    }
+  }
+  if (!insideTable) return;
   try {
-    const head = view.state.selection.head;
+    const head = $head.pos;
     const { node } = view.domAtPos(head);
     const el = node instanceof HTMLElement ? node : node.parentElement;
     const scroller = el?.closest<HTMLElement>(".message-table-scroll");
