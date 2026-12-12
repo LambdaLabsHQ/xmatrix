@@ -129,6 +129,59 @@ test("the page beside the panel is a web page, its content left to the Agent, an
   ]), [{ path: "/app/s1/channels/c1", title: "One", href: "https://a.example/" }]);
 });
 
+test("a web address is included by default even without a usable title", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const stop = embed.subscribeEmbedPage(() => undefined);
+  const path = "/app/s1/channels/c1";
+  for (const [i, label] of [{}, { title: null }, { title: 42 }, { title: "" }, { title: "   " }].entries()) {
+    const href = `https://example.test/${i}`;
+    win.dispatch({ source: win.parent, origin: EXTENSION,
+      data: { protocol: "xmatrix-embed/1", type: "page", href, ...label } });
+    assert.deepEqual(embed.embedBrowserPage(), { title: "", href });
+    assert.deepEqual(embed.parseEmbedRecent([{ ...label, href, path }]), [{ title: "", href, path }]);
+    assert.deepEqual(embed.parseEmbedBoundTabs([{ ...label, href, tabId: 17 }]), [{ title: "", href, tabId: 17 }]);
+  }
+  stop();
+});
+
+test("long page titles preserve the new address, related tabs and approval prompts without weakening validation", (t) => {
+  const { win, embed } = load(t, EXTENSION);
+  const prefix = "文".repeat(298);
+  const title = prefix + "📷 and more";
+  const clipped = prefix + "…";
+  const href = "https://example.test/second?q=1#part";
+  const path = "/app/s1/channels/c1";
+  const send = (type, data) => win.dispatch({ source: win.parent, origin: EXTENSION,
+    data: { protocol: "xmatrix-embed/1", type, ...data } });
+  const stop = embed.subscribeEmbedPage(() => undefined);
+  send("page", { title: "First", href: "https://example.test/first" });
+  send("page", { title, href });
+  assert.deepEqual(embed.embedBrowserPage(), { title: clipped, href });
+  assert.deepEqual(embed.parseEmbedRecent([{ title, href, path }]), [{ title: clipped, href, path }]);
+  assert.deepEqual(embed.parseEmbedBoundTabs([{ title, href, tabId: 17 }]), [{ title: clipped, href, tabId: 17 }]);
+  assert.equal(embed.parseEmbedStartConversation({ id: "1", body: "why?", label: title, href }).label, clipped);
+  const approvals = [];
+  const stopApprovals = embed.subscribeEmbedBrowserReadApprovals((approval) => approvals.push(approval));
+  const prompt = { title, href, agentName: "codex", requestId: "req-1" };
+  send("browser-read-approve", prompt);
+  send("browser-read-approve", { ...prompt, requestId: "req-2", title: null });
+  send("browser-read-approve", { ...prompt, agentName: title });
+  send("browser-read-approve", { ...prompt, href: "chrome://settings" });
+  stopApprovals();
+  assert.deepEqual(approvals, [{ ...prompt, title: clipped }, { ...prompt, requestId: "req-2", title: "" }]);
+  embed.leaveOutEmbedBrowserPage();
+  send("page", { title: title + "!", href });
+  assert.equal(embed.embedBrowserPage(), null);
+  embed.restoreEmbedBrowserPage();
+  assert.equal(embed.embedBrowserPage().href, href);
+  for (const invalid of [null, "chrome://settings", href + "a".repeat(2000)]) {
+    send("page", { title, href });
+    send("page", { title, href: invalid });
+    assert.equal(embed.embedRawBrowserPage(), null);
+  }
+  stop();
+});
+
 // `xmatrix browse`: the Hub's request goes to the panel only, and the panel's approval prompts are checked.
 test("an Agent's page read goes to the side panel, and its approval prompt must name a web page", (t) => {
   const { win, embed } = load(t, EXTENSION);

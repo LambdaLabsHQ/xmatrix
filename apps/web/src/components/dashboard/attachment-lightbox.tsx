@@ -13,6 +13,14 @@ export type { GalleryImage } from "./image-viewer-controller";
 export const LIGHTBOX_BUTTON_CLASS =
   "flex items-center justify-center rounded-full! bg-black/55 text-white shadow-none backdrop-blur-none [mask-image:none]! [clip-path:none]! transition hover:bg-black/75";
 
+/** Returns true when a keydown event is an unmodified Ctrl/Cmd+C outside editable inputs. */
+export function isLightboxCopyImageShortcut(event: KeyboardEvent): boolean {
+  if ((event.key !== "c" && event.key !== "C") || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+    return false;
+  }
+  return !(event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable='true']"));
+}
+
 export function AttachmentLightbox({
   label, onRequestClose, actions, fullBleed = false, rootRef, backdropRef, chromeRef, children,
 }: {
