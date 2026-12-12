@@ -574,12 +574,12 @@ final class WebContainerTests: XCTestCase {
     }
 
     func testABuildLoadsAndTrustsOnlyItsOwnChannelsWeb() {
-        let stable = "https://xmatrix.sh/app"
-        let beta = AppWeb(configured: "https://beta.xmatrix.sh/app")
-        XCTAssertEqual(beta.startURL.absoluteString, "https://beta.xmatrix.sh/app")
+        let stable = "https://xmatrix.page/app"
+        let beta = AppWeb(configured: "https://beta.xmatrix.page/app")
+        XCTAssertEqual(beta.startURL.absoluteString, "https://beta.xmatrix.page/app")
         // This build's own configuration, and a build without a usable one, load the stable Web.
         let stableBuilds = [AppConfiguration.web, AppWeb(configured: stable), AppWeb(configured: nil),
-                            AppWeb(configured: ""), AppWeb(configured: "beta.xmatrix.sh/app")]
+                            AppWeb(configured: ""), AppWeb(configured: "beta.xmatrix.page/app")]
         for web in stableBuilds {
             XCTAssertEqual(web.startURL.absoluteString, stable)
         }
