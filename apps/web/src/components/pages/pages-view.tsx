@@ -859,7 +859,12 @@ function PagesView({
     const u = state.user!;
     if (u.kind === "agent") {
       const run = liveRunOf(state, liveOnPage);
-      return { kind: "agent", name: run?.name ?? u.name, harness: run?.harness ?? null, id: run?.instanceId ?? u.id ?? null };
+      return {
+        kind: "agent",
+        name: run?.name ?? u.name,
+        harness: run?.harness ?? u.harness ?? null,
+        id: run?.instanceId ?? u.id ?? null,
+      };
     }
     return u.id ? { kind: "user", id: u.id, name: u.name } : { kind: "external", name: u.name };
   }, [liveOnPage]);

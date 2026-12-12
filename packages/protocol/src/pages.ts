@@ -60,6 +60,10 @@ export interface PageLatestResult {
 
 export interface PageAuthor {
   kind: "user" | "agent"; id: string; label: string; ownerUserId?: string;
+  /** Optional harness/preset id for agent authors (e.g. "codex", "claude") so faces resolve without a live Run. */
+  harness?: string;
+  /** True when xMatrix wrote a housekeeping edit under a member's authority (e.g. Norn auto-retire). */
+  system?: true;
   /** Optional attribution supplied by Hub; identity and access still belong to the person. */
   application?: ExternalAppSource;
 }

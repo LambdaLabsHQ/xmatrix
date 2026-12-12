@@ -2133,3 +2133,105 @@ integration("pages: bare-ID public_slug locking preserves CJK, cleared, and lega
     await client.end();
   }
 });
+
+integration("pages: delegated Hub Agent and system housekeeping principals preserve distinct author identity and suggest-only rules", async () => {
+  const { client, ids, pages, owner } = await pageTest("delegated-agent-identity");
+  try {
+    const r = () => crypto.randomUUID();
+    const organizer = {
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      harness: "codex",
+      ownerUserId: ids.owner,
+    };
+    const { page } = await pages.create({
+      requestId: r(),
+      spaceId: ids.space,
+      principal: organizer,
+      title: "Delegated Page",
+      body: "# Delegated Page\n\n## Status\n\nInitial\n",
+    });
+    const rev1 = (await pages.read({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner })).page;
+    assert.deepEqual(rev1.revisionInfo.authors, [{
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      ownerUserId: ids.owner,
+      harness: "codex",
+    }]);
+
+    // Direct edit on an open non-suggest-only page commits as the delegated agent with its harness.
+    const edited = await pages.edit({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: organizer,
+      baseRevision: 1,
+      body: "# Delegated Page\n\n## Status\n\nUpdated by organizer\n",
+      conversationIds: [ids.open],
+    });
+    assert.equal(edited.revision.kind, "edit");
+    assert.deepEqual(edited.revision.authors, [{
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      ownerUserId: ids.owner,
+      harness: "codex",
+    }]);
+
+    // System housekeeping edit keeps member authority while recording a distinct system author id.
+    const retired = await pages.edit({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: {
+        kind: "user",
+        id: ids.owner,
+        label: "Norn auto-retire",
+        system: true,
+        authorId: "system:norn-auto-retire",
+      },
+      baseRevision: 2,
+      body: "# Delegated Page\n\n## Status\n\nCleaned up\n",
+      conversationIds: [ids.open],
+    });
+    assert.equal(retired.revision.kind, "edit");
+    assert.deepEqual(retired.revision.authors, [{
+      kind: "user",
+      id: "system:norn-auto-retire",
+      label: "Norn auto-retire",
+      ownerUserId: ids.owner,
+      system: true,
+    }]);
+
+    // On a suggest-only page, the delegated agent edit becomes a suggestion instead of failing auth.
+    await pages.update({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: owner,
+      agentSuggestOnly: true,
+    });
+    const suggested = await pages.edit({
+      requestId: r(),
+      spaceId: ids.space,
+      pageId: page.pageId,
+      principal: organizer,
+      baseRevision: 3,
+      body: "# Delegated Page\n\n## Status\n\nSuggested update\n",
+      conversationIds: [ids.open],
+    });
+    assert.equal(suggested.revision.kind, "suggestion");
+    assert.deepEqual(suggested.revision.authors, [{
+      kind: "agent",
+      id: "memory-organizer:codex",
+      label: "Memory Organizer (codex)",
+      ownerUserId: ids.owner,
+      harness: "codex",
+    }]);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});

@@ -81,8 +81,9 @@ export type { PageAuthor, PageDocument, PageLink, PageRevision, PageSummary, Pub
  */
 
 export type PagePrincipal =
-  | { kind: "user"; id: string; label?: string; application?: PageAuthor["application"] }
-  | { kind: "agent"; id: string; label?: string; runProof: AgentChannelRunProof };
+  | { kind: "user"; id: string; label?: string; application?: PageAuthor["application"]; system?: true; authorId?: string }
+  | { kind: "agent"; id: string; label?: string; harness?: string; runProof: AgentChannelRunProof }
+  | { kind: "agent"; id: string; label?: string; harness?: string; ownerUserId: string; runProof?: undefined };
 
 interface PageScopeInput {
   requestId: string;
@@ -457,22 +458,28 @@ export interface PageCommit {
 
 interface AccessView { canRead: boolean; canEdit: boolean }
 
-/** Who is acting: a Space member, or a live Agent Run acting with its owner's access. */
+/** Who is acting: a Space member, a live Agent Run, or a delegated Hub Agent acting with its owner's access. */
 export async function pageActor(tx: DatabaseTransaction, spaceId: string, principal: PagePrincipal,
 write: boolean): Promise<PageActor> {
   let userId = principal.id;
   if (principal.kind === "agent") {
-    const run = (await tx.query<QueryResultRow & { owner_user_id: string; channel_id: string;
-      metadata_json: Record<string, unknown> | null }>({
-      name: "page_agent_run_v2",
-      text: "SELECT owner_user_id, channel_id, metadata_json FROM data.runs WHERE run_id=$1 LIMIT 1",
-      values: [bounded(principal.runProof?.runId, "runId")], maxRows: 1,
-    }))[0];
-    if (!run) throw new PageControlError("agent_run_forbidden", 403);
-    // Proves the exact Run is live in this Space, as its Channel access does.
-    await requireAgentChannelAccess(tx, { spaceId, channelId: run.channel_id, agentId: principal.id,
-      runProof: principal.runProof, capability: write ? "message_active_command" : "content_history_read" });
-    userId = run.owner_user_id;
+    if (principal.runProof) {
+      const run = (await tx.query<QueryResultRow & { owner_user_id: string; channel_id: string;
+        metadata_json: Record<string, unknown> | null }>({
+        name: "page_agent_run_v2",
+        text: "SELECT owner_user_id, channel_id, metadata_json FROM data.runs WHERE run_id=$1 LIMIT 1",
+        values: [bounded(principal.runProof.runId, "runId")], maxRows: 1,
+      }))[0];
+      if (!run) throw new PageControlError("agent_run_forbidden", 403);
+      // Proves the exact Run is live in this Space, as its Channel access does.
+      await requireAgentChannelAccess(tx, { spaceId, channelId: run.channel_id, agentId: principal.id,
+        runProof: principal.runProof, capability: write ? "message_active_command" : "content_history_read" });
+      userId = run.owner_user_id;
+    } else if (principal.ownerUserId) {
+      userId = bounded(principal.ownerUserId, "ownerUserId");
+    } else {
+      throw new PageControlError("agent_run_forbidden", 403);
+    }
   }
   const member = (await tx.query<QueryResultRow & { role: Actor["role"] }>({
     name: "page_actor_member_v1",
@@ -481,12 +488,17 @@ write: boolean): Promise<PageActor> {
   }))[0];
   if (!member) throw new PageControlError("space_not_found", 404);
   const label = (principal.label ?? principal.id).slice(0, 200);
+  const harness = principal.kind === "agent" && typeof principal.harness === "string" && principal.harness.trim()
+    ? principal.harness.trim().slice(0, 64)
+    : undefined;
   return {
     userId, role: member.role, isAgent: principal.kind === "agent",
     author: principal.kind === "agent"
-      ? { kind: "agent", id: principal.id, label, ownerUserId: userId }
-      : { kind: "user", id: principal.id, label,
-        ...(principal.application ? { application: principal.application } : {}) },
+      ? { kind: "agent", id: principal.id, label, ownerUserId: userId, ...(harness ? { harness } : {}) }
+      : principal.system
+        ? { kind: "user", id: bounded(principal.authorId ?? "system:xmatrix", "authorId"), label, ownerUserId: userId, system: true }
+        : { kind: "user", id: principal.id, label,
+          ...(principal.application ? { application: principal.application } : {}) },
   };
 }
 
@@ -1669,8 +1681,8 @@ export class PostgresPageRepository {
           conversationId,
           pageId,
           blockId: block,
-          actorKind: principal.kind,
-          actorId: principal.id,
+          actorKind: actor.author.kind,
+          actorId: actor.author.id,
           actorName: actor.author.label,
           verb: "editing",
           scope: block ? "section" : "full",
@@ -4529,8 +4541,14 @@ function validAuthor(value: PageAuthor): PageAuthor {
       !value.id || value.id.length > 300 || typeof value.label !== "string") {
     throw new PageControlError("invalid_request", 400, "coAuthors are invalid");
   }
-  return { kind: value.kind, id: value.id, label: value.label.slice(0, 200),
-    ...(typeof value.ownerUserId === "string" ? { ownerUserId: value.ownerUserId } : {}) };
+  return {
+    kind: value.kind,
+    id: value.id,
+    label: value.label.slice(0, 200),
+    ...(typeof value.ownerUserId === "string" ? { ownerUserId: value.ownerUserId } : {}),
+    ...(typeof value.harness === "string" && value.harness.trim() ? { harness: value.harness.trim().slice(0, 64) } : {}),
+    ...(value.system === true ? { system: true as const } : {}),
+  };
 }
 
 function dedupeAuthors(authors: PageAuthor[]): PageAuthor[] {
