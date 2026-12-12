@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Globe, History as HistoryIcon, Plus, SquareArrowOutUpRight, X } from "lucide-react";
+import { Check, ChevronDown, Globe, History as HistoryIcon, Lock, LockOpen, Plus, SquareArrowOutUpRight, X } from "lucide-react";
 import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
@@ -27,6 +27,38 @@ function recentHost(href: string): string {
   } catch {
     return href;
   }
+}
+
+export function CompanionDraftHeader({ mode, modeLabel, disabled, onToggleMode }: {
+  mode: "open" | "closed";
+  modeLabel: string;
+  disabled: boolean;
+  onToggleMode: () => void;
+}) {
+  const ModeIcon = mode === "closed" ? Lock : LockOpen;
+  return (
+    <div className="shrink-0 px-5 pt-2 pb-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+          Ask about this page
+        </p>
+        <button
+          type="button"
+          title={modeLabel}
+          aria-label={modeLabel}
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onToggleMode}
+          className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+        >
+          <ModeIcon className="size-3.5" />
+        </button>
+      </div>
+      <p className="mt-1 text-[13px] leading-[1.55] text-muted-foreground">
+        Your Agents read the page as you see it. Select text on it to ask about that part.
+      </p>
+    </div>
+  );
 }
 
 /**

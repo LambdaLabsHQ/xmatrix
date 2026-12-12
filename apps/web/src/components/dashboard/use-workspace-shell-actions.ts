@@ -11,6 +11,11 @@ import { pageShellActions, parseInternalPageLink } from "./page-shell-actions";
 import { pageApi } from "@/lib/pages/page-client";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
+import {
+  desktopUpdaterNeedsManualReinstall,
+  desktopUpdaterNeedsQuietProbe,
+  openDesktopDirectInstaller,
+} from "@/lib/desktop/updater-recovery";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { type DiscussionQuote } from "./selection-discussion";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
@@ -1251,7 +1256,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void refreshLocalDesktopState();
 
     void s.desktopBridge.getUpdateStatus?.().then((status) => {
-      if (!cancelled) setDesktopUpdateStatus(status);
+      if (cancelled) return;
+      setDesktopUpdateStatus(status);
+      if (
+        desktopUpdaterNeedsQuietProbe({ version: s.desktopBridge?.version, status }) &&
+        s.desktopBridge?.checkForUpdatesQuietly
+      ) {
+        void s.desktopBridge.checkForUpdatesQuietly().then((probed) => {
+          if (!cancelled && probed) setDesktopUpdateStatus(probed);
+        }).catch(() => undefined);
+      }
     }).catch(() => undefined);
 
     void s.desktopBridge.getDaemonStatus?.().then((status) => {
@@ -1278,6 +1292,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   async function checkDesktopUpdates() {
     if (!s.desktopBridge || s.checkingDesktopUpdates) return;
+
+    const version = s.desktopContext?.version || s.desktopBridge.version || s.desktopUpdateStatus?.currentVersion;
+    if (desktopUpdaterNeedsManualReinstall({ version, status: s.desktopUpdateStatus })) {
+      await openDesktopDirectInstaller({
+        bridge: s.desktopBridge,
+        version,
+        platform: s.desktopContext?.platform || s.desktopBridge.platform,
+      });
+      return;
+    }
 
     setCheckingDesktopUpdates(true);
     try {

@@ -80,6 +80,25 @@ test("desktop shells starting on .sh prompt to update as soon as a newer channel
   assert.match(withNewRelease?.message ?? "", /xmatrix\.sh.*xmatrix\.page/u);
 
   assert.equal(desktopResolve("5.1.3", "https://xmatrix.page/app", "5.1.4"), null);
+
+  const brokenStable = desktopResolve("5.1.3", "https://xmatrix.page/app", "5.1.5");
+  assert.equal(brokenStable?.kind, "desktop-update");
+  assert.equal(brokenStable?.requiresManualReinstall, true);
+  assert.match(brokenStable?.id ?? "", /^desktop-reinstall:5\.1\.5$/u);
+
+  const brokenWave1 = desktopResolve("5.1.5", "https://xmatrix.page/app", "5.1.5", {
+    desktopUpdateStatus: {
+      enabled: true,
+      state: "error",
+      currentVersion: "5.1.5",
+      message: "Cannot read properties of undefined (reading 'checkForUpdates')",
+    },
+  });
+  assert.equal(brokenWave1?.kind, "desktop-update");
+  assert.equal(brokenWave1?.requiresManualReinstall, true);
+
+  assert.equal(desktopResolve("5.1.5", "https://xmatrix.page/app", "5.1.5"), null);
+  assert.equal(desktopResolve("5.1.6-beta.6", "https://beta.xmatrix.page/app", "5.1.6-beta.6"), null);
 });
 
 test("iOS, Android, and Chrome extension shells surface store update links when an advisory applies", () => {
