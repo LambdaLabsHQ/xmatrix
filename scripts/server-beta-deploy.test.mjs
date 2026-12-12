@@ -188,7 +188,7 @@ test("renderServerBetaConfigs resolves async production profile and stamps beta 
   }
   assert.equal(inlineEnv.NEXT_PUBLIC_SITE_URL, "https://beta.xmatrix.page");
   assert.equal(inlineEnv.NEXT_PUBLIC_SHARE_SITE_URL, "https://xmatrix.page");
-  assert.equal(inlineEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://xmatrix-hub.xmatrix.sh");
+  assert.equal(inlineEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://auth.xmatrix.page");
   assert.equal(inlineEnv.NEXT_PUBLIC_SENTRY_DSN, "https://dsn.example/1");
   assert.equal(inlineEnv.XMATRIX_WEB_SOURCE_MAPS, "1");
   assert.equal(inlineEnv.XMATRIX_NEXT_BUILD_SKIP_CHECKS, "1");
