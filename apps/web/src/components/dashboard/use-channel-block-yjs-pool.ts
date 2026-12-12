@@ -4,7 +4,6 @@ import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
 import { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { preloadLiveBlockEditor } from "./lazy-live-block-editor";
-import { preserveRejectedEditDraft } from "./tcb-editor-input-bridge";
 import { ChannelBlockStreamContext } from "./use-channel-live";
 
 const HOVER_PREWARM_DEBOUNCE_MS = 120;
@@ -44,22 +43,6 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
             body,
             entityVersion,
           });
-        },
-        onSessionRejected: ({ channelId, blockId, rejectedIncomingBody, baseBody, currentBody, settledRecoveryOpIds }) => {
-          const cur = latestRef.current;
-          preserveRejectedEditDraft(
-            {
-              userId: cur.viewerUserId || "me",
-              spaceId: cur.spaceId ?? "default",
-              blockKey: `${channelId}:${blockId}`,
-            },
-            {
-              text: rejectedIncomingBody ?? "",
-              ...(baseBody !== undefined ? { baseBody } : {}),
-              ...(currentBody !== undefined ? { currentBody } : {}),
-              ...(settledRecoveryOpIds?.length ? { settledRecoveryOpIds } : {}),
-            },
-          );
         },
       }),
   );
