@@ -407,6 +407,56 @@ pub(crate) fn apply_doc_patch(current_body: &str, patch_spec: &str) -> Result<St
 
 fn resolve_control_refs(channel_id: &str, control: &MarkedControl) -> Result<MarkedControl, String> {
     match control {
+        MarkedControl::CommentCreate {
+            target_message_id,
+            quote,
+            before,
+            after,
+            channel,
+            launch,
+            wait,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            let resolved_target = match target_message_id.as_deref() {
+                Some(id) => Some(resolve_block_ref(target_channel, id)?),
+                None => None,
+            };
+            Ok(MarkedControl::CommentCreate {
+                target_message_id: resolved_target,
+                quote: quote.clone(),
+                before: before.clone(),
+                after: after.clone(),
+                channel: channel.clone(),
+                launch: *launch,
+                wait: *wait,
+            })
+        }
+        MarkedControl::CommentReply {
+            comment_id,
+            channel,
+            launch,
+            wait,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            Ok(MarkedControl::CommentReply {
+                comment_id: resolve_block_ref(target_channel, comment_id)?,
+                channel: channel.clone(),
+                launch: *launch,
+                wait: *wait,
+            })
+        }
+        MarkedControl::CommentResolve {
+            comment_id,
+            reopen,
+            channel,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            Ok(MarkedControl::CommentResolve {
+                comment_id: resolve_block_ref(target_channel, comment_id)?,
+                reopen: *reopen,
+                channel: channel.clone(),
+            })
+        }
         MarkedControl::DeleteMessage {
             message_id,
             channel,
@@ -1266,7 +1316,10 @@ async fn deliver(send: Outgoing) {
                     Ok(resolved) => resolved,
                     Err(first_err) => {
                         let control_channel = match other {
-                            MarkedControl::DeleteMessage { channel, .. }
+                            MarkedControl::CommentCreate { channel, .. }
+                            | MarkedControl::CommentReply { channel, .. }
+                            | MarkedControl::CommentResolve { channel, .. }
+                            | MarkedControl::DeleteMessage { channel, .. }
                             | MarkedControl::ReactMessage { channel, .. }
                             | MarkedControl::ChannelSubscribe { channel, .. } => {
                                 channel.as_deref().unwrap_or(&channel_id)
@@ -1299,6 +1352,7 @@ async fn deliver(send: Outgoing) {
                     let channel_id = &channel_id;
                     let body = &reply.body;
                     let resolved_control = &resolved_control;
+                    let final_for = final_for.as_deref();
                     async move {
                         execute_marked_control(
                             &hub_url,
@@ -1307,6 +1361,7 @@ async fn deliver(send: Outgoing) {
                             author,
                             resolved_control,
                             body,
+                            final_for,
                         )
                         .await
                     }
@@ -1332,7 +1387,10 @@ async fn deliver(send: Outgoing) {
                         }
                         if let Some(block_id) = outcome.block_id.as_deref() {
                             let target = match &resolved_control {
-                                MarkedControl::ChannelSubscribe { channel, .. } => {
+                                MarkedControl::CommentCreate { channel, .. }
+                                | MarkedControl::CommentReply { channel, .. }
+                                | MarkedControl::CommentResolve { channel, .. }
+                                | MarkedControl::ChannelSubscribe { channel, .. } => {
                                     channel.as_deref().unwrap_or(&channel_id)
                                 }
                                 _ => channel_id.as_str(),

@@ -212,6 +212,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/messages/:messageId/undo", P, (p) => HUB_ROUTES.channel_message_undo(p.channelId, p.messageId)],
   ["channels/:channelId/blocks/:blockId/yjs", P, (p) => HUB_ROUTES.channel_block_yjs(p.channelId, p.blockId)],
   ["channels/:channelId/collaborators/reconcile", P, (p) => HUB_ROUTES.channel_collaborators_reconcile(p.channelId)],
+  ["channels/:channelId/document/comments/:commentId", P, (p) => HUB_ROUTES.channel_document_comment(p.channelId, p.commentId)],
   ["channels/:channelId/norn-requests/:requestRef/answer", P, (p) => HUB_ROUTES.channel_norn_request_answer(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/delegate", P, (p) => HUB_ROUTES.channel_norn_request_delegate(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/reclaim", P, (p) => HUB_ROUTES.channel_norn_request_reclaim(p.channelId, p.requestRef)],

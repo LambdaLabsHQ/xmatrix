@@ -5,10 +5,12 @@ import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
   formatChannelDocumentHash,
+  WEB_PROXY_ROUTES,
   type ChannelAttachment,
   type LiveChannel,
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
@@ -136,11 +138,30 @@ export function useChannelInlineComments(options: {
     return await commitCommentPlacement(placementForReductionRequest(anchor), body, attachments, clientMessageId);
   });
 
+  const mutateAnnotationComment = useStableCallback(async (
+    thread: InlineCommentThread<TimelineItem>,
+    payload: { readonly action: "reply" | "resolving" | "resolve" | "reopen"; readonly body?: string },
+  ) => {
+    if (!channel?.id || !token) {
+      throw new UserFacingProblem("当前频道暂不支持更新此批注。");
+    }
+    await xmatrixApiRequest({
+      url: WEB_PROXY_ROUTES.channel_document_comment(channel.id, thread.id),
+      token,
+      method: "POST",
+      body: payload,
+    });
+  });
+
   const commitCommentReply = useStableCallback(async (
     thread: InlineCommentThread<TimelineItem>,
     body: string,
     attachments?: readonly ChannelAttachment[],
   ) => {
+    if (thread.source === "annotation") {
+      await mutateAnnotationComment(thread, { action: "reply", body });
+      return;
+    }
     await commitCommentPlacement(placementForCommentReply(thread), body, attachments);
   });
 
@@ -202,6 +223,10 @@ export function useChannelInlineComments(options: {
   });
 
   const initiateCommentResolve = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
+    if (thread.source === "annotation") {
+      await mutateAnnotationComment(thread, { action: "resolve" });
+      return;
+    }
     await initiateChannelCommentResolve({
       thread,
       instances: channel ? channelPresenceInstances(channel.presence) : [],
@@ -329,8 +354,13 @@ export function useChannelInlineComments(options: {
       onCommitComposerDraft: commitComposerDraft,
       onReplyToThread: commitCommentReply,
       onInitiateResolveThread: initiateCommentResolve,
-      onDismissThread: (root, nextBody) =>
-        Promise.resolve(onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body })).then(() => undefined),
+      onDismissThread: (root, nextBody) => {
+        const thread = root.messageId ? threadById.get(root.messageId) : undefined;
+        if (thread?.source === "annotation") {
+          return mutateAnnotationComment(thread, { action: "resolve" });
+        }
+        return Promise.resolve(onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body })).then(() => undefined);
+      },
       onPromoteThreadToChannel: onPromoteCommentToChannel ? promoteThreadToChannel : undefined,
       onUnsentAction,
       canReply: Boolean(composeContext?.commitInlineBlock),
@@ -348,6 +378,7 @@ export function useChannelInlineComments(options: {
     isJoined,
     localCursor,
     messageById,
+    mutateAnnotationComment,
     onCursorClick,
     onEdit,
     onPromoteCommentToChannel,
