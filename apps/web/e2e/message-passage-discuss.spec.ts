@@ -1101,3 +1101,117 @@ test("backtick page reference chip, underscore emphasis, and cross-bullet select
   expect(composerBox && updatedTailBox).toBeTruthy();
   expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(updatedTailBox!.y + 4);
 });
+
+test("clicking image attachments and inline attachment:<n> pictures inside comments opens the gallery lightbox", async ({ page }) => {
+  const sampleDataUrl = "data:image/svg+xml;base64," + Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#1d4ed8"/><text x="20" y="100" fill="#ffffff" font-size="24">Shot</text></svg>`,
+  ).toString("base64");
+  const targetBody = "这是打包插件在 Chromium 里的实拍，请核对候选频道列表和输入框对齐。";
+  const quoteText = "候选频道列表";
+  const rangeAttr = `${targetBody.indexOf(quoteText)}:${targetBody.indexOf(quoteText) + quoteText.length}`;
+  const baseMs = Date.parse(E2E_NOW);
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-comment-img-target",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: targetBody,
+    },
+    {
+      messageId: "c-comment-img-root",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      parentMessageId: "m-comment-img-target",
+      sentAt: new Date(baseMs + 1000).toISOString(),
+      from: {
+        kind: "agent",
+        label: "codex:4",
+        name: "codex:4",
+        identityId: "agent:codex",
+        agentId: "codex",
+        userId: "e2e-user",
+        email: "",
+      },
+      body: `\`\`\`comment\ntarget: m-comment-img-target\nquote: ${quoteText}\nrange: ${rangeAttr}\n\`\`\`\n这是打包插件在 Chromium 里的实拍。`,
+      attachments: [
+        {
+          id: "att-root-1",
+          kind: "image",
+          name: "comment-shot-1.svg",
+          mimeType: "image/svg+xml",
+          size: 256,
+          dataUrl: sampleDataUrl,
+        },
+      ],
+    },
+    {
+      messageId: "r-comment-img-reply",
+      channelId: E2E_CHANNEL.id,
+      sequence: 3,
+      parentMessageId: "c-comment-img-root",
+      sentAt: new Date(baseMs + 2000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: "内联图测试：\n\n![inline-shot.svg](attachment:1)",
+      attachments: [
+        {
+          id: "att-inline-1",
+          kind: "image",
+          name: "inline-shot.svg",
+          mimeType: "image/svg+xml",
+          size: 256,
+          dataUrl: sampleDataUrl,
+        },
+        {
+          id: "att-footer-2",
+          kind: "image",
+          name: "comment-shot-2.svg",
+          mimeType: "image/svg+xml",
+          size: 256,
+          dataUrl: sampleDataUrl,
+        },
+      ],
+    },
+  ]);
+
+  const card = page.locator("[data-comment-card-id='c-comment-img-root']");
+  await expect(card).toBeVisible();
+
+  // Inline `attachment:1` renders once as a clickable image button (never missing alt text, never duplicated below).
+  await expect(card.locator(".message-picture-missing")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Open inline-shot.svg" })).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "Open comment-shot-1.svg" })).toHaveCount(1);
+  await expect(card.getByRole("button", { name: "Open comment-shot-2.svg" })).toHaveCount(1);
+
+  // Clicking the first comment image opens ImageGalleryLightbox with all 3 comment images, download/copy actions, and prev/next navigation.
+  await card.getByRole("button", { name: "Open comment-shot-1.svg" }).click();
+  const lightbox = page.locator(".app-attachment-lightbox");
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox.getByRole("dialog", { name: "comment-shot-1.svg" })).toBeVisible();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("1 / 3");
+  await expect(lightbox.getByRole("link", { name: "Download comment-shot-1.svg" })).toBeVisible();
+  await expect(lightbox.getByRole("button", { name: "Copy comment-shot-1.svg" })).toBeVisible();
+
+  await lightbox.getByRole("button", { name: "Next image" }).click();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("2 / 3");
+  await expect(lightbox.getByRole("dialog", { name: "inline-shot.svg" })).toBeVisible();
+
+  await lightbox.getByRole("button", { name: "Next image" }).click();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("3 / 3");
+  await expect(lightbox.getByRole("dialog", { name: "comment-shot-2.svg" })).toBeVisible();
+
+  // Closing via Escape leaves the comment card intact and never steals focus into the parent editor.
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await expect(page.locator(".ProseMirror:focus")).toHaveCount(0);
+
+  // Clicking the inline attachment image directly opens the lightbox at slide 2 / 3 and closes via the close button.
+  await card.getByRole("button", { name: "Open inline-shot.svg" }).click();
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox.locator(".app-image-viewer-count")).toHaveText("2 / 3");
+  await lightbox.getByRole("button", { name: "Close attachment" }).click();
+  await expect(lightbox).toHaveCount(0);
+});

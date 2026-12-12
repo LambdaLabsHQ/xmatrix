@@ -78,7 +78,7 @@ import { useMountScope,useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { isSupportableFailureNotice,supportHandoffCardOf,useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
-import { AttachmentLightbox,ImageGalleryLightbox,LIGHTBOX_BUTTON_CLASS,type GalleryImage } from "./attachment-lightbox";
+import { AttachmentLightbox,ImageGalleryLightbox,isLightboxCopyImageShortcut,LIGHTBOX_BUTTON_CLASS,type GalleryImage } from "./attachment-lightbox";
 import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME,BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
@@ -1081,9 +1081,7 @@ export const MessageRow = memo(function MessageRow({
     if (!openAttachment) return;
     s.listen(document, "keydown", (event: KeyboardEvent) => {
       if (event.key === "Escape" && openAttachment.kind !== "image") { setOpenAttachment(null); return; }
-      if (openAttachment.kind === "image" && (event.key === "c" || event.key === "C")
-        && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-        if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (openAttachment.kind === "image" && isLightboxCopyImageShortcut(event)) {
         event.preventDefault();
         void stableCopyAttachment(openAttachment);
       }
