@@ -1,0 +1,141 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("../../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  classifyDesktopUpdaterVersion,
+  desktopUpdaterNeedsManualReinstall,
+  desktopUpdaterNeedsQuietProbe,
+  isBrokenDesktopUpdaterError,
+  resolveDesktopDirectInstallerUrl,
+} = require("./updater-recovery.ts");
+
+test("isBrokenDesktopUpdaterError matches the #2652 CJS/ESM updater error without catching network errors", () => {
+  assert.equal(
+    isBrokenDesktopUpdaterError("Cannot read properties of undefined (reading 'checkForUpdates')"),
+    true,
+  );
+  assert.equal(
+    isBrokenDesktopUpdaterError("Cannot read properties of undefined (reading 'autoDownload')"),
+    true,
+  );
+  assert.equal(
+    isBrokenDesktopUpdaterError("electron-updater did not export autoUpdater."),
+    true,
+  );
+  assert.equal(isBrokenDesktopUpdaterError("The update server could not be reached."), false);
+  assert.equal(isBrokenDesktopUpdaterError(undefined), false);
+});
+
+test("classifyDesktopUpdaterVersion identifies broken, ambiguous 5.1.5, and fixed desktop ranges", () => {
+  assert.equal(classifyDesktopUpdaterVersion("4.16.0"), "ok");
+  assert.equal(classifyDesktopUpdaterVersion("4.16.1-beta.255"), "ok");
+  assert.equal(classifyDesktopUpdaterVersion("4.16.1-beta.256"), "broken");
+  assert.equal(classifyDesktopUpdaterVersion("5.0.2"), "broken");
+  assert.equal(classifyDesktopUpdaterVersion("5.1.4"), "broken");
+  assert.equal(classifyDesktopUpdaterVersion("5.1.5"), "ambiguous");
+  assert.equal(classifyDesktopUpdaterVersion("5.1.6"), "ok");
+  assert.equal(classifyDesktopUpdaterVersion("5.1.6-beta.5"), "broken");
+  assert.equal(classifyDesktopUpdaterVersion("5.1.6-beta.6"), "ok");
+});
+
+test("desktopUpdaterNeedsManualReinstall activates on broken versions once a fixed release exists and on exact updater error", () => {
+  assert.equal(
+    desktopUpdaterNeedsManualReinstall({
+      version: "5.1.3",
+      latestVersion: "5.1.4",
+      status: { enabled: true, state: "idle", currentVersion: "5.1.3" },
+    }),
+    false,
+  );
+  assert.equal(
+    desktopUpdaterNeedsManualReinstall({
+      version: "5.1.3",
+      latestVersion: "5.1.5",
+      status: { enabled: true, state: "idle", currentVersion: "5.1.3" },
+    }),
+    true,
+  );
+  assert.equal(
+    desktopUpdaterNeedsManualReinstall({
+      version: "5.1.6-beta.5",
+      latestVersion: "5.1.6-beta.6",
+      status: { enabled: true, state: "idle", currentVersion: "5.1.6-beta.5" },
+    }),
+    true,
+  );
+  // 5.1.5 wave 1 reports the broken error from quiet check; 5.1.5 wave 2 does not.
+  assert.equal(
+    desktopUpdaterNeedsManualReinstall({
+      version: "5.1.5",
+      latestVersion: "5.1.5",
+      status: {
+        enabled: true,
+        state: "error",
+        currentVersion: "5.1.5",
+        message: "Cannot read properties of undefined (reading 'checkForUpdates')",
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    desktopUpdaterNeedsManualReinstall({
+      version: "5.1.5",
+      latestVersion: "5.1.5",
+      status: { enabled: true, state: "not-available", currentVersion: "5.1.5" },
+    }),
+    false,
+  );
+  // An updater that already downloaded an update is clearly healthy.
+  assert.equal(
+    desktopUpdaterNeedsManualReinstall({
+      version: "5.1.3",
+      latestVersion: "5.1.5",
+      status: { enabled: true, state: "downloaded", currentVersion: "5.1.3", version: "5.1.5" },
+    }),
+    false,
+  );
+});
+
+test("desktopUpdaterNeedsQuietProbe only probes idle ambiguous 5.1.5 builds", () => {
+  assert.equal(
+    desktopUpdaterNeedsQuietProbe({
+      version: "5.1.5",
+      status: { enabled: true, state: "idle", currentVersion: "5.1.5" },
+    }),
+    true,
+  );
+  assert.equal(
+    desktopUpdaterNeedsQuietProbe({
+      version: "5.1.5",
+      status: { enabled: true, state: "not-available", currentVersion: "5.1.5" },
+    }),
+    false,
+  );
+  assert.equal(
+    desktopUpdaterNeedsQuietProbe({
+      version: "5.1.6-beta.6",
+      status: { enabled: true, state: "idle", currentVersion: "5.1.6-beta.6" },
+    }),
+    false,
+  );
+});
+
+test("resolveDesktopDirectInstallerUrl targets the matching channel, platform, and Mac architecture", () => {
+  assert.match(
+    resolveDesktopDirectInstallerUrl({ version: "5.1.4", platform: "darwin", intelMac: false }),
+    /\/api\/desktop\/releases\/stable\/latest-arm64\.dmg$/u,
+  );
+  assert.match(
+    resolveDesktopDirectInstallerUrl({ version: "5.1.4", platform: "darwin", intelMac: true }),
+    /\/api\/desktop\/releases\/stable\/latest-x64\.dmg$/u,
+  );
+  assert.match(
+    resolveDesktopDirectInstallerUrl({ version: "5.1.6-beta.5", platform: "darwin", intelMac: false }),
+    /\/api\/desktop\/releases\/dev\/latest-arm64\.dmg$/u,
+  );
+  assert.match(
+    resolveDesktopDirectInstallerUrl({ version: "5.1.4", platform: "win32" }),
+    /\/api\/desktop\/releases\/stable\/latest-x64\.exe$/u,
+  );
+});

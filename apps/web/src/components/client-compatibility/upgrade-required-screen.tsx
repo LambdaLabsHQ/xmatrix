@@ -4,6 +4,10 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { checkAppCompatibility } from "@/lib/app-client-compatibility";
 import { getDesktopBridge, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
+import {
+  desktopUpdaterNeedsManualReinstall,
+  openDesktopDirectInstaller,
+} from "@/lib/desktop/updater-recovery";
 import { siteHref } from "@/lib/site-url";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
@@ -33,6 +37,11 @@ export function UpgradeRequiredScreen() {
         window.location.assign("/download");
         return;
       }
+      const version = bridge.version || updateStatus?.currentVersion;
+      if (desktopUpdaterNeedsManualReinstall({ version, status: updateStatus })) {
+        await openDesktopDirectInstaller({ bridge, version, platform: bridge.platform });
+        return;
+      }
       try {
         let status = await bridge.checkForUpdates();
         if ((status?.state === "available" || status?.state === "downloaded") && bridge.installUpdate) {
@@ -40,13 +49,13 @@ export function UpgradeRequiredScreen() {
         }
         if (status) setUpdateStatus(status);
         if (!status || status.state === "disabled" || status.state === "error") {
-          await bridge.openExternal(siteHref("/download"));
+          await openDesktopDirectInstaller({ bridge, version: version || status?.currentVersion, platform: bridge.platform });
         }
       } catch {
         try {
-          await bridge.openExternal(siteHref("/download"));
+          await openDesktopDirectInstaller({ bridge, version, platform: bridge.platform });
         } catch {
-          window.location.assign("/download");
+          window.location.assign(siteHref("/download"));
         }
       }
     },
