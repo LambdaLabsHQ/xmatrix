@@ -4,8 +4,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, type HTMLAttribu
 
 import { cn } from "@/lib/utils";
 
-/* A conversation opens on its last screen of messages, drawn here as plain
-   rows in the commit that opens it. The virtual list cannot do that: landing
+/* A conversation opens on its last screen of messages or around a pending
+   item or working cursor, drawn here in the commit that opens it. Landing
    on its last row takes it four frames, a scroll, a render of the rows there
    and a 150ms settle, and it keeps its rows hidden until then, so a channel
    opened onto an empty timeline for a quarter of a second and then filled in
@@ -155,17 +155,19 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, complete, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
-  /** Every row of the window is drawn, so the content starts at its top like the list's. */
-  complete: boolean;
+  /** The preview includes the first row and needs the real header above it. */
+  includesHeader: boolean;
+  /** Zero-based row to center, or null for an ordinary tail opening. */
+  focusIndex: number | null;
   header: ReactNode;
   footer?: ReactNode;
   footerClassName: string;
   children: ReactNode;
   /** The heights of the rows drawn here, again whenever one of them changes. */
   onMeasured: (measure: TimelineOpeningMeasure) => void;
-  /** The virtual list has landed on its last row; it can render its own rows now. */
+  /** The virtual list has landed on the opening row; it can render its own rows now. */
   onListLanded: () => void;
   /** The list's rows are where the tail's are and no longer change size. */
   onSettled: () => void;
@@ -186,7 +188,19 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     }
     viewport.style.height = `${scrollRoot.clientHeight}px`;
 
+    // Both scrollports clamp at their own edges. A question near the top or
+    // bottom stays as close to the center as the document allows.
+    const center = (root: HTMLElement, target: HTMLElement | null) => {
+      if (!target) return;
+      const box = target.getBoundingClientRect();
+      const delta = box.top - root.getBoundingClientRect().top + (box.height - root.clientHeight) / 2;
+      if (Math.abs(delta) >= 1) root.scrollTop += delta;
+    };
+    const centerPreview = () => {
+      if (focusIndex !== null) center(viewport, content.querySelector(`[data-opening-index="${focusIndex}"]`));
+    };
     const measure = (): TimelineOpeningMeasure => {
+      centerPreview();
       // A row's height is the distance to the next one, so margins between rows count.
       const rows = Array.from(content.querySelectorAll<HTMLElement>(`:scope > [${TIMELINE_OPENING_ROW_ATTRIBUTE}]`));
       const tops = [...rows, footerNode].map((element) => element.getBoundingClientRect().top);
@@ -238,6 +252,9 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
         pendingFinish = true;
         cancelAnimationFrame(quietFrame);
         return;
+      }
+      if (!userInteracted && focusIndex !== null) {
+        center(scrollRoot, list.querySelector(`[data-index="${focusIndex}"]`));
       }
       settled = true;
       pendingFinish = false;
@@ -315,7 +332,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     window.addEventListener("pointercancel", onPointerEnd, true);
     window.addEventListener("blur", onPointerEnd);
 
-    // The list hides its rows until it has landed on the last one.
+    // The list hides its rows until it has landed at the requested position.
     let hidden = list.style.visibility === "hidden";
     const markLanded = () => {
       if (landed || settled) return;
@@ -326,7 +343,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
          landed) and a landing that stopped short of a total height still
          settling moved nothing on screen, yet place the list's rows away
          from these: at the handover the reader's message jumped that far. */
-      if (!userInteracted) {
+      if (!userInteracted && focusIndex === null) {
         const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
         if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
       }
@@ -378,6 +395,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
       viewport.style.height = `${scrollRoot.clientHeight}px`;
+      centerPreview();
     });
     resize.observe(scrollRoot);
     return () => {
@@ -400,15 +418,15 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [focusIndex, onListLanded, onMeasured, onSettled, scrollRoot]);
 
   return (
     // Not a div: the stylesheet pads the scroll root's div children, and the
     // virtual list draws over that padding, so the tail must not have it.
     <section className="app-message-timeline-opening-tail sticky top-0 z-[1] block h-0">
-      <div ref={viewportRef} className="absolute inset-x-0 top-0 flex flex-col justify-end overflow-hidden">
-        <div ref={contentRef} className={cn("shrink-0", complete && "min-h-full")}>
-          {complete && <div ref={headerRef}>{header}</div>}
+      <div ref={viewportRef} className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden", focusIndex === null && "justify-end")}>
+        <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>
+          {includesHeader && <div ref={headerRef}>{header}</div>}
           {children}
           <div ref={footerRef} className={footerClassName}>{footer}</div>
         </div>
