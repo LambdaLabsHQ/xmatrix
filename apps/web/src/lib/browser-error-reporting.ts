@@ -108,6 +108,7 @@ export interface BrowserErrorReportingDeps {
   now?: () => number;
   origin?: () => string | null;
   isOnline?: () => boolean;
+  serviceWorkerTarget?: Pick<EventTarget, "addEventListener"> | null;
   target?: Pick<Window, "addEventListener" | "removeEventListener"> | null;
   scheduleIdle?: (callback: () => void) => void;
   deliveryTimeoutMs?: number;
@@ -133,6 +134,10 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   const now = deps.now ?? Date.now;
   const currentOrigin = deps.origin ?? (() => (typeof window === "undefined" ? null : window.location.origin));
   const isOnline = deps.isOnline ?? (() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
+  const serviceWorkerTarget = (): Pick<EventTarget, "addEventListener"> | null =>
+    deps.serviceWorkerTarget !== undefined
+      ? deps.serviceWorkerTarget
+      : (typeof navigator !== "undefined" && "serviceWorker" in navigator ? navigator.serviceWorker : null);
   const eventTarget = (): Pick<Window, "addEventListener" | "removeEventListener"> | null =>
     deps.target !== undefined ? deps.target : (typeof window === "undefined" ? null : window);
   const scheduleIdle = deps.scheduleIdle ?? ((load: () => void) => {
@@ -158,6 +163,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
 
   let earlyHoldInstalled = false;
   let resourceListenerInstalled = false;
+  let swListenerInstalled = false;
   let resourceErrorCount = 0;
   let idleScheduled = false;
   let booted = false;
@@ -270,12 +276,27 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     };
   };
 
+  const onServiceWorkerMessage = (event: Event) => {
+    const data: unknown = (event as MessageEvent).data;
+    if (!data || typeof data !== "object" || (data as { type?: unknown }).type !== "SW_ERROR") return;
+    const kind = typeof (data as { kind?: unknown }).kind === "string" ? (data as { kind: string }).kind : "sw_fetch_failed";
+    const path = typeof (data as { path?: unknown }).path === "string" ? (data as { path: string }).path : "";
+    void reportServiceWorkerError({ kind, path });
+  };
+
   const installEarlyHold = () => {
     const target = eventTarget();
     if (!target) return;
     if (!resourceListenerInstalled) {
       resourceListenerInstalled = true;
       target.addEventListener("error", onResourceError, true);
+    }
+    if (!swListenerInstalled) {
+      const sw = serviceWorkerTarget();
+      if (sw) {
+        swListenerInstalled = true;
+        sw.addEventListener("message", onServiceWorkerMessage);
+      }
     }
     if (earlyHoldInstalled || sentryPromise) return;
     earlyHoldInstalled = true;

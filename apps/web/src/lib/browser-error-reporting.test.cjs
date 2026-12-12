@@ -460,6 +460,7 @@ test("reportScreenRenderError verifies delivery, falls back on transport/silent 
 
 test("captures first-party script/link resource load errors and SW_ERROR relays through privacy-safe clientErrorReport", async () => {
   const target = createFakeEventTarget();
+  const swTarget = createFakeEventTarget();
   const sentry = createFakeSentry({ eventId: "aaaa1111bbbb2222cccc3333dddd4444" });
   let clock = 100_000;
   const reporting = createBrowserErrorReporting({
@@ -472,6 +473,7 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
     origin: () => "https://xmatrix.sh",
     isOnline: () => true,
     target,
+    serviceWorkerTarget: swTarget,
     scheduleIdle: () => {},
     loadSentry: async () => sentry.module,
   });
@@ -522,4 +524,10 @@ test("captures first-party script/link resource load errors and SW_ERROR relays 
   target.emit("error", { target: { tagName: "LINK", href: "https://xmatrix.sh/_next/static/css/main-9999.css" } }, true);
   assert.equal(sentry.state.captured.length, 3);
   assert.equal(sentry.state.captured[2].error.code, "resource_link_load_failed");
+
+  // SW_ERROR message posted to navigator.serviceWorker is also relayed cleanly.
+  swTarget.emit("message", { data: { type: "SW_ERROR", kind: "shell_navigation_failed", path: "/app" } }, false);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sentry.state.captured.length, 4);
+  assert.equal(sentry.state.captured[3].error.code, "shell_navigation_failed");
 });
