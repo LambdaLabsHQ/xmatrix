@@ -4,7 +4,6 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   assignFlowLinkedMemoryEntries,
-  groupFlowMemoryTrailItems,
   parseFlowMemoryIsoMs,
   resolveFlowMemoryOwnerMessageId,
 } = require("./flow-linked-memory-model.ts");
@@ -211,31 +210,26 @@ test("resolveFlowMemoryOwnerMessageId keeps an in-place edited Agent block as ow
   );
 });
 
-test("groupFlowMemoryTrailItems collapses consecutive whole-page Memory reads while preserving updates, sections, and live cursors", () => {
-  const readerA = { id: "antigravity:1", label: "antigravity:1" };
-  const readerB = { id: "claude:2", label: "claude:2" };
-  const items = [
-    { key: "p1", pageId: "p1", blockId: "", activity: "read", activeCursors: [], readers: [readerA] },
-    { key: "p2", pageId: "p2", blockId: "", activity: "read", activeCursors: [], readers: [readerA, readerB] },
-    { key: "p3", pageId: "p3", blockId: "", activity: "read", activeCursors: [], readers: [readerA] },
-    { key: "p4#sec", pageId: "p4", blockId: "sec", activity: "read", activeCursors: [], readers: [readerA] },
-    { key: "p5", pageId: "p5", blockId: "", activity: "updated", activeCursors: [], readers: [] },
-    { key: "p6", pageId: "p6", blockId: "", activity: "read", activeCursors: [{ actorId: "a1" }], readers: [readerA] },
-    { key: "p7", pageId: "p7", blockId: "", activity: "read", activeCursors: [], readers: [readerA] },
-  ];
-
-  const grouped = groupFlowMemoryTrailItems(items);
-  assert.equal(grouped.length, 5);
-  assert.equal(grouped[0].kind, "read-group");
-  assert.deepEqual(grouped[0].items.map((x) => x.pageId), ["p1", "p2", "p3"]);
-  assert.deepEqual(grouped[0].readers.map((r) => r.id), ["antigravity:1", "claude:2"]);
-  assert.equal(grouped[1].kind, "item");
-  assert.equal(grouped[1].item.key, "p4#sec");
-  assert.equal(grouped[2].kind, "item");
-  assert.equal(grouped[2].item.key, "p5");
-  assert.equal(grouped[3].kind, "item");
-  assert.equal(grouped[3].item.key, "p6");
-  // Trailing lone read stays a single item (not wrapped into a 1-item group).
-  assert.equal(grouped[4].kind, "item");
-  assert.equal(grouped[4].item.key, "p7");
+test("keeps quoted discussion anchors in headerEntries even when prose cites the same page section", () => {
+  const result = assignFlowLinkedMemoryEntries(
+    [
+      {
+        pageId: P_FLOW,
+        blockId: "status",
+        quote: "Flow and Memory are one object.",
+        createdAt: "2026-12-08T19:17:50.000Z",
+        lastSeenAt: "2026-12-08T19:17:50.000Z",
+      },
+    ],
+    [
+      {
+        id: "m1",
+        sentAt: "2026-12-08T19:18:00.000Z",
+        body: `Let's refine page:${P_FLOW}#status.`,
+        isAgent: false,
+      },
+    ],
+  );
+  assert.deepEqual(result.headerEntries.map((entry) => entry.pageId), [P_FLOW]);
+  assert.equal(result.byMessageId.size, 0);
 });
