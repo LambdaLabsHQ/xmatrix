@@ -10,6 +10,41 @@ const AGENT = { kind: "agent", identityId: "agent:channel-general:1", agentId: "
   email: "", label: "claude", agentName: "claude", instanceId: "channel-general:1", channelInstanceId: "1",
   instanceLabel: "claude" };
 
+function makeTrailEntry(
+  eventId: string,
+  target: { readonly pageId: string; readonly title: string },
+  opts: {
+    readonly blockId?: string;
+    readonly verb?: "reading" | "editing";
+    readonly actorKind?: "agent" | "user";
+    readonly actorId?: string;
+    readonly actorName?: string;
+    readonly scope?: string;
+    readonly baseRevision?: number | null;
+    readonly createdAt: string;
+  },
+) {
+  return {
+    eventId,
+    conversationId: E2E_CHANNEL.id,
+    pageId: target.pageId,
+    pageTitle: target.title,
+    headRevision: 4,
+    blockId: opts.blockId ?? "",
+    actorKind: opts.actorKind ?? "agent",
+    actorId: opts.actorId ?? "channel-general:1",
+    actorName: opts.actorName ?? "claude",
+    verb: opts.verb ?? "reading",
+    scope: opts.scope ?? "section",
+    revision: 4,
+    baseRevision: opts.baseRevision ?? null,
+    charOffset: null,
+    charEnd: null,
+    focusText: null,
+    createdAt: opts.createdAt,
+  };
+}
+
 test.use({ viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 
 async function setupPageEditCardFixtures(
@@ -203,63 +238,9 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
     spaceId: E2E_SPACE.id,
     entries: [
-      {
-        eventId: "ev-read-only",
-        conversationId: E2E_CHANNEL.id,
-        pageId: readOnlyPageId,
-        pageTitle: readOnlyPage.title,
-        headRevision: 4,
-        blockId: "stay",
-        actorKind: "agent",
-        actorId: "channel-general:1",
-        actorName: "claude",
-        verb: "reading",
-        scope: "section",
-        revision: 4,
-        baseRevision: null,
-        charOffset: null,
-        charEnd: null,
-        focusText: null,
-        createdAt: "2026-07-20T12:00:02.000Z",
-      },
-      {
-        eventId: "ev-edit-stay",
-        conversationId: E2E_CHANNEL.id,
-        pageId: refPageId,
-        pageTitle: refPage.title,
-        headRevision: 4,
-        blockId: "stay",
-        actorKind: "agent",
-        actorId: "channel-general:1",
-        actorName: "claude",
-        verb: "editing",
-        scope: "section",
-        revision: 4,
-        baseRevision: 3,
-        charOffset: null,
-        charEnd: null,
-        focusText: null,
-        createdAt: "2026-07-20T12:00:04.000Z",
-      },
-      {
-        eventId: "ev-edit-itinerary",
-        conversationId: E2E_CHANNEL.id,
-        pageId: refPageId,
-        pageTitle: refPage.title,
-        headRevision: 4,
-        blockId: "itinerary",
-        actorKind: "agent",
-        actorId: "channel-general:1",
-        actorName: "claude",
-        verb: "editing",
-        scope: "section",
-        revision: 4,
-        baseRevision: 3,
-        charOffset: null,
-        charEnd: null,
-        focusText: null,
-        createdAt: "2026-07-20T12:00:09.000Z",
-      },
+      makeTrailEntry("ev-read-only", readOnlyPage, { blockId: "stay", verb: "reading", createdAt: "2026-07-20T12:00:02.000Z" }),
+      makeTrailEntry("ev-edit-stay", refPage, { blockId: "stay", verb: "editing", baseRevision: 3, createdAt: "2026-07-20T12:00:04.000Z" }),
+      makeTrailEntry("ev-edit-itinerary", refPage, { blockId: "itinerary", verb: "editing", baseRevision: 3, createdAt: "2026-07-20T12:00:09.000Z" }),
     ],
   });
   await fixtureJson(page, "current-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
@@ -821,35 +802,12 @@ test("Flow hides all read cursor-trail receipts, Jev auto-links, and unedited se
       },
     ],
   });
-  const trailEntry = (
-    eventId: string,
-    target: { pageId: string; title: string },
-    opts: { blockId?: string; verb?: "reading" | "editing"; actorKind?: "agent" | "user"; actorId: string; actorName: string; scope: string; createdAt: string },
-  ) => ({
-    eventId,
-    conversationId: E2E_CHANNEL.id,
-    pageId: target.pageId,
-    pageTitle: target.title,
-    headRevision: 4,
-    blockId: opts.blockId ?? "",
-    actorKind: opts.actorKind ?? "agent",
-    actorId: opts.actorId,
-    actorName: opts.actorName,
-    verb: opts.verb ?? "reading",
-    scope: opts.scope,
-    revision: 4,
-    baseRevision: null,
-    charOffset: null,
-    charEnd: null,
-    focusText: null,
-    createdAt: opts.createdAt,
-  });
   await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
     spaceId: E2E_SPACE.id,
     entries: [
-      trailEntry("ev-codex-read", specPage, { blockId: "stay", actorId: "channel-general:2", actorName: "codex", scope: "section", createdAt: "2026-07-20T12:00:04.000Z" }),
-      trailEntry("ev-claude-read", mobilePage, { actorId: "channel-general:1", actorName: "claude", scope: "full", createdAt: "2026-07-20T12:00:05.000Z" }),
-      trailEntry("ev-claude-edit", updatedPage, { blockId: "itinerary", verb: "editing", actorId: "channel-general:1", actorName: "claude", scope: "section", createdAt: "2026-07-20T12:00:08.000Z" }),
+      makeTrailEntry("ev-codex-read", specPage, { blockId: "stay", actorId: "channel-general:2", actorName: "codex", scope: "section", createdAt: "2026-07-20T12:00:04.000Z" }),
+      makeTrailEntry("ev-claude-read", mobilePage, { actorId: "channel-general:1", actorName: "claude", scope: "full", createdAt: "2026-07-20T12:00:05.000Z" }),
+      makeTrailEntry("ev-claude-edit", updatedPage, { blockId: "itinerary", verb: "editing", actorId: "channel-general:1", actorName: "claude", scope: "section", createdAt: "2026-07-20T12:00:08.000Z" }),
     ],
   });
   for (const doc of [mobilePage, specPage, updatedPage, autoPage]) {
