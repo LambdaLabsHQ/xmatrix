@@ -988,6 +988,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     cachedCatalogChannels, setCachedCatalogChannels, hydrateSpaceCatalog,
   } = useWorkspaceShellTailCache({
     user, token, queryClient, mobileListFixture, channels, channelsRef,
+    getChannel: realtimeChannels.get,
+    selectedChannelId,
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
