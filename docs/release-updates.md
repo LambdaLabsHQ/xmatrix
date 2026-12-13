@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: keep right-click on resting Flow blocks from promoting to edit mode before the context menu opens
+
+Fixes a focus/context-menu race on unfocused `RestingLiveBlockSurface` Flow blocks (`apps/web/src/components/dashboard/resting-live-block-surface.tsx`): right-clicking, middle-clicking, or Ctrl+clicking a resting block with `tabIndex={0}` focuses the root before `contextmenu`, which previously caused `handleFocus` to mistake the non-primary press for keyboard focus and promote the block into `liveEditActive` before `handleRowContextMenu` could open `block-context-menu`. Records non-primary pointer presses (`event.button !== 0 || event.ctrlKey`) in `handlePointerDown`, suppresses `onPromote` during the immediate `handleFocus` window, and leaves keyboard Tab focus and primary clicks unchanged. Verified by `live-agent-load-render-scope.spec.ts` (asserting `block-context-menu` opens and the block remains resting on right-click). Web only. Recovery is a CI-validated beta reverting this PR.
+
 ## Unreleased: upgrade voice call hangup sound cue and play it on every real call end
 
 Upgrades Codex Live Voice's call-ended audio feedback (`apps/web/src/components/voice/voice-call-audio.ts`, `codex-voice-provider.tsx`) so ending a call always feels crisp and recognizable without touching `AudioContext`/AEC: (1) replaces the faint 220 ms sine chime in `synthesizeCallEndedWav` with a warm, musical 480 ms three-note descending cadence (`E5 -> C5 -> G4/C4`) with soft 2nd/3rd harmonics and natural exponential decay, preloaded as soon as the call connects so hangup playback has zero decode lag; and (2) plays the hangup cue on manual End Call clicks, assistant-initiated `[[end_call]]` hangups, and clean remote closures of live calls while keeping internal teardowns (Space switches, cross-tab claims, error dismissal, and page unmount) silent. Web only. Recovery is a CI-validated beta reverting this PR.

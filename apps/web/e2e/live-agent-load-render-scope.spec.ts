@@ -231,6 +231,7 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
   await row40.getByText("Current row 40:").click({ button: "right" });
   const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
   await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
+  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
   // Presence-discovered cards remain searchable while the shell uses its
