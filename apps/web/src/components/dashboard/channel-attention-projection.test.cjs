@@ -10,7 +10,7 @@ const {
 } = require("./channel-attention-projection.ts");
 const { buildConversationRows } = require("./conversation-activity-rows.ts");
 const { applyAutoFoldToTimelineRows } = require("./timeline-auto-fold.ts");
-const { createWorkingCursorStore } = require("./working-cursor-state.ts");
+const { collaborativeSelectionsForBlock, createWorkingCursorStore } = require("./working-cursor-state.ts");
 
 function makeRow(id, extra = {}) {
   return {
@@ -1161,4 +1161,100 @@ test("sequential remote Human working_presence frames through createWorkingCurso
   assert.equal(newHumans.length, 1);
   assert.equal(newHumans[0].actor.id, "user-alice");
   assert.equal(newHumans[0].verb, "editing");
+});
+
+test("remote Human cursors never fall back to unrelated paragraphs on removed targets, strip text offsets when remapped from folded children, and preserve unloaded-history edge pointers", () => {
+  const p1 = makeRow("para-1", { body: "First paragraph text." });
+  const p2 = makeRow("para-2", { body: "Second unrelated paragraph." });
+  const store = createWorkingCursorStore({ now: () => 10_000 });
+  store.focus("ch-1");
+  store.receive({
+    type: "working_presence",
+    channelId: "ch-1",
+    record: {
+      actor: { kind: "user", id: "user-alice", name: "Alice" },
+      blockId: "para-1",
+      verb: "editing",
+      charOffset: 5,
+      selectionStart: 0,
+      selectionEnd: 5,
+      since: 1_000,
+    },
+  });
+  // Target block is removed/absent while all history is loaded (`hasOlderMessages = false`).
+  store.receive({
+    type: "working_presence",
+    channelId: "ch-1",
+    record: {
+      actor: { kind: "user", id: "user-alice", name: "Alice" },
+      blockId: "removed",
+      verb: "editing",
+      charOffset: 8,
+      selectionStart: 0,
+      selectionEnd: 8,
+      since: 2_000,
+    },
+  });
+
+  const removedProjected = projectChannelAttention({
+    foldedRows: [p1, p2],
+    workingCursors: store.records(),
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages: false,
+  });
+  assert.equal(selectProjectedRowCursors(removedProjected, p1, { insideFold: false }).humanRecords, undefined);
+  assert.equal(selectProjectedRowCursors(removedProjected, p2, { insideFold: false }).humanRecords, undefined);
+  assert.equal(removedProjected.effectiveWorkingCursors.some((r) => r.actor.id === "user-alice"), false);
+
+  // Unloaded older history (`hasOlderMessages = true`) keeps the edge pointer without fabricating an in-doc cursor.
+  const olderProjected = projectChannelAttention({
+    foldedRows: [p1, p2],
+    workingCursors: store.records(),
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages: true,
+  });
+  assert.equal(selectProjectedRowCursors(olderProjected, p2, { insideFold: false }).humanRecords, undefined);
+  assert.equal(olderProjected.effectiveWorkingCursors.find((r) => r.actor.id === "user-alice")?.blockId, "removed");
+
+  // Real folded/absorbed child remaps to its owning prose host WITHOUT leaking child character/selection offsets.
+  const ownedCall = makeRow("owned-call-x", { body: "@sentry:list_issues:*" });
+  const proseWithOwned = makeRow("prose-host", {
+    body: "Host paragraph prose.",
+    ownedConnectorGroups: [{ ...ownedCall, id: "connector-calls:message:owned-call-x", connectorCalls: [ownedCall] }],
+  });
+  const remappedProjected = projectChannelAttention({
+    foldedRows: [proseWithOwned],
+    workingCursors: [
+      {
+        actor: { kind: "user", id: "user-bob", name: "Bob" },
+        blockId: "owned-call-x",
+        verb: "editing",
+        charOffset: 8,
+        charEnd: 8,
+        selectionStart: 0,
+        selectionEnd: 8,
+        since: 3_000,
+      },
+    ],
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  const hostHumans = selectProjectedRowCursors(remappedProjected, proseWithOwned, { insideFold: false }).humanRecords ?? [];
+  assert.equal(hostHumans.length, 1);
+  assert.equal(hostHumans[0].blockId, "prose-host");
+  assert.equal(hostHumans[0].charOffset, undefined);
+  assert.equal(hostHumans[0].selectionStart, undefined);
+  assert.equal(hostHumans[0].selectionEnd, undefined);
+  assert.deepEqual(collaborativeSelectionsForBlock(hostHumans), []);
 });

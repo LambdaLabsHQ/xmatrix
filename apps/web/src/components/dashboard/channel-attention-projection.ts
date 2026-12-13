@@ -171,6 +171,8 @@ interface TimelineHostIndex {
   readonly hostBlockIds: ReadonlySet<string>;
   readonly hostRowIdByBlockKey: ReadonlyMap<string, string>;
   readonly hostBlockOrderById: ReadonlyMap<string, number>;
+  /** Real rendered host blocks and their folded/absorbed member keys (never recalled/unanchored rows). */
+  readonly memberToHostBlock: ReadonlyMap<string, string>;
   readonly aliasToHostBlock: ReadonlyMap<string, string>;
   readonly knownNonHostIds: ReadonlySet<string>;
   readonly lastHostBlockId?: string;
@@ -188,6 +190,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const hostBlockIds = new Set<string>();
   const hostRowIdByBlockKey = new Map<string, string>();
   const hostBlockOrderById = new Map<string, number>();
+  const memberToHostBlock = new Map<string, string>();
   const aliasToHostBlock = new Map<string, string>();
   const knownNonHostIds = new Set<string>();
   const persistedWorkUpdatedAtMsByInstance = new Map<string, number>();
@@ -221,6 +224,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
       hostRowIdByBlockKey.set(key, row.id);
       hostBlockOrderById.set(key, hostBlockOrder);
       hostBlockOrder += 1;
+      registerRowAliases(row, key, memberToHostBlock);
       registerRowAliases(row, key, aliasToHostBlock);
       if (row.senderKind === "agent" && row.senderInstanceId) {
         lastAuthoredHostBlockByInstance.set(row.senderInstanceId, key);
@@ -260,6 +264,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
     hostBlockIds,
     hostRowIdByBlockKey,
     hostBlockOrderById,
+    memberToHostBlock,
     aliasToHostBlock,
     knownNonHostIds,
     lastHostBlockId,
@@ -349,6 +354,24 @@ export function filterTimelineForAttention(params: {
     visibleTimeline.push(item);
   }
   return { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId };
+}
+
+function stripBlockTextCoordinates(record: WorkingPresenceRecord): WorkingPresenceRecord {
+  const raw = record as WorkingPresenceRecord & { selectionStart?: unknown; selectionEnd?: unknown };
+  if (
+    raw.charOffset === undefined
+    && raw.charEnd === undefined
+    && raw.selectionStart === undefined
+    && raw.selectionEnd === undefined
+  ) {
+    return record;
+  }
+  const next = { ...record } as Record<string, unknown>;
+  delete next.charOffset;
+  delete next.charEnd;
+  delete next.selectionStart;
+  delete next.selectionEnd;
+  return next as unknown as WorkingPresenceRecord;
 }
 
 function buildRemoteHumanDescriptor(params: {
@@ -562,20 +585,23 @@ export function projectChannelAttention(params: {
             effectiveWorkingCursors.push(record);
             continue;
           }
-          const resolvedUserBlockId = record.blockId
-            ? (resolveHostBlock(record.blockId)
-              ?? (hasOlderMessages && !isKnownLoadedNonHost(record.blockId)
-                ? record.blockId
-                : (isActiveWorkingPresenceVerb(record.verb) ? index.lastHostBlockId : undefined)))
-            : undefined;
-          const effectiveUserRecord = resolvedUserBlockId !== record.blockId
-            ? (resolvedUserBlockId ? { ...record, blockId: resolvedUserBlockId } : { ...record, blockId: undefined })
+          const memberHostBlock = record.blockId ? index.memberToHostBlock.get(record.blockId) : undefined;
+          const unloadedOlderUserBlock = Boolean(
+            record.blockId && !memberHostBlock && hasOlderMessages && !isKnownLoadedNonHost(record.blockId),
+          );
+          const resolvedUserBlockId = memberHostBlock ?? (unloadedOlderUserBlock ? record.blockId : undefined);
+          const remapped = resolvedUserBlockId !== record.blockId;
+          const baseRecord = remapped ? stripBlockTextCoordinates(record) : record;
+          const effectiveUserRecord: WorkingPresenceRecord = remapped
+            ? (resolvedUserBlockId ? { ...baseRecord, blockId: resolvedUserBlockId } : { ...baseRecord, blockId: undefined })
             : record;
-          effectiveWorkingCursors.push(effectiveUserRecord);
-          if (isActiveWorkingPresenceVerb(record.verb) && resolvedUserBlockId && index.hostBlockIds.has(resolvedUserBlockId)) {
-            const list = humanCursorsByBlock.get(resolvedUserBlockId);
+          if (effectiveUserRecord.blockId) {
+            effectiveWorkingCursors.push(effectiveUserRecord);
+          }
+          if (isActiveWorkingPresenceVerb(record.verb) && memberHostBlock && index.hostBlockIds.has(memberHostBlock)) {
+            const list = humanCursorsByBlock.get(memberHostBlock);
             if (list) list.push(effectiveUserRecord);
-            else humanCursorsByBlock.set(resolvedUserBlockId, [effectiveUserRecord]);
+            else humanCursorsByBlock.set(memberHostBlock, [effectiveUserRecord]);
           }
           continue;
         }
@@ -646,10 +672,11 @@ export function projectChannelAttention(params: {
                 : slot === "fallback_last_host" ? index.lastHostBlockId
                   : undefined;
 
-        const effectiveRecord: WorkingPresenceRecord =
-          resolvedBlockId !== record.blockId
-            ? (resolvedBlockId ? { ...record, blockId: resolvedBlockId } : { ...record, blockId: undefined })
-            : record;
+        const remappedAgentBlock = resolvedBlockId !== record.blockId;
+        const baseAgentRecord = remappedAgentBlock ? stripBlockTextCoordinates(record) : record;
+        const effectiveRecord: WorkingPresenceRecord = remappedAgentBlock
+          ? (resolvedBlockId ? { ...baseAgentRecord, blockId: resolvedBlockId } : { ...baseAgentRecord, blockId: undefined })
+          : record;
         if (effectiveRecord.blockId) {
           effectiveWorkingCursors.push(effectiveRecord);
         }
@@ -677,8 +704,8 @@ export function projectChannelAttention(params: {
           showCaret,
           face: display.face,
           ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
-          ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
-          ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
+          ...(!remappedAgentBlock && record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+          ...(!remappedAgentBlock && record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
         };
 
         if (slot === "comment_thread" && commentTarget) {
