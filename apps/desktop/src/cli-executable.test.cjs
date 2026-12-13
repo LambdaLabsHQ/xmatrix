@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 
 let augmentPath;
@@ -69,4 +72,25 @@ test("Windows PATH augmentation uses semicolons and deduplicates case-insensitiv
     value.toLowerCase().split(";").filter((part) => part === "c:\\users\\yuexi\\.local\\bin").length,
     1
   );
+});
+
+test("Unix PATH augmentation discovers existing nvm and volta bin directories in semver order", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-desktop-path-"));
+  try {
+    const v20 = path.join(home, ".nvm", "versions", "node", "v20.18.1", "bin");
+    const v22 = path.join(home, ".nvm", "versions", "node", "v22.14.0", "bin");
+    const volta = path.join(home, ".volta", "bin");
+    fs.mkdirSync(v20, { recursive: true });
+    fs.mkdirSync(v22, { recursive: true });
+    fs.mkdirSync(volta, { recursive: true });
+
+    const parts = augmentPath("/usr/bin", { platform: "darwin", homeDir: home }).split(":");
+    assert.ok(parts.includes(volta));
+    assert.ok(parts.includes(v22));
+    assert.ok(parts.includes(v20));
+    assert.ok(parts.indexOf(v22) < parts.indexOf(v20));
+    assert.equal(parts.includes(path.join(home, ".asdf", "shims")), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

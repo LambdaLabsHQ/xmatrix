@@ -18,7 +18,7 @@ use xmatrix_cli_core::quota_access;
 
 use crate::runtime_daemon_harness_inventory::{
     LatestRead, harness_command, inventory, probe, read_latest_release, read_latest_version,
-    resolve_launcher, resolve_recipe_program,
+    resolve_launcher, resolve_recipe_program, resolve_recipe_program_checked,
 };
 use crate::runtime_daemon_harness_policy::{
     HarnessPolicy, daemon_runs_updates, schedules_updates, set_json_control,
@@ -106,12 +106,8 @@ async fn run_bounded(
     recipe: &HarnessCommand,
     timeout: Duration,
 ) -> std::result::Result<RunOutcome, String> {
-    let program = resolve_recipe_program(preset_id, &recipe.command).ok_or_else(|| {
-        format!(
-            "harness command not found or identity is ambiguous: {}",
-            recipe.command
-        )
-    })?;
+    let program = resolve_recipe_program_checked(preset_id, &recipe.command)
+        .map_err(|error| error.to_string())?;
     let mut child = harness_command(&program, &recipe.args)
         .spawn()
         .map_err(|error| format!("could not start {}: {error}", recipe.command))?;
@@ -1186,7 +1182,7 @@ mod tests {
             missing
                 .output_tail
                 .unwrap()
-                .starts_with("harness command not found")
+                .starts_with("Required tool `xmatrix-no-such-installer-5c1e` was not found")
         );
     }
 

@@ -143,6 +143,26 @@ export function signedOutRegistrations(registrations: readonly AgentRegistration
     harnessSignInView({ registration, userId, daemons }).state === "signed_out");
 }
 
+/** The person's own enabled agents whose online machine explicitly reports the
+ * program as not installed: nothing sent to one gets an answer until it is
+ * installed there. */
+export function uninstalledRegistrations(registrations: readonly AgentRegistrationSummary[], userId: string | undefined,
+  daemons: Parameters<typeof harnessSignInView>[0]["daemons"]): Map<AgentRegistrationSummary, "unsupported" | "missing"> {
+  const result = new Map<AgentRegistrationSummary, "unsupported" | "missing">();
+  if (!userId || !daemons?.length) return result;
+  for (const registration of registrations) {
+    if (registration.state !== "enabled" || registration.key.ownerUserId !== userId) continue;
+    const daemon = daemons.find((item) => item.userId === userId
+      && item.machineId === registration.key.machineId && item.status === "online");
+    const item = parseHarnessInventory(daemon?.metadata.harnesses)?.items
+      .find((entry) => entry.id === registration.key.harness);
+    if (item && !item.installed) {
+      result.set(registration, item.probeStatus === "unsupported" ? "unsupported" : "missing");
+    }
+  }
+  return result;
+}
+
 export function HarnessSignInSection({ registration, token, userId, bare = false, signInLabel = "Sign in", onSignedIn, onSignedOut, otherChoice }: {
   registration: HarnessSignInTarget; token: string; userId: string;
   /** Called once a sign-in started here finishes signed in. */

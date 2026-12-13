@@ -2,6 +2,7 @@
 
 pub mod management;
 mod registration;
+mod user_bin_paths;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -758,6 +759,10 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
         paths.push(home.join(".cargo").join("bin"));
         paths.push(home.join(".local").join("bin"));
         paths.push(home.join("bin"));
+        paths.extend(user_bin_paths::discovered_toolchain_bin_paths(
+            &home,
+            &|key| xmatrix_cli_core::run_env::var(key).ok(),
+        ));
     }
 
     for preset in agent_presets() {
