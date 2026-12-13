@@ -232,3 +232,14 @@ test("Google token refusals distinguish Cloud reauthentication and never echo ar
     } finally { fetch.restore(); }
   }
 });
+
+test("Cloudflare Zone Settings scopes are opt-in and never mutate another deployment's grants", async () => {
+  const base = { CONNECTOR_CLOUDFLARE_CLIENT_ID: "id", CONNECTOR_CLOUDFLARE_CLIENT_SECRET: "test" };
+  const client = oauthClient({ ...base, CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE: "1" }, "cloudflare");
+  const url = new URL(await oauthAuthorizeUrl(client, { spaceId: "s", userId: "u", redirectUri: "https://hub.test/callback" }));
+  const scopes = url.searchParams.get("scope").split(" ");
+  const normal = oauthClient(base, "cloudflare").manifest.oauth.scopes;
+  assert.ok(normal.includes("dns.write"));
+  assert.ok(!normal.some(scope => scope.startsWith("zone-settings.")));
+  assert.deepEqual(scopes, [...normal, "zone-settings.read", "zone-settings.write"]);
+});
