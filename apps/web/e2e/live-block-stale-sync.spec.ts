@@ -100,8 +100,11 @@ test.describe("LiveBlockEditor stale snapshot overwrite protection", () => {
     const blockRow = page.locator('[id="message:stale-target-block"]');
     await expect(blockRow).toBeVisible();
     await conversationOpened(page);
-    await blockRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+    // The two working cursors follow the text. With narrow CJK glyphs,
+    // x=40 can hit a cursor, which intentionally does not start editing.
+    const firstGlyph = { position: { x: 4, y: 12 } };
     const liveEditor = blockRow.locator('[data-live-block-editor="edit"]');
+    await liveEditor.click(firstGlyph);
     await expect(liveEditor).toBeFocused();
 
     // Replace "旧消息" with "我已经打的新消息" and pause so HTTP PATCH commits while CRDT is still connecting.
@@ -125,16 +128,16 @@ test.describe("LiveBlockEditor stale snapshot overwrite protection", () => {
     await expect(liveEditor).not.toContainText("旧消息");
 
     // Blur to close and verify timeline row keeps "我已经打的新消息".
-    await page.locator('[id="message:stale-ref-block"]').locator(".rich-message").click({ position: { x: 40, y: 12 } });
+    await page.locator('[id="message:stale-ref-block"] [data-live-block-editor="edit"]').click(firstGlyph);
+    await expect(liveEditor).not.toBeFocused();
     await expect(blockRow.locator(".rich-message")).toContainText("我已经打的新消息");
     await expect(blockRow.locator(".rich-message")).not.toContainText("旧消息");
 
     // Reopen the saved Flow block and verify the persisted body remains "我已经打的新消息".
-    await blockRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
-    const reopenedEditor = blockRow.locator('[data-live-block-editor="edit"]');
-    await expect(reopenedEditor).toBeVisible();
-    await expect(reopenedEditor).toContainText("我已经打的新消息");
-    await expect(reopenedEditor).not.toContainText("旧消息");
+    await liveEditor.click(firstGlyph);
+    await expect(liveEditor).toBeFocused();
+    await expect(liveEditor).toContainText("我已经打的新消息");
+    await expect(liveEditor).not.toContainText("旧消息");
 
     staleServerDoc.destroy();
   });
