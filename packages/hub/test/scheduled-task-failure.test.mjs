@@ -1,7 +1,7 @@
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAuthorityDatabase, PostgresFeishuRoomRepository } from "@xmatrix/db";
+import { PostgresFeishuRoomRepository } from "@xmatrix/db";
 import { startErrorReporting, sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { scheduledTaskFailed } from "../src/scheduled-task-failure.ts";
 import { runMinutePassesBesidePostgres } from "../src/scheduled-minute.ts";
@@ -19,7 +19,7 @@ test("scheduled failures send exactly one event with task and database evidence"
   console.warn = () => {};
   try {
     startErrorReporting({ dsn: "https://key@o1.ingest.us.sentry.io/2", release: "xmatrix-vtest", component: "hub" });
-    const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    const database = createDiagnosticDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
       poolFactory: () => ({ async connect() { return { async query() { throw new Error("Query read timeout"); },
         release() {} }; }, async end() {} }) });
     let failure;
@@ -125,7 +125,7 @@ test("Feishu's exhausted replay exposes independent session timings without chan
   });
   t.mock.method(console, "warn", () => {});
   startErrorReporting({ dsn: "https://key@o1.ingest.us.sentry.io/2", release: "xmatrix-vtest", component: "hub" });
-  const database = createAuthorityDatabase({ connectionString: "postgres://private-host", shardId: "shard-0",
+  const database = createDiagnosticDatabase({ connectionString: "postgres://private-host", shardId: "shard-0",
     poolFactory: () => {
       const index = created++, pool = { ended: false, queries: [], destroyed: false };
       pools.push(pool);

@@ -596,6 +596,7 @@ export class ChannelBlockDoHost {
         from?: MessageSender;
         since?: number;
         minLiveRev?: number;
+        initialSeq?: number;
         principal?: ChannelBlockSessionPrincipal;
       }>().catch(() => null);
       if (
@@ -638,6 +639,8 @@ export class ChannelBlockDoHost {
         ...(payload.from ? { from: payload.from } : {}),
         ...(typeof payload.since === "number" ? { since: payload.since } : {}),
         ...(typeof payload.minLiveRev === "number" ? { minLiveRev: payload.minLiveRev } : {}),
+        ...(typeof payload.initialSeq === "number" && Number.isSafeInteger(payload.initialSeq) && payload.initialSeq > 0
+          ? { initialSeq: payload.initialSeq } : {}),
       });
       return Response.json(outcome);
     }
