@@ -495,20 +495,22 @@ interface RestingTrailingCursorSpec {
 function collectRestingTrailingCursorSpecs(
   cursor: RichMessageCollaborativeCursor | undefined,
   textOffset: number,
+  blockId?: string,
 ): readonly RestingTrailingCursorSpec[] {
   if (!cursor) return [];
+  const resolvedBlockId = cursor.blockId ?? blockId;
   const specs: RestingTrailingCursorSpec[] = [];
   const primaryKey = cursor.actorKey ?? `${cursor.actorKind}:${cursor.label ?? "primary"}`;
   specs.push({
     key: primaryKey,
-    options: toPrimaryCollaborativeCursorOptions(cursor, textOffset),
+    options: toPrimaryCollaborativeCursorOptions(cursor, textOffset, resolvedBlockId),
   });
   for (let i = 0; i < (cursor.extraCursors?.length ?? 0); i += 1) {
     const extra = cursor.extraCursors![i]!;
     const extraKey = extra.actorKey ?? `extra:${i}:${extra.label ?? ""}`;
     specs.push({
       key: extraKey,
-      options: { ...extra, textOffset },
+      options: { ...extra, blockId: extra.blockId ?? resolvedBlockId, textOffset },
     });
   }
   return specs;
@@ -551,8 +553,8 @@ export function RestingLiveBlockSurface({
   }, [doc, hljsReadyTick]);
 
   const trailingCursorSpecs = useMemo(
-    () => collectRestingTrailingCursorSpecs(collaborativeCursor, initialBody.length),
-    [collaborativeCursor, initialBody.length],
+    () => collectRestingTrailingCursorSpecs(collaborativeCursor, initialBody.length, blockId),
+    [blockId, collaborativeCursor, initialBody.length],
   );
 
   useLayoutEffect(() => {
@@ -574,8 +576,11 @@ export function RestingLiveBlockSurface({
     for (const spec of trailingCursorSpecs) {
       activeKeys.add(spec.key);
       const host = collabCursorRegistry.ensureHost(spec.key, spec.options);
-      if (spec.options.actorKey) host.dataset.cursorActorKey = spec.options.actorKey;
-      else delete host.dataset.cursorActorKey;
+      if (spec.options.actorKey) {
+        if (host.dataset.cursorActorKey !== spec.options.actorKey) host.dataset.cursorActorKey = spec.options.actorKey;
+      } else if (host.dataset.cursorActorKey !== undefined) {
+        delete host.dataset.cursorActorKey;
+      }
       if (host.parentElement !== targetBlock) {
         if (trailingBreak && trailingBreak.parentElement === targetBlock) {
           targetBlock.insertBefore(host, trailingBreak);
