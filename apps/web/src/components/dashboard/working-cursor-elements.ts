@@ -24,8 +24,8 @@ function indexMountedElements(root: HTMLElement) {
 }
 
 // Building four maps costs more than a few targeted selectors. In Chromium
-// with 40 mounted rows the crossover is near 16 unmounted targets.
-const DIRECT_LOOKUP_LIMIT = 16;
+// with 40 mounted rows a shared scan pays off above 32 unmounted targets.
+const DIRECT_LOOKUP_LIMIT = 32;
 
 export function cursorElementLookup(root: HTMLElement, targetCount: number) {
   const direct = targetCount <= DIRECT_LOOKUP_LIMIT && typeof CSS !== "undefined" && typeof CSS.escape === "function";
