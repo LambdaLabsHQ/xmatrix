@@ -554,6 +554,36 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
     await injectSelection(worker);
     return tabPage;
   };
+  // A real selection from an IME replaces its live pre-edit. No follow-up key or blur
+  // should be necessary to save it, and the discarded pinyin must stay local.
+  const confirmedTab = await openBoundTab();
+  await confirmedTab.locator("#p1").click({ clickCount: 3 });
+  const confirmedApp = confirmedTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
+  const confirmedEditor = confirmedApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  await expect(confirmedEditor).toBeFocused({ timeout: 10_000 });
+  const imeInput = await context.newCDPSession(confirmedTab.frames().find((frame) => frame.url().includes("/app/ask.html")));
+  const beforeConfirm = postedMessages.length;
+  const patchesBeforeConfirm = patchedMessages.length;
+  const question = "潮水为什么会退去？";
+  await imeInput.send("Input.imeSetComposition", { text: "chaoshui", selectionStart: 8, selectionEnd: 8 });
+  await expect(confirmedEditor).toContainText("chaoshui");
+  await confirmedTab.waitForTimeout(800);
+  assert.equal(postedMessages.length, beforeConfirm);
+  await imeInput.send("Input.insertText", { text: question });
+  await expect.poll(() => postedMessages.length, { timeout: 5_000 }).toBe(beforeConfirm + 1);
+  await expect(confirmedApp.getByTestId("staged-quote-slip")).toHaveCount(0);
+  await confirmedTab.waitForTimeout(1_600);
+  const saved = postedMessages[beforeConfirm];
+  assert.equal(saved.launch, true);
+  assert.match(saved.body, /^> First quoted sentence here\n\n— \[Article\]\(/u);
+  assert.equal(saved.body.split(question).length, 2);
+  assert.ok(saved.body.endsWith(question));
+  assert.equal(JSON.stringify([saved, ...draftFrames]).includes("chaoshui"), false);
+  assert.equal(postedMessages.length, beforeConfirm + 1);
+  assert.equal(patchedMessages.length, patchesBeforeConfirm);
+  await imeInput.detach();
+  await confirmedTab.close();
+
   const countBeforeCloseTests = postedMessages.length;
 
   // Highlight-only + close tab -> 0 messages.
@@ -571,10 +601,19 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   const imeApp = imeCloseTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
   const imeEditor = imeApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
   await expect(imeEditor).toBeFocused({ timeout: 10_000 });
+  const interrupted = await context.newCDPSession(imeCloseTab.frames().find((frame) => frame.url().includes("/app/ask.html")));
+  await interrupted.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  await expect(imeEditor).toContainText("nihao");
   await imeEditor.evaluate((el) => {
-    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
-    el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "nihao" }));
+    // Moving focus can also end composition with nonempty text. It is not acceptance.
+    const other = document.createElement("input");
+    el.ownerDocument.body.appendChild(other);
+    other.focus();
   });
+  await imeCloseTab.waitForTimeout(650);
+  assert.equal(postedMessages.length, countBeforeCloseTests);
+  assert.equal(JSON.stringify(draftFrames).includes("nihao"), false);
+  await interrupted.detach();
   await imeCloseTab.close();
   await page.waitForTimeout(300);
   assert.equal(postedMessages.length, countBeforeCloseTests, "closing tab during uncommitted IME must send 0 messages");
@@ -585,7 +624,9 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   const cfApp = closeFastTab.frameLocator('iframe[title="Ask xMatrix"]').frameLocator('iframe[title="xMatrix conversation"]');
   const cfEditor = cfApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
   await expect(cfEditor).toBeFocused({ timeout: 10_000 });
-  await closeFastTab.keyboard.insertText("关标签前确认的中文");
+  const quickIme = await context.newCDPSession(closeFastTab.frames().find((frame) => frame.url().includes("/app/ask.html")));
+  await quickIme.send("Input.imeSetComposition", { text: "guan", selectionStart: 4, selectionEnd: 4 });
+  await quickIme.send("Input.insertText", { text: "关标签前确认的中文" });
   await closeFastTab.waitForTimeout(50);
   await closeFastTab.close();
   await expect.poll(() => postedMessages.length, { timeout: 10_000 }).toBe(countBeforeCloseTests + 1);

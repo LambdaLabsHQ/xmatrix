@@ -879,11 +879,14 @@ function Surface() {
   }, [activeThread?.channelId, context, isPanelOpen, tabHasThread]);
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
   useLayoutEffect(() => {
+    // "ask" is only a placeholder until the first prepared/dock signal.
+    // A slow module load can leave real keystrokes in the native field already.
+    if (round === 0) return;
     document.body.dataset.askMode = mode;
     if (mode !== "thread" && earlyInput.dataset.composing !== "true") {
       earlyInput.value = "";
     }
-  }, [mode]);
+  }, [mode, round]);
   useEffect(() => {
     if (mode === "thread" && !mountThreadFrame) earlyInput.focus({ preventScroll: true });
     if (mode === "ask" && context && passage) {
