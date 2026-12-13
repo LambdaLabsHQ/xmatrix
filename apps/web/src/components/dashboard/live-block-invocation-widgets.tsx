@@ -1,16 +1,14 @@
 "use client";
 
-import { memo, useMemo, useSyncExternalStore } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
-  collectLiveBlockInvocationSegments,
   invocationSpanTargetSummary,
   type LiveBlockInvocationPortalTarget,
 } from "./live-block-invocation-spans";
 import {
   InteractionSegmentView,
   MentionReadMessageScopeProvider,
-  useMentionReadIndex,
   useSummonStarting,
   type MentionReadMessageScope,
 } from "./mention-read-chip";
@@ -94,7 +92,7 @@ export interface LiveBlockArmedDeleteState {
  */
 export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPortals({
   portals,
-  text,
+  segmentsByKey,
   scope,
   editable = false,
   armedDelete = null,
@@ -104,7 +102,7 @@ export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPorta
   onCancelDeleteSpan,
 }: {
   readonly portals: LiveBlockPortalRegistry<string>;
-  readonly text: string;
+  readonly segmentsByKey: ReadonlyMap<string, InteractionSegment<MentionReadTarget>> | undefined;
   readonly scope: MentionReadMessageScope | null;
   readonly editable?: boolean;
   readonly armedDelete?: LiveBlockArmedDeleteState | null;
@@ -114,22 +112,12 @@ export const LiveBlockInvocationPortals = memo(function LiveBlockInvocationPorta
   readonly onCancelDeleteSpan?: () => void;
 }) {
   const entries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
-  const mentionIndex = useMentionReadIndex();
   const starting = useSummonStarting(
     entries.length > 0 && scope && !scope.launchStatusUnavailable
       ? (scope.summonSentAt ?? scope.sentAt)
       : undefined,
   );
-  const segmentsByKey = useMemo(() => {
-    const map = new Map<string, InteractionSegment<MentionReadTarget>>();
-    if (entries.length === 0 || !scope) return map;
-    for (const item of collectLiveBlockInvocationSegments(text, scope, mentionIndex)) {
-      map.set(item.key, item.segment);
-    }
-    return map;
-  }, [entries.length, mentionIndex, text, scope]);
-
-  if (entries.length === 0 || !scope) return null;
+  if (entries.length === 0 || !scope || !segmentsByKey) return null;
 
   return (
     <MentionReadMessageScopeProvider scope={scope}>

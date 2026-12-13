@@ -861,9 +861,9 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   useEffect(() => {
     refreshImageViews();
   }, [props.existingAttachments, attachedFiles, pendingUploads]);
-  const timelineMentionIndex = useMentionReadIndex();
   const instanceTargetScope = props.completion?.instanceTargetScope ?? "channel";
   const hasMentionToken = /[@＠]/u.test(draftText);
+  const timelineMentionIndex = useMentionReadIndex(hasMentionToken && completionEnabled && instanceTargetScope === "channel");
   const hasMentionTokenRef = useRef(hasMentionToken);
   hasMentionTokenRef.current = hasMentionToken;
   const fallbackMentionCandidates = props.mentionCandidates;
@@ -934,10 +934,18 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const invocationScope = useChannelBlockInvocationScope(activeInvocationBlockId, draftText, localLandedAt);
   const invocationScopeRef = useRef<MentionReadMessageScope | null>(invocationScope);
   invocationScopeRef.current = invocationScope;
-  const invocationCandidateSignature = useMemo(() => {
-    if (!hasMentionToken || !invocationScope) return "";
-    return liveBlockInvocationSpanSignature(collectLiveBlockInvocationSegments(draftText, invocationScope));
-  }, [hasMentionToken, draftText, invocationScope]);
+  // Use the same resolved mentions for the decoration signature and the
+  // portal contents. Mounting a widget must not parse the whole block again.
+  const invocationCandidates = useMemo(() => {
+    if (!hasMentionToken || !invocationScope) return null;
+    const spans = collectLiveBlockInvocationSegments(draftText, invocationScope, mentionReadIndex);
+    if (spans.length === 0) return null;
+    return {
+      signature: liveBlockInvocationSpanSignature(spans),
+      byKey: new Map(spans.map(({ key, segment }) => [key, segment] as const)),
+    };
+  }, [hasMentionToken, draftText, invocationScope, mentionReadIndex]);
+  const invocationCandidateSignature = invocationCandidates?.signature ?? "";
   const invocationCandidateSignatureRef = useRef(invocationCandidateSignature);
   invocationCandidateSignatureRef.current = invocationCandidateSignature;
   const updateCompletionDraft = (text: string, allowSlash: boolean) => {
@@ -1041,7 +1049,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     mentionIndexRef, attachedFilesRef, knownUploadedImagesRef, committedAttachmentsByPlaceRef,
     imageResolverRef, applyExternalDraftRef, resumeAutoCommitRef, completionEnabled, liveChannelRef,
     draftGalleryImages, hasMentionTokenRef, latestDecorationInputsRef, decorationInputsRef,
-    invocationScope, invocationScopeRef, invocationCandidateSignatureRef, updateCompletionDraft,
+    invocationScope, invocationCandidates, invocationScopeRef, invocationCandidateSignatureRef, updateCompletionDraft,
     completionRef, filteredMentions, filteredMentionsRef, anyCompletionPopoverOpenRef,
     applyMentionRef,
   };
@@ -1109,7 +1117,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     pendingUploads, setAttachedFiles, cancelPendingUpload, commitError, attachMenuRef, attachMenuOpen,
     handleAttachButtonClick, attachOwnerId, pickNativeAttachment, completionEnabled, menuRef,
     caretPopoverPos, openDraftImage, draftGalleryImages, setOpenDraftImageId, attachmentPortalEntries,
-    mentionFacePortalEntries, draftText, invocationScope, armedDelete, invocationSpanActionsRef,
+    mentionFacePortalEntries, invocationCandidates, invocationScope, armedDelete, invocationSpanActionsRef,
     mentionQuery, fallbackMentionPopoverPos, applyMentionRef, mentionIndex,
   } = bindings;
 
@@ -1532,7 +1540,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
       <LiveBlockCollaborativeCursorPortals registry={collabCursorRegistry} />
       <LiveBlockInvocationPortals
         portals={invocationPortals}
-        text={draftText}
+        segmentsByKey={invocationCandidates?.byKey}
         scope={invocationScope}
         editable={true}
         armedDelete={armedDelete}

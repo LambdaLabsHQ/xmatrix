@@ -1,4 +1,5 @@
 import {
+  literalMentionSourceOffsets,
   nonOperationalMentionRanges,
   parseAgentControlInvocations,
   parseAgentInterruptInvocation,
@@ -37,6 +38,8 @@ export type MentionReadMessageScope = {
   executions?: readonly SerializedAgentMessageExecution[];
   nornDelivery?: NornInstanceDelivery;
   sourceBody?: string;
+  /** When Markdown decoding changed the text, only literal source addresses can carry receipts. */
+  literalMentionStarts?: ReadonlyMap<number, number>;
   nonOperationalRanges?: readonly NonOperationalMentionRange[];
   launchStatusUnavailable?: boolean;
   onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
@@ -102,6 +105,9 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
     ?? (/[@＠]/u.test(displayBody) ? nonOperationalMentionRanges(displayBody) : []);
   const controlInvocations = contextOnly || edited ? [] : parseAgentControlInvocations(displayBody);
   const rawBody = input.rawBody ?? displayBody;
+  const literalMentionStarts = rawBody !== displayBody && /[\\&]/u.test(rawBody) && /[@＠]/u.test(displayBody)
+    ? literalMentionSourceOffsets(rawBody, displayBody)
+    : undefined;
   const summonSentAt = contextOnly ? undefined : (input.localLandedAt ?? input.editedAt ?? input.sentAt);
   return {
     ...(input.nornDelivery ? { nornDelivery: input.nornDelivery } : {}),
@@ -118,6 +124,7 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
     continuations: contextOnly || edited ? [] : (input.continuations ?? []),
     ...(contextOnly || !input.executions ? {} : { executions: input.executions }),
     sourceBody: displayBody,
+    ...(literalMentionStarts ? { literalMentionStarts } : {}),
     nonOperationalRanges,
     ...(input.launchStatusUnavailable !== undefined ? { launchStatusUnavailable: input.launchStatusUnavailable } : {}),
     ...(input.onRetryLaunch ? { onRetryLaunch: input.onRetryLaunch } : {}),
