@@ -385,6 +385,7 @@ export async function reconcileChannelAbout(
       channelId,
       scheduleVersion: schedule.scheduleVersion,
       nextDueAt: new Date(nowMs + organizer.retryAfterMs + 1_000).toISOString(),
+      resetDirtySince: true,
     });
     return;
   }
