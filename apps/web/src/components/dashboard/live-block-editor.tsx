@@ -303,7 +303,7 @@ export interface LiveBlockEditorProps {
   readonly materializeLeadRef?: MutableRefObject<(() => boolean) | null>;
   /** Imperative hook letting the host inject early keystrokes captured before mount into the live editor. */
   readonly focusComposerRef?: MutableRefObject<(() => void) | null>;
-  readonly seedEarlyInputRef?: MutableRefObject<((text: string, focus?: boolean) => void) | null>;
+  readonly seedEarlyInputRef?: MutableRefObject<((text: string, focus?: boolean, appendAtEnd?: boolean) => void) | null>;
   /**
    * Notifies the host whenever an unbound `insert` editor's confirmed (non-IME)
    * body changes before its first commit — empty string clears any staged outbox guard.

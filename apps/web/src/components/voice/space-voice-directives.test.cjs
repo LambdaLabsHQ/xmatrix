@@ -112,3 +112,29 @@ test("an unresolved, ambiguous or restricted watch target never widens to a Spac
   assert.deepEqual(watches.map((w) => w.scope), ["channels", "space"]);
   assert.equal(watches[0].channels[0].id, "one");
 });
+
+test("[[end_call]] invokes onEndCall without emitting a delegation reply that would trigger another turn", async () => {
+  let endCalls = 0;
+  const result = await executeSpaceVoiceDirectives([{ kind: "end_call" }], {
+    spaceId: "sp-1",
+    spaceName: "Lambda Labs",
+    token: "tok-1",
+    activeSurface: { kind: "space", id: "sp-1", title: "Lambda Labs" },
+    activeChannelId: null,
+    pages: [],
+    channels: [],
+    viewport: null,
+    onFocusBlockId: () => {},
+    onStatusLabel: () => {},
+    onStageSend: () => {},
+    onOpenPage: () => {},
+    onOpenChannel: () => {},
+    onEndCall: () => {
+      endCalls += 1;
+    },
+  });
+  assert.equal(endCalls, 1);
+  assert.equal(result.executed, true);
+  assert.equal(result.viewportMoved, false);
+  assert.deepEqual(result.replyParts, []);
+});

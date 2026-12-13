@@ -7,6 +7,7 @@
  */
 
 import { trimEnd } from "@xmatrix/protocol";
+import { isDelegatedHangupText } from "./voice-call-hangup";
 
 export type VoiceContainerKind = "channel" | "page";
 
@@ -44,7 +45,8 @@ export type VoiceDirective =
   | { kind: "watch"; target: string }
   | { kind: "unwatch"; target: string }
   | { kind: "open_voice_channel" }
-  | { kind: "agent"; task: string };
+  | { kind: "agent"; task: string }
+  | { kind: "end_call" };
 
 const VOICE_FOCUS_ATTR = "data-voice-focus";
 const MAX_EXCERPT_CHARS = 160;
@@ -259,10 +261,11 @@ export function buildVoiceSystemInstructions(options?: { spaceName?: string }): 
     "For explicit in-call controls use a single silent directive, never say it aloud. Prefer the current view over guessing what is on screen.",
     "Read what is visible now: [[viewport]]. Navigate: [[open_voice_channel]], [[open_page:title]], [[open_channel:name]], [[scroll:up]], [[scroll:down]], [[scroll:top]], [[scroll:bottom]], [[focus:heading]], [[back]], [[pending]].",
     "Only for live alerts requested during this call: [[watch:exact name]], [[watch:space]] for the whole Space, [[unwatch:all]] to stop. Stage a draft for confirmation with [[send:message]].",
+    "When the human wraps up, says goodbye, or asks to hang up, say a brief natural goodbye and emit [[end_call]] silently to hang up after you finish speaking. Never emit [[end_call]] unless the human is clearly ending the call.",
   ].join("\n");
 }
 
-const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|viewport|send:[^\]]+|open_page:[^\]]+|read_page:[^\]]+|open_channel:[^\]]+|read_channel:[^\]]+|open_voice_channel|agent:[^\]]+|list_space|watch:[^\]]+|unwatch(?::[^\]]+)?)\]\]/giu;
+const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|viewport|send:[^\]]+|open_page:[^\]]+|read_page:[^\]]+|open_channel:[^\]]+|read_channel:[^\]]+|open_voice_channel|agent:[^\]]+|list_space|watch:[^\]]+|unwatch(?::[^\]]+)?|end_call|hang_up|hangup)\]\]/giu;
 
 export function parseVoiceDirectives(text: string): VoiceDirective[] {
   const directives: VoiceDirective[] = [];
@@ -317,6 +320,8 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
       directives.push({ kind: "unwatch", target });
     } else if (lower === "open_voice_channel") {
       directives.push({ kind: "open_voice_channel" });
+    } else if (lower === "end_call" || lower === "hang_up" || lower === "hangup") {
+      directives.push({ kind: "end_call" });
     } else if (lower.startsWith("agent:")) {
       const task = raw.slice("agent:".length).trim();
       if (task) directives.push({ kind: "agent", task });
@@ -380,6 +385,9 @@ export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
   if (explicit.length > 0) return explicit;
 
   const trimmed = text.trim();
+  if (isDelegatedHangupText(trimmed)) {
+    return [{ kind: "end_call" }];
+  }
   const natural = parseNaturalViewportDirective(trimmed);
   if (natural) return [natural];
 

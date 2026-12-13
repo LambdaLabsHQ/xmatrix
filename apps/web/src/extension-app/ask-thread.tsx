@@ -90,6 +90,7 @@ export function InlineThreadCard({
   const earlySentOffsetRef = useRef(0);
   const earlyHandoffTimerRef = useRef<number | null>(null);
   const handoffRequestedRef = useRef(false);
+  const composerFocusedOnceRef = useRef(false);
   const appReadyRef = useRef(false);
   const composerReadyRef = useRef(false);
   const visibleRef = useRef(visible);
@@ -171,17 +172,23 @@ export function InlineThreadCard({
     const el = earlyInput;
     const currentValue = el?.value ?? "";
     const delta = currentValue.slice(earlySentOffsetRef.current);
+    const iframeHasFocus = document.activeElement === iframeRef.current;
+    const shouldFocus = requestFocus && (!handoffRequestedRef.current || !iframeHasFocus);
     if (delta) {
       earlySentOffsetRef.current = currentValue.length;
       latestRef.current.onEngaged?.();
-      const shouldFocus = requestFocus && !handoffRequestedRef.current;
       if (shouldFocus) {
         handoffRequestedRef.current = true;
       }
-      postToComposer({ type: "seed-early-input", text: delta, ...(shouldFocus ? { focus: true } : {}) });
+      postToComposer({
+        type: "seed-early-input",
+        text: delta,
+        ...(shouldFocus ? { focus: true } : {}),
+        ...(composerFocusedOnceRef.current ? { appendAtEnd: true } : {}),
+      });
       return;
     }
-    if (requestFocus && !handoffRequestedRef.current) {
+    if (shouldFocus) {
       handoffRequestedRef.current = true;
       postToComposer({ type: "focus-composer" });
     }
@@ -279,6 +286,7 @@ export function InlineThreadCard({
         if (!nextReady) {
           clearEarlyHandoffTimer();
           handoffRequestedRef.current = false;
+          composerFocusedOnceRef.current = false;
           setComposerFocused(false);
         } else if (visibleRef.current && !composing()) {
           // If the user is already typing rapidly in the early-input catcher, wait for a brief
@@ -297,10 +305,15 @@ export function InlineThreadCard({
         if (trailing) {
           earlySentOffsetRef.current = currentValue.length;
           latestRef.current.onEngaged?.();
-          postToApp({ type: "seed-early-input", text: trailing });
+          postToApp({
+            type: "seed-early-input",
+            text: trailing,
+            ...(composerFocusedOnceRef.current ? { appendAtEnd: true } : {}),
+          });
         }
         if (el) el.value = "";
         earlySentOffsetRef.current = 0;
+        composerFocusedOnceRef.current = true;
         setComposerFocused(true);
       } else if (data.type === "dock-to-panel") {
         dockToPanel(typeof data.messageId === "string" && data.messageId ? { messageId: data.messageId } : undefined);
@@ -567,6 +580,7 @@ export function InlineThreadCard({
       }
       earlySentOffsetRef.current = 0;
       handoffRequestedRef.current = false;
+      composerFocusedOnceRef.current = false;
       setComposerFocused(false);
       if (!composing() && !document.hasFocus()) earlyInput.value = "";
       return;
@@ -601,8 +615,15 @@ export function InlineThreadCard({
       >
         <div
           onPointerDown={(event) => {
-            if (event.target instanceof Element && event.target.closest('button[aria-label="Minimize to right edge"]')) return;
+            if (event.target instanceof Element && event.target.closest("button")) {
+              if (!event.target.closest('button[aria-label="Minimize to right edge"]')) onEngaged?.();
+              return;
+            }
             onEngaged?.();
+            if (composerReadyRef.current && !composing()) {
+              event.preventDefault();
+              postToComposer({ type: "focus-composer" });
+            }
           }}
           className={expanding
             ? "ask-thread-header-enter flex h-10 shrink-0 items-center gap-2 bg-white px-4"
@@ -741,7 +762,12 @@ export function AskDestinationPicker({
     },
   ];
   return (
-    <div role="listbox" aria-label="Ask in" className="app-mention-suggestions ask-destination-picker w-full">
+    <div
+      role="listbox"
+      aria-label="Ask in"
+      onMouseDown={(event) => event.preventDefault()}
+      className="app-mention-suggestions ask-destination-picker w-full"
+    >
       <div className="px-5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
         Ask in
       </div>

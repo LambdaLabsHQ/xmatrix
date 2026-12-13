@@ -6,6 +6,7 @@ const {
   coalesceLiveBlockCommitRequest,
   createLiveBlockWriteLoop,
   planLiveBlockCommit,
+  questionPauseMs,
 } = require("./live-block-write-pipeline.ts");
 
 function basePlanInput(overrides = {}) {
@@ -503,4 +504,13 @@ test("jitter, quote-only questions, code and forced keepup writes keep the norma
     mode: "insert", reason: "keepup", rawMd: "Is this right?", isZeroAgentChannel: true, isAutoSummonCandidate: true,
   }));
   assert.equal(keepup.notifyAgents, false);
+});
+
+test("only direct question marks accelerate a first pause and ordinary keys do not serialize", () => {
+  assert.equal(questionPauseMs("？", () => "为什么？"), 200);
+  assert.equal(questionPauseMs("why?", () => "> 引文\n\nwhy?"), 200);
+  assert.equal(questionPauseMs("word", () => assert.fail("eager serialization")), 450);
+  for (const body of ["为什么", "是吗", "> 引文？", "https://example.org/a?", "???", "@codex explain?", "/help?"]) {
+    assert.equal(questionPauseMs(body, () => body), 450, body);
+  }
 });
