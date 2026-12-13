@@ -170,7 +170,7 @@ test('prepare reads normalized launchConditions.machine name before opening regi
   }
 });
 
-test('prepare reuses sessions, merges launch settings into registration.launch.workspace, and checks pwd inside commit', async () => {
+test('prepare reuses sessions across launchSettings and workspace, and checks pwd inside commit', async () => {
   const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
   const { recordingDatabase } = await import('./recording-database.fixture.mjs');
   const { registeredRunRows } = await import('./registered-run.fixture.mjs');
@@ -268,7 +268,12 @@ test('prepare reuses sessions, merges launch settings into registration.launch.w
   const spaceOps = database.calls.filter(c => c.context).map(c => c.context.operation);
   const dirOps = directory.calls.filter(c => c.context).map(c => c.context.operation);
   assert.deepEqual(spaceOps, ['registration.launch.stage', 'registration.launch.commit', 'registration.launch.abort']);
-  assert.deepEqual(dirOps, ['registration.execution.reserve', 'registration.launch.workspace', 'registration.execution.abort-preparation']);
+  assert.deepEqual(dirOps, [
+    'registration.execution.reserve',
+    'registration.launch.settings',
+    'registration.launch.workspace',
+    'registration.execution.abort-preparation',
+  ]);
   assert.equal(database.calls.some(c => c.name === 'registration_launch_commit_lock_v1'), false);
   assert.equal(directory.calls.some(c => c.name === 'registration_launch_settings_v1'), true);
 });

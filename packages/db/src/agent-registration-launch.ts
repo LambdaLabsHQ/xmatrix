@@ -548,7 +548,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       try {
         allocation = await capacity.reserve({ requestId: input.commandId, key, runId: String(intent.run_id),
           sourceCommandId: input.commandId, actorUserId: input.actorUserId, authorizationDigest: String(intent.authorization_digest), requirements });
-        const { launch, workspace } = await this.launchSettingsAndWorkspace(dir, input, allocation.environmentVersion);
+        const launch = await this.launchSettings(input, allocation.environmentVersion, dir);
+        // An `ask` launch needs a daemon that shows permission requests instead of answering them.
+        const workspace = await this.workspace(input, launch?.access === "ask", dir);
         return await this.commit(db, dir, input, intent, allocation, workspace, launch);
       } catch (error) {
         // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
@@ -728,27 +730,35 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** The environment revision admitted by the reservation is the one whose
-   * launch settings start the Run; a later edit waits for the next launch.
-   * v3 daemons take launch settings from the Hub registration, while v2 daemons
-   * still require a local installation record and cannot be routed here. */
-  private async launchSettingsAndWorkspace(directory: AuthorityDatabase, input: LaunchRequest, environmentVersion: number) {
+   * launch settings start the Run; a later edit waits for the next launch. */
+  private async launchSettings(input: LaunchRequest, environmentVersion: number,
+    directory: AuthorityDatabase = this.directory) {
+    return directory.transaction({ requestId: input.commandId, operation: "registration.launch.settings",
+      statement: "single_read" }, async tx => {
+      const rows = await tx.query({ name: "registration_launch_settings_v1", text: `SELECT declaration_json,version
+        FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
+      values: [input.key.ownerUserId,input.key.machineId,input.key.harness], maxRows: 1 });
+      if (!rows[0] || Number(rows[0].version) !== environmentVersion) {
+        throw new RegistrationAccessError("registration_environment_changed", 409);
+      }
+      const environment = parseStoredAgentRegistrationEnvironment(rows[0].declaration_json);
+      if (input.modelResource && (environment.modelAliases?.[input.modelResource] ?? input.modelResource) !== input.requirements.model) {
+        throw new RegistrationAccessError("registration_model_unavailable", 409);
+      }
+      return environment.launch;
+    });
+  }
+
+  // v3 daemons take launch settings from the Hub registration. A v2 daemon
+  // still requires a local installation record, so it cannot be routed here.
+  // A daemon in the reconnect grace routes too, and the route says until when
+  // the launch waits for it (`reconnect_wait_until`).
+  private async workspace(input: LaunchRequest, ask: boolean,
+    directory: AuthorityDatabase = this.directory) {
     const required = input.requiredHostCapabilities ?? [];
     // An effort on the runtime default model needs a daemon that carries it there.
     const defaultModelEffort = input.useRuntimeDefaultModel === true && Boolean(input.requirements.effort);
     return directory.transaction({ requestId: input.commandId, operation: "registration.launch.workspace" }, async tx => {
-      const envRows = await tx.query({ name: "registration_launch_settings_v1", text: `SELECT declaration_json,version
-        FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
-      values: [input.key.ownerUserId,input.key.machineId,input.key.harness], maxRows: 1 });
-      if (!envRows[0] || Number(envRows[0].version) !== environmentVersion) {
-        throw new RegistrationAccessError("registration_environment_changed", 409);
-      }
-      const environment = parseStoredAgentRegistrationEnvironment(envRows[0].declaration_json);
-      if (input.modelResource && (environment.modelAliases?.[input.modelResource] ?? input.modelResource) !== input.requirements.model) {
-        throw new RegistrationAccessError("registration_model_unavailable", 409);
-      }
-      const launch = environment.launch;
-      // An `ask` launch needs a daemon that shows permission requests instead of answering them.
-      const ask = launch?.access === "ask";
       const reference = input.workspaceReference;
       // A route that exists but cannot show the required host abilities is a
       // capability refusal, not a missing daemon.
@@ -788,10 +798,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         // standby slot and no checkout stands before its first turn.
         const checkoutRepo = repo && routes[0]!.managed_repo === true ? repo : undefined;
         // The flag marks an unregistered cwd.
-        return { launch, workspace: { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
+        return { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
           canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
           ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
-            syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } } };
+            syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
       }
       const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v7",
         text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
@@ -803,7 +813,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const rows = await workspaceRoutes(required);
       if (!rows[0]) throw await refuse("registration_workspace_or_daemon_unavailable", () => workspaceRoutes([]),
         { ...input.key, workspaceId: reference });
-      return { launch, workspace: rows[0] };
+      return rows[0];
     });
   }
 
@@ -1003,9 +1013,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         : [];
       const hasPriorIntents = commandIds.length ? (await tx.query({ name: "registration_launch_prior_intents_v1",
         text: `SELECT 1 FROM (
-          SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1
+          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
           UNION ALL
-          SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1
+          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)
         ) prior LIMIT 1`,
         values: [actorUserId, channelId, sourceMessageId, commandIds], maxRows: 1 })).length > 0 : false;
       return { source, writesPage, hasPriorIntents };
