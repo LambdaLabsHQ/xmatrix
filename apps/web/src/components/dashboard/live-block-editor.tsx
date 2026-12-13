@@ -707,6 +707,11 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       if (attachedFilesRef.current.some((item) => item.id === refId)) return false;
       if (/^[1-9][0-9]*$/u.test(refId)) {
         const place = Number(refId);
+        // Keep media pasted/uploaded and committed in this editor session on
+        // its live imperative <img>/<video> element instead of tearing it down
+        // via resetBody() -> async React portal handoff mid-edit.
+        const committed = committedAttachmentsByPlaceRef.current.get(place);
+        if (committed && typeof committed.url === "string" && committed.url) return false;
         return Boolean(propsRef.current.existingAttachments?.[place - 1]);
       }
       return Boolean(propsRef.current.existingAttachments?.some((item) => item.id === refId));
@@ -753,7 +758,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
         const resolved = existing ?? committed;
         if (resolved) {
           const kind = detectLiveMediaKind(resolved);
-          const url = existing?.url || (typeof committed?.url === "string" && committed.url ? committed.url : undefined);
+          const committedUrl = typeof committed?.url === "string" && committed.url ? committed.url : undefined;
+          const url = committedUrl || existing?.url;
           const width = existing?.width ?? committed?.width;
           const height = existing?.height ?? committed?.height;
           return {
@@ -829,6 +835,13 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const draftGalleryImages = useMemo<GalleryImage[]>(() => {
     const seen = new Set<string>();
     const items: GalleryImage[] = [];
+    for (const [place, item] of committedAttachmentsByPlaceRef.current) {
+      const placeId = String(place);
+      if (detectLiveMediaKind(item) !== "image" || typeof item.url !== "string" || !item.url || seen.has(placeId)) continue;
+      seen.add(placeId);
+      seen.add(item.id);
+      items.push({ id: placeId, name: item.name || "image", src: item.url });
+    }
     for (const item of attachedFiles) {
       if (detectLiveMediaKind(item) !== "image" || typeof item.url !== "string" || !item.url || seen.has(item.id)) continue;
       seen.add(item.id);
@@ -841,14 +854,23 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     }
     return items;
   }, [attachedFiles, pendingUploads]);
-  const openDraftImage = openDraftImageId
-    ? (draftGalleryImages.find((image) => image.id === openDraftImageId) ?? null)
-    : null;
+  const openDraftImage = useMemo<GalleryImage | null>(() => {
+    if (!openDraftImageId) return null;
+    const direct = draftGalleryImages.find((image) => image.id === openDraftImageId);
+    if (direct) return direct;
+    if (/^[1-9][0-9]*$/u.test(openDraftImageId)) {
+      const committed = committedAttachmentsByPlaceRef.current.get(Number(openDraftImageId));
+      if (committed && detectLiveMediaKind(committed) === "image" && typeof committed.url === "string" && committed.url) {
+        return { id: openDraftImageId, name: committed.name || "image", src: committed.url };
+      }
+    }
+    return null;
+  }, [draftGalleryImages, openDraftImageId]);
   useEffect(() => {
-    if (openDraftImageId && !draftGalleryImages.some((image) => image.id === openDraftImageId)) {
+    if (openDraftImageId && !openDraftImage) {
       setOpenDraftImageId(null);
     }
-  }, [draftGalleryImages, openDraftImageId]);
+  }, [openDraftImage, openDraftImageId]);
 
   useEffect(() => {
     refreshImageViews();

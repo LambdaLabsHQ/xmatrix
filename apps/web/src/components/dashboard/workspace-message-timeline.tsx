@@ -1306,7 +1306,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const skipTailOpening =
     (isExtensionInlinePopover() && initialOpeningAnchor.useTailOpening)
     || leadingSuppressedTail
-    || settledEmptyListKeyRef.current === timelineListKey;
+    || (settledEmptyListKeyRef.current === timelineListKey && Boolean(effectiveTailSlot));
   const opening = rows.length > 0 && !skipTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);

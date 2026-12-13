@@ -384,10 +384,15 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
           this.mediaEl = img;
         }
         this.lastUrl = effectiveUrl;
-      } else if (this.mediaEl instanceof HTMLImageElement && this.mediaEl.alt !== label) {
-        this.mediaEl.alt = label;
-        if (this.openBtn) {
-          this.openBtn.setAttribute("aria-label", `Open ${label}`);
+      } else if (this.mediaEl instanceof HTMLImageElement) {
+        if (this.mediaEl.alt !== label) {
+          this.mediaEl.alt = label;
+          if (this.openBtn) {
+            this.openBtn.setAttribute("aria-label", `Open ${label}`);
+          }
+        }
+        if (this.openBtn && refId && this.openBtn.dataset.lightboxOrigin !== refId) {
+          this.openBtn.dataset.lightboxOrigin = refId;
         }
       } else if (this.mediaEl instanceof HTMLVideoElement) {
         this.mediaEl.controls = !progress;
