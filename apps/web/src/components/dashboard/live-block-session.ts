@@ -60,7 +60,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     hostRef, propsRef, docCacheRef, setLandedDraft, viewRef, setBoundBlockIdState, localLandedAtRef,
     setLocalLandedAt, canPublishDraftRef, picksRef, setPicks, setDraftText, setIsEmptyDoc,
     setCommitError, wrapRef, menuRef, openDraftImageIdRef, uploadingCountRef, completionRef,
-    setMentionQuery, hasMentionTokenRef, decorationInputsRef, latestDecorationInputsRef,
+    setMentionQuery, syncMentionDecorations,
     syncSelectionBarRef, imeGuardRef, mentionOpenRef, sendDraftRef, liveChannelRef,
     committedAttachmentsByPlaceRef, attachedFilesRef, setAttachedFiles, updatePicks,
     resumeAutoCommitRef, reportHumanCursorRef, completionFieldRef, activeCompletionBlockRef,
@@ -437,6 +437,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   };
 
   const syncUiAfterIme = (activeView: EditorView) => {
+    // Browser composition has settled. Presence can repaint even when the
+    // input envelope still needs confirmation before publishing the text.
+    syncMentionDecorations(activeView);
     if (isImeBusy(activeView)) return;
     if (composingDraft) {
       composingDraft = false;
@@ -478,10 +481,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
       scheduleCrdtAttach();
-    }
-    if (propsRef.current.completion?.enabled || hasMentionTokenRef.current) {
-      decorationInputsRef.current = latestDecorationInputsRef.current;
-      activeView.setProps({});
     }
     updateMentionMenu(activeView);
     syncSelectionBarRef.current(activeView);

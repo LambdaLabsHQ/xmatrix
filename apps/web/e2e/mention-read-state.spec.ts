@@ -276,5 +276,9 @@ test.describe("mention read state", () => {
     // Once the words are in, the chip says what is true now.
     await expect(chip).not.toHaveAttribute("data-interrupt", "true");
     await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
+    // A refresh after settling must compare against what the user now sees.
+    socket.send({ type: "instance_records", records: [{ ...busy, revision: { version: 1, sequence: 3 } }] });
+    await expect(chip).toHaveAttribute("data-interrupt", "true");
+    await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
   });
 });

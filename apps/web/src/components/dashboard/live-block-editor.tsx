@@ -2,7 +2,7 @@
 
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
 import { createPortal, flushSync } from "react-dom";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
@@ -40,7 +40,7 @@ import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "./composer-completion";
-import { type ComposerField, type MentionDecorationInputs } from "./composer-editor";
+import { type ComposerField } from "./composer-editor";
 import { isAgentBinding, selectComposerInvocation, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
@@ -357,14 +357,6 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const syncedCollabSelectionsRef = useRef<typeof props.collaborativeSelections>(props.collaborativeSelections);
   const syncedExternalCursorsRef = useRef<typeof props.externalCursors>(props.externalCursors);
   const syncedExternalBodyRef = useRef<string>(props.initialBody);
-  const syncedMentionDecorationsRef = useRef<{
-    mentionReadIndex: unknown;
-    busyInstances: unknown;
-    currentUserIdentityId: string | undefined;
-    referenceRanges: unknown;
-    hasMentionToken: boolean;
-    invocationCandidateSignature: string;
-  } | null>(null);
   const collabCursorRegistry = useMemo(() => new LiveBlockCollaborativeCursorRegistry(), []);
   const focusEditorAtRef = useRef<(caret?: LiveBlockCaretTarget, bodyOverride?: string, baselineBody?: string) => void>(() => {});
   const syncExternalBodyRef = useRef<(nextBody: string) => void>(() => {});
@@ -864,8 +856,6 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const instanceTargetScope = props.completion?.instanceTargetScope ?? "channel";
   const hasMentionToken = /[@＠]/u.test(draftText);
   const timelineMentionIndex = useMentionReadIndex(hasMentionToken && completionEnabled && instanceTargetScope === "channel");
-  const hasMentionTokenRef = useRef(hasMentionToken);
-  hasMentionTokenRef.current = hasMentionToken;
   const fallbackMentionCandidates = props.mentionCandidates;
   const mentionReadIndex = useMemo(() => {
     if (!hasMentionToken) return null;
@@ -917,19 +907,6 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     [picks],
   );
   const currentUserIdentityId = user ? `user:${user.id}` : undefined;
-  const latestDecorationInputsRef = useRef<MentionDecorationInputs>({
-    mentionIndex: mentionReadIndex,
-    busyInstances,
-    currentUserIdentityId,
-    references: referenceRanges,
-  });
-  latestDecorationInputsRef.current = {
-    mentionIndex: mentionReadIndex,
-    busyInstances,
-    currentUserIdentityId,
-    references: referenceRanges,
-  };
-  const decorationInputsRef = useRef<MentionDecorationInputs>(latestDecorationInputsRef.current);
   const activeInvocationBlockId = boundBlockIdState ?? (props.mode === "edit" ? (props.blockId ?? null) : null);
   const invocationScope = useChannelBlockInvocationScope(activeInvocationBlockId, draftText, localLandedAt);
   const invocationScopeRef = useRef<MentionReadMessageScope | null>(invocationScope);
@@ -946,8 +923,24 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     };
   }, [hasMentionToken, draftText, invocationScope, mentionReadIndex]);
   const invocationCandidateSignature = invocationCandidates?.signature ?? "";
-  const invocationCandidateSignatureRef = useRef(invocationCandidateSignature);
-  invocationCandidateSignatureRef.current = invocationCandidateSignature;
+  // React can receive many presence changes while the browser owns the IME
+  // range. Only publish the latest committed inputs to ProseMirror at settle.
+  const mentionDecorations = useMemo(() => ({
+    mentionIndex: mentionReadIndex, busyInstances, currentUserIdentityId, references: referenceRanges,
+    hasMentionToken, invocationCandidateSignature,
+  }),
+  [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken, invocationCandidateSignature]);
+  const latestDecorationInputsRef = useRef(mentionDecorations);
+  const decorationInputsRef = useRef(mentionDecorations);
+  const syncMentionDecorations = useCallback((view: EditorView) => {
+    const prev = decorationInputsRef.current;
+    const next = latestDecorationInputsRef.current;
+    if (prev === next || view.isDestroyed || (imeGuardRef.current?.isBusy(view) ?? view.composing)) return;
+    decorationInputsRef.current = next;
+    if (next.hasMentionToken || prev.hasMentionToken || next.references?.length || prev.references?.length) {
+      view.setProps({});
+    }
+  }, []);
   const updateCompletionDraft = (text: string, allowSlash: boolean) => {
     setCompletionDraft((prev) => (prev.text === text && prev.allowSlash === allowSlash ? prev : { text, allowSlash }));
   };
@@ -1028,8 +1021,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     menuRef, viewRef, editorView, setEditorView, setEditorFocused, editorActive, syncedProgramsRef,
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef,
     syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
-    syncedMentionDecorationsRef, mentionReadIndex, busyInstances, currentUserIdentityId,
-    referenceRanges, hasMentionToken, invocationCandidateSignature, collabCursorRegistry,
+    mentionDecorations, syncMentionDecorations, collabCursorRegistry,
     focusEditorAtRef, syncExternalBodyRef, lastAppliedFocusSeedRef, commentPortals,
     commentDecorationsRef, notifyCommentDocChangedRef, selectionBar, setSelectionBar,
     tableToolbarPos, setTableToolbarPos, linkDraft, setLinkDraft, syncSelectionBarRef, imeGuardRef,
@@ -1048,8 +1040,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     syncCaretRectRef, caretPopoverPos, fallbackMentionPopoverPos, mentionOpenRef, mentionQueryRef,
     mentionIndexRef, attachedFilesRef, knownUploadedImagesRef, committedAttachmentsByPlaceRef,
     imageResolverRef, applyExternalDraftRef, resumeAutoCommitRef, completionEnabled, liveChannelRef,
-    draftGalleryImages, hasMentionTokenRef, latestDecorationInputsRef, decorationInputsRef,
-    invocationScope, invocationCandidates, invocationScopeRef, invocationCandidateSignatureRef, updateCompletionDraft,
+    draftGalleryImages, latestDecorationInputsRef, decorationInputsRef,
+    invocationScope, invocationCandidates, invocationScopeRef, updateCompletionDraft,
     completionRef, filteredMentions, filteredMentionsRef, anyCompletionPopoverOpenRef,
     applyMentionRef,
   };
@@ -1105,9 +1097,8 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
   const bindings = useLiveBlockBindings(props);
   const {
     attachmentPortals, collabCursorRegistry, invocationPortals, mentionFacePortals, editorView,
-    viewRef, setEditorView, syncedProgramsRef, imeGuardRef, hasMentionToken, referenceRanges,
-    syncedMentionDecorationsRef, mentionReadIndex, busyInstances, currentUserIdentityId,
-    invocationCandidateSignature, decorationInputsRef, latestDecorationInputsRef, referenceTargets,
+    viewRef, setEditorView, syncedProgramsRef, mentionDecorations, syncMentionDecorations,
+    latestDecorationInputsRef, referenceTargets,
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef, syncedCollabSelectionsRef,
     propsRef, syncedExternalCursorsRef, syncedExternalBodyRef, syncExternalBodyRef,
     lastAppliedFocusSeedRef, focusEditorAtRef, completion, resumeAutoCommitRef, setMentionIndex,
@@ -1141,38 +1132,9 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
   }, [props.programs, syncedProgramsRef, viewRef]);
 
   useLayoutEffect(() => {
-    const view = viewRef.current;
-    if (
-      !view
-      || view.isDestroyed
-      || (imeGuardRef.current?.isBusy(view) ?? view.composing)
-      || (!hasMentionToken && !referenceRanges?.length)
-    ) {
-      return;
-    }
-    const prev = syncedMentionDecorationsRef.current;
-    if (
-      prev
-      && prev.mentionReadIndex === mentionReadIndex
-      && prev.busyInstances === busyInstances
-      && prev.currentUserIdentityId === currentUserIdentityId
-      && prev.referenceRanges === referenceRanges
-      && prev.hasMentionToken === hasMentionToken
-      && prev.invocationCandidateSignature === invocationCandidateSignature
-    ) {
-      return;
-    }
-    syncedMentionDecorationsRef.current = {
-      mentionReadIndex,
-      busyInstances,
-      currentUserIdentityId,
-      referenceRanges,
-      hasMentionToken,
-      invocationCandidateSignature,
-    };
-    decorationInputsRef.current = latestDecorationInputsRef.current;
-    view.setProps({});
-  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken, invocationCandidateSignature, imeGuardRef, syncedMentionDecorationsRef, decorationInputsRef, latestDecorationInputsRef, viewRef]);
+    latestDecorationInputsRef.current = mentionDecorations;
+    if (viewRef.current) syncMentionDecorations(viewRef.current);
+  }, [mentionDecorations, latestDecorationInputsRef, syncMentionDecorations, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;

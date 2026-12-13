@@ -2,7 +2,7 @@
 
 ## Unreleased: show Human mention receipts in live Flow blocks
 
-Sent mentions use the same live read receipt for Humans and Agents. The editor only subscribes to the mention directory for text that can show a mention. Escaped and entity-encoded examples keep their literal meaning when the editor decodes Markdown. Web only. Recovery is a CI-validated beta reverting this change.
+Sent mentions use the same live read receipt for Humans and Agents. The editor only subscribes to the mention directory for text that can show a mention. Escaped and entity-encoded examples keep their literal meaning when the editor decodes Markdown. During IME composition the interrupt indicator stays still and reflects the latest Agent status when composition ends. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: keep cursor widgets non-editable from creation
 
