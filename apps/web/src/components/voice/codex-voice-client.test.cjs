@@ -334,7 +334,8 @@ test("handoffs stay silent and a long Chinese result triggers one spoken turn, e
     assert.deepEqual(frames.map((f) => f.channel), Array(3).fill("commentary"));
     frames.length = 0;
     const text = "我来检查一下语音连读，测试时请保持自然语速。".repeat(14);
-    await session.speakProactively(text);
+    const dispatchedAt = await session.speakProactively(text);
+    assert.equal(typeof dispatchedAt, "number");
     assert.equal(frames.filter((f) => f.channel === "speakable").length, 1);
     assert.equal(frames.at(-1).channel, "speakable");
     assert.equal(frames.slice(0, -1).map((f) => f.content[0].text).join(""), text);
@@ -343,7 +344,7 @@ test("handoffs stay silent and a long Chinese result triggers one spoken turn, e
     const task = new AbortController();
     const pending = session.speakProactively("旧结果", task.signal);
     task.abort();
-    await pending;
+    assert.equal(await pending, null);
     assert.deepEqual(frames, []);
   } finally {
     await session.stop({ notifyRemote: false });

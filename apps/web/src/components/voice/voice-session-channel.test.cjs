@@ -161,6 +161,7 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   assert.match(openTaskBody, /Page "Voice Companion RFC" \(page:p-1\)/u);
   assert.match(openTaskBody, /dedicated new final block/u);
   assert.match(openTaskBody, /\[\[end_call\]\]/u);
+  assert.match(openTaskBody, /without narrating hanging up/u);
 
   const restrictedTaskBody = formatVoiceChannelTaskBody({
     summon: null,
