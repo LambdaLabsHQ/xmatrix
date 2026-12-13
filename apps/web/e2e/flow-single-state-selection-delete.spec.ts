@@ -1,3 +1,4 @@
+import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { dragSelectSnippet } from "./drag-select-snippet";
 import { test, expect, type Page } from "./fixtures";
 import { fixtureRequestBodies, fixtureRequests } from "./in-page-api-fixtures";
@@ -35,6 +36,7 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
   });
 
   if (options?.pageBody) {
+    await stubSectionEdit(page, sectionEdit(PAGE_ID, "notes", "Live Note"));
     const pageRecord = {
       pageId: PAGE_ID,
       spaceId: E2E_SPACE.id,

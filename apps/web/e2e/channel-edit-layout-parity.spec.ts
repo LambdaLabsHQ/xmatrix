@@ -1,3 +1,4 @@
+import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { expect, test, type Page } from "./fixtures";
 import {
   E2E_CHANNEL,
@@ -474,8 +475,9 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       },
     ];
 
-    await openParityChannel(page, history, () =>
-      stubSpacePageFixture(
+    await openParityChannel(page, history, async () => {
+      await stubSectionEdit(page, sectionEdit(memPageId, "架构", "Flow 架构记忆"));
+      await stubSpacePageFixture(
         page,
         memPageId,
         "Flow 架构记忆",
@@ -489,8 +491,8 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
           "- 段落内嵌卡片跨态保活",
           "- 长代码块默认 26 行折叠跨态一致",
         ].join("\n"),
-      ),
-    );
+      );
+    });
 
     const row = page.locator('[id="message:p-complex-flow"]');
     await expect(row).toBeVisible();

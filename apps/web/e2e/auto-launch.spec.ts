@@ -206,41 +206,39 @@ test.describe("mobile launch syntax", () => {
 });
 
 
-test("new syntax completes from registrations without legacy Profiles or live instances", async ({ page }) => {
-  // Override only this catalog. Reinstalling the entire workspace on a live
-  // page temporarily lets the broad Space rule answer a pending page-tree read.
-  await fixtureRule(page, { id: "launch-targets", pattern: "**/api/xmatrix/spaces/*/launch-targets**",
-    responder: { kind: "launchTargets", repos: [{ value: "owner/registered-repo" }], workspaces: [
-      { canonicalCwd: "/work/registered", ownerUserId: "e2e-user", machineId: "registered-machine", hostName: "registered-host" }] } });
-  const registration = {
-    key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "registered-machine", harness: "codex" },
-    displayName: "Codex", ownerName: "Owner", machineName: "Registered Mac", version: 1,
-    state: "enabled", routingReady: true, models: ["registered-model"],
-    modelCatalog: [{ model: "registered-model", description: "", efforts: [{ value: "high", description: "" }] }],
-    canManageOwnerGrant: false, canConfigureSpace: false, canRemoveFromSpace: false,
-  };
-  await fixtureJson(page, "registration-catalog", "**/api/xmatrix/spaces/*/agent-registrations", {
-    registrations: [registration], capabilities: [{ harness: "codex", models: registration.models, locations: [registration] }],
-  });
-  await page.reload();
-  const input = page.locator('[data-live-block-editor="insert"]').first();
-  // Start directly at a field; no preceding @ completion should be needed to load the catalogs.
-  for (const [fragment, suggestion, result] of [
-    ["repo:registered", "repo:owner/registered-repo", "repo:owner/registered-repo"],
-    ["machine:registered", "machine:Registered Mac", 'machine:"Registered Mac"'],
-    ["harness:cod", "@codex", "@codex"],
-    ["model:registered", "model:registered-model", "model:registered-model"],
-    ["effort:hi", "effort:high", "effort:high"],
-    ["pwd:/work", "pwd:/work/registered", 'pwd:/work/registered machine:"Registered Mac"'],
-  ]) {
+for (const [fragment, suggestion, result] of [
+  ["repo:registered", "repo:owner/registered-repo", "repo:owner/registered-repo"],
+  ["machine:registered", "machine:Registered Mac", 'machine:"Registered Mac"'],
+  ["harness:cod", "@codex", "@codex"],
+  ["model:registered", "model:registered-model", "model:registered-model"],
+  ["effort:hi", "effort:high", "effort:high"],
+  ["pwd:/work", "pwd:/work/registered", 'pwd:/work/registered machine:"Registered Mac"'],
+]) {
+  test(`new syntax completes ${fragment} from registrations without legacy Profiles or live instances`, async ({ page }) => {
+    // Override only this catalog. Reinstalling the entire workspace on a live
+    // page temporarily lets the broad Space rule answer a pending page-tree read.
+    await fixtureRule(page, { id: "launch-targets", pattern: "**/api/xmatrix/spaces/*/launch-targets**",
+      responder: { kind: "launchTargets", repos: [{ value: "owner/registered-repo" }], workspaces: [
+        { canonicalCwd: "/work/registered", ownerUserId: "e2e-user", machineId: "registered-machine", hostName: "registered-host" }] } });
+    const registration = {
+      key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "registered-machine", harness: "codex" },
+      displayName: "Codex", ownerName: "Owner", machineName: "Registered Mac", version: 1,
+      state: "enabled", routingReady: true, models: ["registered-model"],
+      modelCatalog: [{ model: "registered-model", description: "", efforts: [{ value: "high", description: "" }] }],
+      canManageOwnerGrant: false, canConfigureSpace: false, canRemoveFromSpace: false,
+    };
+    await fixtureJson(page, "registration-catalog", "**/api/xmatrix/spaces/*/agent-registrations", {
+      registrations: [registration], capabilities: [{ harness: "codex", models: registration.models, locations: [registration] }],
+    });
+    await page.reload();
+    const input = page.locator('[data-live-block-editor="insert"]').first();
+    // Start directly at a field; no preceding @ completion should be needed to load the catalogs.
     await input.fill("Before @auto " + fragment);
     await page.getByRole("option").filter({ hasText: suggestion }).click();
     await expectDraft(input, "Before " + (result.startsWith("@") ? result : "@auto " + result) + " ");
-    await input.press("Escape");
-  }
-  await expect(page.getByLabel("Task launch conditions")).toHaveCount(0);
-});
-
+    await expect(page.getByLabel("Task launch conditions")).toHaveCount(0);
+  });
+}
 
 test("with no declared models, model: completes from the runtime's own catalog where its daemon applies one", async ({ page }) => {
   const registration = {

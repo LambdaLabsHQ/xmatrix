@@ -9,6 +9,7 @@ import {
   classifyDesktopUpdaterVersion,
   desktopUpdaterNeedsManualReinstall,
   desktopUpdaterNeedsQuietProbe,
+  usesDesktopUpdater,
   openDesktopDirectInstaller,
   safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
@@ -28,10 +29,10 @@ export function UpgradeRequiredScreen() {
   const bridge = getDesktopBridge();
   const desktopVersion = bridge?.version || updateStatus?.currentVersion || compatibility.data?.identity.version;
   const needsManualReinstall = Boolean(
-    bridge && desktopUpdaterNeedsManualReinstall({ version: desktopVersion, status: updateStatus }),
+    usesDesktopUpdater(bridge?.platform) && desktopUpdaterNeedsManualReinstall({ version: desktopVersion, status: updateStatus }),
   );
   const waitingForAmbiguousProbe = Boolean(
-    bridge &&
+    usesDesktopUpdater(bridge?.platform) &&
       classifyDesktopUpdaterVersion(desktopVersion) === "ambiguous" &&
       !needsManualReinstall &&
       !ambiguousProbeSettled,
@@ -45,7 +46,7 @@ export function UpgradeRequiredScreen() {
 
   useEffect(() => {
     const desktopBridge = getDesktopBridge();
-    if (!desktopBridge) return;
+    if (!desktopBridge || !usesDesktopUpdater(desktopBridge.platform)) return;
     let cancelled = false;
     void desktopBridge.getUpdateStatus?.().then((status) => {
       if (cancelled) return;
@@ -77,7 +78,7 @@ export function UpgradeRequiredScreen() {
   const update = useMutation({
     mutationFn: async () => {
       const desktopBridge = getDesktopBridge();
-      if (!desktopBridge) {
+      if (!desktopBridge || !usesDesktopUpdater(desktopBridge.platform)) {
         window.location.assign("/download");
         return;
       }

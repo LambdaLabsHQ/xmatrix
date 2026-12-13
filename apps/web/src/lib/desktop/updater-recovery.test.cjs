@@ -6,10 +6,16 @@ const {
   classifyDesktopUpdaterVersion,
   desktopUpdaterNeedsManualReinstall,
   desktopUpdaterNeedsQuietProbe,
+  usesDesktopUpdater,
   isBrokenDesktopUpdaterError,
   resolveDesktopDirectInstallerUrl,
   safeCheckDesktopUpdates,
 } = require("./updater-recovery.ts");
+
+test("the Electron recovery wall only applies to desktop installer platforms", () => {
+  for (const platform of ["darwin", "win32", "macOS", "windows"]) assert.equal(usesDesktopUpdater(platform), true);
+  for (const platform of ["ios", "android", undefined]) assert.equal(usesDesktopUpdater(platform), false);
+});
 
 test("isBrokenDesktopUpdaterError matches the #2652 CJS/ESM updater error without catching network errors", () => {
   assert.equal(

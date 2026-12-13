@@ -1,3 +1,4 @@
+import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { test, expect, type Page } from "./fixtures";
 import { fixtureRule, fixtureRequests, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 import {
@@ -154,13 +155,14 @@ async function setupBundledChannel(
       { ...E2E_CHANNEL, messageCount: opts.totalCount, lastMessageSequence: opts.totalCount, updatedAt: E2E_NOW },
     ],
   });
+  if (opts.includeMemoryDoc) await stubSectionEdit(page, sectionEdit(pageId, section, record.title));
   const openPayload = {
     history: { messages: opts.items, hasMore: opts.hasMore, contentAuthority: { protocolVersion: 1, contentRevision: 1 } },
     openBundle: {
       channelId: E2E_CHANNEL.id,
       spaceId: E2E_SPACE.id,
       evaluationTraces: [],
-      memoryCursorTrail: [],
+      memoryCursorTrail: opts.includeMemoryDoc ? [sectionEdit(pageId, section, record.title)] : [],
       linkedPages: [],
       pageSummaries: {
         ...(opts.includeMemoryDoc ? { [pageId]: { pageId, title: record.title, headRevision: 1, sections: { [section]: "Section" } } } : {}),
@@ -281,6 +283,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
               { ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: E2E_NOW },
             ],
           });
+          await stubSectionEdit(page, sectionEdit(pageId, section, record.title));
           await fixtureJson(page, "reading-history", "**/api/xmatrix/channels/channel-general/history**", {
             messages,
             hasMore: false,
