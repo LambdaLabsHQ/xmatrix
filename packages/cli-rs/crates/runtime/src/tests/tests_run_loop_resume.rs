@@ -4,6 +4,7 @@
 struct SwitchAcceptingRuntime {
     model: Option<String>,
     switches: Vec<String>,
+    reject_effort: bool,
 }
 
 impl crate::ChannelControlledRuntime for SwitchAcceptingRuntime {
@@ -14,6 +15,9 @@ impl crate::ChannelControlledRuntime for SwitchAcceptingRuntime {
     }
 
     async fn request_effort_switch(&mut self, requested: &str) -> Result<String, String> {
+        if self.reject_effort {
+            return Err("unsupported effort".to_string());
+        }
         Ok(requested.to_string())
     }
 
@@ -490,7 +494,7 @@ async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_an
     events.turn_ended("channel", true);
     let mut runtime = SwitchAcceptingRuntime {
         model: Some("model-a".into()),
-        switches: Vec::new(),
+        ..Default::default()
     };
     let next = events.next_input(&mut runtime).await;
     assert_eq!(runtime.model.as_deref(), Some("model-b"), "queued model must apply at interrupt boundary");
@@ -722,32 +726,6 @@ async fn queued_self_reconfigure_continuation_resumes_once_when_applied_and_drop
     assert!(events.next_input(&mut runtime).await.is_none());
 
     // 2. Failed switch: effort switch fails at turn boundary -> continuation frame MUST be dropped.
-    struct EffortFailingRuntime;
-    impl crate::ChannelControlledRuntime for EffortFailingRuntime {
-        async fn request_model_switch(&mut self, requested: &str) -> Result<String, String> {
-            Ok(requested.to_string())
-        }
-        async fn request_effort_switch(&mut self, _requested: &str) -> Result<String, String> {
-            Err("unsupported effort".to_string())
-        }
-        fn switch_presence(&self) -> crate::PresencePatch {
-            crate::PresencePatch::usage(None)
-        }
-        async fn parameter_control(
-            &mut self,
-            _command: crate::harness_parameters::ParameterCommand,
-            _message: &crate::InboundChannelMessage,
-            _agent: &SerializedAgent,
-        ) -> Result<String, String> {
-            Err("unused".to_string())
-        }
-        fn parameter_presence(&self) -> crate::PresencePatch {
-            crate::PresencePatch::usage(None)
-        }
-        fn parameter_catalog(&self) -> Vec<crate::protocol::HarnessParameter> {
-            Vec::new()
-        }
-    }
     let (tx_fail, rx_fail) = tokio::sync::mpsc::unbounded_channel();
     let mut fail_events =
         crate::RunLoopEvents::with_termination(rx_fail, &relay, Some("channel"), &agent, false);
@@ -768,7 +746,11 @@ async fn queued_self_reconfigure_continuation_resumes_once_when_applied_and_drop
     ));
     fail_events.turn_ended("channel", false);
     drop(tx_fail);
-    assert!(fail_events.next_input(&mut EffortFailingRuntime).await.is_none());
+    let mut failing_runtime = SwitchAcceptingRuntime {
+        reject_effort: true,
+        ..Default::default()
+    };
+    assert!(fail_events.next_input(&mut failing_runtime).await.is_none());
 
     // 3. Newer user message sitting behind the continuation frame supersedes it (no duplicate turn).
     let (tx_sup, rx_sup) = tokio::sync::mpsc::unbounded_channel();
