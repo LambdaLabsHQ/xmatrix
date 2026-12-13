@@ -84,7 +84,7 @@ import { extractTransferFiles } from "./composer-attachment-drop";
 import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
-import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
+import { RealtimeChannelsContext, RealtimeEventsContext, sameComposerChannelMetadata } from "./realtime-channels";
 import { ChannelBlockStreamContext, InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
@@ -600,12 +600,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ]
   );
   const spaceChannelCount = useMemo(() => {
-    if (!currentSpaceId) return channels.length;
-    if (startupRootPage.size > 0) return startupRootPage.size;
-    let count = 0;
-    for (const channel of channels) if (channel.spaceId === currentSpaceId) count += 1;
-    return count;
-  }, [channels, currentSpaceId, startupRootPage.size]);
+    if (!currentSpaceId) return channels.length > 0 ? 1 : 0;
+    if (startupRootPage.hasRows) return 1;
+    for (const channel of channels) if (channel.spaceId === currentSpaceId) return 1;
+    return 0;
+  }, [channels, currentSpaceId, startupRootPage.hasRows]);
   // Once an agent is bound the shell would fall back to "No conversations yet",
   // which can only point at New conversation. Sending the first task is what
   // creates the first one.
@@ -2290,19 +2289,31 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     return list;
   }, [selectedChannelIdForMentions, selectedChannelPresence, currentSpace?.members]);
+  const composerChannelRef = useRef<typeof selectedChannel>(null);
+  const composerSelectedChannel = (() => {
+    if (!selectedChannel) {
+      composerChannelRef.current = null;
+      return null;
+    }
+    if (sameComposerChannelMetadata(composerChannelRef.current, selectedChannel)) {
+      return composerChannelRef.current;
+    }
+    composerChannelRef.current = selectedChannel;
+    return selectedChannel;
+  })();
   const liveBlockCompletionContext = useMemo<LiveBlockCompletionContext>(
     () => ({
-      channel: isMainDraftChannel ? null : selectedChannel,
+      channel: isMainDraftChannel ? null : composerSelectedChannel,
       space: currentSpace,
       token: token ?? null,
       workspaces: projects,
       localContext: localMentionContext,
-      enabled: isMainDraftChannel ? Boolean(currentSpace) : Boolean(selectedChannel && canUseSelectedChannel),
+      enabled: isMainDraftChannel ? Boolean(currentSpace) : Boolean(composerSelectedChannel && canUseSelectedChannel),
       instanceTargetScope: isMainDraftChannel ? "none" : "channel",
       onOpenAppsForSpace: openComposerApps,
       onEditHarnessProfile: openHarnessProfile,
     }),
-    [isMainDraftChannel, selectedChannel, currentSpace, token, projects, localMentionContext, canUseSelectedChannel, openComposerApps, openHarnessProfile],
+    [isMainDraftChannel, composerSelectedChannel, currentSpace, token, projects, localMentionContext, canUseSelectedChannel, openComposerApps, openHarnessProfile],
   );
   const documentComposeActionsContext = useMemo<DocumentComposeActionsContextValue>(
     () => ({
