@@ -4106,11 +4106,15 @@ impl AcpTrustedRules {
         }
     }
 
-    /// Only Antigravity's `session/load` has been verified to accept `_meta`
-    /// without rejecting or stacking rules; Grok keeps `_meta.rules` on
-    /// `session/new` (including fallback after a failed `session/load`).
+    /// Neither Grok nor Antigravity should re-send `_meta` on `session/load`:
+    /// `agy acp` persists `_meta.antigravity.systemPrompt.append` from
+    /// `session/new` and stacks a duplicate copy if `session/load` sends it
+    /// again. Fallback `session/new` after a failed `session/load` still
+    /// attaches `_meta` via `acp_session_new_params`.
     fn supports_session_load_meta(self) -> bool {
-        matches!(self, Self::AntigravitySystemPrompt)
+        match self {
+            Self::MetaRules | Self::AntigravitySystemPrompt => false,
+        }
     }
 }
 

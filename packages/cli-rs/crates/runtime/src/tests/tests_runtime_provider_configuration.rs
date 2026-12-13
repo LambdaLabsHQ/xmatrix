@@ -654,7 +654,9 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(native_rules.contains("registered instructions"));
     assert!(params.get("prompt").is_none());
     assert!(params.get("message").is_none());
-    // Antigravity CLI appends them to its own system prompt on both new and load.
+    // Antigravity CLI persists systemPrompt.append from session/new and stacks
+    // a duplicate copy if session/load sends it again; fallback session/new
+    // still attaches _meta.
     let antigravity = acp_session_new_params(
         "/workspace",
         Some(&antigravity_rules),
@@ -671,7 +673,10 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         Some(AcpTrustedRules::AntigravitySystemPrompt),
     );
     assert_eq!(antigravity_load["sessionId"], "sess-1");
-    assert_eq!(antigravity_load["_meta"], antigravity["_meta"]);
+    assert!(
+        antigravity_load.get("_meta").is_none(),
+        "Antigravity session/load must omit _meta so persisted systemPrompt.append is not stacked; fallback session/new still attaches it"
+    );
     let grok_load = acp_session_load_params(
         "sess-1",
         "/workspace",

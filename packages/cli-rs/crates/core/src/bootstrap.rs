@@ -474,8 +474,8 @@ mod tests {
             "⟦status⟧",
             "⟦/status⟧",
             "reply:<id>",
-            "patch:<#seq|id>",
-            "edit:<#seq|id>",
+            "patch:<#seq|id",
+            "edit:<#seq|id",
             "under:<#seq|id>",
             "after:<#seq|id>",
             "append",
@@ -487,17 +487,17 @@ mod tests {
             "⟦doc delete:<#seq|id>",
             "⟦doc move:<#seq|id>",
             "⟦doc react:<#seq|id>",
-            "⟦doc request reply:<ref>⟧",
+            "⟦doc request ",
             "⟦doc card secret-add:<alias>",
             "⟦doc channel subscribe url:<URL>",
-            "⟦doc page link:<pageId>",
-            "⟦doc goal set⟧",
-            "⟦doc ask @person⟧",
-            "⟦doc confirm @person⟧",
-            "⟦doc choose @person option:\"Label :: Desc\"⟧",
-            "⟦doc choose-many @person header:\"...\" other⟧",
+            "⟦doc page ",
+            "⟦doc goal ",
+            "⟦doc ask|",
+            "confirm|",
+            "choose|",
+            "choose-many",
             "cursor-only",
-            "xmatrix channel subscribe channel-1",
+            "xmatrix channel subscribe <channelId>",
             "skip context-only messages and others' progress",
         ] {
             assert!(
@@ -507,6 +507,15 @@ mod tests {
                 "{kept}"
             );
         }
+        assert!(
+            !taught.contains("channel-1"),
+            "default marked channel contract must stay channel-id-free for cross-channel prompt caching"
+        );
+        assert!(
+            taught.len() < 3_500,
+            "slimmed marked channel contract should stay compact (<3.5KB), got {} bytes",
+            taught.len()
+        );
         for prescriptive in [
             "living progress block",
             "durable substance",
