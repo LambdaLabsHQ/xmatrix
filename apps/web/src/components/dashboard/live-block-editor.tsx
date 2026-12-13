@@ -1074,6 +1074,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         initialBody={props.initialBody}
         ariaLabel={props.ariaLabel}
         className={cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME)}
+        collaborativeCursor={props.collaborativeCursor}
         onCommit={props.onCommit}
         onOpenInternalAppLink={props.onOpenInternalAppLink}
         onPromote={(caret) => {

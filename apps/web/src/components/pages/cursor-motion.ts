@@ -93,17 +93,26 @@ interface CursorAnchor {
 interface CursorMotionTracker {
   read(actorKey: string): CursorAnchor | undefined;
   write(actorKey: string, anchor: CursorAnchor): void;
+  getScrollContainer(): HTMLElement | null;
+  setScrollContainer(el: HTMLElement | null): void;
   clear(): void;
 }
 
 function createCursorMotionTracker(): CursorMotionTracker {
   const anchors = new Map<string, CursorAnchor>();
+  let scrollContainer: HTMLElement | null = null;
   return {
     read(actorKey: string) {
       return anchors.get(actorKey);
     },
     write(actorKey: string, anchor: CursorAnchor) {
       anchors.set(actorKey, anchor);
+    },
+    getScrollContainer() {
+      return scrollContainer;
+    },
+    setScrollContainer(el: HTMLElement | null) {
+      scrollContainer = el;
     },
     clear() {
       anchors.clear();
@@ -116,22 +125,33 @@ const CursorMotionContext = createContext<CursorMotionTracker | null>(null);
 /**
  * Channel-scoped FLIP coordinate registry for `PageCollaborativeCursor`.
  * Discards stored cursor positions automatically when switching channels or unmounting.
+ * When `scrollContainer` is supplied, `useCursorGlide` reads it in O(1) without
+ * walking ancestors via `getComputedStyle(node).overflowY` (avoiding forced style recalc).
  */
 export function CursorMotionScopeProvider({
   scopeKey,
+  scrollContainer = null,
   children,
 }: {
   readonly scopeKey: string | null | undefined;
+  readonly scrollContainer?: HTMLElement | null;
   readonly children: ReactNode;
 }) {
   const tracker = useMemo(() => {
     void scopeKey;
     return createCursorMotionTracker();
   }, [scopeKey]);
+  tracker.setScrollContainer(scrollContainer);
   return createElement(CursorMotionContext.Provider, { value: tracker }, children);
 }
 
-function findVerticalScrollContainer(el: HTMLElement): HTMLElement | null {
+/**
+ * Resolves the nearest vertical scroll container without invoking `getComputedStyle`
+ * when inside a known timeline/virtuoso scroll root.
+ */
+export function findVerticalScrollContainer(el: HTMLElement): HTMLElement | null {
+  const knownHost = el.closest<HTMLElement>(".app-message-timeline, [data-virtuoso-scroller]");
+  if (knownHost && knownHost !== el) return knownHost;
   let node = el.parentElement;
   while (node && node !== document.body && node !== document.documentElement) {
     const overflowY = getComputedStyle(node).overflowY;
@@ -202,9 +222,12 @@ export function useCursorGlide(
     if (!el || !actorKey || !tracker) return;
 
     const now = Date.now();
-    const scrollEl = scrollElRef.current?.isConnected
-      ? scrollElRef.current
-      : (scrollElRef.current = findVerticalScrollContainer(el));
+    const providedScrollEl = tracker.getScrollContainer();
+    const scrollEl = providedScrollEl?.isConnected
+      ? providedScrollEl
+      : scrollElRef.current?.isConnected
+        ? scrollElRef.current
+        : (scrollElRef.current = findVerticalScrollContainer(el));
 
     const detachScrollListener = () => {
       scrollCleanupRef.current?.();
@@ -224,66 +247,101 @@ export function useCursorGlide(
       activeAnimRef.current = null;
     }
 
-    const current = measureCursorAnchor(el, scrollEl, now, blockId, textOffset);
-    if (!current) return;
-    lastAnchorRef.current = current;
-    tracker.write(actorKey, current);
-
     // A time or status change can resize a neighboring flag. Follow that
     // layout immediately and glide only when the caret's text position moves.
     const skipSameBlockGlide = blockId !== undefined && origin?.blockId === blockId
       && (streaming || origin.textOffset === textOffset);
-    if (!skipSameBlockGlide && origin && origin.scrollEl === current.scrollEl && typeof el.animate === "function") {
-      const plan = computeCursorGlide({
-        dx: origin.docX - current.docX,
-        dy: origin.docY - current.docY,
-        ageMs: now - origin.at,
-        reducedMotion: prefersReducedMotion(),
-      });
-      if (plan) {
-        const fromFrame: Keyframe = {
-          transform: `translate3d(${plan.dx}px, ${plan.dy}px, 0)`,
-          ...(plan.fromOpacity < 1 ? { opacity: plan.fromOpacity } : {}),
-        };
-        const toFrame: Keyframe = {
-          transform: "translate3d(0, 0, 0)",
-          ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}),
-        };
-        const anim = el.animate([fromFrame, toFrame], {
-          duration: plan.durationMs,
-          easing: plan.easing,
-          fill: "none",
+    const needsImmediateFlip = Boolean(
+      !skipSameBlockGlide
+      && origin
+      && origin.scrollEl === scrollEl
+      && now - origin.at >= 0
+      && now - origin.at <= CURSOR_GLIDE_MAX_AGE_MS
+      && typeof el.animate === "function"
+      && !prefersReducedMotion(),
+    );
+
+    let cancelDeferredMeasure: (() => void) | null = null;
+    if (!needsImmediateFlip) {
+      // No FLIP glide is needed before paint (initial mount, channel switch,
+      // same-block update, stale origin > 2s, or reduced-motion). Defer the
+      // baseline anchor read past paint so Blink's natural layout pass handles
+      // it with zero forced synchronous RecalcStyle/Layout.
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      const rafId = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(() => {
+            timerId = setTimeout(() => {
+              timerId = null;
+              if (!el.isConnected) return;
+              const measured = measureCursorAnchor(el, scrollEl, Date.now(), blockId, textOffset);
+              if (!measured) return;
+              lastAnchorRef.current = measured;
+              tracker.write(actorKey, measured);
+            }, 0);
+          })
+        : 0;
+      cancelDeferredMeasure = () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        if (timerId !== null) clearTimeout(timerId);
+      };
+    } else {
+      const current = measureCursorAnchor(el, scrollEl, now, blockId, textOffset);
+      if (current) {
+        lastAnchorRef.current = current;
+        tracker.write(actorKey, current);
+
+        const plan = computeCursorGlide({
+          dx: origin!.docX - current.docX,
+          dy: origin!.docY - current.docY,
+          ageMs: now - origin!.at,
+          reducedMotion: false,
         });
-        activeAnimRef.current = anim;
+        if (plan) {
+          const fromFrame: Keyframe = {
+            transform: `translate3d(${plan.dx}px, ${plan.dy}px, 0)`,
+            ...(plan.fromOpacity < 1 ? { opacity: plan.fromOpacity } : {}),
+          };
+          const toFrame: Keyframe = {
+            transform: "translate3d(0, 0, 0)",
+            ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}),
+          };
+          const anim = el.animate([fromFrame, toFrame], {
+            duration: plan.durationMs,
+            easing: plan.easing,
+            fill: "none",
+          });
+          activeAnimRef.current = anim;
 
-        const scrollTarget: EventTarget = scrollEl ?? window;
-        const handleScroll = () => {
-          if (activeAnimRef.current === anim) {
-            anim.cancel();
-            activeAnimRef.current = null;
-          }
-          detachScrollListener();
-          const refreshed = measureCursorAnchor(el, scrollEl, Date.now(), blockId, textOffset);
-          if (refreshed) {
-            lastAnchorRef.current = refreshed;
-            tracker.write(actorKey, refreshed);
-          }
-        };
-        scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
-        scrollCleanupRef.current = () => {
-          scrollTarget.removeEventListener("scroll", handleScroll);
-        };
+          const scrollTarget: EventTarget = scrollEl ?? window;
+          const handleScroll = () => {
+            if (activeAnimRef.current === anim) {
+              anim.cancel();
+              activeAnimRef.current = null;
+            }
+            detachScrollListener();
+            const refreshed = measureCursorAnchor(el, scrollEl, Date.now(), blockId, textOffset);
+            if (refreshed) {
+              lastAnchorRef.current = refreshed;
+              tracker.write(actorKey, refreshed);
+            }
+          };
+          scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
+          scrollCleanupRef.current = () => {
+            scrollTarget.removeEventListener("scroll", handleScroll);
+          };
 
-        const finishCleanup = () => {
-          if (activeAnimRef.current === anim) activeAnimRef.current = null;
-          detachScrollListener();
-        };
-        anim.addEventListener("finish", finishCleanup, { once: true });
-        anim.addEventListener("cancel", finishCleanup, { once: true });
+          const finishCleanup = () => {
+            if (activeAnimRef.current === anim) activeAnimRef.current = null;
+            detachScrollListener();
+          };
+          anim.addEventListener("finish", finishCleanup, { once: true });
+          anim.addEventListener("cancel", finishCleanup, { once: true });
+        }
       }
     }
 
     return () => {
+      cancelDeferredMeasure?.();
       detachScrollListener();
       const committed = lastAnchorRef.current;
       if (committed && tracker.read(actorKey) === committed) {

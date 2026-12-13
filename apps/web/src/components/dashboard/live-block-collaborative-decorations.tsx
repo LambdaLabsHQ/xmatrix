@@ -108,6 +108,29 @@ function activeYjsOverlayActorKeys(awareness: Awareness | null | undefined): Set
   return keys;
 }
 
+export function toPrimaryCollaborativeCursorOptions(
+  cursor: RichMessageCollaborativeCursor,
+  textOffset: number,
+): CollaborativeCursorNodeOptions {
+  return {
+    actorKey: cursor.actorKey,
+    blockId: cursor.blockId,
+    textOffset,
+    streaming: cursor.streaming,
+    color: cursor.color,
+    actorKind: cursor.actorKind,
+    label: cursor.label,
+    statusText: cursor.statusText,
+    face: cursor.face,
+    liveInstanceId: cursor.liveInstanceId,
+    live: cursor.live,
+    parked: cursor.parked,
+    typing: cursor.typing,
+    statusAriaLabel: cursor.statusAriaLabel,
+    onFlagClick: cursor.onFlagClick,
+  };
+}
+
 function buildOverlayDecorations(
   state: import("prosemirror-state").EditorState,
   config: LiveBlockCollaborativeOverlayConfig | undefined,
@@ -191,23 +214,7 @@ function buildOverlayDecorations(
       const cursorOffset = resolveOffset(cursor);
       const pmPos = resolvePmPos(cursorOffset);
       activeKeys.add(primaryKey);
-      const primaryOptions: CollaborativeCursorNodeOptions = {
-        actorKey: cursor.actorKey,
-        blockId: cursor.blockId,
-        textOffset: cursorOffset,
-        streaming: cursor.streaming,
-        color: cursor.color,
-        actorKind: cursor.actorKind,
-        label: cursor.label,
-        statusText: cursor.statusText,
-        face: cursor.face,
-        liveInstanceId: cursor.liveInstanceId,
-        live: cursor.live,
-        parked: cursor.parked,
-        typing: cursor.typing,
-        statusAriaLabel: cursor.statusAriaLabel,
-        onFlagClick: cursor.onFlagClick,
-      };
+      const primaryOptions = toPrimaryCollaborativeCursorOptions(cursor, cursorOffset);
       const primaryHost = registry.ensureHost(primaryKey, primaryOptions);
       decos.push(
         Decoration.widget(pmPos, () => primaryHost, {

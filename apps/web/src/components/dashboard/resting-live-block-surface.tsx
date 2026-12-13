@@ -1,10 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { DOMSerializer, type Node as DocNode } from "prosemirror-model";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import type { CollaborativeCursorNodeOptions } from "@/components/pages/collaborative-cursor";
+import {
+  LiveBlockCollaborativeCursorPortals,
+  LiveBlockCollaborativeCursorRegistry,
+  toPrimaryCollaborativeCursorOptions,
+} from "./live-block-collaborative-decorations";
+import type { RichMessageCollaborativeCursor } from "./workspace-shell-rich-message";
 import {
   ATTRIBUTED_QUOTE_BODY_CLASS,
   ATTRIBUTED_QUOTE_SOURCE_CLASS,
@@ -89,10 +96,53 @@ export function canRenderBodyAsRestingSurface(body: string): boolean {
   return true;
 }
 
+function isTrailingCursorEntry(
+  entry: {
+    readonly editStartOffset?: number;
+    readonly editEndOffset?: number;
+    readonly selectionStart?: number;
+    readonly selectionEnd?: number;
+    readonly streaming?: boolean;
+    readonly typing?: boolean;
+  },
+  bodyLength: number,
+): boolean {
+  if (entry.streaming || entry.typing) return false;
+  if (typeof entry.selectionStart === "number" || typeof entry.selectionEnd === "number") return false;
+  if (typeof entry.editEndOffset === "number" && entry.editEndOffset < bodyLength) return false;
+  if (typeof entry.editStartOffset === "number" && entry.editStartOffset < bodyLength) return false;
+  return true;
+}
+
+/**
+ * True when `cursor` (and any `extraCursors`) are non-streaming trailing cursors
+ * with no mid-block offsets or selections, so `RestingLiveBlockSurface` can mount
+ * `<PageCollaborativeCursor>` directly at the end of the last textblock without
+ * instantiating a full ProseMirror `EditorView`.
+ */
+export function canRenderTrailingCollaborativeCursor(
+  cursor: RichMessageCollaborativeCursor | undefined,
+  body: string,
+): boolean {
+  if (!cursor) return true;
+  if (cursor.extraSelections && cursor.extraSelections.length > 0) return false;
+  if (body.includes("```") || body.includes("- [") || body.includes("|")) return false;
+  if (!isTrailingCursorEntry(cursor, body.length)) return false;
+  if (cursor.extraCursors) {
+    for (const extra of cursor.extraCursors) {
+      if (!isTrailingCursorEntry(extra, body.length)) return false;
+    }
+  }
+  return true;
+}
+
 export function canUseRestingLiveBlockSurface(props: LiveBlockEditorProps): boolean {
   if (!props.persistent || props.mode !== "edit" || props.autoFocus !== false) return false;
   if (props.initialDirty || props.focusRequest) return false;
-  if (props.collaborativeCursor || props.collaborativeSelections?.length || props.externalCursors?.length) {
+  if (props.collaborativeSelections?.length || props.externalCursors?.length) {
+    return false;
+  }
+  if (!canRenderTrailingCollaborativeCursor(props.collaborativeCursor, props.initialBody)) {
     return false;
   }
   if (props.commentAnchors?.length || props.programs?.length) return false;
@@ -421,11 +471,55 @@ function resolveDomSelectionRangeInMarkdown(
   }
 }
 
+function findLastRestingTextblock(root: HTMLElement): HTMLElement {
+  let current: HTMLElement = root;
+  for (let depth = 0; depth < 8; depth += 1) {
+    const last = current.lastElementChild;
+    if (!(last instanceof HTMLElement)) break;
+    const tag = last.tagName;
+    if (tag === "P" || /^H[1-6]$/u.test(tag)) return last;
+    if (tag === "UL" || tag === "OL" || tag === "LI" || tag === "BLOCKQUOTE" || tag === "DIV") {
+      current = last;
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
+interface RestingTrailingCursorSpec {
+  readonly key: string;
+  readonly options: CollaborativeCursorNodeOptions;
+}
+
+function collectRestingTrailingCursorSpecs(
+  cursor: RichMessageCollaborativeCursor | undefined,
+  textOffset: number,
+): readonly RestingTrailingCursorSpec[] {
+  if (!cursor) return [];
+  const specs: RestingTrailingCursorSpec[] = [];
+  const primaryKey = cursor.actorKey ?? `${cursor.actorKind}:${cursor.label ?? "primary"}`;
+  specs.push({
+    key: primaryKey,
+    options: toPrimaryCollaborativeCursorOptions(cursor, textOffset),
+  });
+  for (let i = 0; i < (cursor.extraCursors?.length ?? 0); i += 1) {
+    const extra = cursor.extraCursors![i]!;
+    const extraKey = extra.actorKey ?? `extra:${i}:${extra.label ?? ""}`;
+    specs.push({
+      key: extraKey,
+      options: { ...extra, textOffset },
+    });
+  }
+  return specs;
+}
+
 export function RestingLiveBlockSurface({
   blockId,
   initialBody,
   ariaLabel,
   className,
+  collaborativeCursor,
   onPromote,
   onCommit,
   onOpenInternalAppLink,
@@ -434,6 +528,7 @@ export function RestingLiveBlockSurface({
   readonly initialBody: string;
   readonly ariaLabel?: string;
   readonly className: string;
+  readonly collaborativeCursor?: RichMessageCollaborativeCursor;
   readonly onPromote: (caret?: LiveBlockCaretTarget) => void;
   readonly onCommit: LiveBlockEditorProps["onCommit"];
   readonly onOpenInternalAppLink?: (href: string) => boolean;
@@ -442,6 +537,8 @@ export function RestingLiveBlockSurface({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pointerDownRef = useRef<{ readonly x: number; readonly y: number; readonly inBlock: boolean } | null>(null);
   const [hljsReadyTick, setHljsReadyTick] = useState(0);
+  const [collabCursorRegistry] = useState(() => new LiveBlockCollaborativeCursorRegistry());
+  const mountedCursorHostsRef = useRef(new Map<string, HTMLSpanElement>());
 
   const doc = useMemo(
     () => buildInitialDoc(initialBody, documentSessionPool?.pool ?? null),
@@ -452,6 +549,58 @@ export function RestingLiveBlockSurface({
     void hljsReadyTick;
     return renderRestingBlockHtml(doc);
   }, [doc, hljsReadyTick]);
+
+  const trailingCursorSpecs = useMemo(
+    () => collectRestingTrailingCursorSpecs(collaborativeCursor, initialBody.length),
+    [collaborativeCursor, initialBody.length],
+  );
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const mountedHosts = mountedCursorHostsRef.current;
+    if (!root || trailingCursorSpecs.length === 0) {
+      if (mountedHosts.size > 0) {
+        for (const host of mountedHosts.values()) host.remove();
+        mountedHosts.clear();
+        collabCursorRegistry.commit(new Set());
+      }
+      return;
+    }
+    const targetBlock = findLastRestingTextblock(root);
+    const trailingBreak = targetBlock.lastElementChild?.classList.contains("ProseMirror-trailingBreak")
+      ? targetBlock.lastElementChild
+      : null;
+    const activeKeys = new Set<string>();
+    for (const spec of trailingCursorSpecs) {
+      activeKeys.add(spec.key);
+      const host = collabCursorRegistry.ensureHost(spec.key, spec.options);
+      if (spec.options.actorKey) host.dataset.cursorActorKey = spec.options.actorKey;
+      else delete host.dataset.cursorActorKey;
+      if (host.parentElement !== targetBlock) {
+        if (trailingBreak && trailingBreak.parentElement === targetBlock) {
+          targetBlock.insertBefore(host, trailingBreak);
+        } else {
+          targetBlock.appendChild(host);
+        }
+      }
+      mountedHosts.set(spec.key, host);
+    }
+    for (const [key, host] of Array.from(mountedHosts.entries())) {
+      if (!activeKeys.has(key)) {
+        host.remove();
+        mountedHosts.delete(key);
+      }
+    }
+    collabCursorRegistry.commit(activeKeys);
+  }, [collabCursorRegistry, html, trailingCursorSpecs]);
+
+  useEffect(() => {
+    const mountedHosts = mountedCursorHostsRef.current;
+    return () => {
+      for (const host of mountedHosts.values()) host.remove();
+      mountedHosts.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (!hasCode || loadedHighlighter()) return;
@@ -477,7 +626,7 @@ export function RestingLiveBlockSurface({
     if (!root) return;
 
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("a[href], button, [data-task-checkbox], [data-resting-code-action]")) {
+    if (target?.closest("a[href], button, [data-task-checkbox], [data-resting-code-action], [data-working-cursor-caret]")) {
       return;
     }
 
@@ -507,6 +656,7 @@ export function RestingLiveBlockSurface({
     if (!root || event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+    if (target.closest("[data-working-cursor-caret]")) return;
 
     const codeBtn = target.closest<HTMLElement>("[data-resting-code-action]");
     if (codeBtn && root.contains(codeBtn)) {
@@ -594,6 +744,7 @@ export function RestingLiveBlockSurface({
           onKeyDown={handleKeyDown}
           dangerouslySetInnerHTML={{ __html: html }}
         />
+        <LiveBlockCollaborativeCursorPortals registry={collabCursorRegistry} />
       </div>
     </div>
   );
