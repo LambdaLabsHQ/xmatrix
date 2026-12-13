@@ -1065,6 +1065,7 @@ export interface DomBridgeCallbacks {
   readonly reconcileDomFromAuthoritative: (authoritativeText: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
   readonly onImeEffect?: (effect: ImeEffect) => void;
+  readonly onNativeImeCommit?: () => void;
 }
 
 export interface DomEnvelopeController {
@@ -1178,6 +1179,8 @@ export function attachTcbDomInputEnvelope(
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
   let lastImeSessionTxToken: number | null = null;
   let imeCandidateUpdateSeq = 0;
+  let textInputToken: number | null = null;
+  let nativeCommitTimer: ReturnType<typeof setTimeout> | undefined;
   const appliedTxTokens = new Set<number>();
   const settledLedger: SettledOpEntry[] = [];
   const imeAppliedBySession = new Map<
@@ -1381,7 +1384,21 @@ export function attachTcbDomInputEnvelope(
     transitionImeState(res.next, countedCandidate);
   };
 
+  function confirmCandidate(targetFrom: number, targetTo: number, data: string | null) {
+    const res = reduceImeEnvelope(imeState, {
+      kind: "independent_trusted_confirm",
+      isTrusted: true,
+      isComposing: false,
+      data,
+      targetFrom,
+      targetTo,
+    });
+    runEffects(res.effects);
+    transitionImeState(res.next);
+  }
+
   const onBeforeInput = (e: InputEvent) => {
+    textInputToken = null;
     const authText = callbacks.readAuthoritativeText();
     const domText = readEditableDomText(dom);
     // If DOM already drifted from authoritative text outside a trusted edit while idle,
@@ -1433,16 +1450,7 @@ export function attachTcbDomInputEnvelope(
 
     // Independent trusted non-composing input confirms any pending UncertainCandidate first.
     if (!e.isComposing && imeState.core.phase === "uncertain_candidate") {
-      const confirmRes = reduceImeEnvelope(imeState, {
-        kind: "independent_trusted_confirm",
-        isTrusted: true,
-        isComposing: false,
-        data: e.data,
-        targetFrom: sel.from,
-        targetTo: sel.to,
-      });
-      runEffects(confirmRes.effects);
-      transitionImeState(confirmRes.next);
+      confirmCandidate(sel.from, sel.to, e.data);
     }
 
     if (
@@ -1464,7 +1472,32 @@ export function attachTcbDomInputEnvelope(
     }
   };
 
-  const onInputSettled = () => {
+  // Blink emits a trusted textInput on acceptance, but not on pre-edit updates.
+  // Its trailing compositionend may be untrusted even for a native IME. Keep
+  // the identity of the accepted update, never text from the end event.
+  const onTextInput = (event: Event) => {
+    if (event.isTrusted && event.target === dom && imeState.core.phase === "composing"
+      && "data" in event && event.data && event.data === imeState.candidateText) {
+      textInputToken = lastImeSessionTxToken;
+    }
+  };
+
+  const onInputSettled = (event: Event) => {
+    const token = textInputToken;
+    textInputToken = null;
+    if (token !== null && token === lastImeSessionTxToken && event.isTrusted && event.target === dom
+      && (event as InputEvent).inputType === "insertCompositionText"
+      && (event as InputEvent).data === imeState.candidateText) {
+      // Wait for the native edit to land before acknowledging it. A newer
+      // candidate, cancellation or already-trusted end invalidates the token.
+      clearTimeout(nativeCommitTimer);
+      nativeCommitTimer = setTimeout(() => {
+        if (imeState.core.phase !== "uncertain_candidate" || token !== lastImeSessionTxToken
+          || imeAppliedBySession.get(imeState.core.sessionId)?.updateSeq !== imeCandidateUpdateSeq) return;
+        confirmCandidate(imeState.targetFrom, imeState.targetTo, null);
+        callbacks.onNativeImeCommit?.();
+      }, 0);
+    }
     // Do NOT clear `lastTrustedEnvelope` merely because `input` fired or `readAuthoritativeText()`
     // changed (a concurrent remote CRDT edit could change `readAuthoritativeText()` in the same
     // tick!). Only a transaction carrying the matching `txToken` via `markTransactionApplied(tr)`
@@ -1490,16 +1523,7 @@ export function attachTcbDomInputEnvelope(
     }
     if (!e.isComposing && imeState.core.phase === "uncertain_candidate") {
       const sel = currentSelectionOffsets();
-      const res = reduceImeEnvelope(imeState, {
-        kind: "independent_trusted_confirm",
-        isTrusted: true,
-        isComposing: false,
-        data: null,
-        targetFrom: sel.from,
-        targetTo: sel.to,
-      });
-      runEffects(res.effects);
-      transitionImeState(res.next);
+      confirmCandidate(sel.from, sel.to, null);
     }
   };
 
@@ -1537,6 +1561,7 @@ export function attachTcbDomInputEnvelope(
   dom.addEventListener("compositionupdate", onCompositionUpdate, true);
   dom.addEventListener("compositionend", onCompositionEnd, true);
   dom.addEventListener("beforeinput", onBeforeInput, true);
+  dom.addEventListener("textInput", onTextInput, true);
   dom.addEventListener("input", onInputSettled, false);
   dom.addEventListener("keydown", onKeyDown, true);
   dom.addEventListener("blur", onBlur, true);
@@ -1713,11 +1738,13 @@ export function attachTcbDomInputEnvelope(
     },
     destroy() {
       lastTrustedEnvelope = null;
+      clearTimeout(nativeCommitTimer);
       domInputTrackers.delete(dom);
       dom.removeEventListener("compositionstart", onCompositionStart, true);
       dom.removeEventListener("compositionupdate", onCompositionUpdate, true);
       dom.removeEventListener("compositionend", onCompositionEnd, true);
       dom.removeEventListener("beforeinput", onBeforeInput, true);
+      dom.removeEventListener("textInput", onTextInput, true);
       dom.removeEventListener("input", onInputSettled, false);
       dom.removeEventListener("keydown", onKeyDown, true);
       dom.removeEventListener("blur", onBlur, true);
