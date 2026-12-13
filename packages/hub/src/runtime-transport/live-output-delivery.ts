@@ -92,14 +92,29 @@ export class InstanceLiveOutbox {
       this.gathering.set(userId, batch);
       this.keepAlive(this.sendAfterWindow(userId, batch));
     }
+    const isBlockState = encodedFrame.includes('"type":"channel_block_state"');
     if (batch.frames.length >= INSTANCE_LIVE_BATCH_FRAMES || batch.bytes + bytes > INSTANCE_LIVE_FRAME_BYTES) {
-      if (!urgent || batch.preceding) {
-        this.droppedFull += 1;
-        return false;
+      if (urgent && !batch.preceding) {
+        batch.preceding = batch.frames;
+        batch.frames = [];
+        batch.bytes = 0;
+      } else {
+        if (isBlockState) {
+          // Under multi-AI bursts, never let noisy cursor/telemetry frames crowd out
+          // `channel_block_state` text frames or periodic self-healing keyframes.
+          while (batch.frames.length >= INSTANCE_LIVE_BATCH_FRAMES || batch.bytes + bytes > INSTANCE_LIVE_FRAME_BYTES) {
+            const dropIdx = batch.frames.findIndex((existing) => !existing.includes('"type":"channel_block_state"'));
+            if (dropIdx === -1) break;
+            const [evicted] = batch.frames.splice(dropIdx, 1);
+            batch.bytes -= utf8ByteLength(evicted!) + 1;
+            this.droppedFull += 1;
+          }
+        }
+        if (batch.frames.length >= INSTANCE_LIVE_BATCH_FRAMES || batch.bytes + bytes > INSTANCE_LIVE_FRAME_BYTES) {
+          this.droppedFull += 1;
+          return false;
+        }
       }
-      batch.preceding = batch.frames;
-      batch.frames = [];
-      batch.bytes = 0;
     }
     batch.frames.push(encodedFrame);
     batch.bytes += bytes;

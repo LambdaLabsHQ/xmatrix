@@ -595,6 +595,7 @@ export class ChannelBlockDoHost {
         placement?: BlockStreamPlacement;
         from?: MessageSender;
         since?: number;
+        minLiveRev?: number;
         principal?: ChannelBlockSessionPrincipal;
       }>().catch(() => null);
       if (
@@ -636,6 +637,7 @@ export class ChannelBlockDoHost {
         ...(payload.placement ? { placement: payload.placement } : {}),
         ...(payload.from ? { from: payload.from } : {}),
         ...(typeof payload.since === "number" ? { since: payload.since } : {}),
+        ...(typeof payload.minLiveRev === "number" ? { minLiveRev: payload.minLiveRev } : {}),
       });
       return Response.json(outcome);
     }
