@@ -8,6 +8,8 @@ import {
   selectLightweightTextTaskOptions,
   shouldGenerateChannelName,
 } from "../src/channel-about-policy.ts";
+import { executionReportFinishedTurn } from "../src/machine-run-lifecycle-report.ts";
+import { productMessageAppendAboutEvent } from "../src/product-message-append.ts";
 import { spaceLanguage } from "../src/space-language.ts";
 
 const message = (sequence, body, extra = {}) => ({ sequence, body, sentAt: `2026-10-15T10:0${sequence % 10}:00.000Z`,
@@ -32,6 +34,11 @@ test("a reading carries the conversation's name, summary and newest messages, ol
     "",
   ].join("\n"));
   assert.equal(channelAboutInput({ name: "Empty" }, [message(1, "")]), null, "nothing to read starts nothing");
+  const trailingEmpty = channelAboutInput({ name: "Login" }, [
+    message(1, "The login test is flaky"),
+    message(2, "   "),
+  ]);
+  assert.equal(trailingEmpty.throughSequence, 2, "trailing empty/recalled messages still advance throughSequence");
 });
 
 test("a long conversation is read from its newest messages, each cut to a length", () => {
@@ -174,4 +181,72 @@ test("channel-about policy decouples title settling, filters trivial edits, and 
     }),
     { effort: "low" },
   );
+});
+
+test("productMessageAppendAboutEvent schedules About for Norn answers, connector calls, and inbound app posts while skipping notices and replays", () => {
+  assert.deepEqual(
+    productMessageAppendAboutEvent({ messageId: "norn:r1:0", body: "Run daily check" }, { sequence: 1 }),
+    { kind: "first_message" },
+  );
+  assert.deepEqual(
+    productMessageAppendAboutEvent({ messageId: "norn-answer:r1:0", body: "Daily check passed" }, { sequence: 998 }),
+    { kind: "final_turn" },
+  );
+  assert.deepEqual(
+    productMessageAppendAboutEvent({ messageId: "438a0e42-4af8-46fa-8eac-4c66b5eb1030", body: "@gmail:read:1a26c999" }, { sequence: 14252 }),
+    { kind: "new_message" },
+  );
+  assert.deepEqual(
+    productMessageAppendAboutEvent({ messageId: "app:gmail:acct:msg:ch", appAuthorId: "gmail", body: "New email" }, { sequence: 14253 }),
+    { kind: "new_message" },
+  );
+  assert.equal(
+    productMessageAppendAboutEvent({ messageId: "norn-answer:r1:0", body: "Replay" }, { sequence: 998, reused: true }),
+    undefined,
+    "idempotent replay does not reschedule About",
+  );
+  for (const messageKind of [
+    "xmatrix.system.runtime-failure",
+    "xmatrix.system.stop-result",
+    "xmatrix.system.norn-request",
+    "xmatrix.system.norn-end-wake",
+    "xmatrix.activity",
+    "xmatrix.capacity-retry",
+  ]) {
+    assert.equal(
+      productMessageAppendAboutEvent({ messageId: "sys:1", messageKind, body: "notice" }, { sequence: 42 }),
+      undefined,
+      `${messageKind} must not schedule About`,
+    );
+  }
+  assert.equal(
+    productMessageAppendAboutEvent(
+      { messageId: "norn-ask:1", residual: { appMetadata: { xmatrixSystemNotice: true } } },
+      { sequence: 42 },
+    ),
+    undefined,
+    "system notices must not schedule About",
+  );
+  assert.equal(productMessageAppendAboutEvent({ messageId: "m1" }, { sequence: 0 }), undefined);
+  assert.equal(productMessageAppendAboutEvent({ messageId: "m1" }, {}), undefined);
+});
+
+test("executionReportFinishedTurn reads nested report.finishedAtMillis from live machine_execution_report payloads", () => {
+  assert.equal(
+    executionReportFinishedTurn({
+      schemaVersion: 1,
+      report: { executionId: "exec-1", state: "completed", finishedAtMillis: 1_765_000_000_000 },
+    }),
+    true,
+  );
+  assert.equal(
+    executionReportFinishedTurn({
+      schemaVersion: 1,
+      report: { executionId: "exec-1", state: "running" },
+    }),
+    false,
+  );
+  assert.equal(executionReportFinishedTurn({ finishedAtMillis: 1_765_000_000_000 }), true);
+  assert.equal(executionReportFinishedTurn({ report: { finishedAtMillis: Number.NaN } }), false);
+  assert.equal(executionReportFinishedTurn({ report: { finishedAtMillis: null } }), false);
 });

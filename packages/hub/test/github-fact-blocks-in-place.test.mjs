@@ -400,9 +400,13 @@ test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA without workflo
 async function loadChannelMessagesForGitHubFactUpsert({ onUpdate, onAppend }) {
   const updateCommandIds = [];
   const appendCommandIds = [];
+  const aboutSchedules = [];
   const channelMessages = await loadCommonJsSourceModule(new URL("../src/channel-messages.ts", import.meta.url), (name) => {
     if (name === "@xmatrix/db") return db;
     if (name === "@xmatrix/protocol") return protocol;
+    if (name === "./channel-about-schedule") {
+      return { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } };
+    }
     if (name === "./postgres-message-authority") {
       return {
         withPostgresMessageRequestScope: async (_env, run) => run({}),
@@ -430,7 +434,7 @@ async function loadChannelMessagesForGitHubFactUpsert({ onUpdate, onAppend }) {
     }
     return {};
   });
-  return { upsertChannelGitHubFact: channelMessages.upsertChannelGitHubFact, updateCommandIds, appendCommandIds };
+  return { upsertChannelGitHubFact: channelMessages.upsertChannelGitHubFact, updateCommandIds, appendCommandIds, aboutSchedules };
 }
 
 test("upsertChannelGitHubFact recovers from concurrent message_exists and preserves retry commandId suffix at 200 chars", async () => {
@@ -473,6 +477,7 @@ test("upsertChannelGitHubFact recovers from concurrent message_exists and preser
   assert.ok(harness.updateCommandIds[1].length <= 200);
   assert.ok(harness.updateCommandIds[1].endsWith(":r1"), "retry suffix must not be truncated off 200-char commandIds");
   assert.notEqual(harness.updateCommandIds[1], harness.updateCommandIds[0]);
+  assert.equal(harness.aboutSchedules.length, 0, "non-terminal GitHub activity fact edit does not schedule About");
 });
 
 test("upsertChannelGitHubFact retries message_version_conflict after create race and surfaces non-retryable conflicts", async () => {

@@ -33,12 +33,13 @@ import {
   channelMessageResult,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
+import { scheduleChannelAbout } from "./channel-about-schedule";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
 import { postgresReadChannelBlockText } from "./postgres-message-authority";
-import { dispatchProductMessageTombstonePostCommit, scheduleBestEffortPostCommit } from "./product-message-post-commit";
+import { channelAboutEventForMessage, dispatchProductMessageTombstonePostCommit, scheduleBestEffortPostCommit } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -377,6 +378,14 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
         sentAt: res.payload.committedAt,
         from: actor.from,
       });
+      if (res.payload.reused !== true) {
+        const aboutEvent = channelAboutEventForMessage(Number(res.payload.sequence));
+        if (aboutEvent) {
+          scheduleTask(
+            scheduleChannelAbout(c.env, { channelId, event: aboutEvent }).catch(() => undefined),
+          );
+        }
+      }
     } else if (plan.operations.length > 0) {
       const batchOps = plan.operations.filter(
         (op): op is Exclude<typeof op, { readonly kind: "append" }> => op.kind !== "append",
