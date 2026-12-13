@@ -1483,7 +1483,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   inlineEngagedRef.current = inlineEngaged;
   const tailMaterializeLeadRef = useRef<(() => boolean) | null>(null);
   const tailFocusRef = useRef<(() => void) | null>(null);
-  const tailSeedEarlyInputRef = useRef<((text: string, focus?: boolean) => void) | null>(null);
+  const tailSeedEarlyInputRef = useRef<((text: string, focus?: boolean, appendAtEnd?: boolean) => void) | null>(null);
   const tailActiveBoundBlockIdRef = useRef<string | null>(null);
   const tailDraftOutboxIdRef = useRef<string | null>(null);
   const clearTailDraftOutbox = useCallback(() => {
@@ -1492,7 +1492,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     tailDraftOutboxIdRef.current = null;
     announceEmbedOutboxAck(id);
   }, []);
-  const pendingEarlyInputRef = useRef<{ text: string; focus: boolean }[]>([]);
+  const pendingEarlyInputRef = useRef<{ text: string; focus: boolean; appendAtEnd?: boolean }[]>([]);
   const markInlineEngaged = useCallback(() => {
     if (!inlinePopover) return;
     if (!inlineEngagedRef.current) {
@@ -1550,17 +1550,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
 
   useEffect(() => {
     if (!inlinePopover) return;
-    const stopEarly = subscribeEmbedEarlyInput(({ text, focus }) => {
+    const stopEarly = subscribeEmbedEarlyInput(({ text, focus, appendAtEnd }) => {
       markInlineEngaged();
       if (tailSeedEarlyInputRef.current) {
-        tailSeedEarlyInputRef.current(text, Boolean(focus));
-        if (focus) scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+        tailSeedEarlyInputRef.current(text, Boolean(focus), appendAtEnd);
+        if (focus) {
+          announceEmbedComposerFocused();
+          scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+        }
       } else {
-        pendingEarlyInputRef.current.push({ text, focus: Boolean(focus) });
+        pendingEarlyInputRef.current.push({ text, focus: Boolean(focus), appendAtEnd });
       }
     });
     const stopFocus = subscribeEmbedFocusComposer(() => {
       tailFocusRef.current?.();
+      announceEmbedComposerFocused();
       scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
     });
     return () => {
