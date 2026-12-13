@@ -472,6 +472,10 @@ fn accept_only_what_the_hub_asked(
         }
         if !probe.quota_account {
             result.quota_account = None;
+        } else if !probe.reset_credits
+            && let Some(account) = result.quota_account.as_mut()
+        {
+            account.reset_credits = None;
         }
         // A Hub that did not ask about grants reads a missing grant as a
         // configuration this daemon cannot read under.
@@ -546,6 +550,7 @@ mod tests {
             account_balance: false,
             scoped_quota_usages: false,
             access_grants: false,
+            reset_credits: false,
         };
         let report = execute_machine_quota_probe("cmd-1".to_string(), probe, None).await;
         let MachineDaemonReport::MachineQuotaProbeResult {
@@ -625,6 +630,7 @@ mod tests {
                     currency: Some("CNY".to_string()),
                     unlimited: false,
                 }),
+                reset_credits: None,
             }),
             ..LlmUsage::default()
         };
@@ -666,10 +672,24 @@ mod tests {
         usage.quota_account = Some(xmatrix_cli_core::protocol::LlmQuotaAccount {
             allowed: Some(true),
             credits: None,
+            reset_credits: Some(xmatrix_cli_core::protocol::LlmQuotaResetCredits {
+                available_count: 2,
+                next_expires_at: Some("2026-12-20T00:00:00Z".to_string()),
+            }),
         });
         let mut results = vec![observed_result(&target("registration:codex", "d"), usage)];
         let wire = serde_json::to_value(&results[0]).expect("observed json");
         assert_eq!(wire["quotaAccount"]["allowed"], true);
+        assert_eq!(wire["quotaAccount"]["resetCredits"]["availableCount"], 2);
+
+        let mut without_reset_flag = results.clone();
+        accept_only_what_the_hub_asked(
+            &mut without_reset_flag,
+            &asking(serde_json::json!({ "quotaAccount": true })),
+        );
+        let wire = serde_json::to_value(&without_reset_flag[0]).expect("observed json");
+        assert_eq!(wire["quotaAccount"]["allowed"], true);
+        assert!(wire["quotaAccount"].get("resetCredits").is_none());
 
         accept_only_what_the_hub_asked(&mut results, &asking(serde_json::json!({})));
         let wire = serde_json::to_value(&results[0]).expect("observed json");
@@ -874,7 +894,7 @@ mod tests {
     /// login file (`the_login_file_reaches_only_the_provider_request`).
     #[test]
     fn the_hub_payload_has_no_field_that_can_carry_a_credential() {
-        use xmatrix_cli_core::protocol::{LlmQuotaAccount, LlmQuotaCredits};
+        use xmatrix_cli_core::protocol::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits};
         let reading = LlmUsage {
             quota_account: Some(LlmQuotaAccount {
                 allowed: Some(true),
@@ -882,6 +902,10 @@ mod tests {
                     balance: Some(3.0),
                     currency: Some("USD".to_string()),
                     unlimited: true,
+                }),
+                reset_credits: Some(LlmQuotaResetCredits {
+                    available_count: 2,
+                    next_expires_at: Some("2026-12-20T00:00:00Z".to_string()),
                 }),
             }),
             ..claude_reading()
@@ -892,7 +916,7 @@ mod tests {
         )];
         let probe = asking(
             serde_json::json!({ "windowLabels": true, "quotaAccount": true,
-            "accountBalance": true, "scopedQuotaUsages": true }),
+            "accountBalance": true, "scopedQuotaUsages": true, "resetCredits": true }),
         );
         accept_only_what_the_hub_asked(&mut results, &probe);
         let report = MachineDaemonReport::MachineQuotaProbeResult {
@@ -949,6 +973,9 @@ mod tests {
                 "probe.results[].quotaAccount.credits.balance",
                 "probe.results[].quotaAccount.credits.currency",
                 "probe.results[].quotaAccount.credits.unlimited",
+                "probe.results[].quotaAccount.resetCredits",
+                "probe.results[].quotaAccount.resetCredits.availableCount",
+                "probe.results[].quotaAccount.resetCredits.nextExpiresAt",
                 "probe.results[].quotaObservedAt",
                 "probe.results[].quotaSource",
                 "probe.results[].quotaUsages",

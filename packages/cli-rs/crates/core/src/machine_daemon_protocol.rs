@@ -697,6 +697,9 @@ pub enum HarnessAction {
     /// quota (a harness with no official quota interface), or stop it.
     QuotaAccessOn,
     QuotaAccessOff,
+    /// Redeem one earned quota-reset credit through the harness's official
+    /// protocol (Codex `account/rateLimitResetCredit/consume`).
+    QuotaReset,
 }
 
 impl HarnessAction {
@@ -708,6 +711,7 @@ impl HarnessAction {
         Check => "check",
         QuotaAccessOn => "quota_access_on",
         QuotaAccessOff => "quota_access_off",
+        QuotaReset => "quota_reset",
     );
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -798,6 +802,9 @@ pub struct MachineQuotaProbeRequest {
     /// owner's grant on this machine has none) only when it sets this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub access_grants: bool,
+    /// The Hub accepts `quotaAccount.resetCredits` only when it sets this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_credits: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

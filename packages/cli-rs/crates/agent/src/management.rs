@@ -223,6 +223,10 @@ pub struct HarnessManagement {
     /// releases need `quotaRead` (OpenCode: `2.2.0`).
     #[serde(default, rename = "quotaReadBefore")]
     pub quota_read_before: Option<String>,
+    /// Whether this harness supports redeeming earned quota reset credits
+    /// through its official runtime protocol (Codex `account/rateLimitResetCredit/consume`).
+    #[serde(default, rename = "quotaReset")]
+    pub quota_reset: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

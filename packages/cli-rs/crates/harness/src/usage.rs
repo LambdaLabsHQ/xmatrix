@@ -90,6 +90,21 @@ pub struct LlmQuotaAccount {
     /// Paid credits the provider draws on once the windows are used up.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub credits: Option<LlmQuotaCredits>,
+    /// Earned quota-reset credits available on the account (e.g. Codex
+    /// `rateLimitResetCredits`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reset_credits: Option<LlmQuotaResetCredits>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmQuotaResetCredits {
+    /// How many earned quota resets are currently available on the account.
+    pub available_count: u64,
+    /// Earliest expiration instant (RFC 3339 UTC) among available reset
+    /// credits that expire. Absent when none expire or details were omitted.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub next_expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -192,6 +207,10 @@ mod tests {
                     currency: Some("CNY".to_string()),
                     unlimited: false,
                 }),
+                reset_credits: Some(LlmQuotaResetCredits {
+                    available_count: 2,
+                    next_expires_at: Some("2026-12-20T00:00:00Z".to_string()),
+                }),
             }),
             cached_input_tokens: Some(9),
             cache_creation_input_tokens: Some(10),
@@ -229,7 +248,11 @@ mod tests {
                 "resetAt": "2026-11-19T17:59:59.768897+00:00",
                 "scope": "Fable"
             }],
-            "quotaAccount": { "allowed": true, "credits": { "balance": 42.5, "currency": "CNY" } },
+            "quotaAccount": {
+                "allowed": true,
+                "credits": { "balance": 42.5, "currency": "CNY" },
+                "resetCredits": { "availableCount": 2, "nextExpiresAt": "2026-12-20T00:00:00Z" }
+            },
             "cachedInputTokens": 9,
             "cacheCreationInputTokens": 10,
             "cacheReadInputTokens": 11,

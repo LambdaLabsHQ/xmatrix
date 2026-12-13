@@ -28,10 +28,16 @@ use super::cli;
 use super::windows::{credit_balance, normalized_quota_percent, rate_limit_window_label};
 use crate::fields::{first_f64, first_reset_at};
 use crate::host::home_dir_path;
-use crate::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaUsage, LlmUsage, has_llm_usage};
+use crate::usage::{
+    LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage, has_llm_usage,
+};
 
 /// The app-server request that answers the signed-in account's rate limits.
 pub const ACCOUNT_RATE_LIMITS_METHOD: &str = "account/rateLimits/read";
+
+/// The app-server request that redeems an earned rate-limit reset credit.
+pub const ACCOUNT_RATE_LIMIT_RESET_CREDIT_CONSUME_METHOD: &str =
+    "account/rateLimitResetCredit/consume";
 
 /// The app-server request that answers the signed-in account's identity.
 pub const ACCOUNT_READ_METHOD: &str = "account/read";
@@ -111,13 +117,13 @@ pub fn account_rate_limits_supported(version: Option<CodexVersion>) -> bool {
     false
 }
 
-/// Params for [`ACCOUNT_RATE_LIMITS_METHOD`]: a background read skips the
-/// reset-credit detail lookup where the release supports saying so, and sends
-/// none to older releases, which refuse any params object.
+/// Params for [`ACCOUNT_RATE_LIMITS_METHOD`]: ask for reset-credit details
+/// (`expiresAt`, etc.) where the release supports request params, and send none
+/// to older releases, which refuse any params object.
 pub fn account_rate_limits_params(version: Option<CodexVersion>) -> Value {
     match version {
         Some(version) if version >= MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION => {
-            serde_json::json!({ "excludeResetCreditDetails": true })
+            serde_json::json!({ "excludeResetCreditDetails": false })
         }
         _ => Value::Null,
     }
@@ -202,7 +208,58 @@ fn codex_account(
         currency: None,
         unlimited,
     });
-    (allowed.is_some() || credits.is_some()).then_some(LlmQuotaAccount { allowed, credits })
+    let reset_credits = codex_reset_credits(root);
+    (allowed.is_some() || credits.is_some() || reset_credits.is_some()).then_some(LlmQuotaAccount {
+        allowed,
+        credits,
+        reset_credits,
+    })
+}
+
+fn codex_reset_credits(root: &Map<String, Value>) -> Option<LlmQuotaResetCredits> {
+    let summary = root
+        .get("rateLimitResetCredits")
+        .or_else(|| root.get("rate_limit_reset_credits"))
+        .and_then(Value::as_object)?;
+    let available_count = summary
+        .get("availableCount")
+        .or_else(|| summary.get("available_count"))
+        .and_then(Value::as_u64)
+        .filter(|count| *count > 0)?;
+    let earliest_expires = summary
+        .get("credits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|credit| {
+            credit
+                .get("status")
+                .and_then(Value::as_str)
+                .is_none_or(|status| status == "available")
+        })
+        .filter_map(|credit| {
+            credit
+                .get("expiresAt")
+                .or_else(|| credit.get("expires_at"))
+                .and_then(|value| {
+                    value
+                        .as_i64()
+                        .or_else(|| value.as_u64().and_then(|n| i64::try_from(n).ok()))
+                })
+                .filter(|secs| *secs > 0)
+        })
+        .min();
+    let next_expires_at = earliest_expires.and_then(|secs| {
+        time::OffsetDateTime::from_unix_timestamp(secs)
+            .ok()?
+            .format(&time::format_description::well_known::Rfc3339)
+            .ok()
+    });
+    Some(LlmQuotaResetCredits {
+        available_count,
+        next_expires_at,
+    })
 }
 
 fn resolve_codex_program() -> Option<PathBuf> {
@@ -382,15 +439,117 @@ async fn probe_account_rate_limits(
     .await
 }
 
+/// Result of redeeming an earned Codex rate-limit reset credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexResetCreditOutcome {
+    Reset,
+    AlreadyRedeemed,
+    NothingToReset,
+    NoCredit,
+}
+
+/// Failure redeeming a Codex rate-limit reset credit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodexResetCreditError {
+    Unsupported(String),
+    Failed(String),
+}
+
+const RESET_CREDIT_UNSUPPORTED_MESSAGE: &str =
+    "Update Codex CLI on this machine to redeem reset credits.";
+
+/// Redeem one earned Codex rate-limit reset credit through `codex app-server`
+/// using `idempotency_key` so retries never consume a second credit.
+pub async fn consume_codex_reset_credit(
+    home: Option<&Path>,
+    idempotency_key: &str,
+) -> Result<CodexResetCreditOutcome, CodexResetCreditError> {
+    let Some(program) = resolve_codex_program() else {
+        return Err(CodexResetCreditError::Failed(
+            "Codex CLI is not installed on this machine.".to_string(),
+        ));
+    };
+    let outcome =
+        consume_codex_reset_credit_with_program(&program, home, idempotency_key, PROBE_TIMEOUT)
+            .await;
+    // Invalidate the cached reading after any consume attempt so the follow-up
+    // probe reads the account's live windows and remaining reset count.
+    invalidate_codex_quota_cache();
+    outcome
+}
+
+async fn consume_codex_reset_credit_with_program(
+    program: &Path,
+    home: Option<&Path>,
+    idempotency_key: &str,
+    timeout: Duration,
+) -> Result<CodexResetCreditOutcome, CodexResetCreditError> {
+    let key = idempotency_key.trim();
+    if key.is_empty() {
+        return Err(CodexResetCreditError::Failed(
+            "Reset credit request is missing an idempotency key.".to_string(),
+        ));
+    }
+    let response = app_server_rpc_request(program, home, timeout, |version| {
+        if let Some(version) = version
+            && version < MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION
+        {
+            return Err(CodexResetCreditError::Unsupported(
+                RESET_CREDIT_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": RATE_LIMITS_ID,
+            "method": ACCOUNT_RATE_LIMIT_RESET_CREDIT_CONSUME_METHOD,
+            "params": { "idempotencyKey": key },
+        }))
+    })
+    .await;
+    let result = response?;
+    match result.get("outcome").and_then(Value::as_str) {
+        Some("reset") => Ok(CodexResetCreditOutcome::Reset),
+        Some("alreadyRedeemed" | "already_redeemed") => {
+            Ok(CodexResetCreditOutcome::AlreadyRedeemed)
+        }
+        Some("nothingToReset" | "nothing_to_reset") => Ok(CodexResetCreditOutcome::NothingToReset),
+        Some("noCredit" | "no_credit") => Ok(CodexResetCreditOutcome::NoCredit),
+        other => Err(CodexResetCreditError::Failed(format!(
+            "Unexpected Codex reset-credit outcome: {}",
+            other.unwrap_or("missing")
+        ))),
+    }
+}
+
 async fn probe_app_server_request(
     program: &Path,
     home: Option<&Path>,
     timeout: Duration,
     build_request: impl FnOnce(Option<CodexVersion>) -> Option<Value>,
 ) -> Option<Value> {
-    let mut child = probe_command(program, home).spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
+    app_server_rpc_request(program, home, timeout, |version| {
+        build_request(version).ok_or_else(|| CodexResetCreditError::Failed(String::new()))
+    })
+    .await
+    .ok()
+}
+
+async fn app_server_rpc_request(
+    program: &Path,
+    home: Option<&Path>,
+    timeout: Duration,
+    build_request: impl FnOnce(Option<CodexVersion>) -> Result<Value, CodexResetCreditError>,
+) -> Result<Value, CodexResetCreditError> {
+    let mut child = probe_command(program, home).spawn().map_err(|error| {
+        CodexResetCreditError::Failed(format!("Could not start Codex app-server: {error}"))
+    })?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| CodexResetCreditError::Failed("Codex app-server stdin unavailable".into()))?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        CodexResetCreditError::Failed("Codex app-server stdout unavailable".into())
+    })?;
     let exchange = async {
         let mut lines = BufReader::new(stdout).lines();
         write_json_line(
@@ -404,19 +563,32 @@ async fn probe_app_server_request(
                 },
             }),
         )
-        .await?;
-        let initialized = read_result(&mut lines, INITIALIZE_ID).await?;
+        .await
+        .ok_or_else(|| {
+            CodexResetCreditError::Failed("Could not send initialize to Codex app-server".into())
+        })?;
+        let initialized = read_rpc_response(&mut lines, INITIALIZE_ID).await?;
         let version = codex_version_from_initialize(&initialized);
         let request = build_request(version)?;
         write_json_line(
             &mut stdin,
             &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized" }),
         )
-        .await?;
-        write_json_line(&mut stdin, &request).await?;
-        read_result(&mut lines, RATE_LIMITS_ID).await
+        .await
+        .ok_or_else(|| {
+            CodexResetCreditError::Failed("Could not send initialized to Codex app-server".into())
+        })?;
+        write_json_line(&mut stdin, &request).await.ok_or_else(|| {
+            CodexResetCreditError::Failed("Could not send request to Codex app-server".into())
+        })?;
+        read_rpc_response(&mut lines, RATE_LIMITS_ID).await
     };
-    let result = tokio::time::timeout(timeout, exchange).await.ok().flatten();
+    let result = match tokio::time::timeout(timeout, exchange).await {
+        Ok(outcome) => outcome,
+        Err(_) => Err(CodexResetCreditError::Failed(
+            "Codex app-server timed out.".to_string(),
+        )),
+    };
     // Close stdin so the app-server exits on its own, then make sure it is gone.
     drop(stdin);
     if tokio::time::timeout(PROBE_EXIT_GRACE, child.wait())
@@ -436,12 +608,15 @@ async fn write_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) 
 }
 
 /// The `result` of response `id`, skipping notifications and other messages.
-/// An error response or the end of output is `None`.
-async fn read_result(
+async fn read_rpc_response(
     lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     id: u64,
-) -> Option<Value> {
-    while let Some(line) = lines.next_line().await.ok()? {
+) -> Result<Value, CodexResetCreditError> {
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|error| CodexResetCreditError::Failed(format!("Read error: {error}")))?
+    {
         if line.len() > MAX_PROBE_LINE_BYTES {
             continue;
         }
@@ -452,9 +627,31 @@ async fn read_result(
         {
             continue;
         }
-        return message.get("result").cloned();
+        if let Some(result) = message.get("result") {
+            return Ok(result.clone());
+        }
+        if let Some(error) = message.get("error") {
+            let code = error.get("code").and_then(Value::as_i64);
+            let detail = error
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|msg| !msg.is_empty())
+                .unwrap_or("Codex rejected the request");
+            if code == Some(-32601) {
+                return Err(CodexResetCreditError::Unsupported(
+                    RESET_CREDIT_UNSUPPORTED_MESSAGE.to_string(),
+                ));
+            }
+            return Err(CodexResetCreditError::Failed(detail.to_string()));
+        }
+        return Err(CodexResetCreditError::Failed(
+            "Codex returned an empty response.".to_string(),
+        ));
     }
-    None
+    Err(CodexResetCreditError::Failed(
+        "Codex app-server closed before answering.".to_string(),
+    ))
 }
 
 #[cfg(test)]
@@ -523,7 +720,49 @@ mod tests {
                     currency: None,
                     unlimited: false
                 }),
+                reset_credits: Some(LlmQuotaResetCredits {
+                    available_count: 1,
+                    next_expires_at: None,
+                }),
             })
+        );
+    }
+
+    #[test]
+    fn reset_credits_pick_earliest_available_expiry_and_skip_zero_or_redeemed() {
+        let mut response = sample_response();
+        response["rateLimitResetCredits"] = serde_json::json!({
+            "availableCount": 3,
+            "credits": [
+                { "id": "redeemed", "status": "redeemed", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1795000000 },
+                { "id": "later", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1797000000 },
+                { "id": "no-expiry", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": null },
+                { "id": "soonest", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1796000000 }
+            ]
+        });
+        let account = codex_account_usage_from_response(&response)
+            .unwrap()
+            .quota_account
+            .unwrap();
+        assert_eq!(
+            account.reset_credits,
+            Some(LlmQuotaResetCredits {
+                available_count: 3,
+                next_expires_at: Some("2026-11-30T00:53:20Z".to_string()),
+            })
+        );
+
+        response["rateLimitResetCredits"] = serde_json::json!({
+            "availableCount": 0,
+            "credits": []
+        });
+        assert_eq!(
+            codex_account_usage_from_response(&response)
+                .unwrap()
+                .quota_account
+                .unwrap()
+                .reset_credits,
+            None
         );
     }
 
@@ -650,7 +889,7 @@ mod tests {
         assert_eq!(account_rate_limits_params(None), Value::Null);
         assert_eq!(
             account_rate_limits_params(Some((0, 172, 0))),
-            serde_json::json!({ "excludeResetCreditDetails": true })
+            serde_json::json!({ "excludeResetCreditDetails": false })
         );
     }
 
@@ -737,7 +976,7 @@ done
             );
             assert!(log.contains(r#""method":"initialized""#), "{log}");
             assert!(
-                log.contains(r#""method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}"#),
+                log.contains(r#""method":"account/rateLimits/read","params":{"excludeResetCreditDetails":false}"#),
                 "{log}"
             );
             // A cached reading answers without starting the app-server again.
@@ -851,6 +1090,86 @@ done
                     .is_none()
             );
             assert!(started.elapsed() < Duration::from_secs(5));
+        }
+
+        fn fake_consume_codex(dir: &Path, version: &str, reply_line: &str) -> PathBuf {
+            let log = dir.join("received");
+            let script = format!(
+                r#"#!/bin/sh
+[ "$1" = "app-server" ] || exit 2
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{log}"
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{{"id":1,"result":{{"userAgent":"xmatrix/{version} (Linux) unknown"}}}}' ;;
+    *'"method":"account/rateLimitResetCredit/consume"'*)
+      printf '%s\n' '{reply_line}' ;;
+  esac
+done
+"#,
+                log = log.display(),
+            );
+            let path = dir.join("codex");
+            crate::quota::write_test_executable(&path, &script);
+            path
+        }
+
+        #[tokio::test]
+        async fn consume_reset_credit_maps_outcomes_and_unsupported_versions() {
+            for (outcome, expected) in [
+                ("reset", CodexResetCreditOutcome::Reset),
+                ("alreadyRedeemed", CodexResetCreditOutcome::AlreadyRedeemed),
+                ("nothingToReset", CodexResetCreditOutcome::NothingToReset),
+                ("noCredit", CodexResetCreditOutcome::NoCredit),
+            ] {
+                let dir = unique_temp_dir(&format!("consume-{outcome}"));
+                let reply = format!(r#"{{"id":2,"result":{{"outcome":"{outcome}"}}}}"#);
+                let program = fake_consume_codex(&dir, "0.172.0", &reply);
+                let result = consume_codex_reset_credit_with_program(
+                    &program,
+                    Some(&dir),
+                    "key-123",
+                    Duration::from_secs(10),
+                )
+                .await;
+                assert_eq!(result, Ok(expected));
+                let log = received(&dir);
+                assert!(
+                    log.contains(r#""method":"account/rateLimitResetCredit/consume","params":{"idempotencyKey":"key-123"}"#),
+                    "{log}"
+                );
+            }
+
+            let old_dir = unique_temp_dir("consume-old");
+            let old_program = fake_consume_codex(
+                &old_dir,
+                "0.153.0",
+                r#"{"id":2,"result":{"outcome":"reset"}}"#,
+            );
+            let old_result = consume_codex_reset_credit_with_program(
+                &old_program,
+                Some(&old_dir),
+                "key-old",
+                Duration::from_secs(10),
+            )
+            .await;
+            assert!(matches!(old_result, Err(CodexResetCreditError::Unsupported(_))));
+            assert!(!received(&old_dir).contains(ACCOUNT_RATE_LIMIT_RESET_CREDIT_CONSUME_METHOD));
+
+            let err_dir = unique_temp_dir("consume-err");
+            let err_program = fake_consume_codex(
+                &err_dir,
+                "0.172.0",
+                r#"{"id":2,"error":{"code":-32601,"message":"method not found"}}"#,
+            );
+            let err_result = consume_codex_reset_credit_with_program(
+                &err_program,
+                Some(&err_dir),
+                "key-err",
+                Duration::from_secs(10),
+            )
+            .await;
+            assert!(matches!(err_result, Err(CodexResetCreditError::Unsupported(_))));
         }
     }
 }
