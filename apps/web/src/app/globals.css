@@ -875,12 +875,16 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 }
 
 .xmatrix-app .app-sidebar .app-channel-row > button:not([title]),
+.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus,
+.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus-visible,
+.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):active,
 .xmatrix-app .app-sidebar .app-channel-row button:hover {
   background: transparent !important;
   border-color: transparent !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   box-shadow: none !important;
+  outline: none;
 }
 
 .xmatrix-app :is(.shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-inner) {
@@ -1699,22 +1703,6 @@ html[data-app-theme] .xmatrix-app .app-mobile-channel-details-surface .app-mater
 
 .xmatrix-app.xmatrix-app .bg-popover.fixed {
   position: fixed !important;
-}
-
-
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]),
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):hover,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus-visible,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):active {
-  background: transparent !important;
-  box-shadow: none !important;
-  outline: none;
-}
-
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title])::before,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title])::after {
-  content: none !important;
 }
 
 html[data-app-theme="wood"] .xmatrix-app .app-rail .bg-primary,

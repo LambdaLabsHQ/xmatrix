@@ -110,6 +110,16 @@ export class ProductTailCacheStore {
   private evictionTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private metadataByChannel: Map<string, Pick<ProductTailCacheEntry, "channelId" | "encodedBytes" | "lastAccessAt">> | null = null;
+  private readonly diskCatalogProjection = new WeakMap<ChannelSnapshot, ChannelSnapshot>();
+
+  private readonly projectCatalogChannel = (channel: ChannelSnapshot): ChannelSnapshot => {
+    let projected = this.diskCatalogProjection.get(channel);
+    if (!projected) {
+      projected = catalogChannelForDisk(channel);
+      this.diskCatalogProjection.set(channel, projected);
+    }
+    return projected;
+  };
 
   private constructor(
     private readonly db: IDBDatabase,
@@ -266,7 +276,7 @@ export class ProductTailCacheStore {
         key: CATALOG_KEY,
         userId: this.userId,
         cachedAt: Date.now(),
-        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(catalogChannelForDisk),
+        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(this.projectCatalogChannel),
       };
       const tx = this.db.transaction(CATALOG_STORE, "readwrite");
       tx.objectStore(CATALOG_STORE).put(snapshot);
@@ -301,7 +311,7 @@ export class ProductTailCacheStore {
         spaceId,
         userId: this.userId,
         cachedAt: Date.now(),
-        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(catalogChannelForDisk),
+        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(this.projectCatalogChannel),
       };
       const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readwrite");
       tx.objectStore(SPACE_CATALOGS_STORE).put(snapshot);
