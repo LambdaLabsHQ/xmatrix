@@ -14,7 +14,7 @@ import { type ComposerField } from "./composer-editor";
 import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { sentPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
-import { createLiveBlockWriteLoop, planLiveBlockCommit, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
+import { createLiveBlockWriteLoop, planLiveBlockCommit, questionPauseMs, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
 import { BlockHistory, buildInitialDoc, detectLiveMediaKind, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
 import { attachmentIdFromImageSrc, captureTableScrollOffsets } from "./live-block-node-views";
 import type { LiveBlockBindings, LiveBlockEditorProps, LiveBlockCommitMeta } from "./live-block-editor";
@@ -1312,7 +1312,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     );
   };
 
-  const scheduleAutoCommit = (_targetView: EditorView = view) => {
+  const scheduleAutoCommit = (targetView: EditorView = view) => {
     if (propsRef.current.autoCommitMs === 0) {
       writeLoop.cancelTimers();
       return;
@@ -1323,7 +1323,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       : attachedFilesRef.current.length;
     if (!hasUserDocChange && unsentCount === 0) return;
     writeLoop.cancelTimers();
-    const delay = propsRef.current.autoCommitMs ?? LIVE_BLOCK_AUTOCOMMIT_MS;
+    const { selection, doc } = targetView.state;
+    const firstAnswer = (propsRef.current.mode === "insert" && boundBlockId === null)
+      || pendingAutoSummonSettle || pendingEditNotifySettle;
+    const delay = propsRef.current.autoCommitMs ?? (
+      firstAnswer && selection.empty && selection.to === doc.content.size - 1 && !isImeBusy(targetView)
+        ? questionPauseMs(doc.lastChild?.lastChild?.text ?? "", () => currentMarkdown(targetView))
+        : LIVE_BLOCK_AUTOCOMMIT_MS
+    );
     writeLoop.scheduleDebounce(delay, () => {
       if (!canAutoCommitNow()) return;
       const closeAfter = propsRef.current.mode === "insert" && !propsRef.current.onEditBoundBlock;

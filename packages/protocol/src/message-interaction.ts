@@ -200,6 +200,17 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
   };
 }
 
+/** Scheduling hint shared by the editor and Hub. Ignore punctuation in
+ * quoted passages, URLs and code. Intent still belongs to the router. */
+export function endsInQuestion(markdown: string): boolean {
+  const body = markdown.trimEnd();
+  const line = body.slice(body.lastIndexOf("\n") + 1).trimStart();
+  if (!line || line.startsWith(">") || line.startsWith("— [") || line.startsWith("/")) return false;
+  if (!/[?？吗呢]$/u.test(line) || !/[\p{Letter}\p{Number}]/u.test(line.slice(0, -1))) return false;
+  if (/https?:\/\/\S+$/iu.test(line) || /^[ \t]*(?:```|~~~)/mu.test(body)) return false;
+  return true;
+}
+
 /**
  * Pure half-finished content guard for document auto-summon ("半成品不抢跑").
  *

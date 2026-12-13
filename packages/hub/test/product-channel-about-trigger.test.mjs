@@ -290,11 +290,17 @@ test("a mention-less settled block in a zero-Agent Channel asks whether to auto-
   await dispatchProductMessageLaunches({ ...base, messageId: "image-only", body: "![shot.png](attachment:1)" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, body: "@auto fix the flaky login test" }, dispatch);
   await dispatchProductMessageLaunches(base, { ...dispatch, registration: async () => ({ selectionCount: 1, prepared: [] }) });
-  assert.deepEqual(asked, ["message", "follow-up"]);
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-note", sequence: 6 }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-quote", sequence: 6, body: "> Why?" }, dispatch);
+  const question = { ...base, messageId: "later-question", sequence: 6, body: "> 原文\n\n为什么？" };
+  await dispatchProductMessageLaunches({ ...question, skipFirstMessageAutoStart: true }, dispatch);
+  await dispatchProductMessageLaunches({ ...question, workTarget: { mode: "resting", targetInstanceId: "i1" } }, dispatch);
+  await dispatchProductMessageLaunches(question, dispatch);
+  assert.deepEqual(asked, ["message", "follow-up", "later-question"]);
   // People and Agents are read alike on sequence 1; an Agent's later messages stay unread.
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-first", senderKind: "agent" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-later", senderKind: "agent", sequence: 2 }, dispatch);
-  assert.deepEqual(asked, ["message", "follow-up", "agent-first"]);
+  assert.deepEqual(asked, ["message", "follow-up", "later-question", "agent-first"]);
   // A failed start is logged, never a Channel notice about a summon nobody wrote.
   const notices = [];
   assert.equal(await dispatchProductMessageLaunches(base, { ...dispatch, newConversation: async () => {
