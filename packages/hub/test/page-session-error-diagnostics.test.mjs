@@ -94,6 +94,7 @@ test("RelayPageSession.startSummaryDue reports original exception and DB evidenc
   const database = db.createAuthorityDatabase({
     connectionString: "postgres://fixture",
     shardId: "shard-0",
+    connectivityBreaker: new db.ConnectivityBreaker("shard-0"),
     clientFactory: () => ({
       connect: async () => {},
       end: async () => {},
