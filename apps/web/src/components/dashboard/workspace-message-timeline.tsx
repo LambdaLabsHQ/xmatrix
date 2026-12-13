@@ -2915,7 +2915,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     handleNavigateAdjacentBlock,
     handleQuickCommentBlock,
     handleStartLiveEditorComment,
-    handleTimelineRowMount,
     hasThreadRootMessage,
     inPageMargin,
     inlineInsertOwner,
