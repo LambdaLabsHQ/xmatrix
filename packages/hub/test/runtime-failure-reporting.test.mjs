@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sendErrorReports, startErrorReporting } from "@xmatrix/protocol/error-reporting";
 import { RuntimeSocketState } from "../src/runtime-transport/ordered-socket-dispatch.ts";
-import { createAuthorityDatabase, retryBeforeCommit } from "@xmatrix/db";
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { retryBeforeCommit } from "@xmatrix/db";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 
 test("unclassified socket failures retain bounded origin names in the Sentry envelope (XMATRIX-HUB-7H)", async () => {
@@ -59,7 +59,7 @@ test("unclassified runtime database failures retain phase and mapped origin once
     "    at privateFrame (https://user:PRIVATE_SENTINEL@example.test/index.js:1:2)",
   ].join("\n");
   const calls = [];
-  const database = createAuthorityDatabase({ connectionString: "postgres://PRIVATE_SENTINEL", shardId: "shard-0",
+  const database = createDiagnosticDatabase({ connectionString: "postgres://PRIVATE_SENTINEL", shardId: "shard-0",
     clientFactory: () => ({ connect: async () => {}, end: async () => {}, async query(input) {
       calls.push(input);
       if (input !== "ROLLBACK") throw driverError;
@@ -130,7 +130,7 @@ test("a retryable database outage on a socket is reported once, with its evidenc
     if (typeof input === "object" && /PRIVATE_SENTINEL_TABLE/u.test(input.text)) throw new Error("Query read timeout");
     return { rows: [{ backend_pid: 1, configured: "" }] };
   } };
-  const database = createAuthorityDatabase({ shardId: "shard-0", clientFactory: () => stalled,
+  const database = createDiagnosticDatabase({ shardId: "shard-0", clientFactory: () => stalled,
     connectionString: "postgres://PRIVATE_SENTINEL" });
   const connect = () => database.transaction({ requestId: "PRIVATE_SENTINEL", operation: "agent.connect" }, tx =>
     tx.query({ name: "agent_connect_v1", text: "SELECT 1 FROM PRIVATE_SENTINEL_TABLE", maxRows: 1 }));
@@ -161,7 +161,7 @@ test("connection termination reports retain each attempt's fixed driver reason (
     const envelopes = captureErrorReports(t);
     let opened = 0;
     let closed = 0;
-    const database = createAuthorityDatabase({ connectionString: "postgres://PRIVATE_SENTINEL", shardId: `termination-${index}`,
+    const database = createDiagnosticDatabase({ connectionString: "postgres://PRIVATE_SENTINEL", shardId: `termination-${index}`,
       clientFactory: () => {
         const attempt = opened++;
         return { connect: async () => {}, end: async () => { closed++; }, async query() {

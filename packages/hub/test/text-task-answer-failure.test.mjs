@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAuthorityDatabase } from "@xmatrix/db";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { authorityPort, recordingCommands } from "./support/machine-daemon-port.mjs";
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 
 // HUB-BC: completion's best-effort catch discarded the exception and the
 // client's failure evidence. Successful About delivery cannot catch that gap.
@@ -12,7 +11,7 @@ test("a failed text answer keeps its database evidence and original stack while 
   t.mock.method(console, "warn", () => {});
   const error = Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
   error.stack = "error: canceling statement due to lock timeout\n    at applyAbout (index.js:123:4)";
-  const database = createAuthorityDatabase({ connectionString: "postgres://unused.invalid/test", shardId: "shard-0",
+  const database = createDiagnosticDatabase({ connectionString: "postgres://unused.invalid/test", shardId: "shard-0",
     clientFactory: () => ({
       async connect() {}, async end() {},
       async query(input) {
