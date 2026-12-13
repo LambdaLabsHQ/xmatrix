@@ -221,6 +221,7 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
   const transcripts = [];
   const assistantTexts = [];
   const states = [];
+  const voiceActivities = [];
 
   const session = new CodexVoiceSession({
     spaceId: "space-1",
@@ -232,6 +233,9 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
         states.push({ state, detail });
       },
       onMicrophoneLevel() {},
+      onVoiceActivity(kind) {
+        voiceActivities.push(kind);
+      },
       onTranscript(entry) {
         transcripts.push(entry);
       },
@@ -282,7 +286,16 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
   assert.equal(sentDataChannelFrames[0].type, "session.context.append");
   assert.equal(sentDataChannelFrames[0].channel, "commentary");
 
-  // DataChannel transport errors are still surfaced.
+  // DataChannel transport errors and audio activity signals are surfaced without duplicating turns.
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "output_audio_buffer.started" }),
+  });
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "output_audio_buffer.stopped" }),
+  });
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "input_audio_buffer.speech_started" }),
+  });
   createdDataChannel.onmessage({
     data: JSON.stringify({ type: "error", error: { message: "transient dc warning" } }),
   });
@@ -301,6 +314,11 @@ test("CodexVoiceSession captures mono speech without AudioContext, keeps remote 
     transcripts.filter((entry) => entry.role === "system").map((entry) => entry.text),
     ["transient dc warning"],
   );
+  assert.deepEqual(voiceActivities, [
+    "output_audio_started",
+    "output_audio_stopped",
+    "speech_started",
+  ]);
   assert.ok(states.some((s) => s.state === "live"));
 });
 

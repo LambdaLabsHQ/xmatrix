@@ -791,6 +791,10 @@ export class VoiceSessionChannelBridge {
     }
   }
 
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

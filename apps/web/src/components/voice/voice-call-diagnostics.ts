@@ -122,7 +122,10 @@ export type VoiceDiagnosticEventKind =
   | "delegation_dispatched"
   | "delegation_result_sent"
   | "agent_reply_speech_sent"
-  | "agent_question_speech_sent";
+  | "agent_question_speech_sent"
+  | "auto_hangup_armed"
+  | "auto_hangup_cancelled"
+  | "auto_hangup_executed";
 
 export type VoiceDiagnosticTag =
   | "new"

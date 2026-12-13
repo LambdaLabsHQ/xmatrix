@@ -2052,11 +2052,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds]);
   const stopReceiptsReady = agentLaunchQuery.data !== undefined || agentLaunchQuery.isError;
   const channelBlockInvocationSource = useMemo<ChannelBlockInvocationSource>(() => ({
-    resolveScope: ({ blockId, body, localLandedAt }) => {
+    resolveScope: ({ blockId, body, nonOperationalRanges, localLandedAt }) => {
       if (!blockId) {
         if (!localLandedAt) return null;
         return buildMentionReadMessageScope({
-          displayBody: body,
+          displayBody: body, nonOperationalRanges,
           own: true,
           localLandedAt,
           launchStatusUnavailable: agentLaunchQuery.isError,
@@ -2067,7 +2067,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       const message = timelineById.get(blockId);
       const messageKey = message ? (message.messageId || message.id) : blockId;
       return buildMentionReadMessageScope({
-        displayBody: body,
+        displayBody: body, nonOperationalRanges,
         rawBody: message?.body ?? body,
         messageId: message?.messageId ?? blockId,
         own: message ? message.own : true,

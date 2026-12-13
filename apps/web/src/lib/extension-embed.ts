@@ -367,10 +367,16 @@ function shellIsComposing(): boolean {
 }
 
 /** Receives early keystrokes / IME-committed text captured by `ask.html` before the embedded tail editor finished mounting. */
-export function subscribeEmbedEarlyInput(onInput: (input: { text: string; focus?: boolean }) => void): () => void {
+export function subscribeEmbedEarlyInput(
+  onInput: (input: { text: string; focus?: boolean; appendAtEnd?: boolean }) => void,
+): () => void {
   return subscribeParent("seed-early-input", (data) => {
     if (typeof data.text === "string" && data.text.length > 0 && data.text.length <= MAX_PASSAGE_CHARS) {
-      onInput({ text: data.text, ...(data.focus === true && !shellIsComposing() ? { focus: true } : {}) });
+      onInput({
+        text: data.text,
+        ...(data.focus === true && !shellIsComposing() ? { focus: true } : {}),
+        ...(data.appendAtEnd === true ? { appendAtEnd: true } : {}),
+      });
     }
   });
 }
