@@ -8,16 +8,16 @@ export interface TailCachePersistStoreLike {
   hasKnownKey(channelId: string): boolean | undefined;
 }
 
-type Timers = {
-  readonly setTimeout: (run: () => void, ms: number) => unknown;
-  readonly clearTimeout: (handle: unknown) => void;
-  readonly now: () => number;
-};
+export interface TailCachePersistClock {
+  now(): number;
+  scheduleAfter(callback: () => void, delayMs: number): unknown;
+  cancelScheduled(token: unknown): void;
+}
 
-const defaultTimers: Timers = {
-  setTimeout: (run, ms) => globalThis.setTimeout(run, ms),
-  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
+const systemPersistClock: TailCachePersistClock = {
   now: () => Date.now(),
+  scheduleAfter: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
+  cancelScheduled: (token) => globalThis.clearTimeout(token as ReturnType<typeof globalThis.setTimeout>),
 };
 
 /**
@@ -34,9 +34,9 @@ export function createProductTailCachePersistQueue(options: {
   readonly getStore: () => TailCachePersistStoreLike | null;
   readonly buildEntry: (channelId: string) => { readonly ready: boolean; readonly entry: ProductTailCacheEntry | null };
   readonly debounceMs: number;
-  readonly timers?: Timers;
+  readonly clock?: TailCachePersistClock;
 }) {
-  const timers = options.timers ?? defaultTimers;
+  const clock = options.clock ?? systemPersistClock;
   const immediateTimers = new Map<string, unknown>();
   const lastPersistAt = new Map<string, number>();
   const backgroundDirty = new Set<string>();
@@ -47,13 +47,23 @@ export function createProductTailCachePersistQueue(options: {
     return store.hasKnownKey(channelId) !== false;
   };
 
+  const clearScheduledWork = () => {
+    for (const token of immediateTimers.values()) clock.cancelScheduled(token);
+    immediateTimers.clear();
+    if (batchTimer !== null) {
+      clock.cancelScheduled(batchTimer);
+      batchTimer = null;
+    }
+    backgroundDirty.clear();
+  };
+
   const flushSingleImmediate = (channelId: string) => {
     backgroundDirty.delete(channelId);
     const store = options.getStore();
     if (!store) return;
     const built = options.buildEntry(channelId);
     if (!built.ready) return;
-    lastPersistAt.set(channelId, timers.now());
+    lastPersistAt.set(channelId, clock.now());
     if (built.entry) {
       void store.put(built.entry);
     } else if (shouldDeleteMissingEntry(store, channelId)) {
@@ -63,7 +73,7 @@ export function createProductTailCachePersistQueue(options: {
 
   const flushBackgroundBatch = () => {
     if (batchTimer !== null) {
-      timers.clearTimeout(batchTimer);
+      clock.cancelScheduled(batchTimer);
       batchTimer = null;
     }
     if (backgroundDirty.size === 0) return;
@@ -74,7 +84,7 @@ export function createProductTailCachePersistQueue(options: {
     }
     const ids = Array.from(backgroundDirty);
     backgroundDirty.clear();
-    const stamp = timers.now();
+    const stamp = clock.now();
     const puts: ProductTailCacheEntry[] = [];
     const deletes: string[] = [];
     for (const channelId of ids) {
@@ -100,7 +110,7 @@ export function createProductTailCachePersistQueue(options: {
         if (immediateTimers.has(channelId)) return;
         backgroundDirty.add(channelId);
         if (batchTimer === null) {
-          batchTimer = timers.setTimeout(() => {
+          batchTimer = clock.scheduleAfter(() => {
             batchTimer = null;
             flushBackgroundBatch();
           }, options.debounceMs);
@@ -108,7 +118,7 @@ export function createProductTailCachePersistQueue(options: {
         return;
       }
       backgroundDirty.delete(channelId);
-      const now = timers.now();
+      const now = clock.now();
       const last = lastPersistAt.get(channelId) ?? 0;
       const elapsed = now - last;
       if (elapsed >= options.debounceMs && !immediateTimers.has(channelId)) {
@@ -117,7 +127,7 @@ export function createProductTailCachePersistQueue(options: {
       }
       if (immediateTimers.has(channelId)) return;
       const waitMs = Math.max(0, options.debounceMs - elapsed);
-      immediateTimers.set(channelId, timers.setTimeout(() => {
+      immediateTimers.set(channelId, clock.scheduleAfter(() => {
         immediateTimers.delete(channelId);
         flushSingleImmediate(channelId);
       }, waitMs));
@@ -125,8 +135,8 @@ export function createProductTailCachePersistQueue(options: {
 
     /** Flush every pending immediate timer and background batch synchronously into one transaction. */
     flushPending() {
-      for (const [channelId, handle] of immediateTimers) {
-        timers.clearTimeout(handle);
+      for (const [channelId, token] of immediateTimers) {
+        clock.cancelScheduled(token);
         backgroundDirty.add(channelId);
       }
       immediateTimers.clear();
@@ -136,20 +146,14 @@ export function createProductTailCachePersistQueue(options: {
     purge(channelId?: string) {
       const store = options.getStore();
       if (channelId === undefined) {
-        for (const handle of immediateTimers.values()) timers.clearTimeout(handle);
-        immediateTimers.clear();
-        if (batchTimer !== null) {
-          timers.clearTimeout(batchTimer);
-          batchTimer = null;
-        }
-        backgroundDirty.clear();
+        clearScheduledWork();
         lastPersistAt.clear();
         void store?.clear();
         return;
       }
       const pending = immediateTimers.get(channelId);
       if (pending !== undefined) {
-        timers.clearTimeout(pending);
+        clock.cancelScheduled(pending);
         immediateTimers.delete(channelId);
       }
       backgroundDirty.delete(channelId);
@@ -158,13 +162,7 @@ export function createProductTailCachePersistQueue(options: {
     },
 
     cancelTimers() {
-      for (const handle of immediateTimers.values()) timers.clearTimeout(handle);
-      immediateTimers.clear();
-      if (batchTimer !== null) {
-        timers.clearTimeout(batchTimer);
-        batchTimer = null;
-      }
-      backgroundDirty.clear();
+      clearScheduledWork();
     },
   };
 }

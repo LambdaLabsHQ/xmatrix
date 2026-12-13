@@ -54,12 +54,12 @@ function manualClock(start = 1_000) {
     advance(ms) {
       current += ms;
     },
-    setTimeout(run, ms) {
+    scheduleAfter(run, ms) {
       const id = nextId++;
       pending.set(id, { run, due: current + ms });
       return id;
     },
-    clearTimeout(id) {
+    cancelScheduled(id) {
       pending.delete(id);
     },
     runDue() {
@@ -86,6 +86,22 @@ function makeEntry(channelId, messages, contentRevision = 1, cachedAt = 1_000) {
   });
 }
 
+function createMapBackedQueue(store, liveHistory, clock, contentRevision) {
+  return createProductTailCachePersistQueue({
+    getStore: () => store,
+    buildEntry: (channelId) => {
+      const messages = liveHistory.get(channelId);
+      const rev = typeof contentRevision === "function" ? contentRevision() : contentRevision;
+      return {
+        ready: messages !== undefined,
+        entry: messages !== undefined ? makeEntry(channelId, messages, rev, clock.now()) : null,
+      };
+    },
+    debounceMs: 250,
+    clock,
+  });
+}
+
 test("focused channel writes immediately on leading edge while 100 background channels coalesce into one putMany transaction and survive offline reopen", () => {
   const clock = manualClock(5_000);
   const store = fakeDiskStore();
@@ -96,17 +112,7 @@ test("focused channel writes immediately on leading edge while 100 background ch
     liveHistory.set(`bg-${i}`, [{ messageId: `m-bg-${i}`, sequence: 1, body: `Background ${i}` }]);
   }
 
-  const queue = createProductTailCachePersistQueue({
-    getStore: () => store,
-    buildEntry: (channelId) => ({
-      ready: liveHistory.has(channelId),
-      entry: liveHistory.has(channelId)
-        ? makeEntry(channelId, liveHistory.get(channelId), 3, clock.now())
-        : null,
-    }),
-    debounceMs: 250,
-    timers: clock,
-  });
+  const queue = createMapBackedQueue(store, liveHistory, clock, 3);
 
   // Focused channel writes at 0ms leading edge without waiting for the batch timer.
   queue.schedule("open-ch", true);
@@ -153,17 +159,7 @@ test("same-window new message followed by delete/recall purge never resurrects d
     ["ch-survivor", [{ messageId: "ok-1", sequence: 1, body: "Keep me" }]],
   ]);
 
-  const queue = createProductTailCachePersistQueue({
-    getStore: () => store,
-    buildEntry: (channelId) => ({
-      ready: liveHistory.has(channelId),
-      entry: liveHistory.has(channelId)
-        ? makeEntry(channelId, liveHistory.get(channelId), 2, clock.now())
-        : null,
-    }),
-    debounceMs: 250,
-    timers: clock,
-  });
+  const queue = createMapBackedQueue(store, liveHistory, clock, 2);
 
   // 1. Both channels receive messages in the same 250ms batch window.
   queue.schedule("ch-recalled", false);
@@ -191,15 +187,7 @@ test("in-place soft recall inside the same batch window persists the recalled to
   ]);
   let revision = 4;
 
-  const queue = createProductTailCachePersistQueue({
-    getStore: () => store,
-    buildEntry: (channelId) => ({
-      ready: true,
-      entry: makeEntry(channelId, liveHistory.get(channelId) ?? [], revision, clock.now()),
-    }),
-    debounceMs: 250,
-    timers: clock,
-  });
+  const queue = createMapBackedQueue(store, liveHistory, clock, () => revision);
 
   // Message arrives -> queued in background batch.
   queue.schedule("ch-1", false);
@@ -226,7 +214,7 @@ test("empty-entry delete is fail-closed before readAll completes and skipped in 
     getStore: () => store,
     buildEntry: () => ({ ready: true, entry: null }), // No sequenced messages remain
     debounceMs: 250,
-    timers: clock,
+    clock,
   });
 
   // Before readAll() finishes, `hasKnownKey` is undefined -> fail-closed delete removes pre-existing disk bytes!

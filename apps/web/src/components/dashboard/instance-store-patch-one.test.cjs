@@ -68,37 +68,30 @@ test("patchOne matches set(placeChannel) order, catalog promotion, and key notif
   );
 
   // Benchmark 120 message updates across 1,000 Flows (warmup + 5 timed rounds).
+  const timeBatch = (applyStep) => {
+    const store = createRealtimeChannels(initial);
+    const started = performance.now();
+    for (let step = 0; step < 120; step += 1) {
+      const kind = step % 6 === 0 ? "catalog" : "live";
+      const id = kind === "catalog" ? "ch-0" : `ch-${100 + step}`;
+      const updatedAt = new Date(Date.UTC(2026, 11, 12, 23, 10, step)).toISOString();
+      applyStep(store, id, updatedAt, 41 + step, kind);
+    }
+    return performance.now() - started;
+  };
   const rounds = 5;
   const legacyTimes = [];
   const fastTimes = [];
   for (let r = -1; r < rounds; r += 1) {
-    const s1 = createRealtimeChannels(initial);
-    const t0 = performance.now();
-    for (let step = 0; step < 120; step += 1) {
-      const isCatalog = step % 6 === 0;
-      const id = isCatalog ? "ch-0" : `ch-${100 + step}`;
-      const updatedAt = new Date(Date.UTC(2026, 11, 12, 23, 10, step)).toISOString();
-      s1.set((current) => {
+    const dt1 = timeBatch((s, id, updatedAt, messageCount, kind) => {
+      s.set((current) => {
         const idx = current.findIndex((c) => c.id === id);
-        return placeChannel(current, idx, { ...current[idx], updatedAt, messageCount: 41 + step });
-      }, isCatalog ? "catalog" : "live");
-    }
-    const dt1 = performance.now() - t0;
-
-    const s2 = createRealtimeChannels(initial);
-    const t2 = performance.now();
-    for (let step = 0; step < 120; step += 1) {
-      const isCatalog = step % 6 === 0;
-      const id = isCatalog ? "ch-0" : `ch-${100 + step}`;
-      const updatedAt = new Date(Date.UTC(2026, 11, 12, 23, 10, step)).toISOString();
-      s2.patchOne(
-        id,
-        (c) => ({ ...c, updatedAt, messageCount: 41 + step }),
-        placeChannel,
-        isCatalog ? "catalog" : "live",
-      );
-    }
-    const dt2 = performance.now() - t2;
+        return placeChannel(current, idx, { ...current[idx], updatedAt, messageCount });
+      }, kind);
+    });
+    const dt2 = timeBatch((s, id, updatedAt, messageCount, kind) => {
+      s.patchOne(id, (c) => ({ ...c, updatedAt, messageCount }), placeChannel, kind);
+    });
     if (r >= 0) {
       legacyTimes.push(dt1);
       fastTimes.push(dt2);

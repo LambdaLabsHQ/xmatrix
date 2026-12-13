@@ -20,10 +20,15 @@ function manualTimers() {
   };
 }
 
-test("an isolated push reads at once and leaves no window behind", () => {
+function createHarness() {
   const timers = manualTimers();
   const reads = [];
   const refresh = createChannelSidecarRefresh((kind, channelId) => reads.push(`${kind}:${channelId}`), 1000, timers);
+  return { timers, reads, refresh };
+}
+
+test("an isolated push reads at once and leaves no window behind", () => {
+  const { timers, reads, refresh } = createHarness();
   refresh.request("page-message-edits", "ch-1");
   assert.deepEqual(reads, ["page-message-edits:ch-1"]);
   timers.elapse();
@@ -34,9 +39,7 @@ test("an isolated push reads at once and leaves no window behind", () => {
 });
 
 test("a burst reads once at its start and once after its last push", () => {
-  const timers = manualTimers();
-  const reads = [];
-  const refresh = createChannelSidecarRefresh((kind, channelId) => reads.push(`${kind}:${channelId}`), 1000, timers);
+  const { timers, reads, refresh } = createHarness();
   for (let push = 0; push < 50; push += 1) refresh.request("conversation-memory-cursor-trail", "ch-1");
   assert.equal(reads.length, 1);
   timers.elapse();
@@ -47,20 +50,16 @@ test("a burst reads once at its start and once after its last push", () => {
 });
 
 test("a steady stream reads once per window, never more", () => {
-  const timers = manualTimers();
-  let reads = 0;
-  const refresh = createChannelSidecarRefresh(() => { reads += 1; }, 1000, timers);
+  const { timers, reads, refresh } = createHarness();
   for (let window = 0; window < 10; window += 1) {
     for (let push = 0; push < 20; push += 1) refresh.request("page-message-edits", "ch-1");
     timers.elapse();
   }
-  assert.equal(reads, 11);
+  assert.equal(reads.length, 11);
 });
 
 test("reads and Flows keep separate windows", () => {
-  const timers = manualTimers();
-  const reads = [];
-  const refresh = createChannelSidecarRefresh((kind, channelId) => reads.push(`${kind}:${channelId}`), 1000, timers);
+  const { reads, refresh } = createHarness();
   refresh.request("page-message-edits", "ch-1");
   refresh.request("conversation-memory-cursor-trail", "ch-1");
   refresh.request("page-message-edits", "ch-2");
@@ -68,13 +67,11 @@ test("reads and Flows keep separate windows", () => {
 });
 
 test("dispose cancels pending trailing reads", () => {
-  const timers = manualTimers();
-  let reads = 0;
-  const refresh = createChannelSidecarRefresh(() => { reads += 1; }, 1000, timers);
+  const { timers, reads, refresh } = createHarness();
   refresh.request("page-message-edits", "ch-1");
   refresh.request("page-message-edits", "ch-1");
   refresh.dispose();
   assert.equal(timers.open, 0);
   timers.elapse();
-  assert.equal(reads, 1);
+  assert.equal(reads.length, 1);
 });
