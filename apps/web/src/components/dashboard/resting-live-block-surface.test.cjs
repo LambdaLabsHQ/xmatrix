@@ -52,3 +52,34 @@ test("canUseRestingLiveBlockSurface enforces persistent unfocused edit guardrail
   assert.equal(canUseRestingLiveBlockSurface(baseProps({ inlineEmbeds: { items: [], getSlotHost: () => null } })), false);
   assert.equal(canUseRestingLiveBlockSurface(baseProps({ existingAttachments: [{ id: "att-1" }] })), false);
 });
+
+test("canUseRestingLiveBlockSurface allows trailing collaborative cursors on prose blocks and opts out for mid-block/streaming/selections", () => {
+  const prose = "Finished **step 1** with `code`.\n\n- one\n- two";
+  const trailingCursor = {
+    actorKey: "agent:a1",
+    actorKind: "agent",
+    color: "#2563eb",
+    label: "codex:1",
+    live: true,
+  };
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: prose, collaborativeCursor: trailingCursor })), true);
+  assert.equal(
+    canUseRestingLiveBlockSurface(baseProps({
+      initialBody: prose,
+      collaborativeCursor: {
+        ...trailingCursor,
+        extraCursors: [{ actorKey: "agent:a2", actorKind: "agent", color: "#16a34a", label: "agy:1", live: false }],
+      },
+    })),
+    true,
+  );
+  // Opt out for active streaming/typing, mid-block offsets, active selections, or task/code/table tails
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: prose, collaborativeCursor: { ...trailingCursor, streaming: true } })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: prose, collaborativeCursor: { ...trailingCursor, typing: true } })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: prose, collaborativeCursor: { ...trailingCursor, editEndOffset: 5 } })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: prose, collaborativeCursor: { ...trailingCursor, selectionStart: 0, selectionEnd: 4 } })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: prose, collaborativeCursor: { ...trailingCursor, extraSelections: [{ start: 0, end: 3, color: "#000", kind: "selection" }] } })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: "- [ ] todo", collaborativeCursor: trailingCursor })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: "```ts\n1\n```", collaborativeCursor: trailingCursor })), false);
+  assert.equal(canUseRestingLiveBlockSurface(baseProps({ initialBody: "| A | B |\n| - | - |", collaborativeCursor: trailingCursor })), false);
+});
