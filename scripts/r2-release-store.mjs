@@ -7,6 +7,7 @@ import path from "node:path";
 import process from "node:process";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { createGzip } from "node:zlib";
 import { isReleaseObjectKey } from "../apps/web/release-download.mjs";
 
 import {
@@ -833,6 +834,12 @@ export async function publishChannel({ bucket, component, channel, prefix }, upl
   }
 }
 
+async function gzipFile({ input, output }) {
+  const src = required(input, "--input");
+  const dst = required(output, "--output");
+  await pipeline(createReadStream(src), createGzip({ level: 9 }), createWriteStream(dst));
+}
+
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const options = {};
@@ -857,9 +864,10 @@ async function main() {
   else if (command === "upload-release-part") await uploadReleasePart(options);
   else if (command === "seal-release") await sealRelease(options);
   else if (command === "publish-channel") await publishChannel(options);
+  else if (command === "gzip-file") await gzipFile(options);
   else
     fail(
-      "Usage: r2-release-store.mjs <upload-directory|upload-release-part|seal-release|download-directory|download-latest-attempt|publish-channel> --bucket <bucket> --prefix <prefix> --directory <directory>"
+      "Usage: r2-release-store.mjs <upload-directory|upload-release-part|seal-release|download-directory|download-latest-attempt|publish-channel|gzip-file> --bucket <bucket> --prefix <prefix> --directory <directory>"
     );
 }
 
