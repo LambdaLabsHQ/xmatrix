@@ -100,7 +100,11 @@ export function synthesizeCallRingbackWav(sampleRate = SAMPLE_RATE_HZ): Uint8Arr
  * Synthesizes a brief, subtle two-note rising pickup chime (`C5 -> E5`, ~220 ms)
  * played once when the call transitions from ringing to live.
  */
-export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
+function synthesizeTwoNoteChimeWav(
+  firstHz: number,
+  secondHz: number,
+  sampleRate = SAMPLE_RATE_HZ,
+): Uint8Array<ArrayBuffer> {
   const totalSamples = Math.round(CONNECTED_DURATION_SECONDS * sampleRate);
   const samples = new Float32Array(totalSamples);
   const twoPi = 2 * Math.PI;
@@ -111,27 +115,42 @@ export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Ar
     if (t >= CONNECTED_NOTE_ONE_START && t <= CONNECTED_NOTE_ONE_END) {
       const local = t - CONNECTED_NOTE_ONE_START;
       const dur = CONNECTED_NOTE_ONE_END - CONNECTED_NOTE_ONE_START;
-      sample += Math.sin(twoPi * 523.25 * local) * hannEnvelope(local, dur, 0.01, 0.04) * 0.11;
+      sample += Math.sin(twoPi * firstHz * local) * hannEnvelope(local, dur, 0.01, 0.04) * 0.11;
     }
     if (t >= CONNECTED_NOTE_TWO_START && t <= CONNECTED_NOTE_TWO_END) {
       const local = t - CONNECTED_NOTE_TWO_START;
       const dur = CONNECTED_NOTE_TWO_END - CONNECTED_NOTE_TWO_START;
-      sample += Math.sin(twoPi * 659.25 * local) * hannEnvelope(local, dur, 0.01, 0.065) * 0.12;
+      sample += Math.sin(twoPi * secondHz * local) * hannEnvelope(local, dur, 0.01, 0.065) * 0.12;
     }
     samples[i] = sample;
   }
   return encodeMonoPcm16Wav(samples, sampleRate);
 }
 
+export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
+  return synthesizeTwoNoteChimeWav(523.25, 659.25, sampleRate);
+}
+
+/**
+ * Synthesizes a brief, subtle two-note descending hangup cue (`E5 -> C5`, ~220 ms)
+ * played once when the voice assistant ends the call itself.
+ */
+export function synthesizeCallEndedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
+  return synthesizeTwoNoteChimeWav(659.25, 523.25, sampleRate);
+}
+
 export interface VoiceCallAudioController {
   startRinging(): void;
   playConnected(): void;
+  playEnded(): void;
   stop(): void;
   dispose(): void;
   isRinging(): boolean;
 }
 
-function createHiddenAudioElement(cue: "ringback" | "connected", src: string, loop: boolean): HTMLAudioElement {
+type VoiceCallAudioCue = "ringback" | "connected" | "ended";
+
+function createHiddenAudioElement(cue: VoiceCallAudioCue, src: string, loop: boolean): HTMLAudioElement {
   const audio = document.createElement("audio");
   audio.src = src;
   audio.loop = loop;
@@ -177,8 +196,10 @@ function playAudioFromStart(audio: HTMLAudioElement): void {
 export function createVoiceCallAudioController(): VoiceCallAudioController {
   let ringbackUrl: string | null = null;
   let connectedUrl: string | null = null;
+  let endedUrl: string | null = null;
   let ringbackEl: HTMLAudioElement | null = null;
   let connectedEl: HTMLAudioElement | null = null;
+  let endedEl: HTMLAudioElement | null = null;
   let ringing = false;
   let disposed = false;
 
@@ -188,7 +209,7 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
     typeof URL !== "undefined" &&
     typeof URL.createObjectURL === "function";
 
-  const ensureCueElement = (cue: "ringback" | "connected"): HTMLAudioElement | null => {
+  const ensureCueElement = (cue: VoiceCallAudioCue): HTMLAudioElement | null => {
     if (disposed || !canCreateMedia()) return null;
     if (cue === "ringback") {
       if (!ringbackEl) {
@@ -197,23 +218,32 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       }
       return ringbackEl;
     }
-    if (!connectedEl) {
-      connectedUrl ??= URL.createObjectURL(new Blob([synthesizeCallConnectedWav()], { type: "audio/wav" }));
-      connectedEl = createHiddenAudioElement("connected", connectedUrl, false);
+    if (cue === "connected") {
+      if (!connectedEl) {
+        connectedUrl ??= URL.createObjectURL(new Blob([synthesizeCallConnectedWav()], { type: "audio/wav" }));
+        connectedEl = createHiddenAudioElement("connected", connectedUrl, false);
+      }
+      return connectedEl;
     }
-    return connectedEl;
+    if (!endedEl) {
+      endedUrl ??= URL.createObjectURL(new Blob([synthesizeCallEndedWav()], { type: "audio/wav" }));
+      endedEl = createHiddenAudioElement("ended", endedUrl, false);
+    }
+    return endedEl;
   };
 
   const stop = (): void => {
     ringing = false;
     stopAudioElement(ringbackEl);
     stopAudioElement(connectedEl);
+    stopAudioElement(endedEl);
   };
 
   return {
     startRinging() {
       if (disposed || ringing) return;
       stopAudioElement(connectedEl);
+      stopAudioElement(endedEl);
       const audio = ensureCueElement("ringback");
       if (!audio) return;
       ringing = true;
@@ -224,7 +254,18 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       if (disposed) return;
       ringing = false;
       stopAudioElement(ringbackEl);
+      stopAudioElement(endedEl);
       const audio = ensureCueElement("connected");
+      if (!audio) return;
+      playAudioFromStart(audio);
+    },
+
+    playEnded() {
+      if (disposed) return;
+      ringing = false;
+      stopAudioElement(ringbackEl);
+      stopAudioElement(connectedEl);
+      const audio = ensureCueElement("ended");
       if (!audio) return;
       playAudioFromStart(audio);
     },
@@ -239,12 +280,16 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       ringbackEl = null;
       connectedEl?.remove();
       connectedEl = null;
+      endedEl?.remove();
+      endedEl = null;
       if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
         if (ringbackUrl) URL.revokeObjectURL(ringbackUrl);
         if (connectedUrl) URL.revokeObjectURL(connectedUrl);
+        if (endedUrl) URL.revokeObjectURL(endedUrl);
       }
       ringbackUrl = null;
       connectedUrl = null;
+      endedUrl = null;
     },
 
     isRinging() {

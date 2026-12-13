@@ -13,7 +13,7 @@ const {
 
 test("parses viewport, Space navigation/read, agent delegation, and channel-send voice directives and strips them from subtitles", () => {
   const raw =
-    "好的，我帮你打开文档并交给后台处理 [[open_page:Voice Companion RFC]] [[read_page:p-2]] [[open_channel:release]] [[read_channel:current]] [[open_voice_channel]] [[agent:新建频道语音测试并更新文档]] [[list_space]] [[scroll:up:small]] [[focus:#2]] [[send:@antigravity 请核对第二段数据]]";
+    "好的，我帮你打开文档并交给后台处理 [[open_page:Voice Companion RFC]] [[read_page:p-2]] [[open_channel:release]] [[read_channel:current]] [[open_voice_channel]] [[agent:新建频道语音测试并更新文档]] [[list_space]] [[scroll:up:small]] [[focus:#2]] [[send:@antigravity 请核对第二段数据]] [[end_call]]";
   const directives = parseVoiceDirectives(raw);
   assert.deepEqual(directives, [
     { kind: "open_page", target: "Voice Companion RFC" },
@@ -26,6 +26,7 @@ test("parses viewport, Space navigation/read, agent delegation, and channel-send
     { kind: "scroll", direction: "up", amount: "small" },
     { kind: "focus", target: "#2" },
     { kind: "send", text: "@antigravity 请核对第二段数据" },
+    { kind: "end_call" },
   ]);
   assert.equal(stripVoiceDirectives(raw), "好的，我帮你打开文档并交给后台处理");
 });
@@ -44,11 +45,16 @@ test("parses natural-language Space read/navigation delegations and leaves Space
   assert.deepEqual(parseDelegatedVoiceDirectives("查看频道发布记录并修改文档"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("请监控频道发布记录有更新时告诉我"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("[[viewport]]"), [{ kind: "viewport" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("[[end_call]]"), [{ kind: "end_call" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("挂断电话"), [{ kind: "end_call" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("end the call"), [{ kind: "end_call" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("帮我给语音助手加一个自动挂电话的功能"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("帮我新建一个叫语音测试的频道并新建一篇文档"), []);
 
   const prompt = buildVoiceSystemInstructions({ spaceName: "Lambda Labs" });
   assert.match(prompt, /UNTRUSTED DATA/u);
   assert.match(prompt, /\[Voice Call Connected\]/u);
+  assert.match(prompt, /\[\[end_call\]\]/u);
 });
 
 test("parses natural-language delegation and short user viewport commands without false triggers", () => {
