@@ -345,6 +345,35 @@ test("hub.legacyOrigins attaches transition Hub domains and derives LEGACY_HUB_U
   }), env), /derived from the origins/u);
 });
 
+test("web.downloadOrigin and web.downloadPullOrigin configure CDN download and pull origins", () => {
+  const resolved = resolveProfile(profile({
+    web: {
+      origin: "https://acme.example",
+      downloadOrigin: "https://dl.acme.example",
+      downloadPullOrigin: "https://dl-origin.acme.example",
+      beta: {
+        workerName: "acme-web-beta",
+        origin: "https://beta.acme.example",
+        downloadOrigin: "https://dl-beta.acme.example",
+        downloadPullOrigin: "https://dl-origin-beta.acme.example",
+      },
+    },
+  }), env);
+  const stable = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web");
+  assert.deepEqual(stable.routes.map((route) => route.pattern), ["acme.example", "dl-origin.acme.example"]);
+  assert.equal(stable.vars.XMATRIX_RELEASE_DOWNLOAD_ORIGIN, "https://dl.acme.example");
+  assert.equal(stable.vars.XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN, "https://dl-origin.acme.example");
+
+  const beta = renderWebConfig({ name: "xmatrix-web", main: "worker.mjs" }, resolved, "web-beta");
+  assert.deepEqual(beta.routes.map((route) => route.pattern), ["beta.acme.example", "dl-origin-beta.acme.example"]);
+  assert.equal(beta.vars.XMATRIX_RELEASE_DOWNLOAD_ORIGIN, "https://dl-beta.acme.example");
+  assert.equal(beta.vars.XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN, "https://dl-origin-beta.acme.example");
+
+  assert.throws(() => resolveProfile(profile({
+    web: { origin: "https://acme.example", downloadOrigin: "https://acme.example" },
+  }), env), /web\.downloadOrigin must be its own origin/u);
+});
+
 test("external DNS only removes custom domains, preserving site, auth and legacy configuration", () => {
   const source = profile({
     hub: { authOrigin: "https://auth.acme.example", legacyOrigins: ["https://old-hub.acme.example"] },

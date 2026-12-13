@@ -9,6 +9,7 @@ import {
   findDesktopReleaseAssetByAlias as findDesktopReleaseAssetByAliasImpl,
   isPrereleaseVersion,
   isStableVersionedDesktopAsset,
+  normalizeReleaseDownloadOrigin,
   parseReleaseAssetRange as parseReleaseAssetRangeImpl,
   parseReleaseVersion,
   releaseFromR2ChannelPointer as releaseFromR2ChannelPointerImpl,
@@ -194,9 +195,22 @@ export function selectLatestPublishedGitHubReleaseByTagPrefix(
     )[0];
 }
 
-export function getLatestReleaseManifest(release: GitHubRelease, origin: string, downloadBasePath: string) {
+export function getLatestReleaseManifest(
+  release: GitHubRelease,
+  origin: string,
+  downloadBasePath: string,
+  explicitDownloadOrigin?: string
+) {
   const releaseVersion = releaseVersionFromTag(release.tag_name);
   const notesOrigin = origin === appUrl.origin ? siteUrl.origin : origin;
+  const configuredDownloadOrigin = normalizeReleaseDownloadOrigin(
+    explicitDownloadOrigin ?? getRuntimeEnv("XMATRIX_RELEASE_DOWNLOAD_ORIGIN")
+  );
+  const assetOrigin = configuredDownloadOrigin || origin;
+  const assetBasePath =
+    configuredDownloadOrigin && release.tag_name.startsWith("cli-v")
+      ? `/api/cli/releases/v/${encodeURIComponent(releaseVersion)}`
+      : downloadBasePath;
   const assetNames = new Set(release.assets.map((asset) => asset.name));
   const publicAssets = release.assets.filter(
     (asset) => !(asset.name.endsWith(".gz") && assetNames.has(asset.name.slice(0, -3)))
@@ -210,7 +224,7 @@ export function getLatestReleaseManifest(release: GitHubRelease, origin: string,
     releaseNotesUrl: releaseNotesPath(releaseVersion) ? `${notesOrigin}${releaseNotesPath(releaseVersion)}` : undefined,
     assets: publicAssets.map((asset) => ({
       name: asset.name,
-      browser_download_url: `${origin}${downloadBasePath}/${encodeURIComponent(asset.name)}`,
+      browser_download_url: `${assetOrigin}${assetBasePath}/${encodeURIComponent(asset.name)}`,
       size: asset.size,
       sha256: asset.sha256,
     })),

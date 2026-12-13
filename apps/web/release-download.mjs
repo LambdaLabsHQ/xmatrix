@@ -18,6 +18,7 @@ const MAX_SPAN_FETCHES = 32;
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const DESKTOP_VERSIONED_BLOCKMAP_PATTERN =
   /^xMatrix-(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)-(?:arm64|x64)\.(?:dmg|zip|exe)\.blockmap$/u;
+const UPDATE_METADATA_YAML_PATTERN = /^latest(?:-[a-z0-9-]+)?\.yml$/iu;
 const DOWNLOAD_SECURITY_HEADERS = {
   "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
   "x-content-type-options": "nosniff",
@@ -46,6 +47,39 @@ export class ReleaseRangeNotSatisfiableError extends Error {
     super("Release asset range is not satisfiable");
     this.size = size;
   }
+}
+
+export function normalizeReleaseDownloadOrigin(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "https:" || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.port) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function isReleaseDownloadHost(url, env) {
+  const downloadOrigin = normalizeReleaseDownloadOrigin(env?.XMATRIX_RELEASE_DOWNLOAD_ORIGIN);
+  const pullOrigin = normalizeReleaseDownloadOrigin(env?.XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN);
+  if (url.origin !== downloadOrigin && url.origin !== pullOrigin) return false;
+  const appOrigin = normalizeReleaseDownloadOrigin(env?.XMATRIX_APP_ORIGIN);
+  const siteOrigin = normalizeReleaseDownloadOrigin(env?.XMATRIX_SITE_ORIGIN);
+  return url.origin !== appOrigin && url.origin !== siteOrigin;
+}
+
+export function releaseDownloadNotFoundResponse() {
+  return new Response(JSON.stringify({ error: "Release asset not found" }), {
+    status: 404,
+    headers: {
+      ...DOWNLOAD_SECURITY_HEADERS,
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    },
+  });
 }
 
 export function releaseVersionFromTag(tagName) {
@@ -320,6 +354,21 @@ function matchReleaseAssetRoute(pathname) {
     return { component: "cli", channel: parts[3] === "latest" ? "stable" : "dev", assetName, findAlias: undefined };
   }
 
+  if (parts[1] === "cli" && parts.length === 6 && parts[3] === "v") {
+    const version = decodePathSegment(parts[4]);
+    const assetName = decodePathSegment(parts[5]);
+    if (!version || !assetName || version.includes("/") || version.includes("\\") || !parseReleaseVersion(version)) {
+      return null;
+    }
+    return {
+      component: "cli",
+      channel: isPrereleaseVersion(version) ? "dev" : "stable",
+      version,
+      assetName,
+      findAlias: undefined,
+    };
+  }
+
   if (parts[1] === "android" && parts.length === 5 && (parts[3] === "stable" || parts[3] === "dev")) {
     const assetName = decodePathSegment(parts[4]);
     if (!assetName) return null;
@@ -329,8 +378,21 @@ function matchReleaseAssetRoute(pathname) {
   return null;
 }
 
-function isImmutableVersionedFilename(requestedName, exactAsset) {
-  return Boolean(exactAsset) && /^xMatrix-(?:Android-)?\d+\.\d+\.\d+/u.test(requestedName);
+function isImmutableVersionedFilename(requestedName, exactAsset, route) {
+  if (!exactAsset) return false;
+  if (route?.version) return true;
+  return /^xMatrix-(?:Android-)?\d+\.\d+\.\d+/u.test(requestedName);
+}
+
+function isUpdateMetadataYaml(assetName) {
+  return UPDATE_METADATA_YAML_PATTERN.test(assetName);
+}
+
+// Cloudflare Workers default to `encodeBody: "automatic"`, which re-gzips a
+// body whenever `Content-Encoding: gzip` is set. Passing `encodeBody: "manual"`
+// streams pre-compressed `.gz` bytes verbatim without double-compression.
+function releaseResponseInit(status, headers, precompressed) {
+  return precompressed ? { status, headers, encodeBody: "manual" } : { status, headers };
 }
 
 function buildReleaseAssetHeaders(
@@ -429,22 +491,7 @@ export async function resolveCachedR2ChannelRelease(
   return { release, fromCache: false };
 }
 
-/**
- * Resolves historical versioned Desktop `.blockmap` files directly from their
- * sealed R2 release manifest (`releases/desktop-v<ver>/xmatrix-r2-manifest.json`)
- * so `electron-updater` differential downloads can fetch the previously
- * installed version's blockmap instead of hitting 404 and falling back to a
- * full 100+ MB download.
- */
-async function resolveHistoricalDesktopBlockmapAsset(bucket, channel, assetName, { origin, edgeCache, ctx } = {}) {
-  const match = DESKTOP_VERSIONED_BLOCKMAP_PATTERN.exec(assetName);
-  if (!match) return null;
-  const version = match[1];
-  if (!parseReleaseVersion(version)) return null;
-  // Preserve strict channel isolation: stable never serves beta artifacts.
-  if (channel === "stable" && isPrereleaseVersion(version)) return null;
-
-  const releaseTag = `desktop-v${version}`;
+async function resolveSealedReleaseFiles(bucket, releaseTag, { origin, edgeCache, ctx } = {}) {
   const prefix = `releases/${releaseTag}`;
   const cacheKey = `${origin || ""}:${prefix}`;
   let files = isolateHistoricalManifestCache.get(cacheKey);
@@ -513,7 +560,26 @@ async function resolveHistoricalDesktopBlockmapAsset(bucket, channel, assetName,
       }));
     setBoundedCacheEntry(isolateHistoricalManifestCache, cacheKey, files, HISTORICAL_MANIFEST_CACHE_MAX_ENTRIES);
   }
-  return files.find((candidate) => candidate.name === assetName) || null;
+  return files;
+}
+
+/**
+ * Resolves historical versioned Desktop `.blockmap` files directly from their
+ * sealed R2 release manifest (`releases/desktop-v<ver>/xmatrix-r2-manifest.json`)
+ * so `electron-updater` differential downloads can fetch the previously
+ * installed version's blockmap instead of hitting 404 and falling back to a
+ * full 100+ MB download.
+ */
+async function resolveHistoricalDesktopBlockmapAsset(bucket, channel, assetName, { origin, edgeCache, ctx } = {}) {
+  const match = DESKTOP_VERSIONED_BLOCKMAP_PATTERN.exec(assetName);
+  if (!match) return null;
+  const version = match[1];
+  if (!parseReleaseVersion(version)) return null;
+  // Preserve strict channel isolation: stable never serves beta artifacts.
+  if (channel === "stable" && isPrereleaseVersion(version)) return null;
+
+  const files = await resolveSealedReleaseFiles(bucket, `desktop-v${version}`, { origin, edgeCache, ctx });
+  return files?.find((candidate) => candidate.name === assetName) || null;
 }
 
 function scheduleEdgeWarm(bucket, asset, edgeCache, cacheUrl, ctx) {
@@ -677,57 +743,86 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
   if (!route) return null;
 
   const edgeCache = globalThis.caches?.default;
-  let resolved;
-  try {
-    resolved = await resolveCachedR2ChannelRelease(bucket, route.component, route.channel, {
-      origin: url.origin,
-      edgeCache,
-      ctx,
-    });
-    if (!resolved) return null;
-  } catch {
-    return null;
-  }
+  let release;
+  let exactAsset;
+  let asset;
 
-  let { release } = resolved;
-  let exactAsset = release.assets.find((candidate) => candidate.name === route.assetName);
-  let asset = exactAsset || route.findAlias?.(release, route.assetName);
-
-  // If a cached channel pointer missed a newly published versioned filename,
-  // re-read the live pointer from R2 once before falling back or returning 404.
-  if (!asset && resolved.fromCache) {
+  if (route.version) {
     try {
-      const fresh = await resolveCachedR2ChannelRelease(bucket, route.component, route.channel, {
+      const files = await resolveSealedReleaseFiles(bucket, `${route.component}-v${route.version}`, {
         origin: url.origin,
         edgeCache,
         ctx,
-        bypassCache: true,
       });
-      if (fresh) {
-        release = fresh.release;
-        exactAsset = release.assets.find((candidate) => candidate.name === route.assetName);
-        asset = exactAsset || route.findAlias?.(release, route.assetName);
+      if (!files) {
+        return new Response(JSON.stringify({ error: `Release asset not found: ${route.assetName}` }), {
+          status: 404,
+          headers: {
+            ...DOWNLOAD_SECURITY_HEADERS,
+            "content-type": "application/json",
+            "cache-control": "no-store",
+          },
+        });
       }
+      release = { tag_name: `${route.component}-v${route.version}`, assets: files };
+      exactAsset = release.assets.find((candidate) => candidate.name === route.assetName);
+      asset = exactAsset;
     } catch {
-      // Keep previous resolution result.
+      return null;
     }
-  }
-
-  // Allow differential Desktop updates to read the previous version's `.blockmap`
-  // from its sealed R2 release manifest while preserving stable/dev isolation.
-  if (!asset && route.component === "desktop") {
+  } else {
+    let resolved;
     try {
-      const historical = await resolveHistoricalDesktopBlockmapAsset(bucket, route.channel, route.assetName, {
+      resolved = await resolveCachedR2ChannelRelease(bucket, route.component, route.channel, {
         origin: url.origin,
         edgeCache,
         ctx,
       });
-      if (historical) {
-        exactAsset = historical;
-        asset = historical;
-      }
+      if (!resolved) return null;
     } catch {
-      // Fall through to 404 when no valid sealed manifest exists.
+      return null;
+    }
+
+    ({ release } = resolved);
+    exactAsset = release.assets.find((candidate) => candidate.name === route.assetName);
+    asset = exactAsset || route.findAlias?.(release, route.assetName);
+
+    // If a cached channel pointer missed a newly published versioned filename,
+    // re-read the live pointer from R2 once before falling back or returning 404.
+    if (!asset && resolved.fromCache) {
+      try {
+        const fresh = await resolveCachedR2ChannelRelease(bucket, route.component, route.channel, {
+          origin: url.origin,
+          edgeCache,
+          ctx,
+          bypassCache: true,
+        });
+        if (fresh) {
+          release = fresh.release;
+          exactAsset = release.assets.find((candidate) => candidate.name === route.assetName);
+          asset = exactAsset || route.findAlias?.(release, route.assetName);
+        }
+      } catch {
+        // Keep previous resolution result.
+      }
+    }
+
+    // Allow differential Desktop updates to read the previous version's `.blockmap`
+    // from its sealed R2 release manifest while preserving stable/dev isolation.
+    if (!asset && route.component === "desktop") {
+      try {
+        const historical = await resolveHistoricalDesktopBlockmapAsset(bucket, route.channel, route.assetName, {
+          origin: url.origin,
+          edgeCache,
+          ctx,
+        });
+        if (historical) {
+          exactAsset = historical;
+          asset = historical;
+        }
+      } catch {
+        // Fall through to 404 when no valid sealed manifest exists.
+      }
     }
   }
 
@@ -738,6 +833,39 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
         ...DOWNLOAD_SECURITY_HEADERS,
         "content-type": "application/json",
         "cache-control": "no-store",
+      },
+    });
+  }
+
+  const clientCacheControl = isImmutableVersionedFilename(route.assetName, exactAsset, route)
+    ? IMMUTABLE_CACHE_CONTROL
+    : "no-store";
+
+  // When a dedicated CDN download origin (`XMATRIX_RELEASE_DOWNLOAD_ORIGIN`, e.g.
+  // `https://dl.xmatrix.page`) is configured, redirect binary/blockmap fetches
+  // arriving at the main app/site origin to the canonical immutable CDN URL.
+  // Requests already hitting the CDN origin or pull origin serve bytes directly,
+  // and `latest*.yml` updater feeds stay unredirected on the main origin.
+  const downloadOrigin = normalizeReleaseDownloadOrigin(env?.XMATRIX_RELEASE_DOWNLOAD_ORIGIN);
+  const pullOrigin = normalizeReleaseDownloadOrigin(env?.XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN);
+  if (
+    downloadOrigin &&
+    url.origin !== downloadOrigin &&
+    url.origin !== pullOrigin &&
+    !isUpdateMetadataYaml(asset.name)
+  ) {
+    const releaseVersion = route.version || releaseVersionFromTag(release.tag_name);
+    const canonicalPath =
+      route.component === "cli"
+        ? `/api/cli/releases/v/${encodeURIComponent(releaseVersion)}/${encodeURIComponent(asset.name)}`
+        : `/api/${route.component}/releases/${route.channel}/${encodeURIComponent(asset.name)}`;
+    const redirectTarget = `${downloadOrigin}${canonicalPath}`;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        ...DOWNLOAD_SECURITY_HEADERS,
+        location: redirectTarget,
+        "cache-control": clientCacheControl === IMMUTABLE_CACHE_CONTROL ? "public, max-age=3600" : "no-store",
       },
     });
   }
@@ -760,10 +888,6 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
     }
     return null;
   }
-
-  const clientCacheControl = isImmutableVersionedFilename(route.assetName, exactAsset)
-    ? IMMUTABLE_CACHE_CONTROL
-    : "no-store";
 
   // Multi-range RFC 9110 multipart/byteranges path (used by electron-updater).
   if (ranges && ranges.length > 1) {
@@ -825,9 +949,9 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
       }
       if (request.method === "HEAD") {
         await cached.body?.cancel().catch(() => {});
-        return new Response(null, { status: cached.status, headers });
+        return new Response(null, releaseResponseInit(cached.status, headers, serveGzip));
       }
-      return new Response(cached.body, { status: cached.status, headers });
+      return new Response(cached.body, releaseResponseInit(cached.status, headers, serveGzip));
     }
     await cached?.body?.cancel().catch(() => {});
   }
@@ -842,7 +966,7 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
       contentEncoding,
       varyAcceptEncoding,
     });
-    return new Response(null, { status: range ? 206 : 200, headers });
+    return new Response(null, releaseResponseInit(range ? 206 : 200, headers, serveGzip));
   }
 
   const object = await bucket.get(wireAsset.r2Key, range ? { range } : undefined);
@@ -862,7 +986,7 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
 
   if (request.method === "HEAD") {
     await object.body?.cancel().catch(() => {});
-    return new Response(null, { status: range ? 206 : 200, headers });
+    return new Response(null, releaseResponseInit(range ? 206 : 200, headers, serveGzip));
   }
-  return new Response(object.body, { status: range ? 206 : 200, headers });
+  return new Response(object.body, releaseResponseInit(range ? 206 : 200, headers, serveGzip));
 }
