@@ -118,6 +118,66 @@ export function createRealtimeCollection<T extends { id: string }>(initial: T[] 
         byId.get(id) !== commit.byId.get(id));
       publish(commit.items, commit.byId, changedKeys, kind);
     },
+    /** Replace one existing item by id (and optionally reposition it) without
+     * rebuilding or scanning the full keyed index. */
+    patchOne(
+      id: string,
+      update: (current: T) => T,
+      reposition?: (items: readonly T[], index: number, item: T) => T[],
+      kind: "catalog" | "live" = "catalog",
+    ): boolean {
+      const before = byId.get(id);
+      if (!before) return false;
+      const after = update(before);
+      if (after === before) return false;
+      if (orderBy) {
+        this.set(current => {
+          let index = current.indexOf(before);
+          if (index < 0) index = current.findIndex(item => item.id === id);
+          if (index < 0) return current;
+          if (reposition) return reposition(current, index, after);
+          const copy = current.slice();
+          copy[index] = after;
+          return copy;
+        }, kind);
+        return true;
+      }
+      const catalogChanged = kind === "catalog";
+      if (!catalogChanged && liveMapOwned) {
+        (byId as Map<string, T>).set(id, after);
+      } else {
+        const nextById = new Map(byId);
+        nextById.set(id, after);
+        byId = nextById;
+        liveMapOwned = !catalogChanged;
+      }
+      if (!reposition && !catalogChanged) {
+        snapshotDirty = true;
+      } else {
+        const current = snapshot();
+        let index = current.indexOf(before);
+        if (index < 0) index = current.findIndex(item => item.id === id);
+        if (index >= 0) {
+          if (reposition) {
+            live = reposition(current, index, after);
+          } else {
+            const copy = current.slice();
+            copy[index] = after;
+            live = copy;
+          }
+          snapshotDirty = false;
+        } else {
+          snapshotDirty = true;
+        }
+        if (catalogChanged) {
+          const resolved = snapshot();
+          catalog = resolved;
+          catalogById = byId;
+        }
+      }
+      notify([id], catalogChanged);
+      return true;
+    },
     /** Whole live cards replace by id; a complete array is needed only by a
      * reader. Name changes sort now so stable ties retain cross-batch order. */
     receive(incoming: readonly T[], captureSnapshot?: (items: T[], previous: T[]) => void) {
