@@ -23,6 +23,7 @@ import {
 } from "@xmatrix/protocol";
 import { timelineItemActivity } from "./conversation-activity-rows";
 import { extractWorkingPresenceSelection } from "./collaborative-selection";
+import { timelineRowMemberKeys } from "./timeline-view-model";
 import {
   formatWorkingCursorAction,
   isOpaqueWorkingActorId,
@@ -94,6 +95,10 @@ export interface ChannelAttentionProjection {
   readonly visibleRows: readonly TimelineItem[];
   /** Agent cursors placed on rendered content blocks (`blockId -> list`, every instanceId <= 1 globally). */
   readonly agentCursorsByBlock: ReadonlyMap<string, readonly PlacedAgentCursor[]>;
+  /** Active remote Human cursors placed on rendered host blocks (`blockId -> list`, every userId <= 1 globally). */
+  readonly humanCursorsByBlock: ReadonlyMap<string, readonly WorkingPresenceRecord[]>;
+  /** Canonical top-level host `row.id` owning each renderable host block key (enforces 1-to-1 rendered ownership). */
+  readonly hostRowIdByBlockKey: ReadonlyMap<string, string>;
   /** Agent and remote Human cursors placed inside hosted inline comment threads (`threadId -> list`). */
   readonly commentCursorsByThread: ReadonlyMap<string, readonly PlacedCommentCursor[]>;
   /** Remote Human user IDs currently placed inside a hosted inline comment thread (excluded from parent prose block). */
@@ -126,28 +131,8 @@ function isRenderableHostBlock(row: TimelineItem): boolean {
 
 function registerRowAliases(row: TimelineItem, hostKey: string, aliasToHostBlock: Map<string, string>): void {
   aliasToHostBlock.set(hostKey, hostKey);
-  if (row.id !== hostKey) aliasToHostBlock.set(row.id, hostKey);
-  if (row.messageId && row.messageId !== hostKey) aliasToHostBlock.set(row.messageId, hostKey);
-  const registerChild = (child: TimelineItem) => {
-    if (child.messageId) aliasToHostBlock.set(child.messageId, hostKey);
-    if (child.id) aliasToHostBlock.set(child.id, hostKey);
-    for (const receipt of child.connectorResults ?? []) {
-      if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
-      if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
-    }
-  };
-  for (const child of row.folded ?? []) registerChild(child);
-  for (const child of row.autoFold?.items ?? []) registerChild(child);
-  for (const call of row.connectorCalls ?? []) registerChild(call);
-  for (const trace of row.attachedWorkTraces ?? []) registerChild(trace);
-  for (const trace of row.attachedConnectorTraces ?? []) registerChild(trace);
-  for (const receipt of row.connectorResults ?? []) {
-    if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
-    if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
-  }
-  for (const card of row.ownedNornCards ?? []) {
-    if (card.messageId) aliasToHostBlock.set(card.messageId, hostKey);
-    if (card.id) aliasToHostBlock.set(card.id, hostKey);
+  for (const memberKey of timelineRowMemberKeys(row)) {
+    aliasToHostBlock.set(memberKey, hostKey);
   }
 }
 
@@ -184,6 +169,7 @@ function resolveAgentDisplay(
 
 interface TimelineHostIndex {
   readonly hostBlockIds: ReadonlySet<string>;
+  readonly hostRowIdByBlockKey: ReadonlyMap<string, string>;
   readonly hostBlockOrderById: ReadonlyMap<string, number>;
   readonly aliasToHostBlock: ReadonlyMap<string, string>;
   readonly knownNonHostIds: ReadonlySet<string>;
@@ -200,6 +186,7 @@ function traceTimestampMs(iso: string | undefined): number {
 
 function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const hostBlockIds = new Set<string>();
+  const hostRowIdByBlockKey = new Map<string, string>();
   const hostBlockOrderById = new Map<string, number>();
   const aliasToHostBlock = new Map<string, string>();
   const knownNonHostIds = new Set<string>();
@@ -231,6 +218,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
     if (isRenderableHostBlock(row)) {
       const key = rowBlockKey(row);
       hostBlockIds.add(key);
+      hostRowIdByBlockKey.set(key, row.id);
       hostBlockOrderById.set(key, hostBlockOrder);
       hostBlockOrder += 1;
       registerRowAliases(row, key, aliasToHostBlock);
@@ -270,6 +258,7 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
 
   return {
     hostBlockIds,
+    hostRowIdByBlockKey,
     hostBlockOrderById,
     aliasToHostBlock,
     knownNonHostIds,
@@ -521,12 +510,14 @@ export function projectChannelAttention(params: {
   }
 
   const agentCursorsByBlock = new Map<string, PlacedAgentCursor[]>();
+  const humanCursorsByBlock = new Map<string, WorkingPresenceRecord[]>();
   const commentCursorsByThread = new Map<string, PlacedCommentCursor[]>();
   const commentPlacedUserIds = new Set<string>();
   const tailAgentCursors: PlacedAgentCursor[] = [];
   const liveMemoryCursors: PlacedMemoryCursor[] = [];
   const effectiveWorkingCursors: WorkingPresenceRecord[] = [];
   const seenAgentIds = new Set<string>();
+  const seenUserIds = new Set<string>();
 
   const pushCommentCursor = (placed: PlacedCommentCursor) => {
     const list = commentCursorsByThread.get(placed.threadId);
@@ -548,6 +539,8 @@ export function projectChannelAttention(params: {
     (records) => {
       for (const record of records) {
         if (record.actor.kind === "user") {
+          if (seenUserIds.has(record.actor.id)) continue;
+          seenUserIds.add(record.actor.id);
           const commentTarget = record.blockId ? commentTargetsByBlockId?.get(record.blockId) : undefined;
           const commentHostVisible = Boolean(
             commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),
@@ -578,11 +571,15 @@ export function projectChannelAttention(params: {
                 ? record.blockId
                 : (isActiveWorkingPresenceVerb(record.verb) ? index.lastHostBlockId : undefined)))
             : undefined;
-          effectiveWorkingCursors.push(
-            resolvedUserBlockId !== record.blockId
-              ? (resolvedUserBlockId ? { ...record, blockId: resolvedUserBlockId } : { ...record, blockId: undefined })
-              : record,
-          );
+          const effectiveUserRecord = resolvedUserBlockId !== record.blockId
+            ? (resolvedUserBlockId ? { ...record, blockId: resolvedUserBlockId } : { ...record, blockId: undefined })
+            : record;
+          effectiveWorkingCursors.push(effectiveUserRecord);
+          if (isActiveWorkingPresenceVerb(record.verb) && resolvedUserBlockId && index.hostBlockIds.has(resolvedUserBlockId)) {
+            const list = humanCursorsByBlock.get(resolvedUserBlockId);
+            if (list) list.push(effectiveUserRecord);
+            else humanCursorsByBlock.set(resolvedUserBlockId, [effectiveUserRecord]);
+          }
           continue;
         }
         const instanceId = record.actor.id;
@@ -864,12 +861,43 @@ export function projectChannelAttention(params: {
   return {
     visibleRows,
     agentCursorsByBlock,
+    humanCursorsByBlock,
+    hostRowIdByBlockKey: index.hostRowIdByBlockKey,
     commentCursorsByThread,
     commentPlacedUserIds,
     tailAgentCursors,
     liveMemoryCursors,
     effectiveWorkingCursors,
     persistedWorkByInstance,
+  };
+}
+
+/**
+ * Pure host-ownership selector for one rendered timeline row node.
+ *
+ * Cursors projected by `projectChannelAttention` belong exclusively to the exact
+ * top-level host row (`hostRowIdByBlockKey.get(messageKey) === row.id`) and never
+ * to nested children rendered inside a fold/group (`insideFold: true`). This
+ * enforces Exact-1 rendered cursors by construction even when an expanded container
+ * row (such as `ConnectorCallsFoldRow`) shares `first.messageId` with its first child.
+ */
+export function selectProjectedRowCursors(
+  projection: Pick<ChannelAttentionProjection, "agentCursorsByBlock" | "humanCursorsByBlock" | "hostRowIdByBlockKey">,
+  row: Pick<TimelineItem, "id" | "messageId">,
+  options?: { readonly insideFold?: boolean },
+): {
+  readonly messageKey: string;
+  readonly agentCursors: readonly PlacedAgentCursor[] | undefined;
+  readonly humanRecords: readonly WorkingPresenceRecord[] | undefined;
+} {
+  const messageKey = row.messageId || row.id;
+  if (options?.insideFold || projection.hostRowIdByBlockKey.get(messageKey) !== row.id) {
+    return { messageKey, agentCursors: undefined, humanRecords: undefined };
+  }
+  return {
+    messageKey,
+    agentCursors: projection.agentCursorsByBlock.get(messageKey),
+    humanRecords: projection.humanCursorsByBlock.get(messageKey),
   };
 }
 

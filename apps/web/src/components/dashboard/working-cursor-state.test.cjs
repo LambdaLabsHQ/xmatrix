@@ -3,7 +3,6 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   AUTO_FOLLOW_WORKING_CURSOR,
-  activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
   collaborativeInkRange,
@@ -116,9 +115,6 @@ test("partitionWorkingCursorsByViewport counts distinct off-viewport blocks abov
   assert.equal(part.inView.length, 2);
   assert.deepEqual(part.belowBlockIds, ["b-bot"]);
   assert.deepEqual(part.topClippedBlockIds, ["b-tall"]);
-
-  const byBlock = activeWorkingCursorsByBlock(records);
-  assert.equal(byBlock.get("b-top-1")?.length, 2);
 });
 
 test("partitionWorkingCursorsByViewport prefers exact rendered cursor bounds so tall blocks stay offscreen until the cursor enters view", () => {
@@ -162,17 +158,6 @@ test("single-stream working cursor store applies authoritative working_presence 
   // Unanchored idle clears immediately.
   store.receive(presenceFrame("channel-1", { actor: agent, verb: "idle", since: 15_000 }));
   assert.equal(store.records().length, 0);
-});
-
-test("activeWorkingCursorsByBlock includes Agent and remote Human cursors while excluding local viewer", () => {
-  const agentRec = { actor: { kind: "agent", id: "inst-1", name: "antigravity:6" }, blockId: "b-1", verb: "editing", since: 1_000 };
-  const remoteHuman = { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "b-2", verb: "editing", since: 2_000 };
-  const selfHuman = { actor: { kind: "user", id: "user-me", name: "Me" }, blockId: "b-3", verb: "reading", since: 3_000 };
-
-  const grouped = activeWorkingCursorsByBlock([agentRec, remoteHuman, selfHuman], { excludeUserId: "user-me" });
-  assert.deepEqual(grouped.get("b-1"), [agentRec]);
-  assert.deepEqual(grouped.get("b-2"), [remoteHuman]);
-  assert.equal(grouped.has("b-3"), false);
 });
 
 test("assignWorkingCursorColors gives every simultaneous active actor a distinct color and keeps earlier actors stable", () => {
@@ -388,7 +373,8 @@ test("Agent reading and resting idle trace cursors park quietly on lastAttendedB
   // Transitioning to idle WITH blockId preserves the resting trace quietly.
   emitAgent("idle", 50_000, "msg-42");
   assert.equal(store.records().length, 1);
-  assert.equal(activeWorkingCursorsByBlock(store.records()).get("msg-42")?.length, 1);
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "msg-42");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.verb, "idle");
   assert.equal(isOffscreenNotablePresence(store.records()[0]), false, "resting idle trace stays off edge rails");
 
   // Unanchored idle (disconnect or atomic migration to another channel/page) removes the resting cursor.

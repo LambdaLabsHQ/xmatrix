@@ -6,7 +6,9 @@ const {
   filterTimelineForAttention,
   projectChannelAttention,
   resolveBlockCursorAssignment,
+  selectProjectedRowCursors,
 } = require("./channel-attention-projection.ts");
+const { buildConversationRows } = require("./conversation-activity-rows.ts");
 
 function makeRow(id, extra = {}) {
   return {
@@ -823,4 +825,201 @@ test("cold-start Exact-1 fallback prefers later authored block over earlier acti
   });
   assert.equal(proj2.agentCursorsByBlock.get("m-2"), undefined);
   assert.equal(proj2.agentCursorsByBlock.get("m-3")?.length, 1);
+});
+
+test("Rendered-tree Exact-1 Law: expanded ConnectorCallsFoldRow and ownedConnectorGroups/ownedGitHubSlips never duplicate Agent or remote Human cursors", () => {
+  const receipt1 = makeRow("receipt-1", { senderKind: "app", author: "Sentry" });
+  const receipt2 = makeRow("receipt-2", { senderKind: "app", author: "Sentry" });
+  const call1 = makeRow("call-1", { senderKind: "agent", senderInstanceId: "inst-codex", author: "codex:4", connectorResults: [receipt1] });
+  const call2 = makeRow("call-2", { senderKind: "agent", senderInstanceId: "inst-codex", author: "codex:4", connectorResults: [receipt2] });
+  // Matches `connectorCallsStretch`: inherits `first.messageId` (`call-1`) with a container `id`.
+  const connectorCallsRow = {
+    ...call1,
+    id: "connector-calls:message:call-1",
+    folded: [call1, call2],
+    connectorCalls: [call1, call2],
+    connectorResults: undefined,
+  };
+
+  const ownedReceipt = makeRow("owned-receipt-1", { senderKind: "app", author: "Linear" });
+  const ownedCall1 = makeRow("owned-call-1", { senderKind: "agent", senderInstanceId: "inst-owned", author: "claude:2", connectorResults: [ownedReceipt] });
+  const ownedCall2 = makeRow("owned-call-2", { senderKind: "agent", senderInstanceId: "inst-owned", author: "claude:2" });
+  const ownedGroup = {
+    ...ownedCall1,
+    id: "connector-calls:message:owned-call-1",
+    folded: [ownedCall1, ownedCall2],
+    connectorCalls: [ownedCall1, ownedCall2],
+    connectorResults: undefined,
+  };
+  const ownedGhItem = makeRow("owned-gh-1", { senderKind: "app", author: "GitHub" });
+  const proseOwner = makeRow("prose-owner", {
+    senderKind: "agent",
+    senderInstanceId: "inst-owned",
+    author: "claude:2",
+    ownedConnectorGroups: [ownedGroup],
+    ownedGitHubSlips: [{ kind: "workflow_run", item: ownedGhItem }],
+  });
+
+  const rows = [proseOwner, connectorCallsRow];
+
+  const projected = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [
+      // Agent cursor targeting the colliding first call of an expanded ConnectorCallsFoldRow.
+      { actor: { kind: "agent", id: "inst-codex", name: "codex:4" }, blockId: "call-1", verb: "tool", object: "Bash", since: 1_000 },
+      // Agent cursor targeting a receipt absorbed into proseOwner.ownedConnectorGroups.
+      { actor: { kind: "agent", id: "inst-owned", name: "claude:2" }, blockId: "owned-receipt-1", verb: "thinking", since: 2_000 },
+      // Agent cursor targeting a GitHub slip absorbed into proseOwner.ownedGitHubSlips.
+      { actor: { kind: "agent", id: "inst-gh", name: "antigravity:1" }, blockId: "owned-gh-1", verb: "reading", since: 2_500 },
+      // Remote human targeting the second receipt inside ConnectorCallsFoldRow (plus a duplicate frame).
+      { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "receipt-2", verb: "reading", since: 3_000 },
+      { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "call-1", verb: "reading", since: 3_100 },
+      // Remote human targeting an owned connector call inside proseOwner.
+      { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "owned-call-2", verb: "editing", since: 3_200 },
+      // Local viewer is always excluded.
+      { actor: { kind: "user", id: "user-me", name: "Me" }, blockId: "call-1", verb: "editing", since: 3_300 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-codex", "codex:4"),
+      makeOnlineInstance("inst-owned", "claude:2"),
+      makeOnlineInstance("inst-gh", "antigravity:1"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    // Keep hasOlderMessages=true to prove ownedConnectorGroups/ownedGitHubSlips aliases resolve locally instead of dropping offscreen.
+    hasOlderMessages: true,
+  });
+
+  // Collect EVERY node rendered when all folds/groups are expanded (top-level + nested children).
+  const renderedNodes = [
+    { node: proseOwner, insideFold: false },
+    { node: ownedGroup, insideFold: true },
+    { node: ownedCall1, insideFold: true },
+    { node: ownedCall2, insideFold: true },
+    { node: ownedGhItem, insideFold: true },
+    { node: connectorCallsRow, insideFold: false },
+    { node: call1, insideFold: true },
+    { node: call2, insideFold: true },
+  ];
+
+  // Check BOTH with explicit `insideFold` AND even if a caller omitted `insideFold` (row.id ownership alone still enforces Exact-1).
+  for (const passInsideFold of [true, false]) {
+    const agentCounts = new Map();
+    const humanCounts = new Map();
+    for (const { node, insideFold } of renderedNodes) {
+      const selected = selectProjectedRowCursors(
+        projected,
+        node,
+        passInsideFold ? { insideFold } : undefined,
+      );
+      for (const slot of selected.agentCursors ?? []) {
+        agentCounts.set(slot.instanceId, (agentCounts.get(slot.instanceId) ?? 0) + 1);
+      }
+      for (const rec of selected.humanRecords ?? []) {
+        humanCounts.set(rec.actor.id, (humanCounts.get(rec.actor.id) ?? 0) + 1);
+      }
+    }
+    assert.equal(agentCounts.get("inst-codex"), 1, `codex:4 must render exactly once (passInsideFold=${passInsideFold})`);
+    assert.equal(agentCounts.get("inst-owned"), 1, `claude:2 must render exactly once (passInsideFold=${passInsideFold})`);
+    assert.equal(agentCounts.get("inst-gh"), 1, `antigravity:1 must render exactly once (passInsideFold=${passInsideFold})`);
+    assert.equal(humanCounts.get("user-alice"), 1, `user-alice must render exactly once (passInsideFold=${passInsideFold})`);
+    assert.equal(humanCounts.get("user-bob"), 1, `user-bob must render exactly once (passInsideFold=${passInsideFold})`);
+    assert.equal(humanCounts.get("user-me"), undefined, "viewer must never render as a remote cursor");
+  }
+
+  // Explicitly verify the exact screenshot bug: outer ConnectorCallsFoldRow owns the cursor; colliding child call1 owns nothing.
+  const outer = selectProjectedRowCursors(projected, connectorCallsRow, { insideFold: false });
+  const collidingChild = selectProjectedRowCursors(projected, call1, { insideFold: true });
+  const collidingChildWithoutFlag = selectProjectedRowCursors(projected, call1);
+  assert.equal(outer.agentCursors?.some((p) => p.instanceId === "inst-codex"), true);
+  assert.equal(outer.humanRecords?.some((r) => r.actor.id === "user-alice"), true);
+  assert.equal(collidingChild.agentCursors, undefined);
+  assert.equal(collidingChild.humanRecords, undefined);
+  assert.equal(collidingChildWithoutFlag.agentCursors, undefined);
+  assert.equal(collidingChildWithoutFlag.humanRecords, undefined);
+
+  // Owned connector groups and GitHub slips resolve onto their prose host row.
+  const ownerSelected = selectProjectedRowCursors(projected, proseOwner, { insideFold: false });
+  assert.equal(ownerSelected.agentCursors?.some((p) => p.instanceId === "inst-owned"), true);
+  assert.equal(ownerSelected.agentCursors?.some((p) => p.instanceId === "inst-gh"), true);
+  assert.equal(ownerSelected.humanRecords?.some((r) => r.actor.id === "user-bob"), true);
+});
+
+test("buildConversationRows + projectChannelAttention + selectProjectedRowCursors renders an active Agent cursor exactly once on an expanded consecutive connector-calls fold", () => {
+  const call1 = makeRow("sentry-call-1", {
+    senderKind: "agent",
+    senderId: "agent-codex",
+    senderInstanceId: "inst-codex-4",
+    author: "codex:4",
+    body: "@sentry:list_issues:* firstRelease:xmatrix-v5.1.7-beta.19",
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+    sequence: 10,
+    sentAt: "2026-12-13T16:32:00.000Z",
+  });
+  const receipt1 = makeRow("sentry-receipt-1", {
+    senderKind: "app",
+    author: "Sentry",
+    provenance: "system_fact",
+    replyToMessageId: "sentry-call-1",
+    body: "App connector command status:\n- List issues: completed; No Sentry issue in all projects matches firstRelease:xmatrix-v5.1.7-beta.19 (last 14 days)",
+    sequence: 11,
+    sentAt: "2026-12-13T16:32:01.000Z",
+  });
+  const call2 = makeRow("sentry-call-2", {
+    senderKind: "agent",
+    senderId: "agent-codex",
+    senderInstanceId: "inst-codex-4",
+    author: "codex:4",
+    body: "@sentry:list_issues:* firstRelease:xmatrix-v5.1.7-beta.18",
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+    sequence: 12,
+    sentAt: "2026-12-13T16:32:02.000Z",
+  });
+  const receipt2 = makeRow("sentry-receipt-2", {
+    senderKind: "app",
+    author: "Sentry",
+    provenance: "system_fact",
+    replyToMessageId: "sentry-call-2",
+    body: "App connector command status:\n- List issues: completed; No Sentry issue in all projects matches firstRelease:xmatrix-v5.1.7-beta.18 (last 14 days)",
+    sequence: 13,
+    sentAt: "2026-12-13T16:32:03.000Z",
+  });
+
+  const rows = buildConversationRows([call1, receipt1, call2, receipt2]);
+  assert.equal(rows.length, 1);
+  const foldRow = rows[0];
+  assert.equal(foldRow.connectorCalls?.length, 2);
+  // Confirm the structural precondition that caused the bug: group row shares first call's messageId with a distinct container id.
+  assert.equal(foldRow.messageId, foldRow.connectorCalls[0].messageId);
+  assert.notEqual(foldRow.id, foldRow.connectorCalls[0].id);
+
+  for (const targetBlockId of ["sentry-call-1", "sentry-receipt-1", "sentry-call-2", "sentry-receipt-2", undefined]) {
+    const projected = projectChannelAttention({
+      foldedRows: rows,
+      workingCursors: [
+        {
+          actor: { kind: "agent", id: "inst-codex-4", name: "codex:4" },
+          ...(targetBlockId ? { blockId: targetBlockId } : {}),
+          verb: "tool",
+          object: "/bin/bash -lc 'xmatrix channel subscribe ...'",
+          since: 10_000,
+        },
+      ],
+      onlineInstances: [makeOnlineInstance("inst-codex-4", "codex:4")],
+      cursorDirectory: emptyDir,
+      workingCursorColors: emptyColors,
+    });
+
+    const outer = selectProjectedRowCursors(projected, foldRow, { insideFold: false });
+    const child0 = selectProjectedRowCursors(projected, foldRow.connectorCalls[0], { insideFold: true });
+    const child0NoFlag = selectProjectedRowCursors(projected, foldRow.connectorCalls[0]);
+    const child1 = selectProjectedRowCursors(projected, foldRow.connectorCalls[1], { insideFold: true });
+
+    assert.equal(outer.agentCursors?.length, 1, `outer fold row must own codex:4 for blockId=${targetBlockId}`);
+    assert.equal(outer.agentCursors?.[0]?.instanceId, "inst-codex-4");
+    assert.equal(child0.agentCursors, undefined, `expanded child[0] must not duplicate cursor for blockId=${targetBlockId}`);
+    assert.equal(child0NoFlag.agentCursors, undefined, `child[0] must be rejected by hostRowId even without insideFold for blockId=${targetBlockId}`);
+    assert.equal(child1.agentCursors, undefined, `expanded child[1] must not duplicate cursor for blockId=${targetBlockId}`);
+  }
 });
