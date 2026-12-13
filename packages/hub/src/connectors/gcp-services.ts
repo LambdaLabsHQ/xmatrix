@@ -3,7 +3,8 @@ import { columns, report, request } from "./gcp-common";
 import { record } from "./event-format";
 
 const APIS = ["appoptimize.googleapis.com", "cloudbilling.googleapis.com", "bigquery.googleapis.com", "cloudasset.googleapis.com",
-  "cloudresourcemanager.googleapis.com", "run.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "apikeys.googleapis.com",
+  "cloudresourcemanager.googleapis.com", "compute.googleapis.com", "dns.googleapis.com", "iap.googleapis.com",
+  "osconfig.googleapis.com", "run.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "apikeys.googleapis.com",
   "calendar-json.googleapis.com", "searchconsole.googleapis.com", "siteverification.googleapis.com",
   "androidpublisher.googleapis.com", "playdeveloperreporting.googleapis.com"];
 
