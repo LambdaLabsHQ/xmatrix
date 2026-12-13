@@ -201,16 +201,29 @@ test("Monitoring actions manage uptime checks, redacted webhook notification cha
     () => ACTIONS.delete_uptime_check.execute({ credentials }, parse("@gcp:delete_uptime_check:xmatrix-hk-edge/hk-tcp-443").input));
   assert.equal(deletedUptime.calls[0].method, "DELETE");
 
-  const listedChannels = await fetched([{ body: { notificationChannels: [{ name: "projects/xmatrix-hk-edge/notificationChannels/99", type: "webhook_tokenauth", displayName: "xMatrix", enabled: true, labels: { url: "https://hub.xmatrix.page/ingress?auth_token=TOP_SECRET" } }] } }],
+  const listedChannels = await fetched([{ body: { notificationChannels: [{ name: "projects/xmatrix-hk-edge/notificationChannels/99", type: "webhook_tokenauth", displayName: "xMatrix", enabled: true, labels: { url: "https://hub.xmatrix.page/api/connectors/gcp/events/space-1/INGRESS_KEY_SECRET?auth_token=TOP_SECRET" } }] } }],
     () => ACTIONS.list_notification_channels.execute({ credentials }, parse("@gcp:list_notification_channels:xmatrix-hk-edge").input));
-  assert.doesNotMatch(listedChannels.result.summary, /TOP_SECRET/u);
-  assert.match(listedChannels.result.summary, /https:\/\/hub\.xmatrix\.page\/ingress\?\[redacted\]/u);
+  assert.doesNotMatch(listedChannels.result.summary, /TOP_SECRET|INGRESS_KEY_SECRET/u);
+  assert.match(listedChannels.result.summary, /https:\/\/hub\.xmatrix\.page\/api\/connectors\/gcp\/events\/\[redacted\]\?\[redacted\]/u);
 
+  const spaceIngressCmd = '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"xMatrix","target":"xmatrix"}';
+  const parsedSpaceChannel = parse(spaceIngressCmd).input;
+  assert.equal(parsedSpaceChannel.target, "xmatrix");
+  assert.doesNotMatch(JSON.stringify(parsedSpaceChannel), /TOP_SECRET|INGRESS_KEY_SECRET|auth_token/u);
   const createdChannel = await fetched([{ body: { name: "projects/xmatrix-hk-edge/notificationChannels/99", type: "webhook_tokenauth", displayName: "xMatrix" } }],
+    () => ACTIONS.create_notification_channel.execute({
+      credentials,
+      gcpWebhookIngressUrl: () => "https://hub.xmatrix.page/api/connectors/gcp/events/space-1/INGRESS_KEY_SECRET?auth_token=TOP_SECRET",
+    }, parsedSpaceChannel));
+  assert.equal(createdChannel.calls[0].body.labels.url, "https://hub.xmatrix.page/api/connectors/gcp/events/space-1/INGRESS_KEY_SECRET?auth_token=TOP_SECRET");
+  assert.doesNotMatch(createdChannel.result.summary, /TOP_SECRET|INGRESS_KEY_SECRET|auth_token/u);
+  assert.match(createdChannel.result.summary, /xMatrix Space ingress \(authenticated\)/u);
+  await assert.rejects(ACTIONS.create_notification_channel.execute({ credentials }, parsedSpaceChannel), /not available/u);
+
+  const createdPublicWebhook = await fetched([{ body: { name: "projects/xmatrix-hk-edge/notificationChannels/100", type: "webhook_tokenauth", displayName: "Ops hook" } }],
     () => ACTIONS.create_notification_channel.execute({ credentials },
-      parse('@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"xMatrix","url":"https://hub.xmatrix.page/ingress?auth_token=TOP_SECRET"}').input));
-  assert.equal(createdChannel.calls[0].body.labels.url, "https://hub.xmatrix.page/ingress?auth_token=TOP_SECRET");
-  assert.doesNotMatch(createdChannel.result.summary, /TOP_SECRET/u);
+      parse('@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"Ops hook","url":"https://hooks.example.com/gcp"}').input));
+  assert.equal(createdPublicWebhook.calls[0].body.labels.url, "https://hooks.example.com/gcp");
 
   const deletedChannel = await fetched([{ body: {} }],
     () => ACTIONS.delete_notification_channel.execute({ credentials }, parse('@gcp:delete_notification_channel:xmatrix-hk-edge/99 {"force":true}').input));
@@ -240,6 +253,10 @@ test("Monitoring actions manage uptime checks, redacted webhook notification cha
     '@gcp:create_uptime_check:xmatrix-hk-edge {"displayName":"bad","host":"10.0.0.5","protocol":"tcp","port":443}',
     '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"bad","url":"http://example.com/hook"}',
     '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"bad","url":"https://127.0.0.1/hook"}',
+    '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"bad","url":"https://hub.xmatrix.page/ingress?auth_token=TOP_SECRET"}',
+    '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"bad","url":"https://user:pass@hooks.example.com/gcp"}',
+    '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"bad","target":"xmatrix","url":"https://hooks.example.com/gcp"}',
+    '@gcp:create_notification_channel:xmatrix-hk-edge {"type":"webhook_tokenauth","displayName":"bad","target":"other"}',
     '@gcp:create_alert_policy:xmatrix-hk-edge {"displayName":"bad"}',
     '@gcp:update_alert_policy:xmatrix-hk-edge/555 {}',
   ]) assert.equal(typeof parse(bad).input, "string", bad);

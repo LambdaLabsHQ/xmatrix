@@ -416,7 +416,7 @@ OS Login rather than inside the Hub Worker.
 @gcp:update_uptime_check:my-project/<uptime-check-id> {"period":"60s","timeout":"10s"}
 @gcp:delete_uptime_check:my-project/<uptime-check-id>
 @gcp:list_notification_channels:my-project
-@gcp:create_notification_channel:my-project {"type":"webhook_tokenauth","displayName":"xMatrix alerts","url":"https://hub.example/ingress?auth_token=…"}
+@gcp:create_notification_channel:my-project {"type":"webhook_tokenauth","displayName":"xMatrix alerts","target":"xmatrix"}
 @gcp:delete_notification_channel:my-project/<channel-id> {"force":false}
 @gcp:create_alert_policy:my-project {"displayName":"hk-edge down","uptimeCheckId":"<uptime-check-id>","duration":"120s","notificationChannels":["projects/my-project/notificationChannels/<id>"]}
 @gcp:update_alert_policy:my-project/<policy-id> {"enabled":false}
@@ -424,9 +424,12 @@ OS Login rather than inside the Hub Worker.
 ```
 
 Uptime checks accept only public hostnames or public IPv4 addresses (private,
-loopback and link-local addresses are refused). Notification channel reads and
-creation receipts redact webhook URL query strings so shared `?auth_token=…` values
-never appear in Channel history.
+loopback and link-local addresses are refused). For xMatrix webhook notifications,
+pass `"target":"xmatrix"` instead of a URL so the Hub assembles this Space's
+authenticated ingress URL (`?auth_token=…`) at execution time; manual `url`
+values with query strings or embedded credentials are refused, and channel lists
+and receipts redact both ingress keys and query strings so credentials never
+enter Channel history.
 
 **Automated failover loop without Cloud DNS CNAME health checks**: Google Cloud DNS
 public health-checked routing policies do not support `CNAME` targets directly.

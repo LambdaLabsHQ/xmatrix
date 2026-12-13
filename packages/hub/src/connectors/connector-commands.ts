@@ -16,7 +16,7 @@ import { connectionCredentialGrant, credentialRenewal } from "./connection-crede
 import { discordActionCapability } from "./discord-native";
 import { feishuActionCapability } from "./feishu-native";
 import { googleChatActionCapability } from "./googlechat-native";
-import { connectorPermissionRepository, connectorActionRequestRepository, connectorCredentialRepository, connectorMailSnapshotLeaseRepository } from "./credentials";
+import { connectorPermissionRepository, connectorActionRequestRepository, connectorCredentialRepository, connectorIngressUrl, connectorMailSnapshotLeaseRepository } from "./credentials";
 import { ConnectorRemedy, ProviderRequestError, providerTimeout } from "./http";
 import { notifyWorkspaceResource } from "../workspace-resource-notification";
 import type { Env } from "../types";
@@ -563,7 +563,18 @@ async function actionContext(providerId: string, input: ConnectorCommandInput, s
   const files = providerId === "googleplay" && ["api_plan", "api_write"].includes(actionId) ? commandFiles(input) : undefined;
   const egress = providerEgress(input.env, providerId);
   const googlePlayStorageScope = providerId === "googleplay" && actionId === "store_reports" && googlePlayStorageScopeEnabled(input.env);
-  return { credentials, ...(googlePlayStorageScope ? { googlePlayStorageScope: true } : {}), ...(egress ? { egress } : {}), caller, authorizeWrite, usage, ...(appReviewSetup ? {appReviewSetup}:{}), ...(appleCommerce ? {appleCommerce}:{}), ...(mailSnapshot ? { mailSnapshot } : {}), ...(mailAttachments ? { mailAttachments } : {}), ...(files ? { commandFiles: files } : {}), ...(saveCredentials ? { saveCredentials } : {}), ...(teams ? { teams } : {}), ...(googleChat ? { googleChat } : {}),
+  const gcpWebhookIngressUrl = providerId === "gcp" && actionId === "create_notification_channel"
+    ? () => {
+      const origin = input.env.HUB_URL?.trim();
+      if (!origin || !credentials.ingressKey || !credentials.webhookSecret) {
+        throw new ConnectorRemedy(409, "Google Cloud Monitoring ingress is not configured; generate the Monitoring webhook token in Apps → Google Cloud first");
+      }
+      const url = new URL(connectorIngressUrl(origin, "gcp", spaceId, credentials.ingressKey));
+      url.searchParams.set("auth_token", credentials.webhookSecret);
+      return url.toString();
+    }
+    : undefined;
+  return { credentials, ...(googlePlayStorageScope ? { googlePlayStorageScope: true } : {}), ...(gcpWebhookIngressUrl ? { gcpWebhookIngressUrl } : {}), ...(egress ? { egress } : {}), caller, authorizeWrite, usage, ...(appReviewSetup ? {appReviewSetup}:{}), ...(appleCommerce ? {appleCommerce}:{}), ...(mailSnapshot ? { mailSnapshot } : {}), ...(mailAttachments ? { mailAttachments } : {}), ...(files ? { commandFiles: files } : {}), ...(saveCredentials ? { saveCredentials } : {}), ...(teams ? { teams } : {}), ...(googleChat ? { googleChat } : {}),
     ...(discord ? { discord } : {}), ...(feishu ? { feishu } : {}), ...(telegram ? { telegram } : {}),
     ...(wecom ? { wecom } : {}), ...(dingtalk ? { dingtalk } : {}), ...(x ? { x } : {}), ...(xMedia ? { xMedia } : {}), ...(stripe ? { stripe } : {}) };
 }
