@@ -1,3 +1,4 @@
+import { dragSelectSnippet } from "./drag-select-snippet";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -410,23 +411,8 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   await expect(secondPara).toBeVisible();
   await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
   await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
-  await secondPara.evaluate((p) => {
-    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const idx = node.textContent?.indexOf("same line") ?? -1;
-      if (idx < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, idx);
-      range.setEnd(node, idx + "same line".length);
-      document.getSelection()!.removeAllRanges();
-      document.getSelection()!.addRange(range);
-      return;
-    }
-  });
-  await secondPara.dispatchEvent("mouseup");
-
-  // Unified PaperPopover selection toolbar shows Comment button.
-  const popover = page.getByTestId("reduction-selection-popover");
+  await dragSelectSnippet(secondPara, "same line");
+  const popover = page.getByTestId("live-block-selection-menu");
   await expect(popover).toBeVisible();
   await expect(popover.locator("[data-action='start-reduction-request']")).toContainText("Comment");
   await popover.locator("[data-action='start-reduction-request']").click();
@@ -456,9 +442,9 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(cardBox!.y).toBeGreaterThanOrEqual(p2Box!.y + p2Box!.height - 4);
   expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(p3Box!.y + 4);
 
-  // Enter edit mode on the third paragraph: the embedded comment card stays always visible between paragraph 2 and 3.
+  // Focusing the third paragraph keeps the card between paragraphs 2 and 3.
   await thirdPara.click();
-  const editor = page.locator('[data-live-block-editor="edit"]').first();
+  const editor = page.locator('[id="message:m-dup"] [data-live-block-editor="edit"][data-live-block-focused="true"]');
   await expect(editor).toBeVisible();
   const editCard = editor.locator("[data-comment-card-id='c-second']");
   await expect(editCard).toBeVisible();
@@ -471,9 +457,10 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(editCardBox!.y).toBeGreaterThanOrEqual(editP2Box!.y + editP2Box!.height - 4);
   expect(editCardBox!.y + editCardBox!.height).toBeLessThanOrEqual(editP3Box!.y + 4);
 
-  // Exit edit mode by clicking outside: the embedded card remains always visible in read mode without clicking any pin.
+  // A persistent editor stays mounted on blur. The comment stays visible.
   await page.locator(".app-message-timeline").click({ position: { x: 8, y: 8 } });
   await expect(editor).toHaveCount(0);
+  await expect(page.locator('[id="message:m-dup"] [data-live-block-editor="edit"]')).toBeVisible();
   await expect(card).toBeVisible();
 
   // Explicit "拆出频道" creates a new Channel with quoted passage + source back-link.
@@ -574,22 +561,8 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   const initialNextBox = await nextMsg.boundingBox();
   expect(initialNextBox).toBeTruthy();
 
-  await item2.evaluate((li, q) => {
-    const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const idx = node.textContent?.indexOf(q) ?? -1;
-      if (idx < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, idx);
-      range.setEnd(node, idx + q.length);
-      document.getSelection()!.removeAllRanges();
-      document.getSelection()!.addRange(range);
-      return;
-    }
-  }, quote);
-  await item2.dispatchEvent("mouseup");
-
-  const popover = page.getByTestId("reduction-selection-popover");
+  await dragSelectSnippet(item2, quote);
+  const popover = page.getByTestId("live-block-selection-menu");
   await expect(popover).toBeVisible();
   await popover.locator("[data-action='start-reduction-request']").click();
 
@@ -777,6 +750,8 @@ test("child-block inline comment replies stay in chronological order across inve
   // Existing entries must render in true chronological order: m5 -> m6 -> m7 (never inverted m5 -> m7 -> m6).
   const entryIds = async () =>
     card.locator("[data-comment-entry-id]").evaluateAll((els) => els.map((el) => el.getAttribute("data-comment-entry-id")));
+  await expect.poll(entryIds).toEqual(["m6", "m7"]);
+  await card.locator("[data-action='expand-comment-thread']").click();
   await expect.poll(entryIds).toEqual(["m5", "m6", "m7"]);
 
   // Type a follow-up reply and submit while POST is held: input clears immediately,
