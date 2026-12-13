@@ -462,7 +462,7 @@ integration("quota_reset requires its daemon capability, completes cleanly, and 
       eventType: "machine_harness_action_result", relayLease: claimed.commands[0].payload.relayLease,
       payload: { type: "machine_harness_action_result", requestId,
         result: { presetId: "codex", action: "quota_reset", status: "succeeded", outputTail: "Quota reset applied.", item } } });
-    assert.equal(completed.quotaProbeHarness, "codex");
+    assert.equal(completed.registrationQuotaProbeHarness, "codex");
     const status = await readHarnessActionStatus(session, { requestId: randomUUID(), ownerUserId: "owner", controlId: requestId });
     assert.equal(status.status, "succeeded");
     assert.equal(status.result.outputTail, "Quota reset applied.");
