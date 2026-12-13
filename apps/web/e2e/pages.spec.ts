@@ -402,10 +402,11 @@ test("a conversation embeds linked Memory directly inside the Flow body instead 
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
 });
 
-test("whole-page Memory links render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
+test("quoted whole-page Memory discussion anchors render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
   await openChannelTouchingRelay(browser, undefined, async () => {
     await fixtureJson(browser, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
-      links: [{ linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "manual",
+      links: [{ linkId: "l-quote", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "manual",
+        anchor: { quote: "In progress", prefix: "", suffix: "", blockId: "" },
         createdAt: NOW, lastSeenAt: NOW }],
     });
     await fixtureJson(browser, "unlink-relay", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*pageId=p-relay/u,
