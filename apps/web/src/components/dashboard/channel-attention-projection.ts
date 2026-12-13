@@ -517,7 +517,6 @@ export function projectChannelAttention(params: {
   const liveMemoryCursors: PlacedMemoryCursor[] = [];
   const effectiveWorkingCursors: WorkingPresenceRecord[] = [];
   const seenAgentIds = new Set<string>();
-  const seenUserIds = new Set<string>();
 
   const pushCommentCursor = (placed: PlacedCommentCursor) => {
     const list = commentCursorsByThread.get(placed.threadId);
@@ -539,8 +538,6 @@ export function projectChannelAttention(params: {
     (records) => {
       for (const record of records) {
         if (record.actor.kind === "user") {
-          if (seenUserIds.has(record.actor.id)) continue;
-          seenUserIds.add(record.actor.id);
           const commentTarget = record.blockId ? commentTargetsByBlockId?.get(record.blockId) : undefined;
           const commentHostVisible = Boolean(
             commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),

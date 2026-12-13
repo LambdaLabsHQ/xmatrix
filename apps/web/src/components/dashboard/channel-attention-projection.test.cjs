@@ -9,6 +9,8 @@ const {
   selectProjectedRowCursors,
 } = require("./channel-attention-projection.ts");
 const { buildConversationRows } = require("./conversation-activity-rows.ts");
+const { applyAutoFoldToTimelineRows } = require("./timeline-auto-fold.ts");
+const { createWorkingCursorStore } = require("./working-cursor-state.ts");
 
 function makeRow(id, extra = {}) {
   return {
@@ -871,9 +873,8 @@ test("Rendered-tree Exact-1 Law: expanded ConnectorCallsFoldRow and ownedConnect
       { actor: { kind: "agent", id: "inst-owned", name: "claude:2" }, blockId: "owned-receipt-1", verb: "thinking", since: 2_000 },
       // Agent cursor targeting a GitHub slip absorbed into proseOwner.ownedGitHubSlips.
       { actor: { kind: "agent", id: "inst-gh", name: "antigravity:1" }, blockId: "owned-gh-1", verb: "reading", since: 2_500 },
-      // Remote human targeting the second receipt inside ConnectorCallsFoldRow (plus a duplicate frame).
+      // Remote human targeting the second receipt inside ConnectorCallsFoldRow.
       { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "receipt-2", verb: "reading", since: 3_000 },
-      { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "call-1", verb: "reading", since: 3_100 },
       // Remote human targeting an owned connector call inside proseOwner.
       { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "owned-call-2", verb: "editing", since: 3_200 },
       // Local viewer is always excluded.
@@ -1022,4 +1023,142 @@ test("buildConversationRows + projectChannelAttention + selectProjectedRowCursor
     assert.equal(child0NoFlag.agentCursors, undefined, `child[0] must be rejected by hostRowId even without insideFold for blockId=${targetBlockId}`);
     assert.equal(child1.agentCursors, undefined, `expanded child[1] must not duplicate cursor for blockId=${targetBlockId}`);
   }
+});
+
+test("split GitHub slips (multi-event PR auto-fold and partial prose absorption) rebuild surviving row identity so cursors stay attributed to the right PR host", () => {
+  const makePrFact = (id, number, event, sequence, sentAt) => makeRow(id, {
+    senderKind: "app",
+    senderId: "app:github",
+    author: "GitHub",
+    body: `${event} #${number}`,
+    sequence,
+    sentAt,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        repository: "owner/repo",
+        number,
+        url: `https://github.com/owner/repo/pull/${number}`,
+        event,
+        title: `PR ${number}`,
+      },
+    },
+  });
+
+  // Scenario A: PR A CI update -> prose -> PR B CI update -> PR A merged.
+  const prAOpen = makePrFact("pr-a-ci", 101, "ci_passed", 1, "2026-12-13T16:00:00.000Z");
+  const prose = makeRow("prose-mid", {
+    senderKind: "user",
+    senderId: "user:daniel",
+    author: "Daniel",
+    body: "Checking status.",
+    sequence: 2,
+    sentAt: "2026-12-13T16:01:00.000Z",
+  });
+  const prBOpen = makePrFact("pr-b-ci", 202, "ci_passed", 3, "2026-12-13T16:02:00.000Z");
+  const prAMerged = makePrFact("pr-a-merged", 101, "merged", 4, "2026-12-13T16:03:00.000Z");
+
+  const baseRows = buildConversationRows([prAOpen, prose, prBOpen, prAMerged]);
+  const foldedRows = applyAutoFoldToTimelineRows(baseRows, { prCollapseMode: "multi_event" });
+  assert.equal(foldedRows.length, 3);
+  const prAFoldRow = foldedRows.find((r) => r.autoFold?.ref.number === 101);
+  const prBSlipRow = foldedRows.find((r) => r.githubSlip?.some((e) => e.kind === "pull_request" && e.ref.number === 202));
+  assert.ok(prAFoldRow, "PR A collapses into its own pr_lifecycle row");
+  assert.ok(prBSlipRow, "PR B remains as its own githubSlip row");
+  assert.equal(prAFoldRow.messageId, "pr-a-merged");
+  assert.equal(prBSlipRow.messageId, "pr-b-ci", "surviving PR B slip must rebuild its messageId instead of retaining PR A's");
+  assert.deepEqual(prBSlipRow.folded?.map((item) => item.messageId), ["pr-b-ci"]);
+
+  const projectedSplit = projectChannelAttention({
+    foldedRows,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-a1", name: "claude:1" }, blockId: "pr-a-ci", verb: "reading", since: 1_000 },
+      { actor: { kind: "agent", id: "inst-a2", name: "codex:2" }, blockId: "pr-a-merged", verb: "thinking", since: 2_000 },
+      { actor: { kind: "agent", id: "inst-b1", name: "antigravity:1" }, blockId: "pr-b-ci", verb: "thinking", since: 3_000 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-a1", "claude:1"),
+      makeOnlineInstance("inst-a2", "codex:2"),
+      makeOnlineInstance("inst-b1", "antigravity:1"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+  });
+
+  const prACursors = selectProjectedRowCursors(projectedSplit, prAFoldRow, { insideFold: false }).agentCursors ?? [];
+  const prBCursors = selectProjectedRowCursors(projectedSplit, prBSlipRow, { insideFold: false }).agentCursors ?? [];
+  assert.deepEqual(prACursors.map((c) => c.instanceId).sort(), ["inst-a1", "inst-a2"]);
+  assert.deepEqual(prBCursors.map((c) => c.instanceId), ["inst-b1"]);
+
+  // Scenario B: Prose absorbs PR A out of a [PR B, PR A] slip; PR B retains its own identity.
+  const proseCitingA = makeRow("prose-cite-a", {
+    senderKind: "agent",
+    senderId: "agent-claude",
+    senderInstanceId: "inst-a1",
+    author: "claude:1",
+    body: "Merged https://github.com/owner/repo/pull/101.",
+    sequence: 10,
+    sentAt: "2026-12-13T16:10:00.000Z",
+  });
+  const prB2 = makePrFact("pr-b-2", 202, "ci_passed", 11, "2026-12-13T16:11:00.000Z");
+  const prA2 = makePrFact("pr-a-2", 101, "merged", 12, "2026-12-13T16:12:00.000Z");
+
+  const absorbedRows = buildConversationRows([proseCitingA, prB2, prA2]);
+  assert.equal(absorbedRows.length, 2);
+  const [ownerRow, remainingSlipRow] = absorbedRows;
+  assert.equal(ownerRow.messageId, "prose-cite-a");
+  assert.equal(ownerRow.ownedGitHubSlips?.length, 1);
+  assert.equal(remainingSlipRow.messageId, "pr-b-2", "partially absorbed slip must rebuild messageId from remaining entries");
+  assert.deepEqual(remainingSlipRow.folded?.map((item) => item.messageId), ["pr-b-2"]);
+
+  const projectedAbsorbed = projectChannelAttention({
+    foldedRows: absorbedRows,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-a1", name: "claude:1" }, blockId: "pr-a-2", verb: "thinking", since: 4_000 },
+      { actor: { kind: "agent", id: "inst-b1", name: "codex:2" }, blockId: "pr-b-2", verb: "thinking", since: 5_000 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-a1", "claude:1"),
+      makeOnlineInstance("inst-b1", "codex:2"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+  });
+
+  const ownerCursors = selectProjectedRowCursors(projectedAbsorbed, ownerRow, { insideFold: false }).agentCursors ?? [];
+  const remainingCursors = selectProjectedRowCursors(projectedAbsorbed, remainingSlipRow, { insideFold: false }).agentCursors ?? [];
+  assert.deepEqual(ownerCursors.map((c) => c.instanceId), ["inst-a1"]);
+  assert.deepEqual(remainingCursors.map((c) => c.instanceId), ["inst-b1"]);
+});
+
+test("sequential remote Human working_presence frames through createWorkingCursorStore keep only the latest block in projectChannelAttention", () => {
+  const rowOld = makeRow("block-old");
+  const rowNew = makeRow("block-new");
+  const store = createWorkingCursorStore({ now: () => 10_000 });
+  store.focus("ch-1");
+  store.receive({
+    type: "working_presence",
+    channelId: "ch-1",
+    record: { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "block-old", verb: "reading", since: 1_000 },
+  });
+  store.receive({
+    type: "working_presence",
+    channelId: "ch-1",
+    record: { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "block-new", verb: "editing", since: 2_000 },
+  });
+
+  const projected = projectChannelAttention({
+    foldedRows: [rowOld, rowNew],
+    workingCursors: store.records(),
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  assert.equal(selectProjectedRowCursors(projected, rowOld, { insideFold: false }).humanRecords, undefined);
+  const newHumans = selectProjectedRowCursors(projected, rowNew, { insideFold: false }).humanRecords ?? [];
+  assert.equal(newHumans.length, 1);
+  assert.equal(newHumans[0].actor.id, "user-alice");
+  assert.equal(newHumans[0].verb, "editing");
 });

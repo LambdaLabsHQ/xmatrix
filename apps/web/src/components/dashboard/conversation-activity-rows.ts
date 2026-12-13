@@ -974,7 +974,7 @@ function absorbEmbeddedRowsIntoProse(
     let row = rows[i]!;
     const remainingSlip = remainingSlipsByRow.get(i);
     if (remainingSlip) {
-      row = { ...row, githubSlip: remainingSlip };
+      row = rebuildGitHubSlipRow(row, remainingSlip);
     }
     const ownedGitHub = ownedGitHubByHost.get(i);
     const ownedConnectors = ownedConnectorsByHost.get(i);
@@ -1010,6 +1010,35 @@ function githubSlipStretch(entries: GitHubSlipEntry[], items: TimelineItem[]): T
     sequence: foldRow(items).sequence,
     folded: items,
     githubSlip: entries,
+  };
+}
+
+/**
+ * Rebuilds a `githubSlip` row's canonical identity (`id`, `messageId`, `sentAt`,
+ * `sequence`, `folded`) strictly from its surviving entries whenever part of the
+ * slip is absorbed into prose or extracted into a `pr_lifecycle` fold.
+ */
+export function rebuildGitHubSlipRow(
+  source: TimelineItem,
+  remainingEntries: GitHubSlipEntry[],
+): TimelineItem {
+  const kept = new Set<TimelineItem>(
+    remainingEntries.flatMap((entry) => (entry.kind === "pull_request" ? entry.items : [entry.item])),
+  );
+  const orderedFromSource = (source.folded ?? []).filter((item) => kept.has(item));
+  const remainingItems = orderedFromSource.length === kept.size && orderedFromSource.length > 0
+    ? orderedFromSource
+    : remainingEntries.flatMap((entry) => (entry.kind === "pull_request" ? entry.items : [entry.item]));
+  if (remainingItems.length === 0) {
+    return { ...source, githubSlip: remainingEntries, folded: [] };
+  }
+  const rebuilt = githubSlipStretch(remainingEntries, remainingItems);
+  return {
+    ...rebuilt,
+    ...(source.continuation ? { continuation: true } : {}),
+    ...(source.attachedWorkTraces?.length ? { attachedWorkTraces: source.attachedWorkTraces } : {}),
+    ...(source.attachedConnectorTraces?.length ? { attachedConnectorTraces: source.attachedConnectorTraces } : {}),
+    ...(source.ledgerEvaluationTraces?.length ? { ledgerEvaluationTraces: source.ledgerEvaluationTraces } : {}),
   };
 }
 
