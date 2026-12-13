@@ -2720,7 +2720,7 @@ async fn spawn_headless_agent(
         run_cwd = claimed.cwd.clone();
     }
     if let Some(shape) = standby_shape {
-        refill_standby_slot_later(shape);
+        refill_standby_slot_later(shape, claimed.is_some());
     }
     #[cfg(windows)]
     let (mut run_bootstrap, run_bootstrap_nonce) =

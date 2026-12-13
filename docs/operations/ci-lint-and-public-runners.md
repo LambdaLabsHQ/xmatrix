@@ -144,14 +144,17 @@ evict the least recently used artifact groups atomically before saving
 for `product` and `web-browser`), preventing unbounded multi-gigabyte cache
 growth and egress stalls across parallel shards.
 
-Hub shards share the checked-in `packages/hub/test/timing-history.json` snapshot.
-Refresh it from complete passing hosted suites when new files accumulate:
-unmeasured files otherwise receive the median weight regardless of their actual
-cost. The current snapshot uses two complete hosted suites and the telemetry
-updater's duration smoothing. Existing resource peaks are retained; new files
-have unknown peaks because the source logs contain only elapsed time.
-The snapshot affects scheduling, never test
-discovery or authorization; all shards of one revision must use the same input.
+Hub scheduling reads `packages/hub/test/timing-history.json` as a seed. A hosted
+Hub suite restores the newest `artifacts/test-telemetry/hub-timing-history.json`
+that a previous run saved to the Actions cache (`hub-timing-history-<os>-*`),
+uses it for that run, and saves its refreshed history back, so per-file durations
+and new files track the current suite instead of a stale checked-in snapshot;
+the EWMA updater smooths each measurement. The checked-in file remains the
+fallback when no cached history exists. Unmeasured files otherwise receive the
+median weight regardless of their actual cost; existing resource peaks are
+retained, and new files have unknown peaks because the source logs contain only
+elapsed time. The snapshot affects scheduling, never test discovery or
+authorization; all shards of one revision must use the same input.
 
 Hosted jobs do not restore a PNPM store from the Actions cache. That archive
 is about 488 MiB and every install job would download it; overlapping pull
@@ -405,8 +408,10 @@ commit window rather than polling on a daily schedule. Runner queue capacity
 warnings remain informational so external concurrency bursts do not trigger
 code-optimization runs. Pull-request Hub runs also emit non-blocking warnings
 from `packages/hub/test/run-suite.mjs` when individual test files exceed
-`hubTestFileBudget.warnSec` or when untracked files drift beyond
-`hubTestFileBudget.maxUntrackedFiles` in `packages/hub/test/timing-history.json`.
+`hubTestFileBudget.warnSec` or when files remain unmeasured beyond
+`hubTestFileBudget.maxUntrackedFiles`. The restored cached history normally
+covers every file that has run before, so the drift warning only reflects a
+genuinely new file on a runner with no cached history yet.
 
 ## Shared Linux host admission
 

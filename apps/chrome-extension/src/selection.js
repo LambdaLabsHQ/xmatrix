@@ -589,6 +589,9 @@
       }
       return;
     }
+    // Even a retained dock may outlive its session. Overlap the throttled
+    // session check with the drag, without sending URL, title or selection.
+    warm();
     if (hasThread && !panelOpen && mode === "dock" && frame && frameReady && !prewarmedDrag) {
       prewarmedDrag = true;
       frame.contentWindow?.postMessage({ xmatrixAsk: "prewarm" }, ORIGIN);
@@ -596,7 +599,6 @@
     }
     if (frame && frameReady) return;
     ensureFrame();
-    warm();
   });
   listen(window, "mouseup", (event) => {
     if (event.target === frame) return;

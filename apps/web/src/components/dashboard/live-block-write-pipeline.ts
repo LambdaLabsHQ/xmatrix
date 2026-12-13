@@ -99,6 +99,19 @@ export function coalesceLiveBlockCommitRequest(
   };
 }
 
+// The editor has already observed a quiet interval. An authored question
+// ending can go to intent evaluation on this save. Quoted questions, code,
+// URL query strings and punctuation-only fragments must not accelerate it.
+// This is a scheduling hint only. The Hub still decides whether to summon.
+function endsInQuestion(markdown: string): boolean {
+  const body = markdown.trimEnd();
+  const line = body.slice(body.lastIndexOf("\n") + 1).trimStart();
+  if (!line || line.startsWith(">") || line.startsWith("— [") || line.startsWith("/")) return false;
+  if (!/[?？吗呢]$/u.test(line) || !/[\p{Letter}\p{Number}]/u.test(line.slice(0, -1))) return false;
+  if (/https?:\/\/\S+$/iu.test(line) || /^[ \t]*(?:```|~~~)/mu.test(body)) return false;
+  return true;
+}
+
 /**
  * Pure commit-policy projection shared across CRDT and HTTP persistence paths.
  * Computes the exact persistence action from an immutable editor snapshot with
@@ -213,22 +226,31 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
   const landsInPlace = (input.reason === "shortcut" || input.reason === "blur") && !shouldCloseAfter;
   const suppressAutoSummon =
     input.reason !== "shortcut" && input.isZeroAgentChannel && !plan.allowAutoSummon;
+  const firstQuestion =
+    input.reason === "pause"
+    && input.isAutoSummonCandidate
+    && plan.allowAutoSummon
+    && !plan.diff.hasIncomplete
+    && !holdsCommands
+    && endsInQuestion(input.rawMd)
+    && (input.isZeroAgentChannel || (Boolean(input.pendingEditNotifySettle) && !endsInQuestion(input.baselineMarkdown)));
   const deferAutoSummon =
-    !suppressAutoSummon
+    !firstQuestion
+    && !suppressAutoSummon
     && !explicitCommit
     && !input.settleAutoSummon
     && input.isZeroAgentChannel
     && input.isAutoSummonCandidate;
   const nextPendingAutoSummonSettle = deferAutoSummon
     ? true
-    : (suppressAutoSummon || input.settleAutoSummon || explicitCommit || !input.isZeroAgentChannel)
+    : (firstQuestion || suppressAutoSummon || input.settleAutoSummon || explicitCommit || !input.isZeroAgentChannel)
       ? false
       : input.pendingAutoSummonSettle;
-  // Existing-block pause commits persist silently at 450ms so mid-dictation or
-  // multi-clause inline edits never spam Agent wakeups; Agent notification waits
-  // for explicit blur/shortcut or a calm in-block settle window (`settleEditNotify`).
+  // Preserve the calm edit window for ordinary edits. Only completing
+  // a previously deferred thought can shorten it in an Agent's presence.
   const deferEditNotify =
-    input.mode === "edit"
+    !firstQuestion
+    && input.mode === "edit"
     && !explicitCommit
     && !input.settleEditNotify
     && !input.settleAutoSummon
@@ -238,7 +260,7 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     && !holdsCommands;
   const nextPendingEditNotifySettle = deferEditNotify
     ? true
-    : (input.settleEditNotify || explicitCommit || input.mode !== "edit")
+    : (firstQuestion || input.settleEditNotify || explicitCommit || input.mode !== "edit")
       ? false
       : Boolean(input.pendingEditNotifySettle);
   const notifyAgents =
