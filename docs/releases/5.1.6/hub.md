@@ -1,0 +1,4 @@
+- Repeated failures from the same Agent now share one card with a count and expandable details. A different cause or another failure after a successful reply starts a new card.
+- Reconnecting readers can catch up on missed parts of a streaming reply. The Hub also does less work when looking up a Flow or checking for a pending response.
+- Clear questions can reach an Agent sooner. For questions about a passage selected in Chrome, the Hub can use recent response times and available capacity to choose a first responder. If the first reply is interrupted, recovery keeps the chosen model and machine.
+- Flow summaries catch up after connector messages, Agent replies and subsequent edits. Automatic titles can follow a change of topic. Titles you set yourself stay as written.
