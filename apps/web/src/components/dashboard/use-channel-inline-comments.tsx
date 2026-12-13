@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
@@ -348,6 +348,9 @@ export function useChannelInlineComments(options: {
     openReductionAnchors: messageId ? openReductionAnchorsByTarget.get(messageId) : undefined,
   }), [openReductionAnchorsByTarget]);
 
+  const messageByIdRef = useRef(messageById);
+  messageByIdRef.current = messageById;
+
   const renderInlineCommentSlot = useCallback((
     commentIds: readonly string[],
     anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
@@ -356,7 +359,7 @@ export function useChannelInlineComments(options: {
       commentIds,
       anchorAlignments,
       activeComposer: activeReductionComposer,
-      getMessageById: (id) => messageById.get(id),
+      getMessageById: (id) => messageByIdRef.current.get(id),
       threadById,
       cursorsByThread,
       localCursor,
@@ -393,7 +396,6 @@ export function useChannelInlineComments(options: {
     initiateCommentResolve,
     isJoined,
     localCursor,
-    messageById,
     mutateAnnotationComment,
     onCursorClick,
     onEdit,

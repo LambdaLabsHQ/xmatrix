@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useRealtimeChannel } from "./realtime-channels";
+import { useChannelForDetails } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { useActiveInvocationInspector } from "./invocation-inspector-context";
@@ -215,8 +215,10 @@ export const ChannelDetails = memo(function ChannelDetails({
   channelCreating?: boolean;
   hasOlderMessages?: boolean;
 }) {
-  // The catalog's copy carries no Instances; the Agents list reads the live store.
-  const channel = useRealtimeChannel(catalogChannel);
+  // The catalog's copy carries no Instances; the Agents list reads the live store
+  // while ignoring message-arrival counters and lastSeenAt heartbeats so DeferredDetails
+  // never wakes synchronously on the timeline paint lane.
+  const channel = useChannelForDetails(catalogChannel);
   const { entry: activeInvocation, close: closeInvocation } = useActiveInvocationInspector();
   const machineCatalog = useAgentRegistrationCatalog(space?.id ?? "", token ?? "", Boolean(space?.id && token));
   const [aboutSummaryBusy, setAboutSummaryBusy] = useState(false);
