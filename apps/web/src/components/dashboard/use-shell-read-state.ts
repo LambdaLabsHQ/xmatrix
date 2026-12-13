@@ -11,6 +11,7 @@ import { useChannelReadSync } from "./use-channel-read-sync";
 export interface ShellReadStateContext {
   accessTokenRef: RefObject<string | undefined>;
   channelsRef: RefObject<LiveChannel[]>;
+  realtimeChannels: RealtimeChannels;
   eventsRef: RefObject<ObservabilityEvent[]>;
   noteReadStateAnswered: (channelId: string) => void;
   pendingChannelScrollRef: RefObject<{ channelId: string; } | null>;
@@ -35,7 +36,7 @@ const READ_COUNTS_PERSIST_DEBOUNCE_MS = 400;
  */
 export function useShellReadState(ctx: ShellReadStateContext) {
   const {
-    accessTokenRef, channelsRef, eventsRef, noteReadStateAnswered, pendingChannelScrollRef, presentedHistory,
+    accessTokenRef, channelsRef, realtimeChannels, eventsRef, noteReadStateAnswered, pendingChannelScrollRef, presentedHistory,
     selectedChannelIdRef, setChannelMentionClearedAt, setChannelReadCounts, setChannels, timelineActiveRef,
     timelineBottomStickUntilRef, timelinePinnedToBottomRef, timelineScrollTopRef, user, viewRef,
   } = ctx;
@@ -152,6 +153,7 @@ export function useShellReadState(ctx: ShellReadStateContext) {
     accessTokenRef,
     userId: user?.id,
     channelsRef,
+    realtimeChannels,
     selectedChannelIdRef,
     timelineActiveRef,
     viewRef,
