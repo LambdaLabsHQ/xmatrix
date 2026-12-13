@@ -202,11 +202,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
 
-    const afterAttach = await readCaret();
-    expect(afterAttach.activeEditor).toBe("edit");
-    expect(afterAttach.rowIdx).toBe(1);
-    expect(afterAttach.colIdx).toBe(2);
-    expect(afterAttach.hasTailSlot).toBe(false);
+    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 1, colIdx: 2, hasTailSlot: false });
 
     // 2. Type into that cell and wait past pause auto-commit.
     await page.keyboard.type("已确认");

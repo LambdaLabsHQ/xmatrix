@@ -1413,8 +1413,10 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         session.pendingUnfocusedCellClick = null;
         if (isPersistentEdit() && cellClick && !session.dismissed && !mouseView.isDestroyed) {
           const domSel = mouseView.dom.ownerDocument.getSelection();
-          const anchorEl = domSel?.anchorNode instanceof Element ? domSel.anchorNode : domSel?.anchorNode?.parentElement;
-          if ((!domSel || domSel.isCollapsed) && (!anchorEl || !cellClick.cell.contains(anchorEl))) {
+          // Chrome may have moved the DOM caret into the clicked cell before
+          // ProseMirror reads selectionchange. Sync the model before attaching
+          // Yjs or its next render can restore the previous paragraph instead.
+          if ((!domSel || domSel.isCollapsed) && mouseView.dom.contains(cellClick.cell)) {
             const targetSel = resolveInitialSelection(mouseView, {
               kind: "coords",
               left: cellClick.left,
