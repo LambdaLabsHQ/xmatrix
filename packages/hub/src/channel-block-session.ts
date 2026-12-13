@@ -323,6 +323,25 @@ interface ActiveAgentBlockStream {
   readonly since: number;
 }
 
+export type ChannelBlockFlushOutcome =
+  | "none"
+  | "committed"
+  | "deferred"
+  | "permanent_error"
+  | "transient_error";
+
+function isPermanentFlushError(error: unknown, isFailClosedConflict: boolean): boolean {
+  if (isFailClosedConflict) return true;
+  if (error && typeof error === "object") {
+    const rec = error as { retryable?: unknown; status?: unknown };
+    if (typeof rec.retryable === "boolean") return !rec.retryable;
+    if (typeof rec.status === "number") {
+      return rec.status >= 400 && rec.status < 500 && rec.status !== 408 && rec.status !== 429;
+    }
+  }
+  return false;
+}
+
 export interface ChannelBlockSessionPorts {
   readonly channelId: string;
   readonly blockId: string;
@@ -2759,6 +2778,7 @@ export class ChannelBlockSession {
   private crdtEpoch = "";
   private dirty = false;
   private unnotifiedCommit = false;
+  private lastFlushOutcomeState: ChannelBlockFlushOutcome = "none";
   private editEpoch = 0;
   private lastEditor: ChannelBlockSessionPrincipal | undefined;
   private lastEditorConnectionId: string | undefined;
@@ -2795,6 +2815,10 @@ export class ChannelBlockSession {
 
   get hasUnnotifiedCommit(): boolean {
     return this.unnotifiedCommit;
+  }
+
+  get lastFlushOutcome(): ChannelBlockFlushOutcome {
+    return this.lastFlushOutcomeState;
   }
 
   get hasActiveAgentStream(): boolean {
@@ -4047,12 +4071,19 @@ export class ChannelBlockSession {
   }
 
   private async performFlush(options: ChannelBlockFlushOptions): Promise<ChannelBlockCommitResult | null> {
-    if (!this.doc || !this.fragment) return null;
+    this.lastFlushOutcomeState = "none";
+    if (!this.doc || !this.fragment) {
+      this.lastFlushOutcomeState = "deferred";
+      return null;
+    }
     const editor = options.principal ?? this.lastEditor;
     const notifyAgents = options.notifyAgents === true;
     const epochBefore = this.editEpoch;
     const live = readShardFragment(this.fragment);
-    if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return null;
+    if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) {
+      this.lastFlushOutcomeState = "deferred";
+      return null;
+    }
     const flushReason: BlockFlushReason = options.reason ?? "pause";
     const isBlankLive = live.trim().length === 0;
     const allowTombstoneEmpty =
@@ -4064,7 +4095,10 @@ export class ChannelBlockSession {
       body = "";
     } else {
       const plan = resolveBlockFlushPlan(flushReason, this.committedBody, live);
-      if (plan.action !== "commit") return null;
+      if (plan.action !== "commit") {
+        this.lastFlushOutcomeState = "deferred";
+        return null;
+      }
       body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
     }
     const commitReason: ChannelBlockYjsFlushReason | undefined =
@@ -4087,11 +4121,18 @@ export class ChannelBlockSession {
     });
     if (action === "skip_clear_dirty") {
       this.dirty = body !== live;
+      this.lastFlushOutcomeState = "deferred";
       return null;
     }
-    if (action === "skip_keep_dirty") return null;
+    if (action === "skip_keep_dirty") {
+      this.lastFlushOutcomeState = "deferred";
+      return null;
+    }
     if (action === "tombstone_empty") {
-      if (!editor || !this.ports.tombstoneBlock) return null;
+      if (!editor || !this.ports.tombstoneBlock) {
+        this.lastFlushOutcomeState = "deferred";
+        return null;
+      }
       const expectedEntityVersion = options.expectedEntityVersion ?? (this.entityVersion >= 1 ? this.entityVersion : undefined);
       try {
         if (
@@ -4111,12 +4152,14 @@ export class ChannelBlockSession {
           ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
         });
         await this.applyExternalTombstone("recalled");
+        this.lastFlushOutcomeState = "committed";
         return null;
       } catch (error) {
         const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
           ? (error as { code: string }).code
           : "tombstone_failed";
         const message = error instanceof Error ? error.message : "Failed to delete empty block";
+        this.lastFlushOutcomeState = isPermanentFlushError(error, false) ? "permanent_error" : "transient_error";
         if (this.doc && this.fragment) {
           const liveNow = readShardFragment(this.fragment);
           if (liveNow.trim().length === 0 && this.committedBody.trim().length > 0) {
@@ -4136,6 +4179,7 @@ export class ChannelBlockSession {
       }
     }
     if (action === "reject_empty") {
+      this.lastFlushOutcomeState = "deferred";
       this.ports.broadcast(
         encodeChannelBlockNotice({
           type: "error",
@@ -4145,7 +4189,10 @@ export class ChannelBlockSession {
       );
       return null;
     }
-    if (!editor) return null;
+    if (!editor) {
+      this.lastFlushOutcomeState = "deferred";
+      return null;
+    }
 
     // Combine live atomic Yjs-embedded recovery ops (which survive disconnect before FLUSH
     // and automatically drop on undo OR partial deletion!) with body-bound FLUSH recoveryOpIds,
@@ -4282,6 +4329,7 @@ export class ChannelBlockSession {
       if (this.clients.size > 0 || this.dirty) {
         await this.persistSnapshot();
       }
+      this.lastFlushOutcomeState = "committed";
       return committed;
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
@@ -4300,6 +4348,9 @@ export class ChannelBlockSession {
         : this.committedBody;
       const isFailClosedConflict =
         code === "recovery_op_already_settled" || code === "edit_conflict_unmerged";
+      this.lastFlushOutcomeState = isPermanentFlushError(error, isFailClosedConflict)
+        ? "permanent_error"
+        : "transient_error";
       if (isFailClosedConflict && this.doc && this.fragment) {
         if (this.editEpoch === epochBefore) {
           // Roll back the rejected duplicate/conflicting payload so immediate disconnect
@@ -4607,6 +4658,7 @@ export class ChannelBlockSession {
     this.crdtEpoch = "";
     this.dirty = false;
     this.unnotifiedCommit = false;
+    this.lastFlushOutcomeState = "none";
     this.editEpoch = 0;
     this.lastEditor = undefined;
     this.lastEditorConnectionId = undefined;

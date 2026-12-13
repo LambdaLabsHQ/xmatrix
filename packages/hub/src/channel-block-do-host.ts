@@ -43,8 +43,15 @@ const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
 export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 2_500;
 /** Safety-net settle alarm for a silent (`notifyAgents: false`) commit whose client stops before the 3.5s settle flush. */
 export const CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS = 6_000;
+export const CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS = 6;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
 const STORAGE_STATE_KEY = "channelBlockState";
+const STORAGE_ALARM_RETRY_KEY = "channelBlockAlarmRetryCount";
+
+export function channelBlockAlarmRetryDelayMs(attemptIndex: number): number {
+  const clamped = Math.min(Math.max(0, Math.floor(attemptIndex)), CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS - 1);
+  return CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS * (2 ** clamped);
+}
 
 interface ChannelBlockSocketAttachment {
   readonly kind: "channel-block";
@@ -386,6 +393,10 @@ export class ChannelBlockDoHost {
     }
   }
 
+  private async clearAlarmRetries(): Promise<void> {
+    await this.ctx.storage.delete(STORAGE_ALARM_RETRY_KEY);
+  }
+
   private requireLoadedStreamSession(channelId: string, blockId: string): ChannelBlockSession | Response {
     if (!this.session?.loaded) {
       return Response.json(
@@ -411,6 +422,13 @@ export class ChannelBlockDoHost {
       return;
     }
     if (action === "schedule_unnotified_alarm") {
+      if (session.hasIncompleteDeclaration()) {
+        await this.clearIdleCommit();
+        if (hibernateIfIdle && activeClients === 0 && !session.hasActiveAgentStream) {
+          session.hibernate();
+        }
+        return;
+      }
       await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
       return;
     }
@@ -917,9 +935,12 @@ export class ChannelBlockDoHost {
       socket.close(1003, "Invalid channel block Yjs frame");
       return;
     }
+    if (session.currentEditEpoch !== editEpochBefore) {
+      await this.clearAlarmRetries();
+    }
     if (session.hasPendingEdits) {
       await this.scheduleIdleCommit({ reset: session.currentEditEpoch !== editEpochBefore });
-    } else if (session.hasUnnotifiedCommit) {
+    } else if (session.hasUnnotifiedCommit && !session.hasIncompleteDeclaration()) {
       await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
     } else {
       await this.clearIdleCommit();
@@ -953,7 +974,18 @@ export class ChannelBlockDoHost {
       hasUnnotifiedCommit: session.hasUnnotifiedCommit,
       hasIncompleteDecl: session.hasIncompleteDeclaration(),
     });
-    let flushFailed = false;
+    if (action === "keep_active_no_flush") {
+      await this.clearAlarmRetries();
+      return;
+    }
+    if (action === "hibernate_clean") {
+      await this.clearAlarmRetries();
+      session.hibernate();
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const editEpochBefore = session.currentEditEpoch;
+    let threwTransient = false;
     if (action === "flush_dirty_keep_active" || action === "flush_dirty_and_hibernate") {
       try {
         await session.flush({
@@ -961,7 +993,7 @@ export class ChannelBlockDoHost {
           reason: activeClients === 0 ? "disconnect" : "idle",
         });
       } catch {
-        flushFailed = true;
+        threwTransient = true;
       }
     } else if (action === "flush_unnotified_keep_active" || action === "flush_unnotified_and_hibernate") {
       try {
@@ -970,22 +1002,42 @@ export class ChannelBlockDoHost {
           reason: activeClients === 0 ? "disconnect" : "idle",
         });
       } catch {
-        flushFailed = true;
+        threwTransient = true;
       }
     }
-    if (flushFailed || session.hasPendingEdits || session.hasUnnotifiedCommit) {
-      // Fail-closed retry backoff: keep DO alarm armed whenever PG flush failed or
-      // unpersisted/unnotified edits still remain, preventing silent data loss.
+    const outcome = threwTransient ? "transient_error" : session.lastFlushOutcome;
+    if (outcome === "transient_error" && (session.hasPendingEdits || session.hasUnnotifiedCommit)) {
+      const retries = (await this.ctx.storage.get<number>(STORAGE_ALARM_RETRY_KEY)) ?? 0;
+      if (retries < CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS) {
+        await this.ctx.storage.put(STORAGE_ALARM_RETRY_KEY, retries + 1);
+        await this.scheduleIdleCommit({ reset: true, delayMs: channelBlockAlarmRetryDelayMs(retries) });
+        return;
+      }
+      await this.clearAlarmRetries();
+      if (activeClients === 0) session.hibernate();
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.clearAlarmRetries();
+    if (outcome === "committed" && session.hasPendingEdits && session.currentEditEpoch !== editEpochBefore) {
+      await this.scheduleIdleCommit({ reset: true });
+      return;
+    }
+    if (
+      outcome === "committed"
+      && !session.hasPendingEdits
+      && session.hasUnnotifiedCommit
+      && !session.hasIncompleteDeclaration()
+    ) {
       await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
       return;
     }
     if (
-      action === "flush_dirty_and_hibernate"
-      || action === "flush_unnotified_and_hibernate"
-      || action === "hibernate_clean"
+      activeClients === 0
+      && (action === "flush_dirty_and_hibernate" || action === "flush_unnotified_and_hibernate")
     ) {
       session.hibernate();
-      await this.ctx.storage.deleteAlarm();
     }
+    await this.ctx.storage.deleteAlarm();
   }
 }
