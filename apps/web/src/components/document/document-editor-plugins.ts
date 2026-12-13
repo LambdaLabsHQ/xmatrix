@@ -21,7 +21,7 @@ import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
 import { buildPageCursorElement } from "@/components/pages/collaborative-cursor";
-import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS } from "@/components/pages/cursor-motion";
+import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS, findVerticalScrollContainer } from "@/components/pages/cursor-motion";
 import { codeHighlight } from "@/components/pages/page-code-highlight";
 import {
   buildUnifiedPageSelectionAttrs,
@@ -1023,13 +1023,7 @@ function cursorActivity(awareness: Awareness): Plugin {
 }
 
 function findVerticalScrollParent(el: HTMLElement): HTMLElement | null {
-  let node = el.parentElement;
-  while (node && node !== document.body && node !== document.documentElement) {
-    const overflowY = getComputedStyle(node).overflowY;
-    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") return node;
-    node = node.parentElement;
-  }
-  return null;
+  return findVerticalScrollContainer(el);
 }
 
 function hasTextAfterCursorOnSameLine(cursor: HTMLElement, cursorRect: DOMRect): boolean {

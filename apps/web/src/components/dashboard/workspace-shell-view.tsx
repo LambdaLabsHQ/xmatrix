@@ -259,6 +259,7 @@ const AgentInstanceDetailWindow = dynamic(() => import("./agent-trace-window").t
 /** The search dialog's pages while the tree has not been read: one array, so the dialog keeps its memo. */
 const NO_PAGES: NonNullable<ReturnType<typeof usePageTree>["data"]> = [];
 const EMPTY_TIMELINE: import("./workspace-shell-message-model").TimelineItem[] = [];
+const EMPTY_OWN_WEB_PAGES: { title: string; href: string }[] = [];
 
 function ChannelAttachmentDropBridge({
   sinkId,
@@ -1574,15 +1575,24 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [inlinePopover, markInlineEngaged, messagesEndRef, timelineScrollRef]);
   // The web pages this reader wrote from in the Chrome side panel (their messages' browserPage), latest first: the
   // conversation's details link back to them, for this reader only (Daniel 2026-11-24).
+  const ownWebPagesRef = useRef<{ title: string; href: string }[]>(EMPTY_OWN_WEB_PAGES);
   const ownWebPages = useMemo(() => {
     const pages = new Map<string, { title: string; href: string }>();
-    for (const message of [...renderableHistory].reverse()) {
+    for (let i = renderableHistory.length - 1; i >= 0; i -= 1) {
+      const message = renderableHistory[i]!;
       if (message.from.kind !== "user" || !user?.id || message.from.userId !== user.id) continue;
       const page = browserPageOf(message.metadata);
       if (page && !pages.has(page.href)) pages.set(page.href, page);
       if (pages.size >= 5) break;
     }
-    return [...pages.values()];
+    if (pages.size === 0) {
+      ownWebPagesRef.current = EMPTY_OWN_WEB_PAGES;
+      return EMPTY_OWN_WEB_PAGES;
+    }
+    const next = [...pages.values()];
+    if (sameValue(ownWebPagesRef.current, next)) return ownWebPagesRef.current;
+    ownWebPagesRef.current = next;
+    return next;
   }, [renderableHistory, user?.id]);
   const companionPageRef = useRef(companionPage);
   companionPageRef.current = companionPage;

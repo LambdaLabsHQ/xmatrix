@@ -3485,7 +3485,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       <AnsweredQuestionnairesProvider timeline={timeline}>
         <MentionReadChannelScopeProvider scope={mentionReadScope}>
           <ChannelBlockInvocationProvider source={channelBlockInvocationSource}>
-            <CursorMotionScopeProvider scopeKey={channel?.id ?? null}>
+            <CursorMotionScopeProvider scopeKey={channel?.id ?? null} scrollContainer={timelineScrollRoot}>
             <div
               data-timeline-frame
               data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
