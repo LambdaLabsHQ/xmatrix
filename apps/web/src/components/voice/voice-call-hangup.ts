@@ -8,11 +8,12 @@
  */
 
 export const VOICE_HANGUP_REMOTE_AUDIO_THRESHOLD = 0.008;
-export const VOICE_HANGUP_SILENCE_TAIL_MS = 550;
-export const VOICE_HANGUP_INITIAL_SPEECH_GRACE_MS = 2_500;
+export const VOICE_HANGUP_SILENCE_TAIL_MS = 850;
+export const VOICE_HANGUP_MID_SPEECH_SILENCE_TAIL_MS = 2_400;
+export const VOICE_HANGUP_INITIAL_SPEECH_GRACE_MS = 5_000;
 export const VOICE_HANGUP_MIN_SETTLE_MS = 450;
 export const VOICE_HANGUP_DELAYED_USER_TRANSCRIPT_GRACE_MS = 1_500;
-export const VOICE_HANGUP_MAX_WAIT_MS = 12_000;
+export const VOICE_HANGUP_MAX_WAIT_MS = 15_000;
 const VOICE_HANGUP_TICK_MS = 100;
 
 export interface VoiceAutoHangupArmOptions {
@@ -28,6 +29,7 @@ export interface VoiceAutoHangupControllerOptions {
   onHangup: () => void;
   now?: () => number;
   silenceTailMs?: number;
+  midSpeechSilenceTailMs?: number;
   initialSpeechGraceMs?: number;
   minSettleMs?: number;
   delayedUserTranscriptGraceMs?: number;
@@ -52,13 +54,16 @@ interface ArmedHangupState {
   armedAt: number;
   expectSpeech: boolean;
   sawAudioSinceArm: boolean;
+  sawOutputAudioStoppedSinceArm: boolean;
   sawAssistantDoneSinceArm: boolean;
 }
 
 /**
  * Coordinates graceful call teardown once an explicit `[[end_call]]` is armed:
- * - Waits until the assistant finishes speaking its farewell and remote WebRTC
- *   audio stays silent for `silenceTailMs` so the goodbye is never clipped.
+ * - Waits until the assistant finishes speaking its farewell (`assistant_done`
+ *   or `output_audio_stopped`, with a longer `midSpeechSilenceTailMs` fallback
+ *   so mid-sentence pauses never clip speech) and remote WebRTC audio stays
+ *   silent for `silenceTailMs`.
  * - Cancels immediately if the human interrupts to continue the conversation.
  * - Guarantees bounded completion via `maxWaitMs`.
  */
@@ -67,6 +72,8 @@ export function createVoiceAutoHangupController(
 ): VoiceAutoHangupController {
   const now = options.now ?? (() => Date.now());
   const silenceTailMs = options.silenceTailMs ?? VOICE_HANGUP_SILENCE_TAIL_MS;
+  const midSpeechSilenceTailMs =
+    options.midSpeechSilenceTailMs ?? VOICE_HANGUP_MID_SPEECH_SILENCE_TAIL_MS;
   const initialSpeechGraceMs = options.initialSpeechGraceMs ?? VOICE_HANGUP_INITIAL_SPEECH_GRACE_MS;
   const minSettleMs = options.minSettleMs ?? VOICE_HANGUP_MIN_SETTLE_MS;
   const delayedUserTranscriptGraceMs =
@@ -77,7 +84,10 @@ export function createVoiceAutoHangupController(
   let disposed = false;
   let executed = false;
   let outputBufferActive = false;
-  let lastRemoteAudioAt = 0;
+  let lastRemoteAudioAt: number | null = null;
+  let lastOutputAudioStoppedAt: number | null = null;
+  let lastAssistantDoneAt: number | null = null;
+  let lastUserSpeechStartedAt: number | null = null;
   let armed: ArmedHangupState | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -109,17 +119,27 @@ export function createVoiceAutoHangupController(
     }
     if (outputBufferActive) return;
 
-    const silenceMs = lastRemoteAudioAt > 0 ? currentTime - lastRemoteAudioAt : Number.POSITIVE_INFINITY;
-    if (silenceMs < silenceTailMs) return;
+    const silenceMs =
+      lastRemoteAudioAt !== null ? currentTime - lastRemoteAudioAt : Number.POSITIVE_INFINITY;
+    const turnFinished = armed.sawAssistantDoneSinceArm || armed.sawOutputAudioStoppedSinceArm;
 
-    if (!armed.expectSpeech || armed.sawAudioSinceArm || armed.sawAssistantDoneSinceArm) {
-      if (elapsed >= minSettleMs) {
+    if (!armed.expectSpeech || turnFinished) {
+      if (silenceMs >= silenceTailMs && elapsed >= minSettleMs) {
         triggerHangup();
       }
       return;
     }
 
-    if (elapsed >= initialSpeechGraceMs) {
+    if (armed.sawAudioSinceArm) {
+      // Speech started but no turn-complete signal has arrived yet; require a
+      // much longer silence gap so natural mid-sentence pauses never clip speech.
+      if (silenceMs >= midSpeechSilenceTailMs && elapsed >= minSettleMs) {
+        triggerHangup();
+      }
+      return;
+    }
+
+    if (elapsed >= initialSpeechGraceMs && silenceMs >= silenceTailMs) {
       triggerHangup();
     }
   };
@@ -138,14 +158,43 @@ export function createVoiceAutoHangupController(
       const currentTime = now();
       const expectSpeech = armOptions?.expectSpeech !== false;
       const speechSentAt = armOptions?.speechSentAt;
-      const recentlyAudible = lastRemoteAudioAt > 0 && currentTime - lastRemoteAudioAt < silenceTailMs;
+      if (
+        typeof speechSentAt === "number" &&
+        lastUserSpeechStartedAt !== null &&
+        lastUserSpeechStartedAt >= speechSentAt
+      ) {
+        return false;
+      }
+      const recentlyAudible =
+        lastRemoteAudioAt !== null && currentTime - lastRemoteAudioAt < silenceTailMs;
       const playedSinceDispatch =
-        typeof speechSentAt === "number" && lastRemoteAudioAt >= speechSentAt;
+        typeof speechSentAt === "number" &&
+        lastRemoteAudioAt !== null &&
+        lastRemoteAudioAt >= speechSentAt;
+      const outputStoppedSinceDispatch =
+        typeof speechSentAt === "number" &&
+        lastOutputAudioStoppedAt !== null &&
+        lastOutputAudioStoppedAt >= speechSentAt;
+      const assistantDoneSinceDispatch =
+        typeof speechSentAt === "number" &&
+        lastAssistantDoneAt !== null &&
+        lastAssistantDoneAt >= speechSentAt;
+      const sawAudioSinceArm = outputBufferActive || recentlyAudible || playedSinceDispatch;
+      if ((outputStoppedSinceDispatch || assistantDoneSinceDispatch) && !sawAudioSinceArm) {
+        const completionAt = Math.max(
+          lastOutputAudioStoppedAt ?? Number.NEGATIVE_INFINITY,
+          lastAssistantDoneAt ?? Number.NEGATIVE_INFINITY,
+        );
+        if (lastRemoteAudioAt === null || completionAt > lastRemoteAudioAt) {
+          lastRemoteAudioAt = completionAt;
+        }
+      }
       armed = {
         armedAt: currentTime,
         expectSpeech,
-        sawAudioSinceArm: outputBufferActive || recentlyAudible || playedSinceDispatch,
-        sawAssistantDoneSinceArm: false,
+        sawAudioSinceArm,
+        sawOutputAudioStoppedSinceArm: outputStoppedSinceDispatch,
+        sawAssistantDoneSinceArm: assistantDoneSinceDispatch,
       };
       options.onArmed?.();
       if (timer === null) {
@@ -182,22 +231,35 @@ export function createVoiceAutoHangupController(
       if (disposed) return;
       outputBufferActive = false;
       const currentTime = now();
+      lastOutputAudioStoppedAt = currentTime;
       // Preserve a full jitter-buffer drain beat after server audio ends.
-      if (currentTime > lastRemoteAudioAt) {
+      if (lastRemoteAudioAt === null || currentTime > lastRemoteAudioAt) {
         lastRemoteAudioAt = currentTime;
       }
       if (armed) {
         armed.sawAudioSinceArm = true;
+        armed.sawOutputAudioStoppedSinceArm = true;
       }
     },
 
     recordAssistantDone() {
-      if (disposed || !armed) return;
+      if (disposed) return;
+      const currentTime = now();
+      lastAssistantDoneAt = currentTime;
+      if (!armed) return;
       armed.sawAssistantDoneSinceArm = true;
+      // Sideband `assistant_done` can arrive before WebRTC audio finishes
+      // draining (or before `getStats()` observes a short goodbye like "拜拜").
+      // Anchor a drain beat when no audio has been observed yet.
+      if (!armed.sawAudioSinceArm && (lastRemoteAudioAt === null || currentTime > lastRemoteAudioAt)) {
+        lastRemoteAudioAt = currentTime;
+      }
     },
 
     recordUserSpeechStarted() {
-      if (disposed || !armed) return;
+      if (disposed) return;
+      lastUserSpeechStartedAt = now();
+      if (!armed) return;
       cancel("user_speech_started");
     },
 

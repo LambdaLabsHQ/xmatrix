@@ -238,7 +238,7 @@ export function formatVoiceChannelTaskBody(input: {
     "",
     input.task.trim(),
     "",
-    "(The Voice companion will read your final reply aloud to the user. Execute directly in this Space with xmatrix CLI, and publish your final answer as a dedicated new final block in the user's language. Lead with the outcome in one or two short, natural sentences. Keep detailed evidence in the Channel. Use your usual tools and approvals. If the user is wrapping up or asking to hang up this voice call, append [[end_call]] to a brief farewell final reply so the client ends the call right after speaking it.)",
+    "(The Voice companion will read your final reply aloud to the user. Execute directly in this Space with xmatrix CLI, and publish your final answer as a dedicated new final block in the user's language. Lead with the outcome in one or two short, natural sentences. Keep detailed evidence in the Channel. Use your usual tools and approvals. If the user is wrapping up or asking to hang up this voice call, reply with just a very short goodbye plus [[end_call]] — e.g. \"拜拜！[[end_call]]\" or \"Bye! [[end_call]]\" — without narrating hanging up, so the client says goodbye once and ends the call right after.)",
   );
   return lines.join("\n");
 }
