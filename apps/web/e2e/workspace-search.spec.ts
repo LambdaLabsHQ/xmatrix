@@ -6,6 +6,7 @@ import {
   E2E_MOBILE_CONTEXT,
   E2E_NOW,
   E2E_SPACE,
+  conversationOpened,
   installPageTreeStubs,
   installWorkspaceStubs,
   openWorkspaceWithStubs,
@@ -62,6 +63,7 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   // The startup frame draws the rail before the shell that answers ⌘F; the open conversation's composer is the shell's.
   await expect(page.locator('[data-testid="document-tail-trigger"], [data-testid="document-tail-slot"]').first()).toBeVisible();
 
+  await conversationOpened(page);
   await page.keyboard.press("Control+f");
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog).toBeVisible();
@@ -92,6 +94,7 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   expect(tabBox!.y).toBeGreaterThanOrEqual(fieldBox!.y + fieldBox!.height - 1);
   expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
 
+  await expect(input).toBeFocused();
   // Type a query, verify scoped search, then move caret to start and press Backspace: switches to All while keeping query.
   await page.keyboard.type("deploy");
   await expect(dialog.getByText("deploy the hub (1)")).toBeVisible();
@@ -603,6 +606,8 @@ test.describe("on a phone", () => {
     const firstRow = page.locator(".app-mobile-channel-list-pane .app-list-row").first();
     await expect(firstRow).toBeVisible();
     await expect(woodSign).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator(".xmatrix-app-shell[aria-busy=true]")).toHaveCount(0);
     const signBefore = await initialBox(woodSign);
     const rowBefore = await initialBox(firstRow);
 

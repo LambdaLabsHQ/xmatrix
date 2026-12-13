@@ -587,7 +587,7 @@ test("3-block short document stays clean at rest, opens on demand hugging the la
   }
 
   await expect(page.locator('[id="message:short-doc-18"]')).toBeVisible();
-  const activeEditor = page.locator(".app-message-timeline [data-live-block-editor]").first();
+  const activeEditor = page.locator(".app-message-timeline [data-live-block-editor]:focus");
   await expect(activeEditor).toBeInViewport();
   await expect(activeEditor).toBeFocused();
   await page.keyboard.type("!");

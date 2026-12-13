@@ -15,7 +15,7 @@ async function openAsPhoneApp(page: Page, options: { inPlace: boolean; answerSta
     shell.__authorizeRequests = [];
     shell.xmatrixDesktop = {
       client, platform: client === "ios" ? "ios" : "darwin",
-      getContext: async () => ({ client, platform: client === "ios" ? "ios" : "darwin", version: "5.0.2" }),
+      getContext: async () => ({ client, platform: client === "ios" ? "ios" : "darwin", version: "5.1.5" }),
       setBadge: async () => undefined, setTitle: async () => undefined,
       notify: async () => true, openExternal: async () => undefined,
       checkCliInstalled: async () => ({ installed: false }),
@@ -44,6 +44,9 @@ async function openAsPhoneApp(page: Page, options: { inPlace: boolean; answerSta
       } : {}),
     };
   }, options);
+  await page.route(/\/api\/(?:xmatrix\/)?client-compatibility(?:\?.*)?$/u, route => route.fulfill({
+    json: { compatible: true, code: "compatible", protocolVersion: 2, upgradeUrl: "https://xmatrix.page/download" },
+  }));
   await page.route("**/api/auth/get-session", route => route.fulfill({ json: null }));
   await page.route("**/api/xmatrix/native-session", route => route.request().method() === "GET"
     ? route.fulfill({ json: { session: null } })
