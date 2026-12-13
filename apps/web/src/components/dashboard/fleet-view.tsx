@@ -20,7 +20,7 @@ import { AGENT_USAGE_REFRESH_MS } from "./agent-quota-usage";
 import { useNow } from "./agent-work-intent";
 import { BringAgentsIn } from "./bring-agents-in";
 import { channelTitle } from "./channel-links";
-import { signedOutRegistrations } from "./harness-sign-in";
+import { signedOutRegistrations, uninstalledRegistrations } from "./harness-sign-in";
 import { FleetCellEditor } from "./fleet-cell-editor";
 import { FleetMatrix, type FleetMatrixCell, type FleetMatrixCellKey, type FleetMatrixEditor, type FleetMatrixRow } from "./fleet-matrix";
 import {
@@ -60,6 +60,8 @@ function agentRowName(row: AgentRow): string {
 
 /** What a cell has room to say of an agent that waits on its owner. */
 function cellAttention(brief: string): string {
+  if (brief === "Not installed on this machine") return "Install";
+  if (brief === "Not available on this machine") return "Unavailable";
   if (brief === "Not signed in") return "Sign in";
   if (brief.startsWith("Too old")) return "Update";
   if (brief === "Not set up on its machine") return "Set up";
@@ -146,17 +148,21 @@ export function FleetView({
     return channel ? channelTitle(channel) : undefined;
   };
   // What its machine reports of the program itself decides before anything else whether an agent can work:
-  // one signed out, or too old for xMatrix to drive, is not ready whatever the Space says of it.
+  // one not installed, signed out, or too old for xMatrix to drive is not ready whatever the Space says of it.
   const candidateId = (registration: AgentRegistrationSummary) => JSON.stringify([registration.key.spaceId,
     registration.key.ownerUserId, registration.key.machineId, registration.key.harness]);
   const tooOld = new Set(fleet.candidates.filter((candidate) => candidate.tooOld).map((candidate) => candidate.id));
   const listed = agentListGroups(catalog.data, { conversationTitle, now, working: status.workingInstanceIds });
-  const signedOut = new Set(signedOutRegistrations(listed.flatMap((group) => group.rows.map((row) => row.registration)),
-    currentUserId, fleet.daemons.data));
+  const listedRegistrations = listed.flatMap((group) => group.rows.map((row) => row.registration));
+  const uninstalled = uninstalledRegistrations(listedRegistrations, currentUserId, fleet.daemons.data);
+  const signedOut = new Set(signedOutRegistrations(listedRegistrations, currentUserId, fleet.daemons.data));
   const groups = listed.map((group) => ({ ...group, rows: group.rows.map((row) => {
     if (row.activity.state !== "running") return row;
-    const blocked = tooOld.has(candidateId(row.registration)) ? "Too old for xMatrix: update it"
-      : signedOut.has(row.registration) ? "Not signed in" : null;
+    const missing = uninstalled.get(row.registration);
+    const blocked = missing === "unsupported" ? "Not available on this machine"
+      : missing === "missing" ? "Not installed on this machine"
+        : tooOld.has(candidateId(row.registration)) ? "Too old for xMatrix: update it"
+          : signedOut.has(row.registration) ? "Not signed in" : null;
     return blocked ? { ...row, activity: { ...row.activity, state: "attention" as const, line: blocked, brief: blocked, rank: 2, working: 0 } } : row;
   }) }));
   const rows = groups.flatMap((group) => group.rows)

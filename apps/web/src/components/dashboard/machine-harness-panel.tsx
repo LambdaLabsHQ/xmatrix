@@ -282,14 +282,17 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
   const showOperation = Boolean(operation && (operation.requestedHere || busy || open || !installed
     || described?.tone === "error" || described?.tone === "warning"));
   const on = spacePending ? spacePending.on : spaceSwitch?.on;
-  const line = !installed ? (item?.probeStatus === "unsupported" ? "Not available on this machine" : null)
+  const line = !installed
+    ? (item?.probeStatus === "unsupported" ? "Not available on this machine"
+      : agent ? "Not installed on this machine" : null)
     : tooOld ? `Too old for xMatrix, which needs ${tooOld.minimumVersion} or later`
       : signedOut ? "Not signed in"
         : spaceSwitch && !on ? "Off in this Space"
         : agent ? agent.line
           // The Space asked for it and its owner has not answered: that answer is not this switch.
           : spaceSwitches.owner && spaceSwitches.ready && !spaceSwitch ? "Sharing request pending" : "Installed";
-  const attention = Boolean(tooOld) || signedOut || (installed && (spaceSwitch ? Boolean(on) : true) && agent?.state === "attention");
+  const attention = Boolean(tooOld) || signedOut || (!installed && Boolean(agent))
+    || (installed && (spaceSwitch ? Boolean(on) : true) && agent?.state === "attention");
   const name = <span className="truncate font-semibold">{preset.displayName}</span>;
   return <li data-testid="harness-row" data-harness={preset.id} className={cn("text-sm", single ? "py-0.5" : "py-2.5")}>
     <div className="flex min-w-0 items-center gap-3">
