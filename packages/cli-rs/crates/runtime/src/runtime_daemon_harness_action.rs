@@ -108,16 +108,38 @@ async fn run_bounded(
 ) -> std::result::Result<RunOutcome, String> {
     let program = match resolve_recipe_program_checked(preset_id, &recipe.command) {
         Ok(program) => program,
-        Err(ResolveProgramError::ToolNotFound { ref command })
-            if xmatrix_cli_agent::launcher_stem(command).eq_ignore_ascii_case("npm") =>
-        {
-            crate::runtime_daemon_harness_native::ensure_managed_npm()
-                .await
-                .map_err(|error| {
-                    format!(
-                        "Required tool `npm` was not found on PATH and automatic Node.js setup failed: {error}"
-                    )
-                })?
+        Err(ResolveProgramError::ToolNotFound { ref command }) => {
+            let stem = xmatrix_cli_agent::launcher_stem(command);
+            if stem.eq_ignore_ascii_case("npm") {
+                crate::runtime_daemon_harness_native::ensure_managed_npm()
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Required tool `npm` was not found on PATH and automatic Node.js setup failed: {error}"
+                        )
+                    })?
+            } else if stem.eq_ignore_ascii_case("bun") {
+                crate::runtime_daemon_harness_native::ensure_managed_bun()
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Required tool `bun` was not found on PATH and automatic Bun setup failed: {error}"
+                        )
+                    })?
+            } else if stem.eq_ignore_ascii_case("uv") {
+                crate::runtime_daemon_harness_native::ensure_managed_uv()
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Required tool `uv` was not found on PATH and automatic uv setup failed: {error}"
+                        )
+                    })?
+            } else {
+                return Err(ResolveProgramError::ToolNotFound {
+                    command: command.clone(),
+                }
+                .to_string());
+            }
         }
         Err(error) => return Err(error.to_string()),
     };
