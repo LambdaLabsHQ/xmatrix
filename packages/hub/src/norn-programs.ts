@@ -108,6 +108,13 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
         // Not a system fact: that would make the request context to the Instance it is work for.
         : input.answerFrom ? { appMetadata: { nornAnswerFrom: input.answerFrom, ...(input.agentCard ? { nornRequest: input.agentCard } : {}) } } : {}) } } : {}),
   });
+  // The source block may have been deleted since the program started: deliver without replyTo instead of failing reconciliation.
+  if (!response.ok && input.replyTo && response.status === 400) {
+    const failed = await response.clone().json().catch(() => undefined) as { code?: unknown } | undefined;
+    if (failed?.code === "invalid_reply_target") {
+      return say(env, postCommit, { ...input, replyTo: undefined });
+    }
+  }
   // Someone to be waited on can no longer read the conversation: what is said is said all the same, to whoever can.
   if (!response.ok && input.waitsOn?.length && !input.card) return say(env, postCommit, { ...input, waitsOn: [] });
   if (!response.ok) throw new Error(`Norn message append failed (${response.status})`);

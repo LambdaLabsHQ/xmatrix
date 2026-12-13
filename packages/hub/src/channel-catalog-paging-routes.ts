@@ -153,12 +153,16 @@ function messageSearchFrom(value: string | undefined):
   return null;
 }
 
-function waitUntilIfAvailable(c: PagingRouteContext, task: Promise<unknown>): void {
+function executionCtxKeepAlive(c: PagingRouteContext): ((task: Promise<unknown>) => void) | undefined {
   try {
-    c.executionCtx.waitUntil(task);
+    const ctx = c.executionCtx;
+    if (ctx && typeof ctx.waitUntil === "function") {
+      return (task: Promise<unknown>) => ctx.waitUntil(task);
+    }
   } catch {
     // Unit tests invoke Hono routes without a Cloudflare ExecutionContext.
   }
+  return undefined;
 }
 
 async function readWithOptionalLiveHumanPresence<T>(
@@ -168,10 +172,10 @@ async function readWithOptionalLiveHumanPresence<T>(
   readCatalog: () => Promise<T>,
 ): Promise<{ result: T; sessions: LiveHumanSessionSnapshot[] | null }> {
   const presenceAbort = enabled ? new AbortController() : undefined;
-  const keepAlive = (task: Promise<unknown>) => waitUntilIfAvailable(c, task);
+  const keepAlive = executionCtxKeepAlive(c);
   const sessionsPromise = enabled
     ? tryLoadLiveHumanPresenceFromRuntime(boundary.getRelayRuntime(c.env), c.req.url, 250, {
-      keepAlive,
+      ...(keepAlive ? { keepAlive } : {}),
       signal: presenceAbort!.signal,
     })
     : Promise.resolve([] as LiveHumanSessionSnapshot[]);
@@ -180,7 +184,7 @@ async function readWithOptionalLiveHumanPresence<T>(
     result = await readCatalog();
   } catch (error) {
     presenceAbort?.abort();
-    waitUntilIfAvailable(c, sessionsPromise.then(() => undefined, () => undefined));
+    keepAlive?.(sessionsPromise.then(() => undefined, () => undefined));
     throw error;
   }
   return { result, sessions: await sessionsPromise };

@@ -688,3 +688,22 @@ test("PR reviews and inline review comments attach as structured pending items a
   assert.equal(readFact().state, "merged");
   assert.equal(readFact().pendingReviews, undefined);
 });
+
+test("GitHub failure alerts and PR event messages retry without replyToMessageId on invalid_reply_target", async () => {
+  const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
+  h.setVerdict({ state: "failed", failed: ["hub"], settledAt: "2026-12-02T08:15:00Z" });
+  const baseAppend = h.dependencies.append;
+  let rejected = 0;
+  h.dependencies.append = async (env, channelId, command) => {
+    if (command.residual?.replyToMessageId) {
+      rejected += 1;
+      return Response.json({ error: "Reply target is unavailable", code: "invalid_reply_target" }, { status: 400 });
+    }
+    return baseAppend(env, channelId, command);
+  };
+  await dispatchCheckSuite(h, "d-fail-missing-parent", "completed", "eeee555000000000");
+  assert.equal(rejected, 1);
+  assert.equal(h.appended.length, 1);
+  assert.equal(h.appended[0].residual?.replyToMessageId, undefined);
+  assert.match(h.appended[0].commandId, /:no-reply$/u);
+});
