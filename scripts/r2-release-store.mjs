@@ -70,6 +70,7 @@ function contentType(name) {
   if (name.endsWith(".json")) return "application/json";
   if (name.endsWith(".txt")) return "text/plain; charset=utf-8";
   if (name.endsWith(".yml") || name.endsWith(".yaml")) return "application/yaml";
+  if (name.endsWith(".gz")) return "application/gzip";
   if (name.endsWith(".zip")) return "application/zip";
   if (name.endsWith(".dmg")) return "application/x-apple-diskimage";
   if (name.endsWith(".exe")) return "application/vnd.microsoft.portable-executable";

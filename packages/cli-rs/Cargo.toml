@@ -117,3 +117,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Shrink shipped CLI and Desktop-bundled binaries without giving up fast thin-LTO
+# incremental release builds or unwind semantics.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"
