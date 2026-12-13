@@ -599,10 +599,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       spaceAgentsUnreachable,
     ]
   );
-  const spaceChannelCount = currentSpaceId
-    ? Math.max(startupRootPage.size,
-      channels.filter((channel) => channel.spaceId === currentSpaceId).length)
-    : channels.length;
+  const spaceChannelCount = useMemo(() => {
+    if (!currentSpaceId) return channels.length;
+    if (startupRootPage.size > 0) return startupRootPage.size;
+    let count = 0;
+    for (const channel of channels) if (channel.spaceId === currentSpaceId) count += 1;
+    return count;
+  }, [channels, currentSpaceId, startupRootPage.size]);
   // Once an agent is bound the shell would fall back to "No conversations yet",
   // which can only point at New conversation. Sending the first task is what
   // creates the first one.

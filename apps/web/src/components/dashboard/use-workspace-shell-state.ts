@@ -1126,7 +1126,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   } = useShellReadState({
     user, setChannelReadCounts, setChannelMentionClearedAt, eventsRef, pendingChannelScrollRef,
     timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, accessTokenRef: tokenRef, channelsRef,
-    selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
+    realtimeChannels, selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
   });
 
   /** Replaces a Channel's window cleanly after a large disconnect gap (rebuilding contiguous position coverage). */
@@ -1779,12 +1779,22 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     routeSpaceId,
   ]);
 
+  const observedChannelReadSeqRef = useRef<{ userId: string | null; byChannel: Map<string, number> }>({
+    userId: null,
+    byChannel: new Map(),
+  });
   useEffect(() => {
     if (!user || channels.length === 0) return;
     if (channelReadStateUserIdRef.current !== user.id) return;
-
+    if (observedChannelReadSeqRef.current.userId !== user.id) {
+      observedChannelReadSeqRef.current = { userId: user.id, byChannel: new Map() };
+    }
+    const observed = observedChannelReadSeqRef.current.byChannel;
     for (const channel of channels) {
-      if (channel.readSequence !== undefined) observeChannelReadSequence(channel.id, channel.readSequence);
+      if (channel.readSequence !== undefined && observed.get(channel.id) !== channel.readSequence) {
+        observed.set(channel.id, channel.readSequence);
+        observeChannelReadSequence(channel.id, channel.readSequence);
+      }
     }
     // Legacy/single-channel payloads can omit the user-scoped hydration: such a
     // Channel keeps the local first-sight baseline until an authoritative list

@@ -53,6 +53,7 @@ import { routeChannelTarget } from "./channel-links";
 import { readAskedNow } from "./channel-message-summary";
 import { mergeChannelListHydratedFields } from "./workspace-admin-views";
 import { listenForForegroundRefresh } from "./foreground-refresh";
+import { sameValue } from "../../lib/same-value";
 import { userErrorMessage } from "../../lib/user-facing-error";
 
 export interface ChannelCatalogQuery {
@@ -170,6 +171,7 @@ function mergeChannels(
   outdated: OutdatedViewerRead = () => false,
 ) {
   const byId = new Map(current.map((channel) => [channel.id, channel]));
+  let changed = false;
   for (const channel of incoming) {
     const prior = byId.get(channel.id);
     // Page/resolve responses race live presence just like channel_updated.
@@ -178,9 +180,12 @@ function mergeChannels(
     // They race live messages too: the ones that got ahead of this read are
     // applied to what it says, in the order they came.
     const read = settle(mergeChannelListHydratedFields(prior, channel));
-    byId.set(channel.id, prior ? aheadOfRead(prior, read, outdated(channel)) : read);
+    const merged = prior ? aheadOfRead(prior, read, outdated(channel)) : read;
+    if (prior && (merged === prior || sameValue(prior, merged))) continue;
+    changed = true;
+    byId.set(channel.id, merged);
   }
-  return [...byId.values()];
+  return changed ? [...byId.values()] : current;
 }
 
 /** Merges catalog Channels not applied before, and any the entity table lost since. */

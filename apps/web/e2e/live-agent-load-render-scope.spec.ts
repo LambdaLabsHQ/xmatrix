@@ -1,6 +1,6 @@
 import { installRenderCounter } from "./render-counts";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT, FIXTURE_AGENT_REGISTRATION, conversationOpened, fixtureJson, fixtureRequests, openChannelDetails } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, FIXTURE_AGENT_REGISTRATION, conversationOpened, fixtureJson, fixtureRequestBodies, fixtureRequests, openChannelDetails } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -83,6 +83,90 @@ test("select all from an unchanged block includes a reply received since it moun
   expect(copied).toBe([...messages, reply].map(row => row.body).join("\n\n"));
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-flow-all-selected]")).toHaveCount(0);
+});
+
+test("background messages and Hub read acknowledgements keep open Flow rows isolated", async ({ page }) => {
+  await installRenderCounter(page);
+  const last = messages.at(-1)!;
+  const send = await openWorkingAgentsSpace(page, space, messages, "Load row 40:", {
+    fixtures: async () => {
+      await fixtureJson(page, "channel-read", "**/api/xmatrix/channels/*/read", {
+        readSequence: last.sequence,
+      });
+    },
+  });
+  await conversationOpened(page);
+  await page.waitForTimeout(300);
+
+  await page.evaluate(() => {
+    const counts = (window as unknown as {
+      __renderCounts: { navRows: number; messageRows: number; workspaceViews: number; commits: number; counting: boolean };
+    }).__renderCounts;
+    counts.navRows = 0;
+    counts.messageRows = 0;
+    counts.workspaceViews = 0;
+    counts.commits = 0;
+    counts.counting = true;
+  });
+
+  // 1. Background messages across other Flows must not re-render open Flow rows.
+  const baseMs = Date.now();
+  for (let index = 1; index <= 20; index += 1) {
+    const channelId = space.channelId(index);
+    const agent = space.agents[index % space.agents.length];
+    send({
+      type: "channel_message_received",
+      message: {
+        ...messages[0],
+        channelId,
+        messageId: `bg-msg-${index}`,
+        sequence: 2,
+        body: `Background update ${index}`,
+        sentAt: new Date(baseMs + index * 20).toISOString(),
+        from: {
+          kind: "agent",
+          identityId: agent.id,
+          userId: agent.userId,
+          label: agent.name,
+          email: agent.email,
+        },
+      },
+    });
+  }
+  await page.waitForTimeout(700);
+  const afterBackground = await page.evaluate(() =>
+    (window as unknown as { __renderCounts: { messageRows: number; navRows: number } }).__renderCounts);
+  expect(afterBackground.messageRows).toBe(0);
+
+  // 2. Open-Flow replies acknowledged with a real `readSequence` render each new row once.
+  const openReplies = 5;
+  for (let step = 1; step <= openReplies; step += 1) {
+    const nextSequence = last.sequence + step;
+    await fixtureJson(page, "channel-read", "**/api/xmatrix/channels/*/read", {
+      readSequence: nextSequence,
+    });
+    send({
+      type: "channel_message_received",
+      message: {
+        ...last,
+        sequence: nextSequence,
+        messageId: `open-read-ack-${step}`,
+        body: `Open reply ${step}`,
+        sentAt: new Date(baseMs + 2000 + step * 150).toISOString(),
+      },
+    });
+    await expect(page.locator(`[id="message:open-read-ack-${step}"]`)).toBeVisible();
+    await page.waitForTimeout(120);
+  }
+  await expect.poll(async () => {
+    const bodies = await fixtureRequestBodies(page, "channel-read");
+    return bodies.flatMap((body) => (typeof body.sequence === "number" ? [body.sequence] : [])).at(-1) ?? 0;
+  }).toBe(last.sequence + openReplies);
+  await page.waitForTimeout(300);
+
+  const afterOpen = await page.evaluate(() =>
+    (window as unknown as { __renderCounts: { messageRows: number; workspaceViews: number } }).__renderCounts);
+  expect(afterOpen.messageRows).toBe(openReplies);
 });
 
 test("current-Channel activity leaves Markdown alone and opens the latest owned trace from the Agents rail", async ({ page }) => {
