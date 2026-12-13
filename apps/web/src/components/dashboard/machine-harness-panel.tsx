@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { HARNESS_ACTION_SETTLE_MS, harnessCommandLabel, harnessTooOld, type AgentPreset, type HarnessAction, type HarnessActionStatus, type SerializedMachineDaemon } from "@xmatrix/protocol";
+import { HARNESS_ACTION_SETTLE_MS, harnessCommandLabel, harnessTooOld, type AgentPreset, type HarnessAction, type HarnessActionStatus, type HarnessCommand, type SerializedMachineDaemon } from "@xmatrix/protocol";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { Switch } from "@/components/ui/switch";
@@ -256,6 +256,10 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
   const install = state.recipePlatform && preset.management?.install[state.recipePlatform];
   const update = state.recipePlatform && preset.management?.update[state.recipePlatform];
   const uninstall = installed && state.recipePlatform && preset.management?.uninstall[state.recipePlatform];
+  // The daemon chooses native or npm management for Codex. Its fallback recipe can misstate the action.
+  const actionTitle = (action: "install" | "update" | "uninstall", recipe: HarnessCommand) =>
+    preset.id === "codex" ? `${HARNESS_ACTION_LABELS[action]} Codex ${action === "uninstall" ? "from" : "on"} this machine`
+      : harnessCommandLabel(recipe);
   const autoSupported = harnessAutoUpdateSupported(preset);
   const autoState = item?.autoUpdate ?? "unknown";
   const cursorUpdateBlocked = preset.id === "cursor" && installed && !state.cursorUpdateReady;
@@ -310,9 +314,9 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
           label={agent.usage.map((reading) => reading.detail).join(", ")} /></span>}
       {!installed && item?.probeStatus !== "unsupported" && <Button size="sm" variant="outline"
         disabled={!state.canManage || busy || !item || !install}
-        title={install ? harnessCommandLabel(install) : undefined} onClick={() => act("install")}>Install</Button>}
+        title={install ? actionTitle("install", install) : undefined} onClick={() => act("install")}>Install</Button>}
       {tooOld && <Button size="sm" variant="outline" disabled={!state.canManage || busy || cursorUpdateBlocked || !update}
-        title={update ? harnessCommandLabel(update) : undefined} onClick={() => act("update")}>Update</Button>}
+        title={update ? actionTitle("update", update) : undefined} onClick={() => act("update")}>Update</Button>}
       {spaceSwitch && <span className="inline-flex shrink-0 items-center" title={on ? "Turning it off stops its running work" : "Let it take work in this Space"}>
         <Switch checked={Boolean(on)} disabled={Boolean(spaceSwitches.pending)}
           label={`Enabled: ${preset.displayName}`} onChange={(next) => void spaceSwitches.set(preset, next)} />
@@ -344,9 +348,9 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
           <span className="[overflow-wrap:anywhere]">{item?.version ?? "Installed"}</span>
           {updateAvailable && <span className="text-muted-foreground">{item!.latestVersion} available</span>}
           <Button size="xs" variant="outline" disabled={!state.canManage || busy || cursorUpdateBlocked || !update}
-            title={update ? harnessCommandLabel(update) : undefined} onClick={() => act("update")}>Update</Button>
+            title={update ? actionTitle("update", update) : undefined} onClick={() => act("update")}>Update</Button>
           {uninstall && <Button size="xs" variant={armed ? "destructive" : "ghost"} disabled={!state.canManage || busy || !state.uninstallReady}
-            title={harnessCommandLabel(uninstall)} onBlur={() => setArmed(false)}
+            title={actionTitle("uninstall", uninstall)} onBlur={() => setArmed(false)}
             onClick={() => armed ? act("uninstall") : setArmed(true)}>
             {armed ? "Confirm uninstall" : "Uninstall"}</Button>}
         </div>
