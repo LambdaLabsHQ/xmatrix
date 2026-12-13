@@ -2520,3 +2520,49 @@ test("delegated Memory Organizer submitEdit broadcasts agent awareness with harn
     "stripped non-agent resting cursor is also purged from persisted state",
   );
 });
+
+test("RelayPageSession settle stops spinning on permanent 4xx refusals and caps transient commit retries with backoff", async (t) => {
+  const { PageControlError } = summarySessionRequire("@xmatrix/db");
+  let fakeNow = 1_700_000_300_000;
+  t.mock.method(Date, "now", () => fakeNow);
+
+  // Permanent 413 refusal with 0 sockets must not arm a 15s infinite alarm loop.
+  {
+    const f = coWritingFixture({ sockets: [] });
+    f.object.session = {
+      disconnect() {},
+      hasPendingEdits: true,
+      async commit() {
+        throw new PageControlError("page_too_large", 413, "Page exceeds size limit");
+      },
+    };
+    await f.object.settle();
+    assert.equal(f.alarm(), null, "permanent PageControlError (<500) must not arm retry alarm");
+  }
+
+  // Transient error with 0 sockets retries with exponential backoff (15s, 30s, ...) and stops after 6 retries.
+  {
+    const f = coWritingFixture({ sockets: [] });
+    let attempts = 0;
+    f.object.session = {
+      disconnect() {},
+      hasPendingEdits: true,
+      async commit() {
+        attempts += 1;
+        throw new Error("transient_pg_timeout");
+      },
+    };
+    for (let i = 0; i < 6; i += 1) {
+      await f.object.settle();
+      assert.equal(attempts, i + 1);
+      const expectedDelay = 15_000 * (2 ** i);
+      assert.equal(f.alarm(), fakeNow + expectedDelay, `transient retry #${i + 1} backs off by ${expectedDelay}ms`);
+      // Simulate Cloudflare firing/clearing the alarm before the next retry tick.
+      await f.object.ctx.storage.deleteAlarm();
+      fakeNow += expectedDelay;
+    }
+    await f.object.settle();
+    assert.equal(attempts, 7);
+    assert.equal(f.alarm(), null, "transient retry loop must terminate after max attempts");
+  }
+});
