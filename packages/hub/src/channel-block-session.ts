@@ -264,6 +264,8 @@ export interface ChannelBlockAgentStreamOpenInput {
   readonly placement?: BlockStreamPlacement;
   readonly from?: MessageSender;
   readonly since?: number;
+  /** Optional monotonic floor so a reopened DO after hibernation/reconnect strictly dominates prior frames. */
+  readonly minLiveRev?: number;
 }
 
 export interface ChannelBlockAgentStreamStepResult {
@@ -3163,7 +3165,12 @@ export class ChannelBlockSession {
       : normalizeBlockBody(typeof input.baseBody === "string" ? input.baseBody : this.committedBody);
     const initialText = input.initialText ?? "";
     const nextAgentBody = this.computeAgentStreamBody(input.mode, baseBody, initialText);
-    this.liveRev = blockStreamNextLiveRev(this.liveRev);
+    const minLiveRev = typeof input.minLiveRev === "number"
+      && Number.isSafeInteger(input.minLiveRev)
+      && input.minLiveRev >= 0
+      ? input.minLiveRev
+      : 0;
+    this.liveRev = blockStreamNextLiveRev(Math.max(this.liveRev, minLiveRev));
     const since = input.since ?? Date.now();
     this.activeAgentStream = {
       ownerId: input.ownerId,

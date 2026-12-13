@@ -219,10 +219,14 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   let cancelFlush: Cancel | null = null;
   /** The Channel whose entries were kept when the socket went down, awaiting the same focus again. */
   let retainedChannelId: string | null = null;
+  let pendingRetire: Map<string, BlockStreamEntry> | null = null;
   let cancelRetire: Cancel | null = null;
 
-  function retireUnresumedStreams(snapshot: ReadonlyMap<string, BlockStreamEntry>): void {
+  function retireUnresumedStreams(): void {
     cancelRetire = null;
+    const snapshot = pendingRetire;
+    pendingRetire = null;
+    if (!snapshot || snapshot.size === 0) return;
     let changed = false;
     for (const [blockId, before] of snapshot) {
       if (entries.get(blockId) === before) {
@@ -243,6 +247,14 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
 
   function applyStateFrame(frame: HumanChannelBlockStateMessage, at: number): boolean {
     if (frame.channelId !== focusedChannelId) return false;
+    // Any live streaming frame from Hub (including a focus snapshot replaying the exact
+    // `(entityVersion, liveRev)` already held) proves the block is still streaming on the
+    // server, so never retire it when the post-reconnect grace timer fires.
+    if (frame.status === "streaming" && pendingRetire?.delete(frame.blockId) && pendingRetire.size === 0) {
+      cancelRetire?.();
+      cancelRetire = null;
+      pendingRetire = null;
+    }
     const local = entries.get(frame.blockId);
     const incomingIsDelta = frame.body === undefined && typeof frame.append === "string";
     const action = blockStreamMergeAction({
@@ -381,6 +393,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     cancelFlush = null;
     cancelRetire?.();
     cancelRetire = null;
+    pendingRetire = null;
     retainedChannelId = null;
     pending = [];
     if (entries.size === 0 && localCommits.size === 0 && newRows.length === 0) return;
@@ -437,9 +450,13 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
           [...entries].filter(([, entry]) => entry.status === "streaming"),
         );
         cancelRetire?.();
-        cancelRetire = streaming.size > 0
-          ? setTimer(() => retireUnresumedStreams(streaming), RETAINED_STREAM_RESUME_MS)
-          : null;
+        if (streaming.size > 0) {
+          pendingRetire = streaming;
+          cancelRetire = setTimer(retireUnresumedStreams, RETAINED_STREAM_RESUME_MS);
+        } else {
+          pendingRetire = null;
+          cancelRetire = null;
+        }
         return;
       }
       focusedChannelId = channelId;
@@ -469,7 +486,11 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       pending = [];
       cancelRetire?.();
       cancelRetire = null;
-      retainedChannelId = focusedChannelId;
+      pendingRetire = null;
+      // Preserve an existing retained channel across back-to-back socket drops
+      // (e.g. a failed redial closing before `human_connected`) so the eventual
+      // reconnect focus never wipes still-streaming blocks off screen.
+      if (focusedChannelId !== null) retainedChannelId = focusedChannelId;
       focusedChannelId = null;
     },
     committed(message: ChannelMessage): void {
