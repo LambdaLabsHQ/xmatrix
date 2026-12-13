@@ -726,6 +726,30 @@ mod tests {
     }
 }
 
+/// Root directory for xMatrix's managed native (Node-free) Codex installation.
+pub fn codex_native_install_root() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|local| local.join("xmatrix").join("codex"))
+}
+
+/// Root directory for xMatrix's managed portable Node.js LTS installation,
+/// bootstrapped on demand when an npm-based harness installs on a machine
+/// without Node.js.
+pub fn managed_node_install_root() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|local| local.join("xmatrix").join("node"))
+}
+
+/// Executable bin directory of xMatrix's managed portable Node.js LTS runtime.
+pub fn managed_node_bin_dir() -> Option<PathBuf> {
+    managed_node_install_root().map(|root| {
+        let current = root.join("current");
+        if cfg!(windows) {
+            current
+        } else {
+            current.join("bin")
+        }
+    })
+}
+
 /// Where a harness's official installer puts its launcher outside the common
 /// user bin directories. The installer adds it to the user's shell profile,
 /// which a service-started daemon never reads, so inventory, recipes and
@@ -734,6 +758,9 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
     let home = dirs::home_dir();
     let local = dirs::data_local_dir();
     match preset_id {
+        "codex" => codex_native_install_root()
+            .map(|root| vec![root.join("current").join("bin")])
+            .unwrap_or_default(),
         "cursor" => local
             .map(|local| vec![local.join("cursor-agent")])
             .unwrap_or_default(),
@@ -748,6 +775,10 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
         // Kimi Code's installer puts the binary in ~/.kimi-code/bin.
         "kimi" => home
             .map(|home| vec![home.join(".kimi-code").join("bin")])
+            .unwrap_or_default(),
+        // Qoder's native installer may place qodercli in ~/.qoder/bin.
+        "qoder" => home
+            .map(|home| vec![home.join(".qoder").join("bin")])
             .unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -777,6 +808,12 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
         paths.push(PathBuf::from("/bin"));
         paths.push(PathBuf::from("/usr/sbin"));
         paths.push(PathBuf::from("/sbin"));
+    }
+
+    // Fallback managed Node.js runtime sits after user/system toolchains so it
+    // never shadows an existing Node installation.
+    if let Some(dir) = managed_node_bin_dir().filter(|dir| dir.is_dir()) {
+        paths.push(dir);
     }
 
     paths

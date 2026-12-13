@@ -17,8 +17,8 @@ use xmatrix_cli_core::machine_daemon_connection::{
 use xmatrix_cli_core::quota_access;
 
 use crate::runtime_daemon_harness_inventory::{
-    LatestRead, harness_command, inventory, probe, read_latest_release, read_latest_version,
-    resolve_launcher, resolve_recipe_program, resolve_recipe_program_checked,
+    LatestRead, ResolveProgramError, harness_command, inventory, probe, read_latest_release,
+    read_latest_version, resolve_launcher, resolve_recipe_program, resolve_recipe_program_checked,
 };
 use crate::runtime_daemon_harness_policy::{
     HarnessPolicy, daemon_runs_updates, schedules_updates, set_json_control,
@@ -106,8 +106,21 @@ async fn run_bounded(
     recipe: &HarnessCommand,
     timeout: Duration,
 ) -> std::result::Result<RunOutcome, String> {
-    let program = resolve_recipe_program_checked(preset_id, &recipe.command)
-        .map_err(|error| error.to_string())?;
+    let program = match resolve_recipe_program_checked(preset_id, &recipe.command) {
+        Ok(program) => program,
+        Err(ResolveProgramError::ToolNotFound { ref command })
+            if xmatrix_cli_agent::launcher_stem(command).eq_ignore_ascii_case("npm") =>
+        {
+            crate::runtime_daemon_harness_native::ensure_managed_npm()
+                .await
+                .map_err(|error| {
+                    format!(
+                        "Required tool `npm` was not found on PATH and automatic Node.js setup failed: {error}"
+                    )
+                })?
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     let mut child = harness_command(&program, &recipe.args)
         .spawn()
         .map_err(|error| format!("could not start {}: {error}", recipe.command))?;
@@ -733,6 +746,53 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         result(preset_id, action, HarnessActionStatus::Unsupported)
     } else if let Some(_lock) = try_lock_preset(&preset.id) {
         match (action, recipe) {
+            (HarnessAction::Install, Some(_)) if preset.id == "codex" => {
+                let outcome =
+                    crate::runtime_daemon_harness_native::install_or_update_codex_native(action)
+                        .await;
+                if outcome.status == HarnessActionStatus::Succeeded {
+                    verify_launcher_runs(preset, outcome).await
+                } else {
+                    outcome
+                }
+            }
+            (HarnessAction::Update, Some(_recipe))
+                if preset.id == "codex"
+                    && (resolve_launcher(preset).is_some_and(|launcher| {
+                        crate::runtime_daemon_harness_native::is_managed_codex_launcher(&launcher)
+                    }) || resolve_recipe_program("codex", "npm").is_none()) =>
+            {
+                let outcome =
+                    crate::runtime_daemon_harness_native::install_or_update_codex_native(action)
+                        .await;
+                if outcome.status == HarnessActionStatus::Succeeded {
+                    verify_launcher_runs(preset, outcome).await
+                } else {
+                    outcome
+                }
+            }
+            (HarnessAction::Uninstall, Some(recipe)) if preset.id == "codex" => {
+                match crate::runtime_daemon_harness_native::uninstall_codex_native() {
+                    Err(error) => with_tail(
+                        result(preset_id, action, HarnessActionStatus::Failed),
+                        &error,
+                    ),
+                    Ok(removed_native) => {
+                        if resolve_launcher(preset).is_some()
+                            && resolve_recipe_program("codex", "npm").is_some()
+                        {
+                            run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await
+                        } else if removed_native || resolve_launcher(preset).is_none() {
+                            let mut ok =
+                                result(preset_id, action, HarnessActionStatus::Succeeded);
+                            ok.exit_code = Some(0);
+                            with_tail(ok, "Removed xMatrix-managed Codex installation.")
+                        } else {
+                            run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await
+                        }
+                    }
+                }
+            }
             (HarnessAction::Install, Some(recipe)) => {
                 let outcome = run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await;
                 verify_launcher(preset, recipe, outcome).await

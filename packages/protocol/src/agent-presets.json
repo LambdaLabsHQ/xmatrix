@@ -415,8 +415,8 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@opencode/cli@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://opencode.ai/install | bash"]
         },
         "windows": {
           "command": "npm",
@@ -557,8 +557,8 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@github/copilot@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://gh.io/copilot-install | bash"]
         },
         "windows": {
           "command": "npm",
@@ -567,8 +567,8 @@
       },
       "update": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@github/copilot@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://gh.io/copilot-install | bash"]
         },
         "windows": {
           "command": "npm",
@@ -577,8 +577,8 @@
       },
       "uninstall": {
         "unix": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "@github/copilot"]
+          "command": "sh",
+          "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g @github/copilot || true; fi; rm -f \"$HOME/.local/bin/copilot\""]
         },
         "windows": {
           "command": "npm",
@@ -881,8 +881,8 @@
       },
       "install": {
         "unix": {
-          "command": "uv",
-          "args": ["tool", "install", "mistral-vibe"]
+          "command": "bash",
+          "args": ["-c", "curl -LsSf https://mistral.ai/vibe/install.sh | bash"]
         },
         "windows": {
           "command": "uv",
@@ -891,8 +891,8 @@
       },
       "update": {
         "unix": {
-          "command": "uv",
-          "args": ["tool", "upgrade", "mistral-vibe"]
+          "command": "bash",
+          "args": ["-c", "curl -LsSf https://mistral.ai/vibe/install.sh | bash"]
         },
         "windows": {
           "command": "uv",
@@ -1160,28 +1160,28 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://qoder.com/install | bash"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://qoder.com/install.ps1' | iex"]
         }
       },
       "update": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "bash",
+          "args": ["-c", "curl -fsSL https://qoder.com/install | bash"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "@qoder-ai/qodercli@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://qoder.com/install.ps1' | iex"]
         }
       },
       "uninstall": {
         "unix": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "@qoder-ai/qodercli"]
+          "command": "sh",
+          "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g @qoder-ai/qodercli || true; fi; rm -f \"$HOME/.local/bin/qodercli\" \"$HOME/.qoder/bin/qodercli\""]
         },
         "windows": {
           "command": "npm",
@@ -1579,28 +1579,28 @@
       },
       "install": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "sh",
+          "args": ["-c", "curl -fsSL https://app.factory.ai/cli | sh"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://app.factory.ai/cli/windows' | iex"]
         }
       },
       "update": {
         "unix": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "sh",
+          "args": ["-c", "curl -fsSL https://app.factory.ai/cli | sh"]
         },
         "windows": {
-          "command": "npm",
-          "args": ["install", "-g", "droid@latest"]
+          "command": "powershell",
+          "args": ["-NoProfile", "-Command", "irm 'https://app.factory.ai/cli/windows' | iex"]
         }
       },
       "uninstall": {
         "unix": {
-          "command": "npm",
-          "args": ["uninstall", "-g", "droid"]
+          "command": "sh",
+          "args": ["-c", "if command -v npm >/dev/null 2>&1; then npm uninstall -g droid || true; fi; rm -f \"$HOME/.local/bin/droid\""]
         },
         "windows": {
           "command": "npm",
