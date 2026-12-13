@@ -1527,3 +1527,21 @@ test("Message acknowledge persists multi-device Fresh Ink watermarks without adv
     readAt: "2026-12-10T18:00:00.000Z",
   });
 });
+
+test("replies to app and system blocks succeed without authorizing non-principal attention targets", async () => {
+  for (const author_kind of ["app", "system"]) {
+    const { db, result } = await appendReplyTo({
+      author_kind,
+      author_id: author_kind === "app" ? "github" : "xmatrix",
+      origin_channel_id: null,
+      origin_owner_user_id: null,
+      origin_instance_id: null,
+    });
+    assert.equal(result.messageId, "reply-1");
+    assert.equal(
+      db.calls.some((call) => call.name === "message_attention_authorize_v3"),
+      false,
+      `${author_kind} reply targets must not be submitted as user/agent attention targets`,
+    );
+  }
+});

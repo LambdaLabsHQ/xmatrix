@@ -168,6 +168,14 @@ export async function githubSpaceRepositoryDelegated(env: Env, input: { spaceId:
     await githubRepositoryDelegated(env, connection, input.installationId, input.owner, input.repo, input.readScope);
 }
 
+async function isInvalidReplyTargetResponse(response: Response): Promise<boolean> {
+  if (response.ok || response.status !== 400) return false;
+  const payload = typeof response.clone === "function"
+    ? await response.clone().json().catch(() => undefined) as { code?: unknown } | undefined
+    : undefined;
+  return payload?.code === "invalid_reply_target";
+}
+
 async function appendGitHubMessageAndWake(input: {
   env: Env;
   append: ProductGitHubWebhookDependencies["append"];
@@ -180,7 +188,7 @@ async function appendGitHubMessageAndWake(input: {
   upsertFact?: boolean;
   residual?: Record<string, unknown>;
 }): Promise<number> {
-  const response = await input.append(input.env, input.channelId, {
+  let response = await input.append(input.env, input.channelId, {
     commandId: input.commandId,
     messageId: input.messageId,
     channelId: input.channelId,
@@ -190,6 +198,19 @@ async function appendGitHubMessageAndWake(input: {
     ...(input.upsertFact ? { upsertFact: true } : {}),
     ...(input.residual ? { residual: input.residual } : {}),
   });
+  if (input.residual?.replyToMessageId && await isInvalidReplyTargetResponse(response)) {
+    const { replyToMessageId: _dropped, ...restResidual } = input.residual;
+    response = await input.append(input.env, input.channelId, {
+      commandId: `${input.commandId}:no-reply`.slice(0, 200),
+      messageId: input.messageId,
+      channelId: input.channelId,
+      body: input.body,
+      principal: input.principal,
+      appAuthorId: "github",
+      ...(input.upsertFact ? { upsertFact: true } : {}),
+      ...(Object.keys(restResidual).length > 0 ? { residual: restResidual } : {}),
+    });
+  }
   if (!response.ok) return 0;
   const payload = typeof response.clone === "function"
     ? await response.clone().json().catch(() => undefined) as { mode?: unknown } | undefined
@@ -237,22 +258,34 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
         feature: "failed",
         title: input.outcome.failureAlertBody.split("\n", 1)[0] ?? "GitHub check failed",
       });
-    await input.append(input.env, input.channelId, {
-      commandId: `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200),
+    const alertCommandId = `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
+    const alertAppMetadata = { [EVENT_CARD_METADATA_KEY]: { ...alertCard, tone: "bad" } };
+    const alertBase = {
       messageId: alertMessageId,
       channelId: input.channelId,
       body: input.outcome.failureAlertBody,
       principal: input.principal,
       appAuthorId: "github",
-      residual: {
-        replyToMessageId: input.blockMessageId,
-        appMetadata: { [EVENT_CARD_METADATA_KEY]: { ...alertCard, tone: "bad" } },
-      },
       // Deliver failure alert as work ONLY to subscribing live Instances (peers
       // receive context); legacy pre-rollout relations with no recorded
       // subscribers omit this field to preserve wake-all compatibility.
       ...(input.subscribers.length > 0 ? { wakeSubscriberInstanceIds: input.subscribers } : {}),
+    };
+    const alertResponse = await input.append(input.env, input.channelId, {
+      ...alertBase,
+      commandId: alertCommandId,
+      residual: {
+        replyToMessageId: input.blockMessageId,
+        appMetadata: alertAppMetadata,
+      },
     });
+    if (await isInvalidReplyTargetResponse(alertResponse)) {
+      await input.append(input.env, input.channelId, {
+        ...alertBase,
+        commandId: `${alertCommandId}:no-reply`.slice(0, 200),
+        residual: { appMetadata: alertAppMetadata },
+      });
+    }
   }
   await wakeRestingSubscribers({
     env: input.env,

@@ -93,11 +93,19 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       return new NextResponse(null, { status: 499 });
     }
 
+    // Null-body statuses (204/205/304) must receive `null` rather than an empty
+    // ArrayBuffer; workerd warns on zero-length non-null bodies for 204 responses.
+    const isNullBodyStatus = response.status === 204 || response.status === 205 || response.status === 304;
+    if (isNullBodyStatus) {
+      void response.body?.cancel().catch(() => undefined);
+    }
     // Streaming is opt-in because some callers may rely on the historical
     // fully-buffered proxy behavior. Channel history opts in so the Hub→Web
     // and Web→browser transfers overlap instead of running serially.
-    const body = input.streamResponse ? response.body : await response.arrayBuffer();
-    if (input.streamResponse && response.body && input.signal) {
+    const body = isNullBodyStatus
+      ? null
+      : input.streamResponse ? response.body : await response.arrayBuffer();
+    if (!isNullBodyStatus && input.streamResponse && response.body && input.signal) {
       input.signal.addEventListener(
         "abort",
         () => { void response.body?.cancel().catch(() => undefined); },
@@ -112,8 +120,11 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       "content-disposition",
       "cache-control",
     ];
+    const upstreamContentType = response.headers.get("content-type");
     const headers: Record<string, string> = {
-      "content-type": response.headers.get("content-type") || "application/json",
+      ...(isNullBodyStatus
+        ? (upstreamContentType ? { "content-type": upstreamContentType } : {})
+        : { "content-type": upstreamContentType || "application/json" }),
       "cache-control": response.headers.get("cache-control") || "no-store",
     };
     const upstreamEncoding = response.headers.get("content-encoding")?.trim().toLowerCase();
@@ -121,6 +132,7 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
     for (const name of forwardNames) {
       if (name === "content-type" || name === "cache-control") continue;
       if (name === "content-length") {
+        if (isNullBodyStatus) continue;
         const value = response.headers.get(name);
         if (!value) continue;
         if (body instanceof ArrayBuffer) {
