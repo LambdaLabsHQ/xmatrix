@@ -30,9 +30,18 @@ export function overlayThumb(viewport: number, content: number, fraction: number
 
 type Axis = "y" | "x";
 
+interface ThumbState {
+  element: HTMLDivElement;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
 interface Scroller {
   element: Element;
-  thumbs: Partial<Record<Axis, HTMLDivElement>>;
+  thumbs: Partial<Record<Axis, ThumbState>>;
   reversed: Partial<Record<Axis, boolean>>;
   hideTimer: number | undefined;
   held: boolean;
@@ -97,7 +106,7 @@ export function OverlayScrollbars() {
 
     const release = (scroller: Scroller) => {
       window.clearTimeout(scroller.hideTimer);
-      for (const thumb of Object.values(scroller.thumbs)) thumb?.remove();
+      for (const state of Object.values(scroller.thumbs)) state?.element.remove();
       active.delete(scroller.element);
       syncLayerVisibility();
     };
@@ -106,7 +115,11 @@ export function OverlayScrollbars() {
       window.clearTimeout(scroller.hideTimer);
       if (scroller.held) return;
       scroller.hideTimer = window.setTimeout(() => {
-        for (const thumb of Object.values(scroller.thumbs)) thumb?.removeAttribute("data-visible");
+        for (const state of Object.values(scroller.thumbs)) {
+          if (!state) continue;
+          state.visible = false;
+          state.element.removeAttribute("data-visible");
+        }
         scroller.hideTimer = window.setTimeout(() => release(scroller), 200);
       }, HIDE_AFTER_MS);
     };
@@ -114,14 +127,15 @@ export function OverlayScrollbars() {
     const placeAll = () => {
       frame = 0;
       // Batch every layout read across active scrollers before mutating thumb
-      // styles so multiple scrollers do not interleave read/write reflows.
+      // styles so multiple scrollers do not interleave read/write reflows, and
+      // move thumbs via GPU translate3d rather than layout-dirtying left/top.
       const updates: Array<{
-        thumb: HTMLDivElement;
+        state: ThumbState;
         visible: boolean;
-        left: string;
-        top: string;
-        width: string;
-        height: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
       }> = [];
       for (const scroller of active.values()) {
         const { element } = scroller;
@@ -130,51 +144,69 @@ export function OverlayScrollbars() {
           continue;
         }
         const box = viewportBox(element);
-        for (const [axis, thumb] of Object.entries(scroller.thumbs) as [Axis, HTMLDivElement][]) {
+        for (const [axis, state] of Object.entries(scroller.thumbs) as [Axis, ThumbState][]) {
           const vertical = axis === "y";
           const track = trackLength(scroller, axis, box);
           const geometry = overlayThumb(vertical ? element.clientHeight : element.clientWidth,
             vertical ? element.scrollHeight : element.scrollWidth,
             scrollFraction(element, axis, scroller.reversed[axis]), track);
           if (!geometry) {
-            updates.push({ thumb, visible: false, left: "", top: "", width: "", height: "" });
+            updates.push({ state, visible: false, x: 0, y: 0, width: 0, height: 0 });
             continue;
           }
           updates.push({
-            thumb,
+            state,
             visible: true,
-            left: `${vertical ? box.left + box.width - THICKNESS : box.left + INSET + geometry.start}px`,
-            top: `${vertical ? box.top + INSET + geometry.start : box.top + box.height - THICKNESS}px`,
-            width: `${vertical ? THICKNESS : geometry.length}px`,
-            height: `${vertical ? geometry.length : THICKNESS}px`,
+            x: vertical ? box.left + box.width - THICKNESS : box.left + INSET + geometry.start,
+            y: vertical ? box.top + INSET + geometry.start : box.top + box.height - THICKNESS,
+            width: vertical ? THICKNESS : geometry.length,
+            height: vertical ? geometry.length : THICKNESS,
           });
         }
       }
       for (const u of updates) {
+        const { state } = u;
+        const thumb = state.element;
         if (!u.visible) {
-          if (u.thumb.hasAttribute("data-visible")) u.thumb.removeAttribute("data-visible");
+          if (state.visible) {
+            state.visible = false;
+            thumb.removeAttribute("data-visible");
+          }
           continue;
         }
-        if (u.thumb.style.left !== u.left) u.thumb.style.left = u.left;
-        if (u.thumb.style.top !== u.top) u.thumb.style.top = u.top;
-        if (u.thumb.style.width !== u.width) u.thumb.style.width = u.width;
-        if (u.thumb.style.height !== u.height) u.thumb.style.height = u.height;
-        if (!u.thumb.hasAttribute("data-visible")) u.thumb.setAttribute("data-visible", "");
+        if (state.width !== u.width) {
+          state.width = u.width;
+          thumb.style.width = `${u.width}px`;
+        }
+        if (state.height !== u.height) {
+          state.height = u.height;
+          thumb.style.height = `${u.height}px`;
+        }
+        if (state.x !== u.x || state.y !== u.y) {
+          state.x = u.x;
+          state.y = u.y;
+          thumb.style.transform = `translate3d(${u.x}px, ${u.y}px, 0)`;
+        }
+        if (!state.visible) {
+          state.visible = true;
+          thumb.setAttribute("data-visible", "");
+        }
       }
     };
     const schedulePlace = () => {
       if (!frame) frame = window.requestAnimationFrame(placeAll);
     };
 
-    const drag = (scroller: Scroller, axis: Axis, thumb: HTMLDivElement, event: PointerEvent) => {
+    const drag = (scroller: Scroller, axis: Axis, state: ThumbState, event: PointerEvent) => {
       if (event.button !== 0) return;
+      const thumb = state.element;
       event.preventDefault();
       thumb.setPointerCapture(event.pointerId);
       const { element } = scroller;
       const vertical = axis === "y";
       const start = vertical ? event.clientY : event.clientX;
       const from = vertical ? element.scrollTop : element.scrollLeft;
-      const length = vertical ? thumb.offsetHeight : thumb.offsetWidth;
+      const length = vertical ? (state.height || thumb.offsetHeight) : (state.width || thumb.offsetWidth);
       const track = trackLength(scroller, axis, viewportBox(element));
       const max = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
       const ratio = track > length ? max / (track - length) : 0;
@@ -210,8 +242,9 @@ export function OverlayScrollbars() {
         reversed: { y: reversed === "column-reverse", x: reversed === "row-reverse" } };
       for (const axis of axes) {
         const thumb = document.createElement("div");
-        thumb.className = "overlay-scrollbar-thumb absolute opacity-0 transition-opacity duration-200 ease-out data-[visible]:opacity-100 data-[visible]:duration-0 data-[visible]:pointer-events-auto before:content-[''] before:absolute before:rounded-full before:bg-[oklch(0.3_0_0/0.42)] before:transition-[width,height,background-color] before:duration-120 before:ease-out data-[axis=y]:before:inset-y-0 data-[axis=y]:before:right-[2px] data-[axis=y]:before:w-[6px] data-[axis=x]:before:inset-x-0 data-[axis=x]:before:bottom-[2px] data-[axis=x]:before:h-[6px] data-[axis=y]:hover:before:w-[9px] data-[axis=y]:data-[dragging]:before:w-[9px] data-[axis=x]:hover:before:h-[9px] data-[axis=x]:data-[dragging]:before:h-[9px] hover:before:bg-[oklch(0.3_0_0/0.58)] data-[dragging]:before:bg-[oklch(0.3_0_0/0.58)]";
+        thumb.className = "overlay-scrollbar-thumb absolute left-0 top-0 will-change-transform opacity-0 transition-opacity duration-200 ease-out data-[visible]:opacity-100 data-[visible]:duration-0 data-[visible]:pointer-events-auto before:content-[''] before:absolute before:rounded-full before:bg-[oklch(0.3_0_0/0.42)] before:transition-[width,height,background-color] before:duration-120 before:ease-out data-[axis=y]:before:inset-y-0 data-[axis=y]:before:right-[2px] data-[axis=y]:before:w-[6px] data-[axis=x]:before:inset-x-0 data-[axis=x]:before:bottom-[2px] data-[axis=x]:before:h-[6px] data-[axis=y]:hover:before:w-[9px] data-[axis=y]:data-[dragging]:before:w-[9px] data-[axis=x]:hover:before:h-[9px] data-[axis=x]:data-[dragging]:before:h-[9px] hover:before:bg-[oklch(0.3_0_0/0.58)] data-[dragging]:before:bg-[oklch(0.3_0_0/0.58)]";
         thumb.dataset.axis = axis;
+        const state: ThumbState = { element: thumb, x: Number.NaN, y: Number.NaN, width: -1, height: -1, visible: false };
         thumb.addEventListener("pointerenter", () => {
           scroller.held = true;
           window.clearTimeout(scroller.hideTimer);
@@ -221,9 +254,9 @@ export function OverlayScrollbars() {
           scroller.held = false;
           scheduleHide(scroller);
         });
-        thumb.addEventListener("pointerdown", (event) => drag(scroller, axis, thumb, event));
+        thumb.addEventListener("pointerdown", (event) => drag(scroller, axis, state, event));
         layer.appendChild(thumb);
-        scroller.thumbs[axis] = thumb;
+        scroller.thumbs[axis] = state;
       }
       active.set(element, scroller);
       syncLayerVisibility();

@@ -26,12 +26,17 @@ test("human-relay invalidates page-message-edits and cursor-trail when live Agen
   const updatedSection = humanRelay.slice(updatedIdx, updatedIdx + 900);
   assert.match(
     updatedSection,
-    /xmatrixQueryKeys\.domain\(\{ userId \}, "page-message-edits", \[message\.channelId\]\)/u,
-    "in-place Agent block updates must invalidate active page-message-edits queries",
+    /sidecarRefresh\.request\("page-message-edits", message\.channelId\)/u,
+    "in-place Agent block updates must refresh active page-message-edits queries",
   );
   assert.match(
     updatedSection,
-    /xmatrixQueryKeys\.domain\(\{ userId \}, "conversation-memory-cursor-trail", \[message\.channelId\]\)/u,
-    "in-place Agent block updates must invalidate active conversation-memory-cursor-trail queries",
+    /sidecarRefresh\.request\("conversation-memory-cursor-trail", message\.channelId\)/u,
+    "in-place Agent block updates must refresh active conversation-memory-cursor-trail queries",
+  );
+  assert.match(
+    humanRelay,
+    /createChannelSidecarRefresh\(\(kind, channelId\) => \{\s*void queryClient\.invalidateQueries\(\{ queryKey: xmatrixQueryKeys\.domain\(\{ userId \}, kind, \[channelId\]\) \}\);/u,
+    "a sidecar refresh invalidates that read's queries for the Flow",
   );
 });

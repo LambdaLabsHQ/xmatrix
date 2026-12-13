@@ -183,4 +183,12 @@ test("subject bucketing guards tag lists and compound/mixed :is() subjects with 
   const complex = bucketSubjectSelectors(".scope :is(.context > .deep-a, .deep-b)");
   assert.ok(complex?.includes(":where(.deep-a):is(.context > .deep-a, .deep-b)"));
   assert.ok(complex?.includes(":where(.deep-b):is(.context > .deep-a, .deep-b)"));
+
+  const attrs = bucketSubjectSelectors('.scope :is(.btn, [data-slot="button"]:not([data-variant="ghost"]), button:not(.app-glass))');
+  assert.ok(attrs?.includes(":where(.btn):is("));
+  assert.ok(attrs?.includes(":where([data-slot]):is("));
+  assert.ok(attrs?.includes(":where(button):is("));
+
+  const singleCompoundWhere = bucketSubjectSelectors(".scope :where(.rounded-md.border)");
+  assert.equal(singleCompoundWhere, ".scope :where(.rounded-md):where(.rounded-md.border)");
 });

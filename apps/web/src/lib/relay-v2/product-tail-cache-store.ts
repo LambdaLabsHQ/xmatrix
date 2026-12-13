@@ -109,6 +109,7 @@ export class ProductTailCacheStore {
   private putCount = 0;
   private evictionTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private metadataByChannel: Map<string, Pick<ProductTailCacheEntry, "channelId" | "encodedBytes" | "lastAccessAt">> | null = null;
 
   private constructor(
     private readonly db: IDBDatabase,
@@ -196,20 +197,53 @@ export class ProductTailCacheStore {
           void this.delete(row.channelId);
         }
       }
+      this.metadataByChannel = new Map(
+        valid.map((entry) => [
+          entry.channelId,
+          { channelId: entry.channelId, encodedBytes: entry.encodedBytes, lastAccessAt: entry.lastAccessAt },
+        ]),
+      );
       return valid;
     } catch {
       return [];
     }
   }
 
+  hasKnownKey(channelId: string): boolean | undefined {
+    return this.metadataByChannel ? this.metadataByChannel.has(channelId) : undefined;
+  }
+
   async put(entry: ProductTailCacheEntry): Promise<void> {
+    await this.putMany([entry]);
+  }
+
+  async putMany(entries: readonly ProductTailCacheEntry[], deleteIds: readonly string[] = []): Promise<void> {
+    if (entries.length === 0 && deleteIds.length === 0) return;
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
-      tx.objectStore(CHANNELS_STORE).put(entry);
+      const store = tx.objectStore(CHANNELS_STORE);
+      for (const entry of entries) store.put(entry);
+      for (const channelId of deleteIds) store.delete(channelId);
+      if (this.metadataByChannel) {
+        for (const entry of entries) {
+          this.metadataByChannel.set(entry.channelId, {
+            channelId: entry.channelId,
+            encodedBytes: entry.encodedBytes,
+            lastAccessAt: entry.lastAccessAt,
+          });
+        }
+        for (const channelId of deleteIds) this.metadataByChannel.delete(channelId);
+      }
       await awaitTransaction(tx);
-      this.putCount += 1;
-      if (this.putCount % EVICTION_CHECK_EVERY_PUTS === 0) await this.enforceBudget();
+      if (entries.length > 0) {
+        const beforeBuckets = Math.floor(this.putCount / EVICTION_CHECK_EVERY_PUTS);
+        this.putCount += entries.length;
+        if (Math.floor(this.putCount / EVICTION_CHECK_EVERY_PUTS) > beforeBuckets) {
+          await this.enforceBudget();
+        }
+      }
     } catch {
+      this.metadataByChannel = null;
       // Storage pressure or a closed database: the in-memory path continues.
     }
   }
@@ -410,8 +444,10 @@ export class ProductTailCacheStore {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).delete(channelId);
+      this.metadataByChannel?.delete(channelId);
       await awaitTransaction(tx);
     } catch {
+      this.metadataByChannel = null;
       // A failed durable purge keeps the gate closed; admission re-purges.
     }
   }
@@ -420,8 +456,10 @@ export class ProductTailCacheStore {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).clear();
+      this.metadataByChannel?.clear();
       await awaitTransaction(tx);
     } catch {
+      this.metadataByChannel = null;
       // Same as delete: the render gate never opens from a failed purge.
     }
   }
@@ -438,11 +476,13 @@ export class ProductTailCacheStore {
       tx.objectStore(PAGE_TREES_STORE).clear();
       tx.objectStore(PAGE_DOCS_STORE).clear();
       tx.objectStore(PAGE_REVISIONS_STORE).clear();
+      this.metadataByChannel?.clear();
       await awaitTransaction(tx);
       if (window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY) === this.userId) {
         window.localStorage.removeItem(LAST_CATALOG_USER_STORAGE_KEY);
       }
     } catch {
+      this.metadataByChannel = null;
       // Logout/user-switch presentation is already closed in memory.
     }
   }
@@ -457,12 +497,13 @@ export class ProductTailCacheStore {
 
   private async enforceBudget(): Promise<void> {
     if (this.closed) return;
-    const entries = await this.readAll();
+    const summaries = this.metadataByChannel
+      ? Array.from(this.metadataByChannel.values())
+      : await this.readAll();
     if (this.closed) return;
-    for (const channelId of planProductTailCacheEviction(entries)) {
-      if (this.closed) return;
-      await this.delete(channelId);
-    }
+    const evictions = planProductTailCacheEviction(summaries);
+    if (evictions.length === 0 || this.closed) return;
+    await this.putMany([], evictions);
   }
 
   close(): void {
