@@ -56,10 +56,12 @@ test("production Web serves xmatrix.page and keeps legacy xmatrix.sh mounted for
   assert.equal(web.name, "xmatrix-web");
   assert.deepEqual(web.routes, [
     { pattern: "xmatrix.page", custom_domain: true },
+    { pattern: "dl-origin.xmatrix.page", custom_domain: true },
     { pattern: "xmatrix.sh", custom_domain: true },
   ]);
   assert.deepEqual(web.vars, {
     XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+    XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin.xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
     XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
   });
@@ -68,10 +70,11 @@ test("production Web serves xmatrix.page and keeps legacy xmatrix.sh mounted for
 test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatrix.sh mounted", async () => {
   const beta = JSON.parse(await renderComponent("web-beta", production));
   assert.equal(beta.name, "xmatrix-web-beta");
-  assert.deepEqual(beta.routes.map((route) => route.pattern), ["beta.xmatrix.sh"]);
+  assert.deepEqual(beta.routes.map((route) => route.pattern), ["dl-origin-beta.xmatrix.page", "beta.xmatrix.sh"]);
   assert.equal(beta.routes.every((route) => route.custom_domain === true), true);
   assert.deepEqual(beta.vars, {
     XMATRIX_APP_ORIGIN: "https://beta.xmatrix.page",
+    XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin-beta.xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://beta.xmatrix.sh",
     XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
   });

@@ -10,7 +10,11 @@ import {
   matchPublicShareCacheTarget,
   tryServeRevalidatedPublicShare,
 } from "./public-share-cache.mjs";
-import { serveReleaseAssetFromWorker } from "./release-download.mjs";
+import {
+  isReleaseDownloadHost,
+  releaseDownloadNotFoundResponse,
+  serveReleaseAssetFromWorker,
+} from "./release-download.mjs";
 import { legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
 export * from "./.open-next/worker.js";
 
@@ -82,6 +86,10 @@ export default {
       // Run before OpenNext and assets; forwarded headers cannot bypass TLS.
       url.protocol = "https:";
       return Response.redirect(url.href, 308);
+    }
+    if (isReleaseDownloadHost(url, env)) {
+      const releaseAsset = await serveReleaseAssetFromWorker(request, url, env, ctx);
+      return releaseAsset ?? releaseDownloadNotFoundResponse();
     }
     const legacySwCleanup = legacyPushServiceWorkerCleanup(url, env);
     if (legacySwCleanup) return legacySwCleanup;
