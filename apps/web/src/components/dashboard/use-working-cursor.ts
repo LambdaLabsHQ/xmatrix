@@ -18,6 +18,7 @@ import {
 } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
 import type { LiveBlockDraftStore } from "./live-block-draft-state";
+import { cursorElementLookup } from "./working-cursor-elements";
 import { createPostPaintScheduler } from "./post-paint-scheduler";
 import {
   AUTO_FOLLOW_WORKING_CURSOR,
@@ -137,34 +138,14 @@ export function useReportHumanWorkingCursor(): (input: WorkingPresenceInput) => 
 const NO_RECENT_OFFSCREEN_UPDATES: readonly RecentOffscreenUpdate[] = [];
 const RECENT_OFFSCREEN_UPDATE_TTL_MS = 12_000;
 
-function escapeCssAttr(value: string): string {
-  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(value)
-    : value.replaceAll('"', '\\"');
-}
-
 export function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
-  const escaped = escapeCssAttr(blockId);
-  const el = document.getElementById(`message:${blockId}`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-comment-card-id="${escaped}"]`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-comment-entry-id="${escaped}"]`);
-  return el && scrollRoot.contains(el) ? el : null;
+  return cursorElementLookup(scrollRoot, 1).block(blockId);
 }
 
-export function findCursorElement(
-  scrollRoot: HTMLElement,
-  blockId: string,
-  actorKey: string,
-): { readonly blockEl: HTMLElement | null; readonly caretEl: HTMLElement | null } {
-  const escapedActor = escapeCssAttr(actorKey);
-  const blockEl = findBlockElement(scrollRoot, blockId);
-  const caretEl = blockEl?.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
-  return {
-    blockEl,
-    caretEl: caretEl && scrollRoot.contains(caretEl) ? caretEl : null,
-  };
+export function findCursorElement(scrollRoot: HTMLElement, blockId: string, actorKey: string) {
+  const lookup = cursorElementLookup(scrollRoot, 1);
+  const blockEl = lookup.block(blockId);
+  return { blockEl, caretEl: lookup.caret(blockEl, actorKey) };
 }
 
 const SCROLL_MEASURE_MIN_INTERVAL_MS = 96;
@@ -191,12 +172,10 @@ function readCachedRowPaddingLeft(hostRow: HTMLElement, rowWidth: number, cache?
  * position the cursor holds while on screen.
  */
 function measureBlockCursorAnchorX(
-  scrollRoot: HTMLElement,
-  blockId: string,
-  actorKey: string,
+  blockEl: HTMLElement | null,
+  caretEl: HTMLElement | null,
   paddingCache?: RowPaddingCache,
 ): number | undefined {
-  const { blockEl, caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
   if (!caretEl) return undefined;
   const hostRow = blockEl?.querySelector<HTMLElement>(":scope > .app-message-row")
     ?? caretEl.closest<HTMLElement>(".app-message-row")
@@ -212,12 +191,9 @@ function measureBlockCursorAnchorX(
 }
 
 function measureActorCursorBounds(
-  scrollRoot: HTMLElement,
+  caretEl: HTMLElement | null,
   hostRect: DOMRect,
-  blockId: string,
-  actorKey: string,
 ): BlockVerticalBounds | undefined {
-  const { caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
   if (!caretEl) return undefined;
   const rect = caretEl.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return undefined;
@@ -225,15 +201,13 @@ function measureActorCursorBounds(
 }
 
 function measureBlockSide(
-  scrollRoot: HTMLElement,
+  el: HTMLElement | null,
   hostRect: DOMRect,
   blockId: string,
   indexByBlockId: ReadonlyMap<string, number>,
   getVisibleRange: () => { minVisibleIdx: number; maxVisibleIdx: number },
   assumeUnloadedAbove = false,
-  preFoundEl?: HTMLElement | null,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
-  const el = preFoundEl !== undefined ? preFoundEl : findBlockElement(scrollRoot, blockId);
   if (el) {
     const rect = el.getBoundingClientRect();
     const bounds = { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
@@ -350,6 +324,7 @@ export function useWorkingCursorViewportPartition(
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
       const actorBounds = new Map<string, BlockVerticalBounds>();
+      const lookup = cursorElementLookup(scrollRoot, relevant.length);
       const seen = new Set<string>();
       // Compute mounted visible row range lazily — only if at least one cursor's
       // target block is unmounted (virtualized offscreen).
@@ -365,25 +340,25 @@ export function useWorkingCursorViewportPartition(
 
       for (const record of relevant) {
         if (!record.blockId) continue;
-        const blockEl = findBlockElement(scrollRoot, record.blockId);
+        const blockEl = lookup.block(record.blockId);
         if (!seen.has(record.blockId)) {
           seen.add(record.blockId);
           const assumeUnloadedAbove = hasOlderMessages && record.verb !== "writing";
           const measured = measureBlockSide(
-            scrollRoot,
+            blockEl,
             hostRect,
             record.blockId,
             indexByBlockId,
             getVisibleRange,
             assumeUnloadedAbove,
-            blockEl,
           );
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
         const actorKey = workingPresenceActorKey(record.actor);
-        const exactCursorBounds = measureActorCursorBounds(scrollRoot, hostRect, record.blockId, actorKey);
+        const caretEl = lookup.caret(blockEl, actorKey);
+        const exactCursorBounds = measureActorCursorBounds(caretEl, hostRect);
         if (exactCursorBounds) actorBounds.set(actorKey, exactCursorBounds);
-        const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey, paddingCache);
+        const measuredX = measureBlockCursorAnchorX(blockEl, caretEl, paddingCache);
         if (measuredX !== undefined) {
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
           anchorXByActor.set(actorKey, measuredX);
@@ -495,14 +470,16 @@ export function useRecentOffscreenUpdates(params: {
       }
       return cachedVisibleRange;
     };
+    const lookup = cursorElementLookup(root, pulsesRef.current.size);
     const next: RecentOffscreenUpdate[] = [];
     for (const [key, pulse] of pulsesRef.current) {
-      const measured = measureBlockSide(root, hostRect, pulse.blockId, indexByBlockId, getVisibleRange);
+      const blockEl = lookup.block(pulse.blockId);
+      const measured = measureBlockSide(blockEl, hostRect, pulse.blockId, indexByBlockId, getVisibleRange);
       if (measured.side === "inView") {
         pulsesRef.current.delete(key);
         continue;
       }
-      const anchorX = measureBlockCursorAnchorX(root, pulse.blockId, pulse.actorKey) ?? 0;
+      const anchorX = measureBlockCursorAnchorX(blockEl, lookup.caret(blockEl, pulse.actorKey)) ?? 0;
       next.push({ ...pulse, direction: measured.side, anchorX });
     }
     setUpdates((prev) => {

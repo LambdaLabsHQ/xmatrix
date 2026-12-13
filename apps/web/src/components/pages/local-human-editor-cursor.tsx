@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { useAnimationVisibility } from "@/components/ui/animation-visibility";
 import { collaborativeSelectionBackground } from "../dashboard/collaborative-selection";
 import { Face } from "../dashboard/face";
+import { findVerticalScrollContainer } from "./cursor-motion";
 import {
   computeLocalHumanCursorLayout,
   LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX,
@@ -54,15 +55,7 @@ const LOCAL_HUMAN_CURSOR_REPEAT_TRANSITION = "transform 28ms linear";
 const LOCAL_HUMAN_CURSOR_RAPID_MOVE_MS = 65;
 
 function findLocalCursorVerticalScrollParent(el: HTMLElement): HTMLElement | null {
-  let node = el.parentElement;
-  while (node && node !== document.body && node !== document.documentElement) {
-    const overflowY = getComputedStyle(node).overflowY;
-    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
-      return node;
-    }
-    node = node.parentElement;
-  }
-  return null;
+  return findVerticalScrollContainer(el);
 }
 
 function isLocalCursorFinePointerDevice(): boolean {
