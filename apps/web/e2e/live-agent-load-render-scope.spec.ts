@@ -231,8 +231,21 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
   await row40.getByText("Current row 40:").click({ button: "right" });
   const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
   await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
+  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
+  // A second right-click on the already-focused resting block still opens the menu
+  // and leaves immediate Shift+Tab -> Tab keyboard promotion working.
+  await row40.getByText("Current row 40:").click({ button: "right" });
+  await expect(page.getByTestId("block-context-menu")).toBeVisible();
+  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(row40.locator('[data-live-block-resting="true"]')).toHaveCount(0);
+  await expect(row40.locator('.ProseMirror[contenteditable="true"]')).toBeVisible();
+  await page.keyboard.press("Escape");
   // Presence-discovered cards remain searchable while the shell uses its
   // stable catalog snapshot and the Hub sends an empty agent_list.
   await page.keyboard.press("Control+f");
