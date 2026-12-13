@@ -1734,6 +1734,17 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   expect(reducedState.transform).toBe("none");
 });
 
+// Scrolling cancels the cross-block glide. Compare the edge flag with its
+// destination in the prose, not a transient x partway through that glide.
+async function settledInlineFlagBox(flag: Locator) {
+  await expect(flag).toBeVisible();
+  await expect.poll(() => flag.evaluate((el) => {
+    const caret = el.closest('[data-working-cursor-caret="true"]');
+    return caret && getComputedStyle(caret).transform;
+  })).toBe("none");
+  return flag.boundingBox();
+}
+
 test("off-viewport cursors keep the exact horizontal X coordinate they have on screen and never drift on scroll", async ({ page }) => {
   await page.setViewportSize({ width: 1680, height: 860 });
   const space = workingAgentsSpace(2, "alignx", { focusedInstances: 2 });
@@ -1766,8 +1777,7 @@ test("off-viewport cursors keep the exact horizontal X coordinate they have on s
   sendPresence(inst2, bottomTargetId, "长行对齐");
   const bottomRow = page.locator(`[id="message:${bottomTargetId}"]`);
   const bottomInlineFlag = bottomRow.locator('[data-working-cursor-flag="true"]');
-  await expect(bottomInlineFlag).toBeVisible();
-  const bottomOnscreenBox = await bottomInlineFlag.boundingBox();
+  const bottomOnscreenBox = await settledInlineFlagBox(bottomInlineFlag);
   expect(bottomOnscreenBox).not.toBeNull();
   const bottomRowContentLeft = await bottomRow.evaluate((el) => {
     const row = el.querySelector<HTMLElement>(".app-message-row") ?? el;
@@ -1788,8 +1798,7 @@ test("off-viewport cursors keep the exact horizontal X coordinate they have on s
   sendPresence(inst1, topTargetId, "短行对齐");
   const topRow = page.locator(`[id="message:${topTargetId}"]`);
   const topInlineFlag = topRow.locator('[data-working-cursor-flag="true"]');
-  await expect(topInlineFlag).toBeVisible();
-  const topOnscreenBox = await topInlineFlag.boundingBox();
+  const topOnscreenBox = await settledInlineFlagBox(topInlineFlag);
   expect(topOnscreenBox).not.toBeNull();
   expect(topOnscreenBox!.x).toBeLessThan(bottomOnscreenBox!.x - 100);
 
