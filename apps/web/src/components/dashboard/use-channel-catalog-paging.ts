@@ -264,15 +264,17 @@ export function useCatalogPage(catalog: SpaceChannelCatalog, query: ChannelCatal
   return useSyncExternalStore(catalog.subscribe, read, read);
 }
 
-// Startup and onboarding need readiness and size, including an authoritative
-// empty page. Reordering conversations never changes that answer.
+// Startup and empty-Space onboarding need readiness and whether any conversation
+// exists (`hasRows`), including an authoritative empty page. Reordering or
+// resolving additional background conversations (`1 -> 55 -> 1,000`) never changes that answer.
 function catalogStatusReader(catalog: SpaceChannelCatalog) {
-  let held: { loaded: boolean; loading: boolean; error: string | null; size: number } | undefined;
+  let held: { loaded: boolean; loading: boolean; error: string | null; hasRows: boolean } | undefined;
   return () => {
     const { loaded, loading, error, rows } = catalog.page(CONVERSATION_QUERY);
+    const hasRows = rows.length > 0;
     if (held && held.loaded === loaded && held.loading === loading && held.error === error &&
-        held.size === rows.length) return held;
-    held = { loaded, loading, error, size: rows.length };
+        held.hasRows === hasRows) return held;
+    held = { loaded, loading, error, hasRows };
     return held;
   };
 }
@@ -327,7 +329,7 @@ export function useChannelCatalogPaging(input: {
   routeChannelId?: string | null;
   routeChannelKey?: string | null;
   channels: ChannelSnapshot[];
-  setChannels: Dispatch<SetStateAction<ChannelSnapshot[]>>;
+  setChannels: (update: SetStateAction<ChannelSnapshot[]>, kind?: "catalog" | "live") => void;
   /** The entity table's Channel as live reports have it, ahead of `channels`. */
   liveChannel?: (channelId: string) => ChannelSnapshot | undefined;
   /** Tells `channels`' readers what live reports changed since they last heard. */
@@ -407,8 +409,13 @@ export function useChannelCatalogPaging(input: {
     let hasMissingLive = false;
     for (const page of data.pages) {
       for (const row of page.rows) {
-        if (!applied.has(row.channel)) hasUnapplied = true;
-        if (liveChannel && liveChannel(row.channel.id) === undefined) hasMissingLive = true;
+        const live = liveChannel ? liveChannel(row.channel.id) : undefined;
+        if (liveChannel && live === undefined) hasMissingLive = true;
+        if (live === row.channel) {
+          applied.add(row.channel);
+        } else if (!applied.has(row.channel)) {
+          hasUnapplied = true;
+        }
       }
     }
     // Pure in-place row reorders (`withRowsFirst`) reuse already-applied Channel objects
@@ -504,7 +511,13 @@ export function useChannelCatalogPaging(input: {
     await new InfiniteQueryObserver(client, options).fetchNextPage();
   }, [client, token, userId]);
 
-  const resolve = useCallback(async (spaceId: string, channelIds: string[], routeToken?: string, fresh = false) => {
+  const resolve = useCallback(async (
+    spaceId: string,
+    channelIds: string[],
+    routeToken?: string,
+    fresh = false,
+    commitKind: "catalog" | "live" = "catalog",
+  ) => {
     if (!token || !spaceId || !userId) {
       return { protocolVersion: 1 as const, channels: [], pathsByChannelId: {} };
     }
@@ -524,8 +537,13 @@ export function useChannelCatalogPaging(input: {
           token, spaceId, channelIds: ids, routeToken, includeParticipants: true, signal,
         }),
       })),
-      commit: (resolved) => setChannels((current) =>
-        mergeChannels(current, resolved, settleViewerRead, outdatedViewerRead)),
+      commit: (resolved) => {
+        for (const channel of resolved) appliedChannelsRef.current.add(channel);
+        setChannels(
+          (current) => mergeChannels(current, resolved, settleViewerRead, outdatedViewerRead),
+          commitKind,
+        );
+      },
     });
   }, [client, leaseOf, leases, outdatedViewerRead, setChannels, settleViewerRead, token, userId]);
 
@@ -594,7 +612,12 @@ export function useChannelCatalogPaging(input: {
           limit: RESOLVE_LIMIT,
           authorized: () => lease !== undefined && targetSpaceId === spaceId && leaseOf(targetSpaceId) === lease,
           // A message names these Channels now: an answer asked before it cannot speak for them.
-          resolve: async (channelIds) => (await resolve(targetSpaceId, channelIds, undefined, true)).channels,
+          // Background message channels resolve into the live table first so the root shell does
+          // not re-render outside the 500 ms catalog promotion window unless resolving the route target.
+          resolve: async (channelIds) => {
+            const kind = routeChannelId && channelIds.includes(routeChannelId) ? "catalog" : "live";
+            return (await resolve(targetSpaceId, channelIds, undefined, true, kind)).channels;
+          },
         });
       };
       refreshSpaceCatalogForMessages({ ...lists, details, resolveMessageChannels });
@@ -603,7 +626,7 @@ export function useChannelCatalogPaging(input: {
         refreshSpaceCatalogForEvent({ ...lists, detail });
       }
     };
-  }, [channels, client, leaseOf, leases, liveChannel, promoteCatalog, resolve, userId, viewerReads]);
+  }, [channels, client, leaseOf, leases, liveChannel, promoteCatalog, resolve, routeChannelId, userId, viewerReads]);
 
   useEffect(() => {
     // Busy Spaces change their catalog many times a second; the reads are
@@ -631,14 +654,18 @@ export function useChannelCatalogPaging(input: {
   // `SpaceChannelCatalog` objects (which would break `ChannelSidebar`'s memo and
   // re-run `catalogPaging.load()` effects on every incoming message).
   const channelsSnapshotRef = useRef(channels);
+  const publishedChannelsRef = useRef(channels);
   const channelsByIdCacheRef = useRef<{
     channels: ChannelSnapshot[];
     byId: ReadonlyMap<string, ChannelSnapshot>;
   } | null>(null);
-  useLayoutEffect(() => {
-    if (channelsSnapshotRef.current === channels) return;
+  if (channelsSnapshotRef.current !== channels) {
     channelsSnapshotRef.current = channels;
     channelsByIdCacheRef.current = null;
+  }
+  useLayoutEffect(() => {
+    if (publishedChannelsRef.current === channels) return;
+    publishedChannelsRef.current = channels;
     for (const reader of readers.values()) reader.publish();
   }, [channels, readers]);
 
@@ -690,7 +717,7 @@ export function useChannelCatalogPaging(input: {
           const nextRows: ChannelSnapshotCatalogPageRow[] = [];
           for (let i = 0; i < rawPage.rows.length; i += 1) {
             const rawRow = rawPage.rows[i]!;
-            const resolvedChannel = byId.get(rawRow.channel.id) ?? rawRow.channel;
+            const resolvedChannel = byId.get(rawRow.channel.id) ?? liveChannel?.(rawRow.channel.id) ?? rawRow.channel;
             const prevRow = prevRowsById?.get(rawRow.channel.id);
             const row = prevRow
               && prevRow.channel === resolvedChannel
@@ -748,5 +775,5 @@ export function useChannelCatalogPaging(input: {
         (spaceId ? catalogs.get(spaceId) : undefined) ?? INERT_SPACE_CATALOG,
       roots,
     };
-  }, [client, load, loadedSpaceIds, queryKey, readers, resolve, roots, userId]);
+  }, [client, liveChannel, load, loadedSpaceIds, queryKey, readers, resolve, roots, userId]);
 }
