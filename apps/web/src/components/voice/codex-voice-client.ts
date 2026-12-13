@@ -1,4 +1,8 @@
-import { createVoiceCallDiagnostics, type VoiceCallDiagnosticsSnapshot } from "./voice-call-diagnostics";
+import {
+  createVoiceCallDiagnostics,
+  type VoiceCallDiagnosticsSnapshot,
+  type VoiceDiagnosticEventKind,
+} from "./voice-call-diagnostics";
 import {
   HUB_ROUTES,
   WEB_PROXY_ROUTES,
@@ -69,6 +73,8 @@ export interface VoiceClientCallbacks {
   onStateChange(state: "connecting" | "live" | "muted" | "closed" | "error", detail?: string): void;
   onMachineSelected?: (machine: VoiceMachineCandidate) => void;
   onMicrophoneLevel(level: number | null): void;
+  onRemoteAudioLevel?: (level: number) => void;
+  onVoiceActivity?: (kind: "speech_started" | "output_audio_started" | "output_audio_stopped") => void;
   onTranscript(entry: VoiceTranscriptEntry): void;
   onAssistantText(text: string): void;
   onDelegation(itemId: string, transcript: string): void;
@@ -80,6 +86,7 @@ type AnnouncementKind = "opening_greeting_sent" | "agent_reply_speech_sent" | "a
 
 export interface VoiceSessionTransport {
   getDiagnostics(): VoiceCallDiagnosticsSnapshot;
+  recordDiagnosticEvent(kind: VoiceDiagnosticEventKind): void;
   readonly sessionId: string;
   start(input: {
     instructions?: string;
@@ -425,6 +432,10 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     return this.diagnostics.getSnapshot();
   }
 
+  recordDiagnosticEvent(kind: VoiceDiagnosticEventKind): void {
+    this.diagnostics.recordEvent(kind);
+  }
+
   constructor(input: {
     spaceId: string;
     machineId: string;
@@ -514,6 +525,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         audioTracks[0],
         this.callbacks.onMicrophoneLevel,
         () => { this.speechAvailableAt = Date.now() + 700; },
+        (level) => { this.callbacks.onRemoteAudioLevel?.(level); },
       );
 
       pc.ontrack = (event) => {
@@ -735,6 +747,14 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     const event = parseVoiceServerEvent(raw);
     if (event.kind !== "ignore") {
       this.sawDataChannelServerEvent = true;
+    }
+    if (
+      event.kind === "speech_started" ||
+      event.kind === "output_audio_started" ||
+      event.kind === "output_audio_stopped"
+    ) {
+      this.callbacks.onVoiceActivity?.(event.kind);
+      return;
     }
     if (event.kind === "error") {
       if (this.pc && isPeerConnected(this.pc, this.dc)) {

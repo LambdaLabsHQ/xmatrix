@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: let the voice companion hang up calls itself after saying goodbye
+
+Adds graceful self-hangup to Codex Live Voice so the assistant can end the call on its own after replying to a farewell (for example, when the user wraps up with "就到这里，拜拜" or asks to hang up): (1) extends `viewport-bridge.ts` and `space-voice-directives.ts` with a silent `[[end_call]]` directive (plus strict natural-language hangup delegation matching so hangup commands never leak to the backing Space Agent, and empty delegation replies so no extra turn is triggered); (2) adds `voice-call-hangup.ts` with a conservative mutual-farewell fallback when both sides exchange a brief non-question goodbye without `[[end_call]]` (rejecting questions, negations, continuations, reported speech, tasks, and pending send drafts) plus a bounded playback-drain controller fed by WebRTC `inbound-rtp` audio levels (`microphone-level.ts`) and `oai-events` `output_audio_buffer` / `input_audio_buffer.speech_started` activity (`codex-voice-protocol.ts`, `codex-voice-client.ts`) so the assistant's goodbye never clips and user barge-in immediately cancels the hangup; and (3) shows `Ending call…` in the in-place top bar while draining, flushes the final transcript patch (`voice-session-channel.ts`), and plays a subtle two-note descending hangup cue without `AudioContext` (`voice-call-audio.ts`, `codex-voice-provider.tsx`). Web only. Recovery is a CI-validated beta reverting this PR.
+
 ## Unreleased: keep cursor widgets non-editable from creation
 
 Flow cursor widgets set their editing boundary once before joining the document. Moving or updating a flag keeps its selection behavior and animation without repeating that DOM write during a live reply. Offscreen cursor flags align with the text column on systems with classic scrollbars and keep their horizontal position during the entrance animation. Web only. Recovery is a CI-validated beta reverting this change.
