@@ -176,6 +176,37 @@ test('the account verdict travels only on a probe that asked for it', () => {
   assert.equal(reading.record.account.value, 1, 'a used-up window the provider still serves is not a hold');
 });
 
+test('reset credits travel only on a probe that asked for them and fail closed on malformed fields', () => {
+  const account = { allowed: true, resetCredits: { availableCount: 2, nextExpiresAt: '2026-10-05T12:00:00Z' } };
+  const askedAccountOnly = { ...request, quotaAccount: true };
+  assert.throws(() => parseRoutingQuotaProbeResponse(response({ ...observed, quotaAccount: account }), askedAccountOnly, now),
+    'a probe without resetCredits rejects resetCredits');
+  assert.throws(() => parseRoutingQuotaProbeRequest({ ...request, resetCredits: true }),
+    'resetCredits requires quotaAccount');
+  const asked = { ...request, quotaAccount: true, resetCredits: true };
+  assert.deepEqual(parseRoutingQuotaProbeRequest(asked), asked);
+  const parsed = parseRoutingQuotaProbeResponse(response({ ...observed, quotaAccount: account }), asked, now);
+  assert.deepEqual(parsed.results[0].quotaAccount, account);
+  const [reading] = routingQuotaProbeObservations(
+    response({ ...observed, quotaObservedAt: '2026-09-21T19:55:00Z', quotaAccount: account }),
+    asked,
+    now,
+  );
+  assert.deepEqual(reading.record.quotaAccount, account);
+  for (const bad of [
+    { availableCount: -1 },
+    { availableCount: 1.5 },
+    { availableCount: 1, nextExpiresAt: 'not-a-date' },
+    { availableCount: 1, extra: true },
+  ]) {
+    assert.throws(() => parseRoutingQuotaProbeResponse(
+      response({ ...observed, quotaAccount: { allowed: true, resetCredits: bad } }),
+      asked,
+      now,
+    ));
+  }
+});
+
 test('quota pace is the remaining share over the share of the window still to run', () => {
   const at = hours => new Date(now + hours * 3_600_000).toISOString();
   const pace = (remainingPercent, windows) => Math.round(routingQuotaPace({ remainingPercent, windows }, now) * 1000) / 1000;

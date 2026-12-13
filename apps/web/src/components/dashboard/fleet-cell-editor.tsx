@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 import type { AgentListGroup } from "./agent-list-groups";
 import { agentBalanceReadings, agentUsageReadings } from "./agent-quota-usage";
+import { HarnessQuotaReset } from "./harness-quota-reset";
 import { Face } from "./face";
 import { MachineHarnessPanel } from "./machine-harness-panel";
 import { MeterReadingList } from "./machine-load-panel";
@@ -105,6 +106,15 @@ export function FleetCellEditor({
       )}
 
       {usage.length > 0 && <MeterReadingList label={`${program} usage`} readings={usage} />}
+      {own && row && token && live?.quota?.account?.resetCredits && live.quota.account.resetCredits.availableCount > 0 && (
+        <HarnessQuotaReset
+          target={row.registration}
+          resetCredits={live.quota.account.resetCredits}
+          now={now}
+          token={token}
+          userId={row.registration.key.ownerUserId}
+        />
+      )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-foreground/10 pt-2 text-xs">
         {row && (
