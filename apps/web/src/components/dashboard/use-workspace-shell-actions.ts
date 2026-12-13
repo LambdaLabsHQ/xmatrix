@@ -3835,7 +3835,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const optimisticUpdateNeeded = Boolean(
           previousHeld
           && !previousHeld.recalledAt
-          && (newAttachments.length > 0 || (!attachmentsOnly && previousHeld.body !== normalized.body)),
+          && !attachmentsOnly
+          && (newAttachments.length > 0 || previousHeld.body !== normalized.body),
         );
         if (newAttachments.length > 0 && s.user?.id) {
           seedChannelAttachmentMedia(
@@ -3847,11 +3848,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         if (optimisticUpdateNeeded && previousHeld) {
           mergeAndRememberChannelHistory(channelId, [{
             ...previousHeld,
-            ...(!attachmentsOnly ? { body: normalized.body } : {}),
+            body: normalized.body,
             ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
           }], undefined, false);
         }
         try {
+          let resolvedAttachments = allAttachments;
           if (newAttachments.length && channel) {
             const bindings = messageAttachmentBindings(newAttachments);
             const committed = await commitMessageAttachmentRefs({
@@ -3865,11 +3867,36 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               attachments: bindings,
             });
             await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
+            const reconciledNew = newAttachments.map((item) => {
+              const matched = committed.find((entry) =>
+                entry.attachmentId === item.id
+                || (Boolean(item.contentHash) && entry.contentHash === item.contentHash),
+              );
+              const nextId = matched?.attachmentId ?? item.id;
+              const nextVersion = Number.isSafeInteger(item.version) && (item.version ?? 0) >= 1 ? item.version! : 1;
+              return { ...item, id: nextId, version: nextVersion };
+            });
+            resolvedAttachments = [...existingAttachments, ...reconciledNew];
+            if (s.user?.id) {
+              seedChannelAttachmentMedia(
+                { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+                newAttachments,
+                resolvedAttachments,
+              );
+            }
           }
           if (attachmentsOnly) {
             // Single-writer CRDT path: bind attachments without issuing a racing HTTP body PATCH.
+            // Update held attachments right after commit (immediately before CRDT flushes the body)
+            // so `underWords` never flashes a duplicate image below the editor during upload/commit.
+            const latestHeld = s.historyBook.get(channelId)?.messages.find((entry) => entry.messageId === messageId) ?? previousHeld;
+            if (latestHeld && !latestHeld.recalledAt && newAttachments.length > 0) {
+              const merged = { ...latestHeld, attachments: resolvedAttachments };
+              mergeAndRememberChannelHistory(channelId, [merged], undefined, false);
+              return merged;
+            }
             if (previousHeld) {
-              return { ...previousHeld, attachments: allAttachments };
+              return { ...previousHeld, attachments: resolvedAttachments };
             }
             return {
               messageId,
@@ -3877,7 +3904,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               body: message.body,
               sentAt: message.sentAt,
               from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
-              attachments: allAttachments,
+              attachments: resolvedAttachments,
             } as unknown as ChannelMessage;
           }
           const invocationSelections = normalized.selections.length && spaceId
@@ -3892,7 +3919,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           });
           const mergedAttachments = updated.attachments && updated.attachments.length > 0
             ? updated.attachments
-            : (allAttachments.length > 0 ? allAttachments : updated.attachments);
+            : (resolvedAttachments.length > 0 ? resolvedAttachments : updated.attachments);
           const resolvedUpdated = mergedAttachments !== updated.attachments
             ? { ...updated, attachments: mergedAttachments }
             : updated;

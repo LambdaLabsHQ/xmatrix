@@ -726,6 +726,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     boundAttachments: readonly ChannelAttachment[],
     placeById: ReadonlyMap<string, number> | null,
     clearEditorBuffer: boolean,
+    rewriteInDoc = true,
   ) => {
     const committedIds = new Set(boundAttachments.map((item) => item.id));
     for (const id of committedIds) committedAttachmentIds.add(id);
@@ -736,8 +737,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           committedAttachmentsByPlaceRef.current.set(place, item);
         }
       }
-      rewriteInlineAttachmentRefsInDoc(placeById);
-      landBaseline(normalizeAttachmentRefs(baselineMarkdown, boundAttachments));
+      if (rewriteInDoc) {
+        rewriteInlineAttachmentRefsInDoc(placeById);
+        landBaseline(normalizeAttachmentRefs(baselineMarkdown, boundAttachments));
+      }
     }
     if (clearEditorBuffer && boundAttachments.length > 0) {
       const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
@@ -1117,10 +1120,15 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         if (notifyAgents) {
           lastNotifiedServerBody = lastConfirmedServerBody;
         }
+        const committedLocalAttachments = opening?.attachments ?? attachments;
+        const resolvedPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert)
+          ? attachmentPlaceMap
+          : (committedLocalAttachments.length > 0 ? buildAttachmentPlaceMap(committedLocalAttachments).placeById : null);
         recordCommittedAttachments(
-          opening?.attachments ?? attachments,
-          (propsRef.current.mode === "edit" || isBoundInsert) ? attachmentPlaceMap : null,
+          committedLocalAttachments,
+          resolvedPlaceMap,
           propsRef.current.mode === "edit" && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+          propsRef.current.mode === "edit" || isBoundInsert,
         );
         if (deferAutoSummon && !shouldCloseAfter) {
           scheduleAutoSummonSettle();

@@ -91,6 +91,7 @@ import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark
 import {
   buildBoundEditOptions,
   buildInlineBlockCommitInput,
+  buildNewConversationSendSnapshotSync,
   DocumentComposeActionsContext,
   DocumentComposeContext,
   DraftChannelHeaderBar,
@@ -2197,7 +2198,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         : `${existing}\n${commandPrefix}`;
     openTailDraft({ initialBody: nextBody, initialDirty: existing.trim().length > 0 });
   });
-  const commitInlineDocumentBlock = useStableCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
+  const commitInlineDocumentBlock = useStableCallback((input: InlineBlockCommitInput): Promise<string | null> => {
     const targetChannel =
       (input.channelId
         ? channelsRef.current.find((candidate) => candidate.id === input.channelId)
@@ -2206,26 +2207,41 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const canUseTarget = targetChannel
       ? (targetChannel.id === selectedChannel?.id ? canUseSelectedChannel : true)
       : false;
-    if (!targetChannel || !canUseTarget) return null;
+    if (!targetChannel || !canUseTarget) return Promise.resolve(null);
     const trimmed = input.body.trim();
     const attachments = input.attachments ? [...input.attachments] : [];
-    if (!trimmed && attachments.length === 0) return null;
-    const snapshot = await prepareNewConversationSendSnapshot({
+    if (!trimmed && attachments.length === 0) return Promise.resolve(null);
+    const sendWithSnapshot = (snapshot: Awaited<ReturnType<typeof prepareNewConversationSendSnapshot>>) => (
+      sendChannelMessage(undefined, {
+        ...snapshot,
+        ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
+        ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
+        ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
+        ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
+        ...(input.silentPending ? { silentPending: true } : {}),
+      }).then((id) => id ?? null)
+    );
+    const syncBuilt = buildNewConversationSendSnapshotSync({
+      channelId: targetChannel.id,
+      body: input.body,
+      attachments,
+      selections: input.selections,
+      launch: input.launch,
+    });
+    // When no async selection envelope is needed, enter `sendChannelMessage`
+    // synchronously so `dismissTailDraft` and `setOutgoingMessages` batch into
+    // one React commit with zero blank gap between tail unmount and pending row.
+    if (syncBuilt.normalizedSelections.length === 0 || !(targetChannel.spaceId ?? currentSpaceId)) {
+      return sendWithSnapshot(syncBuilt.snapshot);
+    }
+    return prepareNewConversationSendSnapshot({
       channelId: targetChannel.id,
       spaceId: targetChannel.spaceId ?? currentSpaceId,
       body: input.body,
       attachments,
       selections: input.selections,
       launch: input.launch,
-    });
-    return (await sendChannelMessage(undefined, {
-      ...snapshot,
-      ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
-      ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
-      ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
-      ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
-      ...(input.silentPending ? { silentPending: true } : {}),
-    })) ?? null;
+    }).then(sendWithSnapshot);
   });
   const uploadInlineDocumentImage = useStableCallback(async (
     file: File,
@@ -2750,7 +2766,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return runTailInsertCommit(
       seamlessBind,
       () => {
-        setDraftChannelSession(null);
+        // Keep the draft editor visually mounted across `ensureDraftConversation`
+        // so explicit `Cmd+Enter` / blur never wipes a pasted image to an empty
+        // editor while `POST /api/channels` is in flight; `setDraftChannelSession(null)`
+        // batches with `activateCreatedConversation` + `setOutgoingMessages` below.
       },
       async ({ clientMessageId, silentPending }) => {
         const ch = await ensureDraftConversation(trimmed || attachments[0]?.name || "New conversation");
@@ -2766,6 +2785,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           launch: meta.launch,
         });
         if (clientMessageId && !replayed) openingSendRef.current = { clientMessageId, snapshot, body, attachments };
+        if (!silentPending) {
+          setDraftChannelSession(null);
+        }
         let firstSaveFailure: string | undefined;
         const committedId = await sendNewConversationMessage(ch, snapshot, {
           clientMessageId,
