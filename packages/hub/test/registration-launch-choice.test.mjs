@@ -1237,6 +1237,14 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
       },
     ),
   };
+  const preview = await registrationLaunchChooser(() => assert.fail("no semantic decision"))({
+    candidates: [{ ...workstation, firstReplyLatencies: [
+      { model: 'gemini-4-neon-high', effort: '', ms: 100 },
+      { model: 'claude-sonnet-5-5-high', effort: '', ms: 1000 },
+    ] }],
+    tags: {}, message: 'Why?', managedWorkspace: true, automaticHarness: true, askToStart: true, preferFastReply: true,
+  });
+  assert.equal(preview.preferredModel, 'claude-sonnet-5-5-high', 'speed never overrides exhausted model quota');
   // linux-server has 86% Gemini left, no CPU/RAM/network sample (room = 0, unmeasured network).
   const server = {
     ...candidates[1],
@@ -1469,4 +1477,32 @@ test('fitRoutingStateToInputBudget returns normal inputs untouched and trims cha
     bounded.channelContextTruncated === true || bounded.channelContext?.historyTruncated === true,
     'channelContext yields space before starving message',
   );
+});
+
+test('fast first replies weigh observed model speed against capacity without semantic routing', async () => {
+  const choose = registrationLaunchChooser(() => assert.fail('unexpected evaluation'), () => assert.fail('unexpected context read'));
+  const ask = candidates => choose({ candidates, tags: {}, message: 'why?', sourceSequence: 1, askToStart: true,
+    automaticHarness: true, managedWorkspace: true, preferFastReply: true });
+  const [steady, fast] = twoHarnesses.map((candidate, index) => ({
+    ...candidate, supportsRepoCheckout: true,
+    observations: { machineResources: { cpuUsagePercent: 20 }, quota: { remainingPercent: 100, assumed: true } },
+    modelAliases: { small: 'native-small' },
+    firstReplyLatencies: [
+      { model: 'unauthorized', effort: '', ms: 10 },
+      { model: 'large', effort: '', ms: 5000 },
+      { model: 'native-small', effort: '', ms: index ? 900 : 2000 },
+    ],
+  }));
+  assert.deepEqual(await ask([steady, fast]), { key: fast.key, model: 'small' });
+  for (const unavailable of [{ signedOut: true }, { autoAssign: false }, { startupFailedAt: new Date().toISOString() },
+    { observations: { ...fast.observations, machineResources: { cpuUsagePercent: 99 } } }]) {
+    assert.deepEqual(await ask([steady, { ...fast, ...unavailable }]), { key: steady.key, model: 'small' });
+  }
+  const native = { ...fast, models: [], supportsNativeModel: true, supportsDefaultModelEffort: true,
+    modelCatalog: [{ model: 'native-small', description: 'fast', efforts: [{ value: 'medium' }] }],
+    firstReplyLatencies: [{ model: 'native-small', effort: 'unknown', ms: 2 }, { model: 'native-small', effort: 'medium', ms: 900 }] };
+  assert.deepEqual(await ask([native]), { key: native.key, model: '', preferredModel: 'native-small',
+    useRuntimeDefaultModel: true, effort: 'medium' });
+  assert.deepEqual(await ask([{ ...native, firstReplyLatencies: [] }]),
+    { key: native.key, model: '', useRuntimeDefaultModel: true });
 });

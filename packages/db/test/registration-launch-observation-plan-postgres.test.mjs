@@ -241,7 +241,8 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       async transaction(context, callback) {
         return db.transaction(context, (tx) => callback({
           async query(q) {
-            if (q.name === "registration_launch_model_catalog_v10" || q.name === "registration_launch_startup_latency_v1") {
+            if (q.name === "registration_launch_model_catalog_v10" || q.name === "registration_launch_startup_latency_v1" ||
+                q.name === "registration_launch_first_reply_latency_v1") {
               captured.set(q.name, { text: q.text, values: q.values });
             }
             return tx.query(q);
@@ -270,6 +271,21 @@ integration("launch candidate observations stay bounded by partial indexes as hi
     const cursorB = offered.find((c) => c.key.machineId === "machine-b" && c.key.harness === "cursor");
     assert.ok(cursorB?.unansweredAt, "3 recent completed silent summons mark unansweredAt");
 
+    assert.equal(captured.has("registration_launch_first_reply_latency_v1"), false);
+    await client.query(`UPDATE data.agent_launches SET launch_kind='registration',command_durable_at=connected_at,
+      first_reply_at=connected_at + CASE launch_id WHEN 'l-cur-1' THEN interval '1 second'
+        WHEN 'l-cur-2' THEN interval '20 seconds' ELSE interval '2 seconds' END,
+      spawn_payload_json=spawn_payload_json || '{"context":{"preferredModel":"speed","requestedEffort":"low"}}'::jsonb
+      WHERE launch_id IN ('l-cur-1','l-cur-2','l-cur-3')`);
+    const fast = () => launches.candidatesFor({ managedWorkspace: true, checkoutAtRun: true, preferFastReply: true });
+    const sample = async () => (await fast()).offered
+      .find(c => c.key.machineId === "machine-b" && c.key.harness === "cursor")?.firstReplyLatencies;
+    assert.deepEqual(await sample(), [{ model: "speed", effort: "low", ms: 2000 }]);
+    await client.query(`UPDATE data.agent_launches SET spawn_payload_json =
+      jsonb_set(spawn_payload_json,'{context,requestedEffort}','"high"') WHERE launch_id='l-cur-3'`);
+    assert.equal(await sample(), undefined, "sparse samples of different efforts stay separate");
+    const firstReplyQ = captured.get("registration_launch_first_reply_latency_v1");
+    assert.ok(firstReplyQ);
     const catalogQ = captured.get("registration_launch_model_catalog_v10");
     const latencyQ = captured.get("registration_launch_startup_latency_v1");
     assert.ok(catalogQ, "captured registration_launch_model_catalog_v10");
@@ -303,6 +319,9 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       assert.ok(totalBlocks < 1500,
         `catalog_v9 generic=${generic} buffers must stay bounded independent of 6,000-row history; got ${totalBlocks}`);
 
+      const replyPlan = await explainNodes(client, firstReplyQ.text, firstReplyQ.values, generic);
+      assert.ok(replyPlan.nodes.some(node => node["Index Name"] === "agent_launches_machine_startup_latency_idx"));
+      assert.ok(!replyPlan.nodes.some(node => node["Node Type"] === "Seq Scan"));
       const latPlan = await explainNodes(client, latencyQ.text, latencyQ.values, generic);
       const latSeqScans = latPlan.nodes
         .filter((n) => n["Node Type"] === "Seq Scan")

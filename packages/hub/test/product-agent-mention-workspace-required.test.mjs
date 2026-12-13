@@ -223,3 +223,26 @@ test("page and message discussions use the first-message choice despite their pa
     body: " \n ", authorKind: "user", port: { async getChannel() { return { metadata: { fromPageId: "page-1" } }; },
       async decideFirstMessageLaunch() { assert.fail("empty draft must not ask Jev"); } } }), {});
 });
+
+test("only a human's settled question below a Chrome selection requests speed ranking", async () => {
+  const head = "> Is this a question?\n\n— [Article](https://example.test/article)\n\n";
+  const check = async (body, authorKind = "user", createdBy = "chrome-extension") => {
+    let decision;
+    await orchestrateProductNewConversationStart({
+      channelId: "ch", messageId: "msg", body, authorKind,
+      port: {
+        async getChannel(id) { return { id, metadata: { autoName: true, createdBy } }; },
+        async decideFirstMessageLaunch(input) { decision = input; return { claimed: false }; },
+      },
+    });
+    return decision?.preferFastReply;
+  };
+  assert.equal(await check(head + "这里指什么？"), true);
+  assert.equal(await check(head + "What does this mean?"), true);
+  for (const rest of ["", "帮我比较一下", "笔记", "> why?", "https://example.test/q?"]) {
+    assert.equal(await check(head + rest), undefined, rest);
+  }
+  assert.equal(await check("这里指什么？"), undefined);
+  assert.equal(await check(head + "这里指什么？", "agent"), undefined);
+  assert.equal(await check(head + "这里指什么？", "user", "web"), undefined);
+});
