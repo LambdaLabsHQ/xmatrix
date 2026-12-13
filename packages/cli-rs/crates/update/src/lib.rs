@@ -1054,7 +1054,7 @@ impl HashingFileWriter {
         use std::io::Write;
         self.writer.flush()?;
         let digest = self.hasher.finalize();
-        Ok((self.written, hex_lower(&digest)))
+        Ok((self.written, xmatrix_cli_core::hex::lowercase_hex(&digest)))
     }
 }
 
@@ -1070,16 +1070,6 @@ impl std::io::Write for HashingFileWriter {
     fn flush(&mut self) -> std::io::Result<()> {
         self.writer.flush()
     }
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 const RELEASE_DOWNLOAD_MAX_ATTEMPTS: usize = 3;
