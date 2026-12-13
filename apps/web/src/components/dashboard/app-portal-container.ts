@@ -1,17 +1,20 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 /**
- * Popovers opened from inside the app portal into the trigger's own
- * `.xmatrix-app` root, not `<body>`: the theme's surface variables and every
- * `.xmatrix-app`-scoped rule only reach elements under that root, so a popup
- * on `<body>` rendered unstyled in the default palette.
+ * Opening rows can mount in detached hosts before joining the timeline.
+ * Resolve the trigger's own theme root when Base UI opens the portal.
  */
 export function useAppPortalContainer() {
-  const [container, setContainer] = useState<HTMLElement | null>(null);
+  const trigger = useRef<HTMLElement | null>(null);
   const triggerRef = useCallback((element: HTMLElement | null) => {
-    if (element) setContainer(element.closest<HTMLElement>(".xmatrix-app"));
+    trigger.current = element;
   }, []);
-  return { triggerRef, container: container ?? undefined };
+  const container = useMemo(() => ({
+    get current() {
+      return trigger.current?.closest<HTMLElement>(".xmatrix-app") ?? null;
+    },
+  }), []);
+  return { triggerRef, container };
 }

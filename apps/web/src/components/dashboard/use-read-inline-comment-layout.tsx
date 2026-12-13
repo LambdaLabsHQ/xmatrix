@@ -93,25 +93,20 @@ export function useReadInlineCommentLayout(options: {
 
     const runMeasure = () => {
       const target = containerRef.current;
-      if (!target) return;
+      if (!target?.isConnected) return;
       const next = measureReadMessageCommentLayout(target, commentIdsRef.current);
       setLayout((prev) => (areReadCommentLayoutsEqual(prev, next) ? prev : next));
     };
 
     runMeasure();
 
-    let alive = true;
-    if (typeof document !== "undefined" && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
-        if (alive) runMeasure();
-      });
-    }
-
-    if (typeof ResizeObserver === "undefined") {
-      return () => {
-        alive = false;
-      };
-    }
+    // A detached opening row can see an already resolved fonts.ready before
+    // its own prose starts loading fonts. A font swap can change line breaks
+    // and anchor positions without changing the width of the message.
+    const fonts = container.ownerDocument.fonts;
+    fonts?.addEventListener("loadingdone", runMeasure);
+    const stopFontTracking = () => fonts?.removeEventListener("loadingdone", runMeasure);
+    if (typeof ResizeObserver === "undefined") return stopFontTracking;
 
     let lastWidth = Math.round(container.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
@@ -122,7 +117,7 @@ export function useReadInlineCommentLayout(options: {
     });
     observer.observe(container);
     return () => {
-      alive = false;
+      stopFontTracking();
       observer.disconnect();
     };
   }, [enabled, anchorSignature, bodyKey, containerRef]);
