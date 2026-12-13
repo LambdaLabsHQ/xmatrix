@@ -132,6 +132,7 @@ function getReleaseBucket() {
   return undefined;
 }
 
+/** @testonly */
 export function releaseFromR2ChannelPointer(
   pointer: R2ChannelPointer,
   component: ReleaseComponent,

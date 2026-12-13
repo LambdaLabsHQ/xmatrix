@@ -31,11 +31,6 @@ const DOWNLOAD_SECURITY_HEADERS = {
 const isolatePointerCache = new Map();
 const isolateHistoricalManifestCache = new Map();
 
-export function clearReleaseDownloadCachesForTest() {
-  isolatePointerCache.clear();
-  isolateHistoricalManifestCache.clear();
-}
-
 function setBoundedCacheEntry(cache, key, value, maxEntries) {
   if (cache.has(key)) cache.delete(key);
   cache.set(key, value);
@@ -173,7 +168,7 @@ export function parseReleaseAssetRange(value, size) {
   return ranges[0];
 }
 
-export function parseReleaseAssetRanges(value, size) {
+function parseReleaseAssetRanges(value, size) {
   if (value === null) return undefined;
   const trimmed = value.trim();
   if (!trimmed.startsWith("bytes=") || !Number.isSafeInteger(size) || size <= 0) {
@@ -220,7 +215,7 @@ export function parseReleaseAssetRanges(value, size) {
  * updaters requesting hundreds of small blocks issue only a handful of R2 /
  * edge-cache reads while preserving exact part order in the response.
  */
-export function coalesceByteRanges(
+function coalesceByteRanges(
   ranges,
   { mergeGapBytes = SPAN_MERGE_GAP_BYTES, maxSpanBytes = SPAN_MAX_BYTES, maxSpans = MAX_SPAN_FETCHES } = {},
 ) {
@@ -269,7 +264,7 @@ export function coalesceByteRanges(
   return spans;
 }
 
-export function acceptsGzipEncoding(headerValue) {
+function acceptsGzipEncoding(headerValue) {
   if (!headerValue) return false;
   for (const rawPart of headerValue.split(",")) {
     const [encodingRaw, ...params] = rawPart.trim().toLowerCase().split(";");
