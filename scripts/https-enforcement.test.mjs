@@ -751,6 +751,145 @@ test("Web accelerates release downloads with pointer caching, multi-range multip
   );
 });
 
+test("Web supports immutable versioned CLI routes, CDN origin redirects, and strict download-host isolation", async () => {
+  await withFakeReleaseEdgeCache(
+    "xmatrix-r2-cdn-origin-",
+    `export default { fetch: () => new Response("opennext-app", { status: 200 }) };`,
+    async ({ worker, ctx }) => {
+      const cliBytes = new TextEncoder().encode("cli-v517-raw-binary");
+      const cliGzBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x11, 0x22, 0x33]);
+      const dmgBytes = new TextEncoder().encode("dmg-v517-payload");
+      const ymlBytes = new TextEncoder().encode("version: 5.1.7\npath: xMatrix-5.1.7-arm64.zip\n");
+      const cliManifest = JSON.stringify({
+        schemaVersion: 1,
+        component: "cli",
+        channel: "stable",
+        releaseTag: "cli-v5.1.7",
+        prefix: "releases/cli-v5.1.7",
+        files: [
+          {
+            name: "xmatrix-linux-x64",
+            key: "releases/cli-v5.1.7/xmatrix-linux-x64",
+            size: cliBytes.byteLength,
+            contentType: "application/octet-stream",
+            sha256: "1".repeat(64),
+          },
+          {
+            name: "xmatrix-linux-x64.gz",
+            key: "releases/cli-v5.1.7/xmatrix-linux-x64.gz",
+            size: cliGzBytes.byteLength,
+            contentType: "application/gzip",
+            sha256: "2".repeat(64),
+          },
+        ],
+      });
+      const desktopPointer = JSON.stringify({
+        schemaVersion: 1,
+        component: "desktop",
+        channel: "stable",
+        releaseTag: "desktop-v5.1.7",
+        prefix: "releases/desktop-v5.1.7",
+        files: [
+          {
+            name: "xMatrix-5.1.7-arm64.dmg",
+            key: "releases/desktop-v5.1.7/xMatrix-5.1.7-arm64.dmg",
+            size: dmgBytes.byteLength,
+            contentType: "application/x-apple-diskimage",
+            sha256: "3".repeat(64),
+          },
+          {
+            name: "latest-mac.yml",
+            key: "releases/desktop-v5.1.7/latest-mac.yml",
+            size: ymlBytes.byteLength,
+            contentType: "application/yaml",
+            sha256: "4".repeat(64),
+          },
+        ],
+      });
+      const env = {
+        XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+        XMATRIX_RELEASE_DOWNLOAD_ORIGIN: "https://dl.xmatrix.page",
+        XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin.xmatrix.page",
+        ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+        RELEASE_ASSETS: {
+          async get(objectKey, options) {
+            if (objectKey === "channels/cli/stable.json" || objectKey === "releases/cli-v5.1.7/xmatrix-r2-manifest.json") {
+              return { body: new Response(cliManifest).body, size: cliManifest.length, httpEtag: '"cli-m"', writeHttpMetadata() {} };
+            }
+            if (objectKey === "channels/desktop/stable.json") {
+              return { body: new Response(desktopPointer).body, size: desktopPointer.length, httpEtag: '"desk-p"', writeHttpMetadata() {} };
+            }
+            if (objectKey === "releases/cli-v5.1.7/xmatrix-linux-x64") {
+              return r2ObjectReply(cliBytes, "application/octet-stream", '"cli-raw"', options?.range);
+            }
+            if (objectKey === "releases/cli-v5.1.7/xmatrix-linux-x64.gz") {
+              return r2ObjectReply(cliGzBytes, "application/gzip", '"cli-gz"', options?.range);
+            }
+            if (objectKey === "releases/desktop-v5.1.7/xMatrix-5.1.7-arm64.dmg") {
+              return r2ObjectReply(dmgBytes, "application/x-apple-diskimage", '"dmg-raw"', options?.range);
+            }
+            if (objectKey === "releases/desktop-v5.1.7/latest-mac.yml") {
+              return r2ObjectReply(ymlBytes, "application/yaml", '"yml-raw"', options?.range);
+            }
+            return null;
+          },
+        },
+      };
+
+      // 1. Main origin redirects mutable aliases and CLI binaries to canonical immutable CDN URLs.
+      const dmgRedirect = await worker.fetch(new Request("https://xmatrix.page/api/desktop/releases/stable/latest-arm64.dmg"), env, ctx);
+      assert.equal(dmgRedirect.status, 302);
+      assert.equal(dmgRedirect.headers.get("location"), "https://dl.xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.7-arm64.dmg");
+      assert.equal(dmgRedirect.headers.get("cache-control"), "no-store");
+
+      const cliRedirect = await worker.fetch(new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64"), env, ctx);
+      assert.equal(cliRedirect.status, 302);
+      assert.equal(cliRedirect.headers.get("location"), "https://dl.xmatrix.page/api/cli/releases/v/5.1.7/xmatrix-linux-x64");
+      assert.equal(cliRedirect.headers.get("cache-control"), "no-store");
+
+      // 2. Updater metadata YAML stays unredirected (200 no-store) on main origin.
+      const ymlDirect = await worker.fetch(new Request("https://xmatrix.page/api/desktop/releases/stable/latest-mac.yml"), env, ctx);
+      assert.equal(ymlDirect.status, 200);
+      assert.equal(ymlDirect.headers.get("cache-control"), "no-store");
+      assert.match(await ymlDirect.text(), /version: 5\.1\.7/u);
+
+      // 3. Dedicated CDN pull origin serves immutable versioned CLI directly (no loop) with gzip negotiation.
+      const pullCliGz = await worker.fetch(
+        new Request("https://dl-origin.xmatrix.page/api/cli/releases/v/5.1.7/xmatrix-linux-x64", {
+          headers: { "accept-encoding": "gzip" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(pullCliGz.status, 200);
+      assert.equal(pullCliGz.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(pullCliGz.headers.get("content-encoding"), "gzip");
+      assert.equal(pullCliGz.headers.get("vary"), "Accept-Encoding");
+      assert.deepEqual(new Uint8Array(await pullCliGz.arrayBuffer()), cliGzBytes);
+
+      const pullDmg = await worker.fetch(
+        new Request("https://dl-origin.xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.7-arm64.dmg"),
+        env,
+        ctx,
+      );
+      assert.equal(pullDmg.status, 200);
+      assert.equal(pullDmg.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(await pullDmg.text(), "dmg-v517-payload");
+
+      // 4. Download / pull hosts strictly block app/auth routes with 404.
+      for (const blockedUrl of [
+        "https://dl-origin.xmatrix.page/app",
+        "https://dl-origin.xmatrix.page/login",
+        "https://dl.xmatrix.page/app",
+      ]) {
+        const blocked = await worker.fetch(new Request(blockedUrl), env, ctx);
+        assert.equal(blocked.status, 404);
+        assert.equal(blocked.headers.get("cache-control"), "no-store");
+      }
+    },
+  );
+});
+
 test("the rendered Web config runs the TLS guard before static assets", async () => {
   const config = JSON.parse(await renderComponent("web", resolveProfile(await loadProfile("ci"))));
   assert.equal(config.main, "worker.mjs");

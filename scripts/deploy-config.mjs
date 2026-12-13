@@ -34,10 +34,14 @@ const HUB_KEYS = new Set([
   "omitBindings", "hyperdrive", "vars",
 ]);
 const WEB_KEYS = new Set([
-  "config", "workerName", "origin", "siteOrigin", "legacyOrigins", "workersDev", "previewUrls", "omitBindings", "beta",
+  "config", "workerName", "origin", "siteOrigin", "downloadOrigin", "downloadPullOrigin",
+  "legacyOrigins", "workersDev", "previewUrls", "omitBindings", "beta",
 ]);
 // The Web that every beta deploys, beside the stable one at `web.origin`.
-const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "legacyOrigins", "workersDev", "previewUrls"]);
+const WEB_BETA_KEYS = new Set([
+  "workerName", "origin", "siteOrigin", "downloadOrigin", "downloadPullOrigin",
+  "legacyOrigins", "workersDev", "previewUrls",
+]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
 const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "SHARE_SITE_URL", "AUTH_URL", "HUB_URL", "LEGACY_HUB_URLS", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
@@ -183,6 +187,16 @@ export function resolveProfile(profile, env = process.env) {
   const site = siteOrigin(profile.web.siteOrigin, "web.siteOrigin");
   if (beta) beta.site = siteOrigin(betaProfile.siteOrigin, "web.beta.siteOrigin");
 
+  // Optional CDN download origin (served via external/managed CDN) and dedicated
+  // Worker pull origin (`downloadPullOrigin`, mounted as a custom domain serving
+  // only sealed release assets so CDNs pull immutably without redirect loops).
+  const downloadOrigin = siteOrigin(profile.web.downloadOrigin, "web.downloadOrigin");
+  const downloadPullOrigin = siteOrigin(profile.web.downloadPullOrigin, "web.downloadPullOrigin");
+  if (beta) {
+    beta.downloadOrigin = siteOrigin(betaProfile.downloadOrigin, "web.beta.downloadOrigin");
+    beta.downloadPullOrigin = siteOrigin(betaProfile.downloadPullOrigin, "web.beta.downloadPullOrigin");
+  }
+
   // Previous Web origins kept mounted on the Worker during/after a domain cutover so
   // install scripts, release APIs, and legacy App links redirect or keep serving cleanly.
   const legacyOrigins = (value, where) => {
@@ -236,6 +250,8 @@ export function resolveProfile(profile, env = process.env) {
       previewUrls: profile.web.previewUrls,
       omitBindings: profile.web.omitBindings ?? [],
       site,
+      downloadOrigin,
+      downloadPullOrigin,
       legacyOrigins: webLegacyOrigins,
       beta,
     },
@@ -335,7 +351,7 @@ export function webTarget(resolved, component = "web") {
 export function renderWebConfig(base, resolved, component = "web", options = {}) {
   const web = webTarget(resolved, component);
   // Each Web serves the site at its own site origin, never at the other's.
-  const { site } = web;
+  const { site, downloadOrigin, downloadPullOrigin } = web;
   const legacy = web.legacyOrigins ?? [];
   const config = structuredClone(base);
   delete config.$schema;
@@ -350,6 +366,8 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   const runtimeVars = {
     ...(site || legacy.length > 0 ? { XMATRIX_APP_ORIGIN: web.origin } : {}),
     ...(site ? { XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    ...(downloadOrigin ? { XMATRIX_RELEASE_DOWNLOAD_ORIGIN: downloadOrigin.origin } : {}),
+    ...(downloadPullOrigin ? { XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: downloadPullOrigin.origin } : {}),
     ...(legacy.length > 0 ? { XMATRIX_LEGACY_ORIGINS: legacy.map((entry) => entry.origin).join(",") } : {}),
     XMATRIX_HUB_ORIGIN: resolved.hub.origin,
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
@@ -366,6 +384,7 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
     routes: [
       { pattern: web.host, custom_domain: true },
       ...(site ? [{ pattern: site.host, custom_domain: true }] : []),
+      ...(downloadPullOrigin ? [{ pattern: downloadPullOrigin.host, custom_domain: true }] : []),
       ...legacy.map((entry) => ({ pattern: entry.host, custom_domain: true })),
     ],
     // worker.mjs sends anything but the site's own pages at the site origin to the app origin,
