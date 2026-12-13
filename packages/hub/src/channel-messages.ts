@@ -1403,6 +1403,9 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             });
           }
         }
+        if (!includeActivityProvenance || Boolean(updated.outcome.terminal)) {
+          await scheduleChannelAbout(env, { channelId, event: { kind: "edit" } }).catch(() => undefined);
+        }
         return { ok: true, mode: "edited", messageId, outcome: updated.outcome, wokenLiveInstanceIds };
       }
 
@@ -1493,6 +1496,13 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+      if (committed.reused !== true && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
+          Number.isSafeInteger(sequence) && sequence >= 1) {
+        await scheduleChannelAbout(env, {
+          channelId,
+          event: { kind: sequence === 1 ? "first_message" : "new_message" },
+        }).catch(() => undefined);
       }
       return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
     }

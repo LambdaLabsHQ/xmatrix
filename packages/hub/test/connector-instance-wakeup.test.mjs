@@ -9,10 +9,11 @@ import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 // The append boundary must connect an authorized App commit to the wake
 // authority; classifier and SQL tests cannot catch a missing orchestration call.
 test("committed Connector messages wake their recipients, without interpreting provider commands", async () => {
-  const wakes = [], deliveries = [];
+  const wakes = [], deliveries = [], aboutSchedules = [];
   let rejected = false;
   const append = await loadCommonJsSourceModule(new URL("../src/product-message-append.ts", import.meta.url), name => ({
     "@xmatrix/protocol": protocol,
+    "./channel-about-schedule": { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } },
     "./connector-message-delivery": connectorDelivery,
     "./message-sender-presentation": { productMessageSenderPresentation: snapshot => snapshot },
     "./registration-launch-dispatch": { wakeRestingInstances: async (_env, input) => { wakes.push(input); } },
@@ -41,6 +42,7 @@ test("committed Connector messages wake their recipients, without interpreting p
   assert.equal((await append.dispatchProductMessageAppend({}, "channel", command)).status, 403);
   assert.equal(wakes.length, 2, "a rejected append cannot wake an Instance");
   assert.equal(deliveries.length, 4);
+  assert.equal(aboutSchedules.length, 4, "each committed non-system-notice product append schedules Channel About");
 });
 
 function loadPostCommitModule(overrides) {
