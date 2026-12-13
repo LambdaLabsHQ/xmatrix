@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAuthorityDatabase } from "@xmatrix/db";
 import * as db from "@xmatrix/db";
 import { appStoreConnectEventCard } from "@xmatrix/protocol";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
@@ -8,7 +7,7 @@ import { scheduledTaskFailed } from "../src/scheduled-task-failure.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 import { ProviderRequestError } from "../src/connectors/http.ts";
 import * as failure from "../src/connectors/apple-commerce-watch-failure.ts";
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 
 const loadCommerce = await compileCommonJsSourceModule(new URL("../src/connectors/app-store-connect-commerce.ts", import.meta.url));
@@ -71,7 +70,7 @@ test("a provider rejection keeps its phase and records the retry without Apple's
 });
 
 test("a database rejection and a failed finish stay separate and keep the attempt evidence (HUB-C0)", async t => {
-  const database = createAuthorityDatabase({ connectionString: "postgres://private-host", shardId: "shard-0",
+  const database = createDiagnosticDatabase({ connectionString: "postgres://private-host", shardId: "shard-0",
     poolFactory: () => ({ async connect() { return { async query() { throw new Error("Query read timeout"); }, release() {} }; },
       async end() {} }) });
   let stageError;

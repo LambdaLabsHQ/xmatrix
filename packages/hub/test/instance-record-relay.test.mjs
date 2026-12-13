@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
-import { createAuthorityDatabase } from "@xmatrix/db";
 
 import {
   channelAgentPresenceDeliveryBody,
@@ -12,7 +11,7 @@ import {
   AgentInstanceRuntimeTransport,
   REPROJECT_MACHINE_CONCURRENCY,
 } from "../src/runtime-transport/agent-instance-port.ts";
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 import { agentInstanceAttachment, AttachedSocket, FakeSocket, productionAgentInstanceTransport } from "./support/runtime-transport.mjs";
 
 const channelId = "channel-1";
@@ -154,7 +153,7 @@ test("reprojectMachine bounds cross-socket concurrency, coalesces queued flaps, 
     new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"),
     { code: "53300" },
   );
-  const failingDb = createAuthorityDatabase({
+  const failingDb = createDiagnosticDatabase({
     connectionString: "postgres://reproject-fixture",
     shardId: "shard-0",
     clientFactory: () => ({ connect: async () => {}, end: async () => {}, query: async () => { throw slotError; } }),

@@ -153,7 +153,7 @@ export function buildPageCursorElement(
  *   pill with white text showing only `name` (zero pale outline pills, zero inline avatars).
  * - Clicking any cursor flag opens `CursorInstancePopover` (avatar, live steps, model/machine, Trace/Stop).
  */
-export function PageCollaborativeCursor({
+export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
   actorKey,
   blockId,
   textOffset,
@@ -187,19 +187,31 @@ export function PageCollaborativeCursor({
   useLayoutEffect(() => {
     if (!portalHost) return;
     // The registry installs the editing boundary and marker attributes on
-    // the detached widget. Reapplying contenteditable to a live widget can
-    // synchronously recalculate style even when its value is unchanged.
-    portalHost.className = rootClassName;
-    portalHost.dataset.cursorState = cursorState;
-    portalHost.dataset.workingCursorActorKind = actorKind;
-    if (resolvedActorKey) portalHost.dataset.cursorActorKey = resolvedActorKey;
-    else delete portalHost.dataset.cursorActorKey;
-    if (typing) portalHost.dataset.workingCursorTyping = "true";
-    else delete portalHost.dataset.workingCursorTyping;
-    if (resolvedRole) portalHost.setAttribute("role", resolvedRole);
-    else portalHost.removeAttribute("role");
-    if (resolvedAriaLabel) portalHost.setAttribute("aria-label", resolvedAriaLabel);
-    else portalHost.removeAttribute("aria-label");
+    // the detached widget. Reapplying unchanged attributes or className to a
+    // live widget can invalidate style without changing the rendered DOM.
+    if (portalHost.className !== rootClassName) portalHost.className = rootClassName;
+    if (portalHost.dataset.cursorState !== cursorState) portalHost.dataset.cursorState = cursorState;
+    if (portalHost.dataset.workingCursorActorKind !== actorKind) portalHost.dataset.workingCursorActorKind = actorKind;
+    if (resolvedActorKey) {
+      if (portalHost.dataset.cursorActorKey !== resolvedActorKey) portalHost.dataset.cursorActorKey = resolvedActorKey;
+    } else if (portalHost.dataset.cursorActorKey !== undefined) {
+      delete portalHost.dataset.cursorActorKey;
+    }
+    if (typing) {
+      if (portalHost.dataset.workingCursorTyping !== "true") portalHost.dataset.workingCursorTyping = "true";
+    } else if (portalHost.dataset.workingCursorTyping !== undefined) {
+      delete portalHost.dataset.workingCursorTyping;
+    }
+    if (resolvedRole) {
+      if (portalHost.getAttribute("role") !== resolvedRole) portalHost.setAttribute("role", resolvedRole);
+    } else if (portalHost.hasAttribute("role")) {
+      portalHost.removeAttribute("role");
+    }
+    if (resolvedAriaLabel) {
+      if (portalHost.getAttribute("aria-label") !== resolvedAriaLabel) portalHost.setAttribute("aria-label", resolvedAriaLabel);
+    } else if (portalHost.hasAttribute("aria-label")) {
+      portalHost.removeAttribute("aria-label");
+    }
   }, [actorKind, cursorState, portalHost, resolvedActorKey, resolvedAriaLabel, resolvedRole, rootClassName, typing]);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
@@ -301,4 +313,4 @@ export function PageCollaborativeCursor({
       {inner}
     </span>
   );
-}
+});

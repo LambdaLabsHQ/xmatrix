@@ -3306,6 +3306,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               <PageCollaborativeCursor
                 key={`agent:${placed.instanceId}`}
                 actorKey={`agent:${placed.instanceId}`}
+                blockId="__tail__"
                 color={placed.descriptor.color}
                 actorKind="agent"
                 label={placed.descriptor.label}

@@ -164,7 +164,7 @@ export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_act
   HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
   BLOCK_STREAM_V1_CAPABILITY] as const;
 
-/** How long a disconnected Agent's open block streams survive before Hub broadcasts `abandoned`. */
+/** How long the Hub retains a disconnected writer's resources. Expiry is silent for readers. */
 export const AGENT_DISCONNECT_STREAM_ABORT_GRACE_MS = 15_000;
 const MAX_TRACKED_BLOCK_STREAM_REVS = 512;
 
@@ -682,6 +682,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
 
   private machineReachable?: (session: Readonly<AgentInstanceRuntimeSession>) => boolean;
   private publishBlockState?: (frame: HumanChannelBlockStateMessage) => void;
+  private forgetBlockState?: (channelId: string, blockId: string) => void;
   /** Active open block streams per Instance (`instanceId -> Map<blockId, TrackedAgentBlockStream>`) for reconnect/eviction self-healing and cleanup. */
   private readonly activeBlockStreams = new Map<string, Map<string, TrackedAgentBlockStream>>();
   /** Highest published `liveRev` per `blockId` so a reopened DO strictly dominates prior viewer state. */
@@ -693,8 +694,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     this.machineReachable = reachable;
   }
 
-  observeBlockStatePublisher(publish: (frame: HumanChannelBlockStateMessage) => void): void {
+  observeBlockStatePublisher(
+    publish: (frame: HumanChannelBlockStateMessage) => void,
+    forget: (channelId: string, blockId: string) => void,
+  ): void {
     this.publishBlockState = publish;
+    this.forgetBlockState = forget;
   }
 
   async reproject(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
@@ -1582,7 +1587,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     const graceMs = this.dependencies.disconnectStreamAbortGraceMs ?? AGENT_DISCONNECT_STREAM_ABORT_GRACE_MS;
     if (graceMs <= 0) {
       this.cancelPendingDisconnectStreamAbort(instanceId);
-      await this.abortActiveBlockStreamsForInstance(instanceId);
+      await this.releaseActiveBlockStreams(instanceId, "disconnect");
       return;
     }
     this.cancelPendingDisconnectStreamAbort(instanceId);
@@ -1600,7 +1605,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         return;
       }
       this.pendingDisconnectStreamAborts.delete(instanceId);
-      void this.abortActiveBlockStreamsForInstance(instanceId).finally(resolveDone);
+      void this.releaseActiveBlockStreams(instanceId, "disconnect").finally(resolveDone);
     }, graceMs);
     if (typeof (entry.timer as { unref?: () => void }).unref === "function") {
       (entry.timer as { unref: () => void }).unref();
@@ -1628,13 +1633,16 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
   }
 
-  private async abortActiveBlockStreamsForInstance(instanceId: string): Promise<void> {
+  private async releaseActiveBlockStreams(instanceId: string, reason: "disconnect" | "unregister"): Promise<void> {
     this.cancelPendingDisconnectStreamAbort(instanceId);
     const streams = this.activeBlockStreams.get(instanceId);
     if (!streams || !this.dependencies.blockStream) return;
     this.activeBlockStreams.delete(instanceId);
     await Promise.all(
       [...streams.values()].map(async (tracked) => {
+        // Drop the old replay before yielding so a concurrent reopen keeps its new snapshot.
+        // The DO releases the writer in both cases. Only an explicit stop retracts content.
+        if (reason === "disconnect") this.forgetBlockState?.(tracked.channelId, tracked.blockId);
         const res = await this.dependencies.blockStream!.abort({
           channelId: tracked.channelId,
           blockId: tracked.blockId,
@@ -1642,7 +1650,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         }).catch(() => undefined);
         if (res?.stateFrame) {
           this.recordBlockStreamLiveRev(tracked.blockId, res.stateFrame.liveRev);
-          this.publishBlockState?.(res.stateFrame);
+          if (reason === "unregister") this.publishBlockState?.(res.stateFrame);
         }
       }),
     );
@@ -1818,7 +1826,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       && tracked
       && tracked.channelId === parsed.channelId
       && tracked.mirrorComplete
-      && parsed.seq > tracked.lastSeq
+      && parsed.seq === tracked.lastSeq + 1
     ) {
       const nextText = `${tracked.streamedText}${parsed.append}`;
       if (utf8ByteLength(nextText) <= BLOCK_STREAM_BODY_MAX_BYTES) {
@@ -1833,6 +1841,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           authorLabel: tracked.authorLabel,
           mode: tracked.mode,
           initialText: nextText,
+          initialSeq: parsed.seq,
           ...(tracked.baseBody !== undefined ? { baseBody: tracked.baseBody } : {}),
           ...(tracked.placement ? { placement: tracked.placement } : {}),
           ...(tracked.from ? { from: tracked.from } : {}),
@@ -1976,7 +1985,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         }
       }
     }
-    this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    // A rejected replay has not ended the original stream. It still owns the
+    // writer slot and remains eligible for disconnect cleanup or a full retry.
+    if (res.code !== "block_stream_prefix_mismatch") {
+      this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    }
     if (res.ok) {
       this.activeStallNotices.delete(session.run.instanceId);
       this.lastBlockStreamLiveRev.delete(parsed.blockId);
@@ -2161,7 +2174,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // the live binding here: a kept one fails every peer's next live signal.
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.activeStallNotices.delete(session.run.instanceId);
-    await this.abortActiveBlockStreamsForInstance(session.run.instanceId);
+    await this.releaseActiveBlockStreams(session.run.instanceId, "unregister");
     await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     return { type: "unregistered", requestId };

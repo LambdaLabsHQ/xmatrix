@@ -90,17 +90,185 @@ interface CursorAnchor {
   readonly at: number;
 }
 
-interface CursorMotionTracker {
+interface ScrollRectSnapshot {
+  readonly left: number;
+  readonly top: number;
+  readonly scrollLeft: number;
+  readonly scrollTop: number;
+}
+
+interface PendingFlipEntry {
+  readonly token: number;
+  readonly actorKey: string;
+  readonly el: HTMLElement;
+  readonly scrollEl: HTMLElement | null;
+  readonly origin: CursorAnchor;
+  readonly now: number;
+  readonly blockId?: string;
+  readonly textOffset?: number;
+  readonly onMeasured: (current: CursorAnchor) => void;
+  readonly onStart: (anim: Animation) => void;
+}
+
+interface PendingDeferredMeasureEntry {
+  readonly token: number;
+  readonly actorKey: string;
+  readonly el: HTMLElement;
+  readonly scrollEl: HTMLElement | null;
+  readonly blockId?: string;
+  readonly textOffset?: number;
+  readonly onMeasured: (current: CursorAnchor) => void;
+}
+
+export interface CursorMotionTracker {
   read(actorKey: string): CursorAnchor | undefined;
   write(actorKey: string, anchor: CursorAnchor): void;
   getScrollContainer(): HTMLElement | null;
   setScrollContainer(el: HTMLElement | null): void;
+  nextToken(): number;
+  scheduleFlip(entry: PendingFlipEntry): void;
+  scheduleDeferredMeasure(entry: PendingDeferredMeasureEntry): void;
+  cancelPending(actorKey: string, token: number): void;
   clear(): void;
 }
 
-function createCursorMotionTracker(): CursorMotionTracker {
+function measureAnchorWithCachedScroll(
+  el: HTMLElement,
+  scrollEl: HTMLElement | null,
+  now: number,
+  scrollRects: Map<HTMLElement, ScrollRectSnapshot> | null,
+  blockId?: string,
+  textOffset?: number,
+): CursorAnchor | null {
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return null;
+  if (scrollEl) {
+    let host = scrollRects?.get(scrollEl);
+    if (!host) {
+      const hostRect = scrollEl.getBoundingClientRect();
+      host = {
+        left: hostRect.left,
+        top: hostRect.top,
+        scrollLeft: scrollEl.scrollLeft,
+        scrollTop: scrollEl.scrollTop,
+      };
+      scrollRects?.set(scrollEl, host);
+    }
+    return {
+      docX: rect.left - host.left + host.scrollLeft,
+      docY: rect.top - host.top + host.scrollTop,
+      scrollEl,
+      blockId,
+      textOffset,
+      at: now,
+    };
+  }
+  return {
+    docX: rect.left + window.scrollX,
+    docY: rect.top + window.scrollY,
+    scrollEl: null,
+    blockId,
+    textOffset,
+    at: now,
+  };
+}
+
+export function createCursorMotionTracker(): CursorMotionTracker {
   const anchors = new Map<string, CursorAnchor>();
+  const pendingFlips = new Map<string, PendingFlipEntry>();
+  const pendingDeferred = new Map<string, PendingDeferredMeasureEntry>();
   let scrollContainer: HTMLElement | null = null;
+  let tokenSeq = 0;
+  let flipScheduled = false;
+  let deferredRafId = 0;
+  let deferredTimerId: ReturnType<typeof setTimeout> | null = null;
+
+  const flushFlips = () => {
+    flipScheduled = false;
+    if (pendingFlips.size === 0) return;
+    const entries = Array.from(pendingFlips.values());
+    pendingFlips.clear();
+
+    // Phase 1 (Read-Only): batch every cursor and scroll-container rect read
+    // together with zero intervening DOM/animation writes, collapsing N cursor
+    // moves in one commit from N forced reflows down to at most one layout pass.
+    const scrollRects = new Map<HTMLElement, ScrollRectSnapshot>();
+    const toAnimate: Array<{ readonly entry: PendingFlipEntry; readonly plan: CursorGlidePlan }> = [];
+    for (const entry of entries) {
+      if (!entry.el.isConnected) continue;
+      const current = measureAnchorWithCachedScroll(
+        entry.el,
+        entry.scrollEl,
+        entry.now,
+        scrollRects,
+        entry.blockId,
+        entry.textOffset,
+      );
+      if (!current) continue;
+      anchors.set(entry.actorKey, current);
+      entry.onMeasured(current);
+      const plan = computeCursorGlide({
+        dx: entry.origin.docX - current.docX,
+        dy: entry.origin.docY - current.docY,
+        ageMs: entry.now - entry.origin.at,
+        reducedMotion: false,
+      });
+      if (plan) toAnimate.push({ entry, plan });
+    }
+
+    // Phase 2 (Write-Only): start WAAPI glides only after all reads complete.
+    for (const { entry, plan } of toAnimate) {
+      if (!entry.el.isConnected || typeof entry.el.animate !== "function") continue;
+      const fromFrame: Keyframe = {
+        transform: `translate3d(${plan.dx}px, ${plan.dy}px, 0)`,
+        ...(plan.fromOpacity < 1 ? { opacity: plan.fromOpacity } : {}),
+      };
+      const toFrame: Keyframe = {
+        transform: "translate3d(0, 0, 0)",
+        ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}),
+      };
+      const anim = entry.el.animate([fromFrame, toFrame], {
+        duration: plan.durationMs,
+        easing: plan.easing,
+        fill: "none",
+      });
+      entry.onStart(anim);
+    }
+  };
+
+  const flushDeferred = () => {
+    deferredRafId = 0;
+    deferredTimerId = null;
+    if (pendingDeferred.size === 0) return;
+    const entries = Array.from(pendingDeferred.values());
+    pendingDeferred.clear();
+    const now = Date.now();
+    const scrollRects = new Map<HTMLElement, ScrollRectSnapshot>();
+    for (const entry of entries) {
+      if (!entry.el.isConnected) continue;
+      const measured = measureAnchorWithCachedScroll(
+        entry.el,
+        entry.scrollEl,
+        now,
+        scrollRects,
+        entry.blockId,
+        entry.textOffset,
+      );
+      if (!measured) continue;
+      anchors.set(entry.actorKey, measured);
+      entry.onMeasured(measured);
+    }
+  };
+
+  const ensureDeferredFlush = () => {
+    if (deferredRafId !== 0 || deferredTimerId !== null) return;
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") return;
+    deferredRafId = window.requestAnimationFrame(() => {
+      deferredRafId = 0;
+      deferredTimerId = setTimeout(flushDeferred, 0);
+    });
+  };
+
   return {
     read(actorKey: string) {
       return anchors.get(actorKey);
@@ -114,8 +282,38 @@ function createCursorMotionTracker(): CursorMotionTracker {
     setScrollContainer(el: HTMLElement | null) {
       scrollContainer = el;
     },
+    nextToken() {
+      tokenSeq += 1;
+      return tokenSeq;
+    },
+    scheduleFlip(entry: PendingFlipEntry) {
+      pendingDeferred.delete(entry.actorKey);
+      pendingFlips.set(entry.actorKey, entry);
+      if (flipScheduled) return;
+      flipScheduled = true;
+      if (typeof queueMicrotask === "function") queueMicrotask(flushFlips);
+      else flushFlips();
+    },
+    scheduleDeferredMeasure(entry: PendingDeferredMeasureEntry) {
+      pendingDeferred.set(entry.actorKey, entry);
+      ensureDeferredFlush();
+    },
+    cancelPending(actorKey: string, token: number) {
+      if (pendingFlips.get(actorKey)?.token === token) pendingFlips.delete(actorKey);
+      if (pendingDeferred.get(actorKey)?.token === token) pendingDeferred.delete(actorKey);
+    },
     clear() {
       anchors.clear();
+      pendingFlips.clear();
+      pendingDeferred.clear();
+      if (deferredRafId !== 0 && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(deferredRafId);
+        deferredRafId = 0;
+      }
+      if (deferredTimerId !== null) {
+        clearTimeout(deferredTimerId);
+        deferredTimerId = null;
+      }
     },
   };
 }
@@ -170,27 +368,7 @@ function measureCursorAnchor(
   blockId?: string,
   textOffset?: number,
 ): CursorAnchor | null {
-  const rect = el.getBoundingClientRect();
-  if (rect.width === 0 && rect.height === 0) return null;
-  if (scrollEl) {
-    const hostRect = scrollEl.getBoundingClientRect();
-    return {
-      docX: rect.left - hostRect.left + scrollEl.scrollLeft,
-      docY: rect.top - hostRect.top + scrollEl.scrollTop,
-      scrollEl,
-      blockId,
-      textOffset,
-      at: now,
-    };
-  }
-  return {
-    docX: rect.left + window.scrollX,
-    docY: rect.top + window.scrollY,
-    scrollEl: null,
-    blockId,
-    textOffset,
-    at: now,
-  };
+  return measureAnchorWithCachedScroll(el, scrollEl, now, null, blockId, textOffset);
 }
 
 function prefersReducedMotion(): boolean {
@@ -261,57 +439,42 @@ export function useCursorGlide(
       && !prefersReducedMotion(),
     );
 
-    let cancelDeferredMeasure: (() => void) | null = null;
+    const pendingToken = tracker.nextToken();
     if (!needsImmediateFlip) {
       // No FLIP glide is needed before paint (initial mount, channel switch,
-      // same-block update, stale origin > 2s, or reduced-motion). Defer the
-      // baseline anchor read past paint so Blink's natural layout pass handles
-      // it with zero forced synchronous RecalcStyle/Layout.
-      let timerId: ReturnType<typeof setTimeout> | null = null;
-      const rafId = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
-        ? window.requestAnimationFrame(() => {
-            timerId = setTimeout(() => {
-              timerId = null;
-              if (!el.isConnected) return;
-              const measured = measureCursorAnchor(el, scrollEl, Date.now(), blockId, textOffset);
-              if (!measured) return;
-              lastAnchorRef.current = measured;
-              tracker.write(actorKey, measured);
-            }, 0);
-          })
-        : 0;
-      cancelDeferredMeasure = () => {
-        if (rafId) window.cancelAnimationFrame(rafId);
-        if (timerId !== null) clearTimeout(timerId);
-      };
+      // same-block update, stale origin > 2s, or reduced-motion). Coalesce the
+      // baseline anchor read into the tracker's shared post-paint batch so
+      // Blink's natural layout pass handles it with zero forced reflows.
+      tracker.scheduleDeferredMeasure({
+        token: pendingToken,
+        actorKey,
+        el,
+        scrollEl,
+        blockId,
+        textOffset,
+        onMeasured: (measured) => {
+          lastAnchorRef.current = measured;
+        },
+      });
     } else {
-      const current = measureCursorAnchor(el, scrollEl, now, blockId, textOffset);
-      if (current) {
-        lastAnchorRef.current = current;
-        tracker.write(actorKey, current);
-
-        const plan = computeCursorGlide({
-          dx: origin!.docX - current.docX,
-          dy: origin!.docY - current.docY,
-          ageMs: now - origin!.at,
-          reducedMotion: false,
-        });
-        if (plan) {
-          const fromFrame: Keyframe = {
-            transform: `translate3d(${plan.dx}px, ${plan.dy}px, 0)`,
-            ...(plan.fromOpacity < 1 ? { opacity: plan.fromOpacity } : {}),
-          };
-          const toFrame: Keyframe = {
-            transform: "translate3d(0, 0, 0)",
-            ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}),
-          };
-          const anim = el.animate([fromFrame, toFrame], {
-            duration: plan.durationMs,
-            easing: plan.easing,
-            fill: "none",
-          });
+      // Enqueue into the tracker's same-frame Read-Then-Write microtask batch:
+      // all cursors finish their useLayoutEffect DOM writes first, then one
+      // read-only pass measures every cursor + shared scrollEl once, then one
+      // write-only pass starts WAAPI glides — collapsing N forced reflows to 1.
+      tracker.scheduleFlip({
+        token: pendingToken,
+        actorKey,
+        el,
+        scrollEl,
+        origin: origin!,
+        now,
+        blockId,
+        textOffset,
+        onMeasured: (current) => {
+          lastAnchorRef.current = current;
+        },
+        onStart: (anim) => {
           activeAnimRef.current = anim;
-
           const scrollTarget: EventTarget = scrollEl ?? window;
           const handleScroll = () => {
             if (activeAnimRef.current === anim) {
@@ -319,11 +482,18 @@ export function useCursorGlide(
               activeAnimRef.current = null;
             }
             detachScrollListener();
-            const refreshed = measureCursorAnchor(el, scrollEl, Date.now(), blockId, textOffset);
-            if (refreshed) {
-              lastAnchorRef.current = refreshed;
-              tracker.write(actorKey, refreshed);
-            }
+            const refreshToken = tracker.nextToken();
+            tracker.scheduleDeferredMeasure({
+              token: refreshToken,
+              actorKey,
+              el,
+              scrollEl,
+              blockId,
+              textOffset,
+              onMeasured: (refreshed) => {
+                lastAnchorRef.current = refreshed;
+              },
+            });
           };
           scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
           scrollCleanupRef.current = () => {
@@ -331,17 +501,18 @@ export function useCursorGlide(
           };
 
           const finishCleanup = () => {
-            if (activeAnimRef.current === anim) activeAnimRef.current = null;
+            if (activeAnimRef.current !== anim) return;
+            activeAnimRef.current = null;
             detachScrollListener();
           };
           anim.addEventListener("finish", finishCleanup, { once: true });
           anim.addEventListener("cancel", finishCleanup, { once: true });
-        }
-      }
+        },
+      });
     }
 
     return () => {
-      cancelDeferredMeasure?.();
+      tracker.cancelPending(actorKey, pendingToken);
       detachScrollListener();
       const committed = lastAnchorRef.current;
       if (committed && tracker.read(actorKey) === committed) {
