@@ -592,7 +592,24 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   assert.match(postedMessages.at(-1).body, /^> First quoted sentence here\n\n— \[Article\]\(/u);
   assert.match(postedMessages.at(-1).body, /关标签前确认的中文/u);
 
-  // 9) Opening a brand-new tab and selecting text there still offers the "Ask in" picker.
+  // 9) Clicking the inline card's title bar must keep focus inside the live tail editor (never trapping
+  // keystrokes or Backspace inside the outer `#ask-input` early catcher), and opening a brand-new tab
+  // with the "Ask in" picker must route typing after clicking the picker heading straight to the visible composer.
+  const headerTestTab = await openBoundTab();
+  await headerTestTab.locator("#p1").click({ clickCount: 3 });
+  const htOuter = headerTestTab.frameLocator('iframe[title="Ask xMatrix"]');
+  const htApp = htOuter.frameLocator('iframe[title="xMatrix conversation"]');
+  const htEditor = htApp.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+  await expect(htEditor).toBeFocused({ timeout: 10_000 });
+  await htOuter.getByText("Current page Flow", { exact: true }).click();
+  await headerTestTab.keyboard.type("abcd");
+  await headerTestTab.keyboard.press("Backspace");
+  await headerTestTab.keyboard.press("Backspace");
+  await expect(htEditor).toBeFocused();
+  await expect(htEditor).toHaveText("ab");
+  assert.equal(await htOuter.locator("#ask-input").inputValue(), "");
+  await headerTestTab.close();
+
   const freshPage = await context.newPage();
   await freshPage.goto(hubUrl);
   await injectSelection(worker);
@@ -602,4 +619,13 @@ test("selecting on a bound-Flow page opens the inline live document with zero-le
   await expect(picker).toBeVisible();
   await expect(picker.getByRole("option", { name: /Current page Flow/ })).toBeVisible();
   await expect(picker.getByRole("option", { name: /New conversation/ })).toHaveAttribute("aria-selected", "true");
+  // Immediate typing after selection on a brand-new tab (without clicking the input) AND typing after
+  // clicking the non-interactive "Ask in" heading must both land in the visible composer, never `#ask-input`.
+  await expect(freshFrame.getByLabel("Ask about this")).toBeFocused();
+  await freshPage.keyboard.type("Visible ");
+  await picker.getByText("Ask in", { exact: true }).click();
+  await freshPage.keyboard.type("question?");
+  await freshPage.keyboard.press("Backspace");
+  await expect(freshFrame.getByLabel("Ask about this")).toHaveText("Visible question");
+  assert.equal(await freshFrame.locator("#ask-input").inputValue(), "");
 });
