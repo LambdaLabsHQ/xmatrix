@@ -77,3 +77,20 @@ test("macOS CLI release and cache warm use one Apple Silicon job for both archit
     );
   }
 });
+
+// Windows PowerShell 5.1 strips unescaped double quotes inside single-quoted
+// arguments passed to native binaries such as node.exe, breaking `node -e '...'`.
+test("Windows PowerShell steps in cli-build.yml do not pass quoted JS to node -e", () => {
+  const steps = readYaml(".github/workflows/cli-build.yml").jobs.build.steps;
+  const bad = steps.filter(
+    (step) =>
+      step.shell === "powershell" &&
+      typeof step.run === "string" &&
+      /\bnode\s+-e\s+'[^']*"/u.test(step.run),
+  );
+  assert.deepEqual(
+    bad.map((step) => step.name ?? step.id ?? "<unnamed>"),
+    [],
+    "PowerShell 5.1 strips double quotes in single-quoted arguments to native node.exe",
+  );
+});

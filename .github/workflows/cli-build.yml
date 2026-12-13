@@ -501,10 +501,7 @@ jobs:
             rm -rf "$dir"
             mkdir -p "$dir"
             cp "$asset" "$dir/$asset"
-            node -e 'const fs = require("node:fs"), zlib = require("node:zlib");
-            const [src, dst] = process.argv.slice(1);
-            fs.writeFileSync(dst, zlib.gzipSync(fs.readFileSync(src), { level: 9 }));' \
-              "$dir/$asset" "$dir/$asset.gz"
+            node scripts/r2-release-store.mjs gzip-file --input "$dir/$asset" --output "$dir/$asset.gz"
           }
           stage_dir="$RUNNER_TEMP/xmatrix-cli-${{ matrix.part }}-release"
           stage_part "${{ matrix.asset }}" "$stage_dir"
@@ -525,7 +522,7 @@ jobs:
           New-Item -ItemType Directory -Path $stageDir | Out-Null
           $stagedAsset = Join-Path $stageDir '${{ matrix.asset }}'
           Copy-Item -LiteralPath '${{ matrix.asset }}' -Destination $stagedAsset
-          node -e 'const fs = require("node:fs"), zlib = require("node:zlib"); const [src, dst] = process.argv.slice(1); fs.writeFileSync(dst, zlib.gzipSync(fs.readFileSync(src), { level: 9 }));' "$stagedAsset" "$stagedAsset.gz"
+          node scripts/r2-release-store.mjs gzip-file --input $stagedAsset --output "$stagedAsset.gz"
           if ($LASTEXITCODE -ne 0) { throw 'gzip pre-compression failed' }
           "CLI_RELEASE_PART_DIR=$stageDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
