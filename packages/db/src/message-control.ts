@@ -2317,7 +2317,9 @@ export class PostgresMessageRepository {
               AND m.deleted_at IS NULL LIMIT 1`,
           values: [spaceId, channelId, replyToMessageId], maxRows: 1,
         });
-        if (!replied[0] || (replied[0].author_kind !== "user" && replied[0].author_kind !== "agent")) {
+        const repliedAuthorKind = replied[0]?.author_kind;
+        if (!replied[0] || (repliedAuthorKind !== "user" && repliedAuthorKind !== "agent" &&
+            repliedAuthorKind !== "app" && repliedAuthorKind !== "system")) {
           throw new MessageAuthorityError("invalid_reply_target", 400, "Reply target is unavailable");
         }
         // A reply to a link lands back in the Channel the link came from.
@@ -2329,9 +2331,11 @@ export class PostgresMessageRepository {
             ...(replied[0].origin_instance_id
               ? { requesterInstanceId: replied[0].origin_instance_id } : {}) };
         }
-        const replySubjectId = `${replied[0].author_kind}:${replied[0].author_id}`;
-        if (replySubjectId !== `${senderKind}:${senderId}` && !targets.has(replySubjectId)) {
-          targets.set(replySubjectId, "reply");
+        if (repliedAuthorKind === "user" || repliedAuthorKind === "agent") {
+          const replySubjectId = `${repliedAuthorKind}:${replied[0].author_id}`;
+          if (replySubjectId !== `${senderKind}:${senderId}` && !targets.has(replySubjectId)) {
+            targets.set(replySubjectId, "reply");
+          }
         }
       }
       const waitsOn = new Set((input.waitsOnUserIds ?? []).map((userId) =>

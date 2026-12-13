@@ -78,3 +78,10 @@ test("xmatrix-proxy propagates caller abort signal into auth refresh, Hub fetch,
   assert.match(proxySource, /response\.body\?\.cancel\(\)/);
   assert.match(nativeSessionSource, /postRefreshToken\(HUB_ROUTES\.refresh, refreshToken, signal\)/);
 });
+
+test("xmatrix-proxy passes null body for null-body HTTP statuses (204/205/304)", () => {
+  const proxySource = readFileSync(join(__dirname, "xmatrix-proxy.ts"), "utf8");
+  assert.match(proxySource, /response\.status === 204 \|\| response\.status === 205 \|\| response\.status === 304/);
+  assert.match(proxySource, /const body = isNullBodyStatus\s*\?\s*null/m);
+  assert.match(proxySource, /if \(isNullBodyStatus\) continue;/);
+});

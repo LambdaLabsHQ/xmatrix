@@ -143,7 +143,9 @@ async fn run_bounded(
         }
         Err(error) => return Err(error.to_string()),
     };
-    let mut child = harness_command(&program, &recipe.args)
+    let mut command = harness_command(&program, &recipe.args);
+    command.env("CI", "1").env("NONINTERACTIVE", "1");
+    let mut child = command
         .spawn()
         .map_err(|error| format!("could not start {}: {error}", recipe.command))?;
     let mut tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
@@ -647,6 +649,76 @@ pub(crate) async fn probed_item(preset: &AgentPreset) -> Option<serde_json::Valu
     serde_json::to_value(probe(preset, &HarnessPolicy::load()).await).ok()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HomebrewPackage {
+    Formula(String),
+    Cask(String),
+}
+
+fn is_valid_homebrew_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.starts_with('-')
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b'+'))
+}
+
+/// Detect whether a resolved launcher belongs to a Homebrew Cellar formula or
+/// Caskroom cask so automatic updates run `brew upgrade` instead of colliding
+/// with Homebrew-managed symlinks in `/opt/homebrew/bin` (`npm error EEXIST`).
+fn detect_homebrew_package_from_path(path: &std::path::Path) -> Option<HomebrewPackage> {
+    let components: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => part.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    for index in 0..components.len().saturating_sub(1) {
+        let dir = components[index].as_str();
+        let pkg = components[index + 1].as_str();
+        if !is_valid_homebrew_token(pkg) {
+            continue;
+        }
+        let has_brew_prefix = index >= 1
+            && matches!(
+                components[index - 1].as_str(),
+                "homebrew" | "local" | ".linuxbrew" | "Homebrew"
+            );
+        if !has_brew_prefix {
+            continue;
+        }
+        if dir == "Cellar" {
+            return Some(HomebrewPackage::Formula(pkg.to_string()));
+        }
+        if dir == "Caskroom" {
+            return Some(HomebrewPackage::Cask(pkg.to_string()));
+        }
+    }
+    None
+}
+
+fn detect_homebrew_package(launcher: &std::path::Path) -> Option<HomebrewPackage> {
+    if let Some(found) = detect_homebrew_package_from_path(launcher) {
+        return Some(found);
+    }
+    let canonical = std::fs::canonicalize(launcher).ok()?;
+    detect_homebrew_package_from_path(&canonical)
+}
+
+fn homebrew_upgrade_recipe(package: &HomebrewPackage) -> HarnessCommand {
+    match package {
+        HomebrewPackage::Formula(formula) => HarnessCommand {
+            command: "brew".into(),
+            args: vec!["upgrade".into(), formula.clone()],
+        },
+        HomebrewPackage::Cask(cask) => HarnessCommand {
+            command: "brew".into(),
+            args: vec!["upgrade".into(), "--cask".into(), cask.clone()],
+        },
+    }
+}
+
 /// Cursor's `cursor-agent update` exits 1 when the machine is not signed in
 /// (`[unauthenticated] Error`) or on older builds whose self-updater endpoint
 /// fails silently. Falling back to Cursor's official installer recipe upgrades
@@ -667,6 +739,13 @@ async fn run_update_with_fallback(
     management: &HarnessManagement,
     recipe: &HarnessCommand,
 ) -> HarnessActionResult {
+    if let Some(package) = resolve_launcher(preset).as_deref().and_then(detect_homebrew_package)
+        && resolve_recipe_program(&preset.id, "brew").is_some()
+    {
+        let brew_recipe = homebrew_upgrade_recipe(&package);
+        let outcome = run_recipe(&preset.id, HarnessAction::Update, &brew_recipe, ACTION_TIMEOUT).await;
+        return verify_launcher(preset, &brew_recipe, outcome).await;
+    }
     let outcome = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
     let install_recipe = management.install.current();
     if should_fallback_update_to_install(&preset.id, &outcome, install_recipe.is_some())
@@ -1403,5 +1482,82 @@ mod tests {
         );
         ok.exit_code = Some(0);
         assert!(!should_fallback_update_to_install("cursor", &ok, true));
+    }
+
+    #[test]
+    fn homebrew_launcher_detection_identifies_cellar_formulas_and_caskroom_casks() {
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/opt/homebrew/Cellar/gemini-cli/0.68.0/libexec/bin/gemini"
+            )),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/opt/homebrew/Caskroom/copilot-cli/1.2.3/copilot"
+            )),
+            Some(HomebrewPackage::Cask("copilot-cli".into()))
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/usr/local/Cellar/opencode/1.19.0/bin/opencode"
+            )),
+            Some(HomebrewPackage::Formula("opencode".into()))
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/home/linuxbrew/.linuxbrew/Cellar/gemini-cli/0.70.0/bin/gemini"
+            )),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
+        // Non-Homebrew paths and flag-like/unsafe package names must never match.
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new("/usr/local/bin/gemini")),
+            None
+        );
+        assert_eq!(
+            detect_homebrew_package_from_path(std::path::Path::new(
+                "/opt/homebrew/Cellar/--bad/1.0.0/bin/gemini"
+            )),
+            None
+        );
+        assert_eq!(
+            homebrew_upgrade_recipe(&HomebrewPackage::Formula("gemini-cli".into())),
+            HarnessCommand {
+                command: "brew".into(),
+                args: vec!["upgrade".into(), "gemini-cli".into()],
+            }
+        );
+        assert_eq!(
+            homebrew_upgrade_recipe(&HomebrewPackage::Cask("copilot-cli".into())),
+            HarnessCommand {
+                command: "brew".into(),
+                args: vec!["upgrade".into(), "--cask".into(), "copilot-cli".into()],
+            }
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn homebrew_launcher_detection_follows_bin_symlinks_into_cellar() {
+        let root = std::env::temp_dir().join(format!("xmatrix-brew-detect-{}", uuid::Uuid::new_v4()));
+        let bin_dir = root.join("homebrew").join("bin");
+        let target_dir = root
+            .join("homebrew")
+            .join("Cellar")
+            .join("gemini-cli")
+            .join("0.68.0")
+            .join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target = target_dir.join("gemini");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        let symlink = bin_dir.join("gemini");
+        std::os::unix::fs::symlink(&target, &symlink).unwrap();
+        assert_eq!(
+            detect_homebrew_package(&symlink),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
