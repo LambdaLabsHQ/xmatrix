@@ -75,6 +75,19 @@ export async function answerStartupFailure(env: Env, context: Record<string, unk
 }
 
 /**
+ * Whether a `machine_execution_report` payload carries a finite `finishedAtMillis`
+ * timestamp (nested under `payload.report` on the live wire format, with top-level
+ * fallback for legacy/synthetic payloads).
+ */
+export function executionReportFinishedTurn(payload: Record<string, unknown>): boolean {
+  const report = payload.report && typeof payload.report === "object" && !Array.isArray(payload.report)
+    ? payload.report as Record<string, unknown>
+    : undefined;
+  const finishedAtMillis = report?.finishedAtMillis ?? payload.finishedAtMillis;
+  return typeof finishedAtMillis === "number" && Number.isFinite(finishedAtMillis);
+}
+
+/**
  * Records one Run lifecycle event its daemon reported — a spawn, stop, reply
  * recovery or cleanup result — on the Run's Space shard. A recoverable spawn
  * failure re-queues its Launch and wakes the Channel coordinator to offer it
@@ -84,7 +97,7 @@ export async function answerStartupFailure(env: Env, context: Record<string, unk
 export async function machineRunLifecycleReport(
   env: Env,
   input: Record<string, unknown>,
-  dependencies: { database?: AuthorityDatabase } & StartupFailureDependencies = {},
+  dependencies: { database?: AuthorityDatabase; scheduleAbout?: typeof scheduleChannelAbout } & StartupFailureDependencies = {},
 ): Promise<Record<string, unknown>> {
   const database = dependencies.database ?? createPostgresAuthorityDatabase(env, {
     applicationName: "xmatrix-hub-runtime", ...POSTGRES_AUTHORITY_TIMEOUTS });
@@ -118,9 +131,9 @@ export async function machineRunLifecycleReport(
     value.reused !== true &&
     input.eventType === "machine_execution_report" &&
     value.status === "recorded" &&
-    payload.finishedAtMillis !== undefined
+    executionReportFinishedTurn(payload)
   ) {
-    await scheduleChannelAbout(env, { channelId, event: { kind: "final_turn" } }).catch(() => undefined);
+    await (dependencies.scheduleAbout ?? scheduleChannelAbout)(env, { channelId, event: { kind: "final_turn" } }).catch(() => undefined);
   }
   // A turn that ended without answering the Norn request it took, or a Run that stopped/exited
   // while holding an open Norn request: wake the Channel's Norn coordinator immediately.
