@@ -2031,6 +2031,8 @@ function ChannelCatalogPageSentinel({
   onVisible: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const onVisibleRef = useRef(onVisible);
+  onVisibleRef.current = onVisible;
   // A page-1 refresh also sets loading. A channel-shaped skeleton here reads
   // as a new conversation flickering in. Wait, then a single quiet line.
   const showSkeleton = useEmptySurfaceSkeleton(loading);
@@ -2038,11 +2040,11 @@ function ChannelCatalogPageSentinel({
     const element = ref.current;
     if (!element || loading || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) onVisible();
+      if (entries.some((entry) => entry.isIntersecting)) onVisibleRef.current();
     }, { rootMargin: "160px" });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [loading, onVisible]);
+  }, [loading]);
   return (
     <div ref={ref}>
       {showSkeleton ? (
