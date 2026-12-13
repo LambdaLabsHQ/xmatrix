@@ -1,5 +1,7 @@
 import {
   mergeChannelFreshInkReadState,
+  sameChannelFreshInkReadState,
+  sameValue,
   type ChannelFreshInkReadState,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
@@ -26,6 +28,14 @@ export function withChannelReadState<C extends ChannelSnapshot>(
     channel.freshInkReadState,
     update.freshInkReadState,
   );
+  const nextReadSequence = update.readSequence !== undefined ? update.readSequence : channel.readSequence;
+  if (
+    sameValue(channel.attention, update.attention)
+    && nextReadSequence === channel.readSequence
+    && sameChannelFreshInkReadState(channel.freshInkReadState, freshInkReadState)
+  ) {
+    return channel;
+  }
   return {
     ...channel,
     attention: update.attention,

@@ -3,7 +3,7 @@ import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, decodeChannelSnapshot, isAppSelectionView, parseNaturalInstanceId, presenceInstanceId, type ChannelAttachment, type ProblemLocale, type SerializedChannel } from "@xmatrix/protocol";
+import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, crossChannelReplyRelay, decodeChannelSnapshot, isAppSelectionView, parseNaturalInstanceId, presenceInstanceId, type ChannelAttachment, type ProblemLocale, type SerializedChannel } from "@xmatrix/protocol";
 import { formatHandoffError, stripInstanceOrdinalSuffix, type HandoffActionResult } from "./handoff-candidates";
 import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
@@ -513,6 +513,43 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !senderDirectory.knows(selectedChannelId, id)).join("\n"), [agentSenderIds, selectedChannelId, senderDirectory]),
     s.realtimeChannels);
   const previousTimelineRef = useRef<readonly TimelineItem[]>([]);
+  const timelineReferencedChannelsRef = useRef<ChannelSnapshot[]>([]);
+  // `buildTimeline` only consults other Channels for child threads of the open
+  // Flow and cross-Channel link/reply origins named in its loaded messages.
+  // Scoping that slice with reference preservation keeps 500ms background
+  // catalog promotes across 1,000 Flows from rebuilding the open timeline.
+  const timelineLinkOriginIds = useMemo(() => {
+    let ids: Set<string> | null = null;
+    const openId = s.selectedChannel?.id;
+    for (const message of s.renderableHistory) {
+      if (message.from.kind === "agent" && message.from.originChannelId && message.from.originChannelId !== openId) {
+        (ids ??= new Set()).add(message.from.originChannelId);
+      }
+      const relayed = crossChannelReplyRelay(message.metadata);
+      if (relayed && relayed.sourceChannelId !== openId) {
+        (ids ??= new Set()).add(relayed.sourceChannelId);
+      }
+    }
+    return ids;
+  }, [s.renderableHistory, s.selectedChannel?.id]);
+  const timelineReferencedChannels = useMemo(() => {
+    const openId = s.selectedChannel?.id;
+    const next: ChannelSnapshot[] = [];
+    for (const candidate of s.channels) {
+      if (
+        (openId && candidate.metadata?.kind === "thread" && metadataString(candidate.metadata, "threadRootChannelId") === openId)
+        || Boolean(timelineLinkOriginIds?.has(candidate.id))
+      ) {
+        next.push(candidate);
+      }
+    }
+    const prev = timelineReferencedChannelsRef.current;
+    if (prev.length === next.length && prev.every((item, index) => item === next[index])) {
+      return prev;
+    }
+    timelineReferencedChannelsRef.current = next;
+    return next;
+  }, [s.channels, s.selectedChannel?.id, timelineLinkOriginIds]);
   // Unpersisted `block_stream_v1` rows change only when a block opens, commits, or aborts,
   // never on body deltas, so each streaming frame redraws only its own row.
   const blockStreamNew = useBlockStreamNewBlocks(s.channelLive.blockStream);
@@ -538,7 +575,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         buildTimeline(
           provisional.length ? [...s.renderableHistory, ...provisional] : s.renderableHistory,
           timelineChannel,
-          s.channels,
+          timelineReferencedChannels,
           s.user,
           timelineReadCounts,
           renderableHistoryCache,
@@ -557,7 +594,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       blockStreamNew, s.historyRenderAuthorized,
       s.currentSpace?.members,
       timelineReadCounts,
-      s.channels,
+      timelineReferencedChannels,
       renderableHistoryCache,
       renderableOutgoingMessages,
       senderDirectory,

@@ -553,6 +553,8 @@ export function appendOutgoingTimelineItems(
   return next;
 }
 
+const EMPTY_TIMELINE_CHANNELS: ChannelSnapshot[] = [];
+
 export function buildTimeline(
   history: ChannelMessage[],
   channel: LiveChannel | null,
@@ -564,7 +566,9 @@ export function buildTimeline(
   outboundPreviewByClientId?: Map<string, { sentAt: string; attachments: ChannelAttachment[] }>,
   spaceMembers: SerializedSpace["members"] = [],
 ): TimelineItem[] {
-  const channelsById = new Map(channels.map(channel => [channel.id, channel]));
+  const channelsById = channels.length > 0
+    ? new Map(channels.map(channel => [channel.id, channel]))
+    : EMPTY_TIMELINE_CHANNELS;
   const threadsByRoot = new Map<string, ChannelSnapshot>();
   for (const candidate of channels) {
     if (candidate.metadata?.kind !== "thread") continue;
@@ -739,7 +743,7 @@ export function buildTimeline(
               ...replyPreviewSequence(replyTarget.sequence),
             }
           : undefined;
-    const threadChannel = channel && message.messageId
+    const threadChannel = threadsByRoot.size > 0 && channel && message.messageId
       ? threadsByRoot.get(JSON.stringify([channel.id, message.messageId]))
       : undefined;
     const threadMessages = threadChannel ? historyCache?.get(threadChannel.id)?.messages : undefined;
