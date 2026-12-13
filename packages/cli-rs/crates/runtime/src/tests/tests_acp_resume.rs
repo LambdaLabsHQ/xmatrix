@@ -313,10 +313,9 @@ fn acp_resume_and_fallback_new_session_keep_trusted_rules() {
                 let turn = submit_acp_resume_new_work(&mut session).await;
                 let echoed: serde_json::Value =
                     serde_json::from_str(&turn.local_output).expect("echoed meta JSON");
-                assert_eq!(
-                    echoed["loadMeta"]["antigravity"]["systemPrompt"]["append"].as_str(),
-                    Some(rules.trim()),
-                    "{mode}: session/load must carry Antigravity trusted rules"
+                assert!(
+                    echoed["loadMeta"].is_null(),
+                    "{mode}: session/load must omit _meta so Antigravity does not stack duplicate systemPrompt.append rules"
                 );
                 if expect_new {
                     assert_eq!(
