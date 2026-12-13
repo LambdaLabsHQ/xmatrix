@@ -1210,6 +1210,44 @@ test("remote Human cursors never fall back to unrelated paragraphs on removed ta
   assert.equal(selectProjectedRowCursors(removedProjected, p2, { insideFold: false }).humanRecords, undefined);
   assert.equal(removedProjected.effectiveWorkingCursors.some((r) => r.actor.id === "user-alice"), false);
 
+  // Recalled middle paragraph filtered into `blockAliases` + `loadedMessageIds` must NOT fall back onto para-1.
+  const pRecalled = makeRow("para-recalled", {
+    body: "Recalled middle paragraph.",
+    recalledAt: "2026-12-13T16:50:00.000Z",
+  });
+  const filteredWithRecalled = filterTimelineForAttention({
+    timeline: [p1, pRecalled, p2],
+    hostedThreads: [],
+    hostedMessageIds: new Set(),
+    isFilteredOut: (m) => Boolean(m.recalledAt),
+  });
+  assert.equal(filteredWithRecalled.blockAliases.get("para-recalled"), "para-1");
+  const recalledProjected = projectChannelAttention({
+    foldedRows: filteredWithRecalled.visibleTimeline,
+    workingCursors: [
+      {
+        actor: { kind: "user", id: "user-alice", name: "Alice" },
+        blockId: "para-recalled",
+        verb: "editing",
+        charOffset: 8,
+        selectionStart: 0,
+        selectionEnd: 8,
+        since: 2_500,
+      },
+    ],
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages: true,
+    blockAliases: filteredWithRecalled.blockAliases,
+    loadedMessageIds: filteredWithRecalled.loadedMessageIds,
+  });
+  assert.equal(selectProjectedRowCursors(recalledProjected, p1, { insideFold: false }).humanRecords, undefined);
+  assert.equal(selectProjectedRowCursors(recalledProjected, p2, { insideFold: false }).humanRecords, undefined);
+  assert.equal(recalledProjected.effectiveWorkingCursors.some((r) => r.actor.id === "user-alice"), false);
+
   // Unloaded older history (`hasOlderMessages = true`) keeps the edge pointer without fabricating an in-doc cursor.
   const olderProjected = projectChannelAttention({
     foldedRows: [p1, p2],
