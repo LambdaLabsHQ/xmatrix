@@ -11,11 +11,15 @@ function parse(command) {
   return { action: ACTIONS[parsed.actionId], input: ACTIONS[parsed.actionId].parse(parsed.statement) };
 }
 
-test("enable_api and read_api_status support Cloud DNS, Compute Engine, IAP and OS Config APIs", () => {
+test("enable_api and read_api_status support Cloud DNS, Compute Engine, IAP and OS Config APIs", async () => {
   for (const api of ["dns.googleapis.com", "compute.googleapis.com", "iap.googleapis.com", "osconfig.googleapis.com"]) {
     assert.deepEqual(parse(`@gcp:read_api_status:643481436035/${api}`).input, { project: "643481436035", api });
     assert.deepEqual(parse(`@gcp:enable_api:643481436035/${api}`).input, { project: "643481436035", api });
   }
+  const status = await fetched([{ body: { name: "projects/643481436035/services/compute.googleapis.com", state: "ENABLED" } }],
+    () => ACTIONS.read_api_status.execute({ credentials }, parse("@gcp:read_api_status:643481436035/compute.googleapis.com").input));
+  assert.equal(status.calls[0].url, "https://serviceusage.googleapis.com/v1/projects/643481436035/services/compute.googleapis.com?fields=name,state");
+  assert.match(status.result.summary, /compute\.googleapis\.com\tENABLED/u);
 });
 
 test("Cloud DNS actions list, create, update (including geo routingPolicy and TTL) and delete zones and records", async () => {
