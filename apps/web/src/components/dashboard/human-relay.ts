@@ -23,6 +23,7 @@ import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, Obs
 import { agentPresenceEndsWaits, createChannelPresenceBatch, sameChannelCatalogState, isLlmTraceEvent, mergeObservabilityEvents, TRACE_EVENT_LIMIT, conversationViewOpen, attentionSummaryFromEvent, channelFreshInkReadStateFromEvent, channelReadSequenceFromEvent, updateChannelReadState, channelsWithAgentPresence, channelsAfterAgentInstanceOffline, mergeChannelListSnapshot, sortChannels, replaceSpace, replaceChannel, isThreadChannel, pushBrowserPath, isValidChannelMessage, isOwnChannelMessage, claimOutgoingClientIdForEntry, historyMessageCountEstimate, patchChannelAgentPresenceFromMessage, placeChannel, appRouteInfo, currentBrowserLocation, browserDevicePresence, RELAY_PUSH_PING_INTERVAL_MS, RELAY_PUSH_PONG_TIMEOUT_MS, HUMAN_HEARTBEAT_PING } from "./workspace-shell-modules";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { createChannelPresenceRepair } from "./channel-presence-repair";
+import { createChannelSidecarRefresh } from "./channel-sidecar-refresh";
 import { createRealtimeFrameBatcher, humanFrameBatchKey } from "./realtime-frame-batcher";
 import type { ChannelSnapshotFrame } from "./channel-frame-codec";
 import { purgeThirdPartyAgentTraceReplicas } from "@/components/dashboard/agent-trace-replica";
@@ -192,6 +193,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     const reconnectAttempt = relayReconnectAttemptRef;
     const socketHistoryGeneration = new Map<string, number>();
     let connectedBefore = false;
+    // A burst of pushes into one Flow re-reads each sidecar once per window (channel-sidecar-refresh.ts).
+    const sidecarRefresh = createChannelSidecarRefresh((kind, channelId) => {
+      void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, kind, [channelId]) });
+    });
 
     function relayUrl() {
       const hubUrl = normalizeHubUrl(
@@ -537,11 +542,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 ...(freshInkReadState ? { freshInkReadState } : {}),
               };
               viewerReadsOf(userId).answered(message.event.channelId);
-              setChannels((current) => updateChannelReadState(
-                current,
+              realtimeChannels.patchOne(
                 message.event.channelId!,
-                readStateUpdate,
-              ));
+                (channel) => updateChannelReadState([channel], message.event.channelId!, readStateUpdate)[0] ?? channel,
+              );
               // The sidebar badges the paged catalog, which this event would
               // otherwise never reach: reading on another device has to put
               // this one's badge out too.
@@ -557,7 +561,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // Another member's cursor moved: mention read state at the `@`
           // updates in place, without refetching the channel.
           if (message.event.type === "channel_member_read_updated") {
-            setChannels((current) => applyMemberReadEvent(current, message.event));
+            if (message.event.channelId) {
+              realtimeChannels.patchOne(
+                message.event.channelId,
+                (channel) => applyMemberReadEvent([channel], message.event)[0] ?? channel,
+              );
+            } else {
+              setChannels((current) => applyMemberReadEvent(current, message.event));
+            }
           }
           // A launch, stop, continuation, execution or launch choice moved: the
           // chips of the messages shown re-read their records. Nothing polls.
@@ -775,14 +786,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           forgetDeletedChannel(message.channelId);
           break;
         case "channel_topic_updated":
-          setChannels((current) =>
-            sortChannels(
-              current.map((channel) =>
-                channel.id === message.channelId
-                  ? { ...channel, topic: message.topic, updatedAt: message.updatedAt }
-                  : channel
-              )
-            )
+          realtimeChannels.patchOne(
+            message.channelId,
+            (channel) => ({ ...channel, topic: message.topic, updatedAt: message.updatedAt }),
+            placeChannel,
           );
           announceCatalogChange({
               kind: "structure",
@@ -947,9 +954,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           invalidateChannelOpenBundleSidecars(queryClient, userId, entry.channelId);
           if (entry.from.kind === "agent") {
-            void queryClient.invalidateQueries({
-              queryKey: xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [entry.channelId]),
-            });
+            sidecarRefresh.request("conversation-memory-cursor-trail", entry.channelId);
           }
           // An Agent's answer to a program's request is posted as `norn-answer:<ref>:…` once the request has ended,
           // so the request it answers is read again now instead of on its next poll.
@@ -1013,25 +1018,25 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
             channelLive.store.committedWork(entry.messageId);
           }
-          if (message.notification?.attention) {
+          const nextAttention = message.notification?.attention;
+          if (nextAttention) {
             viewerReadsOf(userId).answered(entry.channelId);
-            setChannels((current) => updateChannelReadState(current, entry.channelId, {
-              attention: message.notification!.attention,
-              readSequence: undefined,
-            }), selected ? "catalog" : "live");
           }
-          maybePushRecipientScopedNativeMessageNotification({
-            entry,
-            alreadyCached,
-            notification: message.notification,
-            userId,
-            notifiedMessageIds: nativeNotifiedMessageIdsRef.current,
-            bridge: desktopBridgeRef.current,
-            channels: channelsRef.current,
-            spaces: spacesRef.current,
-            routeSpaceId: routeSpaceIdRef.current,
-            markNotified: markNativeMessageNotified,
-          });
+          if (desktopBridgeRef.current && message.notification && !alreadyCached) {
+            const targetChannel = realtimeChannels.get(entry.channelId);
+            maybePushRecipientScopedNativeMessageNotification({
+              entry,
+              alreadyCached,
+              notification: message.notification,
+              userId,
+              notifiedMessageIds: nativeNotifiedMessageIdsRef.current,
+              bridge: desktopBridgeRef.current,
+              channels: targetChannel ? [targetChannel] : [],
+              spaces: spacesRef.current,
+              routeSpaceId: routeSpaceIdRef.current,
+              markNotified: markNativeMessageNotified,
+            });
+          }
           // An Agent's message that notified this person is the product having
           // done something for them, which is what the star ask counts.
           if (!alreadyCached && message.notification && entry.from.kind === "agent") noteAgentAnswered();
@@ -1060,14 +1065,22 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // its way may be older than this message, which is applied to it then.
           const viewerReads = viewerReadsOf(userId);
           if (!viewerReads.has(entry.channelId)) viewerReads.hold(arrival);
-          setChannels((current) => {
-            const index = current.findIndex((channel) => channel.id === entry.channelId);
-            if (index < 0) return current;
-            const summarized = channelAfterMessage(current[index]!, arrival);
-            // A replay says nothing new about its sender either.
-            const next = alreadyCached ? summarized : patchChannelAgentPresenceFromMessage(summarized, entry);
-            return next === current[index] ? current : placeChannel(current, index, next);
-          }, selected ? "catalog" : "live");
+          realtimeChannels.patchOne(
+            entry.channelId,
+            (channel) => {
+              const base = nextAttention
+                ? (updateChannelReadState([channel], entry.channelId, {
+                    attention: nextAttention,
+                    readSequence: undefined,
+                  })[0] ?? channel)
+                : channel;
+              const summarized = channelAfterMessage(base, arrival);
+              // A replay says nothing new about its sender either.
+              return alreadyCached ? summarized : patchChannelAgentPresenceFromMessage(summarized, entry);
+            },
+            placeChannel,
+            selected ? "catalog" : "live",
+          );
           announceCatalogChange({
               kind: "message",
               channelId: entry.channelId,
@@ -1097,12 +1110,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             && !message.message.deletedAt
             && !message.message.recalledAt
           ) {
-            void queryClient.invalidateQueries({
-              queryKey: xmatrixQueryKeys.domain({ userId }, "page-message-edits", [message.channelId]),
-            });
-            void queryClient.invalidateQueries({
-              queryKey: xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [message.channelId]),
-            });
+            sidecarRefresh.request("page-message-edits", message.channelId);
+            sidecarRefresh.request("conversation-memory-cursor-trail", message.channelId);
           }
           const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
           const advanceContentRevisionIfContiguous = (): boolean => {
@@ -1279,6 +1288,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       connection.stop();
       if (humanConnectionRef.current === connection) humanConnectionRef.current = null;
       relayFrames.dispose();
+      sidecarRefresh.dispose();
       channelLive.socketDown();
       relayPushConnectedRef.current = false;
       tailContiguity.drop();
