@@ -13,6 +13,7 @@ import {
   HUB_ROUTES,
   parseBoundCollaboratorDeclarations,
   parseCollaboratorDeclaration,
+  parseCollaboratorReconcileDeclaration,
   landedCommandProjection,
   pendingBlockCommands,
   resolveBlockFlushPlan,
@@ -700,4 +701,13 @@ test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression
   assert.equal(hasIncompleteAgentDeclaration(`@unknown:"${'""'.repeat(10_000)}"`), false);
   const advElapsedMs = performance.now() - advStart;
   assert.ok(advElapsedMs < 2000, `expected linear-time incomplete declaration checks, took ${advElapsedMs.toFixed(1)}ms`);
+});
+
+test("self settings are scoped to reconcile and never parse as a full Channel roster", () => {
+  const text = 'self model:"model name" effort:high';
+  assert.deepEqual(parseCollaboratorReconcileDeclaration(text), {
+    scope: "self", settings: { model: "model name", effort: "high" }, errors: [],
+  });
+  assert.equal(parseCollaboratorDeclaration(text).errors.length, 1);
+  assert.equal(parseCollaboratorReconcileDeclaration("@self:4 effort:high").scope, "channel");
 });

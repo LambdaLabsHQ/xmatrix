@@ -288,6 +288,15 @@ test("POST /api/channels/:channelId/collaborators/reconcile allows Human callers
   assert.equal(f.actionCalls.length, 1);
 });
 
+test("self identity only comes from the active Run in its own Channel", async () => {
+  const f = createReconcileFixture();
+  const request = { declaration: "self effort:high", selfInstanceId: "someone-else" };
+  await f.reconcile("channel-own", request, "agent");
+  await f.reconcile("channel-own", request, "human");
+  await f.reconcile("channel-elsewhere", request, "agent");
+  assert.deepEqual(f.reconcileCalls.map(call => call.selfInstanceId), [AGENT_RUN.instanceId, undefined, undefined]);
+});
+
 test("agent-launch query and retry routes refuse Agent Runs outside delegated Channel access", async () => {
   const f = createAgentLaunchFixture();
 

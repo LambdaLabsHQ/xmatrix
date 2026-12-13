@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: adjust the current Agent's model or effort in place
+
+The Hub accepts a single `self` line in an Agent Run's collaborator declaration to update its own model or reasoning effort without replacing the Channel roster. It preserves the task, other settings and peers. The shared Channel prompt explains when to adjust or hand off. Revert this change in a verified beta to disable the shorthand.
+
 ## Unreleased: upgrade voice call hangup sound cue and play it on every real call end
 
 Upgrades Codex Live Voice's call-ended audio feedback (`apps/web/src/components/voice/voice-call-audio.ts`, `codex-voice-provider.tsx`) so ending a call always feels crisp and recognizable without touching `AudioContext`/AEC: (1) replaces the faint 220 ms sine chime in `synthesizeCallEndedWav` with a warm, musical 480 ms three-note descending cadence (`E5 -> C5 -> G4/C4`) with soft 2nd/3rd harmonics and natural exponential decay, preloaded as soon as the call connects so hangup playback has zero decode lag; and (2) plays the hangup cue on manual End Call clicks, assistant-initiated `[[end_call]]` hangups, and clean remote closures of live calls while keeping internal teardowns (Space switches, cross-tab claims, error dismissal, and page unmount) silent. Web only. Recovery is a CI-validated beta reverting this PR.
