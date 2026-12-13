@@ -431,14 +431,14 @@ impl<'a> RunLoopEvents<'a> {
             if any_switch_failed {
                 // Never auto-continue when any queued switch failed to apply.
                 self.awaiting_continuation = None;
-            } else if self.relay.hub_accepts(SWITCH_CONTINUATION) && !applied_request_ids.is_empty() {
-                if let Some(channel_id) = self
+            } else if self.relay.hub_accepts(SWITCH_CONTINUATION)
+                && !applied_request_ids.is_empty()
+                && let Some(channel_id) = self
                     .last_turn_channel_id
                     .clone()
                     .or_else(|| self.auto_join_channel_id.map(str::to_string))
-                {
-                    self.awaiting_continuation = Some((channel_id, applied_request_ids));
-                }
+            {
+                self.awaiting_continuation = Some((channel_id, applied_request_ids));
             }
         }
     }
@@ -582,14 +582,13 @@ impl<'a> RunLoopEvents<'a> {
                         self.awaiting_continuation = Some((channel_id, vec![request_id]));
                     } else if let Some((_, switches)) = self.awaiting_continuation.as_mut() {
                         switches.push(request_id);
-                    } else if selection.is_some() {
-                        if let Some(channel_id) = self
+                    } else if selection.is_some()
+                        && let Some(channel_id) = self
                             .last_turn_channel_id
                             .clone()
                             .or_else(|| self.auto_join_channel_id.map(str::to_string))
-                        {
-                            self.awaiting_continuation = Some((channel_id, vec![request_id]));
-                        }
+                    {
+                        self.awaiting_continuation = Some((channel_id, vec![request_id]));
                     }
                     continue;
                 }
