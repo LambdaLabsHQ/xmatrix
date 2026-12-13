@@ -665,21 +665,23 @@ function loadPageFromCache() {
   return evalTypeScriptModule(source, { bindings: {} }).pageFromCache;
 }
 
-test("startup sees loading, errors, empty pages and size changes but ignores reordered rows", () => {
+test("startup sees loading, errors, empty vs non-empty readiness and ignores reordered or newly resolved positive row counts", () => {
   const source = extractFunctionSource(pagingSource, "catalogStatusReader", { fileName: "use-channel-catalog-paging.ts" });
   const { catalogStatusReader } = evalTypeScriptModule(source + "\nexports.catalogStatusReader = catalogStatusReader;", {
     bindings: { CONVERSATION_QUERY: { view: "flat", filter: "all" } },
   });
   let page = { loaded: false, loading: true, error: null, rows: [] };
   const read = catalogStatusReader({ page: () => page });
-  assert.deepEqual(read(), { loaded: false, loading: true, error: null, size: 0 });
+  assert.deepEqual(read(), { loaded: false, loading: true, error: null, hasRows: false });
   page = { ...page, loading: false, error: "unavailable" };
   assert.equal(read().error, "unavailable");
   page = { ...page, loaded: true, error: null };
-  assert.deepEqual(read(), { loaded: true, loading: false, error: null, size: 0 });
-  page = { ...page, rows: [catalogRow("a", 1), catalogRow("b", 2)] };
+  assert.deepEqual(read(), { loaded: true, loading: false, error: null, hasRows: false });
+  page = { ...page, rows: [catalogRow("a", 1)] };
   const ready = read();
-  assert.equal(ready.size, 2);
+  assert.equal(ready.hasRows, true);
+  page = { ...page, rows: [catalogRow("a", 1), catalogRow("b", 2)] };
+  assert.equal(read(), ready, "resolving additional background rows must not invalidate root shell readiness");
   page = { ...page, rows: [...page.rows].reverse() };
   assert.equal(read(), ready);
   page = { ...page, loading: true };
