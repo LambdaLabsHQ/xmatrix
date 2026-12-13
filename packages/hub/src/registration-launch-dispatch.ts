@@ -311,7 +311,7 @@ export function formatAutoSummonDeclaration(selection: SpaceLaunchPreviewSelecti
  * Unified declarative auto-summon for live-document Channels:
  * - Guards against half-finished drafts (`isAutoSummonCandidateBody`).
  * - Skips Channels that already have an Agent instance or a prior auto-summon.
- * - Evaluates Jev immediately with zero countdown window; ordinary conversation
+ * - Selects a reply immediately with zero countdown window; ordinary conversation
  *   leaves no tombstone so subsequent edits or follow-up blocks can re-evaluate.
  * - Atomically claims the Channel's single auto-summon and returns the full
  *   declarative summon expression (`@<harness> machine:… model:… effort:… repo:…`)
@@ -327,6 +327,7 @@ export async function executeChannelAutoSummon(input: {
   channelId: string;
   messageId: string;
   body: string;
+  preferFastReply?: true;
   claimed?: () => Promise<void>;
 }): Promise<FirstMessageDecision> {
   if (!isAutoSummonCandidateBody(input.body)) return { claimed: false };
@@ -351,7 +352,8 @@ export async function executeChannelAutoSummon(input: {
   let selection: SpaceLaunchPreviewSelection;
   try {
     selection = await repository.previewLaunch(
-      { actorUserId: input.actorUserId, body: input.body, askToStart: true, sourceSequence: 1 },
+      { actorUserId: input.actorUserId, body: input.body, askToStart: true, sourceSequence: 1,
+        ...(input.preferFastReply ? { preferFastReply: true } : {}) },
       choose,
     );
   } catch (error) {
@@ -645,7 +647,7 @@ export async function clearActiveInstancePendingSwitch(env: Env, input: {
 /** Jev decides whether a zero-Agent live document asks for an Agent and claims
  * the Channel's single declarative auto-summon with zero countdown delay. */
 export function decideNewConversationLaunch(env: Env, input: {
-  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean;
+  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true;
 }, dependencies?: { evaluator?: typeof jevEvaluator; execute?: typeof executeChannelAutoSummon; placement?: typeof runtimePlacement }) {
   const evaluatorFor = (dependencies?.evaluator ?? jevEvaluator)(env, { feature: "start_intent", actorUserId: input.actorUserId,
     channelId: input.channelId, sourceMessageId: input.messageId, invocationId: input.commandId });
@@ -655,6 +657,7 @@ export function decideNewConversationLaunch(env: Env, input: {
   return (dependencies?.execute ?? executeChannelAutoSummon)({ ...(dependencies?.placement ?? runtimePlacement)(env), env, evaluatorFor,
     commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
     messageId: input.messageId, body: input.body,
+    ...(input.preferFastReply ? { preferFastReply: true } : {}),
     claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>
       console.warn("First message summon handover failed", { channelId: input.channelId, messageId: input.messageId,
         error: error instanceof Error ? error.message : String(error) })) });
