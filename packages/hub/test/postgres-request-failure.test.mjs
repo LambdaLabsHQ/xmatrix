@@ -1,7 +1,6 @@
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAuthorityDatabase } from "@xmatrix/db";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { transientFailure } from "../src/error-contract.ts";
 import { postgresMessageErrorResponse, postgresMessageSearch } from "../src/postgres-message-authority.ts";
@@ -18,7 +17,7 @@ test("deadlock reports retain the query and safe wait graph without changing ret
       "Process 771: UPDATE data.runs SET metadata_json='private-canary';",
     where: 'while locking tuple (11,12) in relation "runs"',
   });
-  const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+  const database = createDiagnosticDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
     clientFactory: () => ({ connect: async () => {}, end: async () => {}, async query(input) {
       if (typeof input === "object") throw conflict;
       return { rows: [] };
@@ -57,7 +56,7 @@ test("message lock timeouts reach Sentry with database evidence and their origin
   t.mock.method(console, "warn", () => {});
   const failure = Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
   failure.stack = "Error: canceling statement due to lock timeout\n    at channelLock (index.js:123:4)";
-  const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+  const database = createDiagnosticDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
     clientFactory: () => ({ connect: async () => {}, end: async () => {}, async query(input) {
       if (typeof input === "object") throw failure;
       return { rows: [] };
@@ -91,7 +90,7 @@ test("exhausted search recovery reports both attempts and only bounded search sh
   for (const resumed of [false, true]) {
     let searchQueries = 0;
     const errors = [];
-    const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    const database = createDiagnosticDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
       clientFactory: () => ({ connect: async () => {}, end: async () => {}, async query(input) {
         if (input.text.includes("SELECT space_id, shard_id, placement_epoch, state,")) return { rows: [{ space_id: "private-space",
           shard_id: "shard-0", placement_epoch: 1, state: "active", target_shard_id: null, plan_class: "standard" }] };
@@ -141,7 +140,7 @@ async function captureStalledSingleRead(t, { diagnosticRows, errorFactory, opera
   const envelopes = captureErrorReports(t);
   t.mock.method(console, "warn", () => {});
   let attempts = 0;
-  const database = createAuthorityDatabase({
+  const database = createDiagnosticDatabase({
     connectionString: "postgres://fixture", shardId: "shard-0",
     ...(applicationName ? { applicationName } : {}),
     clientFactory: (config) => config.application_name === "xmatrix-lock-diagnostic"

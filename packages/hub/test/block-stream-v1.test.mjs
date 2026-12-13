@@ -136,6 +136,38 @@ test("Option A unpersisted new block: 0 PG reads during stream, single checkpoin
   h.replicaDoc.destroy();
 });
 
+test("a reconnect must align with the open writer's prefix before deltas can advance it", async () => {
+  const h = createStreamSession();
+  h.session.ensureLoadedForCreate();
+  const ownerId = "chan-stream:1";
+  const open = (initialText) => h.session.openAgentStream({ ownerId, authorLabel: "agent", mode: "create", initialText });
+  const delta = (seq, append) => h.session.applyAgentStreamDelta({ ownerId, seq, append });
+  const first = open("已显示的正文");
+  for (const stale of ["", "已显示", "不同的内容"]) {
+    assert.equal(open(stale).ok, false);
+    assert.equal(delta(1, "的正文").stateFrame, undefined);
+    const staleClose = await h.session.closeAgentStream({
+      ownerId, finalBody: stale,
+      commitStream: async () => ({ entityVersion: 1 }),
+    });
+    assert.equal(staleClose.ok, false);
+    assert.equal(h.session.currentLiveRev, first.stateFrame.liveRev);
+  }
+  const resumed = open("已显示的正文，继续");
+  assert.equal(resumed.stateFrame.body, "已显示的正文，继续");
+  assert.ok(resumed.stateFrame.liveRev > first.stateFrame.liveRev);
+  assert.equal(resumed.stateFrame.since, first.stateFrame.since);
+  assert.equal(delta(1, "写").ok, true);
+  assert.equal(delta(1, "写").duplicate, true);
+  assert.equal(delta(4, "跳过两段").stateFrame, undefined);
+  const closed = await h.session.closeAgentStream({
+    ownerId,
+    commitStream: async ({ convergedBody }) => ({ entityVersion: 1, body: convergedBody }),
+  });
+  assert.equal(closed.body, "已显示的正文，继续写");
+  h.replicaDoc.destroy();
+});
+
 test("Option A unpersisted new block abort emits dominating (0, k+1) abandoned frame with 0 PG writes", () => {
   const h = createStreamSession();
   h.session.ensureLoadedForCreate();
@@ -326,7 +358,7 @@ function buildStateFrame(req, extra) {
   return { type: "channel_block_state", channelId: req.channelId, blockId: req.blockId, ...extra };
 }
 
-test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-aborts open streams on disconnect", async () => {
+test("disconnect releases the writer and its replay snapshot without erasing the reader's preview", async () => {
   const published = [];
   const ops = [];
   const port = createAgentStreamTestPort({
@@ -351,7 +383,15 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
       },
     },
   });
-  port.observeBlockStatePublisher((frame) => published.push(frame));
+  const live = new ChannelLiveOutput({
+    want: () => {},
+    deliverLocal: (_userId, frames) => published.push(...frames),
+  });
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "user-1" });
+  port.observeBlockStatePublisher(
+    (frame) => live.publishBlockState(frame),
+    (channelId, blockId) => live.forgetBlockState(channelId, blockId),
+  );
 
   const session = createAgentStreamTestSession("antigravity");
 
@@ -390,13 +430,15 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
     mode: "create",
     initialText: "Interrupted",
   });
+  assert.equal(live.snapshotFrames("ch-1").at(-1)?.body, "Interrupted");
   await port.disconnected(session);
   assert.deepEqual(
     ops.filter((entry) => entry.includes("b-orphan")),
     ["open:b-orphan", "abort:b-orphan"],
   );
   assert.equal(published.at(-1)?.blockId, "b-orphan");
-  assert.equal(published.at(-1)?.status, "abandoned");
+  assert.equal(published.at(-1)?.body, "Interrupted");
+  assert.deepEqual(live.snapshotFrames("ch-1"), []);
 });
 
 async function syncReplicaInsert(h, offset, text) {
@@ -904,7 +946,7 @@ test("PostgresAgentInstancePort defers disconnect abort across transient WS reco
       },
     },
   });
-  port.observeBlockStatePublisher((frame) => published.push(frame));
+  port.observeBlockStatePublisher((frame) => published.push(frame), () => {});
 
   const session = createAgentStreamTestSession("codex");
 
@@ -936,6 +978,10 @@ test("PostgresAgentInstancePort defers disconnect abort across transient WS reco
   doAlive = false;
   liveRev = 0;
   await port.execute(session, {
+    type: "block_stream_delta", channelId: "ch-1", blockId: "b-heal", seq: 9, append: "missing base",
+  });
+  assert.equal(published.at(-1).liveRev, revBeforeEviction);
+  await port.execute(session, {
     type: "block_stream_delta",
     channelId: "ch-1",
     blockId: "b-heal",
@@ -944,6 +990,7 @@ test("PostgresAgentInstancePort defers disconnect abort across transient WS reco
   });
   assert.equal(openCalls.length, 2, "block_stream_not_open on delta must transparently reopen DO");
   assert.equal(openCalls[1].minLiveRev, revBeforeEviction);
+  assert.equal(openCalls[1].initialSeq, 2);
   assert.equal(published.at(-1).body, "第一段第二段第三段");
   assert.ok(published.at(-1).liveRev > revBeforeEviction, "reopened DO frame must strictly dominate prior liveRev");
 
@@ -962,7 +1009,7 @@ test("PostgresAgentInstancePort defers disconnect abort across transient WS reco
   assert.equal(published.at(-1).status, "persisted");
   assert.equal(published.at(-1).body, "第一段第二段第三段终稿");
 
-  // 4) Real disconnect without reconnect DOES abort after grace window expires.
+  // 4) Timeout frees the DO but cannot tell current readers to remove their row.
   await port.execute(session, {
     type: "block_stream_open",
     channelId: "ch-1",
@@ -975,7 +1022,8 @@ test("PostgresAgentInstancePort defers disconnect abort across transient WS reco
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(abortCalls, ["b-expire"]);
   assert.equal(published.at(-1).blockId, "b-expire");
-  assert.equal(published.at(-1).status, "abandoned");
+  assert.equal(published.at(-1).status, "streaming");
+  assert.equal(published.at(-1).body, "Lost agent");
 
   // 5) Explicit unregister aborts immediately without waiting for grace period.
   await port.execute(session, {
@@ -987,6 +1035,8 @@ test("PostgresAgentInstancePort defers disconnect abort across transient WS reco
   });
   await port.execute(session, { type: "unregister", requestId: "r-unreg" });
   assert.deepEqual(abortCalls, ["b-expire", "b-unreg"]);
+  assert.equal(published.at(-1).blockId, "b-unreg");
+  assert.equal(published.at(-1).status, "abandoned");
 });
 
 test("ChannelBlockSession.openAgentStream respects minLiveRev so reopened DO strictly dominates viewers", () => {
@@ -998,10 +1048,14 @@ test("ChannelBlockSession.openAgentStream respects minLiveRev so reopened DO str
     mode: "create",
     initialText: "Recovered body",
     minLiveRev: 17,
+    initialSeq: 6,
   });
   assert.equal(opened.ok, true);
   assert.equal(opened.stateFrame?.liveRev, 18);
   assert.equal(opened.stateFrame?.body, "Recovered body");
+  const next = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 7, append: " continues" });
+  assert.equal(next.stateFrame?.liveRev, 19);
+  h.replicaDoc.destroy();
 });
 
 test("HumanRuntimeTransport promotes focusedChannelId immediately on fast replay/grantLiveWatch before slow PG focus completes", async () => {
