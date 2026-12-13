@@ -514,7 +514,7 @@ function InvocationPopoverFrame({
   onWheel,
   children,
 }: {
-  container?: HTMLElement | null;
+  container: ReturnType<typeof useAppPortalContainer>["container"];
   className: string;
   tone: string;
   title: ReactNode;
