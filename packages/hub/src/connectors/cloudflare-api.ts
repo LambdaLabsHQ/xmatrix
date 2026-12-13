@@ -1,7 +1,7 @@
-import { utf8ByteLength } from "@xmatrix/protocol";
+import { sha256Hex, utf8ByteLength } from "@xmatrix/protocol";
 import { ConnectorRemedy, providerJson, providerUrl, ProviderRequestError } from "./http";
-import { oneLine, record, text } from "./event-format";
-import type { ConnectorAction, ConnectorSubscriptionSync } from "./provider";
+import { oneLine, parseJsonObject, record, text } from "./event-format";
+import type { ConnectorAction, ConnectorActionStatement, ConnectorSubscriptionSync } from "./provider";
 import { connectorIngressUrl } from "./credentials";
 import { quoteRetrievedText, requireText, titleAndBody } from "./actions/common";
 import { CLOUDFLARE_ACCOUNT_ID, cloudflareSource } from "./cloudflare-events";
@@ -33,7 +33,7 @@ const MAX_EMAIL_ADDRESS = 254;
 const EMAIL_ADDRESS = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),;:"\\[\]]+$/u;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/u;
 const DNS_TYPE = /^(?:A|AAAA|CNAME|TXT|MX|NS|CAA)$/u;
-const DNS_LABEL = /^(?:@|\*|[a-z0-9_](?:[a-z0-9_-]{0,62}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,62}[a-z0-9_])?)*)$/u;
+const DNS_LABEL = /^(?:@|\*|[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*)$/u;
 const DNS_CONTENT = 2_048;
 const PROXIABLE = new Set(["A", "AAAA", "CNAME"]);
 const DATABASE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
@@ -77,7 +77,8 @@ async function cloudflarePayload(token: string, path: string, init: RequestInit 
     { ...init, headers: { authorization: `Bearer ${token}` } });
   if (payload.success !== true) {
     const reasons = (Array.isArray(payload.errors) ? payload.errors : []).map((error) => text(record(error).message)).filter(Boolean);
-    throw new ProviderRequestError(502, `Cloudflare refused the request${reasons.length ? `: ${reasons.join("; ").slice(0, 300)}` : ""}`);
+    const denied = Array.isArray(payload.errors) && payload.errors.some(error => [10000, 9109].includes(Number(record(error).code)));
+    throw new ProviderRequestError(denied ? 403 : 502, `Cloudflare refused the request${reasons.length ? `: ${reasons.join("; ").slice(0, 300)}` : ""}`, "provider_status");
   }
   return payload;
 }
@@ -97,10 +98,11 @@ async function cloudflareList(token: string, path: string, perPage: number): Pro
   const items: Record<string, unknown>[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const payload = await cloudflarePayload(token, `${path}${path.includes("?") ? "&" : "?"}page=${page}&per_page=${perPage}`);
-    const result = Array.isArray(payload.result) ? payload.result.map(record) : [];
+    if (!Array.isArray(payload.result)) throw new ProviderRequestError(502, "Cloudflare did not return a list");
+    const result = payload.result.map(record);
     items.push(...result);
     const pages = Number(record(payload.result_info).total_pages);
-    if (result.length < perPage || (Number.isFinite(pages) && page >= pages)) return items;
+    if (Number.isFinite(pages) ? page >= pages : result.length < perPage) return items;
   }
   throw new ProviderRequestError(502, "Cloudflare did not finish listing");
 }
@@ -395,7 +397,8 @@ async function databaseId(target: CloudflareTarget, token: string, database: str
 
 /* A grant from before a scope was offered answers with an authorization error. */
 function isGrantRefusal(error: unknown): error is ProviderRequestError {
-  return error instanceof ProviderRequestError && /authenticat|authoriz|permission|10000/iu.test(error.message);
+  return error instanceof ProviderRequestError && (error.failureKind === "http_status" || error.failureKind === "provider_status")
+    && (error.status === 401 || error.status === 403);
 }
 
 const D1_GRANT = "D1 read access";
@@ -440,7 +443,8 @@ async function granted<T>(target: CloudflareTarget, grant: string, call: (token:
   throw new ProviderRequestError(403, `${refusal?.message ?? "Cloudflare refused the request"}. ` +
     `Reconnect Cloudflare in Apps to grant ${grant} on ${oneLine(target.name, 80) || target.account} (${reaching}): ` +
     "sign in as a Cloudflare user of that account, select it on the consent page with full access, " +
-    "and check the account allows public OAuth apps (Manage Account → Members → Settings)");
+    "and check the account allows public OAuth apps (Manage Account → Members → Settings)" +
+    (grant === ZONE_GRANT ? ". Zone Settings scopes must be enabled for this OAuth client and Hub, or use a scoped API token" : ""));
 }
 
 function namedAccount(statement: { target: string; text: string }, usage: string): Record<string, string> | string {
@@ -544,6 +548,186 @@ function alignedTable(lines: string[][]): string {
   const widths = lines[0]!.map((_, index) => Math.max(...lines.map((line) => line[index]!.length)));
   return lines.map((line) => line.map((value, index) => index === line.length - 1 ? value : value.padEnd(widths[index]!))
     .join("  ").trimEnd()).join("\n");
+}
+
+type ZoneInput = Record<string, string>;
+type DnsOperation = "list" | "update" | "upsert" | "delete";
+const ZONE_GRANT = "Zone Settings Read and Write access";
+const ZONE_CREDENTIALS = ["logins|oauthToken|apiToken"];
+
+/* A misspelled subdomain must never silently select the parent zone for a write. */
+async function exactZone(credentials: Credentials, input: ZoneInput) {
+  const target = await cloudflareTarget(credentials, input.account);
+  const matches = (await zonesNamed(target, input.domain!)).filter(item => text(item.name).toLowerCase() === input.domain);
+  const zone = matches[0];
+  const id = text(zone?.id);
+  if (matches.length !== 1 || !CLOUDFLARE_ACCOUNT_ID.test(id) ||
+      (zone?.account !== undefined && record(zone.account).id !== target.account)) {
+    throw new ProviderRequestError(404, `Expected one exact Cloudflare zone for ${input.domain} in ${target.account}`);
+  }
+  return { target, zone: { id, name: input.domain! } };
+}
+
+function parseDns(operation: DnsOperation, statement: ConnectorActionStatement): ZoneInput | string {
+  const domain = namedDomain({ target: statement.target, text: "" }, "name an exact Cloudflare zone");
+  if (typeof domain === "string") return domain;
+  const raw = statement.text.trim();
+  if (operation === "list" && !raw) return domain;
+  const match = raw.match(/^([a-z]+)\s+(\S+)(?:\s+([\s\S]+))?$/iu);
+  const type = match?.[1]?.toUpperCase() ?? "";
+  const name = match?.[2]?.toLowerCase() ?? "";
+  if (!DNS_TYPE.test(type) || !DNS_LABEL.test(name) || recordName(domain.domain!, name).length > 253) {
+    return "give a supported record type and name in the zone";
+  }
+  const input: ZoneInput = { ...domain, type, name };
+  let tail = match?.[3] ?? "";
+  if (operation === "list") return tail ? "filter records with <TYPE> <name>" : input;
+  if (operation === "update" || operation === "delete") {
+    const id = tail.split(/\s/u, 1)[0]!.toLowerCase();
+    if (!CLOUDFLARE_ACCOUNT_ID.test(id)) return "provide the record ID from list_dns after its type and name";
+    input.id = id;
+    tail = tail.slice(id.length).trim();
+    if (operation === "delete") return tail ? "delete only one record by ID" : input;
+  }
+  const patch = tail.length <= 3_000 ? parseJsonObject(tail) : undefined;
+  if (!patch || !Object.keys(patch).length || Object.keys(patch).some(key => !["content", "ttl", "priority", "proxied"].includes(key))) {
+    return "supply a JSON object with content, ttl, proxied or MX priority";
+  }
+  const { content, ttl, priority, proxied } = patch;
+  if (content !== undefined || operation === "upsert") {
+    if (typeof content !== "string" || !content.trim() || content.length > DNS_CONTENT || /[\r\n]/u.test(content) || content.includes("\0") ||
+        (type !== "TXT" && type !== "CAA" && /\s/u.test(content))) return "provide valid DNS record content";
+  }
+  if (priority !== undefined || (type === "MX" && operation === "upsert")) {
+    if (type !== "MX" || typeof priority !== "number" || !Number.isInteger(priority) || priority < 0 || priority > 65535) {
+      return "only MX records take a numeric priority from 0 to 65535, required on upsert";
+    }
+  }
+  if (proxied !== undefined && (typeof proxied !== "boolean" || !PROXIABLE.has(type))) {
+    return "proxied must be a boolean on an A, AAAA or CNAME record";
+  }
+  if (ttl !== undefined && ttl !== 1 && (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 60 || ttl > 86400 || proxied === true)) {
+    return "use ttl 1 for automatic TTL or 60–86400 seconds for DNS only";
+  }
+  if (proxied === true) patch.ttl = 1;
+  return { ...input, change: JSON.stringify(patch) };
+}
+
+function parseSetting(statement: ConnectorActionStatement, write: boolean): ZoneInput | string {
+  const domain = namedDomain({ target: statement.target, text: "" }, "name an exact Cloudflare zone");
+  if (typeof domain === "string") return domain;
+  const [setting, value, extra] = statement.text.trim().split(/\s+/u);
+  if (!setting || !["http3", "http2", "websockets"].includes(setting) || extra ||
+      (write ? value !== "on" && value !== "off" : value !== undefined)) {
+    return `choose http3, http2 or websockets${write ? " followed by on or off" : ""}`;
+  }
+  return { ...domain, setting, ...(value ? { value } : {}) };
+}
+
+async function zoneSetting(credentials: Credentials, input: ZoneInput) {
+  const { target, zone } = await exactZone(credentials, input);
+  const path = `zones/${zone.id}/settings/${input.setting}`;
+  const current = record(await granted(target, ZONE_GRANT, token => cloudflare(token, path)));
+  if (current.id !== input.setting || !["on", "off"].includes(text(current.value)) || typeof current.editable !== "boolean") {
+    throw new ProviderRequestError(502, "Cloudflare did not confirm the requested zone setting");
+  }
+  return { target, zone, path, current };
+}
+
+type ZonePlan = {
+  target: CloudflareTarget; zone: { id: string; name: string }; grant: string;
+  preview: Record<string, string>; previous: unknown;
+  request?: { path: string; method: "POST" | "PATCH" | "DELETE"; json?: Record<string, unknown> };
+  result: (response?: Record<string, unknown>) => string;
+};
+
+async function settingChange(credentials: Credentials, input: ZoneInput): Promise<ZonePlan> {
+  const { target, zone, path, current } = await zoneSetting(credentials, input);
+  const change = current.value !== input.value;
+  if (change && !current.editable) throw new ProviderRequestError(403, "This zone setting is not editable");
+  return { target, zone, grant: ZONE_GRANT, previous: [current.value, current.modified_on],
+    preview: { setting: input.setting!, from: text(current.value), to: input.value! },
+    request: change ? { path, method: "PATCH", json: { value: input.value } } : undefined,
+    result(response) {
+      if (change && (response?.id !== input.setting || response?.value !== input.value)) {
+        throw new ProviderRequestError(502, "Cloudflare did not confirm the setting change");
+      }
+      return `${zone.name} ${input.setting} ${change ? "set to" : "already"} ${input.value}`;
+    } };
+}
+
+async function dnsChange(operation: Exclude<DnsOperation, "list">, credentials: Credentials, input: ZoneInput): Promise<ZonePlan> {
+  const { target, zone } = await exactZone(credentials, input);
+  const name = recordName(zone.name, input.name!);
+  const path = `zones/${zone.id}/dns_records`;
+  const query = new URLSearchParams({ name, type: input.type! });
+  const matches = await granted(target, ACCESS_GRANT, token => cloudflareList(token, `${path}?${query}`, 100));
+  for (const item of matches) {
+    if (item.type !== input.type || text(item.name).toLowerCase() !== name ||
+        !CLOUDFLARE_ACCOUNT_ID.test(text(item.id)) || (item.zone_id !== undefined && item.zone_id !== zone.id)) {
+      throw new ProviderRequestError(502, "Cloudflare returned an unexpected DNS record");
+    }
+  }
+  const selected = input.id ? matches.filter(item => item.id === input.id) : matches;
+  if (selected.length > 1) throw new ProviderRequestError(409, "Multiple records match. Use update_dns with a single record ID");
+  const current = selected[0];
+  if (!current && operation === "update") throw new ProviderRequestError(404, "No matching DNS record for that ID, type and name");
+  const id = text(current?.id);
+  const deleting = operation === "delete";
+  const patch = input.change ? JSON.parse(input.change) as Record<string, unknown> : {};
+  if (current?.proxied === true && patch.proxied !== false && patch.ttl !== undefined && patch.ttl !== 1) {
+    throw new ProviderRequestError(400, "A proxied record needs automatic TTL. Set proxied to false for a custom TTL");
+  }
+  const method = deleting ? "DELETE" : current ? "PATCH" : "POST";
+  const change = deleting ? !!current : !current || Object.entries(patch).some(([key, value]) => current[key] !== value);
+  const json = current ? patch : { type: input.type, name, ttl: 1, ...patch };
+  const label = `${input.type} ${name}`;
+  return { target, zone, grant: ACCESS_GRANT,
+    previous: current ? [id, current.content, current.ttl, current.proxied, current.priority, current.modified_on] : null,
+    preview: { operation: change ? method : "unchanged", record: label, id: id || input.id || "new",
+      ...(input.change ? { changes: input.change } : {}) },
+    request: change ? { method, path: current ? `${path}/${id}` : path, ...(deleting ? {} : { json }) } : undefined,
+    result(response) {
+      if (!change) return `${label} ${id || input.id} ${deleting ? "already absent" : "unchanged"}`;
+      const confirmed = text(response?.id);
+      if (!CLOUDFLARE_ACCOUNT_ID.test(confirmed) || (current && confirmed !== id) ||
+          (!deleting && (response?.type !== input.type || text(response?.name).toLowerCase() !== name))) {
+        throw new ProviderRequestError(502, "Cloudflare did not confirm the requested DNS record");
+      }
+      return `${deleting ? "Deleted" : current ? "Updated" : "Added"} ${label} ${confirmed}`;
+    } };
+}
+
+/* Resolve the account and exact record both at approval and again at execution.
+ * The approval retains a digest, never the previous DNS payload or credentials. */
+function zoneWrite(parse: ConnectorAction["parse"], plan: (credentials: Credentials, input: ZoneInput) => Promise<ZonePlan>): ConnectorAction {
+  async function resolve(credentials: Credentials, input: ZoneInput) {
+    const resolved = await plan(credentials, input);
+    const { target, zone, previous, request } = resolved;
+    const snapshot = await sha256Hex(JSON.stringify([target.account, zone.id, previous, request]));
+    return { ...resolved, snapshot };
+  }
+  return {
+    effect: "write", requires: ZONE_CREDENTIALS, parse,
+    async prepare({ credentials }, input) {
+      const { target, zone, preview, snapshot } = await resolve(credentials, input);
+      return { ...input, account: target.account, snapshot,
+        preview: JSON.stringify({ account: target.account, zone: zone.name, ...preview }) };
+    },
+    async execute({ credentials, authorizeWrite }, input) {
+      const { target, zone, snapshot, request, result, grant } = await resolve(credentials, input);
+      if (input.snapshot && input.snapshot !== snapshot) throw new ProviderRequestError(409, "Cloudflare state changed. Review the new target before retrying");
+      const response = request && await granted(target, grant, async token => {
+        await authorizeWrite?.();
+        return record(await cloudflare(token, request.path, { method: request.method, json: request.json }));
+      });
+      return { summary: result(response), url: `https://dash.cloudflare.com/${target.account}/${zone.name}` };
+    },
+  };
+}
+
+function dnsWrite(operation: Exclude<DnsOperation, "list">): ConnectorAction {
+  return zoneWrite(statement => parseDns(operation, statement), (credentials, input) => dnsChange(operation, credentials, input));
 }
 
 export const CLOUDFLARE_ACTIONS: Record<string, ConnectorAction> = {
@@ -692,14 +876,27 @@ export const CLOUDFLARE_ACTIONS: Record<string, ConnectorAction> = {
         url: `https://dash.cloudflare.com/${target.account}/${text(created.id)}` };
     },
   },
+  update_dns: dnsWrite("update"),
+  upsert_dns: dnsWrite("upsert"),
+  delete_dns: dnsWrite("delete"),
+  read_zone_setting: {
+    effect: "read", requires: ZONE_CREDENTIALS, parse: statement => parseSetting(statement, false),
+    async execute({ credentials }, input) {
+      const { current, zone } = await zoneSetting(credentials, input);
+      return { summary: `${zone.name} ${input.setting} = ${current.value} (editable=${current.editable})`,
+        data: { zone: zone.name, setting: input.setting, value: current.value, editable: current.editable } };
+    },
+  },
+  update_zone_setting: zoneWrite(statement => parseSetting(statement, true), settingChange),
   list_dns: {
-    effect: "read",
-    requires: ["logins|oauthToken|apiToken"],
-    parse: (statement) => namedDomain(statement, "name a zone: @cloudflare:list_dns:[<account id>/]<zone>"),
+    effect: "read", requires: ZONE_CREDENTIALS, parse: statement => parseDns("list", statement),
     async execute({ credentials }, input) {
       const { target, zone } = await hostedZone(credentials, input.account, input.domain!);
-      const records = await granted(target, ACCESS_GRANT, (token) => cloudflareList(token, `zones/${zone.id}/dns_records`, 100));
-      const lines = records.slice(0, 50).map((item) => `${text(item.type)}  ${text(item.name)}  ${oneLine(text(item.content), 180)}`);
+      const filter = input.type ? `?type=${input.type}&name=${encodeURIComponent(recordName(zone.name, input.name!))}` : "";
+      const records = await granted(target, ACCESS_GRANT, (token) => cloudflareList(token, `zones/${zone.id}/dns_records${filter}`, 100));
+      const lines = records.slice(0, 50).map(item => `${text(item.type)}  ${text(item.name)}  ${oneLine(text(item.content), 180)}` +
+        `  id=${text(item.id)} ttl=${text(item.ttl)}` + (typeof item.proxied === "boolean" ? ` proxied=${item.proxied}` : "") +
+        (typeof item.priority === "number" ? ` priority=${item.priority}` : ""));
       return { summary: `${zone.name}: ${records.length} DNS records` +
         (lines.length ? `\n${quoteRetrievedText(lines.join("\n"))}` : ""),
         url: `https://dash.cloudflare.com/${target.account}/${zone.id}/dns/records` };

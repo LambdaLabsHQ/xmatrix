@@ -125,9 +125,16 @@ export function oauthClient(env: Env, providerId: string, options?: { storageSco
   const clientSecret = envValue(env, manifest.oauth.flow === "composio" ? "CONNECTOR_COMPOSIO_API_KEY" : `${prefix}_CLIENT_SECRET`);
   if (!clientId || !clientSecret) return undefined;
   if (manifest.oauth.flow === "stripe-app" && !stripeAppSecretsReady(env)) return undefined;
-  const effectiveManifest = providerId === "googleplay" && (googlePlayStorageScopeEnabled(env) || options?.storageScope === true)
-    && !manifest.oauth.scopes.includes(GOOGLE_PLAY_STORAGE_SCOPE)
-    ? { ...manifest, oauth: { ...manifest.oauth, scopes: [...manifest.oauth.scopes, GOOGLE_PLAY_STORAGE_SCOPE] } }
+  // Only request incremental scopes once the deployed OAuth client allows them.
+  const additional: string[] = [];
+  if (providerId === "googleplay" && (googlePlayStorageScopeEnabled(env) || options?.storageScope === true)) {
+    additional.push(GOOGLE_PLAY_STORAGE_SCOPE);
+  }
+  if (providerId === "cloudflare" && envValue(env, "CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE") === "1") {
+    additional.push("zone-settings.read", "zone-settings.write");
+  }
+  const effectiveManifest = additional.length
+    ? { ...manifest, oauth: { ...manifest.oauth, scopes: [...new Set([...manifest.oauth.scopes, ...additional])] } }
     : manifest;
   return { manifest: effectiveManifest as OAuthClient["manifest"], clientId, clientSecret };
 }

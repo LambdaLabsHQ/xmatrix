@@ -118,6 +118,32 @@ select it with full access on the consent page, and check the account allows
 public OAuth apps. Connecting as a different Cloudflare user adds or replaces a
 different login and leaves the refused one in place. `put_dns` adds A, AAAA and CNAME records DNS-only unless
 the command ends in `proxied` (a Pages branch hostname needs the proxy).
+It still only adds missing records. For an existing record, start with
+`@cloudflare:list_dns:example.org CNAME beta` to get its ID. Prefix a zone with
+`<account id>/` to select an account. Use the exact zone for all changes.
+
+- `@cloudflare:update_dns:example.org CNAME beta <record id> {"ttl":3600,"proxied":false}`
+  patches only the supplied fields. `ttl` is 1 for automatic (required with proxy)
+  or 60–86400 seconds. Use `content` for the target and `priority` for MX.
+- `@cloudflare:upsert_dns:example.org CNAME beta {"content":"edge.example.net"}`
+  creates a missing record or updates one unique match. Multiple records with the
+  same name and type require an explicit ID via `update_dns`.
+- `@cloudflare:delete_dns:example.org CNAME beta <record id>` removes the named
+  record only. Repeating it with an absent ID does nothing.
+- `@cloudflare:read_zone_setting:example.org http3` reports the current value
+  and editability. `@cloudflare:update_zone_setting:example.org http3 off`
+  changes the entire zone. Supported settings are `http3`, `http2` and
+  `websockets`, each taking `on` or `off`.
+
+These writes use the Channel approval policy. The Hub rechecks the approved
+account, zone, target state and requested change before writing. A stale
+approval fails and a fresh command can be reviewed against the new state.
+DNS uses the existing DNS grants. Protocol settings require Zone Settings Read
+or Edit as appropriate. For OAuth, allow `zone-settings.read` and
+`zone-settings.write` in the Cloudflare client, then set
+`CONNECTOR_CLOUDFLARE_ZONE_SETTINGS_SCOPE=1` on the Hub and reconnect the
+affected login. Until then existing OAuth logins keep their current scopes.
+A connection using an API token can use its existing Zone Settings permissions.
 
 Nothing is configured in the Cloudflare dashboard. The Space's subscriptions
 are the authority for which notifications reach xMatrix:
@@ -274,7 +300,7 @@ section, and none is ever shown again.
 | Bitbucket Cloud | `read_pull_request:<workspace/repo!5>` (read), `comment:<workspace/repo!5> <text>` |
 | Jira | `read_issue:<ENG-9>` (read), `comment:<ENG-9>`, `transition:<ENG-9> <status>` |
 | Vercel | `redeploy:<deployment id>` |
-| Cloudflare | `list_accounts:*`, `query_logs:[<account id>/]<worker> [minutes] [error\|warn\|log]`, `list_deployments:[<account id>/]<worker>`, `list_databases:<account id>\|*`, `query_database:[<account id>/]<database> <SELECT …>`, `list_zones:<account id>\|*`, `list_dns:[<account id>/]<zone>`, `list_domains:<account id>\|*`, `check_domain:[<account id>/]<domain>`, `list_workers:<account id>\|*`, `list_worker_secrets:[<account id>/]<worker>` (reads), `rollback:[<account id>/]<worker> [version id] [reason]`, `create_zone:[<account id>/]<domain>`, `put_dns:[<account id>/]<zone> <TYPE> <name> <content> [proxied]`, `register_domain:[<account id>/]<domain>`, `put_worker_secret:[<account id>/]<worker> <NAME> <value>`, `attach_domain:[<account id>/]<hostname> <worker>`, `send_email:[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\n<body>` |
+| Cloudflare | `list_accounts:*`, `query_logs:[<account id>/]<worker> [minutes] [error\|warn\|log]`, `list_deployments:[<account id>/]<worker>`, `list_databases:<account id>\|*`, `query_database:[<account id>/]<database> <SELECT …>`, `list_zones:<account id>\|*`, `list_dns:[<account id>/]<zone> [<TYPE> <name>]`, `read_zone_setting:[<account id>/]<zone> <setting>`, `list_domains:<account id>\|*`, `check_domain:[<account id>/]<domain>`, `list_workers:<account id>\|*`, `list_worker_secrets:[<account id>/]<worker>` (reads), `rollback:[<account id>/]<worker> [version id] [reason]`, `create_zone:[<account id>/]<domain>`, `put_dns:[<account id>/]<zone> <TYPE> <name> <content> [proxied]`, `update_dns:[<account id>/]<zone> <TYPE> <name> <id> <JSON>`, `upsert_dns:[<account id>/]<zone> <TYPE> <name> <JSON>`, `delete_dns:[<account id>/]<zone> <TYPE> <name> <id>`, `update_zone_setting:[<account id>/]<zone> <setting> on\|off`, `register_domain:[<account id>/]<domain>`, `put_worker_secret:[<account id>/]<worker> <NAME> <value>`, `attach_domain:[<account id>/]<hostname> <worker>`, `send_email:[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\n<body>` |
 | App Store Connect | `api_operations:* [resource]`, `api_schema:<operation/schema> [field path]`, `api_read:<operation> {json}`, `api_plan:<operation> {json}` (reads), `api_write:<operation> {json}` (write); `list_apps:*`, `status:<bundle id>`, `builds:<bundle id> [version]`, `read_version:<bundle id> <version>`, `reviews:<bundle id> [unanswered]`, `sales:<bundle id>\|* [vendor=<vendor number>, kept after the first time] [by=day\|month] [days=…] [months=…]`, `read_app:<bundle id>`, `review_messages:<bundle id>`, `web_session:*` (reads), `create_version:<bundle id> <version> [release=after_approval\|manual]`, `set_metadata:<bundle id> <version> {json}`, `set_build:<bundle id> <version> <build number>`, `submit:<bundle id> <version>`, `cancel_submission:<bundle id> [platform]`, `subscriptions:<bundle id>`, `in_app_purchases:<bundle id>` (read), `submit_subscriptions:<bundle id> [product id …]`, `submit_in_app_purchases:<bundle id> [<product id> …]`, `release:<bundle id> <version> [phased]`, `pause_phased_release:<bundle id> <version>`, `resume_phased_release:<bundle id> <version>`, `complete_phased_release:<bundle id> <version>`, `reply_review:<review id> <text>`, `set_app_info:<bundle id> {json}`, `set_age_rating:<bundle id> {json}`, `set_price:<bundle id> free\|<amount> [territory]`, `set_availability:<bundle id> all\|<codes> [new=on\|off]`, `set_review_contact:<bundle id> <version> {json}`, `upload_build:<bundle id> <version> <build number> <file> <bytes>`, `upload_screenshot:<bundle id> <file> <bytes>`, `commit_upload:<id> build\|image`, `delete_upload:<id> build\|image`, `set_screenshots:<bundle id> <version> {json}`, `declare_encryption:<bundle id> <version> <build number> exempt\|non_exempt`; more reads: `read_upload:<id> build\|image [from]`, `build_uploads:<bundle id> [build number]`, `screenshot_specs:* [store]`, `screenshots:<bundle id> <version> [locale]`. Signing: `signing:<bundle id>`, `read_certificate:<id>`, `read_profile:<id>` (reads), `register_bundle_id:<bundle id> <name> [platform=…]`, `enable_capability:<bundle id> <CAPABILITY>`, `create_certificate:<type> <signing request>`, `create_profile:<bundle id> <certificate id> [store=…]`. TestFlight: `testflight:<bundle id>`, `feedback:<bundle id> [crashes]`, `crash_log:<feedback id>` (reads), `add_to_group:<bundle id> <version> <build number> <group>`, `submit_beta_review:<bundle id> <version> <build number>`, `set_test_notes:<bundle id> <version> <build number> <locale> <notes>` |
 | Feishu | `send:<chat id>` |
 | Telegram | `send:<chat id>` |

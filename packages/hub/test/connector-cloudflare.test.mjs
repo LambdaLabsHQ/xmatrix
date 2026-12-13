@@ -654,3 +654,123 @@ test("send_email validates addresses, freezes account in prepare, sends via Emai
 });
 
 
+
+const dnsId = "99999999999999999999999999999999";
+const dnsRoute = `zones/${ZONE}/dns_records`;
+const alias = { id: dnsId, type: "CNAME", name: "beta.xmatrix.page", content: "before.example.org", ttl: 60, proxied: false };
+const dnsRoutes = (...records) => ({ ...zone, [`GET ${dnsRoute}`]: records });
+const settingRoute = `zones/${ZONE}/settings/http3`;
+const h3 = { id: "http3", value: "on", editable: true };
+
+test("Cloudflare can select a DNS record from the listing and only patch requested fields", async () => {
+  const listed = await act("@cloudflare:list_dns:xmatrix.page CNAME beta", dnsRoutes(alias));
+  for (const part of [dnsId, "ttl=60", "proxied=false"]) assert.ok(listed.value.summary.includes(part));
+  const change = { content: "edge.example.org", ttl: 3600, proxied: false };
+  const edit = await act(`@cloudflare:update_dns:${ACCOUNT}/xmatrix.page CNAME beta ${dnsId} ${JSON.stringify(change)}`,
+    { ...dnsRoutes(alias), [`PATCH ${dnsRoute}/${dnsId}`]: { ...alias, ...change } });
+  assert.deepEqual(edit.calls.at(-1).body, change);
+  assert.ok(edit.value.summary.includes(dnsId));
+  const ttl = await act(`@cloudflare:update_dns:xmatrix.page CNAME beta ${dnsId} {"ttl":300}`,
+    { ...dnsRoutes(alias), [`PATCH ${dnsRoute}/${dnsId}`]: { ...alias, ttl: 300 } });
+  assert.deepEqual(ttl.calls.at(-1).body, { ttl: 300 });
+  const kept = await act(`@cloudflare:update_dns:xmatrix.page CNAME beta ${dnsId} {"ttl":60}`, dnsRoutes(alias));
+  assert.ok(kept.calls.every(call => call.method === "GET"));
+});
+
+test("DNS upsert distinguishes empty, unique and ambiguous sets and fails closed on malformed lists", async () => {
+  const cmd = '@cloudflare:upsert_dns:xmatrix.page CNAME beta {"content":"new.example.org","proxied":true}';
+  const created = await act(cmd, { ...dnsRoutes(), [`POST ${dnsRoute}`]: { ...alias, content: "new.example.org", ttl: 1, proxied: true } });
+  assert.deepEqual(created.calls.at(-1).body, { type: "CNAME", name: alias.name, content: "new.example.org", ttl: 1, proxied: true });
+  const patched = await act(cmd, { ...dnsRoutes(alias), [`PATCH ${dnsRoute}/${dnsId}`]: { ...alias, content: "new.example.org", ttl: 1, proxied: true } });
+  assert.deepEqual(patched.calls.at(-1).body, { content: "new.example.org", proxied: true, ttl: 1 });
+  await assert.rejects(act(cmd, dnsRoutes(alias, { ...alias, id: ACCOUNT })), /multiple|ambiguous/iu);
+  await assert.rejects(act(cmd, { ...zone, [`GET ${dnsRoute}`]: {} }), /list/iu);
+  await assert.rejects(act(cmd, dnsRoutes({ ...alias, name: "other.xmatrix.page" })), /record/iu);
+  await assert.rejects(act(cmd, dnsRoutes({ ...alias, id: "../untrusted" })), /record/iu);
+  await assert.rejects(act(cmd, { "GET zones": [{ name: "page", id: ZONE }] }), /zone/iu);
+  await assert.rejects(act('@cloudflare:upsert_dns:sub.xmatrix.page CNAME beta {"content":"a.example.org"}',
+    dnsRoutes()), /zone/iu);
+});
+
+test("Cloudflare deletes only the bound record and checks current authority immediately before writing", async () => {
+  const first = { ...alias, type: "A", content: "192.0.2.1" };
+  const other = { ...first, id: ACCOUNT, content: "192.0.2.2" };
+  const cmd = `@cloudflare:delete_dns:xmatrix.page A beta ${dnsId}`;
+  const routes = { ...oneAccount, ...dnsRoutes(other, first), [`DELETE ${dnsRoute}/${dnsId}`]: { id: dnsId } };
+  const { action, input } = parseCommand(cmd);
+  const { value: frozen } = await withApi(routes, () => action.prepare({ credentials }, input));
+  assert.ok(frozen.preview.includes(dnsId));
+  const { calls } = await withApi(routes, () => action.execute({ credentials }, frozen));
+  assert.deepEqual(calls.filter(call => call.method === "DELETE").map(call => call.path), [`${dnsRoute}/${dnsId}`]);
+  const blocked = await withApi(routes, () => assert.rejects(action.execute({ credentials,
+    authorizeWrite: async () => { throw new Error("access changed"); } }, frozen), /access changed/u));
+  assert.ok(blocked.calls.every(call => call.method === "GET"));
+  const changed = { ...routes, ...dnsRoutes({ ...first, content: "192.0.2.3" }) };
+  await assert.rejects(withApi(changed, () => action.execute({ credentials }, frozen)), /changed/iu);
+  const retry = await act(cmd, dnsRoutes(other));
+  assert.ok(retry.calls.every(call => call.method === "GET"));
+});
+
+test("approval to create a DNS record cannot replace a record added while waiting", async () => {
+  const { action, input } = parseCommand('@cloudflare:upsert_dns:xmatrix.page CNAME beta {"content":"new.example.org"}');
+  const { value: frozen } = await withApi({ ...oneAccount, ...dnsRoutes() }, () => action.prepare({ credentials }, input));
+  await assert.rejects(withApi({ ...oneAccount, ...dnsRoutes(alias) }, () => action.execute({ credentials }, frozen)), /changed/iu);
+});
+
+test("zone settings are exact-zone reads and guarded writes and preserve the selected account", async () => {
+  const routes = { ...zone, [`GET ${settingRoute}`]: h3, [`PATCH ${settingRoute}`]: { ...h3, value: "off" } };
+  const read = await act(`@cloudflare:read_zone_setting:${ACCOUNT}/xmatrix.page http3`, routes);
+  assert.match(read.value.summary, /http3.*on.*editable/iu);
+  assert.ok(read.calls.every(call => call.method === "GET"));
+  const cmd = "@cloudflare:update_zone_setting:xmatrix.page http3 off";
+  const edited = await act(cmd, routes);
+  assert.deepEqual(edited.calls.at(-1).body, { value: "off" });
+  const kept = await act(cmd, { ...routes, [`GET ${settingRoute}`]: { ...h3, value: "off" } });
+  assert.ok(kept.calls.every(call => call.method === "GET"));
+  const { action, input } = parseCommand(cmd);
+  const { value: frozen } = await withApi({ ...oneAccount, ...routes }, () => action.prepare({ credentials }, input));
+  assert.ok(frozen.preview.includes(ACCOUNT));
+  await assert.rejects(act(cmd, { ...routes, [`GET ${settingRoute}`]: { ...h3, editable: false } }), /editable/iu);
+  await assert.rejects(act(cmd, { ...routes, [`PATCH ${settingRoute}`]: h3 }), /confirm/iu);
+  await assert.rejects(act("@cloudflare:update_zone_setting:sub.xmatrix.page http3 off", routes), /zone/iu);
+});
+
+test("Cloudflare change commands reject non-DNS paths, invalid TTLs, unsupported fields and unbound deletes", () => {
+  for (const bad of [
+    'upsert_dns:xmatrix.page A beta {"content":"192.0.2.1","ttl":59}',
+    'upsert_dns:xmatrix.page CNAME beta {"content":"one two"}',
+    'upsert_dns:xmatrix.page CNAME beta {"content":"x","proxied":true,"ttl":120}',
+    'upsert_dns:xmatrix.page TXT beta {"content":"x","proxied":false}',
+    'upsert_dns:xmatrix.page MX @ {"content":"mx.example.org","priority":65536}',
+    'upsert_dns:xmatrix.page NS x {"content":"a","name":"other"}',
+    'upsert_dns:xmatrix.page A ../x {"content":"192.0.2.1"}',
+    'update_dns:xmatrix.page A beta {"ttl":60}',
+    `update_dns:xmatrix.page A beta ${dnsId} {}`,
+    'delete_dns:xmatrix.page CNAME beta', 'delete_dns:xmatrix.page CNAME beta ../id',
+    'read_zone_setting:xmatrix.page ../settings', 'update_zone_setting:xmatrix.page http3 yes',
+    'update_zone_setting:xmatrix.page ssl off', 'update_zone_setting:xmatrix.page http3 on extra',
+  ]) assert.equal(typeof parseCommand(`@cloudflare:${bad}`).input, "string", bad);
+});
+
+test("a DNS upsert checks later pages even when the first page is short", async () => {
+  let page = 0;
+  await assert.rejects(act('@cloudflare:upsert_dns:xmatrix.page CNAME beta {"content":"new.example.org"}',
+    { ...zone, [`GET ${dnsRoute}`]: () => Response.json({ success: true, result_info: { total_pages: 2 },
+      result: [{ ...alias, id: ++page === 1 ? dnsId : ACCOUNT }] }) }), /multiple/iu);
+  assert.equal(page, 2);
+});
+
+test("a Cloudflare write retries a refused grant but does not replay an uncertain write", async () => {
+  const logins = [storedLogin(LOGIN_A, "first", oneAccount["GET accounts"]), storedLogin(LOGIN_B, "second", oneAccount["GET accounts"])];
+  const creds = { accountId: ACCOUNT, logins: JSON.stringify(logins) };
+  const cmd = "@cloudflare:update_zone_setting:xmatrix.page http3 off";
+  for (const status of [403, 502]) {
+    let attempts = 0;
+    const run = () => actWith(creds, cmd, { ...oneAccount, ...zone, [`GET ${settingRoute}`]: h3,
+      [`PATCH ${settingRoute}`]: () => ++attempts === 1
+        ? Response.json({ message: "Authorization error" }, { status }) : { ...h3, value: "off" } });
+    if (status === 403) await run();
+    else await assert.rejects(run(), /502/u);
+    assert.equal(attempts, status === 403 ? 2 : 1);
+  }
+});
