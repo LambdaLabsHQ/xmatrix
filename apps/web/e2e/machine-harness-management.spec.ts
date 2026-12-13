@@ -62,7 +62,7 @@ test("update runs from its row at once and shows its outcome on that row", async
   await expect(row).toContainText("1.0.0");
   await expect(row.getByRole("switch", { name: "Automatic updates: Codex" })).toHaveAttribute("aria-checked", "false");
   const update = row.getByRole("button", { name: "Update", exact: true });
-  await expect(update).toHaveAttribute("title", /@openai\/codex@latest/);
+  await expect(update).toHaveAttribute("title", "Update Codex on this machine");
   await update.click();
   await expect(row.getByText("Update · Codex: Done")).toBeVisible();
   expect(await fixtureRequestBodies(page, "harness-action")).toEqual([
@@ -184,7 +184,7 @@ test("uninstall takes a second tap on its row and is offered only where one exis
   await expect((await upkeep(panel, "Junie")).getByRole("button", { name: "Uninstall" })).toHaveCount(0);
   await expect((await offered(panel, "Claude")).getByRole("button", { name: "Uninstall" })).toHaveCount(0);
   const codex = await upkeep(panel, "Codex");
-  await expect(codex.getByRole("button", { name: "Uninstall", exact: true })).toHaveAttribute("title", "npm uninstall -g @openai/codex");
+  await expect(codex.getByRole("button", { name: "Uninstall", exact: true })).toHaveAttribute("title", "Uninstall Codex from this machine");
   await codex.getByRole("button", { name: "Uninstall", exact: true }).click();
   await expect(codex).toContainText("Settings and sessions are kept.");
   expect(await fixtureRequestBodies(page, "harness-action")).toEqual([]);
