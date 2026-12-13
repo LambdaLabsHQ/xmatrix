@@ -590,7 +590,12 @@ export function projectChannelAttention(params: {
         seenAgentIds.add(instanceId);
 
         const active = isActiveWorkingPresenceVerb(record.verb);
-        const rawBlockId = record.blockId;
+        // Only active Memory edits/writes open live Memory windows in the Flow; read-only
+        // Memory cursors remain lightweight inline Flow cursor pills so temporary Memory read
+        // blocks never flash into the Flow and disappear.
+        const hasLiveMemoryTarget = Boolean(record.targetPageId)
+          && (record.verb === "editing" || record.verb === "writing");
+        const rawBlockId = record.targetPageId && !hasLiveMemoryTarget ? undefined : record.blockId;
         const commentTarget = rawBlockId ? commentTargetsByBlockId?.get(rawBlockId) : undefined;
         const commentHostVisible = Boolean(
           commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),
@@ -600,7 +605,7 @@ export function projectChannelAttention(params: {
         const slot = cursorAgentPlacementSlot({
           isOnline: isOnlineAgent(instanceId),
           isActive: active,
-          hasTargetPage: Boolean(record.targetPageId),
+          hasTargetPage: hasLiveMemoryTarget,
           hasCommentHost: commentHostVisible,
           hasResolvedHostBlock: Boolean(directHostBlock),
           isUnloadedOlderBlock: unloadedOlder,
@@ -610,15 +615,11 @@ export function projectChannelAttention(params: {
 
         if (slot === "live_memory" && record.targetPageId) {
           const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
-          const isReading = record.verb === "reading";
-          const showCaret = !isReading;
           const verbText = record.verb === "writing"
             ? "正在写"
             : record.verb === "editing"
               ? "正在改"
-              : isReading
-                ? "在看"
-                : formatWorkingCursorAction(record, viewerUserId);
+              : formatWorkingCursorAction(record, viewerUserId);
           const targetBlockId = record.blockId && record.blockId !== record.targetPageId
             ? record.blockId
             : "";
@@ -628,9 +629,9 @@ export function projectChannelAttention(params: {
             color: display.color,
             label: display.label,
             verbText,
-            showCaret,
+            showCaret: true,
             face: display.face,
-            ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
+            liveInstanceId: instanceId,
             ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
             ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
           };

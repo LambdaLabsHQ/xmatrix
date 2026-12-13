@@ -100,3 +100,21 @@ test("selectLatestMessageMemoryEmbeds does not bounce an inline embed back up to
   assert.equal(afterPageEdits.has("m1"), false);
   assert.equal(afterPageEdits.has("m2"), false);
 });
+
+test("selectLatestMessageMemoryEmbeds restricts inline embeds to allowedTargetKeys so unedited section refs stay inline chips", () => {
+  const messages = [
+    { id: "m1", body: `Read page:${P_DESIGN}#goals and updated page:${P_DESIGN}#risks.` },
+  ];
+  const emptyAllowed = selectLatestMessageMemoryEmbeds(messages, {
+    allowedTargetKeys: new Set(),
+  });
+  assert.equal(emptyAllowed.size, 0);
+
+  const updatedOnly = selectLatestMessageMemoryEmbeds(messages, {
+    allowedTargetKeys: new Set([`${P_DESIGN}#risks`]),
+  });
+  assert.deepEqual(
+    (updatedOnly.get("m1") ?? []).map((target) => target.key),
+    [`${P_DESIGN}#risks`],
+  );
+});

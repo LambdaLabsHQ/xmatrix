@@ -665,7 +665,7 @@ test("Hosted inline comment cursors place Humans and Agents inside the comment t
   assert.equal(proseAssignment.primaryWorkingCursor?.verbText, "在看");
 });
 
-test("projectChannelAttention routes targetPageId Memory cursors into liveMemoryCursors without drawing duplicate Channel prose cursors", () => {
+test("projectChannelAttention routes editing targetPageId cursors into liveMemoryCursors while keeping reading cursors on the Flow host block", () => {
   const prose = { id: "msg-host", messageId: "msg-host", body: "Working on docs" };
   const projected = projectChannelAttention({
     foldedRows: [prose],
@@ -674,23 +674,38 @@ test("projectChannelAttention routes targetPageId Memory cursors into liveMemory
         actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
         targetPageId: "page-arch",
         blockId: "sec-cursor",
-        verb: "reading",
+        verb: "editing",
         since: 1_000,
       },
+      {
+        actor: { kind: "agent", id: "inst-2", name: "codex:1" },
+        targetPageId: "page-notes",
+        blockId: "sec-notes",
+        verb: "reading",
+        since: 1_100,
+      },
     ],
-    onlineInstances: [{ id: "inst-1", agentName: "antigravity", channelInstanceId: "1", status: "busy" }],
+    onlineInstances: [
+      { id: "inst-1", agentName: "antigravity", channelInstanceId: "1", status: "busy" },
+      { id: "inst-2", agentName: "codex", channelInstanceId: "1", status: "busy" },
+    ],
     rosterKnown: true,
     cursorDirectory: emptyDir,
     workingCursorColors: emptyColors,
     viewerUserId: "user-me",
+    hasOlderMessages: true,
   });
 
-  assert.equal(projected.agentCursorsByBlock.size, 0, "Memory cursor must not duplicate onto Channel prose");
-  assert.equal(projected.tailAgentCursors.length, 0);
+  // Editing cursor routes to liveMemoryCursors without duplicating onto Channel prose.
   assert.equal(projected.liveMemoryCursors.length, 1);
   assert.equal(projected.liveMemoryCursors[0].pageId, "page-arch");
   assert.equal(projected.liveMemoryCursors[0].blockId, "sec-cursor");
-  assert.equal(projected.liveMemoryCursors[0].descriptor.verbText, "在看");
+  assert.equal(projected.liveMemoryCursors[0].descriptor.verbText, "正在改");
+
+  // Reading cursor stays a lightweight Flow cursor pill on the host block (never pops a temporary Memory read window).
+  const hostCursors = projected.agentCursorsByBlock.get("msg-host") ?? [];
+  assert.deepEqual(hostCursors.map((c) => c.instanceId), ["inst-2"]);
+  assert.equal(projected.tailAgentCursors.length, 0);
 });
 
 test("projectChannelAttention keeps the newest running trace in DESC order and ignores zombie running traces superseded by newer settled traces", () => {
