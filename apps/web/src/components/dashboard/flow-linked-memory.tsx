@@ -4,7 +4,6 @@ import { memo, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, X } from "lucide-react";
 import {
-  messageReferenceSpans,
   sanitizePageTitle,
   type PageCursorTrailEntry,
   type PageMessageEdit,
@@ -18,7 +17,7 @@ import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import type { PlacedMemoryCursor } from "./channel-attention-projection";
-import { assignFlowLinkedMemoryEntries, groupFlowMemoryTrailItems } from "./flow-linked-memory-model";
+import { assignFlowLinkedMemoryEntries } from "./flow-linked-memory-model";
 import { InlineRowPreview } from "./inline-row-preview";
 import { MemoryActivityBadge } from "./memory-activity-badge";
 import {
@@ -28,11 +27,14 @@ import {
 } from "./memory-activity-model";
 import {
   projectMemoryCursorTrail,
-  type MemoryTrailContextChip,
   type ProjectedMemoryTrailItem,
 } from "./memory-cursor-trail-model";
 import { MemoryLiveBlockWindow } from "./memory-live-block-window";
-import { selectLatestMessageMemoryEmbeds, type InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
+import {
+  memoryEmbedTargetKey,
+  selectLatestMessageMemoryEmbeds,
+  type InlineMemoryEmbedTarget,
+} from "./message-memory-embeds-model";
 import { pageStatusLine, usePageReferenceScope } from "./page-reference-chip";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 
@@ -50,7 +52,6 @@ export interface TimelineMemoryMessageLike {
 export interface FlowMessageMemoryBundle {
   readonly legacyEntries: readonly ConversationPage[];
   readonly trailItems: readonly ProjectedMemoryTrailItem[];
-  readonly contextChips: readonly MemoryTrailContextChip[];
 }
 
 const EMPTY_LINKED_HEADER: readonly ConversationPage[] = [];
@@ -78,7 +79,7 @@ export function useConversationMemoryCursorTrail(
   return query.data?.entries ?? EMPTY_TRAIL_ENTRIES;
 }
 
-/** Computes inline `page:<id>#section` embeds, durable cursor-trail Memory slices, and live cursor-following windows. */
+/** Computes updated-only inline `page:<id>#section` embeds, durable editing trail slices, quote anchors, and live editing windows. */
 export function useTimelineMemoryEmbeds({
   channelId,
   token,
@@ -98,8 +99,32 @@ export function useTimelineMemoryEmbeds({
 }) {
   const trailEntries = useConversationMemoryCursorTrail(inPageMargin ? null : channelId, token ?? null);
 
+  // Only sections actually updated in this Flow qualify for inline `page:<id>#<section>` expansion;
+  // read-only / unedited section citations remain clickable inline chips.
+  const updatedSectionKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const entry of trailEntries) {
+      if (!entry.pageId || entry.verb !== "editing") continue;
+      const blockId = entry.blockId.trim();
+      if (blockId) keys.add(memoryEmbedTargetKey(entry.pageId, blockId));
+    }
+    for (const page of linkedMemoryPages ?? []) {
+      const blockId = page.blockId.trim();
+      if (!blockId) continue;
+      const isUpdatedInFlow =
+        page.source === "edit"
+        || Boolean(channelId && isLatestRevisionAuthoredInFlow(page.page.revisionInfo, channelId));
+      if (isUpdatedInFlow) {
+        keys.add(memoryEmbedTargetKey(page.pageId, blockId));
+      }
+    }
+    return keys;
+  }, [channelId, linkedMemoryPages, trailEntries]);
+
   const inlineMemoryEmbedsByMessage = useMemo(() => {
-    if (inPageMargin || !channelId) return new Map<string, readonly InlineMemoryEmbedTarget[]>();
+    if (inPageMargin || !channelId || updatedSectionKeys.size === 0) {
+      return new Map<string, readonly InlineMemoryEmbedTarget[]>();
+    }
     return selectLatestMessageMemoryEmbeds(
       timeline.map((item) => {
         const key = item.messageId || item.id;
@@ -111,8 +136,9 @@ export function useTimelineMemoryEmbeds({
           editedPageIds: edits?.map((edit) => edit.pageId),
         };
       }),
+      { allowedTargetKeys: updatedSectionKeys },
     );
-  }, [channelId, inPageMargin, pageEditsByMessage, timeline]);
+  }, [channelId, inPageMargin, pageEditsByMessage, timeline, updatedSectionKeys]);
 
   const flowMessages = useMemo(
     () =>
@@ -161,26 +187,6 @@ export function useTimelineMemoryEmbeds({
     return map;
   }, [pageEditsByMessage]);
 
-  const confirmedPageIds = useMemo(() => {
-    const ids = new Set<string>(editedWholePageIds);
-    for (const page of linkedMemoryPages ?? []) {
-      if (
-        page.source !== "read"
-        || Boolean(page.quote)
-        || (channelId && isLatestRevisionAuthoredInFlow(page.page.revisionInfo, channelId))
-      ) {
-        ids.add(page.pageId);
-      }
-    }
-    for (const message of flowMessages) {
-      if (message.recalled || !message.body) continue;
-      for (const span of messageReferenceSpans(message.body)) {
-        if (span.kind === "page") ids.add(span.pageId);
-      }
-    }
-    return ids;
-  }, [channelId, editedWholePageIds, flowMessages, linkedMemoryPages]);
-
   const embeddedSectionKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const targets of inlineMemoryEmbedsByMessage.values()) {
@@ -189,25 +195,12 @@ export function useTimelineMemoryEmbeds({
     return keys;
   }, [inlineMemoryEmbedsByMessage]);
 
-  const embeddedPageIdsByMessage = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const [messageId, targets] of inlineMemoryEmbedsByMessage) {
-      const ids = new Set<string>();
-      for (const target of targets) ids.add(target.pageId);
-      if (ids.size > 0) map.set(messageId, ids);
-    }
-    return map;
-  }, [inlineMemoryEmbedsByMessage]);
-
   const trailProjection = useMemo(() => {
     if (!channelId || inPageMargin) {
       return {
         slicesByMessageId: new Map<string, readonly ProjectedMemoryTrailItem[]>(),
-        contextChipsByMessageId: new Map<string, readonly MemoryTrailContextChip[]>(),
         activeLiveItems: [] as readonly ProjectedMemoryTrailItem[],
         trailCoveredPageIds: new Set<string>(),
-        readersByTargetKey: new Map(),
-        readersByPageId: new Map(),
         updatedTargetKeys: new Set<string>(),
         focusTextsByTargetKey: new Map<string, readonly string[]>(),
         activeCursorsByTargetKey: new Map(),
@@ -217,14 +210,12 @@ export function useTimelineMemoryEmbeds({
       trailEntries,
       liveMemoryCursors,
       messages: flowMessages,
-      confirmedPageIds,
       editedWholePageIds,
       editedPageIdsByMessage,
       embeddedSectionKeys,
-      embeddedPageIdsByMessage,
       pageTitleLookup,
     });
-  }, [channelId, confirmedPageIds, editedPageIdsByMessage, editedWholePageIds, embeddedPageIdsByMessage, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
+  }, [channelId, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
 
   const attributedInlineMemoryEmbedsByMessage = useMemo(() => {
     if (inlineMemoryEmbedsByMessage.size === 0) return inlineMemoryEmbedsByMessage;
@@ -233,20 +224,14 @@ export function useTimelineMemoryEmbeds({
       enriched.set(
         messageId,
         targets.map((target) => {
-          const readers = trailProjection.readersByTargetKey.get(target.key)
-            ?? trailProjection.readersByPageId.get(target.pageId);
-          const isUpdated = trailProjection.updatedTargetKeys.has(target.key);
           const focusTexts = trailProjection.focusTextsByTargetKey.get(target.key);
           const activeCursors = trailProjection.activeCursorsByTargetKey.get(target.key);
-          return (readers && readers.length > 0) || isUpdated || (focusTexts && focusTexts.length > 0) || (activeCursors && activeCursors.length > 0)
-            ? {
-                ...target,
-                ...(isUpdated ? { activity: "updated" as const } : {}),
-                ...(readers && readers.length > 0 ? { readers } : {}),
-                ...(focusTexts && focusTexts.length > 0 ? { focusTexts } : {}),
-                ...(activeCursors && activeCursors.length > 0 ? { activeCursors } : {}),
-              }
-            : target;
+          return {
+            ...target,
+            activity: "updated" as const,
+            ...(focusTexts && focusTexts.length > 0 ? { focusTexts } : {}),
+            ...(activeCursors && activeCursors.length > 0 ? { activeCursors } : {}),
+          };
         }),
       );
     }
@@ -255,9 +240,6 @@ export function useTimelineMemoryEmbeds({
     inlineMemoryEmbedsByMessage,
     trailProjection.activeCursorsByTargetKey,
     trailProjection.focusTextsByTargetKey,
-    trailProjection.readersByPageId,
-    trailProjection.readersByTargetKey,
-    trailProjection.updatedTargetKeys,
   ]);
 
   const linkedMemoryAssignment = useMemo(() => {
@@ -267,14 +249,16 @@ export function useTimelineMemoryEmbeds({
         byMessageId: new Map<string, FlowMessageMemoryBundle>(),
       };
     }
-    // Keep legacy `page_links` strictly for confirmed-relevant pages (edited, cited, explicitly linked,
-    // or anchored discussions) not already rendered by cursor-trail slices. Historical exploratory
-    // `source === "read"` links without confirmation stay out of the Flow stream.
+    // Keep legacy `page_links` strictly for passage-quoted discussion anchors (`quote`) or pages
+    // actually updated in this Flow (not already rendered by cursor-trail slices or PageEditCards).
+    // Read-only, auto-linked, referenced, and unquoted manual links stay out of the Flow stream.
     const uncoveredLinks = (linkedMemoryPages ?? []).filter((entry) => {
       if (entry.quote) return true;
       if (trailProjection.trailCoveredPageIds.has(entry.pageId)) return false;
-      if (entry.source === "read" && !confirmedPageIds.has(entry.pageId)) return false;
-      return true;
+      return (
+        entry.source === "edit"
+        || isLatestRevisionAuthoredInFlow(entry.page.revisionInfo, channelId)
+      );
     });
     const legacy = uncoveredLinks.length > 0
       ? assignFlowLinkedMemoryEntries(uncoveredLinks, flowMessages)
@@ -289,14 +273,14 @@ export function useTimelineMemoryEmbeds({
       const legacyEntries = legacy.byMessageId.get(id) ?? [];
       const trailItems = trailProjection.slicesByMessageId.get(id) ?? [];
       if (legacyEntries.length > 0 || trailItems.length > 0) {
-        byMessageId.set(id, { legacyEntries, trailItems, contextChips: [] });
+        byMessageId.set(id, { legacyEntries, trailItems });
       }
     }
     return {
       headerEntries: legacy.headerEntries,
       byMessageId,
     };
-  }, [channelId, confirmedPageIds, flowMessages, linkedMemoryPages, trailProjection]);
+  }, [channelId, flowMessages, linkedMemoryPages, trailProjection]);
 
   return {
     inlineMemoryEmbedsByMessage: attributedInlineMemoryEmbedsByMessage,
@@ -335,7 +319,7 @@ export const FlowTimelineMemoryHeader = memo(function FlowTimelineMemoryHeader({
   );
 });
 
-/** Renders live cursor-following Memory windows while an Agent is actively reading or editing Memory mid-turn. */
+/** Renders live cursor-following Memory windows while an Agent is actively editing or writing Memory mid-turn. */
 export const FlowActiveMemoryCursorWindows = memo(function FlowActiveMemoryCursorWindows({
   items,
   channelId,
@@ -398,7 +382,6 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
         token={scope.token}
         canWriteHost={canWriteFlow}
         activity={item.activity}
-        readers={item.readers}
         activeCursors={item.activeCursors}
         collapsible
         hideWhenUnavailable
@@ -429,7 +412,6 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
       >
         <MemoryActivityBadge
           activity={item.activity}
-          readers={item.activity === "read" ? item.readers : undefined}
           testId="flow-linked-memory-badge"
         />
         <span className="truncate text-[13.5px] font-[650] text-foreground group-hover/ref:underline group-hover/ref:underline-offset-2">
@@ -474,12 +456,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
           onClick={() => onUnlink(item.pageId)}
           className={actionClass(
             { variant: "quiet", size: "icon-sm" },
-            cn(
-              "-mr-1.5 cursor-pointer text-muted-foreground transition-opacity hover:text-foreground hover:opacity-100",
-              item.activity === "read"
-                ? "opacity-25 group-hover/ref:opacity-85 focus-visible:opacity-100 pointer-coarse:opacity-65"
-                : "opacity-70",
-            ),
+            "-mr-1.5 cursor-pointer text-muted-foreground opacity-70 transition-opacity hover:text-foreground hover:opacity-100",
           )}
         >
           <X className="size-3.5" aria-hidden="true" />
@@ -489,92 +466,14 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
   );
 });
 
-const CompactMemoryReadGroup = memo(function CompactMemoryReadGroup({
-  items,
-  readers,
-  channelId,
-  messageId,
-  onUnlink,
-  unlinkPending,
-}: {
-  readonly items: readonly ProjectedMemoryTrailItem[];
-  readonly readers: readonly { readonly id: string; readonly label: string }[];
-  readonly channelId: string;
-  readonly messageId?: string;
-  readonly onUnlink?: (pageId: string) => void;
-  readonly unlinkPending?: boolean;
-}) {
-  const scope = usePageReferenceScope();
-  if (!scope || items.length === 0) return null;
-  const opening = messageId ? { from: { channelId, messageId } } : undefined;
-
-  return (
-    <div
-      data-testid="flow-linked-memory-read-group"
-      data-memory-activity="read"
-      onClick={(event) => event.stopPropagation()}
-      className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_11%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2 md:px-4"
-    >
-      <div className="flex shrink-0 items-center gap-1.5">
-        <MemoryActivityBadge
-          activity="read"
-          readers={readers.length > 0 ? readers : undefined}
-          testId="flow-linked-memory-badge"
-        />
-        <span className="text-[11.5px] font-medium tabular-nums text-muted-foreground/85">
-          {items.length} pages
-        </span>
-      </div>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-        {items.map((item) => {
-          const displayTitle = sanitizePageTitle(item.pageTitle) ?? "Memory";
-          return (
-            <span
-              key={item.key}
-              data-testid="flow-linked-memory-ref"
-              data-page-id={item.pageId}
-              data-memory-activity={item.activity}
-              className="group/chip inline-flex max-w-full items-center gap-1 rounded-[7px] bg-[color-mix(in_oklch,var(--foreground)_5%,var(--app-panel-paper,var(--background)))] py-0.5 pr-1.5 pl-2 text-[12.5px] font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))]"
-            >
-              <button
-                type="button"
-                onClick={() => scope.onOpenPage(item.pageId, null, opening)}
-                className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <span className="truncate">{displayTitle}</span>
-                <ArrowUpRight
-                  aria-hidden="true"
-                  className="size-3 shrink-0 text-muted-foreground/75 transition-colors group-hover/chip:text-foreground"
-                />
-              </button>
-              {onUnlink ? (
-                <button
-                  type="button"
-                  data-testid="flow-linked-memory-unlink"
-                  title={`Unlink ${displayTitle} from this flow`}
-                  aria-label={`Unlink ${displayTitle}`}
-                  disabled={unlinkPending}
-                  onClick={() => onUnlink(item.pageId)}
-                  className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/chip:opacity-80 focus-visible:opacity-100 pointer-coarse:opacity-65"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              ) : null}
-            </span>
-          );
-        })}
-      </div>
-    </div>
-  );
-});
-
 /**
- * Renders linked/read Memory pages directly inside the Flow document stream:
- * - Cursor-trail section visits (`blockId !== ""`) embed live WYSIWYG `MemoryLiveBlockWindow` slices
- *   with active Agent cursor pills when the Agent is focused there.
- * - Consecutive whole-page trail reads (`>= 2`) collapse into one compact flat-paper digest strip.
- * - Single whole-page trail reads/links (`blockId === ""`) render compact flat-paper reference slips.
- * - Secondary `outline` / `injected` visits render compact context chips without inflating the Flow.
+ * Renders updated Memory slices and passage-quoted discussion anchors directly inside
+ * the Flow document stream:
+ * - Cursor-trail editing slices (`blockId !== ""`) embed live WYSIWYG `MemoryLiveBlockWindow` slices
+ *   with active Agent cursor pills when the Agent is actively editing there.
+ * - Whole-page editing trail items (`blockId === ""`) render compact flat-paper slips.
+ * - Legacy `page_links` entries appear only for passage-quoted discussion anchors or updates
+ *   authored in this Flow not already rendered by `PageEditCards` or cursor-trail slices.
  */
 export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
   entries,
@@ -605,7 +504,6 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
     return null;
   }
 
-  const groupedTrailSlots = groupFlowMemoryTrailItems(trailItems);
   const sectionEntries = legacyEntries.filter((entry) => entry.blockId.trim().length > 0);
   const wholePageEntries = legacyEntries.filter((entry) => entry.blockId.trim().length === 0);
   const opening = messageId ? { from: { channelId, messageId } } : undefined;
@@ -615,28 +513,16 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
       data-testid="flow-linked-memory"
       className={cn("mt-2 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2", className)}
     >
-      {groupedTrailSlots.map((slot) => (
-        slot.kind === "read-group" ? (
-          <CompactMemoryReadGroup
-            key={slot.key}
-            items={slot.items}
-            readers={slot.readers}
-            channelId={channelId}
-            messageId={messageId}
-            onUnlink={(pageId) => unlink.mutate(pageId)}
-            unlinkPending={unlink.isPending}
-          />
-        ) : (
-          <TrailMemoryEntryCard
-            key={slot.item.key}
-            item={slot.item}
-            channelId={channelId}
-            messageId={messageId}
-            canWriteFlow={canWriteFlow}
-            onUnlink={(pageId) => unlink.mutate(pageId)}
-            unlinkPending={unlink.isPending}
-          />
-        )
+      {trailItems.map((item) => (
+        <TrailMemoryEntryCard
+          key={item.key}
+          item={item}
+          channelId={channelId}
+          messageId={messageId}
+          canWriteFlow={canWriteFlow}
+          onUnlink={(pageId) => unlink.mutate(pageId)}
+          unlinkPending={unlink.isPending}
+        />
       ))}
       {sectionEntries.map((entry) => (
         <MemoryLiveBlockWindow
