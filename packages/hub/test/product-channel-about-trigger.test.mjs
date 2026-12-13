@@ -500,3 +500,65 @@ test("the same refusal for two Agents keeps two separate resend bindings", async
   assert.equal(notices[0].receiptTarget, undefined);
   assert.equal(notices[1].receiptTarget, "@two");
 });
+
+test("dispatchProductMessageLaunches skips empty registration dispatch when !directMention and hasInvocationSelections === false", async () => {
+  let regCalls = 0;
+  let newConvCalls = 0;
+  const skipped = await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-plain", sequence: 1,
+    body: "How fast is this?", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: false,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 0, prepared: [] }; },
+    newConversation: async () => { newConvCalls += 1; },
+  });
+  assert.equal(skipped, false);
+  assert.equal(regCalls, 0);
+  assert.equal(newConvCalls, 1);
+
+  await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-mention", sequence: 1,
+    body: "@claude check this", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: false,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l-1" }] }; },
+  });
+  assert.equal(regCalls, 1);
+
+  await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-picker", sequence: 2,
+    body: "Ask selected agent", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: true,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l-2" }] }; },
+  });
+  assert.equal(regCalls, 2);
+});
+
+test("summonFirstMessageHarness forwards scheduleBackground to append and postCommit while keeping summoned after postCommit", async () => {
+  const order = [];
+  const bg = () => {};
+  let appendOpts;
+  let postCommitArg;
+  await summonFirstMessageHarness({
+    env: {}, channelId: "channel", messageId: "first-msg",
+    actorUserId: "author", harness: "claude", scheduleBackground: bg,
+  }, {
+    append: async (_env, _channelId, _cmd, opts) => {
+      order.push("append");
+      appendOpts = opts;
+      return new Response("{}", { status: 200 });
+    },
+    postCommit: async (value) => {
+      order.push("postCommit");
+      postCommitArg = value;
+      return { refusals: [] };
+    },
+    summoned: async () => {
+      order.push("summoned");
+    },
+  });
+  assert.deepEqual(order, ["append", "postCommit", "summoned"]);
+  assert.equal(appendOpts?.scheduleBackground, bg);
+  assert.equal(postCommitArg?.scheduleBackground, bg);
+});
