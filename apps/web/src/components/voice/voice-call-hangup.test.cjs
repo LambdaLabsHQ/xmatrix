@@ -25,6 +25,14 @@ function createMockHangupHarness(t, enableTimers = true) {
   return { ctrl, state };
 }
 
+function assertHangsUpAfterSilenceTail(t, ctrl, state) {
+  ctrl.recordRemoteAudioLevel(0.0);
+  t.mock.timers.tick(VOICE_HANGUP_SILENCE_TAIL_MS - 150);
+  assert.equal(state.hangupCount, 0);
+  t.mock.timers.tick(200);
+  assert.equal(state.hangupCount, 1);
+}
+
 test("auto-hangup controller waits for assistant farewell audio to finish draining before hanging up", (t) => {
   const { ctrl, state } = createMockHangupHarness(t);
 
@@ -76,11 +84,7 @@ test("auto-hangup controller survives mid-sentence pauses until assistant_done, 
   t.mock.timers.tick(300);
   ctrl.recordRemoteAudioLevel(0.08);
   ctrl.recordAssistantDone();
-  ctrl.recordRemoteAudioLevel(0.0);
-  t.mock.timers.tick(VOICE_HANGUP_SILENCE_TAIL_MS - 150);
-  assert.equal(state.hangupCount, 0);
-  t.mock.timers.tick(200);
-  assert.equal(state.hangupCount, 1);
+  assertHangsUpAfterSilenceTail(t, ctrl, state);
 });
 
 test("auto-hangup controller falls back to midSpeechSilenceTailMs if assistant_done never arrives", (t) => {
@@ -109,12 +113,7 @@ test("auto-hangup controller does not clip a short farewell when assistant_done 
   t.mock.timers.tick(400);
   ctrl.recordRemoteAudioLevel(0.11);
   assert.equal(state.hangupCount, 0);
-
-  ctrl.recordRemoteAudioLevel(0.0);
-  t.mock.timers.tick(VOICE_HANGUP_SILENCE_TAIL_MS - 150);
-  assert.equal(state.hangupCount, 0);
-  t.mock.timers.tick(200);
-  assert.equal(state.hangupCount, 1);
+  assertHangsUpAfterSilenceTail(t, ctrl, state);
 });
 
 test("auto-hangup controller skips arming if the user spoke while farewell speech was dispatching", (t) => {
