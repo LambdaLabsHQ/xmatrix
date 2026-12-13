@@ -71,51 +71,12 @@
   @apply app-liquid-material-recipe;
 }
 
-:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill::after {
-  content: "" !important;
-  position: absolute !important;
-  inset: 2px !important;
-  z-index: 0 !important;
-  border-radius: inherit !important;
-  pointer-events: none !important;
-  background: var(--app-liquid-fill-tint) !important;
-  opacity: 0.72 !important;
-}
-
-:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill > :not(.app-usage-meter-fill) {
-  position: relative !important;
-  z-index: 2 !important;
-}
-
 :is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface,
 .xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment):not(.composer-image-attachment) {
   position: relative !important;
   isolation: isolate !important;
   overflow: hidden;
   border-color: transparent !important;
-}
-
-:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill::before,
-.xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment):not(.composer-image-attachment)::before {
-  content: "" !important;
-  position: absolute !important;
-  inset: 0 !important;
-  z-index: 1 !important;
-  border-radius: inherit !important;
-  pointer-events: none !important;
-  background: var(--app-glass-caustics) !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none;
-  -webkit-mask: none;
-  mask: none;
-  opacity: 1 !important;
-}
-
-:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface > :not(.app-composer-glass):not(.app-usage-meter-fill),
-.xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment):not(.composer-image-attachment) > :not(.app-composer-glass) {
-  position: relative !important;
-  z-index: 2 !important;
 }
 
 
@@ -170,16 +131,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-sidebar.app-sideb
 @utility app-glass-filter-recipe {
   -webkit-backdrop-filter: var(--app-glass-filter) !important;
   backdrop-filter: var(--app-glass-filter) !important;
-}
-
-@utility app-glass-caustic-recipe {
-  content: "" !important;
-  position: absolute !important;
-  inset: 0 !important;
-  z-index: 0 !important;
-  border-radius: inherit !important;
-  pointer-events: none !important;
-  background: var(--app-glass-caustics) !important;
 }
 
 @utility app-flat-control-recipe {
