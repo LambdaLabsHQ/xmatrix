@@ -186,6 +186,7 @@ export function openLiveChannelBlockStream(
     from?: MessageSender;
     since?: number;
     minLiveRev?: number;
+    initialSeq?: number;
     principal?: ChannelBlockSessionPrincipal;
   },
 ): Promise<LiveChannelBlockStreamStepResponse> {

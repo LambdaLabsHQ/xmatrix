@@ -7,7 +7,6 @@ const {
   resolveBlockStreamProjection,
   resolveBlockStreamView,
   resolveLocalBlockCommitBody,
-  RETAINED_STREAM_RESUME_MS,
 } = require("./channel-block-stream-store.ts");
 const { blockStreamNewMessages } = require("./live-reply-rows.ts");
 const { createChannelLive } = require("./channel-live.ts");
@@ -136,6 +135,51 @@ test("commit handoff has zero flash whether channel_block_state(1,0) or channel_
     assert.equal(store.entry("b-order-b")?.entityVersion, 1);
     assert.equal(store.entry("b-order-b")?.body, "Committed body");
   }
+});
+
+test("an immediate edit keeps the original reply row until history supplies it, even if the create checkpoint was missed", () => {
+  for (const checkpoint of [true, false]) {
+    const { store, drain } = createSyncStore();
+    store.focus("ch-1");
+    const messageId = "early-edit";
+    store.receive(stateFrame(messageId, 0, 1, "streaming", {
+      body: "First", from: agentFrom, placement: { underMessageId: "parent" },
+    }));
+    const opening = store.newBlocks();
+    if (checkpoint) store.receive(stateFrame(messageId, 1, 0, "persisted", { body: "First" }));
+    store.receive(stateFrame(messageId, 1, 1, "streaming", { body: "Second" }));
+    drain();
+    assert.deepEqual(store.newBlocks(), opening);
+    const editing = store.newBlocks();
+    store.receive(stateFrame(messageId, 1, 2, "streaming", { baseLiveRev: 1, append: " draft" }));
+    drain();
+    assert.equal(store.newBlocks(), editing);
+    const [provisional] = blockStreamNewMessages(editing, "ch-1", [], undefined);
+    const history = { ...provisional, body: "First", entityVersion: 1 };
+    store.committed(history);
+    assert.deepEqual(store.newBlocks(), []);
+    assert.deepEqual(resolveBlockStreamProjection(store.entry(messageId), history).view, {
+      text: "Second draft", streaming: true,
+    });
+  }
+});
+
+test("older history takes the row but never the body from a later edit or its rollback", () => {
+  const { store } = createSyncStore();
+  store.focus("ch-1");
+  store.receive(stateFrame("edited", 0, 1, "streaming", { body: "Older", from: agentFrom }));
+  store.receive(stateFrame("edited", 2, 0, "persisted", { body: "Saved" }));
+  store.receive(stateFrame("edited", 2, 1, "streaming", { body: "Unfinished" }));
+  const [row] = blockStreamNewMessages(store.newBlocks(), "ch-1", [], undefined);
+  assert.equal(row?.messageId, "edited");
+  const older = { ...row, body: "Older" };
+  store.reconcileHistory("ch-1", [older]);
+  assert.deepEqual(store.newBlocks(), []);
+  assert.equal(resolveBlockStreamProjection(store.entry("edited"), older).view?.text, "Unfinished");
+  store.receive(stateFrame("edited", 2, 2, "persisted", { body: "Saved" }));
+  const entry = store.entry("edited");
+  assert.equal(resolveBlockStreamProjection(entry, older).persistedOverlayBody, "Saved");
+  assert.equal(resolveBlockStreamView(entry, 2), undefined);
 });
 
 test("in-place edit stream overlays existing block, bridges commit ahead of update, and ignores stale history", () => {
@@ -287,24 +331,30 @@ test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot a
   assert.equal(channelLive.blockStream.entry("b-mid"), undefined);
 });
 
-function createTimedStore() {
-  const timers = [];
-  const scheduled = [];
-  const store = createChannelBlockStreamStore({
-    schedule: (flush) => { scheduled.push(flush); return () => {}; },
-    now: () => 1_700_000_000_000,
-    setTimer: (run, ms) => { const t = { run, ms, live: true }; timers.push(t); return () => { t.live = false; }; },
-  });
-  const drain = () => { while (scheduled.length > 0) scheduled.shift()(); };
-  return { store, timers, drain };
-}
+test("a rebuilt writer's higher revision cannot replace a live prefix or seed unrelated deltas", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  store.receive(stateFrame("replay", 0, 1, "streaming", { body: "Still here", from: agentFrom }));
+  store.suspend();
+  store.focus("ch-1");
+  for (const [rev, body] of [[2, ""], [4, "Still"], [6, "Other"]]) {
+    store.receive(stateFrame("replay", 0, rev, "streaming", { body }));
+    store.receive(stateFrame("replay", 0, rev + 1, "streaming", { baseLiveRev: rev, append: " wrong suffix" }));
+    drain();
+    assert.equal(store.entry("replay").body, "Still here");
+  }
+  store.receive(stateFrame("replay", 0, 8, "streaming", { body: "Still here!" }));
+  drain();
+  assert.equal(store.entry("replay").body, "Still here!");
+});
 
-test("a streaming block survives a socket reconnect, heals from a full keyframe, and retires only if never resumed", () => {
-  const { store, timers, drain } = createTimedStore();
+test("a reconnect with missing deltas stalls visible text until a full keyframe or an explicit abort", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { store, drain } = createSyncStore();
   store.focus("ch-1");
   store.receive(stateFrame("b-live", 0, 1, "streaming", { body: "Hello", from: agentFrom, since: 1 }));
   store.receive(stateFrame("b-live", 0, 2, "streaming", { baseLiveRev: 1, append: " world" }));
-  store.receive(stateFrame("b-done", 0, 1, "streaming", { body: "Gone soon", from: agentFrom, since: 2 }));
+  store.receive(stateFrame("b-done", 0, 1, "streaming", { body: "Still visible", from: agentFrom, since: 2 }));
   drain();
 
   store.suspend();
@@ -326,12 +376,10 @@ test("a streaming block survives a socket reconnect, heals from a full keyframe,
   drain();
   assert.equal(store.entry("b-live").body, "Hello world! more and more");
 
-  // b-done ended while away and never sends anything newer: it retires after the grace period.
-  const retire = timers.find((t) => t.live);
-  assert.ok(retire);
-  assert.equal(retire.ms, RETAINED_STREAM_RESUME_MS);
-  retire.run();
-  assert.equal(store.entry("b-done"), undefined);
+  // Absence of a replay, even for much longer than a network timeout, is not a cancellation.
+  t.mock.timers.tick(3_600_000);
+  assert.equal(store.entry("b-done")?.body, "Still visible");
+  store.receive(stateFrame("b-done", 0, 2, "abandoned"));
   assert.equal(store.entry("b-live").body, "Hello world! more and more");
   assert.deepEqual(store.newBlocks().map((row) => row.blockId), ["b-live"]);
 });
@@ -467,13 +515,16 @@ test("first non-empty visible block state and terminal transitions flush synchro
   assert.equal(store.entry("b-fast")?.status, "persisted");
 });
 
-test("repeated suspend() calls during redial keep retainedChannelId and same-rev focus replay cancels retirement", () => {
-  const { store, timers, drain } = createTimedStore();
+test("redials and a partial replay preserve every writer, including queued text and in-place edits", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { store, drain } = createSyncStore();
   store.focus("ch-1");
   store.receive(stateFrame("b-ai-1", 0, 1, "streaming", { body: "AI 1 writing", from: agentFrom, since: 1 }));
   store.receive(stateFrame("b-ai-2", 0, 1, "streaming", { body: "AI 2 writing", from: agentFrom, since: 2 }));
   drain();
 
+  store.receive(stateFrame("in-place", 3, 1, "streaming", { body: "In progress" }));
+  store.receive(stateFrame("in-place", 3, 2, "streaming", { baseLiveRev: 1, append: " before disconnect" }));
   // First WS drop suspends, then a failed redial triggers a second suspend() before focus("ch-1").
   store.suspend();
   store.suspend();
@@ -485,16 +536,18 @@ test("repeated suspend() calls during redial keep retainedChannelId and same-rev
   assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing");
   assert.equal(store.newBlocks().length, 2);
 
-  // Hub replays focus snapshot at the SAME (entityVersion=0, liveRev=1) for b-ai-1 while it pauses for a tool call.
-  // Even though blockStreamMergeAction returns ignore_stale, Hub confirmed b-ai-1 is still actively streaming,
-  // so the 15s retirement timer MUST NOT wipe b-ai-1 (only b-ai-2, which never confirmed, retires).
+  // Only one writer gets a snapshot. The other misses an arbitrary span of frames.
   store.receive(stateFrame("b-ai-1", 0, 1, "streaming", { body: "AI 1 writing", from: agentFrom, since: 1 }));
+  for (const rev of [3, 17, 1024]) {
+    store.receive(stateFrame("b-ai-2", 0, rev, "streaming", { baseLiveRev: rev - 1, append: " gap" }));
+  }
   drain();
-
-  const retire = timers.find((t) => t.live);
-  assert.ok(retire);
-  retire.run();
+  t.mock.timers.tick(3_600_000);
   assert.equal(store.entry("b-ai-1")?.body, "AI 1 writing");
-  assert.equal(store.entry("b-ai-2"), undefined);
-  assert.deepEqual(store.newBlocks().map((row) => row.blockId), ["b-ai-1"]);
+  assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing");
+  assert.equal(store.entry("in-place")?.body, "In progress before disconnect");
+  assert.deepEqual(store.newBlocks().map((row) => row.blockId), ["b-ai-1", "b-ai-2"]);
+  store.receive(stateFrame("b-ai-2", 0, 1025, "streaming", { body: "AI 2 writing resumed" }));
+  drain();
+  assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing resumed");
 });
