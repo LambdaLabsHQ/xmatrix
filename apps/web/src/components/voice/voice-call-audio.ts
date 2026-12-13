@@ -21,6 +21,14 @@ const CONNECTED_NOTE_ONE_END = 0.09;
 const CONNECTED_NOTE_TWO_START = 0.075;
 const CONNECTED_NOTE_TWO_END = 0.215;
 
+const ENDED_DURATION_SECONDS = 0.48;
+const ENDED_NOTES = [
+  { start: 0.0, duration: 0.17, hz: 659.25, gain: 0.19, decay: 13.5 }, // E5
+  { start: 0.11, duration: 0.19, hz: 523.25, gain: 0.2, decay: 12.5 }, // C5
+  { start: 0.22, duration: 0.26, hz: 392.0, gain: 0.21, decay: 8.5 }, // G4
+  { start: 0.22, duration: 0.26, hz: 261.63, gain: 0.055, decay: 9.0 }, // C4 soft resolution under G4
+] as const;
+
 function writeAscii(view: DataView, offset: number, text: string): void {
   for (let i = 0; i < text.length; i += 1) {
     view.setUint8(offset + i, text.charCodeAt(i));
@@ -100,11 +108,7 @@ export function synthesizeCallRingbackWav(sampleRate = SAMPLE_RATE_HZ): Uint8Arr
  * Synthesizes a brief, subtle two-note rising pickup chime (`C5 -> E5`, ~220 ms)
  * played once when the call transitions from ringing to live.
  */
-function synthesizeTwoNoteChimeWav(
-  firstHz: number,
-  secondHz: number,
-  sampleRate = SAMPLE_RATE_HZ,
-): Uint8Array<ArrayBuffer> {
+export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
   const totalSamples = Math.round(CONNECTED_DURATION_SECONDS * sampleRate);
   const samples = new Float32Array(totalSamples);
   const twoPi = 2 * Math.PI;
@@ -115,28 +119,45 @@ function synthesizeTwoNoteChimeWav(
     if (t >= CONNECTED_NOTE_ONE_START && t <= CONNECTED_NOTE_ONE_END) {
       const local = t - CONNECTED_NOTE_ONE_START;
       const dur = CONNECTED_NOTE_ONE_END - CONNECTED_NOTE_ONE_START;
-      sample += Math.sin(twoPi * firstHz * local) * hannEnvelope(local, dur, 0.01, 0.04) * 0.11;
+      sample += Math.sin(twoPi * 523.25 * local) * hannEnvelope(local, dur, 0.01, 0.04) * 0.11;
     }
     if (t >= CONNECTED_NOTE_TWO_START && t <= CONNECTED_NOTE_TWO_END) {
       const local = t - CONNECTED_NOTE_TWO_START;
       const dur = CONNECTED_NOTE_TWO_END - CONNECTED_NOTE_TWO_START;
-      sample += Math.sin(twoPi * secondHz * local) * hannEnvelope(local, dur, 0.01, 0.065) * 0.12;
+      sample += Math.sin(twoPi * 659.25 * local) * hannEnvelope(local, dur, 0.01, 0.065) * 0.12;
     }
     samples[i] = sample;
   }
   return encodeMonoPcm16Wav(samples, sampleRate);
 }
 
-export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
-  return synthesizeTwoNoteChimeWav(523.25, 659.25, sampleRate);
+function warmBellSample(twoPi: number, hz: number, localTime: number, duration: number, decay: number): number {
+  const env = Math.exp(-decay * localTime) * hannEnvelope(localTime, duration, 0.008, 0.035);
+  const tone =
+    Math.sin(twoPi * hz * localTime) +
+    0.18 * Math.sin(twoPi * hz * 2 * localTime) +
+    0.05 * Math.sin(twoPi * hz * 3 * localTime);
+  return tone * env;
 }
 
 /**
- * Synthesizes a brief, subtle two-note descending hangup cue (`E5 -> C5`, ~220 ms)
- * played once when the voice assistant ends the call itself.
+ * Synthesizes a warm, musical three-note descending call-ended cadence
+ * (`E5 -> C5 -> G4/C4`, 480 ms) with soft harmonic warmth and smooth decay
+ * so both manual and assistant-initiated hangups have a clear, pleasant cue.
  */
 export function synthesizeCallEndedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
-  return synthesizeTwoNoteChimeWav(659.25, 523.25, sampleRate);
+  const samples = new Float32Array(Math.round(ENDED_DURATION_SECONDS * sampleRate));
+  const twoPi = 2 * Math.PI;
+  for (const note of ENDED_NOTES) {
+    const startIdx = Math.max(0, Math.floor(note.start * sampleRate));
+    const endIdx = Math.min(samples.length - 1, Math.ceil((note.start + note.duration) * sampleRate));
+    for (let i = startIdx; i <= endIdx; i += 1) {
+      const local = i / sampleRate - note.start;
+      if (local < 0 || local > note.duration) continue;
+      samples[i] = (samples[i] ?? 0) + warmBellSample(twoPi, note.hz, local, note.duration, note.decay) * note.gain;
+    }
+  }
+  return encodeMonoPcm16Wav(samples, sampleRate);
 }
 
 export interface VoiceCallAudioController {
@@ -256,6 +277,9 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       stopAudioElement(ringbackEl);
       stopAudioElement(endedEl);
       const audio = ensureCueElement("connected");
+      // Preload the hangup cue once connected so both manual and assistant-initiated
+      // hangups play immediately with zero decode lag.
+      ensureCueElement("ended");
       if (!audio) return;
       playAudioFromStart(audio);
     },

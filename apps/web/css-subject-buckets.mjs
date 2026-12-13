@@ -15,6 +15,58 @@ function plainAttributeName(node) {
   return PLAIN_IDENT.test(name) ? name : null;
 }
 
+function isPseudoElementNode(node) {
+  return node.type === "pseudo" &&
+    (node.value.startsWith("::") || /^:(?:before|after|first-line|first-letter)$/i.test(node.value));
+}
+
+function hasInnerCombinator(node) {
+  if (!node.nodes) return false;
+  for (const child of node.nodes) {
+    if (child.type === "combinator" || hasInnerCombinator(child)) return true;
+  }
+  return false;
+}
+
+function isDescendantUniversalIs(node) {
+  if (node.type !== "pseudo" || node.value.toLowerCase() !== ":is" || node.nodes?.length !== 1) return false;
+  const inner = node.first;
+  if (!inner?.nodes || inner.nodes.length < 3) return false;
+  const last = inner.last;
+  const comb = inner.nodes[inner.nodes.length - 2];
+  if (last?.type !== "universal" || last.value !== "*" || last.namespace) return false;
+  if (comb?.type !== "combinator" || comb.value.trim() !== "") return false;
+  const ancestor = inner.nodes.slice(0, -2);
+  if (ancestor[0].type === "combinator" || ancestor[ancestor.length - 1].type === "combinator") return false;
+  return !ancestor.some((part) => isPseudoElementNode(part));
+}
+
+/**
+ * Tailwind v4 compiles `group-*` / `in-*` variants to `<Outer>:is(<Ancestor> *)`.
+ * Because `:is(...)` ends with `*`, Blink's RuleFeatureSet marks `<Ancestor>`
+ * with WholeSubtreeInvalidation on every `:hover` / `:focus-within` / attribute
+ * toggle. When `<Outer>` is a single compound with no outer combinators and at
+ * most one such `:is(<Ancestor> *)`, `<Ancestor> <Outer>` has the exact same
+ * matched element set and `(A, B, C)` specificity while letting Blink attach a
+ * targeted class/attribute invalidation set to `<Ancestor>`.
+ */
+function unwrapAncestorUniversalIs(selector) {
+  if (selector.nodes.some((node) => node.type === "combinator")) return null;
+  const candidates = selector.nodes.filter(isDescendantUniversalIs);
+  if (candidates.length !== 1) return null;
+  const target = candidates[0];
+  const outer = selector.nodes.filter((node) => node !== target);
+  if (outer.length === 0 || outer.some(hasInnerCombinator)) return null;
+  const ancestor = target.first.nodes.slice(0, -2).map((node) => node.clone());
+  const subject = outer.map((node) => node.clone());
+  const leadingSpace = selector.first?.rawSpaceBefore ?? "";
+  ancestor[0].rawSpaceBefore = leadingSpace;
+  subject[0].rawSpaceBefore = "";
+  return selectorParser.selector({
+    nodes: [...ancestor, selectorParser.combinator({ value: " " }), ...subject],
+  });
+}
+
 /** Necessary simple selector(s) (preferring class > id > tag > attribute, or
  * recursing into a nested :is/:where) from an argument's subject compound.
  * Adding `:where(key)` preserves exact matching and zero specificity while
@@ -26,8 +78,7 @@ function subjectKeys(argument, depth = 0) {
   argument.nodes.forEach((node, index) => { if (node.type === "combinator") from = index + 1; });
   const compound = argument.nodes.slice(from);
   // Skip pseudo-elements inside the branch (cannot wrap them in :where()).
-  if (compound.some((node) => node.type === "pseudo" &&
-    (node.value.startsWith("::") || /^:(?:before|after|first-line|first-letter)$/i.test(node.value)))) {
+  if (compound.some(isPseudoElementNode)) {
     return null;
   }
   const plain = (node, prefix = "") =>
@@ -80,12 +131,14 @@ export function bucketSubjectSelectors(selectorText, cap = MAX_SELECTORS) {
 
   const selectors = [];
   let changed = false;
-  for (const selector of root.nodes) {
+  for (const rawSelector of root.nodes) {
+    const unwrapped = unwrapAncestorUniversalIs(rawSelector);
+    if (unwrapped) changed = true;
+    const selector = unwrapped ?? rawSelector;
     let from = 0;
     selector.nodes.forEach((node, index) => { if (node.type === "combinator") from = index + 1; });
     const compound = selector.nodes.slice(from);
-    const pseudoElements = compound.filter(node => node.type === "pseudo" &&
-      (node.value.startsWith("::") || /^:(?:before|after|first-line|first-letter)$/i.test(node.value)));
+    const pseudoElements = compound.filter(isPseudoElementNode);
     const terminal = pseudoElements.length === 0 || (pseudoElements.length === 1 &&
       pseudoElements[0] === selector.last && /^:{1,2}(?:before|after)$/i.test(selector.last.value));
     const keyed = compound.some(node => node.type === "class" || node.type === "id" ||
