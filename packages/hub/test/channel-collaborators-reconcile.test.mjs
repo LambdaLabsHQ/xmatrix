@@ -512,4 +512,112 @@ test("stop reconciles stale presence when target is already offline and forwards
   assert.match(reconcileSrc, /intervention\.stopResting\(channelId,\s*\{[\s\S]*instanceId[\s\S]*\}\)/u);
   // Already-offline skipped stops re-push authoritative terminal Instance records so stale UIs clear immediately.
   assert.match(reconcileSrc, /publishChannelPresenceChanged\([\s\S]*reconcileInstanceId/u);
+  // Self-reconfigure continuation is strictly scoped to callerInstanceId and frame-only delivery.
+  assert.match(reconcileSrc, /if \(instanceId !== callerInstanceId \|\| requestIds\.length === 0\) return;/u);
+  assert.match(reconcileSrc, /frameOnly:\s*true/u);
+  // Handoff forwards the source's true work site without letting `to.repo`/`to.pwd` shadow conflict detection.
+  assert.match(reconcileSrc, /const sourceRepository = metaStr\("remoteRepo"\) \?\? metaStr\("checkoutRepo"\);/u);
+});
+
+function createSelfReconfigureHarness(switchControl) {
+  const continuations = [];
+  const { port } = createFakePort({
+    facts: [
+      { agent: "antigravity", ordinal: 6, instanceId: "ch:6", machine: "Mac", model: "sonnet", effort: "low" },
+    ],
+  });
+  return {
+    continuations,
+    port: {
+      ...port,
+      ...(switchControl ? { switchControl } : {}),
+      async continueSelfReconfigure(input) {
+        continuations.push(input);
+      },
+    },
+  };
+}
+
+test("self-reconfigure triggers continueSelfReconfigure once with both switchRequestIds and never leaks internal fields", async () => {
+  let seq = 0;
+  const { port, continuations } = createSelfReconfigureHarness(async (input) => {
+    seq += 1;
+    return {
+      kind: "reconfigure",
+      target: input.target,
+      status: "queued",
+      instanceId: "ch:6",
+      detail: `${input.kind} -> ${input.value}`,
+      switchRequestId: `req-${seq}`,
+      changed: true,
+    };
+  });
+
+  const res = await reconcileChannelCollaborators({
+    declaration: "@antigravity:6  machine:Mac  model:opus  effort:high",
+    port,
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.equal(continuations.length, 1);
+  assert.deepEqual(continuations[0], {
+    instanceId: "ch:6",
+    target: "antigravity:6",
+    requestIds: ["req-1", "req-2"],
+    summary: "model=opus, effort=high",
+  });
+  for (const entry of res.body.applied) {
+    assert.equal("switchRequestId" in entry, false);
+    assert.equal("changed" in entry, false);
+  }
+});
+
+test("failed, no-op, or goal-only reconfigure never triggers continueSelfReconfigure", async () => {
+  // Partial failure: model succeeds, effort fails -> must NOT auto-continue.
+  const partialFailHarness = createSelfReconfigureHarness(async (input) => (
+    input.kind === "effort"
+      ? { kind: "reconfigure", target: input.target, status: "error", detail: "effort unsupported" }
+      : {
+          kind: "reconfigure",
+          target: input.target,
+          status: "queued",
+          instanceId: "ch:6",
+          detail: `model -> ${input.value}`,
+          switchRequestId: "req-model",
+          changed: true,
+        }
+  ));
+  const partialFail = await reconcileChannelCollaborators({
+    declaration: "@antigravity:6  machine:Mac  model:opus  effort:xhigh",
+    port: partialFailHarness.port,
+  });
+  assert.equal(partialFail.body.ok, false);
+  assert.equal(partialFailHarness.continuations.length, 0);
+
+  // No-op switch (changed: false) -> must NOT auto-continue.
+  const noOpHarness = createSelfReconfigureHarness(async (input) => ({
+    kind: "reconfigure",
+    target: input.target,
+    status: "applied",
+    instanceId: "ch:6",
+    detail: `${input.kind} -> ${input.value}`,
+    switchRequestId: "req-noop",
+    changed: false,
+  }));
+  const noOp = await reconcileChannelCollaborators({
+    declaration: "@antigravity:6  machine:Mac  model:sonnet  effort:high",
+    port: noOpHarness.port,
+  });
+  assert.equal(noOp.body.ok, true);
+  assert.equal(noOpHarness.continuations.length, 0);
+
+  // Goal-only reconfigure -> must NOT auto-continue.
+  const goalOnlyHarness = createSelfReconfigureHarness();
+  const goalOnly = await reconcileChannelCollaborators({
+    declaration: '@antigravity:6  machine:Mac  model:sonnet  effort:low  goal:"ship tests"',
+    port: goalOnlyHarness.port,
+  });
+  assert.equal(goalOnly.body.ok, true);
+  assert.equal(goalOnlyHarness.continuations.length, 0);
 });
