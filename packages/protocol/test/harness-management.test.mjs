@@ -195,6 +195,14 @@ test("sign-in is offered exactly for presets with an official headless sign-in",
     "jcode", "kilo", "kimi", "kiro", "omp", "opencode", "qoder"]);
   const signOut = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "logout")).map(preset => preset.id);
   assert.deepEqual(signOut.sort(), ["claude", "codex", "cursor", "devin", "grok", "hermes", "kimi", "kiro"]);
+  const quotaReset = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "quota_reset")).map(preset => preset.id);
+  assert.deepEqual(quotaReset, ["codex"]);
+  const requestId = "harness:00000000-0000-4000-8000-000000000000";
+  assert.deepEqual(parseHarnessActionRequest({ requestId, presetId: "codex", action: "quota_reset" }),
+    { requestId, presetId: "codex", action: "quota_reset" });
+  assert.throws(() => parseHarnessActionRequest({ requestId, presetId: "codex", action: "quota_reset", code: "abc" }));
+  assert.equal(parseHarnessActionResult({ presetId: "codex", action: "quota_reset", status: "succeeded", outputTail: "Quota reset applied." },
+    { requestId, presetId: "codex", action: "quota_reset" }).status, "succeeded");
   for (const preset of AGENT_PRESETS) {
     const login = preset.management.login;
     if (!login) continue;
