@@ -497,6 +497,7 @@ mod tests {
             "choose|",
             "choose-many",
             "cursor-only",
+            "self effort:high",
             "xmatrix channel subscribe <channelId>",
             "skip context-only messages and others' progress",
         ] {
