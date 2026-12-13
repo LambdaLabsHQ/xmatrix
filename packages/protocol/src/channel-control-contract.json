@@ -41,6 +41,10 @@
     ]
   },
   "collaboratorReconcile": {
+    "selfSettings": {
+      "scope": "self",
+      "fields": ["model", "effort"]
+    },
     "agentRunAllowedModes": [
       "declaration"
     ],
