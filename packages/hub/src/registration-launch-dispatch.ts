@@ -43,9 +43,16 @@ async function spaceLaunchRepository(input: { database: AuthorityDatabase; direc
   if (placement.state !== "active" || placement.spaceId !== input.spaceId) {
     throw new RegistrationAccessError("registration_placement_unavailable", 503);
   }
-  return { placement, repository: new PostgresRegistrationLaunchRepository(input.database, input.directory, {
+  return { placement, repository: registrationLaunchRepositoryForPlacement(input, placement) };
+}
+
+function registrationLaunchRepositoryForPlacement(
+  input: { database: AuthorityDatabase; directory: AuthorityDatabase; env?: AppConnectorEnv },
+  placement: { spaceId: string; shardId: string; placementEpoch: number },
+) {
+  return new PostgresRegistrationLaunchRepository(input.database, input.directory, {
     spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    input.env ? registrationRepositoryCatalog(input.env, input.database, placement.spaceId) : undefined) };
+    input.env ? registrationRepositoryCatalog(input.env, input.database, placement.spaceId) : undefined);
 }
 
 /** Jev for one launch decision, in the Space its Channel is placed in. */
@@ -330,17 +337,37 @@ export async function executeChannelAutoSummon(input: {
   claimed?: () => Promise<void>;
 }): Promise<FirstMessageDecision> {
   if (!isAutoSummonCandidateBody(input.body)) return { claimed: false };
-  const { placement, repository } = await channelLaunchRepository(input);
+  const preSession = typeof input.database.openSession === "function" ? input.database.openSession() : undefined;
+  const preDirSession = input.directory === input.database
+    ? preSession
+    : typeof input.directory.openSession === "function" ? input.directory.openSession() : undefined;
+  const preDb = preSession ?? input.database;
+  const preDir = preDirSession ?? input.directory;
+  let placement: Awaited<ReturnType<typeof channelLaunchRepository>>["placement"];
+  try {
+    ({ placement } = await channelLaunchRepository({ database: preDb, directory: preDir, commandId: input.commandId, channelId: input.channelId }));
+    const choices = new PostgresFirstMessageLaunchChoiceRepository(preDb, {
+      spaceId: placement.spaceId,
+      shardId: placement.shardId,
+      placementEpoch: placement.placementEpoch,
+    });
+    const eligible = await choices.isChannelEligibleForAutoSummon({
+      requestId: `${input.commandId}:eligible`.slice(0, 200),
+      channelId: input.channelId,
+    });
+    if (!eligible) return { claimed: false };
+  } finally {
+    await Promise.allSettled([
+      preSession?.close(),
+      preDirSession && preDirSession !== preSession ? preDirSession.close() : undefined,
+    ]);
+  }
+  const repository = registrationLaunchRepositoryForPlacement(input, placement);
   const choices = new PostgresFirstMessageLaunchChoiceRepository(input.database, {
     spaceId: placement.spaceId,
     shardId: placement.shardId,
     placementEpoch: placement.placementEpoch,
   });
-  const eligible = await choices.isChannelEligibleForAutoSummon({
-    requestId: `${input.commandId}:eligible`.slice(0, 200),
-    channelId: input.channelId,
-  });
-  if (!eligible) return { claimed: false };
   const reader = registrationLaunchPreviewContextReader({
     database: input.database,
     spaceId: placement.spaceId,
