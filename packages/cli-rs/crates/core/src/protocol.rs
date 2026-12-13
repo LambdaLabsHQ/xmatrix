@@ -1398,6 +1398,8 @@ pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1"
 pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
 /// Maximum characters per `block_stream_delta` chunk (`BLOCK_STREAM_DELTA_MAX_CHARS` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_DELTA_MAX_CHARS: usize = 8_000;
+/// Maximum UTF-8 bytes per `block_stream_open` / `block_stream_close` body (`BLOCK_STREAM_BODY_MAX_BYTES` in protocol/block-stream.ts).
+pub const BLOCK_STREAM_BODY_MAX_BYTES: usize = 64 * 1024;
 
 /// Single-writer DO block stream mode (`BlockStreamMode` in protocol/block-stream.ts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

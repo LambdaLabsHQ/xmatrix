@@ -287,7 +287,7 @@ test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot a
   assert.equal(channelLive.blockStream.entry("b-mid"), undefined);
 });
 
-test("a streaming block survives a socket reconnect, heals from a full keyframe, and retires only if never resumed", () => {
+function createTimedStore() {
   const timers = [];
   const scheduled = [];
   const store = createChannelBlockStreamStore({
@@ -296,6 +296,11 @@ test("a streaming block survives a socket reconnect, heals from a full keyframe,
     setTimer: (run, ms) => { const t = { run, ms, live: true }; timers.push(t); return () => { t.live = false; }; },
   });
   const drain = () => { while (scheduled.length > 0) scheduled.shift()(); };
+  return { store, timers, drain };
+}
+
+test("a streaming block survives a socket reconnect, heals from a full keyframe, and retires only if never resumed", () => {
+  const { store, timers, drain } = createTimedStore();
   store.focus("ch-1");
   store.receive(stateFrame("b-live", 0, 1, "streaming", { body: "Hello", from: agentFrom, since: 1 }));
   store.receive(stateFrame("b-live", 0, 2, "streaming", { baseLiveRev: 1, append: " world" }));
@@ -460,4 +465,36 @@ test("first non-empty visible block state and terminal transitions flush synchro
   // Terminal persisted transition flushes synchronously at 0ms.
   store.receive(stateFrame("b-fast", 1, 0, "persisted", { body: "第一行可见正文 续写" }));
   assert.equal(store.entry("b-fast")?.status, "persisted");
+});
+
+test("repeated suspend() calls during redial keep retainedChannelId and same-rev focus replay cancels retirement", () => {
+  const { store, timers, drain } = createTimedStore();
+  store.focus("ch-1");
+  store.receive(stateFrame("b-ai-1", 0, 1, "streaming", { body: "AI 1 writing", from: agentFrom, since: 1 }));
+  store.receive(stateFrame("b-ai-2", 0, 1, "streaming", { body: "AI 2 writing", from: agentFrom, since: 2 }));
+  drain();
+
+  // First WS drop suspends, then a failed redial triggers a second suspend() before focus("ch-1").
+  store.suspend();
+  store.suspend();
+  store.suspend();
+
+  // Reconnect focuses the same channel: retained streaming blocks MUST survive (never wiped by reset()).
+  store.focus("ch-1");
+  assert.equal(store.entry("b-ai-1")?.body, "AI 1 writing");
+  assert.equal(store.entry("b-ai-2")?.body, "AI 2 writing");
+  assert.equal(store.newBlocks().length, 2);
+
+  // Hub replays focus snapshot at the SAME (entityVersion=0, liveRev=1) for b-ai-1 while it pauses for a tool call.
+  // Even though blockStreamMergeAction returns ignore_stale, Hub confirmed b-ai-1 is still actively streaming,
+  // so the 15s retirement timer MUST NOT wipe b-ai-1 (only b-ai-2, which never confirmed, retires).
+  store.receive(stateFrame("b-ai-1", 0, 1, "streaming", { body: "AI 1 writing", from: agentFrom, since: 1 }));
+  drain();
+
+  const retire = timers.find((t) => t.live);
+  assert.ok(retire);
+  retire.run();
+  assert.equal(store.entry("b-ai-1")?.body, "AI 1 writing");
+  assert.equal(store.entry("b-ai-2"), undefined);
+  assert.deepEqual(store.newBlocks().map((row) => row.blockId), ["b-ai-1"]);
 });

@@ -21,7 +21,8 @@ use serde_json::Value;
 use xmatrix_cli_channel::MarkedControl;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
-    AgentInstanceClientMessage, BLOCK_STREAM_DELTA_MAX_CHARS, BLOCK_STREAM_V1_CAPABILITY,
+    AgentInstanceClientMessage, BLOCK_STREAM_BODY_MAX_BYTES, BLOCK_STREAM_DELTA_MAX_CHARS,
+    BLOCK_STREAM_V1_CAPABILITY,
     BlockStreamMode, BlockStreamPlacement, ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS,
     LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS, LiveOutputFrame,
     LiveOutputState, SerializedAgent, WORK_ACTIVITY_MAX_STEPS,
@@ -161,6 +162,23 @@ struct ActiveBlockStream {
     opened: bool,
     sent_bytes: usize,
     seq: u64,
+    /// Connection generation on which `BlockStreamOpen` was transmitted; a mismatch
+    /// after a transient WS reconnect forces a clean reopen with the full accumulated draft.
+    ws_generation: u64,
+    /// True after a transient WS drop/reconnect reset; reopen sends the full accumulated
+    /// prefix (up to `BLOCK_STREAM_BODY_MAX_BYTES`) so viewers never see visible truncation.
+    reopening: bool,
+}
+
+fn utf8_prefix_max_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 impl ActiveBlockStream {
@@ -170,9 +188,14 @@ impl ActiveBlockStream {
         if self.opened || text.is_empty() {
             return None;
         }
-        let initial = piece_max(text, BLOCK_STREAM_DELTA_MAX_CHARS);
+        let initial = if self.reopening {
+            utf8_prefix_max_bytes(text, BLOCK_STREAM_BODY_MAX_BYTES)
+        } else {
+            piece_max(text, BLOCK_STREAM_DELTA_MAX_CHARS)
+        };
         self.sent_bytes = initial.len();
         self.opened = true;
+        self.reopening = false;
         Some(AgentInstanceClientMessage::BlockStreamOpen {
             request_id: None,
             channel_id: channel_id.to_string(),
@@ -995,8 +1018,9 @@ impl Reporter {
         frames
     }
 
-    /// Rolls back stream progress when a `BlockStreamOpen` frame could not be transmitted
-    /// over a transiently disconnected WS, allowing the next tick to retry opening cleanly.
+    /// Rolls back stream progress when a `BlockStreamOpen`/`BlockStreamDelta` frame could
+    /// not be transmitted over a transiently disconnected WS, or when the WS reconnected
+    /// under a new generation, allowing the next tick to reopen cleanly with full draft text.
     pub(crate) fn block_stream_open_dropped(&mut self, block_id: &str) {
         if let Some(draft) = self.draft.as_mut()
             && let Some(bs) = draft.block_stream.as_mut()
@@ -1005,6 +1029,41 @@ impl Reporter {
             bs.opened = false;
             bs.sent_bytes = 0;
             bs.seq = 0;
+            bs.ws_generation = 0;
+            bs.reopening = true;
+        }
+    }
+
+    /// Records the WS connection generation that accepted `BlockStreamOpen` for `block_id`.
+    pub(crate) fn note_block_stream_opened_generation(&mut self, block_id: &str, generation: u64) {
+        if generation == 0 {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut()
+            && let Some(bs) = draft.block_stream.as_mut()
+            && bs.block_id == block_id
+        {
+            bs.ws_generation = generation;
+        }
+    }
+
+    /// If the Agent WS reconnected to a newer generation while a block stream was open,
+    /// reset stream progress so the next tick re-sends `BlockStreamOpen` with full text.
+    pub(crate) fn reset_block_stream_if_reconnected(&mut self, current_generation: u64) {
+        if current_generation == 0 {
+            return;
+        }
+        if let Some(draft) = self.draft.as_mut()
+            && let Some(bs) = draft.block_stream.as_mut()
+            && bs.opened
+            && bs.ws_generation != 0
+            && bs.ws_generation != current_generation
+        {
+            bs.opened = false;
+            bs.sent_bytes = 0;
+            bs.seq = 0;
+            bs.ws_generation = 0;
+            bs.reopening = true;
         }
     }
 
@@ -1792,6 +1851,8 @@ fn build_active_block_stream(
                 opened: false,
                 sent_bytes: 0,
                 seq: 0,
+                ws_generation: 0,
+                reopening: false,
             })
         }
         DraftPlacement::After(target) => {
@@ -1809,6 +1870,8 @@ fn build_active_block_stream(
                 opened: false,
                 sent_bytes: 0,
                 seq: 0,
+                ws_generation: 0,
+                reopening: false,
             })
         }
         DraftPlacement::Under(target) => {
@@ -1826,6 +1889,8 @@ fn build_active_block_stream(
                 opened: false,
                 sent_bytes: 0,
                 seq: 0,
+                ws_generation: 0,
+                reopening: false,
             })
         }
         DraftPlacement::Append => Some(ActiveBlockStream {
@@ -1839,6 +1904,8 @@ fn build_active_block_stream(
             opened: false,
             sent_bytes: 0,
             seq: 0,
+            ws_generation: 0,
+            reopening: false,
         }),
     }
 }
@@ -2209,14 +2276,23 @@ fn enqueue_block_stream_frames(
     frames: Vec<AgentInstanceClientMessage>,
 ) -> bool {
     let mut sent_any = false;
+    let generation = relay.connection_generation();
     for frame in frames {
-        let open_block_id = match &frame {
-            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => Some(block_id.clone()),
-            _ => None,
+        let (is_open, stream_block_id) = match &frame {
+            AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => {
+                (true, Some(block_id.clone()))
+            }
+            AgentInstanceClientMessage::BlockStreamDelta { block_id, .. } => {
+                (false, Some(block_id.clone()))
+            }
+            _ => (false, None),
         };
         if relay.send_block_stream_frame(frame) {
             sent_any = true;
-        } else if let Some(block_id) = open_block_id {
+            if is_open && let Some(block_id) = stream_block_id {
+                reporter.note_block_stream_opened_generation(&block_id, generation);
+            }
+        } else if let Some(block_id) = stream_block_id {
             reporter.block_stream_open_dropped(&block_id);
         }
     }
@@ -2241,6 +2317,8 @@ fn report<T>(
             continuation_prior_doc_at: None,
         });
         live.reporter.set_use_block_stream(block_stream_enabled);
+        live.reporter
+            .reset_block_stream_if_reconnected(relay.connection_generation());
         let changed = change(&mut live.reporter);
         let committed = live.reporter.take_committed_work();
         let frames = live.reporter.drain_block_stream_outbox();
@@ -2289,6 +2367,8 @@ async fn drive(
                 return;
             };
             live.reporter.set_use_block_stream(block_stream_enabled);
+            live.reporter
+                .reset_block_stream_if_reconnected(relay.connection_generation());
             let block_stream_frames = live.reporter.take_block_stream_frames();
             let sent_bs = enqueue_block_stream_frames(&mut live.reporter, &relay, block_stream_frames);
             if let Some(frame) = live.reporter.next_frame(wanted) {
@@ -4676,5 +4756,98 @@ mod tests {
         };
         assert_eq!(text.as_deref(), Some("实时首行"));
         observe_trace(&relay, &agent, CH, "turn_interrupted", "codex_app_server", &serde_json::json!({}));
+    }
+
+    fn assert_single_reopen_frame(
+        frames: &[AgentInstanceClientMessage],
+        expected_block_id: &str,
+        expected_text: &str,
+    ) {
+        assert!(matches!(
+            frames,
+            [AgentInstanceClientMessage::BlockStreamOpen {
+                block_id,
+                initial_text: Some(text),
+                ..
+            }] if block_id == expected_block_id && text == expected_text
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_reopens_with_full_draft_after_ws_reconnect_generation_change() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+
+        let first = "a".repeat(BLOCK_STREAM_DELTA_MAX_CHARS);
+        let second = "b".repeat(500);
+        assert!(reporter.text(&format!("⟦doc append⟧{first}")).is_empty());
+        let opened = reporter.drain_block_stream_outbox();
+        let opened_block_id = match &opened[..] {
+            [AgentInstanceClientMessage::BlockStreamOpen { block_id, initial_text: Some(text), .. }] => {
+                assert_eq!(text.len(), BLOCK_STREAM_DELTA_MAX_CHARS);
+                block_id.clone()
+            }
+            other => panic!("expected initial BlockStreamOpen, got {other:?}"),
+        };
+        reporter.note_block_stream_opened_generation(&opened_block_id, 1);
+
+        assert!(reporter.text(&second).is_empty());
+        let deltas = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &deltas[..],
+            [AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. }] if append == &second
+        ));
+
+        // Same generation does not reset.
+        reporter.reset_block_stream_if_reconnected(1);
+        assert!(!reporter.has_pending_block_stream());
+
+        // WS reconnects under generation 2: stream resets and reopens with FULL accumulated draft (> DELTA_MAX_CHARS) without truncation!
+        reporter.reset_block_stream_if_reconnected(2);
+        assert!(reporter.has_pending_block_stream());
+        let reopened = reporter.take_block_stream_frames();
+        assert_single_reopen_frame(&reopened, &opened_block_id, &format!("{first}{second}"));
+        reporter.note_block_stream_opened_generation(&opened_block_id, 2);
+
+        // Next delta resumes cleanly from seq 1 with only the newly appended suffix.
+        assert!(reporter.text("尾段").is_empty());
+        let next = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &next[..],
+            [AgentInstanceClientMessage::BlockStreamDelta {
+                block_id,
+                seq: 1,
+                append,
+                ..
+            }] if block_id == &opened_block_id && append == "尾段"
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_delta_drop_rolls_back_and_reopens_with_full_text() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+
+        assert!(reporter.text("⟦doc append⟧前半段").is_empty());
+        let opened = reporter.drain_block_stream_outbox();
+        let opened_block_id = match &opened[..] {
+            [AgentInstanceClientMessage::BlockStreamOpen { block_id, .. }] => block_id.clone(),
+            other => panic!("expected BlockStreamOpen, got {other:?}"),
+        };
+
+        assert!(reporter.text("后半段").is_empty());
+        let deltas = reporter.take_block_stream_frames();
+        assert!(matches!(
+            &deltas[..],
+            [AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. }] if append == "后半段"
+        ));
+
+        // Simulate WS send failure on BlockStreamDelta -> rollback & reopen with full accumulated body.
+        reporter.block_stream_open_dropped(&opened_block_id);
+        assert!(reporter.has_pending_block_stream());
+        let reopened = reporter.take_block_stream_frames();
+        assert_single_reopen_frame(&reopened, &opened_block_id, "前半段后半段");
     }
 }

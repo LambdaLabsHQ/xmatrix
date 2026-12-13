@@ -1850,6 +1850,11 @@ impl AgentInstanceConnectionClient {
             .unwrap_or(false)
     }
 
+    /// Monotonic connection generation incremented on every new authenticated WS session.
+    pub fn connection_generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Sends one ordered `block_stream_{open,delta,abort}` frame on the Agent WS
     /// when the connected Hub advertises `block_stream_v1`.
     pub fn send_block_stream_frame(&self, message: AgentInstanceClientMessage) -> bool {

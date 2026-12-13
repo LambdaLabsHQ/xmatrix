@@ -14,7 +14,8 @@ import {
   parseHumanHibernationAttachment,
   serializeHumanHibernationAttachment,
 } from "../src/runtime-transport/human-hibernation.ts";
-import { readInstanceLiveDelivery } from "../src/runtime-transport/live-output-delivery.ts";
+import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
+import { InstanceLiveOutbox, readInstanceLiveDelivery } from "../src/runtime-transport/live-output-delivery.ts";
 import { ChannelLiveOutput } from "../src/runtime-transport/live-output-watches.ts";
 import { PostgresAgentInstancePort } from "../src/runtime-transport/postgres-agent-instance-port.ts";
 
@@ -283,48 +284,27 @@ test("Human hibernation attachment preserves blockStream capability flag", () =>
   assert.equal(restored.session.blockStream, true);
 });
 
-test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-aborts open streams on disconnect", async () => {
-  const published = [];
-  const ops = [];
+function createAgentStreamTestPort({ blockStream, disconnectStreamAbortGraceMs }) {
   const noop = async () => undefined;
-  const stateFrame = (req, extra) => ({
-    type: "channel_block_state",
-    channelId: req.channelId,
-    blockId: req.blockId,
-    ...extra,
-  });
-  const port = new PostgresAgentInstancePort({
+  return new PostgresAgentInstancePort({
     authenticate: async () => { throw new Error("unused"); },
     messages: { append: async () => ({ sequence: 1 }), acknowledge: noop },
-    runtime: { getRun: async () => ({}), transition: async () => ({}) },
+    runtime: {
+      getRun: async () => ({ run: { status: "running", instanceStatus: "busy", metadata: {} } }),
+      transition: async () => ({ run: { status: "stopped", instanceStatus: "offline", metadata: {} } }),
+    },
     history: { join: noop, leave: noop, replay: noop, history: noop },
     signals: { publish: noop },
-    blockStream: {
-      open: async (req) => {
-        ops.push(`open:${req.blockId}`);
-        return { ok: true, stateFrame: stateFrame(req, { entityVersion: 0, liveRev: 1, status: "streaming", body: req.initialText ?? "" }) };
-      },
-      delta: async (req) => {
-        ops.push(`delta:${req.blockId}:${req.seq}`);
-        return { ok: true, stateFrame: stateFrame(req, { entityVersion: 0, liveRev: 2, status: "streaming", baseLiveRev: 1, append: req.append }) };
-      },
-      close: async (req) => {
-        ops.push(`close:${req.blockId}`);
-        const body = req.finalBody ?? "done";
-        return { ok: true, entityVersion: 1, sequence: 9, body, stateFrame: stateFrame(req, { entityVersion: 1, liveRev: 0, status: "persisted", body }) };
-      },
-      abort: async (req) => {
-        ops.push(`abort:${req.blockId}`);
-        return { ok: true, stateFrame: stateFrame(req, { entityVersion: 0, liveRev: 3, status: "abandoned" }) };
-      },
-    },
+    disconnectStreamAbortGraceMs,
+    blockStream,
   });
-  port.observeBlockStatePublisher((frame) => published.push(frame));
+}
 
-  const session = {
+function createAgentStreamTestSession(agentName = "antigravity") {
+  return {
     principal: {
       agentId: "agent-1",
-      agentName: "antigravity",
+      agentName,
       ownerUserId: "user-1",
       spaceId: "space-1",
       channelId: "ch-1",
@@ -337,8 +317,43 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
       instanceId: "ch-1:1",
       channelInstanceId: "1",
       instanceStatus: "busy",
+      connectionVersion: 1,
     },
   };
+}
+
+function buildStateFrame(req, extra) {
+  return { type: "channel_block_state", channelId: req.channelId, blockId: req.blockId, ...extra };
+}
+
+test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-aborts open streams on disconnect", async () => {
+  const published = [];
+  const ops = [];
+  const port = createAgentStreamTestPort({
+    disconnectStreamAbortGraceMs: 0,
+    blockStream: {
+      open: async (req) => {
+        ops.push(`open:${req.blockId}`);
+        return { ok: true, stateFrame: buildStateFrame(req, { entityVersion: 0, liveRev: 1, status: "streaming", body: req.initialText ?? "" }) };
+      },
+      delta: async (req) => {
+        ops.push(`delta:${req.blockId}:${req.seq}`);
+        return { ok: true, stateFrame: buildStateFrame(req, { entityVersion: 0, liveRev: 2, status: "streaming", baseLiveRev: 1, append: req.append }) };
+      },
+      close: async (req) => {
+        ops.push(`close:${req.blockId}`);
+        const body = req.finalBody ?? "done";
+        return { ok: true, entityVersion: 1, sequence: 9, body, stateFrame: buildStateFrame(req, { entityVersion: 1, liveRev: 0, status: "persisted", body }) };
+      },
+      abort: async (req) => {
+        ops.push(`abort:${req.blockId}`);
+        return { ok: true, stateFrame: buildStateFrame(req, { entityVersion: 0, liveRev: 3, status: "abandoned" }) };
+      },
+    },
+  });
+  port.observeBlockStatePublisher((frame) => published.push(frame));
+
+  const session = createAgentStreamTestSession("antigravity");
 
   const openRes = await port.execute(session, {
     type: "block_stream_open",
@@ -829,4 +844,276 @@ test("streaming deltas carry a periodic full-body keyframe so a viewer that miss
   }
   assert.equal(kinds.filter((kind) => kind === "full").length, 2);
   assert.equal(kinds[BLOCK_STREAM_KEYFRAME_REVS - 1], "full");
+});
+
+test("PostgresAgentInstancePort defers disconnect abort across transient WS reconnect, aborts on grace expiry or unregister, and self-heals DO eviction with dominating minLiveRev", async () => {
+  const published = [];
+  const openCalls = [];
+  const abortCalls = [];
+  const noop = async () => undefined;
+  let doAlive = true;
+  let liveRev = 0;
+  let doBody = "";
+  const port = createAgentStreamTestPort({
+    disconnectStreamAbortGraceMs: 60,
+    blockStream: {
+      open: async (req) => {
+        openCalls.push(req);
+        doAlive = true;
+        liveRev = Math.max(liveRev, req.minLiveRev ?? 0) + 1;
+        doBody = req.initialText ?? "";
+        return {
+          ok: true,
+          stateFrame: buildStateFrame(req, { entityVersion: 0, liveRev, status: "streaming", body: doBody }),
+        };
+      },
+      delta: async (req) => {
+        if (!doAlive) {
+          return { ok: false, code: "block_stream_not_open", error: "No active stream" };
+        }
+        const prev = liveRev;
+        liveRev += 1;
+        doBody += req.append;
+        return {
+          ok: true,
+          stateFrame: buildStateFrame(req, { entityVersion: 0, liveRev, status: "streaming", baseLiveRev: prev, append: req.append }),
+        };
+      },
+      close: async (req) => {
+        if (!doAlive) {
+          return { ok: false, code: "block_stream_not_open", error: "No active stream" };
+        }
+        const body = req.finalBody ?? doBody;
+        doAlive = false;
+        return {
+          ok: true,
+          entityVersion: 1,
+          sequence: 12,
+          body,
+          stateFrame: buildStateFrame(req, { entityVersion: 1, liveRev: 0, status: "persisted", body }),
+        };
+      },
+      abort: async (req) => {
+        abortCalls.push(req.blockId);
+        doAlive = false;
+        liveRev += 1;
+        return {
+          ok: true,
+          stateFrame: buildStateFrame(req, { entityVersion: 0, liveRev, status: "abandoned" }),
+        };
+      },
+    },
+  });
+  port.observeBlockStatePublisher((frame) => published.push(frame));
+
+  const session = createAgentStreamTestSession("codex");
+
+  // 1) Open + delta, then transient WS disconnect followed by fast reconnect within grace window -> zero abort!
+  await port.execute(session, {
+    type: "block_stream_open",
+    channelId: "ch-1",
+    blockId: "b-heal",
+    mode: "create",
+    initialText: "第一段",
+  });
+  await port.execute(session, {
+    type: "block_stream_delta",
+    channelId: "ch-1",
+    blockId: "b-heal",
+    seq: 1,
+    append: "第二段",
+  });
+  await port.disconnected(session);
+  assert.deepEqual(abortCalls, [], "transient disconnect must not immediately abort active block stream");
+
+  // Reconnect cancels grace timer.
+  await port.connected(session, noop);
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.deepEqual(abortCalls, [], "reconnect within grace window must cancel pending stream abort");
+
+  // 2) Simulate block DO eviction mid-stream (`doAlive = false`, fresh DO resets liveRev to 0).
+  const revBeforeEviction = published.at(-1).liveRev;
+  doAlive = false;
+  liveRev = 0;
+  await port.execute(session, {
+    type: "block_stream_delta",
+    channelId: "ch-1",
+    blockId: "b-heal",
+    seq: 2,
+    append: "第三段",
+  });
+  assert.equal(openCalls.length, 2, "block_stream_not_open on delta must transparently reopen DO");
+  assert.equal(openCalls[1].minLiveRev, revBeforeEviction);
+  assert.equal(published.at(-1).body, "第一段第二段第三段");
+  assert.ok(published.at(-1).liveRev > revBeforeEviction, "reopened DO frame must strictly dominate prior liveRev");
+
+  // 3) Simulate another DO eviction right before close -> close self-heals via reopen + close!
+  doAlive = false;
+  liveRev = 0;
+  const closed = await port.execute(session, {
+    type: "block_stream_close",
+    requestId: "r-heal-close",
+    channelId: "ch-1",
+    blockId: "b-heal",
+    finalBody: "第一段第二段第三段终稿",
+  });
+  assert.equal(closed?.ok, true);
+  assert.equal(closed?.entityVersion, 1);
+  assert.equal(published.at(-1).status, "persisted");
+  assert.equal(published.at(-1).body, "第一段第二段第三段终稿");
+
+  // 4) Real disconnect without reconnect DOES abort after grace window expires.
+  await port.execute(session, {
+    type: "block_stream_open",
+    channelId: "ch-1",
+    blockId: "b-expire",
+    mode: "create",
+    initialText: "Lost agent",
+  });
+  await port.disconnected(session);
+  assert.deepEqual(abortCalls, []);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(abortCalls, ["b-expire"]);
+  assert.equal(published.at(-1).blockId, "b-expire");
+  assert.equal(published.at(-1).status, "abandoned");
+
+  // 5) Explicit unregister aborts immediately without waiting for grace period.
+  await port.execute(session, {
+    type: "block_stream_open",
+    channelId: "ch-1",
+    blockId: "b-unreg",
+    mode: "create",
+    initialText: "Stopping",
+  });
+  await port.execute(session, { type: "unregister", requestId: "r-unreg" });
+  assert.deepEqual(abortCalls, ["b-expire", "b-unreg"]);
+});
+
+test("ChannelBlockSession.openAgentStream respects minLiveRev so reopened DO strictly dominates viewers", () => {
+  const h = createStreamSession();
+  h.session.ensureLoadedForCreate();
+  const opened = h.session.openAgentStream({
+    ownerId: "chan-stream:1",
+    authorLabel: "antigravity:1",
+    mode: "create",
+    initialText: "Recovered body",
+    minLiveRev: 17,
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(opened.stateFrame?.liveRev, 18);
+  assert.equal(opened.stateFrame?.body, "Recovered body");
+});
+
+test("HumanRuntimeTransport promotes focusedChannelId immediately on fast replay/grantLiveWatch before slow PG focus completes", async () => {
+  const focusDeferred = Promise.withResolvers();
+  const ws = new FakeSocket();
+  const transport = new HumanRuntimeTransport(
+    {
+      authenticate: async () => ({
+        user: { id: "u-1", email: "daniel@example.com", name: "Daniel" },
+        connected: {
+          type: "human_connected",
+          user: { id: "u-1", email: "daniel@example.com", name: "Daniel" },
+          capabilities: ["block_stream_v1", "instance_live"],
+        },
+      }),
+      focusChannel: async () => {
+        await focusDeferred.promise;
+        return undefined;
+      },
+      disconnected: async () => {},
+    },
+    {
+      onFastFocusReplay: ({ send }) => {
+        send({
+          type: "channel_block_state",
+          channelId: "ch-1",
+          blockId: "b-1",
+          entityVersion: 0,
+          liveRev: 1,
+          status: "streaming",
+          body: "Snapshot",
+        });
+        return true;
+      },
+    },
+  );
+  transport.accept(ws);
+  await transport.handleFrame(ws, JSON.stringify({
+    type: "human_connect",
+    token: "tok",
+    device: {
+      client: "web",
+      version: "5.1.6",
+      protocolVersion: 2,
+      capabilities: ["block_stream_v1", "instance_live"],
+    },
+  }));
+
+  // Start slow focusChannel (simulating 500ms PG read under multi-AI load).
+  const focusPromise = transport.handleFrame(ws, JSON.stringify({
+    type: "user_focus_channel",
+    channelId: "ch-1",
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // While backend.focusChannel is still awaiting PG, a live delta arrives for ch-1.
+  // Because onFastFocusReplay already confirmed access & promoted focusedChannelId, the delta MUST be delivered!
+  transport.deliverInstanceLive("u-1", [{
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "b-1",
+    entityVersion: 0,
+    liveRev: 2,
+    status: "streaming",
+    baseLiveRev: 1,
+    append: " + live delta",
+  }]);
+  const blockFrames = ws.sent.filter((f) => f.type === "channel_block_state");
+  assert.equal(blockFrames.length, 2);
+  assert.equal(blockFrames[1].liveRev, 2);
+  assert.equal(blockFrames[1].append, " + live delta");
+
+  focusDeferred.resolve();
+  await focusPromise;
+});
+
+test("InstanceLiveOutbox evicts non-block-state telemetry instead of dropping channel_block_state under multi-AI burst", async () => {
+  const deliveredBatches = [];
+  const tasks = [];
+  const outbox = new InstanceLiveOutbox(
+    async (_userId, body) => {
+      deliveredBatches.push(JSON.parse(body));
+    },
+    (task) => tasks.push(task),
+    5,
+  );
+
+  // Fill batch to the 64-frame cap with noisy working_presence / instance_live frames from many AIs.
+  for (let i = 0; i < 64; i += 1) {
+    assert.equal(outbox.add("u-1", JSON.stringify({
+      type: "instance_live",
+      channelId: "ch-1",
+      instanceId: `inst-${i}`,
+      seq: i,
+    })), true);
+  }
+  // Now enqueue a critical channel_block_state frame beyond the 64 cap.
+  assert.equal(outbox.add("u-1", JSON.stringify({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "b-important",
+    entityVersion: 0,
+    liveRev: 12,
+    status: "streaming",
+    body: "Must not be dropped",
+  })), true);
+
+  await Promise.all(tasks);
+  assert.equal(deliveredBatches.length, 1);
+  assert.equal(deliveredBatches[0].frames.length, 64);
+  const retained = deliveredBatches[0].frames.find((f) => f.type === "channel_block_state");
+  assert.ok(retained, "channel_block_state must survive multi-AI burst by evicting non-block telemetry");
+  assert.equal(retained.blockId, "b-important");
+  assert.equal(retained.body, "Must not be dropped");
 });
