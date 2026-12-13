@@ -55,15 +55,17 @@ export interface InlineBlockCommitInput {
   readonly silentPending?: boolean;
 }
 
-/** Builds a canonical first-message `ComposerSendSnapshot` for a newly created conversation. */
-export async function prepareNewConversationSendSnapshot(input: {
+/** Builds a canonical first-message `ComposerSendSnapshot` synchronously when no async selection envelope is needed. */
+export function buildNewConversationSendSnapshotSync(input: {
   readonly channelId: string;
-  readonly spaceId: string | null | undefined;
   readonly body: string;
   readonly attachments: readonly ChannelAttachment[];
   readonly selections?: readonly AgentInvocationSelection[];
   readonly launch?: boolean;
-}): Promise<ComposerSendSnapshot> {
+}): {
+  readonly snapshot: ComposerSendSnapshot;
+  readonly normalizedSelections: readonly AgentInvocationSelection[];
+} {
   const attachments = [...input.attachments];
   const normalized = attachments.length > 0 && input.body.includes("](attachment:")
     ? sentPictures(
@@ -74,16 +76,34 @@ export async function prepareNewConversationSendSnapshot(input: {
         },
       )
     : { body: input.body, selections: input.selections ? [...input.selections] : [] };
-  const invocationSelections = normalized.selections.length && input.spaceId
-    ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, input.spaceId)
+  return {
+    snapshot: {
+      body: normalized.body,
+      rawText: normalized.body,
+      channelId: input.channelId,
+      attachments,
+      ...(input.launch === false ? { launch: false } : {}),
+    },
+    normalizedSelections: normalized.selections,
+  };
+}
+
+/** Builds a canonical first-message `ComposerSendSnapshot` for a newly created conversation. */
+export async function prepareNewConversationSendSnapshot(input: {
+  readonly channelId: string;
+  readonly spaceId: string | null | undefined;
+  readonly body: string;
+  readonly attachments: readonly ChannelAttachment[];
+  readonly selections?: readonly AgentInvocationSelection[];
+  readonly launch?: boolean;
+}): Promise<ComposerSendSnapshot> {
+  const { snapshot, normalizedSelections } = buildNewConversationSendSnapshotSync(input);
+  const invocationSelections = normalizedSelections.length && input.spaceId
+    ? await invocationSelectionsEnvelope(snapshot.body, normalizedSelections, input.spaceId)
     : undefined;
   return {
-    body: normalized.body,
-    rawText: normalized.body,
-    channelId: input.channelId,
-    attachments,
+    ...snapshot,
     ...(invocationSelections ? { invocationSelections } : {}),
-    ...(input.launch === false ? { launch: false } : {}),
   };
 }
 

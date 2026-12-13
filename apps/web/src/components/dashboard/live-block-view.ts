@@ -151,6 +151,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     insertInlineMediaAtCaret([{ src, alt }]);
   };
 
+  let onUploadsDrained: () => void = () => {};
   const uploadFiles = (files: readonly File[]) => {
     const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
     if (!uploader || files.length === 0) return;
@@ -204,6 +205,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           URL.revokeObjectURL(existing.previewUrl);
         }
         setPendingUploads((prev) => prev.filter((item) => item.id !== pending.id));
+        if (uploadingCountRef.current === 0 && !keepPreviewUrl) {
+          onUploadsDrained();
+        }
         return true;
       };
 
@@ -1057,7 +1061,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       ? { action: "defer" as const, reason: "awaiting_http_sync" as const }
       : decideCrdtAttach({
           composing: isImeBusy(),
-          committing: writeLoop.isInFlight(),
+          committing: writeLoop.isInFlight() || uploadingCountRef.current > 0,
           lastUserInputAt: session.lastUserInputAt,
           now: Date.now(),
           quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
@@ -1095,6 +1099,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       session.crdtSyncWaitTimer = null;
     }
     attachCrdt();
+  };
+  onUploadsDrained = () => {
+    if (session.pendingCrdtAttach && !session.crdtAttached && !session.crdtFallback && session.crdtSession?.synced) {
+      scheduleCrdtAttach();
+    }
   };
 
   let crdtPoolRef: ChannelBlockYjsPool | null = null;

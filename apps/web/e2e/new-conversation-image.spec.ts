@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCatalog, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule } from "./in-page-api-fixtures";
+import { expectZeroFlickerImageProbe, startImageVisibilityProbe, stopImageVisibilityProbe } from "./image-visibility-probe";
+import { CREATED_CHANNEL_ID, fixtureChannelCatalog, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -180,3 +182,65 @@ for (const mode of ["open", "closed"] as const) {
     expect(await fixtureRequests(page, "upload-bytes")).toHaveLength(1);
   });
 }
+
+test("sending a pasted image in a new conversation via Cmd+Enter keeps the image visible while channel creation is in flight", async ({ page }) => {
+  const bytes = Buffer.from(imageData, "base64");
+  const contentHash = createHash("sha256").update(bytes).digest("hex");
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureChannelCreate(page, "conversation-create", { ...E2E_CHANNEL, name: "Delayed create", mode: "open" }, { held: true });
+  await fixtureJson(
+    page,
+    "conversation-first-message",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    {
+      message: {
+        messageId: "m-delayed-1",
+        channelId: "echoed",
+        sequence: 1,
+        entityVersion: 1,
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+        body: "![new-flow-shot.png](attachment:1)",
+        reactions: [],
+        annotations: [],
+        attachments: [{
+          id: "att-delayed-1",
+          kind: "image",
+          name: "new-flow-shot.png",
+          mimeType: "image/png",
+          size: bytes.length,
+          version: 1,
+          contentHash,
+          objectKey: `objects/${contentHash}`,
+        }],
+      },
+    },
+    { method: "POST", echoChannelId: true },
+  );
+  await stubImageUpload(page);
+
+  const composer = await startNewConversation(page);
+  await composer.locator('input[type="file"]').setInputFiles({
+    name: "new-flow-shot.png",
+    mimeType: "image/png",
+    buffer: bytes,
+  });
+  await expect.poll(() => fixtureRequests(page, "upload-bytes")).toHaveLength(1);
+  await expect(composer.locator('img[alt="new-flow-shot.png"]')).toBeVisible();
+
+  await startImageVisibilityProbe(page, { key: "new-flow-paste", alt: "new-flow-shot.png" });
+
+  await composer.getByLabel("What should happen").press("ControlOrMeta+Enter");
+  await expect.poll(() => fixtureRequests(page, "conversation-create")).toHaveLength(1);
+  // While POST /api/channels is held, the pasted image must remain visible instead of wiping to an empty draft.
+  await page.waitForTimeout(250);
+  await expect(page.locator('img[alt="new-flow-shot.png"]')).toBeVisible();
+
+  await releaseFixture(page, "conversation-create");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message")).toHaveLength(1);
+  await expect(page.locator('[id="message:m-delayed-1"] img[alt="new-flow-shot.png"]')).toBeVisible();
+  await page.waitForTimeout(200);
+
+  const probe = await stopImageVisibilityProbe(page, "new-flow-paste");
+  expectZeroFlickerImageProbe(probe);
+});

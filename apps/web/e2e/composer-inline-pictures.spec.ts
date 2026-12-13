@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page } from "./fixtures";
+import { expectZeroFlickerImageProbe, startImageVisibilityProbe, stopImageVisibilityProbe } from "./image-visibility-probe";
 import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
@@ -273,4 +275,139 @@ test("pasted in-editor image tiles match uploaded read-mode tiles with zero glas
   expect(readStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
   expect(editStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
   expect(editStyle).toEqual(readStyle);
+});
+
+test("pasting an image into an existing Flow block never disappears or flashes a skeleton across upload and auto-commit", async ({ page }) => {
+  const existingMessage = {
+    messageId: "m-edit-paste",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    entityVersion: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "Original block text",
+    reactions: [],
+    annotations: [],
+  };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [existingMessage]);
+  await fixtureRule(page, {
+    id: "edit-paste-intent",
+    pattern: "**/relay-v2/private-r2/upload-intents",
+    method: "POST",
+    responder: { kind: "relayV2UploadIntent" },
+  });
+  await fixtureJson(page, "edit-paste-ref", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
+  await fixtureJson(page, "edit-paste-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
+  await fixtureJson(
+    page,
+    "edit-paste-attach",
+    `**/channels/${E2E_CHANNEL.id}/messages/m-edit-paste/attachments`,
+    { ok: true },
+    { method: "POST" },
+  );
+  await fixtureJson(
+    page,
+    "edit-paste-patch",
+    `**/channels/${E2E_CHANNEL.id}/messages/m-edit-paste`,
+    {
+      message: {
+        ...existingMessage,
+        entityVersion: 2,
+        editedAt: E2E_NOW,
+        body: "Original block text\n\n![edit-shot.png](attachment:1)",
+      },
+    },
+    { method: "PATCH" },
+  );
+
+  // Promote the resting block to the live editor and paste an image.
+  const row = page.locator('[id="message:m-edit-paste"]');
+  await row.getByText("Original block text").click();
+  const editor = row.locator('[data-live-block-editor="edit"]');
+  await expect(editor).toBeVisible();
+  await pasteClipboardPng(editor, RED, "edit-shot.png");
+
+  const imgLocator = row.locator('img[alt="edit-shot.png"]');
+  await expect(imgLocator).toBeVisible();
+
+  // Monitor every animation frame + DOM mutation across upload, auto-commit, and server reply.
+  await startImageVisibilityProbe(page, {
+    key: "edit-paste",
+    alt: "edit-shot.png",
+    rootSelector: '[id="message:m-edit-paste"]',
+    observeMutations: true,
+  });
+
+  // Wait for auto-commit (attach + PATCH) to finish and settle.
+  await expect.poll(async () => (await fixtureRequestBodies(page, "edit-paste-attach")).length, { timeout: 6_000 }).toBe(1);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "edit-paste-patch")).length, { timeout: 6_000 }).toBe(1);
+  await page.waitForTimeout(300);
+
+  const probe = await stopImageVisibilityProbe(page, "edit-paste");
+  expectZeroFlickerImageProbe(probe, { requireSameElement: true });
+});
+
+test("pasting an image in the tail editor and sending via Cmd+Enter hands off to the timeline row with zero disappearance or skeleton flash", async ({ page }) => {
+  const bytes = Buffer.from(BLUE, "base64");
+  const contentHash = createHash("sha256").update(bytes).digest("hex");
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, []);
+  await fixtureRule(page, {
+    id: "picture-intent",
+    pattern: "**/relay-v2/private-r2/upload-intents",
+    method: "POST",
+    responder: { kind: "relayV2UploadIntent" },
+  });
+  await fixtureJson(page, "picture-ref", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
+  await fixtureJson(page, "picture-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
+  await fixtureRule(page, {
+    id: "picture-send",
+    pattern: `**/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      status: 200,
+      json: {
+        message: {
+          messageId: "m-tail-paste-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 1,
+          entityVersion: 1,
+          sentAt: E2E_NOW,
+          from: E2E_USER_SENDER,
+          body: "![tail-shot.png](attachment:1)",
+          reactions: [],
+          annotations: [],
+          attachments: [{
+            id: "att-tail-server-1",
+            kind: "image",
+            name: "tail-shot.png",
+            mimeType: "image/png",
+            size: bytes.length,
+            version: 1,
+            contentHash,
+            objectKey: `objects/${contentHash}`,
+          }],
+        },
+      },
+    },
+  });
+  const composer = page.locator('[data-live-block-editor="insert"]').first();
+  await composer.click();
+  await pasteClipboardPng(composer, BLUE, "tail-shot.png");
+  await expect(composer.locator('img[alt="tail-shot.png"]')).toBeVisible();
+  await expect(composer.getByTestId("live-block-uploading")).toHaveCount(0);
+
+  // Start frame-level probe across the entire tail -> pending row -> confirmed row handoff.
+  await startImageVisibilityProbe(page, { key: "tail-paste", alt: "tail-shot.png" });
+
+  await composer.press("ControlOrMeta+Enter");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "picture-send")).length, { timeout: 5_000 }).toBe(1);
+  // Give the pending row several animation frames while POST /messages is held.
+  await page.waitForTimeout(200);
+  await releaseFixture(page, "picture-send");
+  await expect(page.locator('[id="message:m-tail-paste-1"] img[alt="tail-shot.png"]')).toBeVisible();
+  await page.waitForTimeout(250);
+
+  const probe = await stopImageVisibilityProbe(page, "tail-paste");
+  expectZeroFlickerImageProbe(probe);
 });

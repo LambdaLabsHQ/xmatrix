@@ -239,13 +239,20 @@ test("liveBlockImageView preserves Read-mode download progress, unavailable, and
   });
 });
 
-test("liveBlockImageView delegates existing committed attachments and external markdown images to the shared Read-mode React portal host", () => {
-  withMockDocument(() => {
-    const mounted = new Map();
-    const portals = {
+function createMockPortals() {
+  const mounted = new Map();
+  return {
+    mounted,
+    portals: {
       mount: (el, target) => mounted.set(el, target),
       unmount: (el) => mounted.delete(el),
-    };
+    },
+  };
+}
+
+test("liveBlockImageView delegates existing committed attachments and external markdown images to the shared Read-mode React portal host", () => {
+  withMockDocument(() => {
+    const { mounted, portals } = createMockPortals();
     const createView = liveBlockImageView(
       () => ({
         canRenderViaPortal: (refId) => refId === "1" || refId === "2",
@@ -359,5 +366,61 @@ test("liveBlockImageView releases video decoders on teardown, mutates progress o
     assert.equal(video.pausedCount, 1);
     assert.equal(video.loadCount, 1);
     assert.equal(video.src, undefined);
+  });
+});
+
+test("liveBlockImageView keeps the exact same <img> element mounted across pending -> uploaded -> committed place rewrite without portal teardown", () => {
+  withMockDocument(() => {
+    const { mounted, portals } = createMockPortals();
+    const previewUrl = "blob:pasted-shot-1";
+    let committedInSession = false;
+    const createView = liveBlockImageView(
+      () => ({
+        canRenderViaPortal: (refId) => refId === "1" && !committedInSession,
+        resolve: (src) => {
+          if (src === "attachment:pending-1") {
+            return {
+              url: previewUrl,
+              name: "shot.png",
+              kind: "image",
+              removable: true,
+              progress: { label: "Uploading 50%", pct: 50, measured: true },
+            };
+          }
+          if (src === "attachment:att-1") {
+            return { url: previewUrl, name: "shot.png", kind: "image", removable: true };
+          }
+          if (src === "attachment:1") {
+            return { url: previewUrl, name: "shot.png", kind: "image", removable: false };
+          }
+          return null;
+        },
+        onOpen: () => {},
+      }),
+      undefined,
+      portals,
+    );
+
+    const imageType = { name: "image" };
+    const view = createView({ type: imageType, attrs: { src: "attachment:pending-1", alt: "shot.png" } }, { isDestroyed: false }, () => 0);
+    const openBtn = view.dom.children[0];
+    const img = openBtn.children[0];
+    assert.equal(img.tagName, "IMG");
+    assert.equal(img.src, previewUrl);
+    assert.equal(openBtn.dataset.lightboxOrigin, "pending-1");
+
+    // Upload completes: pending UUID -> uploaded attachment id
+    assert.equal(view.update({ type: imageType, attrs: { src: "attachment:att-1", alt: "shot.png" } }), true);
+    assert.equal(view.dom.children[0], openBtn, "open button must remain mounted across upload completion");
+    assert.equal(view.dom.children[0].children[0], img, "<img> must stay mounted across upload completion");
+    assert.equal(openBtn.dataset.lightboxOrigin, "att-1");
+
+    // Auto-commit rewrites attachment:<id> -> attachment:1 while session holds the live blob URL
+    committedInSession = true;
+    assert.equal(view.update({ type: imageType, attrs: { src: "attachment:1", alt: "shot.png" } }), true);
+    assert.equal(mounted.size, 0, "session-committed image must not tear down to an async portal mid-edit");
+    assert.equal(view.dom.children[0], openBtn, "open button must remain mounted across commit place rewrite");
+    assert.equal(view.dom.children[0].children[0], img, "<img> must remain the exact same DOM node across commit");
+    assert.equal(openBtn.dataset.lightboxOrigin, "1");
   });
 });

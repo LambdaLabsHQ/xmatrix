@@ -226,6 +226,11 @@ function retainedImagesBudget(): number {
     : RETAINED_IMAGES_LIMIT;
 }
 
+/** Local `blob:` and `data:` image URLs already live in browser memory — never flash a network skeleton over them. */
+function isLocalInstantImageSrc(src: string): boolean {
+  return src.startsWith("blob:") || src.startsWith("data:");
+}
+
 export function LoadingImage({
   src,
   alt,
@@ -251,8 +256,9 @@ export function LoadingImage({
   onContextMenu?: (event: MouseEvent<HTMLImageElement>) => void;
 }) {
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const instantLocal = isLocalInstantImageSrc(src);
   const [phase, setPhase] = useState<"loading" | "ready" | "failed">(
-    () => retainedImages.has(src) ? "ready" : "loading"
+    () => (instantLocal || retainedImages.has(src)) ? "ready" : "loading"
   );
   const loaded = (image: HTMLImageElement) => {
     setPhase("ready");
@@ -260,6 +266,10 @@ export function LoadingImage({
   };
 
   useEffect(() => {
+    if (isLocalInstantImageSrc(src)) {
+      setPhase("ready");
+      return;
+    }
     const image = imageRef.current;
     if (image?.complete && image.naturalWidth > 0) {
       setPhase("ready");
@@ -300,8 +310,8 @@ export function LoadingImage({
           }}
           src={src}
           alt={phase === "ready" ? alt : ""}
-          loading={retain ? "eager" : "lazy"}
-          decoding="async"
+          loading={retain || instantLocal ? "eager" : "lazy"}
+          decoding={instantLocal ? "sync" : "async"}
           draggable={draggable}
           referrerPolicy={referrerPolicy}
           onContextMenu={onContextMenu}
