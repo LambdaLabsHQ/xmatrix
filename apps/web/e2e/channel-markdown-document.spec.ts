@@ -297,7 +297,8 @@ test.describe("desktop document channel layout", () => {
 
     const measure = async () => {
       const [timelineBox, rowBox, proseBox, tailBox, rowPadding] = await Promise.all([
-        timeline.boundingBox(),
+        // The reading surface excludes the reserved classic scrollbar gutter.
+        timeline.evaluate((el) => ({ x: el.getBoundingClientRect().left + el.clientLeft, width: el.clientWidth })),
         row.boundingBox(),
         prose.boundingBox(),
         tailSlot.boundingBox(),

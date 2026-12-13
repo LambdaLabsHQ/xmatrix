@@ -71,6 +71,7 @@ import {
   Paperclip,
   RefreshCw,
 } from "lucide-react";
+import { directMediaLink } from "./attachment-media-type";
 import { hasAttributedQuoteForHref } from "@/components/document/attributed-quote-model";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
@@ -256,7 +257,8 @@ import { ProblemHistory } from "./problem-history";
 import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
-COUNT_CHIP_MATERIAL_CLASS
+  COUNT_CHIP_MATERIAL_CLASS,
+  PLAIN_TEXT_MESSAGE_LENGTH,
 } from "./workspace-shell-constants";
 import { isLongMessageBody } from "./workspace-shell-formatters";
 import {
@@ -1613,11 +1615,22 @@ export const MessageRow = memo(function MessageRow({
     () => (!recalled && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
     [displayBody, hasCardBody, parsedReductionRequest, recalled],
   );
+  // A comment added while editing must not unmount the editor under the user.
+  const [startsWithComments] = useState(() => Boolean(openReductionAnchors?.length));
   const isAlwaysLiveSurface = Boolean(
     canCoEditBlock
     && !contextOnly
     && !parsedReductionRequest
     && !parsedSupersededBlock
+    // Keep reader-only affordances until explicit edit. The persistent
+    // editor does not render passage splits, reference previews or media controls.
+    && displayBody.length <= PLAIN_TEXT_MESSAGE_LENGTH
+    && !(startsWithComments && openReductionAnchors?.length)
+    && !(displayBody.includes("\n\n") && existingInstanceMentionScanner().test(displayBody))
+    && !continuationInvocations?.length
+    && !(displayBody.startsWith("https://") && directMediaLink(displayBody))
+    && !(displayBody.includes("channel:") || (displayBody.includes("page:") && !memoryEmbeds?.length && !pageEdits?.length && !linkedMemory))
+    && !(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody))
     && !carriesNornBlock(displayBody),
   );
   const editorChunkReady = useLiveBlockEditorReady();

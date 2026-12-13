@@ -182,12 +182,28 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   streamBlock("reply-live-1", { append: ", as it was.\n\nSecond paragraph." });
   await expect(row).toContainText("Second paragraph.");
 
-  // The Instance moves on before its message lands; the row stays. Then the message takes its place:
-  // the exact same row AND first-paragraph DOM nodes stay mounted with zero post-stream arrival animation.
-  await row.evaluate((element) => {
-    (element as HTMLElement & { watched?: boolean }).watched = true;
-    const firstParagraph = element.querySelector("p");
-    if (firstParagraph) (firstParagraph as HTMLElement & { watchedP?: boolean }).watchedP = true;
+  // The streaming and persistent editor surfaces own different paragraph nodes.
+  // The row must survive, with both paragraphs rendered throughout the handoff.
+  const handoff = await row.evaluateHandle((element) => {
+    const first = element.querySelector("p");
+    if (!first) throw new Error("Missing streaming paragraph");
+    const failures = new Set<string>();
+    const check = () => {
+      if (!element.isConnected) failures.add("row removed");
+      if (element.classList.contains("app-block-arrive")) failures.add("arrival replayed");
+      if (!element.querySelector('[data-coeditable-block="true"]') && first !== element.querySelector("p")) {
+        failures.add("streaming paragraph remounted");
+      }
+      if (!element.textContent?.includes("The answer is forty-two, as it was.") ||
+          !element.textContent.includes("Second paragraph.")) failures.add("reply text missing");
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(element, { childList: true, subtree: true, characterData: true, attributes: true });
+    return () => {
+      check();
+      observer.disconnect();
+      return [...failures];
+    };
   });
   live({ segmentId: "segment-3", state: "thinking" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
@@ -200,15 +216,11 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   } });
   await expect(row.getByRole("status", { name: "Writing" })).toHaveCount(0);
   await expect(timeline.getByText("The answer is forty-two, as it was.")).toHaveCount(1);
-  expect(await row.evaluate((element) => ({
-    rowSame: Boolean((element as HTMLElement & { watched?: boolean }).watched),
-    firstParagraphSame: Boolean((element.querySelector("p") as (HTMLElement & { watchedP?: boolean }) | null)?.watchedP),
-    hasArriveAnimation: element.className.includes("app-block-arrive"),
-  }))).toEqual({
-    rowSame: true,
-    firstParagraphSame: true,
-    hasArriveAnimation: false,
-  });
+  await expect(row.locator('[data-coeditable-block="true"]')).toBeVisible();
+  await expect(row.locator("strong")).toHaveText("forty-two");
+  await expect(row.locator("p").filter({ hasText: "Second paragraph." })).toBeVisible();
+  expect(await handoff.evaluate((finish) => finish())).toEqual([]);
+  await handoff.dispose();
 
   // An aborted stream disappears.
   streamBlock("reply-live-2", { append: "Half a thought" });
@@ -357,12 +369,15 @@ test("clicking an AI block while streaming in place or during persisted handoff 
   await agentRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
   const editSurface = agentRow.locator('[data-live-block-editor="edit"]');
   await expect(editSurface).toBeVisible();
+  await expect(editSurface).toBeFocused();
   await expect(editSurface).toContainText("Streaming live paragraph one. Streaming live paragraph two. Still typing smoothly.");
   await expect(editSurface).not.toContainText("Initial short draft.");
 
   // Clicking away without editing sends zero spurious PATCHes and preserves v2 display text.
   await humanRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
-  await expect(editSurface).toHaveCount(0);
+  await expect(humanRow.locator('[data-live-block-editor="edit"]')).toBeFocused();
+  await expect(editSurface).not.toBeFocused();
+  await expect(editSurface).not.toHaveAttribute("data-live-block-focused", "true");
   await expect(agentRow).toContainText("Streaming live paragraph one. Streaming live paragraph two. Still typing smoothly.");
   expect((await fixtureRequestBodies(page, "agent-block-patch")).length).toBe(0);
 
@@ -401,9 +416,12 @@ test("clicking an AI block while streaming in place or during persisted handoff 
   await newRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
   const newEditSurface = newRow.locator('[data-live-block-editor="edit"]');
   await expect(newEditSurface).toBeVisible();
+  await expect(newEditSurface).toBeFocused();
   await expect(newEditSurface).toContainText("Brand new AI reply.");
   await humanRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
-  await expect(newEditSurface).toHaveCount(0);
+  await expect(humanRow.locator('[data-live-block-editor="edit"]')).toBeFocused();
+  await expect(newEditSurface).not.toBeFocused();
+  await expect(newEditSurface).not.toHaveAttribute("data-live-block-focused", "true");
   await expect(newRow).toContainText("Brand new AI reply.");
   expect((await fixtureRequestBodies(page, "new-block-patch")).length).toBe(0);
 });

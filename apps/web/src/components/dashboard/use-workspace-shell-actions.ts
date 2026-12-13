@@ -16,6 +16,7 @@ import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import {
   desktopUpdaterNeedsManualReinstall,
   desktopUpdaterNeedsQuietProbe,
+  usesDesktopUpdater,
   safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
@@ -1329,7 +1330,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void refreshLocalDesktopState();
 
     function enforceBrokenDesktopUpdaterWall(status: DesktopUpdateStatus | null | undefined) {
-      if (!status) return;
+      if (!status || !usesDesktopUpdater(s.desktopBridge?.platform)) return;
       if (desktopUpdaterNeedsManualReinstall({ version: s.desktopBridge?.version, status })) {
         openAppUpgradeWall();
       }
@@ -1340,6 +1341,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       setDesktopUpdateStatus(status);
       enforceBrokenDesktopUpdaterWall(status);
       if (
+        usesDesktopUpdater(s.desktopBridge?.platform) &&
         desktopUpdaterNeedsQuietProbe({ version: s.desktopBridge?.version, status }) &&
         s.desktopBridge?.checkForUpdatesQuietly
       ) {

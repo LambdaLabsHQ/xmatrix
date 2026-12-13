@@ -64,7 +64,7 @@ import {
   loadHighlighter,
   loadedHighlighter,
 } from "./code-highlight";
-import { resolveMarkdownCaretOffsetInSlice } from "./live-block-dom-helpers";
+import { armPointerDownEditIntent, clearPointerDownEditIntent, isCrossDocumentPointerIntent, resolveMarkdownCaretOffsetInSlice } from "./live-block-dom-helpers";
 import { editableMarkdownOf } from "./live-block-editor-helpers";
 import { buildInitialDoc } from "./live-block-editor-utils";
 import {
@@ -521,6 +521,7 @@ function isAppleContextMenuCtrlClick(event: ReactMouseEvent<HTMLDivElement>): bo
 }
 
 export function RestingLiveBlockSurface({
+  draftId,
   blockId,
   initialBody,
   ariaLabel,
@@ -530,6 +531,7 @@ export function RestingLiveBlockSurface({
   onCommit,
   onOpenInternalAppLink,
 }: {
+  readonly draftId: string;
   readonly blockId?: string;
   readonly initialBody: string;
   readonly ariaLabel?: string;
@@ -639,6 +641,9 @@ export function RestingLiveBlockSurface({
     }
     nonPrimaryPointerDownRef.current = false;
     pointerDownRef.current = { x: event.clientX, y: event.clientY, inBlock: true };
+    armPointerDownEditIntent({
+      targetKey: draftId, anchor: null, clientX: event.clientX, clientY: event.clientY,
+    }, event.currentTarget.ownerDocument);
   };
 
   const handleMouseUp = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -677,6 +682,14 @@ export function RestingLiveBlockSurface({
   const handleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const root = rootRef.current;
     if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
+    // A remote reflow can move a different document under a held finger.
+    // Match the persistent editor's cross-document click guard before promotion.
+    if (isCrossDocumentPointerIntent(draftId, root.ownerDocument)) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearPointerDownEditIntent(root.ownerDocument);
+      return;
+    }
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     if (target.closest("[data-working-cursor-caret]")) return;
@@ -768,6 +781,14 @@ export function RestingLiveBlockSurface({
           onPointerUp={clearNonPrimaryPointer}
           onPointerCancel={clearNonPrimaryPointer}
           onContextMenu={clearNonPrimaryPointer}
+          onMouseDown={(event) => {
+            // Touch browsers synthesize mousedown at the release coordinates,
+            // before click. Do not let its default focus promote a shifted embed.
+            if (event.button === 0 && isCrossDocumentPointerIntent(draftId, event.currentTarget.ownerDocument)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
           onMouseUp={handleMouseUp}
           onClick={handleClick}
           onFocus={handleFocus}

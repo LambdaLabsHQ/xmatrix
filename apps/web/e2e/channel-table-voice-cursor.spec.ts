@@ -254,10 +254,8 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     await emptyCellRow2.click();
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
-    const row2Caret = await readCaret();
-    expect(row2Caret.rowIdx).toBe(2);
-    expect(row2Caret.colIdx).toBe(1);
-    expect(row2Caret.hasTailSlot).toBe(false);
+    await expect(editEditor).toBeFocused();
+    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 2, colIdx: 1, hasTailSlot: false });
 
     // 5. Unified floating table toolbar (shared with Memory) appears and can add a row in place.
     const tableTools = tableRow.getByTestId("live-block-table-tools");

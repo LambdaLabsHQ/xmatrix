@@ -1070,6 +1070,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   if (!promotedForDraft && canUseRestingLiveBlockSurface(props)) {
     return (
       <RestingLiveBlockSurface
+        draftId={props.draftId}
         blockId={props.blockId}
         initialBody={props.initialBody}
         ariaLabel={props.ariaLabel}
