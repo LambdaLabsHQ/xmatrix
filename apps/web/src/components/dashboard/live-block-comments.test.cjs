@@ -351,4 +351,13 @@ test("a caret on the previous line at a soft wrap does not add a glyph above the
     coordsAtPos: (pos) => line(pos <= 4 ? 0 : 25),
   };
   assert.equal(findProseMirrorVisualLineEndPos(view, 2, text.length + 1, line(0)), 4);
+  // On remeasurement the widget sits at the split. ProseMirror resolves
+  // its forward edge to the paragraph, where the caret is on line one.
+  const withWidget = {
+    ...view,
+    domAtPos: (pos, side) => pos === 4 && side === 1
+      ? { node: { nodeType: 1 }, offset: 1 }
+      : view.domAtPos(pos),
+  };
+  assert.equal(findProseMirrorVisualLineEndPos(withWidget, 2, text.length + 1, line(0)), 4);
 });

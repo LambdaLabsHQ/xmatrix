@@ -198,8 +198,11 @@ function safeCoordsBoxAtPos(view: EditorView, pos: number, side: -1 | 1 = 1): Vi
     // line. Measure the next glyph itself so moving a pending comment widget
     // to its confirmed position cannot move the split by one character.
     if (side === 1 && view.state.doc.nodeAt(pos)?.isText) {
-      const { node, offset } = view.domAtPos(pos, 1);
-      if (node.nodeType === 3 && node.ownerDocument && offset < (node.nodeValue?.length ?? 0)) {
+      // A positive-side widget at pos makes domAtPos(pos, 1) point at
+      // the widget's parent. Resolve from inside the following text instead.
+      const { node, offset: after } = view.domAtPos(pos + 1, -1);
+      const offset = after - 1;
+      if (node.nodeType === 3 && node.ownerDocument && offset >= 0 && offset < (node.nodeValue?.length ?? 0)) {
         const range = node.ownerDocument.createRange();
         const codePoint = node.nodeValue!.codePointAt(offset)!;
         range.setStart(node, offset);
