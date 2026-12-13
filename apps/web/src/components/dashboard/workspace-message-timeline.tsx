@@ -131,7 +131,8 @@ import { ChannelBlockStreamContext } from "./use-channel-live";
 import {
 filterTimelineForAttention,
 projectChannelAttention,
-resolveBlockCursorAssignment
+resolveBlockCursorAssignment,
+selectProjectedRowCursors,
 } from "./channel-attention-projection";
 import {
 findTimelineJumpRowIndex,
@@ -154,7 +155,6 @@ WorkingCursorEdgeCounter,
 type BlockAttachedCursorItem,
 } from "./working-cursor-row";
 import {
-activeWorkingCursorsByBlock,
 assignWorkingCursorColors,
 buildOffscreenActivityItems,isOpaqueWorkingActorId,
 resolveWorkingCursorColor,
@@ -1073,8 +1073,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     commentTargetsByBlockId,
     persistedWorkByInstance,
     agentCursorsByBlock,
+    humanCursorsByBlock,
+    hostRowIdByBlockKey,
     commentCursorsByThread,
-    commentPlacedUserIds,
     tailAgentCursors,
     liveMemoryCursors,
     effectiveWorkingCursors,
@@ -1138,8 +1139,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       commentTargetsByBlockId,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
+      humanCursorsByBlock: projection.humanCursorsByBlock,
+      hostRowIdByBlockKey: projection.hostRowIdByBlockKey,
       commentCursorsByThread: projection.commentCursorsByThread,
-      commentPlacedUserIds: projection.commentPlacedUserIds,
       tailAgentCursors: projection.tailAgentCursors,
       liveMemoryCursors: projection.liveMemoryCursors,
       effectiveWorkingCursors: projection.effectiveWorkingCursors,
@@ -2308,13 +2310,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
     },
   );
-  const humanCursorsByBlock = useMemo(
-    () => activeWorkingCursorsByBlock(
-      workingCursors.filter((record) => record.actor.kind === "user" && !commentPlacedUserIds.has(record.actor.id)),
-      { excludeUserId: viewerUserId },
-    ),
-    [workingCursors, commentPlacedUserIds, viewerUserId],
-  );
   const cursorPartition = useWorkingCursorViewportPartition(
     timelineScrollRoot,
     rows,
@@ -2397,18 +2392,27 @@ export const MessageTimeline = memo(function MessageTimeline({
       }
     >(),
   );
-  const resolveTimelineRowCursors = useCallback((message: TimelineItem) => {
-    const messageKey = message.messageId || message.id;
-    const blockAgentSlots = agentCursorsByBlock.get(messageKey)
-      ?? (message.id !== messageKey ? agentCursorsByBlock.get(message.id) : undefined);
-    const blockHumanRecords = humanCursorsByBlock.get(messageKey)
-      ?? (message.id !== messageKey ? humanCursorsByBlock.get(message.id) : undefined);
+  const resolveTimelineRowCursors = useCallback((
+    message: TimelineItem,
+    options?: { readonly insideFold?: boolean },
+  ) => {
+    const {
+      messageKey,
+      agentCursors: blockAgentSlots,
+      humanRecords: blockHumanRecords,
+    } = selectProjectedRowCursors(
+      { agentCursorsByBlock, humanCursorsByBlock, hostRowIdByBlockKey },
+      message,
+      options,
+    );
     const hasAnyCursor = Boolean((blockAgentSlots && blockAgentSlots.length > 0) || (blockHumanRecords && blockHumanRecords.length > 0));
     if (!hasAnyCursor) {
-      cursorAssignmentCacheRef.current.delete(messageKey);
+      if (!options?.insideFold) {
+        cursorAssignmentCacheRef.current.delete(message.id);
+      }
       return { messageKey, cursorAssignment: undefined, blockSelections: undefined };
     }
-    const cached = cursorAssignmentCacheRef.current.get(messageKey);
+    const cached = cursorAssignmentCacheRef.current.get(message.id);
     if (
       cached
       && cached.agentCursors === blockAgentSlots
@@ -2447,7 +2451,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const stableSelections = cached && sameValue(cached.blockSelections, blockSelections)
       ? cached.blockSelections
       : blockSelections;
-    cursorAssignmentCacheRef.current.set(messageKey, {
+    cursorAssignmentCacheRef.current.set(message.id, {
       agentCursors: blockAgentSlots,
       humanRecords: blockHumanRecords,
       row: message,
@@ -2458,7 +2462,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       blockSelections: stableSelections,
     });
     return { messageKey, cursorAssignment: stableAssignment, blockSelections: stableSelections };
-  }, [agentCursorsByBlock, cursorDirectory, humanCursorsByBlock, resolveCursorActorName, viewerUserId, workingCursorColors]);
+  }, [agentCursorsByBlock, cursorDirectory, hostRowIdByBlockKey, humanCursorsByBlock, resolveCursorActorName, viewerUserId, workingCursorColors]);
   const handleTimelineAttachedCursorClick = useCallback(
     (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) =>
       handleCursorFlagClick(toCursorFlagActor(cursor), event),
@@ -2954,7 +2958,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     insideFold: boolean,
     renderConnectorGroup?: MountedMessageRowProps["renderConnectorGroup"],
   ): TimelineVirtualRowProps => {
-    const { messageKey, cursorAssignment, blockSelections } = resolveTimelineRowCursors(message);
+    const { messageKey, cursorAssignment, blockSelections } = resolveTimelineRowCursors(message, { insideFold });
     const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
     const { openReductionAnchors } = resolveRowCommentState(message.messageId, rowCommentThreads);
     const rowCommentKey = commentItemIdentity(message);
@@ -3066,7 +3070,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     options?: { readonly insideFold?: boolean },
   ) => {
     if (message.connectorCalls?.length) {
-      const { messageKey, cursorAssignment } = resolveTimelineRowCursors(message);
+      const { messageKey, cursorAssignment } = resolveTimelineRowCursors(message, options);
       const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
       const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
       const rowTrackingProps = buildRowTrackingProps(message, arrivedFresh);
