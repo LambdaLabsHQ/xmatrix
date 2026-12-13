@@ -384,3 +384,34 @@ test("the source's opaque P2P handoffPackage offer goes to the successor outside
   assert.equal(registered.sourceMachineId, "machine:source");
   assert.equal(registered.channelId, "channel");
 });
+
+test("a clean private managed workspace can upgrade into a target repo or registered directory on handoff", async () => {
+  const toRepo = fixture({ site: {}, harness: "codex" });
+  toRepo.input.tags = { repo: "acme/app", effort: "high" };
+  await launchHandoffSuccessor({}, toRepo.input, toRepo.dependencies);
+  assert.equal(toRepo.calls.find(call => call[0] === "stop")[5], false);
+  const repoDispatch = toRepo.calls.find(call => call[0] === "dispatch")[1];
+  assert.deepEqual(repoDispatch.tags, { repo: "acme/app", effort: "high", harness: "codex" });
+  assert.match(repoDispatch.body, /in a private directory; you are assigned to acme\/app/);
+  assert.match(repoDispatch.body, /xmatrix repo checkout acme\/app/);
+
+  const toPwd = fixture({ site: {}, harness: "codex" });
+  toPwd.input.preferredMachine = "machine:laptop";
+  toPwd.input.tags = { pwd: "/srv/notes" };
+  await launchHandoffSuccessor({}, toPwd.input, toPwd.dependencies);
+  assert.equal(toPwd.calls.find(call => call[0] === "stop")[5], false);
+  const pwdDispatch = toPwd.calls.find(call => call[0] === "dispatch")[1];
+  assert.deepEqual(pwdDispatch.tags, { pwd: "/srv/notes", harness: "codex" });
+  assert.match(pwdDispatch.body, /in a private directory; you are assigned to \/srv\/notes/);
+
+  // Specifying both repo and pwd on an upgrade, or changing an existing directory site, still fails closed.
+  const bothSites = fixture({ site: {}, harness: "codex" });
+  bothSites.input.tags = { repo: "acme/app", pwd: "/srv/notes" };
+  await assert.rejects(launchHandoffSuccessor({}, bothSites.input, bothSites.dependencies), { code: "handoff_location_conflict" });
+  assert.deepEqual(bothSites.calls, []);
+
+  const dirConflict = fixture({ site: { directory: "/srv/notes" }, harness: "codex" });
+  dirConflict.input.tags = { repo: "acme/app" };
+  await assert.rejects(launchHandoffSuccessor({}, dirConflict.input, dirConflict.dependencies), { code: "handoff_location_conflict" });
+  assert.deepEqual(dirConflict.calls, []);
+});
