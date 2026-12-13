@@ -135,11 +135,52 @@ fn cursor_launcher_candidate(path: &Path, cwd: &Path) -> bool {
     which::which_in("cursor-agent", Some(search), cwd).is_ok()
 }
 
+/// Why a recipe's command could not be resolved to an executable.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) enum ResolveProgramError {
+    /// Cursor's generic `agent` binary was found on PATH without a sibling `cursor-agent`.
+    AmbiguousLauncher { command: String },
+    /// The agent's own CLI executable was not found on PATH.
+    LauncherNotFound { command: String },
+    /// A recipe prerequisite tool (such as `npm`, `uv`, or `cargo`) was not found on PATH.
+    ToolNotFound { command: String },
+}
+
+impl std::fmt::Display for ResolveProgramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ToolNotFound { command } => {
+                if xmatrix_cli_agent::launcher_stem(command).eq_ignore_ascii_case("npm") {
+                    write!(
+                        f,
+                        "Required tool `{command}` was not found on this machine's PATH. Install Node.js (which includes npm) or add its bin directory to PATH, then retry."
+                    )
+                } else {
+                    write!(
+                        f,
+                        "Required tool `{command}` was not found on this machine's PATH. Install it or add it to PATH, then retry."
+                    )
+                }
+            }
+            Self::AmbiguousLauncher { command } => write!(
+                f,
+                "Found `{command}` on PATH, but could not verify it belongs to Cursor because `cursor-agent` is missing beside it."
+            ),
+            Self::LauncherNotFound { command } => {
+                write!(f, "Command `{command}` was not found on this machine's PATH.")
+            }
+        }
+    }
+}
+
 /// A recipe that runs the harness's own launcher (`agy update`, Cursor's
 /// generic `agent`) uses the launcher inventory found, rather than resolving
 /// that name against PATH a second time: a native install outside PATH still
 /// updates. Any other program (`npm`, `bash`) is looked up on PATH.
-pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_recipe_program_checked(
+    preset_id: &str,
+    command: &str,
+) -> std::result::Result<PathBuf, ResolveProgramError> {
     let own_launcher = agent_presets().iter().find(|preset| {
         preset.id == preset_id
             && (xmatrix_cli_agent::launcher_stem(&preset.runtime)
@@ -150,9 +191,30 @@ pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<P
                 }))
     });
     match own_launcher {
-        Some(preset) => resolve_launcher(preset),
-        None => resolve_non_launcher_program(command),
+        Some(preset) => resolve_launcher(preset).ok_or_else(|| {
+            if preset.id == "cursor"
+                && xmatrix_cli_agent::launcher_stem(command) == "agent"
+                && resolve_non_launcher_program(command).is_some()
+            {
+                ResolveProgramError::AmbiguousLauncher {
+                    command: command.to_string(),
+                }
+            } else {
+                ResolveProgramError::LauncherNotFound {
+                    command: command.to_string(),
+                }
+            }
+        }),
+        None => resolve_non_launcher_program(command).ok_or_else(|| {
+            ResolveProgramError::ToolNotFound {
+                command: command.to_string(),
+            }
+        }),
     }
+}
+
+pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<PathBuf> {
+    resolve_recipe_program_checked(preset_id, command).ok()
 }
 
 fn resolve_non_launcher_program(command: &str) -> Option<PathBuf> {
@@ -173,7 +235,7 @@ fn resolve_version_launcher(
     if command == preset.runtime || preset.launcher_names.iter().any(|alias| alias == command) {
         Some(launcher.to_path_buf())
     } else {
-        which::which(command).ok()
+        resolve_non_launcher_program(command)
     }
 }
 
@@ -781,7 +843,7 @@ mod tests {
         );
         assert_eq!(
             resolve_recipe_program("codex", "npm"),
-            which::which("npm").ok()
+            resolve_non_launcher_program("npm")
         );
         // `agy update` runs the launcher inventory found, even off PATH.
         let antigravity = agent_presets()
@@ -804,6 +866,36 @@ mod tests {
             parse_version(b"2026.09.28-64d2043", pattern).as_deref(),
             Some("2026.09.28-64d2043")
         );
+    }
+
+    #[test]
+    fn resolve_program_error_messages_are_actionable_and_free_of_harness_jargon() {
+        let npm_err = ResolveProgramError::ToolNotFound {
+            command: "npm".into(),
+        }
+        .to_string();
+        assert!(npm_err.contains("Install Node.js"));
+        assert!(!npm_err.to_ascii_lowercase().contains("harness"));
+        assert!(!npm_err.contains("ambiguous"));
+
+        let tool_err = ResolveProgramError::ToolNotFound {
+            command: "uv".into(),
+        }
+        .to_string();
+        assert!(tool_err.contains("Required tool `uv`"));
+        assert!(!tool_err.to_ascii_lowercase().contains("harness"));
+
+        let ambiguous_err = ResolveProgramError::AmbiguousLauncher {
+            command: "agent".into(),
+        }
+        .to_string();
+        assert!(ambiguous_err.contains("cursor-agent"));
+
+        let launcher_err = ResolveProgramError::LauncherNotFound {
+            command: "codex".into(),
+        }
+        .to_string();
+        assert!(launcher_err.contains("Command `codex` was not found"));
     }
 
     #[test]

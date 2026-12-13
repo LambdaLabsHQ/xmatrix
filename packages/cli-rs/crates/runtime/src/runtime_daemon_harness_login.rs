@@ -25,7 +25,7 @@ use crate::runtime_daemon_harness_action::{
     probed_item, registry_preset, result, run_recipe, with_tail,
 };
 use crate::runtime_daemon_harness_inventory::{
-    harness_command, resolve_launcher, resolve_recipe_program,
+    harness_command, resolve_launcher, resolve_recipe_program, resolve_recipe_program_checked,
 };
 
 /// How long a sign-in command may take to print its URL and code.
@@ -288,11 +288,9 @@ async fn start(preset: &AgentPreset, login: &HarnessLogin) -> HarnessActionResul
     if let Some(mut previous) = take_session(&preset.id) {
         previous.end();
     }
-    let Some(program) = program(preset, &login.start.command) else {
-        return failed(&format!(
-            "harness command not found or identity is ambiguous: {}",
-            login.start.command
-        ));
+    let program = match resolve_recipe_program_checked(&preset.id, &login.start.command) {
+        Ok(program) => program,
+        Err(error) => return failed(&error.to_string()),
     };
     let output = Arc::new(Mutex::new(Vec::new()));
     let (exit_tx, exited) = watch::channel(None);
