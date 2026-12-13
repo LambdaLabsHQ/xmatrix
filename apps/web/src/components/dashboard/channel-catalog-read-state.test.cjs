@@ -125,3 +125,25 @@ test("only catalog pages are rewritten", () => {
   assert.equal(client.data(counts), untouched);
   assert.equal(client.data(resolve), untouched);
 });
+
+test("no-op read states leave cached catalog data reference unchanged", () => {
+  const key = catalogKey("all");
+  const initial = {
+    pages: [page([row({ id: "channel-1", messageCount: 20, readSequence: 18 })])],
+  };
+  const client = fakeClient([[key, initial]]);
+
+  applyChannelReadStateToCatalog({
+    client,
+    prefix: PREFIX,
+    readStates: new Map([["channel-1", { readSequence: 18, attention: undefined }]]),
+  });
+  assert.equal(client.data(key), initial, "already-synced row keeps exact InfiniteData reference");
+
+  applyChannelReadStateToCatalog({
+    client,
+    prefix: PREFIX,
+    readStates: new Map([["channel-other", { readSequence: 5, attention: undefined }]]),
+  });
+  assert.equal(client.data(key), initial, "absent channel keeps exact InfiniteData reference");
+});
