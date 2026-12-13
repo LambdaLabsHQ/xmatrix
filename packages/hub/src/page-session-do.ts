@@ -50,6 +50,9 @@ const PAGE_SESSION_HEARTBEAT_PONG = "pong";
 const TICKET_TTL_MS = 60_000;
 const COMMIT_IDLE_MS = 800;
 const REVALIDATE_MS = 60_000;
+const PAGE_COMMIT_RETRY_BASE_MS = 15_000;
+const PAGE_COMMIT_RETRY_MAX_ATTEMPTS = 6;
+const PAGE_COMMIT_RETRY_KEY = "commitRetryCount";
 /** How long one sync of a page's programs may take, and how long after a failed one the next is made (doubling). */
 const PROGRAMS_SYNC_MS = 45_000;
 const PROGRAMS_RETRY_MS = 30_000;
@@ -571,7 +574,10 @@ export class RelayPageSession extends DurableObject<Env> {
         await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
         await this.ready(body.principal);
         const receipt = await this.session.output(body.principal, write);
-        if (this.session.hasPendingEdits) await this.scheduleAlarm(COMMIT_IDLE_MS);
+        if (this.session.hasPendingEdits) {
+      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
+      await this.scheduleAlarm(COMMIT_IDLE_MS);
+    }
         return Response.json(receipt);
       }
       if (request.method === "POST" && url.pathname === "/internal/ticket") {
@@ -691,7 +697,10 @@ export class RelayPageSession extends DurableObject<Env> {
         if (!this.ctx.getWebSockets().length) return Response.json({ outcome: "nothing" });
         await this.ready(body.principal);
         const outcome = this.session.loaded ? this.session.undoCoWriting(body.conversationId, body.principal.label) : "nothing";
-        if (this.session.hasPendingEdits) await this.scheduleAlarm(COMMIT_IDLE_MS);
+        if (this.session.hasPendingEdits) {
+      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
+      await this.scheduleAlarm(COMMIT_IDLE_MS);
+    }
         return Response.json({ outcome });
       }
       if (request.method === "GET" && url.pathname === "/internal/presence") {
@@ -764,7 +773,10 @@ export class RelayPageSession extends DurableObject<Env> {
         captureServerErrorDiagnostic("page.session.persist", error, { pageId: this.pageId ?? undefined });
       }),
     );
-    if (this.session.hasPendingEdits) await this.scheduleAlarm(COMMIT_IDLE_MS);
+    if (this.session.hasPendingEdits) {
+      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
+      await this.scheduleAlarm(COMMIT_IDLE_MS);
+    }
   }
 
   private async onSocketClose(socket: WebSocket): Promise<void> {
@@ -978,19 +990,24 @@ export class RelayPageSession extends DurableObject<Env> {
    * storage, so a client that reconnects later with its own replica merges
    * into the same document instead of a fresh copy of the same text.
    */
-  private async settle(options?: { skipCommit?: boolean }): Promise<void> {
+  private async settle(options?: { skipCommit?: boolean; retryTransient?: boolean }): Promise<void> {
     if (this.ctx.getWebSockets().length) return;
+    let retryTransient = options?.retryTransient ?? false;
     if (!options?.skipCommit) {
-      await this.commitPending();
+      retryTransient = await this.commitPending();
     }
     // A Hub that used to end co-writing when people left may still have that alarm stored.
     await this.ctx.storage.delete("peopleLeft");
-    if (this.session.hasPendingEdits) {
-      // Phase 3: Cloudflare DO alarms are one-shot; if a transient Postgres error left edits
-      // pending with 0 sockets connected, arm a bounded retry alarm instead of stranding them!
-      await this.scheduleAlarm(15_000);
-      return;
+    if (this.session.hasPendingEdits && retryTransient) {
+      const retries = (await this.ctx.storage.get<number>(PAGE_COMMIT_RETRY_KEY)) ?? 0;
+      if (retries < PAGE_COMMIT_RETRY_MAX_ATTEMPTS) {
+        const delayMs = PAGE_COMMIT_RETRY_BASE_MS * (2 ** retries);
+        await this.ctx.storage.put(PAGE_COMMIT_RETRY_KEY, retries + 1);
+        await this.scheduleAlarm(delayMs);
+        return;
+      }
     }
+    await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
     if (!(await this.ctx.storage.get("programsDue"))) await this.ctx.storage.deleteAlarm();
   }
 
@@ -998,19 +1015,27 @@ export class RelayPageSession extends DurableObject<Env> {
    * A refused commit (no Agent credits left, a Free allowance used up, a page
    * over its size) keeps its edits pending for a later commit; it never stops
    * the alarm that re-authorizes open connections.
+   * Returns `true` only when a transient failure should be retried via bounded alarm backoff.
    */
-  private async commitPending(): Promise<void> {
+  private async commitPending(): Promise<boolean> {
+    let transient = false;
     try {
       await this.session.commit();
+      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
     } catch (error) {
-      // Answered client refusals (plan / page size) keep edits pending; only unexpected
-      // failures are Hub defects worth reporting (HUB-FW).
-      if (!(error instanceof PageControlError && error.status < 500)) {
+      const permanentRefusal =
+        error instanceof PageControlError
+        && error.status < 500
+        && error.status !== 408
+        && error.status !== 429;
+      if (!permanentRefusal) {
+        transient = true;
         captureServerErrorDiagnostic("page.session.commit", error, { pageId: this.pageId ?? undefined });
       }
     }
     // The event that committed waits for the programs and facts the revision changed.
     await Promise.all([this.programsSyncing, this.factsSyncing]);
+    return transient;
   }
 
   /**
@@ -1055,7 +1080,7 @@ export class RelayPageSession extends DurableObject<Env> {
       return;
     }
     await this.ready();
-    await this.commitPending();
+    const commitRetryTransient = await this.commitPending();
     await this.programsOwed();
     await this.ctx.storage.delete("peopleLeft");
     // Access changes reach open connections: re-authorize each distinct principal.
@@ -1094,7 +1119,7 @@ export class RelayPageSession extends DurableObject<Env> {
     }
     // The fired alarm is spent; one set above for co-writing that waits to end may come sooner.
     if (this.ctx.getWebSockets().length) await this.scheduleAlarm(REVALIDATE_MS);
-    else await this.settle({ skipCommit: true });
+    else await this.settle({ skipCommit: true, retryTransient: commitRetryTransient });
   }
 }
 

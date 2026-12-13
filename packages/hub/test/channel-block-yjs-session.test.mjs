@@ -20,8 +20,10 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import {
+  CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS,
   CHANNEL_BLOCK_IDLE_COMMIT_MS,
   CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS,
+  channelBlockAlarmRetryDelayMs,
   ChannelBlockDoHost,
 } from "../src/channel-block-do-host.ts";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
@@ -3909,5 +3911,156 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     win199A.destroy();
     win199B.destroy();
     win199C.destroy();
+  }
+});
+
+test("ChannelBlockDoHost onAlarm never spins on incomplete declarations, deferred empty blocks, or permanent 4xx errors", async (t) => {
+  let fakeNow = 1_700_000_100_000;
+  t.mock.method(Date, "now", () => fakeNow);
+
+  // Case 1: Incomplete declaration with 0 sockets (`hibernate_clean` with unnotifiedCommit=true) must hibernate and clear alarm.
+  {
+    const { fixture, peer } = createSeededDoHostPeer({
+      channelId: "chan-alarm-incomplete",
+      blockId: "blk-alarm-incomplete",
+      initialBody: "Draft",
+      lastNotifiedBody: "Draft",
+    });
+    const { host, attachment, fakeSocket } = fixture;
+    const readySession = await host["ready"](attachment.principal);
+    assert.ok(readySession);
+    let commits = 0;
+    readySession["ports"].commitBlock = async (input) => {
+      commits += 1;
+      return { entityVersion: 1 + commits, editedAt: "2026-12-13T03:00:00.000Z", body: input.body };
+    };
+    try {
+      const edit = replacePeerMarkdown(peer, "@antigravity machine:srv-demo model:");
+      await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+      assert.equal(readySession.hasIncompleteDeclaration(), true);
+
+      // Even if a legacy pre-fix alarm fires with 0 sockets on an unlanded/incomplete declaration,
+      // onAlarm MUST hibernate cleanly and delete the alarm instead of spinning every 6s forever.
+      fixture.setConnected(false);
+      await host["ctx"].storage.deleteAlarm();
+      await host.onAlarm();
+      assert.equal(commits, 0, "incomplete declaration must not wake Agents");
+      assert.equal(readySession.loaded, false, "must hibernate cleanly");
+      assert.equal(fixture.scheduledAlarm, null, "must never re-arm 6s alarm loop");
+    } finally {
+      peer.destroy();
+    }
+  }
+
+  // Case 2: Deferred empty block while connected (`keep_active_no_flush`) must not re-arm a 6s spin.
+  {
+    const { fixture, peer } = createSeededDoHostPeer({
+      channelId: "chan-alarm-empty",
+      blockId: "blk-alarm-empty",
+      initialBody: "Hello",
+      lastNotifiedBody: "Hello",
+    });
+    const { host, attachment, fakeSocket } = fixture;
+    const readySession = await host["ready"](attachment.principal);
+    assert.ok(readySession);
+    let commits = 0;
+    readySession["ports"].commitBlock = async (input) => {
+      commits += 1;
+      return { entityVersion: 1 + commits, editedAt: "2026-12-13T03:00:00.000Z", body: input.body };
+    };
+    try {
+      const edit = replacePeerMarkdown(peer, "");
+      await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+      assert.equal(readySession.hasPendingEdits, true);
+      assert.equal(readySession.shouldDeferIdleFlush({ allowTombstoneEmpty: false }), true);
+
+      // Clearing the scheduled alarm before firing simulates Cloudflare's one-shot alarm consumption.
+      await host["ctx"].storage.deleteAlarm();
+      await host.onAlarm();
+      assert.equal(commits, 0);
+      assert.equal(fixture.scheduledAlarm, null, "deferred empty block must not re-arm 6s spin alarm");
+    } finally {
+      peer.destroy();
+    }
+  }
+
+  // Case 3: Permanent 4xx commit error (`retryable: false` / 403) must stop retrying immediately instead of spinning forever.
+  {
+    const { fixture, peer } = createSeededDoHostPeer({
+      channelId: "chan-alarm-perm",
+      blockId: "blk-alarm-perm",
+      initialBody: "Start",
+      lastNotifiedBody: "Start",
+    });
+    const { host, attachment, fakeSocket } = fixture;
+    const readySession = await host["ready"](attachment.principal);
+    assert.ok(readySession);
+    let attempts = 0;
+    readySession["ports"].commitBlock = async () => {
+      attempts += 1;
+      throw new MessageAuthorityError("forbidden", 403, "Channel write access revoked", false);
+    };
+    try {
+      const edit = replacePeerMarkdown(peer, "Start + rejected edit");
+      await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+      fixture.setConnected(false);
+      await host["ctx"].storage.deleteAlarm();
+
+      await host.onAlarm();
+      assert.equal(attempts, 1);
+      assert.equal(readySession.loaded, false, "0-socket permanent 4xx must hibernate");
+      assert.equal(fixture.scheduledAlarm, null, "permanent 4xx must not reschedule alarm loop");
+    } finally {
+      peer.destroy();
+    }
+  }
+});
+
+test("ChannelBlockDoHost onAlarm applies bounded exponential backoff on persistent transient PG failures", async (t) => {
+  const { fixture, peer } = createSeededDoHostPeer({
+    channelId: "chan-alarm-backoff",
+    blockId: "blk-alarm-backoff",
+    initialBody: "Start",
+    lastNotifiedBody: "Start",
+  });
+  const { host, attachment, fakeSocket } = fixture;
+  const readySession = await host["ready"](attachment.principal);
+  assert.ok(readySession);
+
+  let attempts = 0;
+  readySession["ports"].commitBlock = async () => {
+    attempts += 1;
+    throw new Error("transient_pg_unavailable");
+  };
+
+  let fakeNow = 1_700_000_200_000;
+  t.mock.method(Date, "now", () => fakeNow);
+  try {
+    const edit = replacePeerMarkdown(peer, "Start + durable edit");
+    await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+    fixture.setConnected(false);
+
+    for (let i = 0; i < CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS; i += 1) {
+      const expectedDelay = channelBlockAlarmRetryDelayMs(i);
+      await host["ctx"].storage.deleteAlarm();
+      await host.onAlarm();
+      assert.equal(attempts, i + 1);
+      assert.equal(
+        fixture.scheduledAlarm,
+        fakeNow + expectedDelay,
+        `retry #${i + 1} must back off by ${expectedDelay}ms`,
+      );
+      fakeNow += expectedDelay;
+    }
+
+    // One more failure after max attempts stops the alarm loop and hibernates while preserving persisted state.
+    await host["ctx"].storage.deleteAlarm();
+    await host.onAlarm();
+    assert.equal(attempts, CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS + 1);
+    assert.equal(fixture.scheduledAlarm, null, "must stop spinning after exhausting retry cap");
+    assert.equal(readySession.loaded, false, "must hibernate cleanly after exhausting retry cap");
+    assert.ok(await host["ctx"].storage.get("channelBlockState"), "persisted CRDT snapshot must remain intact in DO storage");
+  } finally {
+    peer.destroy();
   }
 });
