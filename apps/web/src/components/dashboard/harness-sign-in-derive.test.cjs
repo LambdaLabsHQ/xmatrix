@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { deriveHarnessSignIn } = require("./harness-sign-in.tsx");
+const { deriveHarnessSignIn, uninstalledRegistrations } = require("./harness-sign-in.tsx");
 
 const op = (step, controlId = `ctrl-${step}`) => ({ controlId, step, startedAt: 1_000 });
 const status = (controlId, state, extra = {}) => ({ controlId, status: state, ...extra });
@@ -134,4 +134,68 @@ test("deriveHarnessSignIn derives start, device_code prompt, retry, signed_in, f
     activeOp: null, prompt: null, notice: { text: "Exited with code 1", error: true, outputTail: "logout error" },
     terminalControlId: "ctrl-logout", signedIn: false,
   });
+});
+
+test("uninstalledRegistrations flags only the owner's enabled registrations reported not installed by an online machine", () => {
+  const reg = (harness, overrides = {}) => ({
+    key: { spaceId: "space-1", ownerUserId: "user-1", machineId: "machine-1", harness },
+    state: "enabled",
+    machineName: "ronadeMacBook-Air.local",
+    ...overrides,
+  });
+  const missingCodex = reg("codex");
+  const installedClaude = reg("claude");
+  const unsupportedOpencode = reg("opencode");
+  const disabledDeepseek = reg("deepseek", { state: "disabled" });
+  const teammateCodex = reg("codex", {
+    key: { spaceId: "space-1", ownerUserId: "user-2", machineId: "machine-1", harness: "codex" },
+  });
+  const offlineCodex = reg("codex", {
+    key: { spaceId: "space-1", ownerUserId: "user-1", machineId: "machine-2", harness: "codex" },
+  });
+
+  const daemons = [
+    {
+      userId: "user-1",
+      machineId: "machine-1",
+      status: "online",
+      metadata: {
+        harnesses: {
+          schemaVersion: 1,
+          capturedAt: "2026-12-13T20:58:11Z",
+          items: [
+            { id: "codex", installed: false, probeStatus: "missing" },
+            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.0" },
+            { id: "opencode", installed: false, probeStatus: "unsupported" },
+            { id: "deepseek", installed: false, probeStatus: "missing" },
+          ],
+        },
+      },
+    },
+    {
+      userId: "user-1",
+      machineId: "machine-2",
+      status: "offline",
+      metadata: {
+        harnesses: {
+          schemaVersion: 1,
+          capturedAt: "2026-12-13T20:00:00Z",
+          items: [{ id: "codex", installed: false, probeStatus: "missing" }],
+        },
+      },
+    },
+  ];
+
+  const found = uninstalledRegistrations(
+    [missingCodex, installedClaude, unsupportedOpencode, disabledDeepseek, teammateCodex, offlineCodex],
+    "user-1",
+    daemons,
+  );
+
+  assert.equal(found.get(missingCodex), "missing");
+  assert.equal(found.get(unsupportedOpencode), "unsupported");
+  assert.equal(found.has(installedClaude), false);
+  assert.equal(found.has(disabledDeepseek), false);
+  assert.equal(found.has(teammateCodex), false);
+  assert.equal(found.has(offlineCodex), false);
 });

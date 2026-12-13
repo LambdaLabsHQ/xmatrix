@@ -65,6 +65,8 @@ export type MobileMatrixRow = {
 
 /** Short human exception phrase placed directly beside the machine name on mobile. */
 export function mobileAttentionPhrase(harness: string, label: string): string {
+  if (label === "Install") return `${harness} is not installed`;
+  if (label === "Unavailable") return `${harness} is not available`;
   if (label === "Sign in") return `${harness} needs sign-in`;
   if (label === "Update") return `${harness} needs update`;
   if (label === "No balance") return `${harness} has no balance`;
