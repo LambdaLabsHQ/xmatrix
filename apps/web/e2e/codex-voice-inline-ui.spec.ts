@@ -460,10 +460,11 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     expect(json).not.toMatch(/Voice UI is now live|Post an update|ch-voice-e2e|machine-studio|语音测试/u);
     await page.keyboard.press("Escape");
 
-    // End call directly from the in-place strip.
+    // End call directly from the in-place strip and verify the hangup cue element is mounted.
     await page.getByTestId("codex-voice-control").getByRole("button", { name: "End Codex Voice" }).click();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
     await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
+    await expect(page.locator("audio[data-codex-voice-cue='ended']")).toHaveCount(1);
   });
 
   test("automatically fails over to the next candidate machine when the first machine fails voice start", async ({ page }) => {
