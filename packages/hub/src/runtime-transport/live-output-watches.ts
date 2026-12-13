@@ -393,6 +393,12 @@ export class ChannelLiveOutput {
     ];
   }
 
+  /** Stop offering a writer's snapshot to new watchers without changing any reader's document. */
+  forgetBlockState(channelId: string, blockId: string): void {
+    const blocks = this.activeBlockStates.get(channelId);
+    if (blocks?.delete(blockId) && blocks.size === 0) this.activeBlockStates.delete(channelId);
+  }
+
   /**
    * Publishes a monotonic `channel_block_state` frame emitted by the single-writer
    * `ChannelBlockSession` DO: updates the in-memory late-joiner snapshot via the
@@ -408,10 +414,7 @@ export class ChannelLiveOutput {
     const hadVisibleText = Boolean(existingBefore?.body && existingBefore.body.trim().length > 0);
     let hasVisibleText = false;
     if (frame.status !== "streaming") {
-      if (channelBlocks) {
-        channelBlocks.delete(frame.blockId);
-        if (channelBlocks.size === 0) this.activeBlockStates.delete(frame.channelId);
-      }
+      this.forgetBlockState(frame.channelId, frame.blockId);
     } else {
       let target = channelBlocks;
       if (!target) {

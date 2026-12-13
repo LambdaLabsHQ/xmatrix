@@ -371,9 +371,10 @@ export function createRelayRuntimeProductAdapter(
   };
   const agentBackend = factory.agentInstance();
   agentBackend.observeMachineReachability?.((session) => machineReachable(liveAgentMachineRoute(session)));
-  agentBackend.observeBlockStatePublisher?.((frame) => {
-    liveOutput.publishBlockState(frame);
-  });
+  agentBackend.observeBlockStatePublisher?.(
+    (frame) => liveOutput.publishBlockState(frame),
+    (channelId, blockId) => liveOutput.forgetBlockState(channelId, blockId),
+  );
   agentInstance = new AgentInstanceRuntimeTransport(
     agentBackend,
     undefined,

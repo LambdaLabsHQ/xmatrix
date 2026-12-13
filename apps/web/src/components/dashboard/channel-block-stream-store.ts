@@ -15,16 +15,7 @@ type Cancel = () => void;
 export interface ChannelBlockStreamStoreOptions {
   readonly schedule?: (flush: () => void) => Cancel;
   readonly now?: () => number;
-  /** Timer used to retire streams retained across a socket reconnect that never resumed. */
-  readonly setTimer?: (run: () => void, ms: number) => Cancel;
 }
-
-/**
- * How long a streaming block retained across a socket reconnect keeps its last known
- * body without any newer frame before it is retired (its stream ended while we were away;
- * the history catch-up already carries its persisted body).
- */
-export const RETAINED_STREAM_RESUME_MS = 15_000;
 
 export interface BlockStreamEntry {
   readonly channelId: string;
@@ -43,8 +34,7 @@ export interface BlockStreamEntry {
 }
 
 /**
- * Lightweight timeline row descriptor for unpersisted new blocks (`entityVersion === 0`)
- * and just-persisted new blocks waiting on `channel_message_received`.
+ * A new block owns a provisional row through every edit until history supplies the row.
  * Omits `body` and `liveRev` so `shareByKey` keeps the array reference stable across
  * streaming deltas and only rebuilds timeline rows when a block opens, persists, or aborts.
  */
@@ -131,8 +121,9 @@ export function resolveBlockStreamView(
     }
     return undefined;
   }
-  if (entry.status === "persisted" && entry.liveRev === 0) {
-    if (entry.wasUnpersistedNew) {
+  // A rollback also carries the last saved body, at (V, liveRev > 0).
+  if (entry.status === "persisted") {
+    if (entry.wasUnpersistedNew && knownEntity === undefined) {
       return { text: entry.body, streaming: false };
     }
     const effectiveEntity = knownEntity ?? 1;
@@ -180,13 +171,12 @@ export function resolveBlockStreamProjection(
 function buildNewRows(entries: ReadonlyMap<string, BlockStreamEntry>): BlockStreamNewRowRef[] {
   const rows: BlockStreamNewRowRef[] = [];
   for (const entry of entries.values()) {
-    const activeNew = entry.entityVersion === 0 && entry.status === "streaming";
-    const awaitingHistoryRow = entry.wasUnpersistedNew && entry.status === "persisted";
-    if (!activeNew && !awaitingHistoryRow) continue;
+    // Persistence can race ahead of the history row by multiple stream generations.
+    if (!entry.wasUnpersistedNew) continue;
     rows.push({
       channelId: entry.channelId,
       blockId: entry.blockId,
-      writing: activeNew,
+      writing: entry.status === "streaming",
       ...(entry.from ? { from: entry.from } : {}),
       ...(entry.placement ? { placement: entry.placement } : {}),
       since: entry.since,
@@ -206,10 +196,6 @@ function buildNewRows(entries: ReadonlyMap<string, BlockStreamEntry>): BlockStre
 export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOptions = {}) {
   const schedule = options.schedule ?? scheduleAnimationFlush;
   const now = options.now ?? Date.now;
-  const setTimer = options.setTimer ?? ((run: () => void, ms: number): Cancel => {
-    const id = setTimeout(run, ms);
-    return () => clearTimeout(id);
-  });
   const listeners = new Set<() => void>();
   const entries = new Map<string, BlockStreamEntry>();
   const localCommits = new Map<string, LocalBlockCommitEntry>();
@@ -219,23 +205,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   let cancelFlush: Cancel | null = null;
   /** The Channel whose entries were kept when the socket went down, awaiting the same focus again. */
   let retainedChannelId: string | null = null;
-  let pendingRetire: Map<string, BlockStreamEntry> | null = null;
-  let cancelRetire: Cancel | null = null;
-
-  function retireUnresumedStreams(): void {
-    cancelRetire = null;
-    const snapshot = pendingRetire;
-    pendingRetire = null;
-    if (!snapshot || snapshot.size === 0) return;
-    let changed = false;
-    for (const [blockId, before] of snapshot) {
-      if (entries.get(blockId) === before) {
-        entries.delete(blockId);
-        changed = true;
-      }
-    }
-    notifyIfChanged(changed);
-  }
 
   function notifyIfChanged(changed: boolean): void {
     if (!changed) return;
@@ -247,15 +216,14 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
 
   function applyStateFrame(frame: HumanChannelBlockStateMessage, at: number): boolean {
     if (frame.channelId !== focusedChannelId) return false;
-    // Any live streaming frame from Hub (including a focus snapshot replaying the exact
-    // `(entityVersion, liveRev)` already held) proves the block is still streaming on the
-    // server, so never retire it when the post-reconnect grace timer fires.
-    if (frame.status === "streaming" && pendingRetire?.delete(frame.blockId) && pendingRetire.size === 0) {
-      cancelRetire?.();
-      cancelRetire = null;
-      pendingRetire = null;
-    }
     const local = entries.get(frame.blockId);
+    // A rebuilt writer can lose its prefix. Keep the version with the text:
+    // accepting only the new revision would let its next delta splice onto the wrong base.
+    if (frame.status === "streaming" && frame.body !== undefined) {
+      if (frame.entityVersion > 0 && !frame.body.trim()) return false;
+      if (local?.status === "streaming" && frame.entityVersion === local.entityVersion
+        && !frame.body.startsWith(local.body)) return false;
+    }
     const incomingIsDelta = frame.body === undefined && typeof frame.append === "string";
     const action = blockStreamMergeAction({
       hasLocal: local !== undefined,
@@ -335,8 +303,15 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     const incomingEntity = explicitEntity ?? (isTombstone ? (local?.entityVersion ?? 0) + 1 : 1);
     const localCommitCleared = reconcileLocalCommit(message, incomingEntity);
     if (persistedGate === "ignore_stale") {
-      if (local && (local.wasUnpersistedNew || local.awaitingHistorySync) && explicitEntity !== undefined && explicitEntity >= local.entityVersion) {
-        entries.set(message.messageId, { ...local, wasUnpersistedNew: false, awaitingHistorySync: false });
+      // Even a lagging history row takes over placement. Its body may still
+      // trail the current checkpoint or preview, including unversioned v1.
+      const caughtUp = explicitEntity !== undefined && local && explicitEntity >= local.entityVersion;
+      if (local && (local.wasUnpersistedNew || (local.awaitingHistorySync && caughtUp))) {
+        entries.set(message.messageId, {
+          ...local,
+          wasUnpersistedNew: false,
+          awaitingHistorySync: local.awaitingHistorySync && !caughtUp,
+        });
         return true;
       }
       return localCommitCleared;
@@ -391,9 +366,6 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   function reset(): void {
     cancelFlush?.();
     cancelFlush = null;
-    cancelRetire?.();
-    cancelRetire = null;
-    pendingRetire = null;
     retainedChannelId = null;
     pending = [];
     if (entries.size === 0 && localCommits.size === 0 && newRows.length === 0) return;
@@ -441,22 +413,10 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
     focus(channelId: string | null): void {
       if (channelId === focusedChannelId) return;
       if (channelId !== null && channelId === retainedChannelId) {
-        // The socket came back on the same Channel: what was already on screen stays.
-        // Live frames and the history catch-up advance it from here; a stream that ended
-        // while we were away and sends nothing newer retires after a grace period.
+        // Silence does not imply cancellation. Resume from the last accepted
+        // version even if focus replay and every intervening delta were lost.
         focusedChannelId = channelId;
         retainedChannelId = null;
-        const streaming = new Map(
-          [...entries].filter(([, entry]) => entry.status === "streaming"),
-        );
-        cancelRetire?.();
-        if (streaming.size > 0) {
-          pendingRetire = streaming;
-          cancelRetire = setTimer(retireUnresumedStreams, RETAINED_STREAM_RESUME_MS);
-        } else {
-          pendingRetire = null;
-          cancelRetire = null;
-        }
         return;
       }
       focusedChannelId = channelId;
@@ -481,12 +441,8 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
      * reconnect) and resume from it when the same Channel is focused again.
      */
     suspend(): void {
-      cancelFlush?.();
-      cancelFlush = null;
-      pending = [];
-      cancelRetire?.();
-      cancelRetire = null;
-      pendingRetire = null;
+      // Include accepted frames still queued for the next animation frame.
+      flush();
       // Preserve an existing retained channel across back-to-back socket drops
       // (e.g. a failed redial closing before `human_connected`) so the eventual
       // reconnect focus never wipes still-streaming blocks off screen.
