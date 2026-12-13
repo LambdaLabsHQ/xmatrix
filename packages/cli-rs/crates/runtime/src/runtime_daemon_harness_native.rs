@@ -36,6 +36,8 @@ const NPM_REGISTRY_PREFIX: &str = "https://registry.npmjs.org/";
 const NODEJS_LTS_BASE_URL: &str = "https://nodejs.org/dist/latest-v22.x/";
 
 static MANAGED_NODE_LOCK: Mutex<()> = Mutex::const_new(());
+static MANAGED_BUN_LOCK: Mutex<()> = Mutex::const_new(());
+static MANAGED_UV_LOCK: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Copy)]
 enum HashKind {
@@ -639,6 +641,84 @@ pub(crate) async fn ensure_managed_npm() -> std::result::Result<PathBuf, String>
     })();
     let _ = std::fs::remove_dir_all(&staging);
     outcome
+}
+
+async fn bootstrap_tool_via_installer(
+    lock: &'static Mutex<()>,
+    tool_name: &str,
+    unix_shell: &str,
+    unix_script: &str,
+    windows_script: &str,
+) -> std::result::Result<PathBuf, String> {
+    if let Some(found) =
+        crate::runtime_daemon_harness_inventory::resolve_non_launcher_program(tool_name)
+    {
+        return Ok(found);
+    }
+    let _guard = lock.lock().await;
+    if let Some(found) =
+        crate::runtime_daemon_harness_inventory::resolve_non_launcher_program(tool_name)
+    {
+        return Ok(found);
+    }
+    let (shell, args): (&str, Vec<&str>) = if cfg!(windows) {
+        ("powershell", vec!["-NoProfile", "-Command", windows_script])
+    } else {
+        (unix_shell, vec!["-c", unix_script])
+    };
+    let program = crate::runtime_daemon_harness_inventory::resolve_non_launcher_program(shell)
+        .ok_or_else(|| format!("Could not find `{shell}` to install `{tool_name}`"))?;
+    let child = crate::runtime_daemon_harness_inventory::harness_command(&program, &args)
+        .spawn()
+        .map_err(|error| format!("Could not start `{shell}` to install `{tool_name}`: {error}"))?;
+    let _tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
+        .map_err(|error| format!("Could not guard `{tool_name}` installer: {error}"))?;
+    let output = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| format!("Timed out installing `{tool_name}`"))?
+        .map_err(|error| format!("`{tool_name}` installer failed: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        return Err(format!(
+            "`{tool_name}` installer exited with {}: {detail}",
+            output.status
+        ));
+    }
+    crate::runtime_daemon_harness_inventory::resolve_non_launcher_program(tool_name).ok_or_else(
+        || format!("`{tool_name}` installer completed, but `{tool_name}` was still not found on PATH"),
+    )
+}
+
+/// Ensures `bun` is installed via its official installer when a bun-based
+/// harness (such as `omp`) runs on a machine without `bun`.
+pub(crate) async fn ensure_managed_bun() -> std::result::Result<PathBuf, String> {
+    bootstrap_tool_via_installer(
+        &MANAGED_BUN_LOCK,
+        "bun",
+        "bash",
+        "curl -fsSL https://bun.sh/install | bash",
+        "irm 'https://bun.sh/install.ps1' | iex",
+    )
+    .await
+}
+
+/// Ensures `uv` is installed via its official installer when a uv-based
+/// harness (such as Mistral Vibe on Windows) runs on a machine without `uv`.
+pub(crate) async fn ensure_managed_uv() -> std::result::Result<PathBuf, String> {
+    bootstrap_tool_via_installer(
+        &MANAGED_UV_LOCK,
+        "uv",
+        "sh",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+        "irm 'https://astral.sh/uv/install.ps1' | iex",
+    )
+    .await
 }
 
 #[cfg(test)]

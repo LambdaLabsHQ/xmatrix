@@ -217,7 +217,7 @@ pub(crate) fn resolve_recipe_program(preset_id: &str, command: &str) -> Option<P
     resolve_recipe_program_checked(preset_id, command).ok()
 }
 
-fn resolve_non_launcher_program(command: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_non_launcher_program(command: &str) -> Option<PathBuf> {
     let paths = xmatrix_cli_agent::agent_spawn_path(None);
     if let (Some(home), Some(paths)) = (dirs::home_dir(), paths.as_deref())
         && let Ok(found) = which::which_in(command, Some(paths), home)
