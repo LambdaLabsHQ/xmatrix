@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { execFile as execFileCallback } from "node:child_process";
 import { chmod, copyFile, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as realSetTimeout } from "node:timers";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
+const execFile = promisify(execFileCallback);
 import {
   buildManifest,
   downloadDirectory,
@@ -774,6 +779,23 @@ if (mode === "missing" && count === 1) {
     assert.deepEqual(backoffs, [2_000, 4_000, 2_000, 4_000, 2_000, 4_000, 2_000, 4_000]);
   } finally {
     restoreEnv(prior);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("gzip-file subcommand pre-compresses release binaries without inline shell quoting", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "xmatrix-r2-gzip-test-"));
+  const input = path.join(root, "xmatrix-windows-x64.exe");
+  const output = `${input}.gz`;
+  const script = fileURLToPath(new URL("./r2-release-store.mjs", import.meta.url));
+  const payload = Buffer.from("xmatrix-release-binary-".repeat(1024));
+  try {
+    await writeFile(input, payload);
+    await execFile(process.execPath, [script, "gzip-file", "--input", input, "--output", output]);
+    const compressed = await readFile(output);
+    assert.ok(compressed.length < payload.length);
+    assert.deepEqual(gunzipSync(compressed), payload);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
