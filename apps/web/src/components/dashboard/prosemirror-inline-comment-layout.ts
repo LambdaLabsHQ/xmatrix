@@ -194,6 +194,20 @@ export function resolveProseMirrorCommentSlotContainer(
 
 function safeCoordsBoxAtPos(view: EditorView, pos: number, side: -1 | 1 = 1): VisualBox | null {
   try {
+    // A collapsed caret at a soft wrap can report the end of the previous
+    // line. Measure the next glyph itself so moving a pending comment widget
+    // to its confirmed position cannot move the split by one character.
+    if (side === 1 && view.state.doc.nodeAt(pos)?.isText) {
+      const { node, offset } = view.domAtPos(pos, 1);
+      if (node.nodeType === 3 && node.ownerDocument && offset < (node.nodeValue?.length ?? 0)) {
+        const range = node.ownerDocument.createRange();
+        const codePoint = node.nodeValue!.codePointAt(offset)!;
+        range.setStart(node, offset);
+        range.setEnd(node, offset + (codePoint > 0xffff ? 2 : 1));
+        const glyph = range.getClientRects()[0];
+        if (glyph && glyph.height > 0) return glyph;
+      }
+    }
     const coords = view.coordsAtPos(pos, side);
     if (coords.bottom <= coords.top) {
       return { left: coords.left, right: coords.right, top: coords.top, bottom: coords.top + 1 };
