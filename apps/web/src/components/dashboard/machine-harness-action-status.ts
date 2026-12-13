@@ -5,6 +5,7 @@ export const HARNESS_ACTION_LABELS: Record<HarnessAction, string> = {
   auto_update_off: "Disable automatic updates", refresh: "Refresh inventory", release: "Check for a new release",
   login_start: "Sign in", login_finish: "Finish sign-in", login_cancel: "Cancel sign-in", logout: "Sign out", check: "Check sign-in",
   quota_access_on: "Allow reading its sign-in for quota", quota_access_off: "Stop reading its sign-in for quota",
+  quota_reset: "Reset quota",
 };
 
 /** A connected daemon picks an action up within seconds of its wake. */

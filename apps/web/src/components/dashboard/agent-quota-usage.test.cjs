@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { agentBalanceReadings, agentUsageReadings, agentUsageGlance, formatResetIn } = require("./agent-quota-usage.ts");
+const { agentBalanceReadings, agentUsageReadings, agentUsageGlance, formatExpiresIn, formatResetCreditsCount, formatResetIn } = require("./agent-quota-usage.ts");
 
 const now = Date.parse("2026-09-29T12:00:00Z");
 const at = (minutes) => new Date(now + minutes * 60_000).toISOString();
@@ -100,4 +100,30 @@ test("a provider refusing the account reads as that, not as a used-up quota", ()
   assert.deepEqual(agentUsageReadings(refused, now).map(({ label, value }) => ({ label, value })),
     [{ label: "Provider", value: "Refusing requests" }]);
   assert.deepEqual(agentUsageGlance(refused, now), []);
+});
+
+test("reset credits surface count and expiration countdown on usage readings without disturbing glance bars", () => {
+  const withResets = {
+    ...quota([{ label: "5h", usedPercent: 100, resetAt: at(120) }]),
+    account: {
+      allowed: true,
+      credits: { balance: 25800 },
+      resetCredits: { availableCount: 2, nextExpiresAt: at(2 * 24 * 60 + 90) },
+    },
+  };
+  assert.deepEqual(agentUsageReadings(withResets, now).slice(1), [
+    { key: "credits", label: "Credits", value: "25,800 left", high: false },
+    { key: "reset-credits", label: "Reset credits", value: "2 left", detail: "expires in 2d 1h", high: false },
+  ]);
+  assert.equal(agentUsageGlance(withResets, now).length, 1);
+  assert.equal(formatResetCreditsCount({ availableCount: 1 }), "1 reset left");
+  assert.equal(formatResetCreditsCount({ availableCount: 3 }), "3 resets left");
+  assert.equal(formatResetCreditsCount({ availableCount: 0 }), undefined);
+  assert.equal(formatExpiresIn(at(-5), now), "expired");
+  assert.equal(formatExpiresIn("not a time", now), undefined);
+  const zeroResets = {
+    ...quota([{ label: "5h", usedPercent: 20 }]),
+    account: { allowed: true, resetCredits: { availableCount: 0 } },
+  };
+  assert.equal(agentUsageReadings(zeroResets, now).some((row) => row.key === "reset-credits"), false);
 });

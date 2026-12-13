@@ -1889,7 +1889,9 @@ pub enum AgentInstanceClientMessage {
 /// Usage wire types are owned by the independently publishable
 /// `xmatrix-harness` crate; this re-export keeps every `protocol::` path and
 /// the serialized shape unchanged.
-pub use xmatrix_harness::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaUsage, LlmUsage};
+pub use xmatrix_harness::usage::{
+    LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

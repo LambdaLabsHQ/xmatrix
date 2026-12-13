@@ -2,7 +2,7 @@ import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
 import { describe } from "node:test";
 import { randomUUID } from "node:crypto";
-import { MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY } from "@xmatrix/protocol";
+import { MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY } from "@xmatrix/protocol";
 import { PostgresMachineControlRepository, readHarnessActionStatus, readRecentHarnessActions } from "../dist/index.js";
 import { machineUnansweredAtSql } from "../dist/machine-control.js";
 
@@ -39,6 +39,9 @@ integration("harness actions need the owner and a capable daemon, answer exactly
     await assert.rejects(issue(id(), { command: "rm -rf /" }), error => error.code === "invalid_harness_action");
     // Asking a program whether it is signed in needs a daemon that knows the question.
     await assert.rejects(issue(id(), { action: "check" }), error => error.code === "harness_action_unavailable");
+    // Quota reset requires a supporting preset (`codex`) and a daemon declaring the capability.
+    await assert.rejects(issue(id(), { presetId: "claude", action: "quota_reset" }), error => error.code === "invalid_harness_action");
+    await assert.rejects(issue(id(), { presetId: "codex", action: "quota_reset" }), error => error.code === "harness_action_unavailable");
 
     await assert.rejects(issue(id(), { presetId: "cursor" }), error => error.code === "harness_action_unavailable");
 
@@ -431,6 +434,38 @@ integration("a start a connected machine never answered ends after three deliver
           item: { ...item, version: "2.0.0", latestVersion: "2.0.0", autoUpdate: "enabled" } } } });
     assert.equal((await stored(action)).status, "completed");
     assert.equal(await unansweredAt(), null, "an answered command ends the mark");
+  } finally { await fixture.close(); }
+});
+
+integration("quota_reset requires its daemon capability, completes cleanly, and requests a fresh quota probe", async () => {
+  const fixture = await isolatedPostgres("harness_quota_reset", { shard: true });
+  const { session } = fixture;
+  try {
+    const controls = new PostgresMachineControlRepository(session);
+    const machine = { ownerUserId: "owner", ownerEmail: "owner@example.test", machineId: "reset-machine",
+      hostId: "reset-host", daemonId: "reset-daemon" };
+    const principal = { kind: "machine", id: "machine-daemon:owner:reset-machine:reset-host",
+      ownerUserId: "owner", machineId: "reset-machine", hostId: "reset-host" };
+    const item = { id: "codex", installed: true, version: "0.172.0", probeStatus: "ok", login: "signed_in" };
+    const connected = await controls.command({ ...machine, commandId: randomUUID(), action: "connect",
+      principal, capabilities: ["machine_harness_action_v1", MACHINE_HARNESS_QUOTA_RESET_CAPABILITY], payload: {},
+      metadata: { harnesses: { schemaVersion: 1, capturedAt: new Date(Date.now() - 30_000).toISOString(), items: [item] } } });
+    const requestId = `harness:${randomUUID()}`;
+    await controls.command({ ...machine, commandId: randomUUID(), action: "issue",
+      principal: { kind: "user", id: "owner" }, controlId: requestId, commandType: "harness_action",
+      payload: { type: "machine_harness_action", requestId, presetId: "codex", action: "quota_reset" } });
+    const claimed = await controls.command({ ...machine, commandId: randomUUID(), action: "claim",
+      principal, connectionEpoch: connected.connectionEpoch, commandTypes: ["harness_action"], payload: {} });
+    assert.equal(claimed.commands.length, 1);
+    const completed = await controls.command({ ...machine, commandId: randomUUID(), action: "complete",
+      principal, connectionEpoch: connected.connectionEpoch, controlId: requestId,
+      eventType: "machine_harness_action_result", relayLease: claimed.commands[0].payload.relayLease,
+      payload: { type: "machine_harness_action_result", requestId,
+        result: { presetId: "codex", action: "quota_reset", status: "succeeded", outputTail: "Quota reset applied.", item } } });
+    assert.equal(completed.quotaProbeHarness, "codex");
+    const status = await readHarnessActionStatus(session, { requestId: randomUUID(), ownerUserId: "owner", controlId: requestId });
+    assert.equal(status.status, "succeeded");
+    assert.equal(status.result.outputTail, "Quota reset applied.");
   } finally { await fixture.close(); }
 });
 });

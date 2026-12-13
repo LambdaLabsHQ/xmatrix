@@ -52,6 +52,7 @@ import {
 } from "./agent-work-intent";
 import { agentWorkCanReborn, agentWorkDisplayStatus, NO_BUSY_INSTANCES } from "./agent-work-view";
 import { Face } from "./face";
+import { HarnessQuotaReset } from "./harness-quota-reset";
 import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { buildRailAgentQuietMeta, type QuietMetaKind } from "./rail-agent-quiet-meta";
@@ -219,7 +220,11 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     && pendingLaunches.length === 0
   ) return null;
 
-  const builtAgents: Array<{ key: string; props: RailAgentRowProps }> = [];
+  const builtAgents: Array<{
+    key: string;
+    props: RailAgentRowProps;
+    registration?: { ownerUserId: string; machineId: string; harness: string };
+  }> = [];
   for (const item of agentItems) {
     const presence = memberPresence(channel, item.member);
     if (presence.kind !== "agent") continue;
@@ -316,6 +321,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
 
     builtAgents.push({
       key: item.key,
+      registration,
       props: {
         face: { kind: "agent", name: label, harness: registration?.harness ?? null, id: instance.id },
         instance,
@@ -368,6 +374,9 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     return (
       <RailAgentDetailsPanel
         {...inspectedAgent.props}
+        token={token}
+        registration={inspectedAgent.registration}
+        registrations={registrations}
         onBack={() => setInspectedId(null)}
       />
     );
@@ -1078,6 +1087,7 @@ function RailAgentDetailsPanel({
   workspaceTag,
   rowActionsRef,
   anchorMessageId,
+  currentUserId,
   canStop,
   canReborn,
   stopping,
@@ -1088,8 +1098,16 @@ function RailAgentDetailsPanel({
   hasHandoff,
   hasSummon,
   onJumpToMessage,
+  token,
+  registration,
+  registrations,
   onBack,
-}: RailAgentRowProps & { onBack: () => void }) {
+}: RailAgentRowProps & {
+  token?: string;
+  registration?: { ownerUserId: string; machineId: string; harness: string };
+  registrations: MachineRegistrations;
+  onBack: () => void;
+}) {
   const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
   const onOpenSummon = hasSummon ? () => rowActionsRef.current.get(instance.id)?.onOpenSummon?.() : undefined;
   const onInterrupt = hasInterrupt ? () => rowActionsRef.current.get(instance.id)?.onInterrupt?.() : undefined;
@@ -1184,6 +1202,16 @@ function RailAgentDetailsPanel({
   };
 
   const statusDetail = liveStep || (intent && intent !== presenceLabel ? intent : "");
+  const matchedRegistration = registration
+    ? registrations.find((entry) =>
+        entry.key.ownerUserId === registration.ownerUserId &&
+        entry.key.machineId === registration.machineId &&
+        entry.key.harness === registration.harness)
+    : undefined;
+  const resetCredits = instance.usage?.quotaAccount?.resetCredits ?? matchedRegistration?.live?.quota?.account?.resetCredits;
+  const resetTarget = registration
+    ? { machineName: machineLabel ?? matchedRegistration?.machineName, key: registration }
+    : undefined;
 
   return (
     <section
@@ -1324,6 +1352,15 @@ function RailAgentDetailsPanel({
       <div className="flex min-w-0 overflow-hidden [&_.app-live-agent-header-chips]:mt-0">
         {renderChips(onBack)}
       </div>
+
+      <HarnessQuotaReset
+        compact
+        target={resetTarget}
+        resetCredits={resetCredits}
+        now={now}
+        token={token}
+        userId={currentUserId}
+      />
 
       <AgentIdentityLabels
         owner={ownerLabel}
