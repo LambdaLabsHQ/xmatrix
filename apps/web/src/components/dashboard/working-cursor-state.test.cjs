@@ -24,6 +24,7 @@ const {
   CURSOR_GLIDE_FAR_CLAMP_PX,
   CURSOR_GLIDE_SAME_LINE_MS,
   computeCursorGlide,
+  createCursorMotionTracker,
 } = require("../pages/cursor-motion.ts");
 
 test("AUTO_FOLLOW_WORKING_CURSOR defaults to false so viewport never jumps unrequested", () => {
@@ -417,6 +418,58 @@ test("computeCursorGlide chooses 95ms same-line, 260ms cross-block, 140px clampe
   assert.equal(farHop?.fromOpacity, 0.35);
   assert.ok(Math.abs(Math.hypot(farHop.dx, farHop.dy) - CURSOR_GLIDE_FAR_CLAMP_PX) < 0.01);
   assert.ok(farHop.dx > 0 && farHop.dy < 0, "preserves entry direction vector");
+});
+
+test("createCursorMotionTracker batches concurrent FLIP reads before any animate writes and measures scrollEl once", async () => {
+  const tracker = createCursorMotionTracker();
+  const trace = [];
+  let scrollRectReads = 0;
+  const scrollEl = {
+    scrollLeft: 0,
+    scrollTop: 200,
+    getBoundingClientRect() {
+      scrollRectReads += 1;
+      trace.push("read:scroll");
+      return { left: 10, top: 20, width: 800, height: 600 };
+    },
+  };
+  const makeCursorEl = (id, left, top) => ({
+    isConnected: true,
+    getBoundingClientRect() {
+      trace.push(`read:${id}`);
+      return { left, top, width: 3, height: 18 };
+    },
+    animate(keyframes) {
+      trace.push(`write:${id}`);
+      return { keyframes, cancel() {} };
+    },
+  });
+
+  const started = [];
+  for (let i = 0; i < 4; i += 1) {
+    const token = tracker.nextToken();
+    const el = makeCursorEl(`c${i}`, 120 + i * 10, 300 + i * 20);
+    tracker.scheduleFlip({
+      token,
+      actorKey: `agent:${i}`,
+      el,
+      scrollEl,
+      origin: { docX: 50, docY: 100, scrollEl, blockId: "b-prev", at: 1_000 },
+      now: 1_100,
+      blockId: "b-next",
+      textOffset: 42,
+      onMeasured: () => {},
+      onStart: (anim) => started.push(anim),
+    });
+    if (i === 3) tracker.cancelPending(`agent:${i}`, token);
+  }
+
+  await new Promise((resolve) => queueMicrotask(resolve));
+  assert.equal(scrollRectReads, 1, "shared scroll container is measured once across all queued cursors");
+  assert.equal(started.length, 3, "cancelled cursor is skipped while active cursors glide");
+  const firstWrite = trace.findIndex((entry) => entry.startsWith("write:"));
+  const lastRead = trace.findLastIndex((entry) => entry.startsWith("read:"));
+  assert.ok(firstWrite > 0 && lastRead < firstWrite, `all reads must precede all writes: ${trace.join(",")}`);
 });
 
 test("unhydrated channel roster (rosterKnown=false) never wipes early authoritative Hub working_presence records", () => {

@@ -1565,6 +1565,24 @@ test("adjacent Channel cursors stay in order as the leading cursor's status upda
   expect(minGap).toBeGreaterThanOrEqual(-1);
 });
 
+function emitWorkingPresence(
+  send: (frame: unknown) => void,
+  inst: { id: string; label: string },
+  blockId: string,
+  verb: string,
+): void {
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId,
+      verb,
+      since: Date.now(),
+    },
+  });
+}
+
 test("cursor FLIP glide animates smoothly across blocks and settles with zero residual transform, while reduced-motion skips animation", async ({ page }) => {
   const space = workingAgentsSpace(1, "glide", { focusedInstances: 1 });
   const agent = space.agents[0]!;
@@ -1619,17 +1637,7 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
     };
   });
 
-  const sendPresence = (blockId: string, verb: string) =>
-    send({
-      type: "working_presence",
-      channelId: E2E_CHANNEL.id,
-      record: {
-        actor: { kind: "agent", id: inst.id, name: inst.label },
-        blockId,
-        verb,
-        since: Date.now(),
-      },
-    });
+  const sendPresence = (blockId: string, verb: string) => emitWorkingPresence(send, inst, blockId, verb);
 
   // The persistent cursor may already be on the second block when reading starts.
   sendPresence(firstId, "reading");
@@ -1732,6 +1740,53 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   }));
   expect(reducedState.logCount).toBe(beforeReducedCount);
   expect(reducedState.transform).toBe("none");
+});
+
+test("consecutive cursor glides still cancel cleanly when the user scrolls", async ({ page }) => {
+  const space = workingAgentsSpace(1, "glide-scroll", { focusedInstances: 1 });
+  const agent = space.agents[0]!;
+  const inst = agent.instances[0]!;
+  const history = channelHistory(20, "glide-scroll", (row) => (
+    `Paragraph ${row}: consecutive cursor glide scroll-cancellation verification copy for row ${row}.`
+  ));
+  const idA = history[17]!.messageId;
+  const idB = history[18]!.messageId;
+  const idC = history[19]!.messageId;
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Paragraph 20:");
+  const rowA = page.locator(`[data-timeline-row-id="message:${idA}"]`);
+  const rowB = page.locator(`[data-timeline-row-id="message:${idB}"]`);
+  const rowC = page.locator(`[data-timeline-row-id="message:${idC}"]`);
+  await expect(rowA).toBeVisible();
+  await expect(rowB).toBeVisible();
+  await expect(rowC).toBeVisible();
+
+  const sendPresence = (blockId: string, verb: string) => emitWorkingPresence(send, inst, blockId, verb);
+
+  // Establish baseline anchor on row A.
+  sendPresence(idA, "writing");
+  await expect(rowA.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await page.waitForTimeout(350);
+
+  // Move A -> B (starts glide #1), then immediately B -> C (cancels glide #1, starts glide #2).
+  sendPresence(idB, "writing");
+  await expect(rowB.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await page.waitForTimeout(20);
+  sendPresence(idC, "writing");
+  const caretC = rowC.locator('[data-working-cursor-caret="true"]');
+  await expect(caretC).toBeVisible();
+
+  // Wait one tick so glide #1's async cancel event has had a chance to fire, then scroll 28px.
+  await page.waitForTimeout(30);
+  await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".app-message-timeline");
+    if (scroller) scroller.scrollTop = Math.max(0, scroller.scrollTop - 28);
+  });
+
+  // Glide #2's scroll listener must remain intact and cancel the glide immediately on scroll.
+  await expect.poll(() => caretC.evaluate((el) =>
+    el.getAnimations().some((anim) => anim.effect?.getTiming().duration === 260 && anim.playState === "running"),
+  )).toBe(false);
 });
 
 // Scrolling cancels the cross-block glide. Compare the edge flag with its
