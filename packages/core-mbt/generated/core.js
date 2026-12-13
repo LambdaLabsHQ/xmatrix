@@ -135,9 +135,10 @@ function _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(param0, param1, param2) 
   this.local_start = param1;
   this.local_end = param2;
 }
-function _M0TP27xmatrix4core24ChannelAboutNameDecision(param0, param1) {
+function _M0TP27xmatrix4core24ChannelAboutNameDecision(param0, param1, param2) {
   this.generate_name = param0;
-  this.settle_after_write = param1;
+  this.preserve_existing_name = param1;
+  this.settle_after_write = param2;
 }
 function _M0TP27xmatrix4core21OneLevelPlacementPlan(param0, param1) {
   this.resolved_parent_kind = param0;
@@ -501,8 +502,7 @@ var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1461 =
 var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1462 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
 var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1576 = new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(0, 0, 0);
 var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1577 = new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(0, 0, 0);
-var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1594 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false);
-var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1595 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false);
+var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1594 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false, false);
 var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1732 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
 var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1733 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
 var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1751 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 3);
@@ -3108,7 +3108,8 @@ function _M0FP27xmatrix4core30channel__about__name__decision(auto_name, auto_nam
     return _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1594;
   } else {
     const settle_after_write = through_sequence >= 2;
-    return force_name ? new _M0TP27xmatrix4core24ChannelAboutNameDecision(true, settle_after_write) : auto_name_settled ? _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1595 : new _M0TP27xmatrix4core24ChannelAboutNameDecision(true, settle_after_write);
+    const preserve_existing_name = auto_name_settled && !force_name;
+    return new _M0TP27xmatrix4core24ChannelAboutNameDecision(true, preserve_existing_name, settle_after_write);
   }
 }
 function _M0FP27xmatrix4core36channel__about__watermark__staleness(has_summary, has_source, current_sequence, through_sequence, has_current_rev, current_rev, has_through_rev, through_rev) {
