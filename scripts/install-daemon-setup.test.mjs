@@ -135,19 +135,56 @@ function runInstallHelpers(scriptBody) {
 test("download progress stays valid UTF-8 with and without content length, even in C locale", unixOnly, (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-progress-"));
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
-  for (const hasLength of [true, false]) {
+  const mockCurl = [
+    '_curl() {',
+    '  if [ "$1" = "-fsSLI" ]; then',
+    '    echo "HEAD" >> "$HEAD_LOG"',
+    '    if [ "${MOCK_HAS_LENGTH:-0}" = "1" ]; then printf "Content-Length: 4\\n"; fi',
+    '    return 0',
+    '  fi',
+    '  local out="" args="$*"',
+    '  echo "$args" > "$ARGS_LOG"',
+    '  while [ "$#" -gt 0 ]; do',
+    '    if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi',
+    '    shift',
+    '  done',
+    '  printf data > "$out"; sleep 0.2',
+    '}',
+  ].join("\n");
+  for (const [label, hasLength, expectedArg] of [
+    ["head-length", true, ""],
+    ["no-length", false, ""],
+    ["manifest-size-skips-head", false, "4"],
+  ]) {
+    const outFile = path.join(workDir, `download-${label}`);
+    const headLog = path.join(workDir, `head-${label}.log`);
+    const argsLog = path.join(workDir, `args-${label}.log`);
     const result = spawnSync("bash", ["-c", [
       "set -euo pipefail",
-      '_curl() { if [ "$1" = "-fsSLI" ]; then',
-      hasLength ? "printf 'Content-Length: 4\\n'" : ":",
-      'else printf data > "$4"; sleep 0.2; fi; }',
+      mockCurl,
       extractFunction("curl_file"),
-      'curl_file https://example.invalid/qa "$1"',
-    ].join("\n"), "qa-progress", path.join(workDir, "download")], { env: { ...process.env, LC_ALL: "C" } });
+      expectedArg
+        ? `curl_file https://example.invalid/qa "$1" "${expectedArg}"`
+        : 'curl_file https://example.invalid/qa "$1"',
+    ].join("\n"), "qa-progress", outFile], {
+      env: {
+        ...process.env,
+        LC_ALL: "C",
+        MOCK_HAS_LENGTH: hasLength ? "1" : "0",
+        HEAD_LOG: headLog,
+        ARGS_LOG: argsLog,
+      },
+    });
     assert.equal(result.status, 0, result.stderr.toString());
     const output = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
-    assert.match(output, hasLength ? /100%/ : /downloaded/);
-    assert.equal(fs.readFileSync(path.join(workDir, "download"), "utf8"), "data");
+    assert.match(output, hasLength || expectedArg ? /100%/ : /downloaded/);
+    assert.equal(fs.readFileSync(outFile, "utf8"), "data");
+    const curlArgs = fs.readFileSync(argsLog, "utf8");
+    assert.match(curlArgs, /--compressed/);
+    assert.match(curlArgs, /--retry 3/);
+    if (expectedArg) {
+      assert.equal(fs.existsSync(headLog), false, "known expected_size should skip redundant HEAD request");
+    }
   }
 });
 

@@ -13,6 +13,7 @@ import {
   parseReleaseVersion,
   releaseFromR2ChannelPointer as releaseFromR2ChannelPointerImpl,
   releaseVersionFromTag,
+  resolveCachedR2ChannelRelease,
 } from "../../release-download.mjs";
 
 export { isStableVersionedDesktopAsset, releaseVersionFromTag };
@@ -142,10 +143,9 @@ export function releaseFromR2ChannelPointer(
 async function fetchR2ChannelRelease(component: ReleaseComponent, channel: ReleaseChannel) {
   const bucket = getReleaseBucket();
   if (!bucket) throw new Error("R2 release binding is unavailable");
-  const object = await bucket.get(`channels/${component}/${channel}.json`);
-  if (!object) throw new Error(`No R2 ${channel} release exists for ${component}`);
-  const pointer = JSON.parse(await new Response(object.body).text()) as R2ChannelPointer;
-  return releaseFromR2ChannelPointer(pointer, component, channel);
+  const resolved = await resolveCachedR2ChannelRelease(bucket, component, channel);
+  if (!resolved) throw new Error(`No R2 ${channel} release exists for ${component}`);
+  return resolved.release as GitHubRelease;
 }
 
 /** The beta a train published to the dev channel. */
@@ -196,6 +196,10 @@ export function selectLatestPublishedGitHubReleaseByTagPrefix(
 export function getLatestReleaseManifest(release: GitHubRelease, origin: string, downloadBasePath: string) {
   const releaseVersion = releaseVersionFromTag(release.tag_name);
   const notesOrigin = origin === appUrl.origin ? siteUrl.origin : origin;
+  const assetNames = new Set(release.assets.map((asset) => asset.name));
+  const publicAssets = release.assets.filter(
+    (asset) => !(asset.name.endsWith(".gz") && assetNames.has(asset.name.slice(0, -3)))
+  );
   return {
     version: releaseVersion,
     trainVersion: getRuntimeEnv("XMATRIX_RELEASE_VERSION")?.trim() || XMATRIX_VERSION,
@@ -203,7 +207,7 @@ export function getLatestReleaseManifest(release: GitHubRelease, origin: string,
     tag_name: release.tag_name,
     publishedAt: release.publishedAt,
     releaseNotesUrl: releaseNotesPath(releaseVersion) ? `${notesOrigin}${releaseNotesPath(releaseVersion)}` : undefined,
-    assets: release.assets.map((asset) => ({
+    assets: publicAssets.map((asset) => ({
       name: asset.name,
       browser_download_url: `${origin}${downloadBasePath}/${encodeURIComponent(asset.name)}`,
       size: asset.size,
