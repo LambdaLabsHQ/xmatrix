@@ -36,11 +36,11 @@ test("rail destinations reuse the chat list resize handle", async ({ page }) => 
     await page.goto(`/app/personal-sspaceperso/${view}`);
     await expect(handle).toHaveCount(1);
     await expect(handle).toBeVisible();
-    const grip = await handle.boundingBox();
     const column = page.locator(view === "pages" ? ".app-workspace-panel > .app-sidebar" : ".app-tool-list");
-    const list = await column.boundingBox();
-    expect(grip && list).toBeTruthy();
-    expect(Math.abs((grip!.x + grip!.width / 2) - (list!.x + list!.width))).toBeLessThan(12);
+    await expect.poll(async () => {
+      const [grip, list] = await Promise.all([handle.boundingBox(), column.boundingBox()]);
+      return grip && list ? Math.abs(grip.x + grip.width / 2 - list.x - list.width) : Infinity;
+    }, { message: `${view} handle aligns with the visible list edge` }).toBeLessThan(12);
   }
 
   // Agents is a matrix with no list beside it, so it has no column to resize.

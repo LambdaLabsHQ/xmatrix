@@ -470,7 +470,8 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
     await expect(page.locator(`[id="message:${workId}"]`)).toHaveCount(0);
     await expect(page.locator(".app-work-fold")).toHaveCount(0);
     const replyRow = page.locator(`[id="message:${replyId}"]`);
-    const liveCursorFlag = replyRow.locator('[data-working-cursor-flag="true"]');
+    // Other agents can share this block. Check the actual author of the work.
+    const liveCursorFlag = replyRow.locator('[data-working-cursor-flag="true"][aria-label^="codex:2 "]');
     await expect(liveCursorFlag).toBeVisible();
     await expect(liveCursorFlag).toContainText(/3m \d\ds/);
     await expect(replyRow).not.toContainText(/edited\s+\d/i);

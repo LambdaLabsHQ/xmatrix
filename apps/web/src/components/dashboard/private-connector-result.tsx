@@ -69,7 +69,9 @@ export function PrivateConnectorResult({ channelId, messageId, ownerUserId, owne
     alreadyRevealed: revealedRef.current.revealed,
     layoutDepsReady: !owns || rawDetail !== undefined,
     depFailedOrTimedOut: rawUnavailable,
-    isCollapsedDetail: compact,
+    // The compact log still displays the result. Freezing its loading
+    // placeholder would prevent the first response from ever appearing.
+    isCollapsedDetail: false,
     revealedBlockVersion: 1,
     incomingBlockVersion: 1,
     revealedStreamProgress: 0,
