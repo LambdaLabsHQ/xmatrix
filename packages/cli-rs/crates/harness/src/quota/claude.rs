@@ -115,6 +115,7 @@ pub(crate) fn claude_rate_limit_event_usage(value: &Value) -> Option<LlmUsage> {
         quota_account: (status != "rejected").then(|| LlmQuotaAccount {
             allowed: Some(true),
             credits: on_overage.then(LlmQuotaCredits::default),
+            reset_credits: None,
         }),
         ..LlmUsage::default()
     })
@@ -248,6 +249,7 @@ pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
         quota_account: extra_usage_serves.then(|| LlmQuotaAccount {
             allowed: None,
             credits: Some(LlmQuotaCredits::default()),
+            reset_credits: None,
         }),
         ..LlmUsage::default()
     })

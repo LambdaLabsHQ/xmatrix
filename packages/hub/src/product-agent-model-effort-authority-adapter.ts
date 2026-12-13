@@ -96,8 +96,8 @@ export function createProductAgentControlAuthorityPort(input: {
 }): ProductAgentControlPort {
   const principal = { kind: "user" as const, id: input.actorUserId };
 
-  const askRuntime = async ({ channelId, target, kind, value, reportedModels, awaitStarting }: {
-    channelId: string; target: string; kind: "model" | "effort"; value?: string; reportedModels?: unknown[]; awaitStarting?: boolean;
+  const askRuntime = async ({ channelId, target, kind, value, reportedModels, awaitStarting, includeSwitchReceipt }: {
+    channelId: string; target: string; kind: "model" | "effort"; value?: string; reportedModels?: unknown[]; awaitStarting?: boolean; includeSwitchReceipt?: boolean;
   }): Promise<ProductAgentControlOutcome> => {
     // The waiter registry is Runtime process memory, so the whole
     // request/confirm exchange has to happen inside the Durable Object
@@ -109,7 +109,8 @@ export function createProductAgentControlAuthorityPort(input: {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ channelId, target, kind, ...(value ? { value } : {}),
-            ...(reportedModels ? { reportedModels } : {}), ...(awaitStarting ? { awaitStarting: true } : {}) }),
+            ...(reportedModels ? { reportedModels } : {}), ...(awaitStarting ? { awaitStarting: true } : {}),
+            ...(includeSwitchReceipt ? { includeSwitchReceipt: true } : {}) }),
         }),
       ).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
       if (response instanceof Error) return { status: "error", message: response.message };
@@ -136,13 +137,13 @@ export function createProductAgentControlAuthorityPort(input: {
         { error: error instanceof Error ? error.message : String(error) }));
 
   return {
-    async switchControl({ channelId, target, kind, value }) {
+    async switchControl({ channelId, target, kind, value, includeSwitchReceipt }) {
       const ordinal = Number(/:([1-9]\d{0,8})$/u.exec(target)?.[1]);
       const facts = Number.isSafeInteger(ordinal) ? await readSwitchTargetFacts(input.env, {
         commandId: `product:switch-target:${input.sourceMessageId}:${ordinal}`.slice(0, 200), channelId, ordinal }) : undefined;
       const asked = Date.now();
       const outcome = await decideProductAgentSwitch({ command: { kind, target, ...(value ? { value } : {}) }, target: facts, now: asked,
-        dispatch: (reportedModels, awaitStarting) => askRuntime({ channelId, target, kind, value, reportedModels, awaitStarting }),
+        dispatch: (reportedModels, awaitStarting) => askRuntime({ channelId, target, kind, value, reportedModels, awaitStarting, includeSwitchReceipt }),
         ...(facts ? { chooseOnWake: (chosen: "model" | "effort", written: string) => chooseInstanceWakeModel(input.env, {
           commandId: `product:wake-${chosen}:${input.sourceMessageId}:${ordinal}`.slice(0, 200), channelId,
           instanceId: facts.instanceId, sourceMessageId: input.sourceMessageId,
@@ -199,7 +200,7 @@ export function createProductAgentControlAuthorityPort(input: {
        still waiting on one of these switches, runs it unless newer input
        waits. A runtime that predates the frame reads it as a committed
        Channel instruction instead. */
-    async continueTurn(channelId, { instanceId, requestIds, body }) {
+    async continueTurn(channelId, { instanceId, requestIds, body, frameOnly }) {
       const cells = await channelInstanceCells(input.env, channelId);
       const delivered = await Promise.all(cells.map(async (runtime) => {
         const response = await runtime.fetch(
@@ -211,7 +212,7 @@ export function createProductAgentControlAuthorityPort(input: {
         ).catch(() => undefined);
         return response?.ok === true && record(await response.json().catch(() => undefined))?.delivered === true;
       }));
-      if (delivered.some(Boolean)) return;
+      if (delivered.some(Boolean) || frameOnly) return;
       const messageId = `system:${input.sourceMessageId}:switch-continuation:${instanceId}`.slice(0, 200);
       const response = await dispatchProductMessageAppend(input.env, channelId, {
         commandId: `product:switch-continuation:${messageId}`.slice(0, 200),

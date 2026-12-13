@@ -70,6 +70,7 @@
         "controls": [],
         "notes": "Package-manager install: update through the same package manager. No verified automatic-install switch."
       },
+      "quotaReset": true,
       "latest": { "kind": "npm", "package": "@openai/codex" },
       "sources": ["https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex", "https://docs.npmjs.com/cli/commands/npm-uninstall"],
       "checkedAt": "2026-12-03"

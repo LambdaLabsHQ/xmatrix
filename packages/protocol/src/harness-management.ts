@@ -84,6 +84,8 @@ export interface HarnessManagement {
    * releases need `quotaRead` (OpenCode before 2.2.0). The daemon reports
    * `quotaAccess` only for a release that needs the grant. */
   quotaReadBefore?: string;
+  /** Whether this harness supports redeeming earned quota reset credits via its official protocol. */
+  quotaReset?: boolean;
   /** Official registry that publishes this harness; absent means its latest version is not knowable. */
   latest?: { kind: "npm" | "pypi"; package: string };
   sources: string[];
@@ -209,7 +211,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
  * no official quota interface (`management.quotaRead`).
  */
 export const HARNESS_ACTIONS = ["install", "update", "uninstall", "auto_update_on", "auto_update_off", "refresh", "release",
-  "login_start", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off"] as const;
+  "login_start", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off", "quota_reset"] as const;
 export type HarnessAction = typeof HARNESS_ACTIONS[number];
 export const MACHINE_HARNESS_ACTION_CAPABILITY = "machine_harness_action_v1";
 /** Cursor updates must bind the vendor launcher, never an unrelated `agent` on PATH. */
@@ -228,6 +230,8 @@ export const MACHINE_HARNESS_LOGOUT_CAPABILITY = "machine_harness_logout_v1";
 export const MACHINE_HARNESS_CHECK_CAPABILITY = "machine_harness_check_v1";
 /** A daemon without it cannot parse a `quota_access_*` command, so none is issued or leased to it. */
 export const MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY = "machine_harness_quota_access_v1";
+/** A daemon without it cannot parse a `quota_reset` command, so none is issued or leased to it. */
+export const MACHINE_HARNESS_QUOTA_RESET_CAPABILITY = "machine_harness_quota_reset_v1";
 export const HARNESS_QUOTA_ACCESS_ACTIONS: readonly HarnessAction[] = ["quota_access_on", "quota_access_off"];
 export const HARNESS_LOGIN_ACTIONS: readonly HarnessAction[] = ["login_start", "login_finish", "login_cancel"];
 /** A harness action no daemon claimed within this long expires and never runs later. */
@@ -393,6 +397,8 @@ export function harnessActionAvailable(management: HarnessManagement | undefined
     case "quota_access_on":
     case "quota_access_off":
       return management.quotaRead === "sign_in_grant";
+    case "quota_reset":
+      return management.quotaReset === true;
     case "auto_update_on":
     case "auto_update_off":
       return management.autoUpdate.controls.length > 0 ||

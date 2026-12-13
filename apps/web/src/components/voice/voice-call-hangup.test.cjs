@@ -5,6 +5,7 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 const {
   VOICE_HANGUP_INITIAL_SPEECH_GRACE_MS,
   VOICE_HANGUP_MAX_WAIT_MS,
+  VOICE_HANGUP_MID_SPEECH_SILENCE_TAIL_MS,
   VOICE_HANGUP_MIN_SETTLE_MS,
   VOICE_HANGUP_SILENCE_TAIL_MS,
   createVoiceAutoHangupController,
@@ -22,6 +23,14 @@ function createMockHangupHarness(t, enableTimers = true) {
   });
   t.after(() => ctrl.dispose());
   return { ctrl, state };
+}
+
+function assertHangsUpAfterSilenceTail(t, ctrl, state) {
+  ctrl.recordRemoteAudioLevel(0.0);
+  t.mock.timers.tick(VOICE_HANGUP_SILENCE_TAIL_MS - 150);
+  assert.equal(state.hangupCount, 0);
+  t.mock.timers.tick(200);
+  assert.equal(state.hangupCount, 1);
 }
 
 test("auto-hangup controller waits for assistant farewell audio to finish draining before hanging up", (t) => {
@@ -52,24 +61,72 @@ test("auto-hangup controller waits for assistant farewell audio to finish draini
   assert.equal(ctrl.arm(), false);
 });
 
-test("auto-hangup controller waits for initial speech grace, then drains if farewell audio begins", (t) => {
+test("auto-hangup controller survives mid-sentence pauses until assistant_done, then drains cleanly", (t) => {
   const { ctrl, state } = createMockHangupHarness(t);
 
   ctrl.arm({ expectSpeech: true });
   t.mock.timers.tick(600);
   assert.equal(state.hangupCount, 0);
 
+  // First clause plays.
   for (let i = 0; i < 4; i += 1) {
     ctrl.recordRemoteAudioLevel(0.09);
     t.mock.timers.tick(200);
   }
-  ctrl.recordRemoteAudioLevel(0.07);
-  t.mock.timers.tick(300);
-  assert.equal(state.hangupCount, 0);
 
+  // Natural mid-sentence pause longer than silenceTailMs must NOT clip before assistant_done.
   ctrl.recordRemoteAudioLevel(0.0);
-  t.mock.timers.tick(VOICE_HANGUP_SILENCE_TAIL_MS);
+  t.mock.timers.tick(VOICE_HANGUP_SILENCE_TAIL_MS + 400);
+  assert.equal(state.hangupCount, 0, "must not cut off speaker during a mid-sentence pause");
+
+  // Second clause ("拜拜！") plays, then sideband reports assistant_done.
+  ctrl.recordRemoteAudioLevel(0.08);
+  t.mock.timers.tick(300);
+  ctrl.recordRemoteAudioLevel(0.08);
+  ctrl.recordAssistantDone();
+  assertHangsUpAfterSilenceTail(t, ctrl, state);
+});
+
+test("auto-hangup controller falls back to midSpeechSilenceTailMs if assistant_done never arrives", (t) => {
+  const { ctrl, state } = createMockHangupHarness(t);
+
+  ctrl.arm({ expectSpeech: true });
+  ctrl.recordRemoteAudioLevel(0.09);
+  t.mock.timers.tick(VOICE_HANGUP_MID_SPEECH_SILENCE_TAIL_MS - 100);
+  assert.equal(state.hangupCount, 0);
+  t.mock.timers.tick(100);
   assert.equal(state.hangupCount, 1);
+});
+
+test("auto-hangup controller does not clip a short farewell when assistant_done arrives before WebRTC audio", (t) => {
+  const { ctrl, state } = createMockHangupHarness(t);
+
+  ctrl.arm({ expectSpeech: true });
+  t.mock.timers.tick(500);
+
+  // Sideband assistant_done arrives first; audio begins 300ms later in the jitter buffer.
+  ctrl.recordAssistantDone();
+  t.mock.timers.tick(300);
+  assert.equal(state.hangupCount, 0, "must anchor a full drain beat after early assistant_done");
+
+  ctrl.recordRemoteAudioLevel(0.11);
+  t.mock.timers.tick(400);
+  ctrl.recordRemoteAudioLevel(0.11);
+  assert.equal(state.hangupCount, 0);
+  assertHangsUpAfterSilenceTail(t, ctrl, state);
+});
+
+test("auto-hangup controller skips arming if the user spoke while farewell speech was dispatching", (t) => {
+  const { ctrl, state } = createMockHangupHarness(t);
+
+  const speechSentAt = Date.now();
+  t.mock.timers.tick(150);
+  ctrl.recordUserSpeechStarted();
+  t.mock.timers.tick(100);
+
+  assert.equal(ctrl.arm({ expectSpeech: true, speechSentAt }), false);
+  t.mock.timers.tick(VOICE_HANGUP_MAX_WAIT_MS);
+  assert.equal(state.hangupCount, 0);
 });
 
 test("auto-hangup controller hangs up promptly when speech already played during dispatch or expectSpeech is false", (t) => {

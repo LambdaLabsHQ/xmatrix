@@ -406,6 +406,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
           ...(value ? { value } : {}),
           ...(Array.isArray(payload?.reportedModels) ? { reportedModels: payload.reportedModels } : {}),
           ...(payload?.awaitStarting === true ? { awaitStarting: true } : {}),
+          ...(payload?.includeSwitchReceipt === true ? { includeSwitchReceipt: true } : {}),
         }),
       }, { headers: { "cache-control": "no-store" } });
     }

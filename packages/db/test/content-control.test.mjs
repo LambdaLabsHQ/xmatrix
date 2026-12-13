@@ -7,12 +7,10 @@ import { registeredRunRows } from './registered-run.fixture.mjs';
 import { activePlacementRow, dedicatedPlacementRow, routedEntityDirectory, publicationPlacement, recordingDatabase as database } from "./recording-database.fixture.mjs";
 
 test("content upload intent is authorized, idempotent, and auditable in PostgreSQL", async () => {
-  const db = database((query) => publicationPlacement(query) ?? ( query.name === "content_entity_route_source_v1"
-        ? [{ route_version: 4, updated_at: new Date("2026-08-30T00:00:00.000Z") }]
-    : query.name === "content_authorize_user_v2"
+  const db = database((query) => publicationPlacement(query) ?? (query.name === "content_authorize_user_v2"
       ? [{ role: "member" }]
-      : query.name === "content_head_advance_v1"
-        ? [{ commit_sequence: 4 }]
+      : query.name === "content_commit_batch_v1"
+        ? [{ commit_sequence: 4, updated_at: new Date("2026-08-30T00:00:00.000Z") }]
         : []));
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const result = await new PostgresContentRepository(db, "shard-0").createIntent({
@@ -22,9 +20,10 @@ test("content upload intent is authorized, idempotent, and auditable in PostgreS
   });
 
   assert.equal(result.objectKey, `objects/${"1".repeat(64)}`);
-  for (const name of ["content_intent_insert_v1", "content_outbox_v1", "content_idempotency_write_v1"]) {
+  for (const name of ["content_intent_insert_v1", "content_commit_batch_v1"]) {
     assert.equal(db.calls.some((call) => call.name === name), true, name);
   }
+  assert.equal(db.calls.some((call) => call.name === "content_entity_route_source_v1"), false);
   assert.equal(db.calls.some((call) => call.name === "entity_space_route_publish_v1"), true);
   assert.equal(
     db.calls.find((call) => call.name === "entity_space_route_publish_v1").values[8],
@@ -48,9 +47,9 @@ test("content authority follows a Space placement beyond the default shard", asy
   const shard0 = database(() => []);
   const shard1 = database((query) => query.name === "content_authorize_user_v2"
     ? [{ role: "member" }]
-    : query.name === "content_head_advance_v1" ? [{ commit_sequence: 4 }]
-      : query.name === "content_entity_route_source_v1"
-        ? [{ route_version: 4, updated_at: "2026-08-30T00:00:00.000Z" }] : []);
+    : query.name === "content_commit_batch_v1"
+      ? [{ commit_sequence: 4, updated_at: "2026-08-30T00:00:00.000Z" }]
+      : []);
   const router = createAuthorityDatabaseRouter({ directory, shards: { "shard-0": shard0,
     "shard-1": shard1 } });
   const result = await new PostgresContentRepository(router, "shard-0").createIntent({
@@ -63,6 +62,7 @@ test("content authority follows a Space placement beyond the default shard", asy
   assert.equal(result.objectKey, `objects/${"2".repeat(64)}`);
   assert.equal(directory.calls.some((call) => call.name === "space_placement_resolve_v1"), true);
   assert.equal(shard1.calls.some((call) => call.name === "content_intent_insert_v1"), true);
+  assert.equal(shard1.calls.some((call) => call.name === "content_entity_route_source_v1"), false);
   assert.equal(shard0.calls.some((call) => call.name === "content_intent_insert_v1"), false);
   assert.equal(directory.calls.some((call) => call.name === "entity_space_route_publish_v1"), true);
 });
@@ -227,15 +227,22 @@ test('a Space-scope upload is referenced into a Channel of that Space, whose sco
   const inserted = db.calls.find(call => call.name === 'content_ref_insert_v1');
   assert.equal(inserted.values[1], 'channel:closed-1');
   assert.match(inserted.text, /ON CONFLICT DO NOTHING/u);
+  assert.equal(db.calls.filter(call => call.name === 'entity_space_route_publish_many_v1').length, 1);
+  assert.equal(db.calls.some(call => call.name === 'content_entity_route_source_v1'), false);
   for (const scope of ['space:space-2', 'channel:other-1']) {
     intentScope = scope;
     await assert.rejects(commit(`commit-${scope}`), error => error.code === 'blob_object_mismatch');
   }
+  assert.equal(db.calls.filter(call => call.name === 'channel_space_directory_resolve_v2').length, 1,
+    'positive channel route resolution is cached per repository');
 });
 
 function channelBlobRows(query, hash, intentScope = () => 'space:space-1') {
   if (query.name === 'space_placement_resolve_v1') return [activePlacementRow()];
-  if (query.name === 'entity_space_route_placement_fence_v1') return [{ shard_id: 'shard-0', placement_epoch: 1 }];
+  if (query.name === 'entity_space_route_placement_fence_v1' ||
+      query.name === 'entity_space_route_batch_placement_fence_v1') {
+    return [{ space_id: 'space-1', shard_id: 'shard-0', placement_epoch: 1 }];
+  }
   if (query.name === 'channel_space_directory_resolve_v2') return [{
     channel_id: 'closed-1', space_id: 'space-1', shard_id: 'shard-0', placement_epoch: 1, entity_version: 1,
   }];
@@ -249,8 +256,7 @@ function channelBlobRows(query, hash, intentScope = () => 'space:space-1') {
   if (query.name === 'content_object_lock_v1') return [{
     object_kind: 'xmatrix.blob.v1', storage_key: `objects/${hash}`, checksum: hash, byte_length: 100, direct_child_count: 0,
   }];
-  if (query.name === 'content_head_advance_v1') return [{ commit_sequence: 5 }];
-  if (query.name === 'content_entity_route_source_v1') return [{ route_version: 1, updated_at: new Date() }];
+  if (query.name === 'content_commit_batch_v1') return [{ commit_sequence: 5, updated_at: new Date('2026-08-30T00:00:00.000Z') }];
   return undefined;
 }
 
@@ -334,3 +340,61 @@ function decisionRef(ref_id, root_set_id) {
 function decisionRead(principal, options) {
   return { requestId: 'read', channelId: 'channel', sourceMessageId: 'message', principal, ...options };
 }
+
+test('restricted channel createIntent and commitRef deduplicate authorize and cache only positive routes', async () => {
+  const checksum = 'c'.repeat(64);
+  const scopeId = 'channel-user:channel-1:user-1';
+  const objectKey = `restricted/${encodeURIComponent(scopeId)}/objects/${checksum}`;
+  const db = database((query) => {
+    if (query.name === 'space_placement_resolve_v1') return [activePlacementRow()];
+    if (query.name === 'entity_space_route_placement_fence_v1' ||
+        query.name === 'entity_space_route_batch_placement_fence_v1') {
+      return [{ space_id: 'space-1', shard_id: 'shard-0', placement_epoch: 1 }];
+    }
+    if (query.name === 'channel_space_directory_resolve_v2') {
+      return query.values[0] === 'channel-1'
+        ? [{ channel_id: 'channel-1', space_id: 'space-1', shard_id: 'shard-0', placement_epoch: 1, entity_version: 1 }]
+        : [];
+    }
+    if (query.name.startsWith('channel_capability_content_')) {
+      return [{ channel_id: 'channel-1', space_id: 'space-1', mode: 'open', archived_at: null, space_role: 'member' }];
+    }
+    if (query.name === 'content_commit_batch_v1') return [{ commit_sequence: 6, updated_at: new Date('2026-08-30T00:00:00.000Z') }];
+    if (query.name === 'content_ref_intent_lock_v1') return [{
+      status: 'pending', version: 1, scope_id: scopeId, object_key: objectKey,
+      checksum, encoded_bytes: 64, expires_at: new Date(Date.now() + 60_000),
+    }];
+    if (query.name === 'content_object_lock_v1') return [{
+      object_kind: 'xmatrix.blob.v1', storage_key: objectKey, checksum, byte_length: 64, direct_child_count: 0,
+    }];
+    if (query.name === 'content_ref_insert_v1') return [{ ref_id: query.values[2] }];
+    return [];
+  });
+  const repository = new PostgresContentRepository(db, 'shard-0');
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  await repository.createIntent({
+    requestId: 'req-restricted-intent', commandId: 'cmd-restricted-intent', intentId: 'intent-r1',
+    scopeId, contentHash: checksum, encodedBytes: 64, expiresAt, principal: { kind: 'user', id: 'user-1' },
+  });
+  await repository.commitRef({
+    requestId: 'req-restricted-commit', commandId: 'cmd-restricted-commit', intentId: 'intent-r1', expectedIntentVersion: 1,
+    refId: 'ref-r1', ownerKind: 'summon_decision', ownerId: 'msg-1', scopeId, objectKey,
+    checksum, encodedBytes: 64, verifiedAt: new Date().toISOString(), principal: { kind: 'user', id: 'user-1' },
+  });
+  assert.equal(db.calls.filter(c => c.name === 'channel_capability_content_new_work_v3').length, 1);
+  assert.equal(db.calls.filter(c => c.name === 'channel_capability_content_terminalize_v3').length, 1);
+  assert.equal(db.calls.filter(c => c.name === 'channel_space_directory_resolve_v2').length, 1);
+
+  for (const attempt of [1, 2]) {
+    await assert.rejects(repository.createIntent({
+      requestId: `req-miss-${attempt}`, commandId: `cmd-miss-${attempt}`, intentId: `intent-miss-${attempt}`,
+      scopeId: 'channel-user:missing-channel:user-1', contentHash: checksum, encodedBytes: 64,
+      expiresAt, principal: { kind: 'user', id: 'user-1' },
+    }), error => error instanceof ContentControlError && error.status === 404);
+  }
+  assert.equal(
+    db.calls.filter(c => c.name === 'channel_space_directory_resolve_v2' && c.values[0] === 'missing-channel').length,
+    2,
+    'negative channel lookups must not be cached',
+  );
+});

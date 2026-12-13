@@ -46,6 +46,10 @@ export interface RoutingQuotaProbeRequest {
    * grant on that machine (Cursor) has none. A daemon that predates it ignores
    * the field and reports `configuration_unavailable`. */
   accessGrants?: true;
+  /** Accepts `quotaAccount.resetCredits` (earned reset credits count and
+   * earliest expiry). Only with `quotaAccount`. A daemon that predates it
+   * ignores the field. */
+  resetCredits?: true;
 }
 
 export interface RoutingQuotaProbeWindow {
@@ -396,9 +400,12 @@ function target(row: Record<string, unknown>): RoutingQuotaProbeTarget {
 
 export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbeRequest {
   const row = record(value, ["requestId", "connectionEpoch", "targets", "windowLabels", "quotaAccount", "fresh",
-    "accountBalance", "scopedQuotaUsages", "accessGrants"], "issued_request");
+    "accountBalance", "scopedQuotaUsages", "accessGrants", "resetCredits"], "issued_request");
   if (row.accountBalance !== undefined && (row.accountBalance !== true || row.quotaAccount !== true)) {
     throw new Error("Invalid quota probe balance request");
+  }
+  if (row.resetCredits !== undefined && (row.resetCredits !== true || row.quotaAccount !== true)) {
+    throw new Error("Invalid quota probe reset credits request");
   }
   if (row.windowLabels !== undefined && row.windowLabels !== true) throw new Error("Invalid quota probe window labels");
   if (row.quotaAccount !== undefined && row.quotaAccount !== true) throw new Error("Invalid quota probe account request");
@@ -422,7 +429,8 @@ export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbe
     ...(row.fresh === true ? { fresh: true as const } : {}),
     ...(row.accountBalance === true ? { accountBalance: true as const } : {}),
     ...(row.scopedQuotaUsages === true ? { scopedQuotaUsages: true as const } : {}),
-    ...(row.accessGrants === true ? { accessGrants: true as const } : {}) };
+    ...(row.accessGrants === true ? { accessGrants: true as const } : {}),
+    ...(row.resetCredits === true ? { resetCredits: true as const } : {}) };
 }
 
 /** Windows of one probe result: account windows, or (`scoped`) windows that
@@ -496,7 +504,7 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
     }
     const quotaObservedAt = observed < parsedObserved ? new Date(observed).toISOString() : rawQuotaObservedAt;
     const quotaAccount = result.quotaAccount === undefined ? undefined
-      : quotaProbeAccount(result.quotaAccount, request.accountBalance === true);
+      : quotaProbeAccount(result.quotaAccount, request.accountBalance === true, request.resetCredits === true);
     const quotaUsages = result.quotaUsages === undefined ? []
       : probeWindows(result.quotaUsages, request.windowLabels === true, false);
     const scopedQuotaUsages = result.scopedQuotaUsages === undefined ? undefined
@@ -515,8 +523,8 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
   return { requestId: request.requestId, connectionEpoch: request.connectionEpoch, results };
 }
 
-function quotaProbeAccount(value: unknown, money: boolean): LlmQuotaAccount | undefined {
-  const row = record(value, ["allowed", "credits"], "account");
+function quotaProbeAccount(value: unknown, money: boolean, resetCredits: boolean): LlmQuotaAccount | undefined {
+  const row = record(value, resetCredits ? ["allowed", "credits", "resetCredits"] : ["allowed", "credits"], "account");
   if (row.allowed !== undefined && typeof row.allowed !== "boolean") {
     throw new QuotaProbeValidationError("account", "Invalid quota probe account");
   }
@@ -526,6 +534,19 @@ function quotaProbeAccount(value: unknown, money: boolean): LlmQuotaAccount | un
         (credits.balance !== undefined && (typeof credits.balance !== "number" || !Number.isFinite(credits.balance) ||
         credits.balance < 0)) || (credits.unlimited !== undefined && typeof credits.unlimited !== "boolean")) {
       throw new QuotaProbeValidationError("credits", "Invalid quota probe credits");
+    }
+  }
+  if (row.resetCredits !== undefined) {
+    const reset = record(row.resetCredits, ["availableCount", "nextExpiresAt"], "account");
+    if (typeof reset.availableCount !== "number" || !Number.isSafeInteger(reset.availableCount) ||
+        reset.availableCount < 0) {
+      throw new QuotaProbeValidationError("account", "Invalid quota probe reset credits");
+    }
+    if (reset.nextExpiresAt !== undefined) {
+      const expiresAt = text(reset.nextExpiresAt, 40, "account");
+      if (!Number.isFinite(Date.parse(expiresAt))) {
+        throw new QuotaProbeValidationError("account", "Invalid quota probe reset credits expiration");
+      }
     }
   }
   return parseLlmQuotaAccount(row);

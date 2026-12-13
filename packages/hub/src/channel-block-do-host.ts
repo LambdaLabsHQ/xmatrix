@@ -782,6 +782,8 @@ export class ChannelBlockDoHost {
                 scheduleBackground: scheduleBg,
                 sequence: Number(committed.sequence),
                 ...(createCmd.launch === false ? { skipFirstMessageAutoStart: true } : {}),
+                ...(committed.reused !== true && createCmd.invocationSelections === undefined
+                  ? { hasInvocationSelections: false } : {}),
                 ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
                 ...(committedWorkTarget(committed) ? { workTarget: committedWorkTarget(committed) } : {}),
               }).catch(() => undefined);

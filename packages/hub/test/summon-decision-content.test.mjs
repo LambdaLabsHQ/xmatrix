@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   withSummonDecisionContent,
   withDecisionClock,
+  summonDecisionEvaluator,
 } from "../src/summon-decision-content.ts";
 import {
   evaluateRoutingChoices,
@@ -168,4 +169,89 @@ test('the model call does not wait for the re-arm after the input is stored', { 
   assert.equal(choices.environment.choice, 'candidate_0');
   assert.deepEqual(stored, ['started', 'succeeded']);
   assert.equal(arms, 4, 'each write is armed before and re-armed after, in order');
+});
+
+test('summonDecisionEvaluator opens a short-lived DB session per recordDecision without holding it across model evaluation', async () => {
+  let opens = 0, closes = 0, active = 0;
+  let lastIntent = {};
+  let lastObject = {};
+  const createSessionDb = () => {
+    const db = {
+      cacheMode: 'disabled',
+      openSession() {
+        opens += 1;
+        active += 1;
+        return {
+          ...db,
+          async close() {
+            active -= 1;
+            closes += 1;
+          },
+        };
+      },
+      async transaction(_ctx, work) {
+        return work({
+          async query(q) {
+            if (q.name === 'channel_space_directory_resolve_v2') {
+              return [{ channel_id: 'channel', space_id: 'space', shard_id: 'shard-0', placement_epoch: 1, entity_version: 1 }];
+            }
+            if (q.name === 'space_placement_resolve_v1') {
+              return [{ space_id: 'space', shard_id: 'shard-0', placement_epoch: 1, state: 'active', target_shard_id: null, plan_class: 'shared' }];
+            }
+            if (q.name?.startsWith('channel_capability_content_')) {
+              return [{ channel_id: 'channel', space_id: 'space', mode: 'open', archived_at: null, space_role: 'member' }];
+            }
+            if (q.name === 'content_intent_insert_v1') {
+              lastIntent = {
+                scope_id: q.values[2], checksum: q.values[3], object_key: q.values[4],
+                encoded_bytes: q.values[5], expires_at: new Date(Date.now() + 60_000),
+              };
+            }
+            if (q.name === 'content_commit_batch_v1') {
+              return [{ commit_sequence: 1, updated_at: new Date('2026-08-30T00:00:00.000Z') }];
+            }
+            if (q.name === 'content_ref_intent_lock_v1') {
+              return [{ status: 'pending', version: 1, ...lastIntent }];
+            }
+            if (q.name === 'content_object_insert_v1') {
+              lastObject = { object_kind: 'xmatrix.blob.v1', storage_key: q.values[2], checksum: q.values[3], byte_length: q.values[4], direct_child_count: 0 };
+            }
+            if (q.name === 'content_object_lock_v1') return [lastObject];
+            if (q.name === 'content_ref_insert_v1') return [{ ref_id: q.values[2] }];
+            if (q.name === 'entity_space_route_placement_fence_v1' ||
+                q.name === 'entity_space_route_batch_placement_fence_v1') {
+              return [{ space_id: 'space', shard_id: 'shard-0', placement_epoch: 1 }];
+            }
+            return [];
+          },
+        });
+      },
+    };
+    return db;
+  };
+  const bucket = {
+    async head() { return null; },
+    async put(_key, body, options) {
+      const bytes = await new Response(body).arrayBuffer();
+      return { size: bytes.byteLength, etag: 'verified', checksums: { sha256: await crypto.subtle.digest('SHA-256', bytes) }, customMetadata: options.customMetadata };
+    },
+  };
+  const evaluator = summonDecisionEvaluator({
+    RELAY_PAYLOAD_BUCKET: bucket,
+    RELAY_POSTGRES_SHARD_ID: 'shard-0',
+    RELAY_SUMMON_DECISION_CLOCK: { idFromName: id => id, get: () => ({ arm: async () => {} }) },
+  }, {
+    evaluate: async () => {
+      assert.equal(active, 0, 'no DB session stays open during model call');
+      assert.equal(opens, 1);
+      assert.equal(closes, 1);
+      return valid;
+    },
+    actorUserId: 'user', channelId: 'channel', sourceMessageId: 'source', invocationId: 'summon-session', spaceId: 'space',
+  }, { createDatabase: createSessionDb });
+  const choices = await evaluateRoutingChoices(request, evaluator);
+  assert.equal(choices.environment.choice, 'candidate_0');
+  assert.equal(opens, 2);
+  assert.equal(closes, 2);
+  assert.equal(active, 0);
 });
