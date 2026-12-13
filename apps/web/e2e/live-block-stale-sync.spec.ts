@@ -16,7 +16,7 @@ import { encodePageSync } from "../src/lib/pages/page-sync-codec";
 import { expect, test } from "./fixtures";
 import { fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
-import { E2E_CHANNEL } from "./workspace-fixtures";
+import { conversationOpened, E2E_CHANNEL } from "./workspace-fixtures";
 
 test.describe("LiveBlockEditor stale snapshot overwrite protection", () => {
   test("delayed stale CRDT Y.Doc snapshot never pops old text back over newly typed or HTTP-committed text", async ({ page }) => {
@@ -98,13 +98,18 @@ test.describe("LiveBlockEditor stale snapshot overwrite protection", () => {
     });
 
     const blockRow = page.locator('[id="message:stale-target-block"]');
+    await expect(blockRow).toBeVisible();
+    await conversationOpened(page);
     await blockRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
     const liveEditor = blockRow.locator('[data-live-block-editor="edit"]');
-    await expect(liveEditor).toBeVisible();
+    await expect(liveEditor).toBeFocused();
 
     // Replace "旧消息" with "我已经打的新消息" and pause so HTTP PATCH commits while CRDT is still connecting.
     await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type("我已经打的新消息");
+    await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toBe("旧消息");
+    // Chromium delivers the committed Chinese IME phrase in one input event.
+    await page.keyboard.insertText("我已经打的新消息");
+    await expect(liveEditor).toContainText("我已经打的新消息");
     await expect.poll(async () => (await fixtureRequestBodies(page, "stale-target-patch")).length, {
       timeout: 5_000,
     }).toBeGreaterThanOrEqual(1);
