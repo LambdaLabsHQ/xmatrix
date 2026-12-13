@@ -69,7 +69,7 @@ type Dependencies = {
 
 /** The assignment of a handoff successor. */
 export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress: string; sourceInstanceId: string;
-  request: string; repository?: string; directory?: string }): string {
+  request: string; repository?: string; directory?: string; targetRepository?: string; targetDirectory?: string }): string {
   const site = input.repository ? [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in ${input.repository}`,
     "You run in a fresh checkout, possibly on another machine.",
@@ -78,6 +78,12 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
   ] : input.directory ? [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in ${input.directory}`,
     "You run in the same directory; its files are as the predecessor left them.",
+  ] : input.targetRepository ? [
+    `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in a private directory; you are assigned to ${input.targetRepository}.`,
+    `Run \`xmatrix repo checkout ${input.targetRepository}\` to work in the repository (any worktrees the predecessor checked out and modified are transferred peer-to-peer when supported; see \`HANDOFF.md\` in \`$XMATRIX_HANDOFF_SESSION_DIR\`).`,
+  ] : input.targetDirectory ? [
+    `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in a private directory; you are assigned to ${input.targetDirectory}.`,
+    "You run in that directory.",
   ] : [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in a private directory`,
     "You run in a fresh directory, possibly on another machine; any repository worktrees the predecessor checked out and modified are transferred peer-to-peer when supported—check `HANDOFF.md` in `$XMATRIX_HANDOFF_SESSION_DIR` and run `xmatrix repo checkout <owner/repo>` to restore them automatically.",
@@ -106,12 +112,28 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
 export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
   dependencies: Dependencies = {}): Promise<{ agentName: string }> {
   const { repository, directory } = input;
-  // A handoff transfers the source work site; a different work site needs a
-  // new assignment, otherwise its work would be applied to the wrong repo.
-  if (input.tags?.repo && input.tags.repo !== repository || input.tags?.pwd && input.tags.pwd !== directory) {
+  const hasSourceSite = Boolean(repository || directory);
+  // A handoff transfers an existing repository or registered directory intact;
+  // a different work site conflicts, whereas a clean private managed workspace
+  // (neither repository nor directory) may upgrade into a single target repo or pwd.
+  if (
+    (hasSourceSite && (
+      (input.tags?.repo && input.tags.repo !== repository) ||
+      (input.tags?.pwd && input.tags.pwd !== directory)
+    )) ||
+    (!hasSourceSite && input.tags?.repo && input.tags?.pwd)
+  ) {
     throw Object.assign(new Error("Handoff work site conflicts with the source"), { code: "handoff_location_conflict" });
   }
-  const site = repository ? { repository } : directory ? { directory } : {};
+  const site = repository
+    ? { repository }
+    : directory
+      ? { directory }
+      : input.tags?.repo
+        ? { targetRepository: input.tags.repo }
+        : input.tags?.pwd
+          ? { targetDirectory: input.tags.pwd }
+          : {};
   const body = handoffSuccessorPrompt({ channelId: input.channelId, sourceAddress: input.sourceAddress,
     sourceInstanceId: input.sourceInstanceId, request: input.request, ...site });
   const authored: AutoLaunchTags = { ...(repository ? { repo: repository } : directory ? { pwd: directory } : {}),

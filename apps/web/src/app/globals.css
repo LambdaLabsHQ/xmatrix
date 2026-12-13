@@ -333,11 +333,6 @@
     border-color: transparent;
   }
 
-  .xmatrix-app :is(.app-search, .app-composer-box:not(.app-composer-box-paper), .bg-popover) > * {
-    position: relative;
-    z-index: 2;
-  }
-
   /* The mobile topbar on a tool page is the same wood plank as on Channels
      (the unlayered plank rule): the page behind it is paper, so the plank has
      its edge. A layered `!important` glass fill here used to beat that rule and
@@ -357,11 +352,6 @@
 
   .xmatrix-app.app-tool-layout.xmatrix-app-shell :is(.app-mobile-tab-dock, .app-mobile-create-fab) :is(button, span, div, svg) {
     color: inherit !important;
-  }
-
-  .xmatrix-app .app-composer-box > * {
-    position: relative;
-    z-index: 3;
   }
 
   .xmatrix-app .app-sidebar {
@@ -684,12 +674,6 @@
     box-shadow: var(--app-light-glass-shadow);
   }
 
-  /* Not an image card's children: its Original toggle and × sit over the picture, absolutely, as its classes say. */
-  :root:not(.dark) .xmatrix-app :is(.app-tool-surface, .rounded-lg.border, .rounded-md.border, section.border):not(.message-image-attachment):not(.composer-image-attachment) > * {
-    position: relative;
-    z-index: 1;
-  }
-
   :root:not(.dark) .xmatrix-app .app-topbar {
     height: 3rem;
     overflow: visible;
@@ -879,40 +863,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   box-shadow: var(--app-glass-edge) !important;
 }
 
-.xmatrix-app :is(
-  .app-search,
-  .app-composer-box,
-  .bg-popover,
-  .app-agent-instance-window,
-  .app-agent-work-action-menu,
-  .rounded-lg.border,
-  .rounded-md.border,
-  section.border,
-  .app-sidebar .app-channel-row,
-  .app-rail button,
-  .bg-primary:not(.identity-avatar-face),
-  button.bg-primary,
-  .bg-sidebar-accent
-)::before,
-.xmatrix-app :is(
-  .app-search,
-  .app-composer-box,
-  .bg-popover,
-  .app-agent-instance-window,
-  .app-agent-work-action-menu,
-  .rounded-lg.border,
-  .rounded-md.border,
-  section.border,
-  .app-sidebar .app-channel-row,
-  .app-rail button,
-  .bg-primary:not(.identity-avatar-face),
-  button.bg-primary,
-  .bg-sidebar-accent
-)::after {
-  background: transparent !important;
-  background-image: none !important;
-}
-
 .xmatrix-app :is(.bg-primary:not(.identity-avatar-face), button.bg-primary, .bg-sidebar-accent, .app-rail .bg-primary:not(.identity-avatar-face), .app-rail button.bg-primary) {
   background: oklch(1 0 0 / 0.14) !important;
   border-color: transparent !important;
@@ -925,12 +875,16 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 }
 
 .xmatrix-app .app-sidebar .app-channel-row > button:not([title]),
+.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus,
+.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus-visible,
+.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):active,
 .xmatrix-app .app-sidebar .app-channel-row button:hover {
   background: transparent !important;
   border-color: transparent !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   box-shadow: none !important;
+  outline: none;
 }
 
 .xmatrix-app :is(.shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-inner) {
@@ -1456,13 +1410,6 @@ html[data-app-theme] .xmatrix-app .app-paper-inline-field.app-paper-inline-field
   position: relative;
   isolation: isolate;
 }
-.xmatrix-app :is(.app-ability-button, .rounded-lg.border, .rounded-md.border, section.border):not(.app-liquid-glass-surface):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *))::before {
-  @apply app-glass-caustic-recipe;
-}
-.xmatrix-app :is(.app-ability-button, .rounded-lg.border, .rounded-md.border, section.border):not(.app-liquid-glass-surface):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *)) > * {
-  position: relative;
-  z-index: 1;
-}
 
 /* ============================================================
    punch-list pass: monochrome sweep + machined details
@@ -1756,22 +1703,6 @@ html[data-app-theme] .xmatrix-app .app-mobile-channel-details-surface .app-mater
 
 .xmatrix-app.xmatrix-app .bg-popover.fixed {
   position: fixed !important;
-}
-
-
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]),
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):hover,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):focus-visible,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title]):active {
-  background: transparent !important;
-  box-shadow: none !important;
-  outline: none;
-}
-
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title])::before,
-.xmatrix-app .app-sidebar .app-channel-row > button:not([title])::after {
-  content: none !important;
 }
 
 html[data-app-theme="wood"] .xmatrix-app .app-rail .bg-primary,
@@ -2141,50 +2072,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(
   isolation: isolate !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app :is(
-  .app-sidebar .app-sidebar-glass-item:not(.app-sidebar-shortcut),
-  .app-liquid-glass-surface.app-liquid-glass-fill,
-  .app-ability-button,
-  .rounded-lg.border,
-  .rounded-md.border,
-  section.border
-):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.bg-primary):not(.inline-flex)::before {
-  content: "" !important;
-  display: block !important;
-  position: absolute !important;
-  inset: 0 !important;
-  z-index: 1 !important;
-  border-radius: inherit !important;
-  pointer-events: none !important;
-  background: var(--app-glass-caustics) !important;
-  background-repeat: no-repeat !important;
-  background-size: 100% 100% !important;
-  opacity: 1 !important;
-  filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
-  -webkit-mask: none !important;
-  mask: none !important;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar :is(.app-channel-row, .app-sidebar-glass-item:not(.app-sidebar-shortcut))::after {
-  content: none !important;
-  display: none !important;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app :is(
-  .app-sidebar .app-sidebar-glass-item:not(.app-sidebar-shortcut),
-  .app-liquid-glass-surface.app-liquid-glass-fill,
-  .app-ability-button,
-  .rounded-lg.border,
-  .rounded-md.border,
-  section.border
-):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.bg-primary):not(.inline-flex) > :not(.app-usage-meter-fill) {
-  position: relative !important;
-  z-index: 2 !important;
-}
-
 /* ============================================================
    SINGLE LIQUID GLASS — final override, governs EVERY FLOATING glass surface.
    The app accreted several glass generations (legacy .light/:root:not(.dark)
@@ -2229,17 +2116,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(
   background-image: none !important;
   @apply app-liquid-material-recipe;
 }
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-liquid-glass-fill, .app-sidebar .app-sidebar-glass-item, .app-space-switcher-shell-open, .app-space-switcher-edit-form, .app-ability-button, .app-composer-box:not(.app-composer-box-paper), .app-search, .bg-popover:not(.app-admin-view .app-glass-select-list)):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *))::before {
-  @apply app-glass-caustic-recipe;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
-  opacity: 1 !important;
-}
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-liquid-glass-fill, .app-sidebar .app-sidebar-glass-item, .app-space-switcher-shell-open, .app-space-switcher-edit-form, .app-ability-button, .app-composer-box:not(.app-composer-box-paper), .app-search, .bg-popover):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *)) > :not(.app-usage-meter-fill) {
-  position: relative !important;
-  z-index: 1 !important;
-}
 
 /* Menus and popovers (.bg-popover) take the glass recipe above, but at the
    shared 0.28 white fill a menu opened over the paper timeline is white on
@@ -2255,11 +2131,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover
     var(--app-glass-edge),
     0 0 0 1px color-mix(in oklch, var(--foreground) 14%, transparent),
     0 12px 32px -8px oklch(0 0 0 / 0.28) !important;
-}
-
-.xmatrix-app.xmatrix-app .app-sidebar .app-channel-row > * {
-  position: relative !important;
-  z-index: 1 !important;
 }
 
 .xmatrix-app.xmatrix-app .app-sidebar .app-channel-row {
@@ -2295,12 +2166,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.identity-avatar-s
 /* Usage fills are a semantic traffic-light scale, not material chrome. They
    must remain vivid after the generic material palette neutralizes utilities. */
 .xmatrix-app .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill > .app-usage-meter-fill {
-  /* Liquid-glass surfaces normally promote every child into content flow.
-     A meter fill is the exception: it must stay pinned behind the chip text. */
+  /* Sits inside its isolated glass chip behind all in-flow chip text without
+     forcing every sibling child into its own positioned stacking context. */
   position: absolute !important;
   inset-block: 0 !important;
   left: 0 !important;
-  z-index: 1 !important;
+  z-index: -1 !important;
 }
 
 .xmatrix-app.xmatrix-app .app-usage-meter-fill[data-tone="green"] {
@@ -2345,11 +2216,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
    (user 2026-10-09: 深色不够…还要更深). */
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-count-pill.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *) {
   background: color-mix(in oklch, var(--foreground) 14%, transparent) !important;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *, .app-connector-primary-action, .app-connector-secondary-action)::before,
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *, .app-connector-primary-action, .app-connector-secondary-action)::after {
-  content: none !important;
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip.app-shared-chip:not(:is(.app-rail, .app-material-wood-panel, .app-message-surface-space-setup) *, .app-connector-primary-action, .app-connector-secondary-action) > .app-usage-meter-fill {
@@ -3468,53 +3334,6 @@ html[data-desktop-platform="ios"] .app-mobile-tab-dock {
   transform: none !important;
 }
 
-:is(.xmatrix-app, .site-canvas) :where(
-  .app-liquid-glass-fill,
-  .glass-surface,
-  .x-glass-button,
-  .x-ghost-button,
-  .app-material-liquid-card,
-  .app-material-liquid-pill
-) :where(
-  .app-liquid-glass-fill,
-  .glass-surface,
-  .x-glass-button,
-  .x-ghost-button,
-  .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .bg-popover,
-  .rounded-lg.border,
-  .rounded-md.border,
-  section.border
-)::before,
-:is(.xmatrix-app, .site-canvas) :where(
-  .app-liquid-glass-fill,
-  .glass-surface,
-  .x-glass-button,
-  .x-ghost-button,
-  .app-material-liquid-card,
-  .app-material-liquid-pill
-) :where(
-  .app-liquid-glass-fill,
-  .glass-surface,
-  .x-glass-button,
-  .x-ghost-button,
-  .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .bg-popover,
-  .rounded-lg.border,
-  .rounded-md.border,
-  section.border
-)::after {
-  content: none !important;
-  display: none !important;
-  background: none !important;
-  filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
-}
-
 :where(.x-card, .glass-surface, .x-glass-button, .x-ghost-button) :where(
   .glass-surface,
   .x-glass-button,
@@ -3535,17 +3354,6 @@ html[data-desktop-platform="ios"] .app-mobile-tab-dock {
   background-color: color-mix(in oklch, var(--card), transparent 8%) !important;
   @apply app-flat-control-recipe;
   transform: none !important;
-}
-
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border)::before,
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border)::after {
-  content: none !important;
-  display: none !important;
-  background: none !important;
-  filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
 }
 
 /* Dialog panels are already the floating glass surface. Lists nested inside
@@ -4121,11 +3929,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
   background: color-mix(in oklch, var(--app-panel-ink, var(--foreground)) 86%, var(--app-panel-paper, white)) !important;
 }
 
-:is(html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(.app-action-secondary, .app-action-danger, [data-slot="button"]:not([data-variant="ghost"]):not([data-variant="default"]), button:is(.rounded, .rounded-md, .rounded-lg).border:not(.app-glass-select-trigger)):not(.app-material-wood-panel *, .app-admin-view *), html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger):not(.border-0, .app-search-panel-input, .composer-textarea, .app-material-wood-panel *, .app-admin-view *), html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) .app-action-primary:not(.app-material-wood-panel *, .app-admin-view *))::before,
-:is(html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(.app-action-secondary, .app-action-danger, [data-slot="button"]:not([data-variant="ghost"]):not([data-variant="default"]), button:is(.rounded, .rounded-md, .rounded-lg).border:not(.app-glass-select-trigger)):not(.app-material-wood-panel *, .app-admin-view *), html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger):not(.border-0, .app-search-panel-input, .composer-textarea, .app-material-wood-panel *, .app-admin-view *), html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) .app-action-primary:not(.app-material-wood-panel *, .app-admin-view *))::after {
-  content: none !important;
-}
-
 /* A choice on the paper is a line of the page, not a card: the option boxes
    views drew for the board lose their frame, and a table's header band its
    fill; rows keep their hairlines. */
@@ -4255,13 +4058,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail :is(.rounded-lg.b
   border-radius: 8px !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail :is(.rounded-lg.border, .rounded-md.border, .rounded.border, section.border):not(button, input, textarea, select, a, .app-segmented-track)::before,
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail :is(.rounded-lg.border, .rounded-md.border, .rounded.border, section.border):not(button, input, textarea, select, a, .app-segmented-track)::after {
-  content: none !important;
-}
-
-/* Glass surfaces the views still draw become plain white on the paper. Glass
-   set on a WoodPanel is on wood, not paper, and stays glass. */
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass-surface.app-liquid-glass-surface:not([data-slot="button"], .app-material-wood-panel *) {
   --app-liquid-surface-bg: oklch(0.995 0.002 85);
   --app-liquid-fill-tint: transparent;
@@ -4272,11 +4068,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.1), 0 1px 2px oklch(0.35 0.07 60 / 0.08) !important;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass-surface.app-liquid-glass-surface:not([data-slot="button"], .app-material-wood-panel *)::before,
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass-surface.app-liquid-glass-surface:not([data-slot="button"], .app-material-wood-panel *)::after {
-  content: none !important;
 }
 
 @keyframes app-handoff-comet {

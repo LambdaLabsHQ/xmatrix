@@ -28,6 +28,8 @@ outputs:
     value: ${{ steps.pg-seed-cache.outputs.cache-hit }}
   test-pass-cache-hit:
     value: ${{ steps.test-pass-cache.outputs.cache-hit }}
+  timing-history-cache-hit:
+    value: ${{ steps.timing-history-cache.outputs.cache-hit }}
   turbo-fingerprint:
     value: ${{ steps.turbo-prepare.outputs.fingerprint }}
   turbo-cache-hit:
@@ -70,3 +72,15 @@ runs:
         key: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-${{ github.sha }}
         restore-keys: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-
         lookup-only: ${{ inputs.test-pass-lookup-only == 'true' }}
+    # The Hub suite writes a refreshed per-file timing history beside its run
+    # telemetry. Restoring the newest one lets scheduling weigh new or changed
+    # files by measured duration instead of falling back to a stale checked-in
+    # snapshot, so batch balance follows the current suite.
+    - name: Restore the measured Hub test timing history
+      id: timing-history-cache
+      if: runner.environment == 'github-hosted' && (inputs.partition == 'hub-files' || inputs.partition == 'hub')
+      uses: actions/cache/restore@v6
+      with:
+        path: artifacts/test-telemetry/hub-timing-history.json
+        key: hub-timing-history-${{ runner.os }}-${{ github.sha }}
+        restore-keys: hub-timing-history-${{ runner.os }}-

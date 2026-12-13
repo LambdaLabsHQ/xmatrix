@@ -643,11 +643,22 @@ export class HumanRuntimeTransport {
       });
       return;
     }
+    const previousFocusedChannelId = session.focusedChannelId;
     const nextFocusedChannelId = message.channelId;
     const focus = {};
     this.focuses.set(ws, focus);
-    const sameFocus = session.focusedChannelId === nextFocusedChannelId;
+    const sameFocus = previousFocusedChannelId === nextFocusedChannelId;
     const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft || session.blockStream);
+    const promoteAuthorizedFocus = () => {
+      if (this.focuses.get(ws) !== focus || nextFocusedChannelId === null) return;
+      if (session.focusedChannelId !== nextFocusedChannelId) {
+        session.focusedChannelId = nextFocusedChannelId;
+        if (isMobileHumanSession(session)) {
+          this.presenceDigests.discard(ws);
+        }
+        this.dirtyAttachments.add(ws);
+      }
+    };
     const sendIfCurrent = (outbound: HumanServerMessage) => {
       const active = this.sockets.get(ws);
       if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) {
@@ -661,6 +672,12 @@ export class HumanRuntimeTransport {
       const replayedLocally = nextFocusedChannelId !== null && wantsLive && this.onFastFocusReplay
         ? this.onFastFocusReplay({ userId: session.user.id, channelId: nextFocusedChannelId, send: sendIfCurrent })
         : false;
+      if (replayedLocally) {
+        // Authorization is already verified in-cell: promote `focusedChannelId` before
+        // awaiting PostgreSQL history so live `channel_block_state` deltas arriving
+        // right after snapshot replay are delivered instead of dropped during the RTT.
+        promoteAuthorizedFocus();
+      }
       // Start agent/watch authorization in parallel with history instead of serially
       // after it; on same-channel re-focus (e.g. SharedWorker reuse on reload), still
       // replay when the local fast-path did not already satisfy it.
@@ -672,10 +689,11 @@ export class HumanRuntimeTransport {
           nextFocusedChannelId,
           wantsLive,
           replayedLocally,
+          promoteAuthorizedFocus,
         );
       }
       const output = await this.backend.focusChannel(session, message, sendIfCurrent);
-      if (!sameFocus) {
+      if (session.focusedChannelId !== nextFocusedChannelId) {
         session.focusedChannelId = nextFocusedChannelId;
         if (isMobileHumanSession(session) && nextFocusedChannelId !== null) {
           this.presenceDigests.discard(ws);
@@ -684,7 +702,13 @@ export class HumanRuntimeTransport {
       }
       this.sockets.sendOutput(ws, output);
     } catch (error) {
-      if (this.focuses.get(ws) === focus) this.focuses.delete(ws);
+      if (this.focuses.get(ws) === focus) {
+        this.focuses.delete(ws);
+        if (!sameFocus && session.focusedChannelId === nextFocusedChannelId) {
+          session.focusedChannelId = previousFocusedChannelId;
+          this.dirtyAttachments.add(ws);
+        }
+      }
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
     }
   }
@@ -784,6 +808,7 @@ export class HumanRuntimeTransport {
     channelId: string,
     instanceLive: boolean,
     skipLocalReplay = false,
+    onWatchAuthorized?: () => void,
   ): void {
     if (!this.onChannelFocus) return;
     const current = () => this.focuses.get(ws) === focus && this.sockets.get(ws) !== undefined;
@@ -798,6 +823,7 @@ export class HumanRuntimeTransport {
       ...(instanceLive && this.onFocusLiveWatch ? {
         grantLiveWatch: ({ spaceId, instanceOwnerUserIds, canWrite }) => {
           if (current()) {
+            onWatchAuthorized?.();
             this.onFocusLiveWatch!({
               userId,
               channelId,

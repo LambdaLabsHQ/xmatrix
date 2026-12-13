@@ -1,5 +1,7 @@
 import {
   mergeChannelFreshInkReadState,
+  sameChannelFreshInkReadState,
+  sameValue,
   type ChannelFreshInkReadState,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
@@ -18,14 +20,22 @@ export type ChannelReadStateUpdate = Pick<
  * Fresh Ink read state always merges monotonically so concurrent devices or
  * partial responses never roll back seen watermarks.
  */
-export function withChannelReadState(
-  channel: ChannelSnapshot,
+export function withChannelReadState<C extends ChannelSnapshot>(
+  channel: C,
   update: ChannelReadStateUpdate,
-): ChannelSnapshot {
+): C {
   const freshInkReadState = mergeChannelFreshInkReadState(
     channel.freshInkReadState,
     update.freshInkReadState,
   );
+  const nextReadSequence = update.readSequence !== undefined ? update.readSequence : channel.readSequence;
+  if (
+    sameValue(channel.attention, update.attention)
+    && nextReadSequence === channel.readSequence
+    && sameChannelFreshInkReadState(channel.freshInkReadState, freshInkReadState)
+  ) {
+    return channel;
+  }
   return {
     ...channel,
     attention: update.attention,

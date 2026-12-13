@@ -472,112 +472,136 @@ export async function claimAndPublishAgentLaunches(
     const stepStartedAt = performance.now();
     try { await work(); } finally { stepMs[name] = Math.round(performance.now() - stepStartedAt); }
   };
-  const directory = new PostgresEntitySpaceDirectory(fleet.directoryDatabase);
-  const locate = options.locateShard ?? resolveShard;
-  const targetShards = target ? [await locate(fleet, target)] : fleet.physicalShards;
-  const ownerByShard = new Map(targetShards.map((shard) => [
-    shard.shardId,
-    `agent-launch:${shard.shardId}:${crypto.randomUUID()}`,
-  ]));
-  let claimResults: PromiseSettledResult<{ shard: PostgresAuthorityPhysicalShard; rows: LaunchRow[] }>[] = [];
-  await step("claim", async () => {
-    claimResults = await Promise.allSettled(targetShards.map(async (shard) => ({
-      shard, rows: await claim(shard.database, shard.shardId, ownerByShard.get(shard.shardId)!, target),
-    })));
-  });
-  const claimed = claimResults.flatMap((result) => result.status === "fulfilled"
-    ? result.value.rows.map((row) => ({ shard: result.value.shard, row })) : []);
-  if (claimed.length === 0 && claimResults.every((result) => result.status === "rejected")) {
-    throw new Error("Every PostgreSQL Agent Launch shard is unavailable");
-  }
-  const claimedAt = Date.now();
-  const age = (later: number, earlier: string | Date | null): number => {
-    const value = columnMs(earlier);
-    return Number.isFinite(value) ? Math.max(0, later - value) : 0;
-  };
-  const observe = () => {
-    const observation = {
-      env: env as Env,
-      outcome: "ok" as const,
-      preparedToWakeMs: Math.max(0, ...claimed.map(({ row }) => {
-        const wake = columnMs(row.wake_requested_at);
-        const prepared = columnMs(row.prepared_at);
-        return Number.isFinite(wake) && Number.isFinite(prepared)
-          ? Math.max(0, wake - prepared) : 0;
-      })),
-      wakeToClaimMs: Math.max(0, ...claimed.map(({ row }) => age(claimedAt, row.wake_requested_at))),
-      claimBatchSize: claimed.length,
-      eligibleCount: claimResults.reduce((sum, result) => result.status === "fulfilled"
-        ? sum + Number(result.value.rows[0]?.eligible_count ?? 0) : sum, 0),
-      oldestEligibleAgeMs: Math.max(0, ...claimed.map(({ row }) =>
-        age(claimedAt, row.oldest_eligible_at))),
-      maintainMs: performance.now() - startedAt,
-    };
-    recordAgentLaunchCoordinator(observation);
-    if (observation.wakeToClaimMs > 1_000 || observation.oldestEligibleAgeMs > 5_000 ||
-        observation.maintainMs > 5_000) {
-      // Name the Launch that has waited longest, so a row every round re-claims
-      // without progress is identifiable from the log alone.
-      const stalest = claimed.reduce<LaunchRow | undefined>((oldest, { row }) =>
-        !oldest || age(claimedAt, row.wake_requested_at) > age(claimedAt, oldest.wake_requested_at)
-          ? row : oldest, undefined);
-      console.log("PostgreSQL Agent Launch coordinator was slow", {
-        ...(claimed[0] ? {
-          spaceId: claimed[0].row.space_id,
-          channelId: claimed[0].row.channel_id,
-        } : {}),
-        ...(stalest ? { stalestLaunch: {
-          launchId: stalest.launch_id, channelId: stalest.channel_id, machineId: stalest.machine_id,
-          state: stalest.state, attempt: Number(stalest.attempt),
-          commandDurable: Boolean(stalest.command_durable_at),
-          waitedMs: Math.round(age(claimedAt, stalest.wake_requested_at)),
-        } } : {}),
-        wakeToClaimMs: Math.round(observation.wakeToClaimMs),
-        oldestEligibleAgeMs: Math.round(observation.oldestEligibleAgeMs),
-        claimBatchSize: observation.claimBatchSize,
-        eligibleCount: observation.eligibleCount,
-        maintainMs: Math.round(observation.maintainMs),
-        stepMs,
-      });
+  const dirSession = target && typeof fleet.directoryDatabase.openSession === "function"
+    ? fleet.directoryDatabase.openSession()
+    : undefined;
+  const dirDb = dirSession ?? fleet.directoryDatabase;
+  let shardSession: ReturnType<NonNullable<typeof fleet.directoryDatabase.openSession>> | undefined;
+  try {
+    const directory = new PostgresEntitySpaceDirectory(dirDb);
+    const locate = options.locateShard ?? resolveShard;
+    const targetShard = target
+      ? await locate(dirSession ? { ...fleet, directoryDatabase: dirDb } : fleet, target)
+      : undefined;
+    shardSession = targetShard
+      ? (targetShard.database === fleet.directoryDatabase
+        ? dirSession
+        : typeof targetShard.database.openSession === "function"
+          ? targetShard.database.openSession()
+          : undefined)
+      : undefined;
+    const targetShards = targetShard
+      ? [{ ...targetShard, database: shardSession ?? targetShard.database }]
+      : fleet.physicalShards;
+    const ownerByShard = new Map(targetShards.map((shard) => [
+      shard.shardId,
+      `agent-launch:${shard.shardId}:${crypto.randomUUID()}`,
+    ]));
+    let claimResults: PromiseSettledResult<{ shard: PostgresAuthorityPhysicalShard; rows: LaunchRow[] }>[] = [];
+    await step("claim", async () => {
+      claimResults = await Promise.allSettled(targetShards.map(async (shard) => ({
+        shard, rows: await claim(shard.database, shard.shardId, ownerByShard.get(shard.shardId)!, target),
+      })));
+    });
+    const claimed = claimResults.flatMap((result) => result.status === "fulfilled"
+      ? result.value.rows.map((row) => ({ shard: result.value.shard, row })) : []);
+    if (claimed.length === 0 && claimResults.every((result) => result.status === "rejected")) {
+      throw new Error("Every PostgreSQL Agent Launch shard is unavailable");
     }
-  };
-  if (claimed.length === 0) {
-    observe();
-    return 0;
-  }
+    const claimedAt = Date.now();
+    const age = (later: number, earlier: string | Date | null): number => {
+      const value = columnMs(earlier);
+      return Number.isFinite(value) ? Math.max(0, later - value) : 0;
+    };
+    const observe = () => {
+      const observation = {
+        env: env as Env,
+        outcome: "ok" as const,
+        preparedToWakeMs: Math.max(0, ...claimed.map(({ row }) => {
+          const wake = columnMs(row.wake_requested_at);
+          const prepared = columnMs(row.prepared_at);
+          return Number.isFinite(wake) && Number.isFinite(prepared)
+            ? Math.max(0, wake - prepared) : 0;
+        })),
+        wakeToClaimMs: Math.max(0, ...claimed.map(({ row }) => age(claimedAt, row.wake_requested_at))),
+        claimBatchSize: claimed.length,
+        eligibleCount: claimResults.reduce((sum, result) => result.status === "fulfilled"
+          ? sum + Number(result.value.rows[0]?.eligible_count ?? 0) : sum, 0),
+        oldestEligibleAgeMs: Math.max(0, ...claimed.map(({ row }) =>
+          age(claimedAt, row.oldest_eligible_at))),
+        maintainMs: performance.now() - startedAt,
+      };
+      recordAgentLaunchCoordinator(observation);
+      if (observation.wakeToClaimMs > 1_000 || observation.oldestEligibleAgeMs > 5_000 ||
+          observation.maintainMs > 5_000) {
+        // Name the Launch that has waited longest, so a row every round re-claims
+        // without progress is identifiable from the log alone.
+        const stalest = claimed.reduce<LaunchRow | undefined>((oldest, { row }) =>
+          !oldest || age(claimedAt, row.wake_requested_at) > age(claimedAt, oldest.wake_requested_at)
+            ? row : oldest, undefined);
+        console.log("PostgreSQL Agent Launch coordinator was slow", {
+          ...(claimed[0] ? {
+            spaceId: claimed[0].row.space_id,
+            channelId: claimed[0].row.channel_id,
+          } : {}),
+          ...(stalest ? { stalestLaunch: {
+            launchId: stalest.launch_id, channelId: stalest.channel_id, machineId: stalest.machine_id,
+            state: stalest.state, attempt: Number(stalest.attempt),
+            commandDurable: Boolean(stalest.command_durable_at),
+            waitedMs: Math.round(age(claimedAt, stalest.wake_requested_at)),
+          } } : {}),
+          wakeToClaimMs: Math.round(observation.wakeToClaimMs),
+          oldestEligibleAgeMs: Math.round(observation.oldestEligibleAgeMs),
+          claimBatchSize: observation.claimBatchSize,
+          eligibleCount: observation.eligibleCount,
+          maintainMs: Math.round(observation.maintainMs),
+          stepMs,
+        });
+      }
+    };
+    if (claimed.length === 0) {
+      observe();
+      return 0;
+    }
 
-  await step("publish", () => publishClaimedAgentLaunches(claimed, {
-    publishDirectory: (mutations) => directory.publishMany({
-      requestId: "agent-launch:directory-batch",
-      operation: "launch.directory-publish-many",
-    }, mutations),
-    issueBatch: async (rows) => {
-      const first = rows[0]!;
-      return machineDaemonCommand(env, {
-        commandId: await batchId(rows), action: "issue_batch", ownerUserId: first.owner_user_id,
-        ownerEmail: `${first.owner_user_id.replace(/[^a-zA-Z0-9._-]/gu, "_")}@unknown.invalid`,
-        machineId: first.machine_id, hostId: first.hostname ?? "", payload: {}, metadata: {}, capabilities: [],
-        commands: rows.map((row) => {
-          const expiresAt = reconnectWaitUntil(row);
-          return { controlId: row.control_id, commandType: "spawn", payload: machineSpawnCommand(row),
-            ...(expiresAt ? { expiresAt } : {}) };
-        }),
-        principal: { kind: "user", id: first.owner_user_id },
-      });
-    },
-    readBatch: (rows) => {
-      const first = rows[0]!;
-      return machineRepository(env).statusMany({
-        requestId: crypto.randomUUID(), ownerUserId: first.owner_user_id,
-        machineId: first.machine_id, hostId: first.hostname ?? "",
-        commands: rows.map((row) => ({ controlId: row.control_id, expected: commandExpected(row) })),
-      });
-    },
-    settle: (database, shardId, settlements) =>
-      settleMany(database, shardId, settlements, ownerByShard.get(shardId) ?? `agent-launch:${shardId}`),
-  }));
-  observe();
-  return claimed.length;
+    await step("publish", () => publishClaimedAgentLaunches(claimed, {
+      publishDirectory: (mutations) => directory.publishMany({
+        requestId: "agent-launch:directory-batch",
+        operation: "launch.directory-publish-many",
+      }, mutations),
+      issueBatch: async (rows) => {
+        const first = rows[0]!;
+        return machineDaemonCommand(env, {
+          commandId: await batchId(rows), action: "issue_batch", ownerUserId: first.owner_user_id,
+          ownerEmail: `${first.owner_user_id.replace(/[^a-zA-Z0-9._-]/gu, "_")}@unknown.invalid`,
+          machineId: first.machine_id, hostId: first.hostname ?? "", payload: {}, metadata: {}, capabilities: [],
+          commands: rows.map((row) => {
+            const expiresAt = reconnectWaitUntil(row);
+            return { controlId: row.control_id, commandType: "spawn", payload: machineSpawnCommand(row),
+              ...(expiresAt ? { expiresAt } : {}) };
+          }),
+          principal: { kind: "user", id: first.owner_user_id },
+        });
+      },
+      readBatch: (rows) => {
+        const first = rows[0]!;
+        return machineRepository(env).statusMany({
+          requestId: crypto.randomUUID(), ownerUserId: first.owner_user_id,
+          machineId: first.machine_id, hostId: first.hostname ?? "",
+          commands: rows.map((row) => ({ controlId: row.control_id, expected: commandExpected(row) })),
+        });
+      },
+      settle: (database, shardId, settlements) =>
+        settleMany(database, shardId, settlements, ownerByShard.get(shardId) ?? `agent-launch:${shardId}`),
+    }));
+    observe();
+    return claimed.length;
+  } finally {
+    await Promise.allSettled([
+      shardSession && shardSession !== dirSession ? shardSession.close() : undefined,
+      dirSession?.close(),
+    ]);
+  }
 }
 
 /**

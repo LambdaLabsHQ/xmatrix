@@ -13,7 +13,7 @@ export type { ProductRebornInstanceMention, ProductHandoffInstanceMention };
  */
 
 import type { HandoffSuccessor } from "./handoff-successor";
-import { isAutoSummonCandidateBody, sha256Hex } from "@xmatrix/protocol";
+import { endsInQuestion, isAutoSummonCandidateBody, sha256Hex, splitDiscussionHead } from "@xmatrix/protocol";
 
 export interface ProductRebornTarget {
   instanceId: string;
@@ -81,9 +81,9 @@ export interface ProductAgentMentionPort {
     channelInstanceId: number;
     instanceId?: string;
   }): Promise<ProductRebornTarget | null>;
-  /** Jev's decision on a zero-Agent live document block that summons nobody:
+  /** The decision on a zero-Agent live document block that summons nobody:
    * the harness and optional canonical declarative summon text, or none. */
-  decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean }):
+  decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true }):
     Promise<{ claimed: boolean; harness?: string; declaration?: string }>;
   /** Why a reborn or handoff was refused, recorded on the address that asked
    * (`key` names it) rather than posted as a message. */
@@ -152,9 +152,14 @@ export async function orchestrateProductNewConversationStart(input: {
   const discussion = metadataString(channel.metadata, "fromPageId") ||
     (metadataString(channel.metadata, "fromChannelId") && metadataString(channel.metadata, "fromMessageId"));
   if (channel.metadata?.autoName !== true && !discussion) return {};
+  // Only a settled question *after* a Chrome selection requests a fast
+  // reply. A question mark in the quotation or its source says nothing.
+  const head = input.authorKind === "user" && channel.metadata?.autoName === true &&
+    channel.metadata.createdBy === "chrome-extension" ? splitDiscussionHead(input.body) : null;
+  const preferFastReply = head?.quote.trim() && endsInQuestion(head.rest) && isAutoSummonCandidateBody(head.rest);
   try {
     const { harness, declaration } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
-      body: input.body, window: input.authorKind === "user" });
+      body: input.body, window: input.authorKind === "user", ...(preferFastReply ? { preferFastReply: true } : {}) });
     return harness ? { harness, ...(declaration ? { declaration } : {}) } : {};
   } catch (error) {
     const refused = registrationRefusalCode(error);

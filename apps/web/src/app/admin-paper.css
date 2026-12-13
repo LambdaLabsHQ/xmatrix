@@ -75,11 +75,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-g
   border-block: 1px solid var(--border) !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-glass-select-list.app-glass-select-list.bg-popover::before,
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-glass-select-list.app-glass-select-list.bg-popover::after {
-  content: none !important;
-}
-
 html[data-app-theme] .xmatrix-app .app-admin-view .app-glass-select-option {
   border-radius: 0;
 }

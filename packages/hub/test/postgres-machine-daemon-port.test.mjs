@@ -673,11 +673,14 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
   assert.match(withTexts.bootstrapPrompts.texts["question-marker"], /⟦doc ask @person⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /⟦doc edit:<#seq\|id>/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /live-evaluated document/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /Advance a complete thought on turn 1/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /still typing/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /living progress block|durable substance|problem diagnosis/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /xmatrix send|xmatrix channel edit-message|xmatrix confirm\|choose\|ask/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦doc <target>⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦status⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /current for the reader in place/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /advance it on turn 1/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /root-cause|neither overwrite/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /xmatrix send/);
   assert.ok(Buffer.byteLength(JSON.stringify(withTexts.bootstrapPrompts)) < 32 * 1024);

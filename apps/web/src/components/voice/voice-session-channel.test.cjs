@@ -160,6 +160,8 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   assert.match(openTaskBody, /^@codex machine:devbox-01/u);
   assert.match(openTaskBody, /Page "Voice Companion RFC" \(page:p-1\)/u);
   assert.match(openTaskBody, /dedicated new final block/u);
+  assert.match(openTaskBody, /\[\[end_call\]\]/u);
+  assert.match(openTaskBody, /without narrating hanging up/u);
 
   const restrictedTaskBody = formatVoiceChannelTaskBody({
     summon: null,
@@ -411,6 +413,36 @@ test("buffers an opening assistant greeting without creating an open Voice Chann
     assert.equal(posted[0].launch, false);
     assert.match(posted[0].body, /- \*\*Voice\*\*: 嗨 Daniel，已经接通了，想先聊点什么？/u);
     assert.match(posted[0].body, /- \*\*You\*\*: 帮我看看今天有哪些未完成的任务/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("superseding a task while its final is loading cannot announce it or stop the new task's receipt check", async () => {
+  const oldHistory = Promise.withResolvers();
+  const loading = Promise.withResolvers();
+  const { bridge, replies } = createBridgeHarness({
+    fetchFinalReplyMessageId: async (_, source) => source === "msg-2" ? "old" : "current",
+    fetchHistory: () => {
+      loading.resolve();
+      return oldHistory.promise;
+    },
+  });
+  try {
+    await bridge.delegateTask("先查发布情况");
+    bridge.handleLiveEvent(instanceStateEvent("idle"));
+    await loading.promise;
+    await bridge.delegateTask("改查语音问题");
+    bridge.handleLiveEvent(channelMessageEvent({ id: "current", kind: "agent", body: "语音结论" }));
+    oldHistory.resolve([{ id: "old", kind: "agent", body: "旧发布结果" }]);
+    await new Promise(setImmediate);
+    assert.deepEqual(replies.map((r) => r.messageId), ["current"]);
+    bridge.handleLiveEvent(channelMessageEvent({ id: "current", kind: "agent", body: "更正一个错字" }, "edited"));
+    bridge.handleLiveEvent(instanceStateEvent("idle"));
+    await new Promise(setImmediate);
+    assert.equal(replies.length, 1);
+    await bridge.delegateTask("再查一项");
+    assert.equal(replies[0].signal.aborted, true, "cancel speech still waiting for a quiet gap");
   } finally {
     bridge.dispose();
   }

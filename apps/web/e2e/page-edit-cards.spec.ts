@@ -10,6 +10,41 @@ const AGENT = { kind: "agent", identityId: "agent:channel-general:1", agentId: "
   email: "", label: "claude", agentName: "claude", instanceId: "channel-general:1", channelInstanceId: "1",
   instanceLabel: "claude" };
 
+function makeTrailEntry(
+  eventId: string,
+  target: { readonly pageId: string; readonly title: string },
+  opts: {
+    readonly blockId?: string;
+    readonly verb?: "reading" | "editing";
+    readonly actorKind?: "agent" | "user";
+    readonly actorId?: string;
+    readonly actorName?: string;
+    readonly scope?: string;
+    readonly baseRevision?: number | null;
+    readonly createdAt: string;
+  },
+) {
+  return {
+    eventId,
+    conversationId: E2E_CHANNEL.id,
+    pageId: target.pageId,
+    pageTitle: target.title,
+    headRevision: 4,
+    blockId: opts.blockId ?? "",
+    actorKind: opts.actorKind ?? "agent",
+    actorId: opts.actorId ?? "channel-general:1",
+    actorName: opts.actorName ?? "claude",
+    verb: opts.verb ?? "reading",
+    scope: opts.scope ?? "section",
+    revision: 4,
+    baseRevision: opts.baseRevision ?? null,
+    charOffset: null,
+    charEnd: null,
+    focusText: null,
+    createdAt: opts.createdAt,
+  };
+}
+
 test.use({ viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 
 async function setupPageEditCardFixtures(
@@ -162,10 +197,12 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   await expect(slices).toHaveCount(2);
 });
 
-test("Flow messages embed multiple section slices of the same Memory page, skip bare whole-page refs, and open full page only on click", async ({ page }) => {
+test("Flow keeps unedited page and section refs as inline chips while embedding updated section slices inline", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const refPageId = "22222222-2222-4222-8222-222222222222";
+  const readOnlyPageId = "33333333-3333-4333-8333-333333333333";
   const refPage = { ...PAGE, pageId: refPageId };
+  const readOnlyPage = { ...PAGE, pageId: readOnlyPageId, title: "Read Only Notes" };
   const fullBody = `${AFTER}\n## Notes\n\nSecret untouched notes.\n`;
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 3, historyHeadSequence: 3 }] });
   await fixtureJson(page, "ref-history", "**/api/xmatrix/channels/channel-general/history**", {
@@ -174,8 +211,8 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
         messageId: "m-bare",
         channelId: E2E_CHANNEL.id,
         sequence: 1,
-        body: `Whole page pointer page:${refPageId} should stay a chip only.`,
-        sentAt: E2E_NOW,
+        body: `Whole page pointer page:${refPageId} and unedited section page:${readOnlyPageId}#stay should stay chips only.`,
+        sentAt: "2026-07-20T12:00:01.000Z",
         from: E2E_USER_SENDER,
       },
       {
@@ -183,7 +220,7 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
         channelId: E2E_CHANNEL.id,
         sequence: 2,
         body: `Check lodging in page:${refPageId}#stay and early ref page:${refPageId}#itinerary.`,
-        sentAt: E2E_NOW,
+        sentAt: "2026-07-20T12:00:05.000Z",
         from: E2E_USER_SENDER,
       },
       {
@@ -191,18 +228,33 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
         channelId: E2E_CHANNEL.id,
         sequence: 3,
         body: `Decision aligned with page:${refPageId}#itinerary for next week.`,
-        sentAt: E2E_NOW,
+        sentAt: "2026-07-20T12:00:10.000Z",
         from: AGENT,
       },
     ],
     hasMore: false,
   });
-  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [refPage] });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [refPage, readOnlyPage] });
+  await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
+    spaceId: E2E_SPACE.id,
+    entries: [
+      makeTrailEntry("ev-read-only", readOnlyPage, { blockId: "stay", verb: "reading", createdAt: "2026-07-20T12:00:02.000Z" }),
+      makeTrailEntry("ev-edit-stay", refPage, { blockId: "stay", verb: "editing", baseRevision: 3, createdAt: "2026-07-20T12:00:04.000Z" }),
+      makeTrailEntry("ev-edit-itinerary", refPage, { blockId: "itinerary", verb: "editing", baseRevision: 3, createdAt: "2026-07-20T12:00:09.000Z" }),
+    ],
+  });
   await fixtureJson(page, "current-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
     page: {
       ...refPage,
       body: fullBody,
-      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "read-only-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${readOnlyPageId}$`, "u"), {
+    page: {
+      ...readOnlyPage,
+      body: fullBody,
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW },
     },
   }, { method: "GET" });
   await fixtureJson(page, "prev-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}\\?revision=3$`, "u"), {
@@ -219,23 +271,28 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
-  // Bare whole-page reference NEVER opens an inline Memory window.
+  // Bare whole-page references AND unedited section references NEVER open inline Memory windows; they remain inline chips.
   const bareRow = page.locator(".app-message-row", { hasText: "Whole page pointer" });
   await expect(bareRow.getByTestId("memory-live-window")).toHaveCount(0);
+  await expect(bareRow.getByTestId("page-reference-chip")).toHaveCount(2);
 
-  // Same Memory page appears as TWO independent section slices across messages (`#stay` on m-early, `#itinerary` on m-latest).
+  // Updated sections of the same Memory page embed independently across messages (`#stay` on m-early, `#itinerary` on m-latest).
   const stayRow = page.locator(".app-message-row", { hasText: "Check lodging in" });
   const stayWindow = stayRow.getByTestId("memory-live-window");
   await expect(stayWindow).toHaveCount(1);
+  await expect(stayWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(stayWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("› Stay");
-  await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
-  await expect(stayWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
 
   const latestRow = page.locator(".app-message-row", { hasText: "Decision aligned with" });
   const liveWindow = latestRow.getByTestId("memory-live-window");
   await expect(liveWindow).toHaveCount(1);
   await expect(liveWindow).toHaveAttribute("data-memory-embed", "true");
-  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory referenced");
+  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
+  // Updated inline slice defaults to Diff ON; toggling Diff switches to the live editable body cleanly.
+  const diffView = liveWindow.getByTestId("memory-live-window-diff");
+  await expect(diffView).toBeVisible();
+  await expect(diffView.locator("ins").first()).toHaveText(" from Shanghai on GA 859");
+  await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
   // Standalone Memory slip has zero card shadow, zero outer border, and zero backdrop blur.
@@ -258,14 +315,6 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
   });
   // Duplicated section heading is omitted in reading mode (header already names "› Itinerary").
   await expect(liveWindow.getByTestId("memory-live-window-body").locator("h2")).toHaveCount(0);
-
-  // Toggling Diff on a standalone Memory slice reveals colored proofreader diff for the latest revision.
-  await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
-  const diffView = liveWindow.getByTestId("memory-live-window-diff");
-  await expect(diffView).toBeVisible();
-  await expect(diffView.locator("ins").first()).toHaveText(" from Shanghai on GA 859");
-  await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
-  await expect(liveWindow.getByTestId("memory-live-window-body")).toBeVisible();
 
   // Single-clicking the embedded Memory slice enters WYSIWYG ProseMirror edit mode directly (no Edit live button / textarea).
   await expect(liveWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
@@ -293,6 +342,8 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toBeVisible();
 
   // Intentional "View full page" action opens the full Memory document (now showing all sections including Notes).
+  await stayWindow.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
   await stayWindow.getByTestId("memory-live-window-open-full").click();
   await expect(page.getByTestId("page-preview")).toContainText("Secret untouched notes.");
 });
@@ -572,12 +623,13 @@ test("Placed external Memory blocks render live in Flow, honor read-only permiss
   await expect.poll(async () => fixtureRequests(page, "unplace-placed")).toHaveLength(1);
 });
 
-test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memory read for reads, and toggles cleanly to live", async ({ page }) => {
+test("Flow-linked Memory shows updated pages and quoted discussion anchors while hiding read-only and unquoted manual links", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const updatedPage = { ...PAGE, pageId: "p-updated", title: "Realtime Flow" };
   const legacyUpdatedPage = { ...PAGE, pageId: "p-legacy-updated", title: "Legacy Link Page" };
   const readPage = { ...PAGE, pageId: "55555555-5555-4555-8555-555555555555", title: "Design Spec" };
-  const wholeReadPage = { ...PAGE, pageId: "p-whole-read", title: "Workspace Guide", summary: { text: "Current workspace guidelines.", revision: 4, at: E2E_NOW } };
+  const unquotedManualPage = { ...PAGE, pageId: "p-whole-read", title: "Workspace Guide", summary: { text: "Current workspace guidelines.", revision: 4, at: E2E_NOW } };
+  const quotedAnchorPage = { ...PAGE, pageId: "p-quoted-anchor", title: "Quoted Context", summary: { text: "Discussion origin.", revision: 4, at: E2E_NOW } };
 
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
   await fixtureJson(page, "activity-history", "**/api/xmatrix/channels/channel-general/history**", {
@@ -585,14 +637,24 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
     hasMore: false,
   });
   await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
-    pages: [updatedPage, legacyUpdatedPage, readPage, wholeReadPage],
+    pages: [updatedPage, legacyUpdatedPage, readPage, unquotedManualPage, quotedAnchorPage],
   });
   await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
     links: [
       { linkId: "l-upd", conversationId: E2E_CHANNEL.id, pageId: updatedPage.pageId, blockId: "itinerary", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
       { linkId: "l-legacy", conversationId: E2E_CHANNEL.id, pageId: legacyUpdatedPage.pageId, blockId: "itinerary", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
       { linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: readPage.pageId, blockId: "stay", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
-      { linkId: "l-whole", conversationId: E2E_CHANNEL.id, pageId: wholeReadPage.pageId, blockId: "", source: "manual", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-whole", conversationId: E2E_CHANNEL.id, pageId: unquotedManualPage.pageId, blockId: "", source: "manual", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      {
+        linkId: "l-quote",
+        conversationId: E2E_CHANNEL.id,
+        pageId: quotedAnchorPage.pageId,
+        blockId: "",
+        source: "manual",
+        anchor: { quote: "Leave on 3 November.", prefix: "", suffix: "", blockId: "" },
+        createdAt: E2E_NOW,
+        lastSeenAt: E2E_NOW,
+      },
     ],
   });
 
@@ -615,7 +677,10 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
     page: { ...readPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
   });
   await fixtureJson(page, "p-whole-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-whole-read$/u, {
-    page: { ...wholeReadPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
+    page: { ...unquotedManualPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-quote-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-quoted-anchor$/u, {
+    page: { ...quotedAnchorPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
   });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
@@ -637,16 +702,16 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   await expect(legacyWin.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(legacyWin.getByTestId("memory-live-window-diff")).toBeVisible();
 
-  // 3. Read link from another Flow's revision displays "Memory read" and defaults to the live readable section body.
-  const readWin = page.locator(`[data-testid="memory-live-window"][data-page-id="${readPage.pageId}"]`);
-  await expect(readWin.getByTestId("memory-live-window-badge")).toHaveText("Memory read");
-  await expect(readWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
-  await expect(readWin.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
-  await expect(readWin.getByTestId("memory-live-window-diff")).toHaveCount(0);
+  // 3. Read-only link from another Flow AND unquoted manual link stay completely out of the Flow stream.
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.locator(`[data-testid="memory-live-window"][data-page-id="${readPage.pageId}"]`)).toHaveCount(0);
+  await expect(timeline.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-whole-read"]')).toHaveCount(0);
 
-  // 4. Confirmed whole-page linked slip renders "Memory linked" badge cleanly.
-  const wholeRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-whole-read"]');
-  await expect(wholeRef.getByTestId("flow-linked-memory-badge")).toHaveText("Memory linked");
+  // 4. Passage-quoted discussion anchor remains visible in Flow with its quote.
+  const quotedRef = timeline.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-quoted-anchor"]');
+  await expect(quotedRef).toBeVisible();
+  await expect(quotedRef.getByTestId("flow-linked-memory-badge")).toHaveText("Memory linked");
+  await expect(quotedRef).toContainText("Leave on 3 November.");
 
   // 5. Clicking Diff on the updated card switches cleanly to the live editable body and back.
   await updatedWin.getByTestId("memory-live-window-diff-toggle").click();
@@ -663,7 +728,7 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   await page.screenshot({ path: test.info().outputPath("memory-activity-mobile-390.png") });
 });
 
-test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hides exploratory reads, separates Jev auto-links, and omits human read receipts", async ({ page }) => {
+test("Flow hides all read cursor-trail receipts, Jev auto-links, and unedited section embeds while showing updated Memory cleanly", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const CODEX = {
     kind: "agent",
@@ -679,7 +744,7 @@ test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hi
   };
   const mobilePage = { ...PAGE, pageId: "11111111-1111-4111-8111-111111111111", title: "移动端设计：文档化频道在手机上的形态" };
   const specPage = { ...PAGE, pageId: "22222222-2222-4222-8222-222222222222", title: "Architecture Spec" };
-  const unrelatedPage = { ...PAGE, pageId: "33333333-3333-4333-8333-333333333333", title: "Unrelated Exploratory Page" };
+  const updatedPage = { ...PAGE, pageId: "33333333-3333-4333-8333-333333333333", title: "Rollout Log" };
   const autoPage = {
     ...PAGE,
     pageId: "44444444-4444-4444-8444-444444444444",
@@ -697,7 +762,7 @@ test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hi
         messageId: "m-claude",
         channelId: E2E_CHANNEL.id,
         sequence: 1,
-        body: `Claude reviewed page:${mobilePage.pageId} and summarized conclusions.`,
+        body: `Claude reviewed page:${mobilePage.pageId} and updated Rollout Log.`,
         sentAt: "2026-07-20T12:00:10.000Z",
         from: AGENT,
       },
@@ -713,7 +778,7 @@ test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hi
     hasMore: false,
   });
   await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
-    pages: [mobilePage, specPage, unrelatedPage, autoPage],
+    pages: [mobilePage, specPage, updatedPage, autoPage],
   });
   await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
     links: [
@@ -727,9 +792,9 @@ test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hi
         lastSeenAt: "2026-07-20T12:00:01.000Z",
       },
       {
-        linkId: "l-unrelated-legacy",
+        linkId: "l-read-legacy",
         conversationId: E2E_CHANNEL.id,
-        pageId: unrelatedPage.pageId,
+        pageId: mobilePage.pageId,
         blockId: "",
         source: "read",
         createdAt: "2026-07-20T12:00:02.000Z",
@@ -737,80 +802,52 @@ test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hi
       },
     ],
   });
-  const trailEntry = (
-    eventId: string,
-    target: { pageId: string; title: string },
-    opts: { blockId?: string; actorKind?: "agent" | "user"; actorId: string; actorName: string; scope: string; createdAt: string },
-  ) => ({
-    eventId,
-    conversationId: E2E_CHANNEL.id,
-    pageId: target.pageId,
-    pageTitle: target.title,
-    headRevision: 4,
-    blockId: opts.blockId ?? "",
-    actorKind: opts.actorKind ?? "agent",
-    actorId: opts.actorId,
-    actorName: opts.actorName,
-    verb: "reading",
-    scope: opts.scope,
-    revision: 4,
-    baseRevision: null,
-    charOffset: null,
-    charEnd: null,
-    focusText: null,
-    createdAt: opts.createdAt,
-  });
   await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
     spaceId: E2E_SPACE.id,
     entries: [
-      trailEntry("ev-unrelated", unrelatedPage, { actorId: "channel-general:1", actorName: "claude", scope: "full", createdAt: "2026-07-20T12:00:03.000Z" }),
-      trailEntry("ev-outline", unrelatedPage, { actorId: "channel-general:1", actorName: "claude", scope: "outline", createdAt: "2026-07-20T12:00:03.500Z" }),
-      trailEntry("ev-codex", specPage, { blockId: "stay", actorId: "channel-general:2", actorName: "codex", scope: "section", createdAt: "2026-07-20T12:00:04.000Z" }),
-      trailEntry("ev-claude", mobilePage, { actorId: "channel-general:1", actorName: "claude", scope: "full", createdAt: "2026-07-20T12:00:05.000Z" }),
-      trailEntry("ev-human", mobilePage, { actorKind: "user", actorId: "e2e-user", actorName: "Daniel", scope: "full", createdAt: "2026-07-20T12:00:06.000Z" }),
+      makeTrailEntry("ev-codex-read", specPage, { blockId: "stay", actorId: "channel-general:2", actorName: "codex", scope: "section", createdAt: "2026-07-20T12:00:04.000Z" }),
+      makeTrailEntry("ev-claude-read", mobilePage, { actorId: "channel-general:1", actorName: "claude", scope: "full", createdAt: "2026-07-20T12:00:05.000Z" }),
+      makeTrailEntry("ev-claude-edit", updatedPage, { blockId: "itinerary", verb: "editing", actorId: "channel-general:1", actorName: "claude", scope: "section", createdAt: "2026-07-20T12:00:08.000Z" }),
     ],
   });
-  for (const doc of [mobilePage, specPage, unrelatedPage, autoPage]) {
+  for (const doc of [mobilePage, specPage, updatedPage, autoPage]) {
     await fixtureJson(page, `doc-${doc.pageId}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${doc.pageId}$`, "u"), {
-      page: { ...doc, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other"], createdAt: E2E_NOW } },
+      page: {
+        ...doc,
+        body: AFTER,
+        revisionInfo: {
+          revision: 4,
+          kind: "edit",
+          authors: [],
+          conversationIds: doc.pageId === updatedPage.pageId ? [E2E_CHANNEL.id] : ["other"],
+          createdAt: E2E_NOW,
+        },
+      },
     });
   }
+  await fixtureJson(page, "doc-updated-prev", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${updatedPage.pageId}\\?revision=3$`, "u"), {
+    page: { ...updatedPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
-  // 1. Confirmed whole-page read (cited in Claude's reply) shows "Memory read · claude:1" and never leaks human reader "Daniel".
-  const mobileRef = page.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${mobilePage.pageId}"]`);
-  await expect(mobileRef).toBeVisible();
-  const mobileBadge = mobileRef.getByTestId("flow-linked-memory-badge");
-  await expect(mobileBadge).toHaveAttribute("data-memory-activity", "read");
-  await expect(mobileBadge).toHaveAttribute("data-memory-readers", "claude:1");
-  await expect(mobileBadge.getByTestId("memory-activity-readers")).toHaveText("· claude:1");
-  await expect(mobileBadge).not.toContainText("Daniel");
-
-  // 2. Confirmed section-scoped citation renders once inline with "Memory read · codex:2" (no duplicate trail window).
-  const specWin = page.locator(`[data-testid="memory-live-window"][data-page-id="${specPage.pageId}"]`);
-  await expect(specWin).toHaveCount(1);
-  await expect(specWin).toBeVisible();
-  const specBadge = specWin.getByTestId("memory-live-window-badge");
-  await expect(specBadge).toHaveAttribute("data-memory-activity", "read");
-  await expect(specBadge).toHaveAttribute("data-memory-readers", "codex:2");
-  await expect(specBadge.getByTestId("memory-activity-readers")).toHaveText("· codex:2");
-
-  // 3. Unconfirmed exploratory read (and outline scan) stay completely out of the Flow stream
-  // (desktop's unified Memory sidebar still lists every Space page, so scope to the Flow timeline).
   const timeline = page.locator(".app-message-timeline");
-  await expect(timeline.locator(`[data-page-id="${unrelatedPage.pageId}"]`)).toHaveCount(0);
-  await expect(timeline.getByTestId("flow-memory-context-chip")).toHaveCount(0);
 
-  // 4. Jev auto-attached link renders neutral "Auto-linked" instead of claiming "Memory read".
-  const autoRef = page.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${autoPage.pageId}"]`);
-  await expect(autoRef).toBeVisible();
-  await expect(autoRef.getByTestId("flow-linked-memory-badge")).toHaveText("Auto-linked");
-  await expect(autoRef.getByTestId("flow-linked-memory-badge")).toHaveAttribute("data-memory-activity", "auto_linked");
+  // 1. Read-only pages, Jev auto-links, and unedited `#section` citations do NOT render cards/windows in Flow.
+  await expect(timeline.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${mobilePage.pageId}"]`)).toHaveCount(0);
+  await expect(timeline.locator(`[data-testid="memory-live-window"][data-page-id="${specPage.pageId}"]`)).toHaveCount(0);
+  await expect(timeline.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${autoPage.pageId}"]`)).toHaveCount(0);
+  await expect(timeline.getByTestId("flow-linked-memory-read-group")).toHaveCount(0);
+  // Inline prose citations remain clickable chips.
+  await expect(timeline.getByTestId("page-reference-chip")).toHaveCount(2);
 
-  // 5. Mobile 390px viewport stays overflow-free.
+  // 2. Updated Memory renders cleanly as an expanded "Memory updated" window on both desktop and mobile 390px.
+  const updatedWin = timeline.locator(`[data-testid="memory-live-window"][data-page-id="${updatedPage.pageId}"]`);
+  await expect(updatedWin).toHaveCount(1);
+  await expect(updatedWin.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
+
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(mobileRef).toBeVisible();
-  const mobileRefOverflow = await mobileRef.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-  expect(mobileRefOverflow).toBe(false);
+  await expect(updatedWin).toBeVisible();
+  const mobileOverflow = await updatedWin.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(mobileOverflow).toBe(false);
 });

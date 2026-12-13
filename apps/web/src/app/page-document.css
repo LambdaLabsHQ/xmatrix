@@ -473,10 +473,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comment-box .app-composer-box::before,
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comment-box .app-composer-box::after {
-  display: none !important;
-}
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comment-box .app-composer {
   padding: 0 !important;
 }
@@ -663,7 +659,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .program-flow-text { display: block; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .program-flow-text[data-same] { color: var(--muted-foreground); }
 /* What is asked, drawn by a conversation as it draws a message's words, keeps the flow's own measure. */
-.xmatrix-app .program-flow-text :is(.rich-message, .rich-message *) { font-size: inherit; line-height: inherit; }
+.xmatrix-app .program-flow-text :is(.rich-message, .rich-message pre, .rich-message code, .rich-message .message-code-block) { font-size: inherit; line-height: inherit; }
 .program-flow-text :is(p, ul, ol):first-child { margin-top: 0; }
 .program-flow-text :is(p, ul, ol):last-child { margin-bottom: 0; }
 /* Under a program's own text, what it asks is kept short: the text stands right above. */

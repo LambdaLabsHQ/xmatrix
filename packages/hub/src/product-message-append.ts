@@ -1,5 +1,7 @@
 import { messagePublicationEvidence } from "@xmatrix/protocol";
 import { appendChannelMessage, channelMessageResult, committedLiveRouting, publishChannelLiveDelivery, upsertChannelAppFact } from "./channel-messages";
+import type { ChannelAboutTriggerEvent } from "./channel-about-policy";
+import { scheduleChannelAbout } from "./channel-about-schedule";
 import type { AuthorityPrincipal } from "./product-message-command";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import type { Env } from "./types";
@@ -9,6 +11,30 @@ import { wakeRestingInstances } from "./registration-launch-dispatch";
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
+}
+
+/**
+ * Decides the Channel About trigger event for a product-internal message append
+ * (`dispatchProductMessageAppend`), covering Norn prompts/answers, connector
+ * calls (`xmatrix call`), inbound connector/app messages, cross-channel replies,
+ * and Memory Dream posts while skipping idempotent replays, non-text system or
+ * activity kinds, and Hub system notices (`xmatrixSystemNotice: true`).
+ */
+export function productMessageAppendAboutEvent(
+  command: Record<string, unknown>,
+  committed: Record<string, unknown>,
+): ChannelAboutTriggerEvent | undefined {
+  if (committed.reused === true) return undefined;
+  const messageKind = typeof command.messageKind === "string" ? command.messageKind : undefined;
+  if (messageKind && messageKind !== "xmatrix.message.text") return undefined;
+  const appMetadata = record(record(command.residual)?.appMetadata);
+  if (appMetadata?.xmatrixSystemNotice === true) return undefined;
+  const sequence = Number(committed.sequence);
+  if (!Number.isSafeInteger(sequence) || sequence < 1) return undefined;
+  if (sequence === 1) return { kind: "first_message" };
+  const messageId = typeof command.messageId === "string" ? command.messageId : "";
+  if (messageId.startsWith("norn-answer:")) return { kind: "final_turn" };
+  return { kind: "new_message" };
 }
 
 /**
@@ -65,6 +91,9 @@ export async function dispatchProductMessageAppend(
   env: Env,
   channelId: string,
   command: Record<string, unknown>,
+  options?: {
+    scheduleBackground?: (task: Promise<unknown>) => void;
+  },
 ): Promise<Response> {
   const { wakeSubscriberInstanceIds: _wakeSubscriberInstanceIds, upsertFact, ...appendCommand } = command;
   if (
@@ -106,6 +135,16 @@ export async function dispatchProductMessageAppend(
   const result = await channelMessageResult(() => appendChannelMessage(env, channelId, appendCommand));
   if (!result.ok) return result.response;
   await deliverCommittedProductMessage(env, channelId, command, result.payload);
+  const aboutEvent = productMessageAppendAboutEvent(appendCommand, result.payload);
+  if (aboutEvent) {
+    const aboutTask = scheduleChannelAbout(env, { channelId, event: aboutEvent }).catch(() => undefined);
+    if (options?.scheduleBackground) {
+      try { options.scheduleBackground(aboutTask); }
+      catch { await aboutTask; }
+    } else {
+      await aboutTask;
+    }
+  }
   const snapshot = record(result.payload.senderSnapshot);
   const target = connectorMessageWakeTarget({ from: snapshot ?? {},
     metadata: record(command.residual)?.appMetadata });

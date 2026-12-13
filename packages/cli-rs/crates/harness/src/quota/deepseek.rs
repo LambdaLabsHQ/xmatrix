@@ -200,6 +200,7 @@ pub(crate) fn deepseek_balance_usage_from_value(value: &Value) -> Option<LlmUsag
                 currency: Some(currency),
                 unlimited: false,
             }),
+            reset_credits: None,
         }),
         ..LlmUsage::default()
     })

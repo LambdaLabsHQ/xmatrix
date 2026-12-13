@@ -251,11 +251,6 @@ html[data-app-theme] .xmatrix-app .app-space-setup-card :is(.rounded-md.border, 
   box-shadow: var(--m-paper-edge) !important;
 }
 
-html[data-app-theme] .xmatrix-app .app-space-setup-card :is(.rounded-md.border, textarea)::before,
-html[data-app-theme] .xmatrix-app .app-space-setup-card :is(.rounded-md.border, textarea)::after {
-  content: none !important;
-}
-
 /* Agent choices are one liquid-glass surface directly on the wood board.
    Everything inside is flat black ink: another glass chip or button would
    nest compositor surfaces and turn the card milky again. */
@@ -496,12 +491,6 @@ html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-di
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   transform: none !important;
-}
-
-html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-dialog-inset::before,
-html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-dialog-inset::after {
-  content: none !important;
-  display: none !important;
 }
 
 html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-dialog-inset-destructive {

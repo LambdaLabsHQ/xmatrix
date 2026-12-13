@@ -26,7 +26,7 @@ import {
 /**
  * Presentation contracts that carry live invocation/command status and therefore
  * portal Read mode's exact `InteractionSegmentView` into `LiveBlockEditor` once
- * landed. Plain `@member` mentions (`mention.v1`) remain editable inline spans.
+ * landed. Plain mentions get a receipt only once the message has a sequence.
  */
 export const LIVE_BLOCK_INVOCATION_REFS = new Set<NonNullable<InteractionSegment<MentionReadTarget>["presentationRef"]>>([
   "launch.v1",
@@ -249,8 +249,10 @@ export function collectLiveBlockInvocationSegments(
   const nonOperationalRanges = scope.sourceBody === text && scope.nonOperationalRanges
     ? scope.nonOperationalRanges
     : nonOperationalMentionRanges(text);
+  const literalStarts = scope.sourceBody === text ? scope.literalMentionStarts : undefined;
   const allowed = (start: number) =>
-    isMentionAddressStart(text, start) && isOperationalMentionStart(start, nonOperationalRanges);
+    (!literalStarts || literalStarts.has(start))
+    && isMentionAddressStart(text, start) && isOperationalMentionStart(start, nonOperationalRanges);
   const launches = scope.launches ?? [];
   const rejections = scope.rejections ?? [];
   const launchMatches = launches.length > 0 || rejections.length > 0
@@ -284,14 +286,10 @@ export function collectLiveBlockInvocationSegments(
     const start = offset;
     const end = start + segment.text.length;
     offset = end;
-    const isLandedAgentMention =
-      segment.presentationRef === "mention.v1"
-      && typeof scope.sequence === "number"
-      && scope.sequence > 0
-      && segment.target.kind === "agent";
+    const isLandedMention = segment.presentationRef === "mention.v1" && (scope.sequence ?? 0) > 0;
     if (
       segment.presentationRef === null
-      || (!LIVE_BLOCK_INVOCATION_REFS.has(segment.presentationRef) && !isLandedAgentMention)
+      || (!LIVE_BLOCK_INVOCATION_REFS.has(segment.presentationRef) && !isLandedMention)
     ) {
       continue;
     }

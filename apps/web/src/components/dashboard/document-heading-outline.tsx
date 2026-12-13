@@ -9,6 +9,7 @@ import {
   MIN_OUTLINE_HEADINGS,
   type DocumentOutlineEntry,
 } from "./document-heading-outline-model";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 
 /**
  * Shared Table of Contents block rendered inside the outer right-hand Details
@@ -43,18 +44,30 @@ export function DocumentHeadingOutline({
     : null;
 
   // Keep the active TOC item visible inside the scrollable TOC list without
-  // scrolling any outer document viewport.
+  // scrolling any outer document viewport. Schedule strictly post-paint so
+  // reading geometry during timeline scroll or Flow switch never forces a
+  // synchronous layout before the browser's natural frame layout.
   useEffect(() => {
-    const list = listRef.current;
-    const item = activeId ? itemRefs.current.get(activeId) : null;
-    if (!list || !item) return;
-    const listRect = list.getBoundingClientRect();
-    const itemRect = item.getBoundingClientRect();
-    if (itemRect.top < listRect.top) {
-      list.scrollTop = Math.max(0, list.scrollTop - (listRect.top - itemRect.top + 8));
-    } else if (itemRect.bottom > listRect.bottom) {
-      list.scrollTop += itemRect.bottom - listRect.bottom + 8;
+    if (!activeId) return;
+    const sync = () => {
+      const list = listRef.current;
+      const item = itemRefs.current.get(activeId);
+      if (!list || !item) return;
+      const listRect = list.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < listRect.top) {
+        list.scrollTop = Math.max(0, list.scrollTop - (listRect.top - itemRect.top + 8));
+      } else if (itemRect.bottom > listRect.bottom) {
+        list.scrollTop += itemRect.bottom - listRect.bottom + 8;
+      }
+    };
+    if (typeof requestAnimationFrame !== "function") {
+      sync();
+      return;
     }
+    const scheduler = createPostPaintScheduler(sync);
+    scheduler.enqueue();
+    return () => scheduler.cancel();
   }, [activeId]);
 
   if (entries.length < MIN_OUTLINE_HEADINGS) return null;

@@ -5,7 +5,7 @@
  * (one model's own quota) is named with its scope first: "Fable · Weekly".
  */
 
-import { currentRoutingQuotaWindows, formatQuotaBalance, type AgentRegistrationLiveState } from "@xmatrix/protocol";
+import { currentRoutingQuotaWindows, formatQuotaBalance, type AgentRegistrationLiveState, type LlmQuotaResetCredits } from "@xmatrix/protocol";
 
 import type { MeterReading } from "./machine-load-panel";
 
@@ -28,20 +28,40 @@ function windowName(label: string | undefined): string {
   return WINDOW_NAME[label.trim().toLowerCase().replace(/[_\s-]+/g, "")] ?? label;
 }
 
+/** Coarse countdown from `now` until `instant`, shared by window resets and credit expirations. */
+function formatCountdownUntil(instant: string | undefined, now: number, verb: "resets" | "expires"): string | undefined {
+  const target = Date.parse(instant ?? "");
+  if (!Number.isFinite(target)) return undefined;
+  const minutes = Math.max(0, Math.ceil((target - now) / 60_000));
+  if (minutes < 60) return `${verb} in ${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${verb} in ${hours}h ${minutes % 60}m`;
+  return `${verb} in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
 /** Time until `resetAt`, coarse enough to hold still between refreshes. */
 export function formatResetIn(resetAt: string | undefined, now: number): string | undefined {
-  const reset = Date.parse(resetAt ?? "");
-  if (!Number.isFinite(reset)) return undefined;
-  const minutes = Math.max(0, Math.ceil((reset - now) / 60_000));
-  if (minutes < 60) return `resets in ${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `resets in ${hours}h ${minutes % 60}m`;
-  return `resets in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return formatCountdownUntil(resetAt, now, "resets");
+}
+
+/** Time until a reset credit expires, coarse enough to hold still between refreshes. */
+export function formatExpiresIn(expiresAt: string | undefined, now: number): string | undefined {
+  const target = Date.parse(expiresAt ?? "");
+  if (!Number.isFinite(target)) return undefined;
+  if (target <= now) return "expired";
+  return formatCountdownUntil(expiresAt, now, "expires");
+}
+
+export function formatResetCreditsCount(resetCredits: LlmQuotaResetCredits | undefined): string | undefined {
+  if (!resetCredits || resetCredits.availableCount <= 0) return undefined;
+  return resetCredits.availableCount === 1
+    ? "1 reset left"
+    : `${resetCredits.availableCount.toLocaleString("en-US")} resets left`;
 }
 
 export function agentUsageReadings(quota: AgentRegistrationLiveState["quota"], now: number): MeterReading[] {
   if (!quota) return [];
-  return [...windowReadings(quota, now), ...accountReadings(quota.account)];
+  return [...windowReadings(quota, now), ...accountReadings(quota.account, now)];
 }
 
 /** A prepaid account reads as the money left; it has no window to meter. */
@@ -55,13 +75,24 @@ export function agentBalanceReadings(balance: AgentRegistrationLiveState["balanc
 
 /** The provider's verdict on the account: it may serve past a used-up window
  * on credits, or refuse whatever the windows say. */
-function accountReadings(account: NonNullable<AgentRegistrationLiveState["quota"]>["account"]): MeterReading[] {
+function accountReadings(account: NonNullable<AgentRegistrationLiveState["quota"]>["account"], now: number): MeterReading[] {
   const credits = account?.credits;
   const readings: MeterReading[] = [];
   if (account?.allowed === false) readings.push({ key: "account", label: "Provider", value: "Refusing requests", high: true });
   if (credits?.unlimited) readings.push({ key: "credits", label: "Credits", value: "Unlimited", high: false });
   else if (credits?.balance !== undefined) {
     readings.push({ key: "credits", label: "Credits", value: `${credits.balance.toLocaleString("en-US", { maximumFractionDigits: 0 })} left`, high: false });
+  }
+  const resetCredits = account?.resetCredits;
+  if (resetCredits && resetCredits.availableCount > 0) {
+    const detail = formatExpiresIn(resetCredits.nextExpiresAt, now);
+    readings.push({
+      key: "reset-credits",
+      label: "Reset credits",
+      value: `${resetCredits.availableCount.toLocaleString("en-US")} left`,
+      ...(detail ? { detail } : {}),
+      high: false,
+    });
   }
   return readings;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, type RefObject } from "react";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 
 const MOBILE_SEARCH_GLASS_REVEAL_DISTANCE_PX = 24;
 const MOBILE_SEARCH_GLASS_REDUCED_THRESHOLD_PX = 4;
@@ -87,11 +88,9 @@ export function useMobileSearchGlassReveal(
       return;
     }
 
-    let frame = 0;
     let pendingTarget: HTMLElement | null = null;
 
     const flush = () => {
-      frame = 0;
       const target = pendingTarget;
       pendingTarget = null;
       if (target && target.isConnected && main.contains(target)) {
@@ -104,10 +103,10 @@ export function useMobileSearchGlassReveal(
       write(readActiveTopbarScrollTop(main, header));
     };
 
+    const scheduler = createPostPaintScheduler(flush);
     const schedule = (target: HTMLElement | null) => {
       pendingTarget = target;
-      if (frame) return;
-      frame = window.requestAnimationFrame(flush);
+      scheduler.enqueue();
     };
 
     const onScroll = (event: Event) => {
@@ -115,15 +114,14 @@ export function useMobileSearchGlassReveal(
       schedule(event.target);
     };
 
-    // Sync immediately and once after the next paint so tab switches and
-    // search-close transitions settle on the newly visible pane's scrollTop.
-    write(readActiveTopbarScrollTop(main, header));
+    // Sync after the next paint so tab switches and search-close transitions
+    // settle on the newly visible pane's scrollTop without forcing layout.
     schedule(null);
 
     main.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       main.removeEventListener("scroll", onScroll, { capture: true });
-      if (frame) window.cancelAnimationFrame(frame);
+      scheduler.cancel();
     };
   }, [headerRef, active, syncKey]);
 }

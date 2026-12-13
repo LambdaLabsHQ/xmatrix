@@ -6,6 +6,7 @@ const {
   createVoiceCallAudioController,
   encodeMonoPcm16Wav,
   synthesizeCallConnectedWav,
+  synthesizeCallEndedWav,
   synthesizeCallRingbackWav,
 } = require("./voice-call-audio.ts");
 
@@ -64,6 +65,16 @@ test("synthesizes valid 16-bit mono PCM WAV ringback (with silent lead-in) and c
     chimeMax = Math.max(chimeMax, Math.abs(connectedSamples[i]));
   }
   assert.ok(chimeMax > 1_500 && chimeMax < 8_000, `expected subtle pickup chime peak, got ${chimeMax}`);
+
+  const ended = synthesizeCallEndedWav(16_000);
+  const endedSamples = readPcmSamples(ended);
+  assert.equal(endedSamples.length, Math.round(0.48 * 16_000));
+  let endedMax = 0;
+  for (let i = 0; i < endedSamples.length; i += 1) {
+    endedMax = Math.max(endedMax, Math.abs(endedSamples[i]));
+  }
+  assert.ok(endedMax > 4_000 && endedMax < 16_000, `expected warm clearly audible hangup cadence peak, got ${endedMax}`);
+  assert.equal(endedSamples[endedSamples.length - 1], 0, "hangup cadence must end cleanly at zero without click");
 });
 
 test("VoiceCallAudioController loops ringback without AudioContext, transitions cleanly on connect, and cleans up on dispose", async (t) => {
@@ -162,24 +173,39 @@ test("VoiceCallAudioController loops ringback without AudioContext, transitions 
   controller.startRinging();
   assert.equal(createdElements[0].playCount, 1);
 
-  // Transitioning to connected immediately stops ringback and plays the short pickup chime.
+  // Transitioning to connected immediately stops ringback, plays the short pickup chime,
+  // and preloads the hangup cue (still paused until hangup).
   controller.playConnected();
   assert.equal(controller.isRinging(), false);
   assert.equal(createdElements[0].paused, true);
-  assert.equal(createdElements.length, 2);
+  assert.equal(createdElements.length, 3);
   assert.equal(createdElements[1].dataset.codexVoiceCue, "connected");
   assert.equal(createdElements[1].loop, false);
   assert.equal(createdElements[1].paused, false);
   assert.equal(createdElements[1].playCount, 1);
+  assert.equal(createdElements[2].dataset.codexVoiceCue, "ended");
+  assert.equal(createdElements[2].paused, true);
+  assert.equal(createdElements[2].playCount, 0);
 
-  // Stopping pauses both elements cleanly.
+  // Hanging up plays the preloaded warm descending hangup cadence and stops earlier cues.
+  controller.playEnded();
+  assert.equal(createdElements.length, 3);
+  assert.equal(createdElements[2].dataset.codexVoiceCue, "ended");
+  assert.equal(createdElements[2].loop, false);
+  assert.equal(createdElements[2].paused, false);
+  assert.equal(createdElements[2].playCount, 1);
+  assert.equal(createdElements[1].paused, true);
+
+  // Stopping pauses all cue elements cleanly.
   controller.stop();
   assert.equal(createdElements[0].paused, true);
   assert.equal(createdElements[1].paused, true);
+  assert.equal(createdElements[2].paused, true);
 
   // Dispose removes DOM nodes and revokes all blob URLs.
   controller.dispose();
   assert.equal(createdElements[0].removed, true);
   assert.equal(createdElements[1].removed, true);
+  assert.equal(createdElements[2].removed, true);
   assert.deepEqual(revokedUrls, createdUrls);
 });

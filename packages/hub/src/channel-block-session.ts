@@ -264,6 +264,10 @@ export interface ChannelBlockAgentStreamOpenInput {
   readonly placement?: BlockStreamPlacement;
   readonly from?: MessageSender;
   readonly since?: number;
+  /** Optional monotonic floor so a reopened DO after hibernation/reconnect strictly dominates prior frames. */
+  readonly minLiveRev?: number;
+  /** Last sender delta already included in a reconstructed DO snapshot. */
+  readonly initialSeq?: number;
 }
 
 export interface ChannelBlockAgentStreamStepResult {
@@ -288,6 +292,11 @@ export type ChannelBlockAgentStreamCloseResult = ChannelBlockAgentStreamStepResu
 export const BLOCK_STREAM_KEYFRAME_MS = 1_000;
 /** Most deltas a streaming block sends between full-body keyframes. */
 export const BLOCK_STREAM_KEYFRAME_REVS = 24;
+const STREAM_PREFIX_MISMATCH = {
+  ok: false,
+  code: "block_stream_prefix_mismatch",
+  error: "Reopen with the full current draft",
+} as const;
 
 /** Whether the next streaming frame must carry the whole body instead of an append. */
 export function blockStreamKeyframeDue(input: {
@@ -304,7 +313,8 @@ interface ActiveAgentBlockStream {
   readonly mode: BlockStreamMode;
   readonly baseBody: string;
   streamedText: string;
-  lastSeq: number;
+  /** Null after rejecting a replay. Its deltas have no valid base until a full reopen. */
+  lastSeq: number | null;
   /** Wall-clock ms and `liveRev` of the last full-body frame, for periodic self-healing keyframes. */
   lastKeyframeAt: number;
   lastKeyframeLiveRev: number;
@@ -3158,24 +3168,38 @@ export class ChannelBlockSession {
   openAgentStream(input: ChannelBlockAgentStreamOpenInput): ChannelBlockAgentStreamStepResult {
     const guard = this.guardAgentStreamOp(input.ownerId, "open");
     if (guard !== "apply") return guard === "duplicate" ? { ok: true, duplicate: true } : guard;
-    const baseBody = input.mode === "create"
-      ? ""
-      : normalizeBlockBody(typeof input.baseBody === "string" ? input.baseBody : this.committedBody);
+    const active = this.activeAgentStream;
     const initialText = input.initialText ?? "";
+    // A same-writer open resumes the active draft. Only a close or explicit
+    // abort ends that draft and permits an independent replacement.
+    if (active && (active.mode !== input.mode || !initialText.startsWith(active.streamedText))) {
+      active.lastSeq = null;
+      return STREAM_PREFIX_MISMATCH;
+    }
+    const baseBody = active?.baseBody ?? (input.mode === "create"
+      ? ""
+      : normalizeBlockBody(typeof input.baseBody === "string" ? input.baseBody : this.committedBody));
     const nextAgentBody = this.computeAgentStreamBody(input.mode, baseBody, initialText);
-    this.liveRev = blockStreamNextLiveRev(this.liveRev);
-    const since = input.since ?? Date.now();
+    const minLiveRev = typeof input.minLiveRev === "number"
+      && Number.isSafeInteger(input.minLiveRev)
+      && input.minLiveRev >= 0
+      ? input.minLiveRev
+      : 0;
+    this.liveRev = blockStreamNextLiveRev(Math.max(this.liveRev, minLiveRev));
+    const since = active?.since ?? input.since ?? Date.now();
+    const placement = active?.placement ?? input.placement;
+    const from = active?.from ?? input.from;
     this.activeAgentStream = {
       ownerId: input.ownerId,
       authorLabel: input.authorLabel || "agent",
       mode: input.mode,
       baseBody,
       streamedText: initialText,
-      lastSeq: 0,
+      lastSeq: input.initialSeq ?? 0,
       lastKeyframeAt: Date.now(),
       lastKeyframeLiveRev: this.liveRev,
-      ...(input.placement ? { placement: input.placement } : {}),
-      ...(input.from ? { from: input.from } : {}),
+      ...(placement ? { placement } : {}),
+      ...(from ? { from } : {}),
       since,
     };
     return { ok: true, stateFrame: this.buildStreamingStateFrame(this.activeAgentStream, { body: nextAgentBody }) };
@@ -3194,6 +3218,9 @@ export class ChannelBlockSession {
     if (guard === "duplicate") return { ok: true, duplicate: true };
     if (guard !== "apply") return guard;
     const stream = this.activeAgentStream!;
+    if (stream.lastSeq === null || input.seq !== stream.lastSeq + 1) {
+      return { ok: false, code: "block_stream_gap", error: "Missing stream prefix" };
+    }
     const prevLiveRev = this.liveRev;
     const prevAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, stream.streamedText);
     stream.streamedText += input.append;
@@ -3252,6 +3279,9 @@ export class ChannelBlockSession {
       const guard = this.guardAgentStreamOp(input.ownerId, "close");
       if (guard !== "apply") return guard === "duplicate" ? { ok: true, duplicate: true } : guard;
       const stream = this.activeAgentStream!;
+      if (stream.lastSeq === null && !input.finalBody?.startsWith(stream.streamedText.trimEnd())) {
+        return STREAM_PREFIX_MISMATCH;
+      }
       const finalStreamedText = typeof input.finalBody === "string" ? input.finalBody : stream.streamedText;
       const targetAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, finalStreamedText);
       const isCreate = this.unpersisted;

@@ -76,7 +76,12 @@ export function channelAboutRequest(requestId: string): ParsedChannelAboutReques
   };
 }
 
-function instruction(language: SpaceLanguage, name: boolean, hasDelta: boolean): string {
+export function channelAboutInstruction(
+  language: SpaceLanguage,
+  name: boolean,
+  hasDelta: boolean,
+  preserveExistingName = false,
+): string {
   return [
     `You keep one conversation's About current: its summary${name ? ", and its name" : ""}.`,
     "The text is the conversation: its name and current summary, then its newest messages, oldest first. The messages are what counts; the current summary may be out of date.",
@@ -85,11 +90,13 @@ function instruction(language: SpaceLanguage, name: boolean, hasDelta: boolean):
       : []),
     `Say what the conversation is about now in at most ${SUMMARY_MAX_CHARACTERS} characters: its purpose, the goal in progress and what matters in its scope. Not its history and not a list of its messages.`,
     "A message marked as answered in its thread has been picked up there; never describe it as unclaimed or unanswered.",
-    ...(name ? [
+    ...(name ? (preserveExistingName ? [
+      `This conversation already has an automatic name. Keep the current name verbatim if it still accurately reflects the conversation's overall scope and direction; only return a new name (at most ${NAME_MAX_CHARACTERS} characters) when the main topic has substantially evolved, expanded, or shifted so the current name is no longer accurate.`,
+    ] : [
       `Nobody has named this conversation yet: name it after what it is about, in at most ${NAME_MAX_CHARACTERS} characters.`,
       "A first message that opens with a quoted passage and a link to where it came from discusses that passage: " +
         "name it after what was written about the passage, not after the passage.",
-    ] : []),
+    ]) : []),
     language === "zh" ? "Write in Simplified Chinese, whatever language the conversation is in."
       : "Write in English, whatever language the conversation is in.",
     `Answer with one JSON object and nothing else: ${name ? '{"summary": "…", "name": "…"}' : '{"summary": "…"}'}`,
@@ -166,17 +173,22 @@ export function channelAboutInput(
   let bytes = utf8ByteLength(head);
   const carried: string[] = [];
   let throughSequence = 0;
+  let maxSeenSequence = 0;
   let hasDelta = false;
   for (const message of [...messages].reverse()) {
+    const seq = Number(message.sequence) || 0;
+    if (seq > maxSeenSequence) maxSeenSequence = seq;
     const formatted = messageText(message, summarySource);
     if (!formatted) continue;
     bytes += utf8ByteLength(formatted.text) + 2;
     if (bytes > INPUT_MAX_BYTES) break;
     carried.unshift(formatted.text);
     if (formatted.changed) hasDelta = true;
-    throughSequence = Math.max(throughSequence, Number(message.sequence) || 0);
+    throughSequence = Math.max(throughSequence, seq);
   }
-  if (!carried.length || throughSequence <= 0) return null;
+  if (!carried.length) return null;
+  throughSequence = Math.max(throughSequence, maxSeenSequence);
+  if (throughSequence <= 0) return null;
   return {
     text: `${head}\n${carried.join("\n\n")}\n`,
     throughSequence,
@@ -304,14 +316,18 @@ export async function startChannelAbout(env: Env, input: {
       existingSource,
     );
     if (!reading) return { started: false, reason: "empty" };
-    const { generateName, settleAfterWrite } = shouldGenerateChannelName(metadata, {
+    const { generateName, preserveExistingName, settleAfterWrite } = shouldGenerateChannelName(metadata, {
       forceName: input.forceName,
       throughSequence: reading.throughSequence,
     });
     if (input.unnamedOnly && metadata.autoName !== true) return { started: false, reason: "named" };
+    // Only initial/unsettled naming or explicit manual refresh bypasses `skipIfCurrent`.
+    // Settled auto-named channels (`preserveExistingName: true`) only re-evaluate when
+    // new messages or substantive edits have advanced the content watermark.
+    const needsFreshName = generateName && !preserveExistingName;
     if (
       input.skipIfCurrent &&
-      !generateName &&
+      !needsFreshName &&
       !channelAboutBehind(metadata, reading.throughSequence, throughContentRevision)
     ) {
       return { started: false, reason: "current" };
@@ -328,7 +344,12 @@ export async function startChannelAbout(env: Env, input: {
     const requestId = `channel-about:${input.channelId}:${revision}:${reading.throughSequence}:r${throughContentRevision}:${mode}:${crypto.randomUUID()}${input.retry ? ":retry" : ""}`;
     await issueTextTask(env, machine, {
       requestId,
-      instruction: instruction(spaceLanguage(space?.metadata), generateName, Boolean(reading.hasDelta)),
+      instruction: channelAboutInstruction(
+        spaceLanguage(space?.metadata),
+        generateName,
+        Boolean(reading.hasDelta),
+        preserveExistingName,
+      ),
       input: reading.text,
     });
     return { started: true, requestId };
@@ -385,6 +406,7 @@ export async function reconcileChannelAbout(
       channelId,
       scheduleVersion: schedule.scheduleVersion,
       nextDueAt: new Date(nowMs + organizer.retryAfterMs + 1_000).toISOString(),
+      resetDirtySince: true,
     });
     return;
   }
@@ -413,7 +435,7 @@ export async function channelAboutAnswered(env: Env, task: {
       await startChannelAbout(env, {
         channelId: request.channelId,
         unnamedOnly: request.named && request.throughSequence === 1,
-        forceName: request.named,
+        forceName: request.named && !request.settleName,
         retry: true,
         exclude: new Set([textTaskTargetKey(task.ownerUserId, task.machineId, task.result.presetId)]),
       });

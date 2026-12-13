@@ -11,7 +11,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import {
-  createElement, Fragment, useCallback, useEffect, useMemo, useReducer, useRef,
+  createElement, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore,
   type Dispatch, type ReactNode, type SetStateAction,
 } from "react";
 import {
@@ -53,6 +53,7 @@ import { routeChannelTarget } from "./channel-links";
 import { readAskedNow } from "./channel-message-summary";
 import { mergeChannelListHydratedFields } from "./workspace-admin-views";
 import { listenForForegroundRefresh } from "./foreground-refresh";
+import { sameValue } from "../../lib/same-value";
 import { userErrorMessage } from "../../lib/user-facing-error";
 
 export interface ChannelCatalogQuery {
@@ -78,6 +79,7 @@ export interface ChannelCatalogClientPage {
  */
 export interface SpaceChannelCatalog {
   spaceId: string | null;
+  subscribe(notify: () => void): () => void;
   page(query: ChannelCatalogQuery): ChannelCatalogClientPage;
   load(query: ChannelCatalogQuery, options?: { append?: boolean; force?: boolean }): Promise<void>;
   resolve(channelIds: string[], routeToken?: string): Promise<ChannelSnapshotCatalogResolveResult>;
@@ -102,12 +104,6 @@ export interface ChannelCatalogPagingModel {
    * sidebar empties until something reloads it.
    */
   roots: ReactNode;
-  /**
-   * Which state of the catalog cache these catalogs read. It moves with every
-   * change of it, and so do the catalogs: a memoized view handed one of them
-   * reads it again.
-   */
-  cacheRevision: number;
 }
 
 /** The most Channels one resolve asks the Hub for. */
@@ -120,6 +116,7 @@ const EMPTY_PAGE: ChannelCatalogClientPage = Object.freeze({
 /** Answers for a Space this shell is not loading: every read empty, every write a no-op. */
 const INERT_SPACE_CATALOG: SpaceChannelCatalog = Object.freeze({
   spaceId: null,
+  subscribe: () => () => {},
   page: () => EMPTY_PAGE,
   load: async () => undefined,
   resolve: async () => ({ protocolVersion: 1 as const, channels: [], pathsByChannelId: {} }),
@@ -174,6 +171,7 @@ function mergeChannels(
   outdated: OutdatedViewerRead = () => false,
 ) {
   const byId = new Map(current.map((channel) => [channel.id, channel]));
+  let changed = false;
   for (const channel of incoming) {
     const prior = byId.get(channel.id);
     // Page/resolve responses race live presence just like channel_updated.
@@ -182,9 +180,12 @@ function mergeChannels(
     // They race live messages too: the ones that got ahead of this read are
     // applied to what it says, in the order they came.
     const read = settle(mergeChannelListHydratedFields(prior, channel));
-    byId.set(channel.id, prior ? aheadOfRead(prior, read, outdated(channel)) : read);
+    const merged = prior ? aheadOfRead(prior, read, outdated(channel)) : read;
+    if (prior && (merged === prior || sameValue(prior, merged))) continue;
+    changed = true;
+    byId.set(channel.id, merged);
   }
-  return [...byId.values()];
+  return changed ? [...byId.values()] : current;
 }
 
 /** Merges catalog Channels not applied before, and any the entity table lost since. */
@@ -257,18 +258,42 @@ export const CONVERSATION_QUERY = { view: "flat", filter: "all" } as const;
 /** An open project's intake (open-project-governance.md §3). */
 export const INTAKE_QUERY = { view: "intake", filter: "all" } as const;
 
+/** Ordering, paging and badge changes belong to the list showing them. */
+export function useCatalogPage(catalog: SpaceChannelCatalog, query: ChannelCatalogQuery) {
+  const read = () => catalog.page(query);
+  return useSyncExternalStore(catalog.subscribe, read, read);
+}
+
+// Startup and onboarding need readiness and size, including an authoritative
+// empty page. Reordering conversations never changes that answer.
+function catalogStatusReader(catalog: SpaceChannelCatalog) {
+  let held: { loaded: boolean; loading: boolean; error: string | null; size: number } | undefined;
+  return () => {
+    const { loaded, loading, error, rows } = catalog.page(CONVERSATION_QUERY);
+    if (held && held.loaded === loaded && held.loading === loading && held.error === error &&
+        held.size === rows.length) return held;
+    held = { loaded, loading, error, size: rows.length };
+    return held;
+  };
+}
+
+export function useConversationCatalogStatus(catalog: SpaceChannelCatalog) {
+  const read = useMemo(() => catalogStatusReader(catalog), [catalog]);
+  return useSyncExternalStore(catalog.subscribe, read, read);
+}
+
 /**
  * Holds one Space's conversation list and counts open. Rendering nothing is the point:
  * it exists so each Space has its own live QueryObserver. Counts land in the
  * query cache rather than in state so the model can read them for any Space
  * without this component having to report upward.
  */
-function SpaceCatalogRoot({ token, userId, spaceId, onRows, enabled }: {
+function SpaceCatalogRoot({ token, userId, spaceId, onData, enabled }: {
   enabled: boolean;
   token: string;
   userId: string;
   spaceId: string;
-  onRows: (rows: readonly ChannelSnapshotCatalogPageRow[]) => void;
+  onData: (data: InfiniteData<ChannelSnapshotCatalogPage, unknown>) => void;
 }): null {
   const rootQuery = useMemo(() => normalizeChannelCatalogQuery(CONVERSATION_QUERY), []);
   const rootCatalog = useInfiniteQuery({
@@ -287,8 +312,8 @@ function SpaceCatalogRoot({ token, userId, spaceId, onRows, enabled }: {
   // observed result too so the entity table cannot miss that first success.
   const data = rootCatalog.data;
   useEffect(() => {
-    if (data) onRows(rowsFromData(data));
-  }, [data, onRows]);
+    if (data) onData(data);
+  }, [data, onData]);
   return null;
 }
 
@@ -328,8 +353,6 @@ export function useChannelCatalogPaging(input: {
   const auth = useAuth();
   const userId = auth.user?.id ?? "";
   const client = useQueryClient();
-  // Counts the catalog cache's changes (ChannelCatalogPagingModel.cacheRevision).
-  const [cacheVersion, rerender] = useReducer((value) => value + 1, 0);
   // Identity, not just contents: a new array of the same ids must not remount
   // every Space's root subscription and refetch its whole tree.
   const spaceIdKey = [...spaceIds].join("\u0000");
@@ -338,13 +361,22 @@ export function useChannelCatalogPaging(input: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [spaceIdKey, token, userId],
   );
-  const loadedSpaceIdSet = useMemo(() => new Set(loadedSpaceIds), [loadedSpaceIds]);
   /* A read is good for the authorization it was asked under: this account, on
      this Hub, with this Space loaded. Losing it ends every read asked before,
      for good. The same token and Space coming back are a new authorization,
      and an answer to the old one must not rebuild its list or its read state
      in the new. A token renewed without a gap keeps its reads. */
   const session = xmatrixQueryKeys.all({ userId }).join("\u0000");
+  const readers = useMemo(() => new Map(loadedSpaceIds.map((id) => {
+    const listeners = new Set<() => void>();
+    return [id, {
+      subscribe(notify: () => void) {
+        listeners.add(notify);
+        return () => { listeners.delete(notify); };
+      },
+      publish() { for (const notify of listeners) notify(); },
+    }];
+  })), [loadedSpaceIds]);
   const leasesRef = useRef(NO_CATALOG_LEASES);
   const leases = useMemo(
     () => (leasesRef.current = nextCatalogLeases(leasesRef.current, session, loadedSpaceIds)),
@@ -366,27 +398,47 @@ export function useChannelCatalogPaging(input: {
   // row again would roll its presence back to that read, dropping an Instance
   // that connected since. A row is applied once, unless it is the only copy.
   const appliedChannelsRef = useRef(new WeakSet<ChannelSnapshot>());
-  const commitRows = useCallback((rows: readonly ChannelSnapshotCatalogPageRow[]) => {
-    const incoming = rows.map((row) => row.channel);
+  const committedCatalogDataRef = useRef(new WeakSet<InfiniteData<ChannelSnapshotCatalogPage, unknown>>());
+  const commitCatalogData = useCallback((data: InfiniteData<ChannelSnapshotCatalogPage, unknown>) => {
+    if (committedCatalogDataRef.current.has(data)) return;
+    committedCatalogDataRef.current.add(data);
     const applied = appliedChannelsRef.current;
-    const unapplied = new Set(incoming.filter((channel) => !applied.has(channel)));
-    for (const channel of incoming) applied.add(channel);
+    let hasUnapplied = false;
+    let hasMissingLive = false;
+    for (const page of data.pages) {
+      for (const row of page.rows) {
+        if (!applied.has(row.channel)) hasUnapplied = true;
+        if (liveChannel && liveChannel(row.channel.id) === undefined) hasMissingLive = true;
+      }
+    }
+    // Pure in-place row reorders (`withRowsFirst`) reuse already-applied Channel objects
+    // that are still resident in the entity table: skip rebuilding Sets/Maps when nothing is new.
+    if (!hasUnapplied && liveChannel && !hasMissingLive) return;
+    const rows = rowsFromData(data);
+    const incoming = rows.map((row) => row.channel);
+    const unapplied = new Set<ChannelSnapshot>();
+    for (const channel of incoming) {
+      if (!applied.has(channel)) {
+        unapplied.add(channel);
+        applied.add(channel);
+      }
+    }
     setChannels((current) => commitCatalogChannels(current, incoming, unapplied, settleViewerRead, outdatedViewerRead));
-  }, [outdatedViewerRead, setChannels, settleViewerRead]);
+  }, [liveChannel, outdatedViewerRead, setChannels, settleViewerRead]);
 
   const roots = useMemo(() => createElement(
     Fragment,
     null,
     ...loadedSpaceIds.map((id) => createElement(SpaceCatalogRoot, {
-      key: id, token: token ?? "", userId, spaceId: id, onRows: commitRows, enabled: backgroundReady,
+      key: id, token: token ?? "", userId, spaceId: id, onData: commitCatalogData, enabled: backgroundReady,
     })),
-  ), [backgroundReady, commitRows, loadedSpaceIds, token, userId]);
+  ), [backgroundReady, commitCatalogData, loadedSpaceIds, token, userId]);
 
   useEffect(() => client.getQueryCache().subscribe((event) => {
     if (event.type !== "added" && event.type !== "removed" && event.type !== "updated") return;
     const key = event.query.queryKey;
     if (key[0] !== "xmatrix" || key[3] !== "channels") return;
-    if (typeof key[4] !== "string" || !loadedSpaceIdSet.has(key[4])) return;
+    if (typeof key[4] !== "string" || !readers.has(key[4])) return;
     // Another account's or Hub's cache entry for the same Space is not this reader's.
     if (`${key[0]}\u0000${String(key[1])}\u0000${String(key[2])}` !== session) return;
     // The model below reads the lists and their counts from the cache. A
@@ -395,7 +447,7 @@ export function useChannelCatalogPaging(input: {
     if (key[5] !== "catalog" && key[5] !== "catalog-counts") return;
     const data = event.query.state.data as InfiniteData<ChannelSnapshotCatalogPage, string | null> | undefined;
     if (key[5] === "catalog" && data) {
-      commitRows(rowsFromData(data));
+      commitCatalogData(data);
       for (const page of data.pages) {
         observeSpaceCatalogRevision({
           client,
@@ -408,8 +460,8 @@ export function useChannelCatalogPaging(input: {
         });
       }
     }
-    rerender();
-  }), [client, commitRows, loadedSpaceIdSet, session, userId]);
+    readers.get(key[4])?.publish();
+  }), [client, commitCatalogData, readers, session, userId]);
 
   const queryKey = useCallback((spaceId: string, query: ChannelCatalogQuery) => {
     if (!spaceId || !userId) return null;
@@ -563,7 +615,7 @@ export function useChannelCatalogPaging(input: {
       // An event that names a Space refreshes that one; an unnamed event cannot
       // say which Space moved, so every loaded Space has to re-read.
       const targets = detail?.spaceId
-        ? (loadedSpaceIdSet.has(detail.spaceId) ? [detail.spaceId] : [])
+        ? (readers.has(detail.spaceId) ? [detail.spaceId] : [])
         : loadedSpaceIds;
       for (const spaceId of targets) throttle.push(spaceId, detail);
     };
@@ -572,36 +624,116 @@ export function useChannelCatalogPaging(input: {
       window.removeEventListener("xmatrix:channel-catalog-change", onChange);
       throttle.dispose();
     };
-  }, [loadedSpaceIdSet, loadedSpaceIds, userId]);
+  }, [readers, loadedSpaceIds, userId]);
+
+  // Keep the latest durable `channels` snapshot accessible to stable per-Space
+  // `SpaceChannelCatalog` handles so updating `channels` does not recreate
+  // `SpaceChannelCatalog` objects (which would break `ChannelSidebar`'s memo and
+  // re-run `catalogPaging.load()` effects on every incoming message).
+  const channelsSnapshotRef = useRef(channels);
+  const channelsByIdCacheRef = useRef<{
+    channels: ChannelSnapshot[];
+    byId: ReadonlyMap<string, ChannelSnapshot>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (channelsSnapshotRef.current === channels) return;
+    channelsSnapshotRef.current = channels;
+    channelsByIdCacheRef.current = null;
+    for (const reader of readers.values()) reader.publish();
+  }, [channels, readers]);
 
   return useMemo(() => {
-    // Live entities, shared by every Space: catalog snapshots select the rows,
-    // but may predate realtime message activity on those channels.
-    const byId = new Map(channels.map((channel) => [channel.id, channel]));
-    const liveRow = (row: ChannelSnapshotCatalogPageRow): ChannelSnapshotCatalogPageRow => ({
-      ...row, channel: byId.get(row.channel.id) ?? row.channel,
-    });
+    const getChannelsById = (): ReadonlyMap<string, ChannelSnapshot> => {
+      const current = channelsSnapshotRef.current;
+      const held = channelsByIdCacheRef.current;
+      if (held && held.channels === current) return held.byId;
+      const byId = new Map(current.map((channel) => [channel.id, channel]));
+      channelsByIdCacheRef.current = { channels: current, byId };
+      return byId;
+    };
 
     const catalogFor = (spaceId: string): SpaceChannelCatalog => {
-      const counts = client.getQueryData<ChannelSnapshotCatalogPage["counts"]>(
-        xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
-      );
-      const pageCache = new Map<string, ChannelCatalogClientPage>();
+      const countsKey = xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId });
+      // React may read a snapshot before the first subscription and again
+      // after a write. Cache by the actual Query state, counts, and channels snapshot.
+      const pageCache = new Map<string, {
+        state: ReturnType<QueryClient["getQueryState"]>;
+        counts: ChannelSnapshotCatalogPage["counts"] | undefined;
+        channels: ChannelSnapshot[];
+        rowsById: ReadonlyMap<string, ChannelSnapshotCatalogPageRow>;
+        page: ChannelCatalogClientPage;
+      }>();
       return {
         spaceId,
+        subscribe: readers.get(spaceId)!.subscribe,
         page: (query: ChannelCatalogQuery) => {
           const key = queryKey(spaceId, query);
           if (!key) return EMPTY_PAGE;
           const cacheId = JSON.stringify(key);
           const cached = pageCache.get(cacheId);
-          if (cached) return cached;
-          const page = pageFromCache(client, key);
+          const state = client.getQueryState(key);
+          const counts = client.getQueryData<ChannelSnapshotCatalogPage["counts"]>(countsKey);
+          const currentChannels = channelsSnapshotRef.current;
+          if (
+            cached
+            && cached.state === state
+            && cached.counts === counts
+            && cached.channels === currentChannels
+          ) {
+            return cached.page;
+          }
+          const rawPage = pageFromCache(client, key);
+          const byId = getChannelsById();
+          const prevRowsById = cached?.rowsById;
+          const nextRowsById = new Map<string, ChannelSnapshotCatalogPageRow>();
+          let rowsChanged = !cached || cached.page.rows.length !== rawPage.rows.length;
+          const nextRows: ChannelSnapshotCatalogPageRow[] = [];
+          for (let i = 0; i < rawPage.rows.length; i += 1) {
+            const rawRow = rawPage.rows[i]!;
+            const resolvedChannel = byId.get(rawRow.channel.id) ?? rawRow.channel;
+            const prevRow = prevRowsById?.get(rawRow.channel.id);
+            const row = prevRow
+              && prevRow.channel === resolvedChannel
+              && prevRow.ownActivityAt === rawRow.ownActivityAt
+              ? prevRow
+              : resolvedChannel === rawRow.channel
+                ? rawRow
+                : { ...rawRow, channel: resolvedChannel };
+            nextRows.push(row);
+            nextRowsById.set(rawRow.channel.id, row);
+            if (!rowsChanged && cached!.page.rows[i] !== row) rowsChanged = true;
+          }
+          const resolvedCounts = counts ?? rawPage.counts;
+          if (
+            cached
+            && !rowsChanged
+            && cached.page.nextCursor === rawPage.nextCursor
+            && cached.page.counts === resolvedCounts
+            && cached.page.loading === rawPage.loading
+            && cached.page.loaded === rawPage.loaded
+            && cached.page.error === rawPage.error
+          ) {
+            pageCache.set(cacheId, {
+              state,
+              counts,
+              channels: currentChannels,
+              rowsById: prevRowsById ?? nextRowsById,
+              page: cached.page,
+            });
+            return cached.page;
+          }
           const result: ChannelCatalogClientPage = {
-            ...page,
-            counts: counts ?? page.counts,
-            rows: page.rows.map(liveRow),
+            ...rawPage,
+            counts: resolvedCounts,
+            rows: nextRows,
           };
-          pageCache.set(cacheId, result);
+          pageCache.set(cacheId, {
+            state,
+            counts,
+            channels: currentChannels,
+            rowsById: nextRowsById,
+            page: result,
+          });
           return result;
         },
         load: (query, options) => load(spaceId, query, options),
@@ -615,7 +747,6 @@ export function useChannelCatalogPaging(input: {
       forSpace: (spaceId: string | null) =>
         (spaceId ? catalogs.get(spaceId) : undefined) ?? INERT_SPACE_CATALOG,
       roots,
-      cacheRevision: cacheVersion,
     };
-  }, [cacheVersion, channels, client, load, loadedSpaceIds, queryKey, resolve, roots, userId]);
+  }, [client, load, loadedSpaceIds, queryKey, readers, resolve, roots, userId]);
 }

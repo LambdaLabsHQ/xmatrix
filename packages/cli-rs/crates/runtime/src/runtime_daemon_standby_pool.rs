@@ -32,8 +32,8 @@ const STANDBY_POOL_LIMIT: usize = 3;
 /// A slot nobody claimed for this long is stopped; the next launch of its
 /// shape starts a new one.
 const STANDBY_SLOT_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
-/// A slot is started this long after the launch that called for it, so it
-/// does not compete with that launch's own harness for the machine.
+/// Give a cold launch a head start before booting a second harness.
+/// A pool hit already has a running harness, so replenish it immediately.
 const STANDBY_REFILL_DELAY: Duration = Duration::from_secs(10);
 
 /// Environment a launch sets for its own Run alone: its identity, its
@@ -330,21 +330,37 @@ fn claim_standby_slot(
     })
 }
 
+fn standby_refill_delay(claimed: bool) -> Duration {
+    if claimed {
+        Duration::ZERO
+    } else {
+        STANDBY_REFILL_DELAY
+    }
+}
+
 /// After a launch of `shape`, keep a slot of that shape waiting for the next.
-fn refill_standby_slot_later(shape: StandbyShape) {
+fn refill_standby_slot_later(shape: StandbyShape, claimed: bool) {
     if !standby_pool_enabled() {
         return;
     }
+    let delay = standby_refill_delay(claimed);
+    let generation = STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
     tokio::spawn(async move {
-        tokio::time::sleep(STANDBY_REFILL_DELAY).await;
-        if let Err(err) = start_standby_slot(shape) {
-            eprintln!("{} standby slot not started: {err}", "⚠".yellow().bold());
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
+        tokio::task::spawn_blocking(move || {
+            if generation != STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if let Err(err) = start_standby_slot(shape, generation) {
+                eprintln!("{} standby slot not started: {err}", "⚠".yellow().bold());
+            }
+        });
     });
 }
 
-fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
-    let generation = STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+fn start_standby_slot(shape: StandbyShape, generation: u64) -> error::Result<()> {
     {
         let mut slots = STANDBY_SLOTS.lock_unpoisoned();
         prune_standby_slots(&mut slots);
@@ -438,6 +454,12 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
 #[cfg(test)]
 mod standby_pool_tests {
     use super::*;
+
+    #[test]
+    fn consumed_slot_refills_without_competing_with_a_cold_boot() {
+        assert_eq!(standby_refill_delay(true), Duration::ZERO);
+        assert_eq!(standby_refill_delay(false), STANDBY_REFILL_DELAY);
+    }
 
     fn acp_command(run_id: &str, channel: &str) -> std::process::Command {
         let mut command = std::process::Command::new("/bin/sh");

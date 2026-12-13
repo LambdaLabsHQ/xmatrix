@@ -5,7 +5,7 @@
  * drawing `channel:<id>` chips in messages. It is the reader's own channel
  * list: a channel missing from it renders as one they cannot open.
  */
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, use, type ReactNode } from "react";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { shareByKey } from "../../lib/same-value";
 import type { ChannelReferenceResolutionState } from "./channel-reference-resolver";
@@ -50,6 +50,7 @@ export function MessageReferenceCatalogProvider({ catalog, children }: {
   return <MessageReferenceCatalogContext.Provider value={catalog}>{children}</MessageReferenceCatalogContext.Provider>;
 }
 
-export function useMessageReferenceCatalog(): MessageReferenceCatalog | null {
-  return useContext(MessageReferenceCatalogContext);
+/** React's conditional use() subscribes only while a consumer needs a reference. */
+export function useMessageReferenceCatalog(active = true): MessageReferenceCatalog | null {
+  return active ? use(MessageReferenceCatalogContext) : null;
 }

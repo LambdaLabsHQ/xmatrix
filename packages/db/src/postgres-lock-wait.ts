@@ -18,7 +18,7 @@ const CONTENT_LOCK_QUERIES = [
   "content_ref_gc_cancel_v1", "storage_usage_meter_v1", "storage_usage_open_v1",
   "official_space_billing_mutex_v1", "official_space_apple_pending_v1",
   "official_space_seat_subscription_v1", "official_space_seat_count_v1",
-  "content_head_advance_v1", "content_outbox_v1", "content_idempotency_write_v1", "unclassified",
+  "content_head_advance_v1", "content_outbox_v1", "content_idempotency_write_v1", "content_commit_batch_v1", "unclassified",
 ];
 
 /** No extra round trip: retain only a fixed label on the two known content lock holders. */

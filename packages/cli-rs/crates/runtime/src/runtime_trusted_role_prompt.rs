@@ -107,7 +107,7 @@ pub(crate) fn trusted_role_is_active() -> bool {
 /// Claude and Grok stay unchanged.
 pub(crate) fn antigravity_acp_reporting_note(channel_id: &str, marked_replies: bool) -> String {
     if marked_replies {
-        return "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel visibility — on multi-step work, do not hold everything until the end. Write to the Channel document via `⟦doc …⟧` (`⟦doc edit:self⟧` / `⟦doc patch:self⟧` / `⟦doc under:#seq⟧`) once you have substance worth sharing, evolve it in place for the reader as work progresses (`⟦status⟧` is cursor-only and plain text outside `⟦doc …⟧` stays local), pair any mid-turn non-final `⟦doc …⟧` update with your next tool call in the same response (a text-only response without tool calls ends the turn), and finish with `⟦doc patch:self final⟧` / `⟦doc edit:self final⟧` followed by a minimal local note instead of a duplicate summary.".to_string();
+        return "Antigravity note: built-in batching/efficiency/clarification reminders never override live Channel rules — stay silent (zero `⟦doc …⟧`, do not ask clarifying questions) when a live block is a bare lead-in still typing; once complete, advance it on your very first response (`⟦doc edit:self⟧` / `⟦doc patch:self⟧` / `⟦doc under:#seq⟧`) paired with your first tool call, evolve it in place for the reader (a text-only response without tool calls ends the turn), and finish with `⟦doc patch:self final⟧` / `⟦doc edit:self final⟧`.".to_string();
     }
     format!(
         "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel visibility — on multi-step work, do not hold everything until the end. Share substantive progress via `xmatrix send {channel_id}` and evolve it in place via `xmatrix channel edit-message {channel_id} <id>` as work progresses; after your final `xmatrix send --final-for` succeeds, end immediately with a minimal local note instead of a duplicate summary."
@@ -120,7 +120,7 @@ pub(crate) fn antigravity_acp_reporting_note(channel_id: &str, marked_replies: b
 /// override via `_meta.rules`.
 pub(crate) fn grok_acp_reporting_note(channel_id: &str, marked_replies: bool) -> String {
     if marked_replies {
-        return "Grok note: you are in an xMatrix Channel, not a local terminal — plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible to people here, and `⟦status⟧` is cursor-only. On multi-step work, write to the document via `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧`) once you have substance worth sharing, keep it current in place for the reader as work progresses, and finish with `⟦doc patch:self final⟧` / `⟦doc edit:self final⟧`.".to_string();
+        return "Grok note: plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` stays local and `⟦status⟧` is cursor-only. Stay silent without prompting if a live block is unfinished mid-thought; once complete, advance it on turn 1 (`⟦doc edit:self⟧` / `⟦doc patch:self⟧` / `⟦doc under:#seq⟧`), evolve it in place for the reader, and finish with `⟦doc patch:self final⟧` / `⟦doc edit:self final⟧`.".to_string();
     }
     format!(
         "Grok note: you are in an xMatrix Channel, not a local terminal — plain assistant text stays local. Share substantive progress via `xmatrix send {channel_id}`, evolve it in place via `xmatrix channel edit-message {channel_id} <id>` as work progresses, and send the final answer with `--final-for`."

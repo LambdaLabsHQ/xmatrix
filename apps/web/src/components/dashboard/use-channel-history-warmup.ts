@@ -7,7 +7,7 @@ import {
   HISTORY_WARMUP_CHANNELS,
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
-  HISTORY_WARMUP_RETRY_MS,
+  type HistoryWarmupTarget,
   channelsToWarmHistory,
   newestSequence,
   warmedHistoryWindow,
@@ -76,8 +76,11 @@ export function useChannelHistoryWarmup(input: {
     controller: AbortController;
     /** Each Channel's last read: when, for which head, and on which socket connection. */
     attempts: Map<string, { at: number; head: number; socketConnection: object | null; read: boolean }>;
-    nextBatch: () => string[];
-    readFor: (channelId: string) => { head: number; socketConnection: object | null };
+    nextBatch: (maxTargets?: number) => {
+      targets: HistoryWarmupTarget[];
+      spaceId: string;
+      socketConnection: object | null;
+    } | null;
     trigger: () => void;
     timer?: ReturnType<typeof setTimeout>;
     lanes: number;
@@ -86,8 +89,8 @@ export function useChannelHistoryWarmup(input: {
   useEffect(() => {
     if (!token) return;
     const queue: NonNullable<typeof queueRef.current> = {
-      token, controller: new AbortController(), attempts: new Map(), nextBatch: () => [],
-      readFor: () => ({ head: 0, socketConnection: null }), trigger: () => {}, lanes: 0,
+      token, controller: new AbortController(), attempts: new Map(), nextBatch: () => null,
+      trigger: () => {}, lanes: 0,
     };
     queueRef.current = queue;
     return () => {
@@ -110,56 +113,29 @@ export function useChannelHistoryWarmup(input: {
       if (!attempt || attempt.head < head || attempt.socketConnection !== socketConnection) return undefined;
       return attempt.read ? Number.POSITIVE_INFINITY : attempt.at;
     };
-    const allKnownChannels = (): readonly ChannelSnapshot[] => {
-      if (extraChannelsRef.current.length === 0) return channels;
-      const seen = new Set(channels.map((channel) => channel.id));
-      const combined = [...channels];
-      for (const extra of extraChannelsRef.current) {
-        if (!seen.has(extra.id)) {
-          seen.add(extra.id);
-          combined.push(extra);
-        }
-      }
-      return combined;
-    };
     const activeWarmupBudget = () => resolveChannelWarmupBudget({
       maxChannels: HISTORY_WARMUP_CHANNELS,
       batchSize: HISTORY_WARMUP_BATCH_SIZE,
       limit: INITIAL_HISTORY_LIMIT,
     });
-    queue.nextBatch = () => {
-      if (!ready || !spaceId) return [];
+    // An in-flight lane may resume after a Space or socket change. Take the
+    // request scope and heads from the same selection as the IDs, once.
+    queue.nextBatch = (maxTargets) => {
+      if (!ready || !spaceId) return null;
       const budget = activeWarmupBudget();
-      if (budget.maxChannels <= 0 || budget.batchSize <= 0) return [];
-      const now = Date.now();
-      const base = channelsToWarmHistory({
-        channels,
+      if (budget.maxChannels <= 0 || budget.batchSize <= 0) return null;
+      const request = {
         spaceId,
         selectedChannelId: selectedChannelIdRef.current,
         hasCurrentHistory,
         lastAttemptAt,
-        now,
-        limit: budget.maxChannels,
-      });
-      if (base.length > 0) return base.slice(0, budget.batchSize);
-      if (extraChannelsRef.current.length === 0) return [];
-      const extraTargets: string[] = [];
-      for (const channel of extraChannelsRef.current) {
-        if (channel.spaceId !== spaceId) continue;
-        if (channel.id === selectedChannelIdRef.current) continue;
-        const head = channel.historyHeadSequence ?? channel.messageCount ?? 0;
-        if (head <= 0) continue;
-        if (hasCurrentHistory(channel.id, head)) continue;
-        const attemptedAt = lastAttemptAt(channel.id, head);
-        if (attemptedAt !== undefined && now - attemptedAt < HISTORY_WARMUP_RETRY_MS) continue;
-        extraTargets.push(channel.id);
-        if (extraTargets.length >= budget.batchSize) break;
-      }
-      return extraTargets;
-    };
-    queue.readFor = (id) => {
-      const listed = allKnownChannels().find((channel) => channel.id === id);
-      return { head: listed?.historyHeadSequence ?? listed?.messageCount ?? 0, socketConnection };
+        now: Date.now(),
+        batchSize: batchSupportedRef.current ? maxTargets ?? budget.batchSize : 1,
+      };
+      const base = channelsToWarmHistory({ ...request, channels, limit: budget.maxChannels });
+      const extra = extraChannelsRef.current;
+      const targets = base.length ? base : channelsToWarmHistory({ ...request, channels: extra, limit: extra.length });
+      return targets.length ? { targets, spaceId, socketConnection } : null;
     };
     const { signal } = queue.controller;
     const commitWarmedPage = (
@@ -200,26 +176,27 @@ export function useChannelHistoryWarmup(input: {
       try {
         while (!signal.aborted) {
           const batch = queue.nextBatch();
-          if (batch.length === 0) break;
+          if (!batch) break;
+          const now = Date.now();
+          const ids = batch.targets.map(({ id, head }) => {
+            queue.attempts.set(id, { at: now, head, socketConnection: batch.socketConnection, read: false });
+            return id;
+          });
           const budget = activeWarmupBudget();
           const rowLimit = Math.max(1, budget.limit || INITIAL_HISTORY_LIMIT);
-          if (batchSupportedRef.current && batch.length > 1 && spaceId) {
-            const now = Date.now();
-            for (const id of batch) {
-              queue.attempts.set(id, { at: now, ...queue.readFor(id), read: false });
-            }
+          if (ids.length > 1) {
             const markRead = beginHistoryTailRead();
             try {
               const pages = await fetchChannelHistoryTailsBatch({
                 token: queue.token,
-                spaceId,
-                channelIds: batch,
+                spaceId: batch.spaceId,
+                channelIds: ids,
                 limit: rowLimit,
                 signal,
               });
               if (pages === null) {
                 batchSupportedRef.current = false;
-                for (const id of batch) queue.attempts.delete(id);
+                for (const id of ids) queue.attempts.delete(id);
                 const extraLanes = warmupDispatchCount({
                   eligibleCount: HISTORY_WARMUP_CONCURRENCY,
                   inFlight: queue.lanes,
@@ -231,7 +208,7 @@ export function useChannelHistoryWarmup(input: {
                 }
                 continue;
               }
-              for (const id of batch) {
+              for (const id of ids) {
                 const page = pages.get(id);
                 if (page) {
                   commitWarmedPage(id, page, markRead);
@@ -245,8 +222,7 @@ export function useChannelHistoryWarmup(input: {
             }
             continue;
           }
-          const channelId = batch[0]!;
-          queue.attempts.set(channelId, { at: Date.now(), ...queue.readFor(channelId), read: false });
+          const channelId = ids[0]!;
           const markRead = beginHistoryTailRead();
           try {
             const page = await fetchChannelHistory(queue.token, channelId, {
@@ -263,7 +239,7 @@ export function useChannelHistoryWarmup(input: {
       }
     };
     const schedule = () => {
-      if (queue.timer !== undefined || queue.nextBatch().length === 0) return;
+      if (queue.timer !== undefined || !queue.nextBatch(1)) return;
       queue.timer = setTimeout(() => {
         queue.timer = undefined;
         if (signal.aborted) return;
@@ -276,7 +252,7 @@ export function useChannelHistoryWarmup(input: {
           maxConcurrency,
           maxChannels: budget.maxChannels,
         });
-        for (let i = 0; i < toStart && !signal.aborted && queue.nextBatch().length > 0; i += 1) {
+        for (let i = 0; i < toStart && !signal.aborted; i += 1) {
           void readLane();
         }
       }, HISTORY_WARMUP_DELAY_MS);

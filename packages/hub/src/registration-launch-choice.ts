@@ -511,6 +511,38 @@ export function rankAutomaticTextTaskCandidates<T extends RegistrationLaunchCand
   return [...rank(verified), ...rank(unverified), ...rank(degraded)];
 }
 
+/** Reuse the launch ranking at both levels. Compare the bounded measured
+ * choices on one registration first, then one candidate per registration.
+ * A one-second median gives 1/2 fit. No history confers no speed advantage. */
+function firstResponder(eligible: RegistrationLaunchCandidate[],
+  optionsFor: (candidate: RegistrationLaunchCandidate) => ModelPair[], now: number) {
+  type Responder = RegistrationLaunchCandidate & { pair: ModelPair; replyMs?: number };
+  const fastest = (options: Responder[]) => jointRanking(options,
+    item => item.replyMs ? 1000 / (1000 + item.replyMs) : 0, now,
+    { modelOf: item => catalogRow(item, item.pair) })[0]!.candidate;
+  const responders = eligible.map(candidate => {
+    const allowed = optionsFor(candidate);
+    // Observations are hints only. Reconcile them with today's allowed
+    // model IDs (including owner aliases) and supported efforts.
+    const measured = (candidate.firstReplyLatencies ?? []).flatMap(sample => {
+      const pair = allowed.find(option => {
+        const id = candidate.modelAliases?.[option.model] ?? option.model;
+        if (id !== sample.model && (id || !candidate.supportsNativeModel ||
+            defaultCatalogRow(candidate)?.model !== sample.model)) return false;
+        if ((option.effort ?? "") === sample.effort) return true;
+        return option.native && candidate.supportsDefaultModelEffort &&
+          catalogRow(candidate, option)?.efforts.some(item => item.value === sample.effort);
+      });
+      return pair ? [{ ...candidate, pair: { ...pair, effort: sample.effort || undefined },
+        replyMs: sample.ms }] : [];
+    });
+    // Keep the runtime default (or first permitted pair) on a cold
+    // registration. Never presume an unobserved model is faster.
+    return measured.length ? fastest(measured) : { ...candidate, pair: allowed[0]! };
+  });
+  return fastest(responders);
+}
+
 /** A choice question's answer; the evaluator has already checked each against its question. */
 function choiceAnswer(answer: RoutingAnswer | undefined): RoutingChoice {
   if (!answer || !("choice" in answer)) throw new Error("Missing routing choice");
@@ -524,7 +556,7 @@ export const START_INTENT_DECLINED = "start_intent_declined";
  * runs the work is a whole registered key offering all of them. */
 export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContext?: (sourceSequence: number) => Promise<Record<string, unknown>>): RegistrationLaunchChooser {
   return async ({ message, sourceSequence, tags, candidates, blocked: blockedRegistrations, managedWorkspace, managedOnly, summon,
-    automaticHarness, askToStart, onHarness, eligibilityOnly }) => {
+    automaticHarness, askToStart, preferFastReply, onHarness, eligibilityOnly }) => {
     // A summon that names its harness reaches a billing-refused account (#1630).
     // Whether a model is used up is `routingQuotaVerdict`: a named summon
     // ignores billing holds, and provider windows still count.
@@ -680,6 +712,23 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       (managedOnly || selfCheckout) && managedWorkspace ? [managed] : repositories.length ? repositories
         : [...places, ...(managedWorkspace && !tags.pwd && !tags.repo ? [managed] : [])];
     if (!workspaceOptions.length) throw new Error("No registered workspace matches the explicit constraints");
+    // Only the automatic preview of an explicit extension question, with
+    // no location decision or user tags. The normal claim and subsequent
+    // declarative launch still revalidate the selected registration.
+    if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
+        workspaceOptions.length === 1 && !workspaceOptions[0]!.reference) {
+      const best = firstResponder(eligible, candidate =>
+        [...(runsDefault(candidate) ? [runtimeDefaultPair(tags)] : []), ...pairs(candidate)], now);
+      const { pair } = best;
+      // Name the known default in the declaration when the runtime supports
+      // it, so the dispatch cannot reopen a choice among native alternatives.
+      const preferred = pair.native && best.supportsNativeModel ? catalogRow(best, pair)?.model : undefined;
+      await onHarness?.(best.key.harness);
+      return { key: best.key, model: pair.native ? "" : pair.model,
+        ...(pair.native ? { useRuntimeDefaultModel: true } : {}),
+        ...(preferred ? { preferredModel: preferred } : {}),
+        ...(pair.effort ? { effort: pair.effort } : {}) };
+    }
     // Jev reads each harness's fit on its own question, so no harness is
     // first in a list; load, quota and machines never reach it. With one
     // harness there is nothing to compare.

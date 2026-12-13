@@ -19,6 +19,9 @@ type WarmupChannel = {
   messageCount?: number;
 };
 
+/** The exact head that made this Channel eligible for this read. */
+export type HistoryWarmupTarget = { id: string; head: number };
+
 /**
  * The Channels whose latest page is worth reading ahead, in catalog order:
  * among the Space's first `limit` Channels, those that have messages, are not
@@ -41,22 +44,27 @@ export function channelsToWarmHistory(input: {
   /** When this Channel was last read ahead for this head (a newer head is a new read). */
   lastAttemptAt: (channelId: string, headSequence: number) => number | undefined;
   now: number;
+  /** Bound how many of this Space's entries are considered, including cache hits. */
   limit?: number;
-}): string[] {
+  /** Stop as soon as this request is full, leaving later histories untouched. */
+  batchSize?: number;
+}): HistoryWarmupTarget[] {
   const limit = input.limit ?? HISTORY_WARMUP_CHANNELS;
+  const batchSize = input.batchSize ?? limit;
   return input.channels
     .filter((channel) => channel.spaceId === input.spaceId)
     .slice(0, limit)
-    .filter((channel) => {
-      if (channel.id === input.selectedChannelId) return false;
+    .reduce<HistoryWarmupTarget[]>((targets, channel) => {
+      const { id } = channel;
+      if (targets.length >= batchSize || id === input.selectedChannelId) return targets;
       const head = channel.historyHeadSequence ?? channel.messageCount ?? 0;
-      if (head <= 0) return false;
-      if (input.hasCurrentHistory(channel.id, head)) return false;
-      const attemptedAt = input.lastAttemptAt(channel.id, head);
-      if (attemptedAt !== undefined && input.now - attemptedAt < HISTORY_WARMUP_RETRY_MS) return false;
-      return true;
-    })
-    .map((channel) => channel.id);
+      if (head <= 0) return targets;
+      const attemptedAt = input.lastAttemptAt(id, head);
+      if (attemptedAt !== undefined && input.now - attemptedAt < HISTORY_WARMUP_RETRY_MS) return targets;
+      // A matching attempt already settles this head and connection. Only
+      // inspect cached messages for a candidate we're still considering.
+      return input.hasCurrentHistory(id, head) ? targets : [...targets, { id, head }];
+    }, []);
 }
 
 type WarmupMessage = {

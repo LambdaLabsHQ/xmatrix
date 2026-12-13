@@ -290,11 +290,17 @@ test("a mention-less settled block in a zero-Agent Channel asks whether to auto-
   await dispatchProductMessageLaunches({ ...base, messageId: "image-only", body: "![shot.png](attachment:1)" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, body: "@auto fix the flaky login test" }, dispatch);
   await dispatchProductMessageLaunches(base, { ...dispatch, registration: async () => ({ selectionCount: 1, prepared: [] }) });
-  assert.deepEqual(asked, ["message", "follow-up"]);
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-note", sequence: 6 }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "later-quote", sequence: 6, body: "> Why?" }, dispatch);
+  const question = { ...base, messageId: "later-question", sequence: 6, body: "> 原文\n\n为什么？" };
+  await dispatchProductMessageLaunches({ ...question, skipFirstMessageAutoStart: true }, dispatch);
+  await dispatchProductMessageLaunches({ ...question, workTarget: { mode: "resting", targetInstanceId: "i1" } }, dispatch);
+  await dispatchProductMessageLaunches(question, dispatch);
+  assert.deepEqual(asked, ["message", "follow-up", "later-question"]);
   // People and Agents are read alike on sequence 1; an Agent's later messages stay unread.
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-first", senderKind: "agent" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-later", senderKind: "agent", sequence: 2 }, dispatch);
-  assert.deepEqual(asked, ["message", "follow-up", "agent-first"]);
+  assert.deepEqual(asked, ["message", "follow-up", "later-question", "agent-first"]);
   // A failed start is logged, never a Channel notice about a summon nobody wrote.
   const notices = [];
   assert.equal(await dispatchProductMessageLaunches(base, { ...dispatch, newConversation: async () => {
@@ -493,4 +499,66 @@ test("the same refusal for two Agents keeps two separate resend bindings", async
   assert.deepEqual(notices.map(n => n.metadata.sourceMention), ["@one", "@two"]);
   assert.equal(notices[0].receiptTarget, undefined);
   assert.equal(notices[1].receiptTarget, "@two");
+});
+
+test("dispatchProductMessageLaunches skips empty registration dispatch when !directMention and hasInvocationSelections === false", async () => {
+  let regCalls = 0;
+  let newConvCalls = 0;
+  const skipped = await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-plain", sequence: 1,
+    body: "How fast is this?", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: false,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 0, prepared: [] }; },
+    newConversation: async () => { newConvCalls += 1; },
+  });
+  assert.equal(skipped, false);
+  assert.equal(regCalls, 0);
+  assert.equal(newConvCalls, 1);
+
+  await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-mention", sequence: 1,
+    body: "@claude check this", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: false,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l-1" }] }; },
+  });
+  assert.equal(regCalls, 1);
+
+  await dispatchProductMessageLaunches({
+    env: {}, channelId: "channel", messageId: "m-picker", sequence: 2,
+    body: "Ask selected agent", actorUserId: "human", senderKind: "user", senderId: "human",
+    hasInvocationSelections: true,
+  }, {
+    registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l-2" }] }; },
+  });
+  assert.equal(regCalls, 2);
+});
+
+test("summonFirstMessageHarness forwards scheduleBackground to append and postCommit while keeping summoned after postCommit", async () => {
+  const order = [];
+  const bg = () => {};
+  let appendOpts;
+  let postCommitArg;
+  await summonFirstMessageHarness({
+    env: {}, channelId: "channel", messageId: "first-msg",
+    actorUserId: "author", harness: "claude", scheduleBackground: bg,
+  }, {
+    append: async (_env, _channelId, _cmd, opts) => {
+      order.push("append");
+      appendOpts = opts;
+      return new Response("{}", { status: 200 });
+    },
+    postCommit: async (value) => {
+      order.push("postCommit");
+      postCommitArg = value;
+      return { refusals: [] };
+    },
+    summoned: async () => {
+      order.push("summoned");
+    },
+  });
+  assert.deepEqual(order, ["append", "postCommit", "summoned"]);
+  assert.equal(appendOpts?.scheduleBackground, bg);
+  assert.equal(postCommitArg?.scheduleBackground, bg);
 });

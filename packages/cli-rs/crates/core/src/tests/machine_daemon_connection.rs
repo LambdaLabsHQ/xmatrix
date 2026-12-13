@@ -755,6 +755,7 @@ fn harness_action_reverse_delivery_is_not_silently_dropped() {
         HarnessAction::Check,
         HarnessAction::QuotaAccessOn,
         HarnessAction::QuotaAccessOff,
+        HarnessAction::QuotaReset,
     ] {
         assert_eq!(HarnessAction::parse(action.as_str()), Some(action));
     }

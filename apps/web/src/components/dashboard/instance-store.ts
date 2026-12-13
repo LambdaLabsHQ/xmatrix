@@ -250,13 +250,19 @@ export type InstanceStore = ReturnType<typeof createInstanceStore>;
  * Writes take any Channel; one that still carries legacy Instances keeps them
  * until its Instance records arrive. */
 export type RealtimeChannels = Omit<RealtimeCollection<LiveChannel>,
-  "getCatalogSnapshot" | "getCatalog" | "set" | "receive" | "commit"> & {
+  "getCatalogSnapshot" | "getCatalog" | "set" | "receive" | "commit" | "patchOne"> & {
   instances: InstanceStore;
   receiveQuota(registration: AgentRegistrationKey, usage: LlmUsage): void;
   getCatalogSnapshot: () => ChannelSnapshot[];
   getCatalog: (id: string) => ChannelSnapshot | undefined;
   set(update: readonly ChannelSnapshot[] | ((current: LiveChannel[]) => readonly ChannelSnapshot[]),
     kind?: "catalog" | "live"): void;
+  patchOne(
+    id: string,
+    update: (current: LiveChannel) => ChannelSnapshot,
+    reposition?: (items: readonly ChannelSnapshot[], index: number, item: ChannelSnapshot) => ChannelSnapshot[],
+    kind?: "catalog" | "live",
+  ): boolean;
   receive(incoming: readonly ChannelSnapshot[], captureSnapshot?: (items: LiveChannel[], previous: LiveChannel[]) => void): void;
   commit(commit: RealtimeCollectionCommit<ChannelSnapshot>, kind?: "catalog" | "live"): void;
 };
@@ -367,6 +373,16 @@ export function createRealtimeChannels(initial: ChannelSnapshot[] = []) {
         for (const id of removed) views.delete(id);
         metadata.set(ingest(next), kind);
       }
+    },
+    patchOne(id, update, reposition, kind = "catalog") {
+      const currentMeta = metadata.get(id);
+      if (!currentMeta) return false;
+      const beforeView = view(currentMeta)!;
+      const afterCandidate = update(beforeView);
+      if (afterCandidate === beforeView) return false;
+      const [ingested] = ingest([afterCandidate], true);
+      if (!ingested) return false;
+      return metadata.patchOne(id, () => ingested, reposition, kind);
     },
     receive(incoming, capture) {
       const before = getSnapshot();

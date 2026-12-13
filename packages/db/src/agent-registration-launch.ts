@@ -189,6 +189,9 @@ export interface RegistrationLaunchCandidate {
    * STARTUP_LATENCY_MIN_SAMPLES. Routing compares it only with other machines
    * running the same harness. */
   startupLatencyMs?: number;
+  /** Same-Space medians from durable command to first committed reply.
+   * Empty names identify runtime defaults, never an arbitrary catalog row. */
+  firstReplyLatencies?: Array<{ model: string; effort: string; ms: number }>;
   /** Daemon inventory reports this harness is not installed on the machine. */
   uninstalled?: boolean;
   /** Daemon inventory or a recent unrecovered runtime refusal shows this harness signed out. */
@@ -227,6 +230,8 @@ export type RegistrationModelFacts = Pick<RegistrationLaunchCandidate, "models" 
 export const STARTUP_LATENCY_WINDOW_DAYS = 30;
 export const STARTUP_LATENCY_SAMPLES = 200;
 export const STARTUP_LATENCY_MIN_SAMPLES = 10;
+const FIRST_REPLY_WINDOW = 40;
+const FIRST_REPLY_MIN_SAMPLES = 3;
 
 /** A daemon that disconnected this recently, while no daemon of its Machine is
  * online, is taken to be restarting — a self-update, a dropped connection — and
@@ -281,6 +286,8 @@ export type RegistrationLaunchChooser = (input: {
   /** A message that summons nobody: Jev first reads whether its author wants
    * an Agent to start now. */
   askToStart?: true;
+  /** A settled Human question on a Chrome selection, determined by the Hub. */
+  preferFastReply?: true;
   /** Told the harness as soon as Jev has read it, before the rest is chosen. */
   onHarness?: (harness: string) => Promise<void>;
   /** Only the deterministic eligibility checks run: a refusal throws as for a
@@ -441,21 +448,28 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       && input.body.trim() === summonText.trim();
     const requestDigest = await digestCanonicalCloneCborV1({ ...identity, body: bodyHash,
       ...(Object.keys(runMetadata).length ? { runMetadata } : {}) });
-    // A `machine:` condition is checked against the Machine's name inside the
-    // Space transactions below; read it now, outside them. Programmatic
-    // launches (handoffs, Norn routines) pass `launchConditions.machine`
-    // without spelling `machine:` in `body`, and `parseLaunchConditions`
-    // normalizes bare or uppercase UUIDs to `machine:<lowercase-uuid>`.
-    const programmaticMachine = input.sourceMessageId === undefined && input.launchConditions
-      ? parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length).tags.machine
-      : undefined;
-    if (/\bmachine:/u.test(input.body) ||
-        (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
-      await this.machineName(key.ownerUserId, key.machineId);
-    }
-    const intent = await this.database.transaction({ requestId: input.commandId, operation: "registration.launch.stage",
-      placement: this.placement }, async tx => {
-      const source = await this.source(tx, input);
+    const dbSession = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    const dirSession = this.directory === this.database
+      ? dbSession
+      : typeof this.directory.openSession === "function" ? this.directory.openSession() : undefined;
+    const db = dbSession ?? this.database;
+    const dir = dirSession ?? this.directory;
+    try {
+      // A `machine:` condition is checked against the Machine's name inside the
+      // Space transactions below; read it now, outside them. Programmatic
+      // launches (handoffs, Norn routines) pass `launchConditions.machine`
+      // without spelling `machine:` in `body`, and `parseLaunchConditions`
+      // normalizes bare or uppercase UUIDs to `machine:<lowercase-uuid>`.
+      const programmaticMachine = input.sourceMessageId === undefined && input.launchConditions
+        ? parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length).tags.machine
+        : undefined;
+      if (/\bmachine:/u.test(input.body) ||
+          (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
+        await this.machineName(key.ownerUserId, key.machineId, dir);
+      }
+      const intent = await db.transaction({ requestId: input.commandId, operation: "registration.launch.stage",
+        placement: this.placement }, async tx => {
+        const source = await this.source(tx, input, dir);
       await tx.query({ name: "registration_launch_command_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended(jsonb_build_array('registration-launch',$1::text,$2::text)::text,0))`,
       values: [input.actorUserId,input.commandId], maxRows: 1 });
@@ -533,39 +547,37 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         throw error;
       }
     });
-    if (intent.state === "committed") return this.result(intent, true);
-    // This call is outside the Space transaction, including when the directory
-    // and Space happen to share a serialized request session.
-    const capacity = new PostgresRegistrationExecutionRepository(this.directory);
-    let allocation: Awaited<ReturnType<PostgresRegistrationExecutionRepository["reserve"]>> | undefined;
-    try {
-      allocation = await capacity.reserve({ requestId: input.commandId, key, runId: String(intent.run_id),
-        sourceCommandId: input.commandId, actorUserId: input.actorUserId, authorizationDigest: String(intent.authorization_digest), requirements });
-      const launch = await this.launchSettings(input, allocation.environmentVersion);
-      // An `ask` launch needs a daemon that shows permission requests instead of answering them.
-      const workspace = await this.workspace(input, launch?.access === "ask");
-      // Workspace values are checked against the selected registered reference,
-      // never resolved from a caller-supplied path or repository name.
-      const source = await this.database.transaction({ requestId: input.commandId, operation: "registration.launch.workspace-constraints",
-        placement: this.placement }, tx => this.source(tx, input));
-      const tags = source ? selectionLaunchConditions(input.body, source.selections[input.selectionIndex]!).tags : {} as AutoLaunchTags;
-      if (tags.pwd && tags.pwd !== workspace.canonical_cwd) {
-        throw new RegistrationAccessError("registration_workspace_constraint_mismatch", 403);
+      if (intent.state === "committed") return this.result(intent, true);
+      // This call is outside the Space transaction, including when the directory
+      // and Space happen to share a serialized request session.
+      const capacity = new PostgresRegistrationExecutionRepository(dir);
+      let allocation: Awaited<ReturnType<PostgresRegistrationExecutionRepository["reserve"]>> | undefined;
+      try {
+        allocation = await capacity.reserve({ requestId: input.commandId, key, runId: String(intent.run_id),
+          sourceCommandId: input.commandId, actorUserId: input.actorUserId, authorizationDigest: String(intent.authorization_digest), requirements });
+        const launch = await this.launchSettings(input, allocation.environmentVersion, dir);
+        // An `ask` launch needs a daemon that shows permission requests instead of answering them.
+        const workspace = await this.workspace(input, launch?.access === "ask", dir);
+        return await this.commit(db, dir, input, intent, allocation, workspace, launch);
+      } catch (error) {
+        // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
+        // Only a definite domain rejection can abort, and only while no Run exists.
+        if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
+          const aborted = await db.transaction({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
+            tx => tx.query({ name: "registration_launch_abort_v1", text: `UPDATE data.registration_launch_intents p
+              SET state='aborted',allocation_id=$3,updated_at=clock_timestamp() WHERE actor_user_id=$1 AND command_id=$2
+                AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id) RETURNING run_id`,
+            values: [input.actorUserId,input.commandId,allocation?.allocationId ?? null], maxRows: 1 }));
+          if (aborted.length) await capacity.abortPreparation({ requestId: input.commandId, key, runId: String(intent.run_id),
+            sourceCommandId: input.commandId, actorUserId: input.actorUserId });
+        }
+        throw error;
       }
-      return await this.commit(input, intent, allocation, workspace, launch);
-    } catch (error) {
-      // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
-      // Only a definite domain rejection can abort, and only while no Run exists.
-      if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
-        const aborted = await this.database.transaction({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
-          tx => tx.query({ name: "registration_launch_abort_v1", text: `UPDATE data.registration_launch_intents p
-            SET state='aborted',allocation_id=$3,updated_at=clock_timestamp() WHERE actor_user_id=$1 AND command_id=$2
-              AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id) RETURNING run_id`,
-          values: [input.actorUserId,input.commandId,allocation?.allocationId ?? null], maxRows: 1 }));
-        if (aborted.length) await capacity.abortPreparation({ requestId: input.commandId, key, runId: String(intent.run_id),
-          sourceCommandId: input.commandId, actorUserId: input.actorUserId });
-      }
-      throw error;
+    } finally {
+      await Promise.allSettled([
+        dbSession?.close(),
+        dirSession && dirSession !== dbSession ? dirSession.close() : undefined,
+      ]);
     }
   }
 
@@ -602,9 +614,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** A machine tag may name the Machine instead of spelling its id; never its hostname. */
-  private async machineKnownAs(ownerUserId: string, machineId: string, tag: string): Promise<boolean> {
+  private async machineKnownAs(ownerUserId: string, machineId: string, tag: string, directory: AuthorityDatabase = this.directory): Promise<boolean> {
     if (tag === machineId) return true;
-    return machineTagSelects(tag, machineId, await this.machineName(ownerUserId, machineId));
+    return machineTagSelects(tag, machineId, await this.machineName(ownerUserId, machineId, directory));
   }
 
   /** The Machine's name, read once per launch. `prepare` reads it before its
@@ -612,11 +624,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * waiting for a directory connection, and a saturated pool timed out the
    * launch (XMATRIX-HUB-CY). */
   private readonly machineNames = new Map<string, Promise<string>>();
-  private machineName(ownerUserId: string, machineId: string): Promise<string> {
+  private machineName(ownerUserId: string, machineId: string, directory: AuthorityDatabase = this.directory): Promise<string> {
     const key = `${ownerUserId}\n${machineId}`;
     let name = this.machineNames.get(key);
     if (!name) {
-      name = this.directory.transaction({ requestId: `registration-machine-name:${machineId}`,
+      name = directory.transaction({ requestId: `registration-machine-name:${machineId}`,
         operation: "registration.launch.machine-name", statement: "single_read" }, tx => tx.query({ name: "registration_launch_machine_name_v3",
         text: `SELECT name FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2`,
         values: [ownerUserId, machineId], maxRows: 1 })).then(rows => String(rows[0]?.name ?? ""));
@@ -628,10 +640,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** Undefined when no message carries the invocation. */
-  private async source(tx: DatabaseTransaction, input: LaunchRequest) {
+  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase = this.directory) {
     if (input.sourceMessageId === undefined) {
       if (input.launchConditions) await this.validateConditions(tx, input,
-        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length));
+        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory);
       return undefined;
     }
     const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: input.key.spaceId, channelId: input.channelId,
@@ -668,7 +680,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
     }
     const options = selectionLaunchConditions(input.body, selection);
-    await this.validateConditions(tx, input, options);
+    await this.validateConditions(tx, input, options, directory);
     return source;
   }
 
@@ -706,9 +718,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     return catalog?.some(option => option.model === input.preferredModel && routingModelOptionNamed(option, written)) === true;
   }
 
-  private async validateConditions(tx: DatabaseTransaction, input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string }) {
+  private async validateConditions(tx: DatabaseTransaction, input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string },
+    directory: AuthorityDatabase = this.directory) {
     const tags = options.tags;
-    const machineOk = !tags.machine || await this.machineKnownAs(input.key.ownerUserId, input.key.machineId, tags.machine);
+    const machineOk = !tags.machine || await this.machineKnownAs(input.key.ownerUserId, input.key.machineId, tags.machine, directory);
     // A written model rides on the runtime default only as the catalog model it named.
     const writtenModelPreferred = tags.model !== undefined && input.preferredModel !== undefined &&
       await this.preferredModelNamed(tx, input, tags.model);
@@ -725,8 +738,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
   /** The environment revision admitted by the reservation is the one whose
    * launch settings start the Run; a later edit waits for the next launch. */
-  private async launchSettings(input: LaunchRequest, environmentVersion: number) {
-    return this.directory.transaction({ requestId: input.commandId, operation: "registration.launch.settings",
+  private async launchSettings(input: LaunchRequest, environmentVersion: number,
+    directory: AuthorityDatabase = this.directory) {
+    return directory.transaction({ requestId: input.commandId, operation: "registration.launch.settings",
       statement: "single_read" }, async tx => {
       const rows = await tx.query({ name: "registration_launch_settings_v1", text: `SELECT declaration_json,version
         FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
@@ -746,11 +760,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   // still requires a local installation record, so it cannot be routed here.
   // A daemon in the reconnect grace routes too, and the route says until when
   // the launch waits for it (`reconnect_wait_until`).
-  private async workspace(input: LaunchRequest, ask: boolean) {
+  private async workspace(input: LaunchRequest, ask: boolean,
+    directory: AuthorityDatabase = this.directory) {
     const required = input.requiredHostCapabilities ?? [];
     // An effort on the runtime default model needs a daemon that carries it there.
     const defaultModelEffort = input.useRuntimeDefaultModel === true && Boolean(input.requirements.effort);
-    return this.directory.transaction({ requestId: input.commandId, operation: "registration.launch.workspace" }, async tx => {
+    return directory.transaction({ requestId: input.commandId, operation: "registration.launch.workspace" }, async tx => {
       const reference = input.workspaceReference;
       // A route that exists but cannot show the required host abilities is a
       // capability refusal, not a missing daemon.
@@ -809,11 +824,17 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     });
   }
 
-  private async commit(input: LaunchRequest, staged: QueryResultRow,
+  private async commit(database: AuthorityDatabase, directory: AuthorityDatabase, input: LaunchRequest, staged: QueryResultRow,
     allocation: { allocationId: string; environmentVersion: number; runtimeModel?: string }, workspace: QueryResultRow,
     launch: AgentRegistrationLaunch | undefined) {
-    return this.database.transaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
-      const source = await this.source(tx, input);
+    return database.transaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
+      const source = await this.source(tx, input, directory);
+      // Workspace values are checked against the selected registered reference,
+      // never resolved from a caller-supplied path or repository name.
+      const tags = source ? selectionLaunchConditions(input.body, source.selections[input.selectionIndex]!).tags : {} as AutoLaunchTags;
+      if (tags.pwd && tags.pwd !== workspace.canonical_cwd) {
+        throw new RegistrationAccessError("registration_workspace_constraint_mismatch", 403);
+      }
       const rows = await tx.query({ name: "registration_launch_commit_lock_v1", text: `SELECT * FROM data.registration_launch_intents
         WHERE actor_user_id=$1 AND command_id=$2 FOR UPDATE`, values: [input.actorUserId,input.commandId], maxRows: 1 });
       const row = rows[0];
@@ -982,7 +1003,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }, choose?: RegistrationLaunchChooser) {
     const actorUserId = text(input.actorUserId), channelId = text(input.channelId),
       sourceMessageId = text(input.sourceMessageId), commandId = text(input.commandId, 200);
-    const { source, writesPage } = await this.database.transaction({ requestId: commandId,
+    const { source, writesPage, hasPriorIntents } = await this.database.transaction({ requestId: commandId,
       operation: "registration.launch.read-source", placement: this.placement }, async tx => {
       const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
         channelId, messageId: sourceMessageId, actorUserId, body: input.body });
@@ -994,7 +1015,17 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
             AND anchor_json IS NOT NULL AND resolved_at IS NULL
           LIMIT 1`,
         values: [this.placement.spaceId, channelId], maxRows: 1 })).length > 0 : false;
-      return { source, writesPage };
+      const commandIds = source?.selections.length
+        ? [...new Set(source.selections.flatMap((_, selectionIndex) => [`${commandId}:${selectionIndex}`, text(`${commandId}:${selectionIndex}`, 200)]))]
+        : [];
+      const hasPriorIntents = commandIds.length ? (await tx.query({ name: "registration_launch_prior_intents_v1",
+        text: `SELECT 1 FROM (
+          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
+          UNION ALL
+          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)
+        ) prior LIMIT 1`,
+        values: [actorUserId, channelId, sourceMessageId, commandIds], maxRows: 1 })).length > 0 : false;
+      return { source, writesPage, hasPriorIntents };
     });
     if (!source?.selections.length) {
       return { selectionCount: 0, prepared: [], reused: [], rejected: [] };
@@ -1072,7 +1103,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (input.onlySelectionIndex !== undefined && input.onlySelectionIndex !== selectionIndex) continue;
       if (input.forceMention !== undefined && summonText(selection) !== input.forceMention) continue;
       try {
-        const recovered = await this.recoverFromMessage({ ...input, commandId: `${commandId}:${selectionIndex}`, selectionIndex });
+        const recovered = hasPriorIntents
+          ? await this.recoverFromMessage({ ...input, commandId: `${commandId}:${selectionIndex}`, selectionIndex })
+          : undefined;
         if (recovered) { prepared.push(recovered); continue; }
         const options = selectionLaunchConditions(input.body, selection);
         if (options.error) throw new RegistrationAccessError("invalid_registration_launch", 400);
@@ -1559,7 +1592,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * authorized candidate set and Jev chooser without allocating a Run or
    * writing durable decision evidence. */
   async previewLaunch(input: {
-    actorUserId: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean; sourceSequence?: number;
+    actorUserId: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean; sourceSequence?: number; preferFastReply?: true;
   }, choose: RegistrationLaunchChooser): Promise<SpaceLaunchPreviewSelection> {
     const tags = input.tags ?? {};
     const repositoryCatalog = repositoryCatalogRead(() =>
@@ -1568,6 +1601,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ...(tags.harness ? { harness: canonicalRegistrationHarness(tags.harness) } : {}),
       managedWorkspace: true,
       checkoutAtRun: !tags.repo && !tags.pwd,
+      ...(input.preferFastReply ? { preferFastReply: true } : {}),
     }, repositoryCatalog);
     const candidates = listed.offered;
     if (!candidates.length) {
@@ -1585,6 +1619,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       managedWorkspace: true,
       automaticHarness: !tags.harness,
       ...(input.askToStart ? { askToStart: true as const } : {}),
+      ...(input.preferFastReply ? { preferFastReply: true } : {}),
     });
     const matched = candidates.find(candidate => sameAgentRegistration(candidate.key, selected.key));
     const machine = boundMachine(selected.key.machineId, matched?.machineName);
@@ -1644,7 +1679,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * managed directory and the chooser offers no repository. The GitHub list is
    * then read only when some environment still needs one chosen at launch. */
   private async candidatesFor(target: { harness?: string; harnesses?: readonly string[]; ownerUserId?: string;
-    machineId?: string; managedWorkspace?: boolean; checkoutAtRun?: boolean; textTask?: boolean;
+    machineId?: string; managedWorkspace?: boolean; checkoutAtRun?: boolean; textTask?: boolean; preferFastReply?: true;
     requiredHostCapabilities?: readonly string[] }, catalog?: RepositoryCatalogRead): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[];
       /** Nothing was offered, and every registration that was seen was offline. */
@@ -1676,7 +1711,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private async candidatesFromRows(target: { harness?: string; machineId?: string; managedWorkspace?: boolean;
-    textTask?: boolean; requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
+    textTask?: boolean; preferFastReply?: true; requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
     repositoryCatalog: RegistrationRepositoryCatalog | undefined): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[]; offlineOnly: boolean;
       /** An environment no daemon route served: with the repository list it might have been offered. */
@@ -1717,7 +1752,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const workspaceRequests = [...machineRefs.values()]
       .filter(entry => entry.refs.size > 0)
       .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
-    const [observed, latencies, allWorkspaces, allDaemons, allFacts] = await Promise.all([
+    const [observed, latencies, allWorkspaces, allDaemons, allFacts, replies] = await Promise.all([
       modelReads.query({
         name: "registration_launch_model_catalog_v10", text: `WITH requested AS MATERIALIZED (
             SELECT owner,machine,harness
@@ -1872,7 +1907,37 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
             ON e.owner_user_id=req.owner AND e.machine_id=req.machine AND e.harness=req.harness
           ${currentRegistrationQuotaJoin("q")}`,
         values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
+      // Bound the indexed lookup before filtering by Space, so sparse or
+      // silent histories cannot cause an unbounded scan on the first ask.
+      target.preferFastReply ? modelReads.query({
+        name: "registration_launch_first_reply_latency_v1",
+        text: `SELECT req.owner,req.machine,req.harness,r.model,r.effort,r.p50_ms
+          FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
+          JOIN LATERAL (SELECT recent.model,recent.effort,
+              percentile_disc(0.5) WITHIN GROUP (ORDER BY recent.ms) AS p50_ms
+            FROM (SELECT launch.space_id,launch.launch_kind,
+                COALESCE(launch.spawn_payload_json->'context'->>'preferredModel',
+                  launch.spawn_payload_json->'context'->>'requestedModel','') AS model,
+                COALESCE(launch.spawn_payload_json->'context'->>'requestedEffort','') AS effort,
+                extract(epoch FROM launch.first_reply_at-launch.command_durable_at)*1000 AS ms
+              FROM data.agent_launches launch
+              WHERE launch.owner_user_id=req.owner AND launch.machine_id=req.machine
+                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=req.harness
+                AND launch.connected_at IS NOT NULL
+                AND launch.created_at>=statement_timestamp()-interval '${STARTUP_LATENCY_WINDOW_DAYS} days'
+              ORDER BY launch.created_at DESC LIMIT ${FIRST_REPLY_WINDOW}) recent
+            WHERE recent.space_id=$2 AND recent.launch_kind='registration' AND recent.ms>0
+            GROUP BY recent.model,recent.effort HAVING count(*)>=${FIRST_REPLY_MIN_SAMPLES}) r ON TRUE`,
+        values: [JSON.stringify(candidateTuples), this.placement.spaceId],
+        maxRows: Math.max(1, candidateTuples.length * Math.floor(FIRST_REPLY_WINDOW / FIRST_REPLY_MIN_SAMPLES)) }) : [],
     ]);
+    const replyLatencies = new Map<string, NonNullable<RegistrationLaunchCandidate["firstReplyLatencies"]>>();
+    for (const row of replies) {
+      const key = `${row.owner}\0${row.machine}\0${row.harness}`;
+      const list = replyLatencies.get(key) ?? [];
+      list.push({ model: String(row.model), effort: String(row.effort), ms: Number(row.p50_ms) });
+      replyLatencies.set(key, list);
+    }
     const startupLatency = new Map(latencies.map(row =>
       [`${row.owner}\0${row.machine}\0${row.harness}`, Math.round(Number(row.p50_ms))]));
     const workspacesByMachine = new Map<string, QueryResultRow[]>();
@@ -1993,6 +2058,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         ...(uninstalled ? { uninstalled: true } : {}),
         ...(signedOut ? { signedOut: true } : {}),
         ...(accountBillingRefusal ? { accountBillingRefusal: true } : {}),
+        ...(replyLatencies.has(candidateKey) ? { firstReplyLatencies: replyLatencies.get(candidateKey)! } : {}),
         ...(startupLatency.has(candidateKey) ? { startupLatencyMs: startupLatency.get(candidateKey)! } : {}),
         modelAliases: environment.modelAliases,
         ...(daemonCapable(daemon, "registration_native_model_v1") ? { supportsNativeModel: true } : {}),

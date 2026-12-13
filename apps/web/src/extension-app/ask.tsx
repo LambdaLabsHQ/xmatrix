@@ -39,7 +39,7 @@ import type { ComposerSendSnapshot } from "@/components/dashboard/workspace-shel
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import { LiquidGlassLensDefs } from "@/components/ui/liquid-glass-lens";
 import { GrantedAuthProvider } from "@/lib/auth-context";
-import { markExtensionAskSurface, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
+import { copyHostPassage, markExtensionAskSurface, type EmbedPendingMessage, type EmbedStagedQuote, type EmbedStartConversation } from "@/lib/extension-embed";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -133,7 +133,7 @@ type AskContext = {
   token: string;
   user: AuthUser;
   spaceId: string | null;
-  passage: { text: string; label: string; href: string } | null;
+  passage: { text: string; label: string; href: string; html?: string; seq?: number } | null;
   thread?: InlineThreadTarget | null;
   /** The conversations other open tabs are in, which this tab may join; `inherited` when a link on that one's page opened this tab. */
   continueThreads?: ContinuableThread[];
@@ -175,6 +175,7 @@ function tellFrame(
       }
     | { type: "panel"; open: boolean }
     | { type: "mode"; mode: "ask" | "thread" | "dock" }
+    | { type: "engaged" }
     | { type: "docked" }
     | { type: "close" },
 ) {
@@ -193,6 +194,12 @@ function Surface() {
   const [activeThread, setActiveThread] = useState<InlineThreadTarget | null>(null);
   const [pendingStart, setPendingStart] = useState<EmbedStartConversation | null>(null);
   const [pendingMessage, setPendingMessage] = useState<EmbedPendingMessage | null>(null);
+  const [stagedQuote, setStagedQuote] = useState<EmbedStagedQuote | null>(null);
+  const [hostSelectionClearedSeq, setHostSelectionClearedSeq] = useState(0);
+  const [shownSeq, setShownSeq] = useState(0);
+  const hostSelectionCopyRef = useRef<{ text: string; html?: string; active: boolean } | null>(null);
+  const stagedQuoteSeqRef = useRef(0);
+  const stageFetchSeqRef = useRef(0);
   const [expandingFromAsk, setExpandingFromAsk] = useState(false);
   const [morphStartHeight, setMorphStartHeight] = useState<number>(52);
   // On-demand App warm-up (B5): never boots in idle dock mode or while the side panel is open;
@@ -242,6 +249,8 @@ function Surface() {
     setWarmApp(false);
     setPendingStart(null);
     setPendingMessage(null);
+    setStagedQuote(null);
+    hostSelectionCopyRef.current = null;
     setExpandingFromAsk(false);
   }, []);
 
@@ -280,6 +289,46 @@ function Surface() {
     }
   }, []);
 
+  // Preserve synchronous rich-HTML Cmd+C of the host webpage's selection when focus
+  // is inside ask.html (either `ask` mode or `thread` header) with no inner selection.
+  useEffect(() => {
+    const onCopy = (event: ClipboardEvent) => {
+      const copy = hostSelectionCopyRef.current;
+      if (!copy?.active || !copy.text || (modeRef.current !== "ask" && modeRef.current !== "thread")) return;
+      copyHostPassage(event, copy);
+    };
+    document.addEventListener("copy", onCopy);
+    return () => document.removeEventListener("copy", onCopy);
+  }, []);
+
+  const clearExtensionPassage = useCallback((seq?: number) => {
+    void ask("askClearPassage", typeof seq === "number" ? { seq } : undefined).catch(() => undefined);
+  }, []);
+
+  const applyTrustedStagedPassage = useCallback((
+    passage: { text?: string; label?: string; href?: string; html?: string; seq?: number } | null | undefined,
+  ) => {
+    const trimmed = typeof passage?.text === "string" ? passage.text.trim() : "";
+    const href = typeof passage?.href === "string" ? passage.href.trim() : "";
+    if (!trimmed || !href) return;
+    const id = typeof passage?.seq === "number" && Number.isFinite(passage.seq)
+      ? passage.seq
+      : ++stagedQuoteSeqRef.current;
+    stagedQuoteSeqRef.current = Math.max(stagedQuoteSeqRef.current, id);
+    const html = typeof passage?.html === "string" && passage.html.length > 0 && passage.html.length <= 64 * 1024
+      ? passage.html
+      : undefined;
+    const nextQuote: EmbedStagedQuote = {
+      id,
+      text: trimmed,
+      label: typeof passage?.label === "string" ? passage.label : "",
+      href,
+      ...(html ? { html } : {}),
+    };
+    setStagedQuote(nextQuote);
+    hostSelectionCopyRef.current = { text: trimmed, html, active: true };
+  }, []);
+
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window.parent) return;
@@ -312,12 +361,32 @@ function Surface() {
             setPendingStart(null);
             setPendingMessage(null);
             setWarmApp(true);
-          } else if (nextPanelOpen) {
-            requestReleaseInlineApp();
+          } else {
+            setStagedQuote(null);
+            if (nextPanelOpen) requestReleaseInlineApp();
           }
           setMode(nextMode);
           setRound((current) => current + 1);
         }
+      } else if (data?.xmatrixAsk === "stage-quote") {
+        // Never read quote text from window.postMessage (shared with untrusted host page):
+        // pull the passage strictly through trusted extension IPC.
+        const fetchId = ++stageFetchSeqRef.current;
+        void ask<{ text?: string; label?: string; href?: string; html?: string; seq?: number } | null>("askPassage")
+          .then((trusted) => {
+            if (fetchId !== stageFetchSeqRef.current || modeRef.current !== "thread") return;
+            applyTrustedStagedPassage(trusted);
+          })
+          .catch(() => undefined);
+      } else if (data?.xmatrixAsk === "unstage-quote") {
+        stageFetchSeqRef.current += 1;
+        setStagedQuote(null);
+        hostSelectionCopyRef.current = null;
+      } else if (data?.xmatrixAsk === "host-selection-cleared") {
+        if (hostSelectionCopyRef.current) hostSelectionCopyRef.current.active = false;
+        setHostSelectionClearedSeq((current) => current + 1);
+      } else if (data?.xmatrixAsk === "shown") {
+        setShownSeq((current) => current + 1);
       } else if (data?.xmatrixAsk === "prewarm") {
         // User started dragging a selection on a tab with a bound thread: pre-warm the real App during drag (Item 4).
         setWarmApp(true);
@@ -336,7 +405,10 @@ function Surface() {
       } else if (data?.xmatrixAsk === "reset-draft") {
         resetAskDraft("");
       } else if (data?.xmatrixAsk === "dock") {
+        stageFetchSeqRef.current += 1;
         setExpandingFromAsk(false);
+        setStagedQuote(null);
+        hostSelectionCopyRef.current = null;
         setMode("dock");
         setRound((current) => current + 1);
       } else if (data?.xmatrixAsk === "release") {
@@ -361,7 +433,7 @@ function Surface() {
       window.removeEventListener("message", onMessage);
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [requestReleaseInlineApp, resetAskDraft]);
+  }, [applyTrustedStagedPassage, requestReleaseInlineApp, resetAskDraft]);
 
   // Release warm App when docked/idle or when an open thread card sits in a background tab for 3 minutes (B5).
   // Automatically restore when switching back to a tab whose thread card is still open.
@@ -399,7 +471,7 @@ function Surface() {
     let live = true;
     sending.current = false;
     setProblem(null);
-    ask<AskContext>("askContext", { optionalPassage: false }).then((next) => {
+    ask<AskContext>("askContext", { optionalPassage: modeRef.current === "thread" }).then((next) => {
       if (!live) return;
       markExtensionAskSurface(next.token);
       setContext({ ...next, round });
@@ -417,7 +489,19 @@ function Surface() {
         if (!next.thread) return null;
         return current?.channelId === next.thread.channelId ? current : next.thread;
       });
+      if (modeRef.current === "thread" && next.thread) {
+        if (next.passage?.text?.trim()) {
+          applyTrustedStagedPassage(next.passage);
+        }
+      } else if (modeRef.current === "ask" && next.passage?.text?.trim()) {
+        hostSelectionCopyRef.current = {
+          text: next.passage.text.trim(),
+          ...(next.passage.html ? { html: next.passage.html } : {}),
+          active: true,
+        };
+      }
       if (!next.thread && modeRef.current === "thread") {
+        setStagedQuote(null);
         setMode("ask");
         tellFrame({ type: "mode", mode: "ask" });
       }
@@ -432,7 +516,7 @@ function Surface() {
       else tellFrame({ type: "close" });
     });
     return () => { live = false; };
-  }, [round]);
+  }, [applyTrustedStagedPassage, round]);
 
   // Only hydrate Space / channel references while the `ask` capsule is active (never in dock/quote/thread modes, B3).
   const token = context?.token;
@@ -708,9 +792,26 @@ function Surface() {
 
   const minimizeToDock = useCallback(() => {
     setExpandingFromAsk(false);
+    setStagedQuote(null);
+    earlyInput.value = "";
+    hostSelectionCopyRef.current = null;
     setMode("dock");
     tellFrame({ type: "mode", mode: "dock" });
   }, []);
+
+  const handleThreadEngaged = useCallback(() => {
+    tellFrame({ type: "engaged" });
+  }, []);
+
+  const handleQuoteStateChange = useCallback((state: "staged" | "latched" | "none", quoteId?: number) => {
+    if (state !== "latched" && state !== "none") return;
+    if (typeof quoteId === "number" && stagedQuoteSeqRef.current > quoteId) return;
+    setStagedQuote((current) => (typeof quoteId === "number" && current && current.id !== quoteId ? current : null));
+    if (typeof quoteId !== "number" || stagedQuoteSeqRef.current <= quoteId) {
+      hostSelectionCopyRef.current = null;
+    }
+    clearExtensionPassage(quoteId ?? (stagedQuoteSeqRef.current || undefined));
+  }, [clearExtensionPassage]);
 
   const handleThreadBound = useCallback((bound: InlineThreadTarget) => {
     setTabHasThread(true);
@@ -730,6 +831,8 @@ function Surface() {
     setActiveThread(null);
     setPendingStart(null);
     setPendingMessage(null);
+    setStagedQuote(null);
+    hostSelectionCopyRef.current = null;
     setExpandingFromAsk(false);
     setWarmApp(false);
     if (typeof errorMessage === "string" && errorMessage.trim()) setProblem(errorMessage);
@@ -775,6 +878,21 @@ function Surface() {
     return context.continueThreads ?? [];
   }, [activeThread?.channelId, context, isPanelOpen, tabHasThread]);
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
+  useLayoutEffect(() => {
+    // "ask" is only a placeholder until the first prepared/dock signal.
+    // A slow module load can leave real keystrokes in the native field already.
+    if (round === 0) return;
+    document.body.dataset.askMode = mode;
+    if (mode !== "thread" && earlyInput.dataset.composing !== "true") {
+      earlyInput.value = "";
+    }
+  }, [mode, round]);
+  useEffect(() => {
+    if (mode === "thread" && !mountThreadFrame) earlyInput.focus({ preventScroll: true });
+    if (mode === "ask" && context && passage) {
+      frame.current?.querySelector<HTMLElement>('[data-ask-mode="ask"] [contenteditable="true"]')?.focus({ preventScroll: true });
+    }
+  }, [mode, mountThreadFrame, context, passage, shownSeq]);
   const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"
     : "xmatrix-app box-border w-full";
@@ -806,9 +924,16 @@ function Surface() {
       }}
       onMouseDown={(event) => {
         if (modeRef.current !== "ask") return;
-        if (event.target instanceof Element && event.target.closest(".app-composer-box")) return;
-        resetAskDraft("");
-        tellFrame({ type: "close" });
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target?.closest(".app-composer-box")) {
+          resetAskDraft("");
+          tellFrame({ type: "close" });
+          return;
+        }
+        if (!target.closest('button, a, input, textarea, [contenteditable="true"], [role="option"]')) {
+          event.preventDefault();
+          frame.current?.querySelector<HTMLElement>('[data-ask-mode="ask"] [contenteditable="true"]')?.focus({ preventScroll: true });
+        }
       }}
     >
       <div ref={frame} data-ask-surface="true" data-ask-mode={mode} className={frameClassName} style={frameStyle}>
@@ -859,6 +984,9 @@ function Surface() {
               />
             </MessageReferenceCatalogProvider>
           </GrantedAuthProvider>
+        ) : mode === "thread" && !mountThreadFrame ? (
+          <div data-ask-box="true" className="h-[280px] w-full rounded-[20px] bg-white">
+          </div>
         ) : mode !== "thread" && problem ? (
           <p role="alert" className="text-sm font-medium text-destructive">{problem}</p>
         ) : null}
@@ -871,6 +999,10 @@ function Surface() {
             morphStartHeight={morphStartHeight}
             pendingStart={pendingStart}
             pendingMessage={pendingMessage}
+            stagedQuote={stagedQuote}
+            hostSelectionClearedSeq={hostSelectionClearedSeq}
+            shownSeq={shownSeq}
+            earlyInput={earlyInput}
             passage={effectivePassage}
             token={context.token}
             user={context.user}
@@ -879,6 +1011,8 @@ function Surface() {
             askExtension={ask}
             onDockToSidePanel={dockToSidePanel}
             onMinimize={minimizeToDock}
+            onEngaged={handleThreadEngaged}
+            onQuoteStateChange={handleQuoteStateChange}
             onThreadBound={handleThreadBound}
             onThreadCleared={handleThreadCleared}
             onPendingSendsChange={handlePendingSendsChange}
@@ -889,7 +1023,9 @@ function Surface() {
   );
 }
 
-createRoot(document.body).render(
+// This field survives script loading, rendering the shell and mounting the editor.
+const earlyInput = document.querySelector<HTMLTextAreaElement>("#ask-input")!;
+createRoot(document.getElementById("ask-root")!).render(
   <>
     <LiquidGlassFilter />
     <LiquidGlassLensDefs />

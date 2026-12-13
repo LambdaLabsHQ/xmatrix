@@ -384,31 +384,14 @@ export function coalesceCatalogChanges(
 
 type CatalogData = InfiniteData<ChannelSnapshotCatalogPage, unknown>;
 
-/**
- * `data` with the Channel's row first and no later than `at`; `data` itself
- * when the row already stands there; undefined when no loaded page holds it.
- * Pages keep their cursors and are not refilled.
- */
-function withChannelPromoted(data: CatalogData, channelId: string, at: string | undefined): CatalogData | undefined {
-  let found: ChannelSnapshotCatalogPageRow | undefined;
-  for (const page of data.pages) {
-    const row = page.rows.find((item) => item.channel.id === channelId);
-    if (row) found = row;
-  }
-  if (!found || data.pages.length === 0) return undefined;
-  if (at && found.ownActivityAt && at < found.ownActivityAt) return data;
-  const nextRow = at && at !== found.ownActivityAt ? { ...found, ownActivityAt: at } : found;
-  if (data.pages[0]?.rows[0]?.channel.id === channelId && nextRow === found) return data;
-  return withRowFirst(data, nextRow);
-}
-
-function withRowFirst(data: CatalogData, row: ChannelSnapshotCatalogPageRow): CatalogData {
-  const pages = data.pages.map((page) => ({
-    ...page,
-    rows: page.rows.filter((item) => item.channel.id !== row.channel.id),
-  }));
-  const first = pages[0]!;
-  pages[0] = { ...first, rows: [row, ...first.rows] };
+/** Move a window's rows together, keeping every cursor and untouched page. */
+function withRowsFirst(data: CatalogData, moved: ReadonlyMap<string, ChannelSnapshotCatalogPageRow>): CatalogData {
+  const front = [...moved.values()].reverse();
+  const pages = data.pages.map((page, index) => {
+    const rows = page.rows.filter((row) => !moved.has(row.channel.id));
+    if (index === 0) return { ...page, rows: [...front, ...rows] };
+    return rows.length === page.rows.length ? page : { ...page, rows };
+  });
   return { ...data, pages };
 }
 
@@ -455,41 +438,58 @@ export function refreshSpaceCatalogForMessages(input: {
   resolveMessageChannels?: (spaceId: string, details: ChannelCatalogChangeDetail[]) => void;
 }): void {
   const { client, spaceId, prefix, countsKey } = input;
-  const messages = input.details.filter((detail) => detail.kind === "message" && detail.channelId);
+  const messages = input.details.filter(
+    (detail): detail is ChannelCatalogChangeDetail & { channelId: string } =>
+      detail.kind === "message" && Boolean(detail.channelId),
+  );
   if (messages.length === 0) return;
-  const unknown = messages.filter((detail) => !input.hasChannel(detail.channelId!));
+  const unknown = messages.filter((detail) => !input.hasChannel(detail.channelId));
   // With no batch reader, an unknown Channel's lists are read again as before.
-  const awaited = new Set(input.resolveMessageChannels ? unknown.map((detail) => detail.channelId!) : []);
+  const awaited = new Set(input.resolveMessageChannels ? unknown.map((detail) => detail.channelId) : []);
   client.removeQueries({ queryKey: prefix,
     predicate: (query) => query.queryKey[5] === "child-prefetch" });
   const catalogQueries = client.getQueryCache().findAll({ queryKey: prefix })
     .filter((query) => query.queryKey[5] === "catalog");
+  const wanted = new Set(messages.map((detail) => detail.channelId));
   let refetch = false;
   for (const query of catalogQueries) {
     const held = query.state.data as CatalogData | undefined;
     const flat = query.queryKey[6] === "flat";
     const conversations = isConversationList(query.queryKey);
-    let data = held;
-    let lacking = false;
-    for (const detail of messages) {
-      const channelId = detail.channelId!;
-      const promoted = data && withChannelPromoted(data, channelId, detail.at);
-      if (promoted) {
-        data = promoted;
-        continue;
+    // Look up the affected rows once for the whole window. As with
+    // rowsFromData, a later page wins when two pages overlap.
+    const listed = new Map<string, ChannelSnapshotCatalogPageRow>();
+    for (const page of held?.pages ?? []) {
+      for (const row of page.rows) {
+        if (wanted.has(row.channel.id)) listed.set(row.channel.id, row);
       }
-      // Only a Channel a read for this reader has brought: one a shared
-      // presence frame showed first has none of their read state yet.
-      const channel = conversations && data?.pages.length && input.hasChannel(channelId)
-        ? input.channel?.(channelId) : undefined;
-      if (data && channel && inConversationList(channel, spaceId, input.viewerId)) {
-        data = withRowFirst(data, {
-          channel,
-          ownActivityAt: detail.at ?? channel.lastMessage?.sentAt ?? channel.updatedAt,
-        });
-      } else if (flat && !(conversations && data?.pages.length && awaited.has(channelId))) lacking = true;
     }
-    if (data && data !== held) client.setQueryData(query.queryKey, data);
+    const moved = new Map<string, ChannelSnapshotCatalogPageRow>();
+    let firstId = held?.pages[0]?.rows[0]?.channel.id;
+    let lacking = false;
+    for (const { channelId, at } of messages) {
+      const found = moved.get(channelId) ?? listed.get(channelId);
+      let row: ChannelSnapshotCatalogPageRow;
+      if (found) {
+        if (at && found.ownActivityAt && at < found.ownActivityAt) continue;
+        row = at && at !== found.ownActivityAt ? { ...found, ownActivityAt: at } : found;
+        if (channelId === firstId && row === found) continue;
+      } else {
+        // A shared presence frame may arrive before this viewer's read.
+        const channel = conversations && held?.pages.length && input.hasChannel(channelId)
+          ? input.channel?.(channelId) : undefined;
+        if (!channel || !inConversationList(channel, spaceId, input.viewerId)) {
+          if (flat && !(conversations && held?.pages.length && awaited.has(channelId))) lacking = true;
+          continue;
+        }
+        row = { channel, ownActivityAt: at ?? channel.lastMessage?.sentAt ?? channel.updatedAt };
+      }
+      // Repeated arrivals take their last accepted position in the window.
+      moved.delete(channelId);
+      moved.set(channelId, row);
+      firstId = channelId;
+    }
+    if (held && moved.size) client.setQueryData(query.queryKey, withRowsFirst(held, moved));
     if (lacking) {
       void client.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: "all" });
       refetch = true;

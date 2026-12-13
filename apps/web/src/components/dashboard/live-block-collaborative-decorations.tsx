@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { sameValue } from "@xmatrix/protocol";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, Selection } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
@@ -36,6 +37,31 @@ export interface CollaborativeCursorPortalSlot {
   readonly options: CollaborativeCursorNodeOptions;
 }
 
+function sameCursorNodeOptions(
+  a: CollaborativeCursorNodeOptions,
+  b: CollaborativeCursorNodeOptions,
+): boolean {
+  return (
+    a === b || (
+      a.actorKey === b.actorKey
+      && a.blockId === b.blockId
+      && a.textOffset === b.textOffset
+      && a.streaming === b.streaming
+      && a.color === b.color
+      && a.actorKind === b.actorKind
+      && a.label === b.label
+      && a.statusText === b.statusText
+      && a.liveInstanceId === b.liveInstanceId
+      && a.live === b.live
+      && a.parked === b.parked
+      && a.typing === b.typing
+      && a.statusAriaLabel === b.statusAriaLabel
+      && a.onFlagClick === b.onFlagClick
+      && sameValue(a.face, b.face)
+    )
+  );
+}
+
 export class LiveBlockCollaborativeCursorRegistry {
   private readonly hosts = new Map<string, HTMLSpanElement>();
   private readonly slots = new Map<string, CollaborativeCursorPortalSlot>();
@@ -52,7 +78,10 @@ export class LiveBlockCollaborativeCursorRegistry {
       if (options.actorKey) host.dataset.cursorActorKey = options.actorKey;
       this.hosts.set(key, host);
     }
-    this.slots.set(key, { key, host, options });
+    const existing = this.slots.get(key);
+    if (!existing || existing.host !== host || !sameCursorNodeOptions(existing.options, options)) {
+      this.slots.set(key, { key, host, options });
+    }
     return host;
   }
 
@@ -64,7 +93,13 @@ export class LiveBlockCollaborativeCursorRegistry {
       if (!activeKeys.has(key)) this.hosts.delete(key);
     }
     const next = Array.from(this.slots.values());
-    if (next.length === 0 && this.cachedSnapshot.length === 0) return;
+    const prev = this.cachedSnapshot;
+    if (
+      next.length === prev.length
+      && next.every((slot, index) => slot === prev[index])
+    ) {
+      return;
+    }
     this.cachedSnapshot = next;
     for (const listener of this.listeners) listener();
   }
@@ -106,6 +141,30 @@ function activeYjsOverlayActorKeys(awareness: Awareness | null | undefined): Set
     keys.add(`${kind}:${user.id}`);
   }
   return keys;
+}
+
+export function toPrimaryCollaborativeCursorOptions(
+  cursor: RichMessageCollaborativeCursor,
+  textOffset: number,
+  fallbackBlockId?: string,
+): CollaborativeCursorNodeOptions {
+  return {
+    actorKey: cursor.actorKey,
+    blockId: cursor.blockId ?? fallbackBlockId,
+    textOffset,
+    streaming: cursor.streaming,
+    color: cursor.color,
+    actorKind: cursor.actorKind,
+    label: cursor.label,
+    statusText: cursor.statusText,
+    face: cursor.face,
+    liveInstanceId: cursor.liveInstanceId,
+    live: cursor.live,
+    parked: cursor.parked,
+    typing: cursor.typing,
+    statusAriaLabel: cursor.statusAriaLabel,
+    onFlagClick: cursor.onFlagClick,
+  };
 }
 
 function buildOverlayDecorations(
@@ -191,23 +250,7 @@ function buildOverlayDecorations(
       const cursorOffset = resolveOffset(cursor);
       const pmPos = resolvePmPos(cursorOffset);
       activeKeys.add(primaryKey);
-      const primaryOptions: CollaborativeCursorNodeOptions = {
-        actorKey: cursor.actorKey,
-        blockId: cursor.blockId,
-        textOffset: cursorOffset,
-        streaming: cursor.streaming,
-        color: cursor.color,
-        actorKind: cursor.actorKind,
-        label: cursor.label,
-        statusText: cursor.statusText,
-        face: cursor.face,
-        liveInstanceId: cursor.liveInstanceId,
-        live: cursor.live,
-        parked: cursor.parked,
-        typing: cursor.typing,
-        statusAriaLabel: cursor.statusAriaLabel,
-        onFlagClick: cursor.onFlagClick,
-      };
+      const primaryOptions = toPrimaryCollaborativeCursorOptions(cursor, cursorOffset);
       const primaryHost = registry.ensureHost(primaryKey, primaryOptions);
       decos.push(
         Decoration.widget(pmPos, () => primaryHost, {
@@ -225,7 +268,11 @@ function buildOverlayDecorations(
       const extraOffset = resolveOffset(extra);
       const extraPos = resolvePmPos(extraOffset);
       activeKeys.add(extraKey);
-      const extraHost = registry.ensureHost(extraKey, { ...extra, textOffset: extraOffset });
+      const extraHost = registry.ensureHost(extraKey, {
+        ...extra,
+        blockId: extra.blockId ?? cursor.blockId,
+        textOffset: extraOffset,
+      });
       decos.push(
         Decoration.widget(extraPos, () => extraHost, {
           key: `collab-cursor:${extraKey}`,

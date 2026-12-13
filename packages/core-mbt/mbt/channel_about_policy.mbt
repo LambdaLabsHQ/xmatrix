@@ -99,17 +99,23 @@ pub fn channel_about_coalesce_schedule(
 ///|
 pub(all) struct ChannelAboutNameDecision {
   generate_name : Bool
+  preserve_existing_name : Bool
   settle_after_write : Bool
 }
 
 ///|
-/// Decouples automatic title generation from ongoing summary refreshes:
+/// Automatic title policy shared across initial naming and ongoing summary refreshes:
 /// - Human-named channels (`!auto_name`) are never renamed automatically.
 /// - First-message readings (`through_sequence < 2`) name without settling so the
-///   first Agent reply can calibrate the title once.
-/// - Readings at `through_sequence >= 2` settle the auto-name (`settle_after_write`)
-///   so subsequent summary updates never cause sidebar title drift.
-/// - Explicit manual refresh (`force_name`) may still rename an auto-named channel.
+///   first Agent reply can calibrate the title freely.
+/// - Readings at `through_sequence >= 2` mark the initial auto-name as settled
+///   (`settle_after_write`). Subsequent automatic refreshes on auto-named channels
+///   still permit renaming (`generate_name: true`), but set `preserve_existing_name: true`
+///   so the prompt keeps the current title verbatim unless the main topic substantially
+///   evolved or shifted (preventing unnecessary sidebar jitter while letting long
+///   channels stay accurate).
+/// - Explicit manual refresh (`force_name`) freely regenerates an auto-named channel's
+///   title (`preserve_existing_name: false`).
 #export_name("channel_about_name_decision")
 pub fn channel_about_name_decision(
   auto_name : Bool,
@@ -118,48 +124,44 @@ pub fn channel_about_name_decision(
   through_sequence : Int,
 ) -> ChannelAboutNameDecision where {
   proof_require: through_sequence >= 0,
-  // I1: Human-named channels are never automatically renamed or settled.
+  // I1: Human-named channels are never automatically renamed, preserved, or settled.
   proof_ensure: res => if !auto_name {
-    !res.generate_name && !res.settle_after_write
+    !res.generate_name && !res.preserve_existing_name && !res.settle_after_write
   } else {
     true
   },
-  // I2: Settled auto-named channels do not drift on automatic summary refreshes.
-  proof_ensure: res => if auto_name && auto_name_settled && !force_name {
-    !res.generate_name && !res.settle_after_write
+  // I2: Auto-named channels always allow automatic title evaluation.
+  proof_ensure: res => if auto_name {
+    res.generate_name
   } else {
     true
   },
-  // I3: First-message readings never lock the title prematurely.
+  // I3: Stability-preserving evolution applies strictly to automatic refreshes on
+  // already-settled auto-named channels (not initial naming or manual force_name).
+  proof_ensure: res => res.preserve_existing_name == (
+    auto_name && auto_name_settled && !force_name
+  ),
+  // I4: First-message readings never mark the initial title settled prematurely.
   proof_ensure: res => if through_sequence < 2 {
     !res.settle_after_write
   } else {
     true
   },
-  // I4: Settling only occurs when generating a name at through_sequence >= 2.
-  proof_ensure: res => if res.settle_after_write {
-    res.generate_name && through_sequence >= 2
-  } else {
-    true
-  },
-  // I5: Manual refresh on an auto-named channel always regenerates its title.
-  proof_ensure: res => if auto_name && force_name {
-    res.generate_name && res.settle_after_write == (through_sequence >= 2)
-  } else {
-    true
-  },
+  // I5: Settling occurs iff an auto-named channel is read at through_sequence >= 2.
+  proof_ensure: res => res.settle_after_write == (
+    auto_name && through_sequence >= 2
+  ),
 } {
   if !auto_name {
-    { generate_name: false, settle_after_write: false }
+    {
+      generate_name: false,
+      preserve_existing_name: false,
+      settle_after_write: false,
+    }
   } else {
     let settle_after_write = through_sequence >= 2
-    if force_name {
-      { generate_name: true, settle_after_write }
-    } else if auto_name_settled {
-      { generate_name: false, settle_after_write: false }
-    } else {
-      { generate_name: true, settle_after_write }
-    }
+    let preserve_existing_name = auto_name_settled && !force_name
+    { generate_name: true, preserve_existing_name, settle_after_write }
   }
 }
 

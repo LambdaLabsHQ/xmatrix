@@ -16,6 +16,7 @@ import {
 import {
   agentFailureEvidence,
   compactMessageBodyPreview,
+  endsInQuestion,
   extractShareShortLinkMatches,
   genericConnectorEventCard,
   inlinePreviewSegments,
@@ -83,6 +84,10 @@ const BANNED_REDOS_PATTERNS = [
     name: "Unanchored trailing character-class regex `/[...]+$/` (use linear trimEnd from @xmatrix/protocol)",
     pattern: /(?<![^(\s,=:;])\/\[[^\]/\n]+\][+*]\$\/[dgimsuvy]*/u,
   },
+  {
+    name: "Unanchored trailing URL regex `/https?:\\/\\/\\S+$/` (scan last whitespace-separated token linearly)",
+    pattern: /(?<![^(\s,=:;])\/https\?:\\\/\\\/\\S[+*]\$\/[dgimsuvy]*/u,
+  },
 ];
 
 test("protocol, hub, and web source files do not re-introduce banned polynomial ReDoS regex patterns", () => {
@@ -126,6 +131,10 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(compactMessageBodyPreview(`--- | ---${tabs}x`), "--- | --- x");
   assert.equal(inlinePreviewSegments(`# a${tabs}x`).length, 1);
   assert.equal(extractShareShortLinkMatches(`https://xmatrix.page/p/abc123def456${".".repeat(25_000)}x`, "page").length, 0);
+  assert.equal(endsInQuestion(`${"http://".repeat(4_000)} ok?`), true);
+  assert.equal(endsInQuestion(`see https://example.com/path?x=1?`), false);
+  assert.equal(endsInQuestion(`see http://?`), false);
+  assert.equal(endsInQuestion(`Is this working?`), true);
   assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
   assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
   assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);

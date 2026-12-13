@@ -1,10 +1,12 @@
 import { liveInsertEmptyShouldDismiss } from "@xmatrix/core-mbt";
 import {
   diffBlockCommands,
+  endsInQuestion,
+  isAutoSummonCandidateBody,
   resolveBlockFlushPlan,
   type BlockFlushReason,
 } from "@xmatrix/protocol";
-import { liveBlockPauseLanding } from "./live-block-editor-helpers";
+import { LIVE_BLOCK_AUTOCOMMIT_MS, liveBlockPauseLanding } from "./live-block-editor-helpers";
 
 export type LiveBlockWriteReason = "pause" | "keepup" | "blur" | "shortcut" | "navigate";
 
@@ -97,6 +99,16 @@ export function coalesceLiveBlockCommitRequest(
     ...(settleEditNotify ? { settleEditNotify: true } : {}),
     ...(shortcutBody !== undefined ? { shortcutBody } : {}),
   };
+}
+
+// Only shorten the first quiet save at the end of an explicit question.
+// Avoid serializing the live document on every keystroke.
+export function questionPauseMs(lastText: string, markdown: () => string): number {
+  if (/[?？]$/u.test(lastText)) {
+    const body = markdown();
+    if (endsInQuestion(body) && isAutoSummonCandidateBody(body)) return 200;
+  }
+  return LIVE_BLOCK_AUTOCOMMIT_MS;
 }
 
 /**
@@ -213,22 +225,31 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
   const landsInPlace = (input.reason === "shortcut" || input.reason === "blur") && !shouldCloseAfter;
   const suppressAutoSummon =
     input.reason !== "shortcut" && input.isZeroAgentChannel && !plan.allowAutoSummon;
+  const firstQuestion =
+    input.reason === "pause"
+    && input.isAutoSummonCandidate
+    && plan.allowAutoSummon
+    && !plan.diff.hasIncomplete
+    && !holdsCommands
+    && endsInQuestion(input.rawMd)
+    && (input.isZeroAgentChannel || (Boolean(input.pendingEditNotifySettle) && !endsInQuestion(input.baselineMarkdown)));
   const deferAutoSummon =
-    !suppressAutoSummon
+    !firstQuestion
+    && !suppressAutoSummon
     && !explicitCommit
     && !input.settleAutoSummon
     && input.isZeroAgentChannel
     && input.isAutoSummonCandidate;
   const nextPendingAutoSummonSettle = deferAutoSummon
     ? true
-    : (suppressAutoSummon || input.settleAutoSummon || explicitCommit || !input.isZeroAgentChannel)
+    : (firstQuestion || suppressAutoSummon || input.settleAutoSummon || explicitCommit || !input.isZeroAgentChannel)
       ? false
       : input.pendingAutoSummonSettle;
-  // Existing-block pause commits persist silently at 450ms so mid-dictation or
-  // multi-clause inline edits never spam Agent wakeups; Agent notification waits
-  // for explicit blur/shortcut or a calm in-block settle window (`settleEditNotify`).
+  // Preserve the calm edit window for ordinary edits. Only completing
+  // a previously deferred thought can shorten it in an Agent's presence.
   const deferEditNotify =
-    input.mode === "edit"
+    !firstQuestion
+    && input.mode === "edit"
     && !explicitCommit
     && !input.settleEditNotify
     && !input.settleAutoSummon
@@ -238,7 +259,7 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     && !holdsCommands;
   const nextPendingEditNotifySettle = deferEditNotify
     ? true
-    : (input.settleEditNotify || explicitCommit || input.mode !== "edit")
+    : (firstQuestion || input.settleEditNotify || explicitCommit || input.mode !== "edit")
       ? false
       : Boolean(input.pendingEditNotifySettle);
   const notifyAgents =

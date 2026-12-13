@@ -45,6 +45,7 @@ test("the owner issues a preset and action only; the Hub never carries a command
 test("Agent runs, bad input and offline Machines are refused before anything is issued", async () => {
   const agent = route({ id: "agent-run:run", agentRun: { runId: "run", ownerUserId: "owner", machineId: "machine:a" } });
   assert.equal((await agent.post({ machineId: "machine:a", presetId: "claude", action: "update" })).status, 403);
+  assert.equal((await agent.post({ machineId: "machine:a", presetId: "codex", action: "quota_reset" })).status, 403);
   // Looking again is the one thing it may ask, and only of its own Machine.
   assert.equal((await agent.post({ machineId: "machine:b", presetId: "custom", action: "refresh" })).status, 403);
   assert.deepEqual(agent.calls, []);

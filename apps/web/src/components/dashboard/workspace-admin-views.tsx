@@ -1309,11 +1309,11 @@ export function removeChannelAgentInstancePresence(
 
 export type { ChannelReadStateUpdate } from "./channel-read-state";
 
-export function updateChannelReadState(
-  channels: ChannelSnapshot[],
+export function updateChannelReadState<C extends ChannelSnapshot>(
+  channels: readonly C[],
   channelId: string,
   update: ChannelReadStateUpdate
-): ChannelSnapshot[] {
+): C[] {
   return channels.map((channel) => (
     channel.id === channelId ? withChannelReadState(channel, update) : channel
   ));

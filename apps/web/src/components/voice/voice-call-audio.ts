@@ -21,6 +21,14 @@ const CONNECTED_NOTE_ONE_END = 0.09;
 const CONNECTED_NOTE_TWO_START = 0.075;
 const CONNECTED_NOTE_TWO_END = 0.215;
 
+const ENDED_DURATION_SECONDS = 0.48;
+const ENDED_NOTES = [
+  { start: 0.0, duration: 0.17, hz: 659.25, gain: 0.19, decay: 13.5 }, // E5
+  { start: 0.11, duration: 0.19, hz: 523.25, gain: 0.2, decay: 12.5 }, // C5
+  { start: 0.22, duration: 0.26, hz: 392.0, gain: 0.21, decay: 8.5 }, // G4
+  { start: 0.22, duration: 0.26, hz: 261.63, gain: 0.055, decay: 9.0 }, // C4 soft resolution under G4
+] as const;
+
 function writeAscii(view: DataView, offset: number, text: string): void {
   for (let i = 0; i < text.length; i += 1) {
     view.setUint8(offset + i, text.charCodeAt(i));
@@ -123,15 +131,47 @@ export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Ar
   return encodeMonoPcm16Wav(samples, sampleRate);
 }
 
+function warmBellSample(twoPi: number, hz: number, localTime: number, duration: number, decay: number): number {
+  const env = Math.exp(-decay * localTime) * hannEnvelope(localTime, duration, 0.008, 0.035);
+  const tone =
+    Math.sin(twoPi * hz * localTime) +
+    0.18 * Math.sin(twoPi * hz * 2 * localTime) +
+    0.05 * Math.sin(twoPi * hz * 3 * localTime);
+  return tone * env;
+}
+
+/**
+ * Synthesizes a warm, musical three-note descending call-ended cadence
+ * (`E5 -> C5 -> G4/C4`, 480 ms) with soft harmonic warmth and smooth decay
+ * so both manual and assistant-initiated hangups have a clear, pleasant cue.
+ */
+export function synthesizeCallEndedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
+  const samples = new Float32Array(Math.round(ENDED_DURATION_SECONDS * sampleRate));
+  const twoPi = 2 * Math.PI;
+  for (const note of ENDED_NOTES) {
+    const startIdx = Math.max(0, Math.floor(note.start * sampleRate));
+    const endIdx = Math.min(samples.length - 1, Math.ceil((note.start + note.duration) * sampleRate));
+    for (let i = startIdx; i <= endIdx; i += 1) {
+      const local = i / sampleRate - note.start;
+      if (local < 0 || local > note.duration) continue;
+      samples[i] = (samples[i] ?? 0) + warmBellSample(twoPi, note.hz, local, note.duration, note.decay) * note.gain;
+    }
+  }
+  return encodeMonoPcm16Wav(samples, sampleRate);
+}
+
 export interface VoiceCallAudioController {
   startRinging(): void;
   playConnected(): void;
+  playEnded(): void;
   stop(): void;
   dispose(): void;
   isRinging(): boolean;
 }
 
-function createHiddenAudioElement(cue: "ringback" | "connected", src: string, loop: boolean): HTMLAudioElement {
+type VoiceCallAudioCue = "ringback" | "connected" | "ended";
+
+function createHiddenAudioElement(cue: VoiceCallAudioCue, src: string, loop: boolean): HTMLAudioElement {
   const audio = document.createElement("audio");
   audio.src = src;
   audio.loop = loop;
@@ -177,8 +217,10 @@ function playAudioFromStart(audio: HTMLAudioElement): void {
 export function createVoiceCallAudioController(): VoiceCallAudioController {
   let ringbackUrl: string | null = null;
   let connectedUrl: string | null = null;
+  let endedUrl: string | null = null;
   let ringbackEl: HTMLAudioElement | null = null;
   let connectedEl: HTMLAudioElement | null = null;
+  let endedEl: HTMLAudioElement | null = null;
   let ringing = false;
   let disposed = false;
 
@@ -188,7 +230,7 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
     typeof URL !== "undefined" &&
     typeof URL.createObjectURL === "function";
 
-  const ensureCueElement = (cue: "ringback" | "connected"): HTMLAudioElement | null => {
+  const ensureCueElement = (cue: VoiceCallAudioCue): HTMLAudioElement | null => {
     if (disposed || !canCreateMedia()) return null;
     if (cue === "ringback") {
       if (!ringbackEl) {
@@ -197,23 +239,32 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       }
       return ringbackEl;
     }
-    if (!connectedEl) {
-      connectedUrl ??= URL.createObjectURL(new Blob([synthesizeCallConnectedWav()], { type: "audio/wav" }));
-      connectedEl = createHiddenAudioElement("connected", connectedUrl, false);
+    if (cue === "connected") {
+      if (!connectedEl) {
+        connectedUrl ??= URL.createObjectURL(new Blob([synthesizeCallConnectedWav()], { type: "audio/wav" }));
+        connectedEl = createHiddenAudioElement("connected", connectedUrl, false);
+      }
+      return connectedEl;
     }
-    return connectedEl;
+    if (!endedEl) {
+      endedUrl ??= URL.createObjectURL(new Blob([synthesizeCallEndedWav()], { type: "audio/wav" }));
+      endedEl = createHiddenAudioElement("ended", endedUrl, false);
+    }
+    return endedEl;
   };
 
   const stop = (): void => {
     ringing = false;
     stopAudioElement(ringbackEl);
     stopAudioElement(connectedEl);
+    stopAudioElement(endedEl);
   };
 
   return {
     startRinging() {
       if (disposed || ringing) return;
       stopAudioElement(connectedEl);
+      stopAudioElement(endedEl);
       const audio = ensureCueElement("ringback");
       if (!audio) return;
       ringing = true;
@@ -224,7 +275,21 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       if (disposed) return;
       ringing = false;
       stopAudioElement(ringbackEl);
+      stopAudioElement(endedEl);
       const audio = ensureCueElement("connected");
+      // Preload the hangup cue once connected so both manual and assistant-initiated
+      // hangups play immediately with zero decode lag.
+      ensureCueElement("ended");
+      if (!audio) return;
+      playAudioFromStart(audio);
+    },
+
+    playEnded() {
+      if (disposed) return;
+      ringing = false;
+      stopAudioElement(ringbackEl);
+      stopAudioElement(connectedEl);
+      const audio = ensureCueElement("ended");
       if (!audio) return;
       playAudioFromStart(audio);
     },
@@ -239,12 +304,16 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       ringbackEl = null;
       connectedEl?.remove();
       connectedEl = null;
+      endedEl?.remove();
+      endedEl = null;
       if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
         if (ringbackUrl) URL.revokeObjectURL(ringbackUrl);
         if (connectedUrl) URL.revokeObjectURL(connectedUrl);
+        if (endedUrl) URL.revokeObjectURL(endedUrl);
       }
       ringbackUrl = null;
       connectedUrl = null;
+      endedUrl = null;
     },
 
     isRinging() {

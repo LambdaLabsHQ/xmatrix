@@ -3,6 +3,7 @@ import { historyResolveHasOlder } from "@xmatrix/core-mbt";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
+import { createChannelReadCounts } from "./channel-read-counts";
 import { useShellReadState } from "./use-shell-read-state";
 import { useChannelReconcile } from "./use-channel-reconcile";
 import { useShellLocationSync } from "./use-shell-location-sync";
@@ -574,9 +575,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [machineDaemons, setMachineDaemons] = useState<SerializedMachineDaemon[]>([]);
 
-  const [channelReadCounts, setChannelReadCounts] = useState<Record<string, number>>(
-    () => mobileListFixture?.readCounts ?? {}
-  );
+  const [channelReadCounts] = useState(() => createChannelReadCounts(mobileListFixture?.readCounts));
+  const setChannelReadCounts = channelReadCounts.set;
 
   const [channelMentionClearedAt, setChannelMentionClearedAt] = useState<Record<string, number>>({});
 
@@ -586,6 +586,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const {
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     highlightedMessageId,
@@ -596,6 +597,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     finishMessageJumpSeek,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
   } = useMessageJump({ selectedChannelId, timelineScrollRef, setBrowserHash });
 
@@ -844,12 +846,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, []);
 
   const clearChannelHistory = useCallback((channelId?: string): void => {
+    // Clear stale watermarks, revisions, disk cache, and query entries BEFORE
+    // `historyBook.delete(...)`, because `delete()` synchronously notifies
+    // `stopWindowWatch` to start the replacement history read.
     if (channelId === undefined) {
-      historyBook.delete();
       tailContiguity.forget();
       authoritativeHistoryHeadRef.current.clear();
       olderHistoryPrefetcher.invalidateAll();
-      void queryClient.invalidateQueries({
+      queryClient.removeQueries({
         queryKey: xmatrixQueryKeys.domain(
           { userId: authenticatedUserId || "anonymous" },
           "message-history",
@@ -857,11 +861,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         ),
       });
     } else {
-      historyBook.delete(channelId);
       tailContiguity.forget(channelId);
       authoritativeHistoryHeadRef.current.delete(channelId);
       olderHistoryPrefetcher.invalidateChannel(channelId);
-      void queryClient.invalidateQueries({
+      queryClient.removeQueries({
         queryKey: xmatrixQueryKeys.domain(
           { userId: authenticatedUserId || "anonymous" },
           "message-history",
@@ -871,6 +874,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
+    if (channelId === undefined) {
+      historyBook.delete();
+    } else {
+      historyBook.delete(channelId);
+    }
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -892,7 +900,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     olderHistoryPrefetcher.invalidateChannel(channelId);
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
-    void queryClient.invalidateQueries({
+    queryClient.removeQueries({
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
@@ -980,6 +988,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     cachedCatalogChannels, setCachedCatalogChannels, hydrateSpaceCatalog,
   } = useWorkspaceShellTailCache({
     user, token, queryClient, mobileListFixture, channels, channelsRef,
+    getChannel: realtimeChannels.get,
+    selectedChannelId,
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
@@ -1116,7 +1126,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   } = useShellReadState({
     user, setChannelReadCounts, setChannelMentionClearedAt, eventsRef, pendingChannelScrollRef,
     timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, accessTokenRef: tokenRef, channelsRef,
-    selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
+    realtimeChannels, selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
   });
 
   /** Replaces a Channel's window cleanly after a large disconnect gap (rebuilding contiguous position coverage). */
@@ -1436,7 +1446,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setChannelReadCountsBaselineReady(false);
     setChannelReadCounts(readChannelReadCounts(authenticatedUserId));
     setChannelMentionClearedAt(readChannelMentionClearedAt(authenticatedUserId));
-  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
+  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setChannelReadCounts, setEvents]);
 
   /* A deleted Channel leaves every place that still holds it: the list, its
      history, and the address. An address left naming it kept the reader on a
@@ -1725,6 +1735,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannels,
     authenticatedUserId,
     setChannels,
+    setChannelReadCounts,
     setEvents,
     eventsQuery.data,
     mobileListFixture,
@@ -1768,12 +1779,22 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     routeSpaceId,
   ]);
 
+  const observedChannelReadSeqRef = useRef<{ userId: string | null; byChannel: Map<string, number> }>({
+    userId: null,
+    byChannel: new Map(),
+  });
   useEffect(() => {
     if (!user || channels.length === 0) return;
     if (channelReadStateUserIdRef.current !== user.id) return;
-
+    if (observedChannelReadSeqRef.current.userId !== user.id) {
+      observedChannelReadSeqRef.current = { userId: user.id, byChannel: new Map() };
+    }
+    const observed = observedChannelReadSeqRef.current.byChannel;
     for (const channel of channels) {
-      if (channel.readSequence !== undefined) observeChannelReadSequence(channel.id, channel.readSequence);
+      if (channel.readSequence !== undefined && observed.get(channel.id) !== channel.readSequence) {
+        observed.set(channel.id, channel.readSequence);
+        observeChannelReadSequence(channel.id, channel.readSequence);
+      }
     }
     // Legacy/single-channel payloads can omit the user-scoped hydration: such a
     // Channel keeps the local first-sight baseline until an authoritative list
@@ -2249,6 +2270,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     lastTimelineScrollTargetRef,
     pendingChannelScrollRef,
     pendingMessageJumpRef,
+    openingJumpTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     beginMessageJumpSeek,
@@ -2261,6 +2283,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setBrowserHash,
     timelineJumpRef,
     landMessageJump,
+    isTimelineTailMessage,
     settleMessageJump,
     highlightedMessageId,
     armMessageJumpHighlight,

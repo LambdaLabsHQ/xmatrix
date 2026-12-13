@@ -48,18 +48,6 @@ export function inferVoiceGreetingLanguage(input: {
   return "en";
 }
 
-function describeGreetingSurface(surface: VoiceActiveSurface, spaceName: string): string {
-  const cleanTitle = surface.title.replace(/\s+/gu, " ").trim().slice(0, 80);
-  if (surface.kind === "page" && cleanTitle) {
-    return `Page "${cleanTitle}"`;
-  }
-  if (surface.kind === "channel" && cleanTitle) {
-    return `Channel #${cleanTitle}`;
-  }
-  const cleanSpace = spaceName.replace(/\s+/gu, " ").trim().slice(0, 80);
-  return cleanSpace ? `Space "${cleanSpace}"` : "this Space";
-}
-
 function languageDirective(language: VoiceGreetingLanguage): string {
   if (language === "zh") return "Chinese";
   if (language === "ja") return "Japanese";
@@ -70,7 +58,7 @@ function languageDirective(language: VoiceGreetingLanguage): string {
 /**
  * Builds the proactive `[Voice Call Connected]` prompt sent via `append_speech`
  * once live audio is ready, instructing the companion to greet the user warmly
- * and initiate the conversation in 1-2 short natural spoken sentences.
+ * and leave the floor open for the human.
  */
 export function buildVoiceOpeningGreetingPrompt(input: {
   memberName?: string | null;
@@ -86,12 +74,7 @@ export function buildVoiceOpeningGreetingPrompt(input: {
     surfaceTitle: input.activeSurface.title,
     sampleText: input.sampleText,
   });
-  const surfaceLabel = describeGreetingSurface(input.activeSurface, input.spaceName);
-  const who = displayName ? `${displayName}` : "the user";
-
-  return [
-    `[Voice Call Connected] The voice call with ${who} just connected while viewing ${surfaceLabel}.`,
-    `Greet ${who} warmly first in ${languageDirective(language)} and initiate the conversation right away in 1 to 2 brief, natural spoken sentences (for example, saying hello, letting them know you're connected, and asking what they'd like to talk about or work on).`,
-    "Do not read bracket tags, IDs, or long summaries aloud, and leave space for them to reply.",
-  ].join(" ");
+  // The title helps infer language locally. It is not a topic to introduce.
+  const who = displayName ? JSON.stringify(displayName) : "the user";
+  return `[Voice Call Connected] Greet ${who} briefly in ${languageDirective(language)} and wait. If the user has already started speaking, listen instead.`;
 }

@@ -37,6 +37,7 @@ import { useViewSelection } from "./url-query-state";
 import { agentHarnessSelectionId, type AgentListGroup } from "./agent-list-groups";
 import { agentBalanceReadings, agentUsageReadings } from "./agent-quota-usage";
 import { HarnessQuotaAccess } from "./harness-quota-access";
+import { HarnessQuotaReset } from "./harness-quota-reset";
 import { HarnessSetUpSection, HarnessSignInSection } from "./harness-sign-in";
 import { DefaultModelSelect } from "./default-model-select";
 import { Face } from "./face";
@@ -259,6 +260,18 @@ export function AgentPaper({
             <p className="mt-3 text-xs text-muted-foreground" data-testid="agent-usage-checked">
               From the provider, checked {checked}. Updates while this page is open.
             </p>
+          )}
+          {token && live?.quota?.account?.resetCredits && live.quota.account.resetCredits.availableCount > 0 && (
+            <div className="mt-3">
+              <HarnessQuotaReset
+                target={registration}
+                resetCredits={live.quota.account.resetCredits}
+                now={now}
+                token={token}
+                userId={currentUserId}
+                onReset={() => void onRefetch()}
+              />
+            </div>
           )}
           {token && <div className="mt-3"><HarnessQuotaAccess bare hasReading target={registration} token={token}
             userId={currentUserId} onChanged={() => void onRefetch()} /></div>}

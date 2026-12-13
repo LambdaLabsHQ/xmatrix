@@ -1842,7 +1842,7 @@ test "channel_about_policy: trigger delays, debounce max-wait cap, title settlin
   assert_eq(capped.dirty_since_ms, 10000L)
   assert_eq(capped.due_at_ms, 190000L)
 
-  // Exhaustive title-settling matrix
+  // Exhaustive title-naming & evolution matrix
   let bools = [false, true]
   let seqs = [0, 1, 2, 5]
   for auto_name in bools {
@@ -1852,15 +1852,11 @@ test "channel_about_policy: trigger delays, debounce max-wait cap, title settlin
           let dec = @core.channel_about_name_decision(auto_name, settled, force, seq)
           if !auto_name {
             assert_eq(dec.generate_name, false)
-            assert_eq(dec.settle_after_write, false)
-          } else if force {
-            assert_eq(dec.generate_name, true)
-            assert_eq(dec.settle_after_write, seq >= 2)
-          } else if settled {
-            assert_eq(dec.generate_name, false)
+            assert_eq(dec.preserve_existing_name, false)
             assert_eq(dec.settle_after_write, false)
           } else {
             assert_eq(dec.generate_name, true)
+            assert_eq(dec.preserve_existing_name, settled && !force)
             assert_eq(dec.settle_after_write, seq >= 2)
           }
         }
