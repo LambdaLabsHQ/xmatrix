@@ -324,7 +324,10 @@ export function CodexVoiceProvider({
   }, [disposeSessionControllers]);
 
   const stopVoice = useCallback(async (options?: { notifyRemote?: boolean; keepalive?: boolean; playEndTone?: boolean }) => {
-    if (options?.playEndTone) {
+    const wasActiveCall = slotRef.current?.isBusy() === true;
+    const shouldPlayEndTone =
+      options?.playEndTone === true || (options?.playEndTone !== false && wasActiveCall);
+    if (shouldPlayEndTone) {
       getCallAudio().playEnded();
     } else {
       callAudioRef.current?.stop();
@@ -340,7 +343,7 @@ export function CodexVoiceProvider({
   const activeSpaceRef = useRef<string>(spaceId);
   useEffect(() => {
     if (activeSpaceRef.current && activeSpaceRef.current !== spaceId && slotRef.current?.isBusy()) {
-      void stopVoice();
+      void stopVoice({ playEndTone: false });
     }
     activeSpaceRef.current = spaceId;
   }, [spaceId, stopVoice]);
@@ -367,7 +370,7 @@ export function CodexVoiceProvider({
         const data = event.data as { type?: string; tabId?: string } | null;
         if (data?.type === "claim" && data.tabId && data.tabId !== tabIdRef.current) {
           if (slotRef.current?.isBusy()) {
-            void stopVoice();
+            void stopVoice({ playEndTone: false });
           }
         }
       };
@@ -653,7 +656,11 @@ export function CodexVoiceProvider({
           onStateChange(next, message) {
             if (!slot.isCurrentSession(session)) return;
             if (next === "closed") {
-              callAudioRef.current?.stop();
+              if (greeted) {
+                getCallAudio().playEnded();
+              } else {
+                callAudioRef.current?.stop();
+              }
               resetSessionSurfaceState();
               slot.detachSession(session);
               setUiState("idle");
