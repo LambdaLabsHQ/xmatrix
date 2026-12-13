@@ -405,21 +405,38 @@ test("the stable GitHub fallback never picks a beta, even one published without 
   assert.equal(selected.tag_name, "cli-v1.0.605");
 });
 
-test("release manifest hides internal .gz transport siblings when the base asset is present", () => {
-  const manifest = getLatestReleaseManifest(
+test("release manifest hides internal .gz siblings and emits immutable CDN URLs when downloadOrigin is set", () => {
+  const cliRelease = {
+    tag_name: "cli-v5.1.7",
+    assets: [
+      { name: "xmatrix-linux-x64", url: "", size: 1000, content_type: "application/octet-stream", sha256: "a".repeat(64) },
+      { name: "xmatrix-linux-x64.gz", url: "", size: 300, content_type: "application/gzip", sha256: "b".repeat(64) },
+      { name: "standalone.tar.gz", url: "", size: 500, content_type: "application/gzip", sha256: "c".repeat(64) },
+    ],
+  };
+  const direct = getLatestReleaseManifest(cliRelease, "https://xmatrix.page", "/api/cli/releases/latest");
+  assert.deepEqual(
+    direct.assets.map((asset) => asset.name),
+    ["xmatrix-linux-x64", "standalone.tar.gz"],
+  );
+  assert.equal(direct.assets[0].browser_download_url, "https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64");
+
+  const cdnCli = getLatestReleaseManifest(cliRelease, "https://xmatrix.page", "/api/cli/releases/latest", "https://dl.xmatrix.page");
+  assert.equal(cdnCli.assets[0].browser_download_url, "https://dl.xmatrix.page/api/cli/releases/v/5.1.7/xmatrix-linux-x64");
+
+  const cdnDesktop = getLatestReleaseManifest(
     {
-      tag_name: "cli-v5.1.7",
+      tag_name: "desktop-v5.1.7",
       assets: [
-        { name: "xmatrix-linux-x64", url: "", size: 1000, content_type: "application/octet-stream", sha256: "a".repeat(64) },
-        { name: "xmatrix-linux-x64.gz", url: "", size: 300, content_type: "application/gzip", sha256: "b".repeat(64) },
-        { name: "standalone.tar.gz", url: "", size: 500, content_type: "application/gzip", sha256: "c".repeat(64) },
+        { name: "xMatrix-5.1.7-arm64.dmg", url: "", size: 2000, content_type: "application/x-apple-diskimage", sha256: "d".repeat(64) },
       ],
     },
     "https://xmatrix.page",
-    "/api/cli/releases/latest",
+    "/api/desktop/releases/stable",
+    "https://dl.xmatrix.page",
   );
-  assert.deepEqual(
-    manifest.assets.map((asset) => asset.name),
-    ["xmatrix-linux-x64", "standalone.tar.gz"],
+  assert.equal(
+    cdnDesktop.assets[0].browser_download_url,
+    "https://dl.xmatrix.page/api/desktop/releases/stable/xMatrix-5.1.7-arm64.dmg",
   );
 });

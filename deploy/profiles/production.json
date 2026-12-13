@@ -43,6 +43,7 @@
   "web": {
     "workerName": "xmatrix-web",
     "origin": "https://xmatrix.page",
+    "downloadPullOrigin": "https://dl-origin.xmatrix.page",
     "legacyOrigins": [
       "https://xmatrix.sh"
     ],
@@ -51,6 +52,7 @@
     "beta": {
       "workerName": "xmatrix-web-beta",
       "origin": "https://beta.xmatrix.page",
+      "downloadPullOrigin": "https://dl-origin-beta.xmatrix.page",
       "legacyOrigins": [
         "https://beta.xmatrix.sh"
       ],
