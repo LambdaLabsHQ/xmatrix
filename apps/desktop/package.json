@@ -20,11 +20,55 @@
     "appId": "net.madebyrobot.xmatrix",
     "productName": "xMatrix",
     "electronVersion": "41.10.6",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en",
+      "en-US",
+      "en_GB",
+      "en-GB",
+      "zh_CN",
+      "zh-CN",
+      "zh_TW",
+      "zh-TW",
+      "ja",
+      "ko",
+      "es",
+      "es_419",
+      "es-419",
+      "fr",
+      "de"
+    ],
     "asar": true,
     "artifactName": "${productName}-${version}-${arch}.${ext}",
     "files": [
       "dist/**/*",
-      "package.json"
+      "!dist/**/*.map",
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/@sentry/**",
+      "!node_modules/prosemirror-*/**",
+      "!node_modules/micromark*/**",
+      "!node_modules/mdast-*/**",
+      "!node_modules/node-diff3/**",
+      "!node_modules/character-entities*/**",
+      "!node_modules/decode-named-character-reference/**",
+      "!node_modules/unist-*/**",
+      "!node_modules/vfile*/**",
+      "!node_modules/zwitch/**",
+      "!node_modules/longest-streak/**",
+      "!node_modules/markdown-table/**",
+      "!node_modules/ccount/**",
+      "!node_modules/devlop/**",
+      "!node_modules/dequal/**",
+      "!node_modules/escape-string-regexp/**",
+      "!node_modules/is-plain-obj/**",
+      "!node_modules/orderedmap/**",
+      "!node_modules/rope-sequence/**",
+      "!node_modules/w3c-keyname/**",
+      "!node_modules/@xmatrix/protocol/dist/**",
+      "node_modules/@xmatrix/protocol/dist/desktop.js",
+      "node_modules/@xmatrix/protocol/dist/release-notes.js"
     ],
     "extraResources": [
       {
@@ -64,6 +108,9 @@
         "dmg",
         "zip"
       ]
+    },
+    "dmg": {
+      "format": "ULFO"
     },
     "win": {
       "icon": "build/icon.ico",

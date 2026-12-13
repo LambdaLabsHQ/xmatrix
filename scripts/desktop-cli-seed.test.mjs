@@ -61,3 +61,15 @@ test("electron-builder packages the seed directory and git never tracks it", () 
   assert.match(desktopIgnore, /^!resources\/cli\/\.gitkeep$/mu);
   assert.ok(fs.existsSync(path.join(rootDir, "apps/desktop/resources/cli/.gitkeep")));
 });
+
+test("desktop packaging keeps maximum compression, LZFSE DMG, pruned locales, and lean app.asar", () => {
+  assert.equal(desktopPackage.build.compression, "maximum");
+  assert.equal(desktopPackage.build.dmg?.format, "ULFO");
+  assert.ok(Array.isArray(desktopPackage.build.electronLanguages));
+  for (const locale of ["en", "en-US", "zh_CN", "zh-CN", "zh_TW", "zh-TW", "ja", "ko", "es"]) {
+    assert.ok(desktopPackage.build.electronLanguages.includes(locale), `missing locale ${locale}`);
+  }
+  assert.ok(desktopPackage.build.files.includes("!dist/**/*.map"));
+  assert.ok(desktopPackage.build.files.includes("!node_modules/@sentry/**"));
+  assert.ok(desktopPackage.build.files.includes("!node_modules/prosemirror-*/**"));
+});

@@ -38,6 +38,10 @@
     "./error-reporting": {
       "types": "./dist/error-reporting.d.ts",
       "default": "./dist/error-reporting.js"
+    },
+    "./desktop": {
+      "types": "./dist/desktop.d.ts",
+      "default": "./dist/desktop.js"
     }
   },
   "files": [
