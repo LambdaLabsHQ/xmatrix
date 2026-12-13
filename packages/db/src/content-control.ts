@@ -152,6 +152,7 @@ export class PostgresContentRepository {
   private readonly spaces: WritableSpacePlacements;
   private readonly channelDirectory: PostgresChannelSpaceDirectory;
   private readonly entityDirectory: PostgresEntitySpaceDirectory;
+  private readonly channelSpaceCache = new Map<string, string>();
 
   constructor(
     private readonly database: AuthorityDatabase,
@@ -175,19 +176,29 @@ export class PostgresContentRepository {
     try { restricted = parseRestrictedChannelContentScope(text(scopeId, "scopeId")); }
     catch { throw new ContentControlError("invalid_command", 400, "scopeId is invalid"); }
     if (restricted) {
-      const route = await this.channelDirectory.resolve(
-        { requestId, operation: "content.scope.resolve" }, restricted.channelId);
-      if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
-      return { spaceId: route.spaceId, ...restricted };
+      let spaceId = this.channelSpaceCache.get(restricted.channelId);
+      if (spaceId === undefined) {
+        const route = await this.channelDirectory.resolve(
+          { requestId, operation: "content.scope.resolve" }, restricted.channelId);
+        if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
+        spaceId = route.spaceId;
+        this.channelSpaceCache.set(restricted.channelId, spaceId);
+      }
+      return { spaceId, ...restricted };
     }
     const match = /^(space|channel):(.+)$/u.exec(text(scopeId, "scopeId"));
     if (!match) throw new ContentControlError("invalid_command", 400, "scopeId is invalid");
     if (match[1] === "space") return { spaceId: match[2]!, channelId: null };
-    const route = await this.channelDirectory.resolve(
-      { requestId, operation: "content.scope.resolve" }, match[2]!,
-    );
-    if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
-    return { spaceId: route.spaceId, channelId: match[2]! };
+    let spaceId = this.channelSpaceCache.get(match[2]!);
+    if (spaceId === undefined) {
+      const route = await this.channelDirectory.resolve(
+        { requestId, operation: "content.scope.resolve" }, match[2]!,
+      );
+      if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
+      spaceId = route.spaceId;
+      this.channelSpaceCache.set(match[2]!, spaceId);
+    }
+    return { spaceId, channelId: match[2]! };
   }
 
   private async readRouteSource(
@@ -239,8 +250,9 @@ export class PostgresContentRepository {
     entityId: string,
     state: "active" | "deleted",
     entityVersion: number,
+    source?: { routeVersion: number; updatedAt: string },
   ): Promise<void> {
-    const resolved = await this.readRouteSource(requestId, placement, kind);
+    const resolved = source ?? await this.readRouteSource(requestId, placement, kind);
     await this.entityDirectory.publish({
       requestId, operation: `${kind}.directory-publish`,
     }, {
@@ -409,7 +421,7 @@ export class PostgresContentRepository {
     }
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.intent.create", scope.spaceId);
-    const result = await this.spaces.transaction(requestId, "content.intent.create", placement, async (tx) => {
+    const { result, routeSource } = await this.spaces.transaction(requestId, "content.intent.create", placement, async (tx) => {
       if (scope.readerUserId) {
         await this.authorize(tx, scope, input.principal, "content_new_work");
         await this.requireUncollectedObject(tx, scope.spaceId, immutableContentObjectKey(scopeId, contentHash));
@@ -417,8 +429,8 @@ export class PostgresContentRepository {
       const prior = await this.replay(
         tx, scope.spaceId, commandId, "create-blob-intent", requestDigest,
       );
-      if (prior) return prior;
-      await this.authorize(tx, scope, input.principal, "content_new_work");
+      if (prior) return { result: prior, routeSource: undefined };
+      if (!scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_new_work");
       const objectKey = immutableContentObjectKey(scopeId, contentHash);
       const existing = await tx.query<QueryResultRow>({
         name: "content_intent_existing_v1",
@@ -463,12 +475,12 @@ export class PostgresContentRepository {
         result = { intentId, scopeId, contentHash, objectKey, encodedBytes,
           checksum: contentHash, state: "pending", version: 1, createdAt: now, expiresAt };
       }
-      await this.commit(tx, { spaceId: scope.spaceId, commandId, kind: "create-blob-intent",
+      const routeSource = await this.commitBatch(tx, { spaceId: scope.spaceId, commandId, kind: "create-blob-intent",
         requestDigest, aggregateId: intentId, result, now });
-      return result;
+      return { result, routeSource };
     });
     await this.publishEntityRoute(
-      requestId, placement, "content-intent", intentId, "active", Number(result.version ?? 1),
+      requestId, placement, "content-intent", intentId, "active", Number(result.version ?? 1), routeSource,
     );
     return result;
   }
@@ -668,14 +680,14 @@ export class PostgresContentRepository {
     const scope = await this.resolveScope(requestId, scopeId);
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.ref.commit", scope.spaceId);
-    const result = await this.spaces.transaction(requestId, "content.ref.commit", placement, async (tx) => {
+    const { result, routeSource } = await this.spaces.transaction(requestId, "content.ref.commit", placement, async (tx) => {
       if (scope.readerUserId) {
         await this.authorize(tx, scope, input.principal, "content_terminalize");
         await this.requireUncollectedObject(tx, scope.spaceId, input.objectKey);
       }
       const prior = await this.replay(tx, scope.spaceId, commandId, "commit-blob-ref", requestDigest);
-      if (prior) return prior;
-      await this.authorize(tx, scope, input.principal, "content_terminalize");
+      if (prior) return { result: prior, routeSource: undefined };
+      if (!scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_terminalize");
       const existing = await tx.query<QueryResultRow>({
         name: "content_ref_existing_v1",
         text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
@@ -796,15 +808,27 @@ export class PostgresContentRepository {
           values: [scope.spaceId, objectId], maxRows: 0,
         });
       }
-      await this.commit(tx, { spaceId: scope.spaceId, commandId, kind: "commit-blob-ref",
+      const routeSource = await this.commitBatch(tx, { spaceId: scope.spaceId, commandId, kind: "commit-blob-ref",
         requestDigest, aggregateId: String(result.refId), result, now });
-      return result;
+      return { result, routeSource };
     });
-    await this.publishEntityRoute(
-      requestId, placement, "content-intent", intentId, "deleted", input.expectedIntentVersion + 1,
+    const resolved = routeSource ?? await this.readRouteSource(requestId, placement, "content-ref");
+    // Always retire the consumed upload intent and repair the canonical ref route in one batch.
+    await this.entityDirectory.publishMany(
+      { requestId, operation: "content-intent.directory-publish" },
+      [
+        {
+          kind: "content-intent", entityId: intentId, spaceId: placement.spaceId, shardId: placement.shardId,
+          placementEpoch: placement.placementEpoch, entityVersion: input.expectedIntentVersion + 1,
+          routeVersion: resolved.routeVersion, state: "deleted", updatedAt: resolved.updatedAt,
+        },
+        {
+          kind: "content-ref", entityId: String(result.refId), spaceId: placement.spaceId, shardId: placement.shardId,
+          placementEpoch: placement.placementEpoch, entityVersion: 1,
+          routeVersion: resolved.routeVersion, state: "active", updatedAt: resolved.updatedAt,
+        },
+      ],
     );
-    // Always repair the canonical route, including after a prior lost publish.
-    await this.publishEntityRoute(requestId, placement, "content-ref", String(result.refId), "active", 1);
     return result;
   }
 

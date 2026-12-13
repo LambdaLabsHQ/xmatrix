@@ -91,6 +91,9 @@ export async function dispatchProductMessageAppend(
   env: Env,
   channelId: string,
   command: Record<string, unknown>,
+  options?: {
+    scheduleBackground?: (task: Promise<unknown>) => void;
+  },
 ): Promise<Response> {
   const { wakeSubscriberInstanceIds: _wakeSubscriberInstanceIds, upsertFact, ...appendCommand } = command;
   if (
@@ -134,7 +137,13 @@ export async function dispatchProductMessageAppend(
   await deliverCommittedProductMessage(env, channelId, command, result.payload);
   const aboutEvent = productMessageAppendAboutEvent(appendCommand, result.payload);
   if (aboutEvent) {
-    await scheduleChannelAbout(env, { channelId, event: aboutEvent }).catch(() => undefined);
+    const aboutTask = scheduleChannelAbout(env, { channelId, event: aboutEvent }).catch(() => undefined);
+    if (options?.scheduleBackground) {
+      try { options.scheduleBackground(aboutTask); }
+      catch { await aboutTask; }
+    } else {
+      await aboutTask;
+    }
   }
   const snapshot = record(result.payload.senderSnapshot);
   const target = connectorMessageWakeTarget({ from: snapshot ?? {},

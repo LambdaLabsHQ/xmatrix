@@ -73,6 +73,9 @@ export interface ProductMessagePostCommitInput {
   /** Explicit `launch: false` from the author: skip first-message auto-start
    * and record the author's "none" decision so no 3-second countdown opens. */
   skipFirstMessageAutoStart?: boolean;
+  /** False only when append committed cleanly with no picker `invocationSelections`,
+   * allowing unmentioned turns to skip empty launch dispatch. */
+  hasInvocationSelections?: boolean;
   /** Keeps the quota probe running after this decision returns. */
   scheduleBackground?: (task: Promise<unknown>) => void;
   /** Set by the append when this message replies to a cross-Channel link. */
@@ -212,13 +215,14 @@ async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refu
 }
 
 export async function startNewConversation(input: Pick<ProductMessagePostCommitInput,
-  "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
+  "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind" | "scheduleBackground">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage): Promise<void> {
   const { harness, declaration, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
     messageId: input.messageId, body: input.body, actorUserId: input.actorUserId,
     authorKind: input.senderKind === "agent" ? "agent" : "user" });
   if (harness) await summonFirstMessageHarness({ env: input.env, channelId: input.channelId,
-    messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}) });
+    messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}),
+    ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   else if (refused === "registration_not_found" && input.senderKind === "user") await guide(input.env, input);
 }
 
@@ -230,14 +234,15 @@ export async function startNewConversation(input: Pick<ProductMessagePostCommitI
  * line in place via `Runtime = f(Doc)`.
  */
 export async function summonFirstMessageHarness(input: { env: ProductMessagePostCommitEnv; channelId: string;
-  messageId: string; actorUserId: string; harness: string; declaration?: string },
+  messageId: string; actorUserId: string; harness: string; declaration?: string;
+  scheduleBackground?: (task: Promise<unknown>) => void },
   dependencies: { append: typeof dispatchProductMessageAppend; postCommit: typeof dispatchProductMessagePostCommit;
     summoned: typeof markFirstMessageSummoned } =
     { append: dispatchProductMessageAppend, postCommit: dispatchProductMessagePostCommit, summoned: markFirstMessageSummoned },
 ): Promise<void> {
   const body = input.declaration?.trim() || `@${input.harness}`;
   const messageId = firstMessageSummonId(input.messageId);
-  const response = await dependencies.append(input.env, input.channelId, {
+  const appendCommand: Record<string, unknown> = {
     commandId: `first-message-summon:${input.messageId}`.slice(0, 200),
     messageId,
     channelId: input.channelId,
@@ -245,11 +250,15 @@ export async function summonFirstMessageHarness(input: { env: ProductMessagePost
     principal: { kind: "user", id: input.actorUserId },
     launch: true,
     afterMessageId: input.messageId,
-  });
+  };
+  const response = input.scheduleBackground
+    ? await dependencies.append(input.env, input.channelId, appendCommand, { scheduleBackground: input.scheduleBackground })
+    : await dependencies.append(input.env, input.channelId, appendCommand);
   if (!response.ok) throw new Error(`First message summon append failed (${response.status})`);
   await dependencies.postCommit({ env: input.env, channelId: input.channelId, messageId, body,
     actorUserId: input.actorUserId, senderKind: "user", senderId: input.actorUserId,
-    committedAt: new Date().toISOString() });
+    committedAt: new Date().toISOString(),
+    ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }
 
@@ -377,19 +386,23 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     }
   };
   try {
-    const { selectionCount, rejected } = await registration();
-    // Unidirectional document integrity: Hub never rewrites user-authored message
-    // bodies with inferred launch metadata; runtime records project presentation.
-    // A successful dispatch can contain terminal preparation refusals without
-    // allocating any Run. Persisted diagnose evidence alone is not a receipt.
-    // The system notice is source-bound and idempotent across message retries.
-    // A mention its send did not ask to start lives on its card alone. Every
-    // summon that asked to start and did not, including one that must name its
-    // machine, tells the Channel: an Agent or CLI sender never sees the card.
-    // A too-old program is named, and an offline machine's notice carries the summon to send again.
-    // A person with no agent at all cannot act on "no registered environment":
-    // xMatrix answers their summon with the step that brings one in instead.
-    await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
+    let selectionCount = 0;
+    let rejected: readonly MessageLaunchRejection[] | undefined;
+    if (directMention || input.hasInvocationSelections !== false) {
+      ({ selectionCount, rejected } = await registration());
+      // Unidirectional document integrity: Hub never rewrites user-authored message
+      // bodies with inferred launch metadata; runtime records project presentation.
+      // A successful dispatch can contain terminal preparation refusals without
+      // allocating any Run. Persisted diagnose evidence alone is not a receipt.
+      // The system notice is source-bound and idempotent across message retries.
+      // A mention its send did not ask to start lives on its card alone. Every
+      // summon that asked to start and did not, including one that must name its
+      // machine, tells the Channel: an Agent or CLI sender never sees the card.
+      // A too-old program is named, and an offline machine's notice carries the summon to send again.
+      // A person with no agent at all cannot act on "no registered environment":
+      // xMatrix answers their summon with the step that brings one in instead.
+      await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
+    }
     if (selectionCount > 0 || directMention) return selectionCount > 0;
     // The welcome conversation opens with xMatrix's own step, so a person's
     // first words there are never its first message. Nobody else reads it:
