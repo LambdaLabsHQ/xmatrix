@@ -560,9 +560,17 @@ export function useWorkspaceShellTailCache(deps: {
     const store = productTailCacheStoreRef.current;
     const userId = productTailCacheUserIdRef.current;
     if (!store || !userId || channels.length === 0) return;
-    const channelById = new Map(channels.map((candidate) => [candidate.id, candidate]));
-    for (const [channelId, stamp] of Array.from(productTailCacheHydratedStampsRef.current)) {
-      const channel = channelById.get(channelId);
+    const hydratedStamps = productTailCacheHydratedStampsRef.current;
+    const candidates = productTailCacheCandidatesRef.current;
+    if (hydratedStamps.size === 0 && candidates.size === 0) return;
+    let fallbackById: Map<string, ChannelSnapshot> | null = null;
+    const resolveChannel = (channelId: string): ChannelSnapshot | undefined => {
+      if (getChannel) return getChannel(channelId);
+      fallbackById ??= new Map(channels.map((candidate) => [candidate.id, candidate]));
+      return fallbackById.get(channelId);
+    };
+    for (const [channelId, stamp] of Array.from(hydratedStamps)) {
+      const channel = resolveChannel(channelId);
       const revision = channel ? channelCatalogContentRevision(channel) : undefined;
       if (
         channel &&
@@ -573,8 +581,8 @@ export function useWorkspaceShellTailCache(deps: {
       }
     }
     let hydrated = false;
-    for (const [channelId, entry] of Array.from(productTailCacheCandidatesRef.current)) {
-      const channel = channelById.get(channelId);
+    for (const [channelId, entry] of Array.from(candidates)) {
+      const channel = resolveChannel(channelId);
       if (!channel) continue;
       const admission = decideProductTailCacheAdmission(
         entry,
@@ -643,7 +651,7 @@ export function useWorkspaceShellTailCache(deps: {
     setProductTailCacheHydrationTick((current) => current + 1);
   }, [
     channels,
-    channelsRef,
+    getChannel,
     invalidateStaleChannelHistory,
     historyBook,
     historyChannelIdRef,
