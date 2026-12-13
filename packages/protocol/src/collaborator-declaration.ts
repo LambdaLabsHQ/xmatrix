@@ -36,6 +36,7 @@ import {
   parseLaunchConditions,
   type AutoLaunchTags,
 } from "./agent-auto-mention.js";
+import { CHANNEL_CONTROL_CONTRACT } from "./channel-control-contract.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
@@ -437,6 +438,23 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
   }
 
   return { facts, errors };
+}
+
+/** A self declaration is a patch to one active Run, never a roster.
+ * Keep this form out of inline document blocks and the full roster parser. */
+export function parseCollaboratorReconcileDeclaration(text: string) {
+  const { scope, fields } = CHANNEL_CONTROL_CONTRACT.collaboratorReconcile.selfSettings;
+  const line = text.trim();
+  if (line.split(/\s/u, 1)[0] !== scope) {
+    return { scope: "channel" as const, ...parseCollaboratorDeclaration(text) };
+  }
+  const { attrs, parameters, error } = tokenizeAttributes(line.slice(scope.length), 1, line);
+  const keys = Object.keys(attrs);
+  const invalid = /[\r\n]/u.test(line) || parameters || !keys.length || keys.some(key => !fields.includes(key));
+  const errors = error ? [error] : invalid
+    ? [{ line: 1, text: line, message: `Use one ${scope} line with only ${fields.join(" or ")} settings` }]
+    : [];
+  return { scope: "self" as const, settings: attrs, errors };
 }
 
 function formatAttrValue(value: string): string {

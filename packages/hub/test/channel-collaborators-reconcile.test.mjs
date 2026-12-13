@@ -54,6 +54,46 @@ function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} 
   return { port, calls };
 }
 
+test("self changes only the caller's settings without clearing a goal or removing a peer", async () => {
+  const facts = [
+    { agent: "codex", ordinal: 1, instanceId: "peer", model: "other" },
+    { agent: "codex", ordinal: 2, instanceId: "own", machine: "Mac", repo: "org/repo",
+      model: "base", effort: "medium", goal: "finish the test" },
+  ];
+  const { port, calls } = createFakePort({ facts });
+  const apply = declaration => reconcileChannelCollaborators({ declaration, port, selfInstanceId: "own" });
+  assert.equal((await apply("self effort:medium")).body.ok, true);
+  assert.deepEqual(calls, []);
+  assert.equal((await apply("self effort:high")).body.ok, true);
+  assert.deepEqual(calls, [
+    { op: "switchControl", target: "codex:2", kind: "effort", value: "high" },
+    { op: "syncBirthplace", instanceId: "own", ordinal: 2, target: "codex:2",
+      mode: { kind: "update", effort: "high" } },
+  ]);
+  calls.length = 0;
+  assert.equal((await apply("self model:other effort:high")).body.ok, true);
+  assert.deepEqual(calls.map(item => item.op), ["switchControl", "switchControl", "syncBirthplace"]);
+  assert.deepEqual(calls[2].mode, { kind: "update", model: "other", effort: "high" });
+});
+
+test("self requires the current writable instance and rejects mixed or malformed declarations", async () => {
+  const facts = [{ agent: "codex", ordinal: 1, instanceId: "own" }];
+  for (const [selfInstanceId, canWrite] of [[undefined, true], ["gone", true], ["own", false]]) {
+    const { port, calls } = createFakePort({ facts, canWrite });
+    const result = await reconcileChannelCollaborators({ declaration: "self effort:high", port, selfInstanceId });
+    assert.equal(result.status, 403);
+    assert.deepEqual(calls, []);
+  }
+  const { port, calls } = createFakePort({ facts });
+  for (const declaration of ["self", "self effort:", "self effort:low effort:high", "self effort:high machine:Mac",
+    "self goal:other", "self fast:true", "self model:test repo:org/repo", "self model:test\n@codex:1",
+    "@codex:1\nself effort:high", "self pwd:/tmp", "self @codex:1"]) {
+    const result = await reconcileChannelCollaborators({ declaration, port, selfInstanceId: "own" });
+    assert.equal(result.status, 400, declaration);
+    assert.deepEqual(calls, []);
+  }
+});
+
 function createReadTrackedPort(options) {
   let readCalls = 0;
   const { port, calls } = createFakePort(options);

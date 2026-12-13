@@ -138,7 +138,11 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       requestId,
     });
     if (body && typeof body.declaration === "string") {
-      const result = await reconcileChannelCollaborators({ declaration: body.declaration, port });
+      const result = await reconcileChannelCollaborators({
+        declaration: body.declaration,
+        port,
+        selfInstanceId: authUser.agentRun?.channelId === channelId ? authUser.agentRun.instanceId : undefined,
+      });
       return c.json(result.body, result.status, NO_STORE);
     }
     if (body && body.action && typeof body.action === "object" && !Array.isArray(body.action)) {
