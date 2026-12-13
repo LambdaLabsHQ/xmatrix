@@ -34,6 +34,11 @@ test("a reading carries the conversation's name, summary and newest messages, ol
     "",
   ].join("\n"));
   assert.equal(channelAboutInput({ name: "Empty" }, [message(1, "")]), null, "nothing to read starts nothing");
+  const trailingEmpty = channelAboutInput({ name: "Login" }, [
+    message(1, "The login test is flaky"),
+    message(2, "   "),
+  ]);
+  assert.equal(trailingEmpty.throughSequence, 2, "trailing empty/recalled messages still advance throughSequence");
 });
 
 test("a long conversation is read from its newest messages, each cut to a length", () => {

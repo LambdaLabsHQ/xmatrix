@@ -166,17 +166,22 @@ export function channelAboutInput(
   let bytes = utf8ByteLength(head);
   const carried: string[] = [];
   let throughSequence = 0;
+  let maxSeenSequence = 0;
   let hasDelta = false;
   for (const message of [...messages].reverse()) {
+    const seq = Number(message.sequence) || 0;
+    if (seq > maxSeenSequence) maxSeenSequence = seq;
     const formatted = messageText(message, summarySource);
     if (!formatted) continue;
     bytes += utf8ByteLength(formatted.text) + 2;
     if (bytes > INPUT_MAX_BYTES) break;
     carried.unshift(formatted.text);
     if (formatted.changed) hasDelta = true;
-    throughSequence = Math.max(throughSequence, Number(message.sequence) || 0);
+    throughSequence = Math.max(throughSequence, seq);
   }
-  if (!carried.length || throughSequence <= 0) return null;
+  if (!carried.length) return null;
+  throughSequence = Math.max(throughSequence, maxSeenSequence);
+  if (throughSequence <= 0) return null;
   return {
     text: `${head}\n${carried.join("\n\n")}\n`,
     throughSequence,
