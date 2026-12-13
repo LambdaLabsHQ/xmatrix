@@ -387,3 +387,24 @@ test("a catalog with more than 100 models and defaultReasoningEffort stays addre
   assert.deepEqual(switched, { status: "switched", selected: "model-101" });
   assert.equal(socket.sent.at(-1).model, "model-101");
 });
+
+test("includeSwitchReceipt exposes instanceId, switchRequestId, and previousValue on immediate switches without changing default callers", async () => {
+  const { transport, socket } = liveTransport({
+    presentation: { model: "fable", effort: "low", models: MODELS },
+    awaitControlResult: () => Promise.resolve({ value: "high" }),
+  });
+  const outcome = await transport.switchInstanceControl({
+    channelId: "channel-1",
+    target: "claude:1",
+    kind: "effort",
+    value: "high",
+    includeSwitchReceipt: true,
+  });
+  assert.deepEqual(outcome, {
+    status: "switched",
+    selected: "high",
+    instanceId: "instance-1",
+    switchRequestId: socket.sent[0].requestId,
+    previousValue: "low",
+  });
+});

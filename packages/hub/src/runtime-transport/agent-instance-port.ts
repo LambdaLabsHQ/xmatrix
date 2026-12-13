@@ -747,6 +747,9 @@ export class AgentInstanceRuntimeTransport {
      * instead of answering that nothing is there. */
     awaitStarting?: boolean;
     startingWaitMs?: number;
+    /** Include `instanceId` / `switchRequestId` / `previousValue` even on immediate
+     * (non-queued) switches so self-reconfigure callers can send a scoped continuation. */
+    includeSwitchReceipt?: boolean;
   }): Promise<AgentInstanceControlSwitchOutcome> {
     const wanted = input.target.trim().toLowerCase();
     const addressed = (session: Readonly<AgentInstanceRuntimeSession>) => session.run.channelId === input.channelId &&
@@ -866,7 +869,13 @@ export class AgentInstanceRuntimeTransport {
             ...(current ? { previousValue: current } : {}),
             summary: `下一轮起用 ${confirmed}`,
           }
-        : {}),
+        : input.includeSwitchReceipt
+          ? {
+              instanceId: session.run.instanceId,
+              switchRequestId: requestId,
+              ...(current ? { previousValue: current } : {}),
+            }
+          : {}),
       ...continuation,
     };
   }

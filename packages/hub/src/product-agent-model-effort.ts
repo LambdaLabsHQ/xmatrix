@@ -254,11 +254,15 @@ export interface ProductAgentControlPort {
     target: string;
     kind: ProductAgentControlKind;
     value?: string;
+    includeSwitchReceipt?: boolean;
   }): Promise<ProductAgentControlOutcome>;
   /** Record each statement's outcome, in statement order, on the message that wrote them. */
   recordOutcomes(channelId: string, outcomes: readonly AgentControlOutcomeRecord[]): Promise<void>;
-  /** Tell one Instance to continue the turn its switches cancelled. */
-  continueTurn?(channelId: string, input: { instanceId: string; requestIds: string[]; body: string }): Promise<void>;
+  /** Tell one Instance to continue the turn its switches cancelled (or that it self-reconfigured). */
+  continueTurn?(
+    channelId: string,
+    input: { instanceId: string; requestIds: string[]; body: string; frameOnly?: boolean },
+  ): Promise<void>;
 }
 
 export interface QueuedSwitchSettlement {
