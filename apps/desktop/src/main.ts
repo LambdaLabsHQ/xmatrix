@@ -4,7 +4,7 @@ import {
   desktopUpdaterCheckAdmission,
   desktopUpdaterEventStep,
   releaseNotesPath,
-} from "@xmatrix/protocol";
+} from "@xmatrix/protocol/desktop";
 import { installAgentPreset } from "./agent-preset-install";
 import os from "node:os";
 import path from "node:path";

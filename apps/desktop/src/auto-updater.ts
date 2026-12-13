@@ -1,5 +1,5 @@
 import type { AppUpdater } from "electron-updater";
-import { desktopUpdaterInitStep, type DesktopUpdateState } from "@xmatrix/protocol";
+import { desktopUpdaterInitStep, type DesktopUpdateState } from "@xmatrix/protocol/desktop";
 
 type UpdaterModule = typeof import("./updater-module");
 type UpdaterInitPhase = "uninit" | "initializing" | "ready" | "disabled";
