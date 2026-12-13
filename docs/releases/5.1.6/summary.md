@@ -1,1 +1,1 @@
-xMatrix 5.1.6 brings inline comments and direct editing to more of your work in Flow and Memory. It also keeps your place when opening long conversations and keeps replies visible through brief connection drops. The CLI and Web updates roll out in separate waves.
+xMatrix 5.1.6 lets you jump from a Flow preview to the change it describes, edit text across blocks and keep reading replies through brief connection drops. Agents can adjust their own model or reasoning effort and continue the task. The standalone CLI rolls out first, followed by Web.
