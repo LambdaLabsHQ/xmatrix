@@ -768,7 +768,7 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($env:CSC_LINK)) {
               Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
             }
-            pnpm.cmd exec electron-builder --win nsis --x64 --publish never --config.directories.output=release/build-win-x64
+            pnpm.cmd exec electron-builder --win nsis --x64 --publish never --config.compression=maximum --config.directories.output=release/build-win-x64
             if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed' }
           } finally {
             Pop-Location

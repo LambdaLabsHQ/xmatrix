@@ -14,13 +14,13 @@
     "dist": "pnpm build && electron-builder",
     "dist:mac": "pnpm build && electron-builder --mac --arm64",
     "dist:mac:arm64": "pnpm build && electron-builder --mac --arm64",
-    "dist:win": "pnpm build && electron-builder --win --x64"
+    "dist:win": "pnpm build && electron-builder --win --x64 --config.compression=maximum"
   },
   "build": {
     "appId": "net.madebyrobot.xmatrix",
     "productName": "xMatrix",
     "electronVersion": "41.10.6",
-    "compression": "maximum",
+    "compression": "normal",
     "electronLanguages": [
       "en",
       "en-US",
