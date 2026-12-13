@@ -693,6 +693,7 @@ pub(all) struct BlockRevealDecision {
 
 pub(all) struct ChannelAboutNameDecision {
   generate_name : Bool
+  preserve_existing_name : Bool
   settle_after_write : Bool
 }
 

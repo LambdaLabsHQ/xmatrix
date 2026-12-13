@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutRequest } from "../src/channel-about.ts";
+import {
+  channelAboutAnswer,
+  channelAboutBehind,
+  channelAboutInput,
+  channelAboutInstruction,
+  channelAboutRequest,
+} from "../src/channel-about.ts";
 import {
   channelAboutTriggerDelayMs,
   isSubstantiveChannelEdit,
@@ -146,17 +152,31 @@ test("channel-about policy decouples title settling, filters trivial edits, and 
     true,
   );
 
-  assert.deepEqual(shouldGenerateChannelName({}, { throughSequence: 1 }), { generateName: false, settleAfterWrite: false });
+  assert.deepEqual(shouldGenerateChannelName({}, { throughSequence: 1 }),
+    { generateName: false, preserveExistingName: false, settleAfterWrite: false });
   assert.deepEqual(shouldGenerateChannelName({ autoName: true }, { throughSequence: 1 }),
-    { generateName: true, settleAfterWrite: false }, "#1 names without settling yet");
+    { generateName: true, preserveExistingName: false, settleAfterWrite: false }, "#1 names without settling yet");
   assert.deepEqual(shouldGenerateChannelName({ autoName: true }, { throughSequence: 2 }),
-    { generateName: true, settleAfterWrite: true }, "first exchange calibrates once and settles");
+    { generateName: true, preserveExistingName: false, settleAfterWrite: true }, "first exchange calibrates freely and marks settled");
   assert.deepEqual(shouldGenerateChannelName({ autoName: true, autoNameSettled: true }, { throughSequence: 6 }),
-    { generateName: false, settleAfterWrite: false }, "settled auto-name stays stable on later summaries");
+    { generateName: true, preserveExistingName: true, settleAfterWrite: true },
+    "settled auto-named channels allow stability-preserving evolution on later refreshes");
   assert.deepEqual(shouldGenerateChannelName({ autoName: true, autoNameSettled: true }, { forceName: true, throughSequence: 6 }),
-    { generateName: true, settleAfterWrite: true }, "manual refresh can re-name an auto-named channel");
+    { generateName: true, preserveExistingName: false, settleAfterWrite: true },
+    "manual refresh freely regenerates an auto-named channel");
   assert.deepEqual(shouldGenerateChannelName({}, { forceName: true, throughSequence: 6 }),
-    { generateName: false, settleAfterWrite: false }, "manual refresh never overrides a human-named channel");
+    { generateName: false, preserveExistingName: false, settleAfterWrite: false },
+    "manual refresh never overrides a human-named channel");
+
+  const initialPrompt = channelAboutInstruction("zh", true, false, false);
+  assert.match(initialPrompt, /Nobody has named this conversation yet/u);
+  assert.doesNotMatch(initialPrompt, /Keep the current name verbatim/u);
+  const evolvePrompt = channelAboutInstruction("zh", true, true, true);
+  assert.match(evolvePrompt, /Keep the current name verbatim/u);
+  assert.match(evolvePrompt, /substantially evolved, expanded, or shifted/u);
+  assert.match(evolvePrompt, /"name":/u);
+  const summaryOnlyPrompt = channelAboutInstruction("zh", false, true, false);
+  assert.doesNotMatch(summaryOnlyPrompt, /"name":/u);
 
   // Strictly derived from observed runtime model catalogs and parameter options (never invented).
   assert.deepEqual(selectLightweightTextTaskOptions({ models: [] }), {});

@@ -3264,11 +3264,19 @@ export function channelAboutNameDecision(i: {
   readonly autoNameSettled: boolean;
   readonly forceName: boolean;
   readonly throughSequence: number;
-}): { readonly generateName: boolean; readonly settleAfterWrite: boolean } {
+}): {
+  readonly generateName: boolean;
+  readonly preserveExistingName: boolean;
+  readonly settleAfterWrite: boolean;
+} {
   const raw = mbt.channel_about_name_decision(
     i.autoName, i.autoNameSettled, i.forceName, clampAboutNat(i.throughSequence),
-  ) as { generate_name: boolean; settle_after_write: boolean };
-  return { generateName: raw.generate_name, settleAfterWrite: raw.settle_after_write };
+  ) as { generate_name: boolean; preserve_existing_name: boolean; settle_after_write: boolean };
+  return {
+    generateName: raw.generate_name,
+    preserveExistingName: raw.preserve_existing_name,
+    settleAfterWrite: raw.settle_after_write,
+  };
 }
 
 export function channelAboutWatermarkStaleness(i: {

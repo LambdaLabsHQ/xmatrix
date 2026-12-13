@@ -56,18 +56,20 @@ export function isSubstantiveChannelEdit(input: {
 }
 
 /**
- * Decouples title naming from ongoing summary refreshes:
+ * Automatic title naming & evolution policy:
  * - Human-named channels (`autoName !== true`) are never renamed automatically.
- * - On `#1` (and edits to `#1`), xMatrix names the channel without locking it yet so the first
- *   Agent response can calibrate the title once.
- * - Once a reading reaches `throughSequence >= 2`, the calibrated name settles (`autoNameSettled: true`)
- *   so subsequent summary updates never cause sidebar title drift.
- * - Manual refresh (`forceName: true`) may still refresh an auto-named channel's title.
+ * - On `#1` (and edits to `#1`), xMatrix names the channel without settling yet so the first
+ *   Agent response can calibrate the title freely (`preserveExistingName: false`).
+ * - Once a reading reaches `throughSequence >= 2`, `autoNameSettled` is marked `true`. Subsequent
+ *   automatic summary refreshes on auto-named channels continue evaluating the title with
+ *   `preserveExistingName: true` so the title stays verbatim unless the main topic substantially
+ *   evolves or shifts.
+ * - Manual refresh (`forceName: true`) freely regenerates an auto-named channel's title.
  */
 export function shouldGenerateChannelName(
   metadata: Record<string, unknown> | undefined,
   options: { forceName?: boolean; throughSequence: number },
-): { generateName: boolean; settleAfterWrite: boolean } {
+): { generateName: boolean; preserveExistingName: boolean; settleAfterWrite: boolean } {
   return channelAboutNameDecision({
     autoName: metadata?.autoName === true,
     autoNameSettled: metadata?.autoNameSettled === true,
