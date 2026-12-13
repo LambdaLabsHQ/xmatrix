@@ -75,8 +75,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     setTableToolbarPos, localCursorSyncRef, notifyCommentDocChangedRef, cancelPendingUpload,
     updatePicks, picksRef, syncedProgramsRef, syncedReferenceTargetsRef, syncedInlineEmbedsRef,
     syncedCollabCursorRef, syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
-    syncedMentionDecorationsRef, latestDecorationInputsRef, hasMentionTokenRef,
-    invocationCandidateSignatureRef, applyExternalDraftRef, mentionQueryRef, focusEditorAtRef,
+    applyExternalDraftRef, mentionQueryRef, focusEditorAtRef,
     syncExternalBodyRef, docCacheRef,
   } = bindings;
   const {
@@ -615,10 +614,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       || decoBaseCache.doc !== state.doc
       || decoBaseCache.landed !== landed
       || decoBaseCache.invocationScopeKey !== invocationScopeKey
-      || decoBaseCache.inputs.mentionIndex !== inputs.mentionIndex
-      || decoBaseCache.inputs.busyInstances !== inputs.busyInstances
-      || decoBaseCache.inputs.currentUserIdentityId !== inputs.currentUserIdentityId
-      || decoBaseCache.inputs.references !== inputs.references
+      || decoBaseCache.inputs !== inputs
     ) {
       const commands = liveBlockCommandState(landed, docText);
       const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, docText);
@@ -660,10 +656,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       decoCache.landed === landed &&
       decoCache.invocationScopeKey === invocationScopeKey &&
       decoCache.revealedMask === revealedMask &&
-      decoCache.inputs.mentionIndex === inputs.mentionIndex &&
-      decoCache.inputs.busyInstances === inputs.busyInstances &&
-      decoCache.inputs.currentUserIdentityId === inputs.currentUserIdentityId &&
-      decoCache.inputs.references === inputs.references
+      decoCache.inputs === inputs
     ) {
       set = decoCache.set;
     } else {
@@ -1196,6 +1189,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   // detached off-DOM, then attach in one atomic appendChild so Blink never runs
   // per-class style invalidation or MutationObserver floods on a live subtree.
   let mountedEditorDom: HTMLElement | null = null;
+  decorationInputsRef.current = bindings.mentionDecorations;
   const view: EditorView = new EditorView((dom) => {
     mountedEditorDom = dom;
   }, {
@@ -1633,14 +1627,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   syncedCollabSelectionsRef.current = propsRef.current.collaborativeSelections;
   syncedExternalCursorsRef.current = propsRef.current.externalCursors;
   syncedExternalBodyRef.current = propsRef.current.initialBody;
-  syncedMentionDecorationsRef.current = {
-    mentionReadIndex: latestDecorationInputsRef.current.mentionIndex,
-    busyInstances: latestDecorationInputsRef.current.busyInstances,
-    currentUserIdentityId: latestDecorationInputsRef.current.currentUserIdentityId,
-    referenceRanges: latestDecorationInputsRef.current.references,
-    hasMentionToken: hasMentionTokenRef.current,
-    invocationCandidateSignature: invocationCandidateSignatureRef.current,
-  };
   if (
     !isPersistentEdit()
     || propsRef.current.autoFocus !== false
