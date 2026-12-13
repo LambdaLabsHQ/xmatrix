@@ -126,13 +126,12 @@ export function sameComposerChannelMetadata(
   );
 }
 
-/**
- * The Channel as the composer needs it: who is here and whether each Instance
- * is busy, idle or offline, without live activity/intent/heartbeat updates.
- * Streaming agent activity therefore never re-renders the editor while typing.
- */
-export function useChannelForComposer(channel: ChannelSnapshot | null,
-  source?: LiveChannelSource): LiveChannel | null {
+function useProjectedLiveChannel(
+  channel: ChannelSnapshot | null,
+  source: LiveChannelSource | undefined,
+  sameMetadata: (a: ChannelSnapshot, b: ChannelSnapshot) => boolean,
+  projectInstance: (instance: AgentInstancePresence) => AgentInstancePresence,
+): LiveChannel | null {
   const held = useRef<{
     channel: ChannelSnapshot;
     humans: ReadonlyMap<string, HumanPresence>;
@@ -144,15 +143,11 @@ export function useChannelForComposer(channel: ChannelSnapshot | null,
     const prior = held.current?.channel.id === channel.id ? held.current : null;
     const rawHumans = live?.presence?.humans ?? channel.presence?.humans ?? new Map<string, HumanPresence>();
     const humans = prior && sameValue(prior.humans, rawHumans) ? prior.humans : rawHumans;
-    const rawInstances = new Map([...live?.presence?.instances ?? []]
-      .map(([id, instance]) => [id, composerInstance(instance)]));
+    const rawInstances = new Map(
+      [...live?.presence?.instances ?? []].map(([id, instance]) => [id, projectInstance(instance)]),
+    );
     const instances = prior && sameValue(prior.instances, rawInstances) ? prior.instances : rawInstances;
-    if (
-      prior
-      && sameComposerChannelMetadata(prior.channel, channel)
-      && prior.humans === humans
-      && prior.instances === instances
-    ) {
+    if (prior && sameMetadata(prior.channel, channel) && prior.humans === humans && prior.instances === instances) {
       return prior.view;
     }
     const view: LiveChannel = {
@@ -166,8 +161,18 @@ export function useChannelForComposer(channel: ChannelSnapshot | null,
     };
     held.current = { channel, humans, instances, view };
     return view;
-  }, [channel]);
+  }, [channel, projectInstance, sameMetadata]);
   return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
+}
+
+/**
+ * The Channel as the composer needs it: who is here and whether each Instance
+ * is busy, idle or offline, without live activity/intent/heartbeat updates.
+ * Streaming agent activity therefore never re-renders the editor while typing.
+ */
+export function useChannelForComposer(channel: ChannelSnapshot | null,
+  source?: LiveChannelSource): LiveChannel | null {
+  return useProjectedLiveChannel(channel, source, sameComposerChannelMetadata, composerInstance);
 }
 
 /**
@@ -193,49 +198,15 @@ function sameDetailsChannelMetadata(
   return aSummaryBehind === bSummaryBehind;
 }
 
+function detailsInstance(instance: AgentInstancePresence): AgentInstancePresence {
+  return instance.lastSeenAt === instance.connectedAt ? instance : { ...instance, lastSeenAt: instance.connectedAt };
+}
+
 export function useChannelForDetails(
   channel: ChannelSnapshot | null,
   source?: LiveChannelSource,
 ): LiveChannel | null {
-  const held = useRef<{
-    channel: ChannelSnapshot;
-    humans: ReadonlyMap<string, HumanPresence>;
-    instances: ReadonlyMap<PresenceInstanceId, AgentInstancePresence>;
-    view: LiveChannel;
-  } | null>(null);
-  const select = useCallback((live: LiveChannel | null): LiveChannel | null => {
-    if (!channel) return null;
-    const prior = held.current?.channel.id === channel.id ? held.current : null;
-    const rawHumans = live?.presence?.humans ?? channel.presence?.humans ?? new Map<string, HumanPresence>();
-    const humans = prior && sameValue(prior.humans, rawHumans) ? prior.humans : rawHumans;
-    const rawInstances = new Map(
-      [...live?.presence?.instances ?? []].map(([id, instance]) => [
-        id,
-        instance.lastSeenAt === instance.connectedAt ? instance : { ...instance, lastSeenAt: instance.connectedAt },
-      ]),
-    );
-    const instances = prior && sameValue(prior.instances, rawInstances) ? prior.instances : rawInstances;
-    if (
-      prior
-      && sameDetailsChannelMetadata(prior.channel, channel)
-      && prior.humans === humans
-      && prior.instances === instances
-    ) {
-      return prior.view;
-    }
-    const view: LiveChannel = {
-      ...channel,
-      presence: {
-        channelId: channel.id,
-        humans,
-        instances,
-        ...(channel.presence?.humansCovered === false ? { humansCovered: false as const } : {}),
-      },
-    };
-    held.current = { channel, humans, instances, view };
-    return view;
-  }, [channel]);
-  return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
+  return useProjectedLiveChannel(channel, source, sameDetailsChannelMetadata, detailsInstance);
 }
 
 const senderIdentities: Identities = (live, prior) => {

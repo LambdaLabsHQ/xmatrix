@@ -2570,6 +2570,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   const hasThreadRootMessage = Boolean(threadRootMessage);
   const waitingMessageId = channelWaitingMessageId(catalogChannel);
 
+  const buildRowTrackingProps = useCallback((message: TimelineItem, arrivedFresh: boolean) => ({
+    [TIMELINE_ROW_ID_ATTRIBUTE]: message.id,
+    ref: handleTimelineRowMount,
+    "data-timeline-rise-row": arrivedFresh ? "sent" : "",
+    "data-exposure-channel": message.channelId ?? channelId,
+    "data-exposure-sequence": typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined,
+  }), [channelId, handleTimelineRowMount]);
+
   const isRowJumpHighlighted = useCallback((message: TimelineItem): boolean => Boolean(
     highlightMessageId
       && (message.messageId === highlightMessageId
@@ -2652,13 +2660,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         })()
       : undefined;
     const hasInsetLine = isWriteTarget;
-    const rowTrackingProps = {
-      [TIMELINE_ROW_ID_ATTRIBUTE]: message.id,
-      ref: handleTimelineRowMount,
-      "data-timeline-rise-row": arrivedFresh ? "sent" : "",
-      "data-exposure-channel": message.channelId ?? channelId,
-      "data-exposure-sequence": typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined,
-    };
+    const rowTrackingProps = buildRowTrackingProps(message, arrivedFresh);
     const isCoEditableRow = Boolean(
       isJoined
       && !inPageMargin
@@ -2895,6 +2897,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     activeLiveInsert,
     agentLaunchQuery.isError,
     agentLaunchesByMessage,
+    buildRowTrackingProps,
     canCommentOnRow,
     channelId,
     closeLiveEditBlock,
@@ -2946,29 +2949,21 @@ export const MessageTimeline = memo(function MessageTimeline({
     workingCursorColors,
   ]);
 
-  const renderLeafTimelineRow = useCallback((
+  const buildLeafVirtualRowProps = useCallback((
     _index: number,
     message: TimelineItem,
-    options?: { readonly insideFold?: boolean },
-  ) => {
+    insideFold: boolean,
+    renderConnectorGroup?: MountedMessageRowProps["renderConnectorGroup"],
+  ): TimelineVirtualRowProps => {
     const { messageKey, cursorAssignment, blockSelections } = resolveTimelineRowCursors(message);
-    const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
-    const primaryWorkingCursor = cursorAssignment?.primaryWorkingCursor;
-    const extraActiveCursors = cursorAssignment?.extraActiveCursors;
-    const parkedCursors = cursorAssignment?.parkedCursors;
     const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
     const { openReductionAnchors } = resolveRowCommentState(message.messageId, rowCommentThreads);
     const rowCommentKey = commentItemIdentity(message);
     const isOrphanCommentRow = Boolean(rowCommentKey && inlineComments.threadById.has(rowCommentKey));
-    const waitsOnReader = Boolean(message.messageId && message.messageId === waitingMessageId);
-    const isWriteTarget = Boolean(
-      writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
-    );
-    const isJumpHighlighted = isRowJumpHighlighted(message);
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
     const isWorkRow = rowActivity?.kind === "work";
     const listIndex = _index - nextTimelineFirstItemIndex;
-    const prevRow = !options?.insideFold && listIndex > 0 ? rows[listIndex - 1] : undefined;
+    const prevRow = !insideFold && listIndex > 0 ? rows[listIndex - 1] : undefined;
     const attachedWorkRow = Boolean(
       isWorkRow
       && prevRow
@@ -2979,14 +2974,103 @@ export const MessageTimeline = memo(function MessageTimeline({
       ),
     );
     const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
-    const rowTrackingProps = {
-      [TIMELINE_ROW_ID_ATTRIBUTE]: message.id,
-      ref: handleTimelineRowMount,
-      "data-timeline-rise-row": arrivedFresh ? "sent" : "",
-      "data-exposure-channel": message.channelId ?? channelId,
-      "data-exposure-sequence": typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined,
+    const waitsOnReader = Boolean(message.messageId && message.messageId === waitingMessageId);
+    const isWriteTarget = Boolean(
+      writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
+    );
+    const isJumpHighlighted = isRowJumpHighlighted(message);
+    const isLiveEditingRow = Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId);
+    const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
+    const isFlowSelectedRow = flowAllSelected && isCoEditableFlowRow(message);
+    const turnContinued = continuedTurnFailures.has(message.id);
+    const remoteEditDraft = message.messageId
+      ? remoteEditDraftForBlock(liveBlockDrafts, message.messageId, viewerUserId)
+      : undefined;
+    const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
+    const stalledInfo = stalledTurnNoticeInfoOf(message.metadata);
+    let stalledSettled: boolean | undefined;
+    let stalledCanStop: boolean | undefined;
+    let stalledAddress: string | undefined;
+    if (stalledInfo) {
+      const liveMatch = stalledInfo.instanceId ? liveInstanceById.get(stalledInfo.instanceId) : undefined;
+      const isLiveStalled = Boolean(stalledInfo.instanceId && stalledInstanceIds.has(stalledInfo.instanceId));
+      stalledSettled = turnContinued
+        || (rosterKnown && (stalledInfo.instanceId ? !isLiveStalled : stalledInstanceIds.size === 0));
+      stalledCanStop = Boolean(liveMatch);
+      stalledAddress = stalledInfo.address
+        ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined);
+    }
+    return {
+      index: _index,
+      message,
+      messageKey,
+      isWorkRow,
+      attachedWorkRow,
+      arrivedFresh,
+      waitsOnReader,
+      isWriteTarget,
+      isJumpHighlighted,
+      isLiveEditingRow,
+      isInsertingAtBlock,
+      isFlowSelectedRow,
+      turnContinued,
+      openReductionAnchors,
+      renderCommentSlot: openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined,
+      cursorAssignment,
+      blockSelections,
+      remoteEditDraft,
+      remoteInsertsAfter,
+      memoryEmbeds: inlineMemoryEmbedsByMessage.get(messageKey),
+      linkedMemory: linkedMemoryAssignment.byMessageId.get(messageKey),
+      pageEdits: pageEditsByMessage.get(messageKey),
+      prReviewStatesForRow: (message.githubSlip || message.ownedGitHubSlips?.length) ? prReviewStates : undefined,
+      stalledSettled,
+      stalledCanStop,
+      stalledAddress,
+      insideFold,
+      renderConnectorGroup,
+      renderRow: renderMemoizedLeafRow,
     };
+  }, [
+    activeLiveEdit?.blockId,
+    activeLiveInsert,
+    arrivedAt,
+    continuedTurnFailures,
+    flowAllSelected,
+    inlineComments.threadById,
+    inlineComments.threadsByTarget,
+    inlineMemoryEmbedsByMessage,
+    isRowJumpHighlighted,
+    linkedMemoryAssignment.byMessageId,
+    liveBlockDrafts,
+    liveInsertVisualAnchorId,
+    liveInstanceById,
+    nextTimelineFirstItemIndex,
+    pageEditsByMessage,
+    prReviewStates,
+    remoteInsertDraftsMap,
+    renderInlineCommentSlot,
+    renderMemoizedLeafRow,
+    resolveRowCommentState,
+    resolveTimelineRowCursors,
+    rosterKnown,
+    rows,
+    stalledInstanceIds,
+    viewerUserId,
+    waitingMessageId,
+    writeTargetMessageId,
+  ]);
+
+  const renderLeafTimelineRow = useCallback((
+    _index: number,
+    message: TimelineItem,
+    options?: { readonly insideFold?: boolean },
+  ) => {
     if (message.connectorCalls?.length) {
+      const { messageKey, cursorAssignment } = resolveTimelineRowCursors(message);
+      const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
+      const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
+      const rowTrackingProps = buildRowTrackingProps(message, arrivedFresh);
       const groupCalls = message.connectorCalls;
       const groupExpanded = expandedAutoFoldIds.has(message.id);
       const groupJumpHighlighted = Boolean(
@@ -2995,9 +3079,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
       );
       const groupAttachedCursors = collectBlockAttachedCursors(
-        primaryWorkingCursor,
-        extraActiveCursors,
-        parkedCursors,
+        cursorAssignment?.primaryWorkingCursor,
+        cursorAssignment?.extraActiveCursors,
+        cursorAssignment?.parkedCursors,
       );
       return (
         <div
@@ -3037,199 +3121,51 @@ export const MessageTimeline = memo(function MessageTimeline({
         </div>
       );
     }
-    const isLiveEditingRow = Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId);
-    const remoteEditDraft = message.messageId
-      ? remoteEditDraftForBlock(liveBlockDrafts, message.messageId, viewerUserId)
+    const connectorGroupRenderer: MountedMessageRowProps["renderConnectorGroup"] = message.ownedConnectorGroups?.length
+      ? (group) => {
+          const groupCalls = group.connectorCalls ?? [group];
+          const groupExpanded = expandedAutoFoldIds.has(group.id);
+          const groupJumpHighlighted = Boolean(
+            highlightMessageId && groupCalls.some((call) =>
+              call.messageId === highlightMessageId
+              || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
+          );
+          return (
+            <ConnectorCallsFoldRow
+              message={group}
+              calls={groupCalls}
+              expanded={groupExpanded}
+              compactLayout={compactLayout}
+              inPageMargin={inPageMargin}
+              insideFold
+              isJumpHighlighted={groupJumpHighlighted}
+              onToggle={toggleAutoFoldGroup}
+              renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
+            />
+          );
+        }
       : undefined;
-    const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
-    const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
-    const isFlowSelectedRow = flowAllSelected && isCoEditableFlowRow(message);
-    const turnContinued = continuedTurnFailures.has(message.id);
-    const stalledInfo = stalledTurnNoticeInfoOf(message.metadata);
-    let stalledSettled: boolean | undefined;
-    let stalledCanStop: boolean | undefined;
-    let stalledAddress: string | undefined;
-    if (stalledInfo) {
-      const liveMatch = stalledInfo.instanceId ? liveInstanceById.get(stalledInfo.instanceId) : undefined;
-      const isLiveStalled = Boolean(stalledInfo.instanceId && stalledInstanceIds.has(stalledInfo.instanceId));
-      stalledSettled = turnContinued
-        || (rosterKnown && (stalledInfo.instanceId ? !isLiveStalled : stalledInstanceIds.size === 0));
-      stalledCanStop = Boolean(liveMatch);
-      stalledAddress = stalledInfo.address
-        ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined);
-    }
-    return renderMemoizedLeafRow({
-      index: _index,
-      message,
-      messageKey,
-      isWorkRow,
-      attachedWorkRow,
-      arrivedFresh,
-      waitsOnReader,
-      isWriteTarget,
-      isJumpHighlighted,
-      isLiveEditingRow,
-      isInsertingAtBlock,
-      isFlowSelectedRow,
-      turnContinued,
-      openReductionAnchors,
-      renderCommentSlot: openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined,
-      cursorAssignment,
-      blockSelections,
-      remoteEditDraft,
-      remoteInsertsAfter,
-      memoryEmbeds: inlineMemoryEmbedsByMessage.get(messageKey),
-      linkedMemory: linkedMemoryAssignment.byMessageId.get(messageKey),
-      pageEdits: pageEditsByMessage.get(messageKey),
-      prReviewStatesForRow: (message.githubSlip || message.ownedGitHubSlips?.length) ? prReviewStates : undefined,
-      stalledSettled,
-      stalledCanStop,
-      stalledAddress,
-      insideFold: Boolean(options?.insideFold),
-      renderConnectorGroup: message.ownedConnectorGroups?.length
-        ? (group) => {
-            const groupCalls = group.connectorCalls ?? [group];
-            const groupExpanded = expandedAutoFoldIds.has(group.id);
-            const groupJumpHighlighted = Boolean(
-              highlightMessageId && groupCalls.some((call) =>
-                call.messageId === highlightMessageId
-                || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
-            );
-            return (
-              <ConnectorCallsFoldRow
-                message={group}
-                calls={groupCalls}
-                expanded={groupExpanded}
-                compactLayout={compactLayout}
-                inPageMargin={inPageMargin}
-                insideFold
-                isJumpHighlighted={groupJumpHighlighted}
-                onToggle={toggleAutoFoldGroup}
-                renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
-              />
-            );
-          }
-        : undefined,
-      renderRow: renderMemoizedLeafRow,
-    });
+    return renderMemoizedLeafRow(
+      buildLeafVirtualRowProps(_index, message, Boolean(options?.insideFold), connectorGroupRenderer),
+    );
   }, [
-    activeLiveEdit?.blockId,
-    activeLiveInsert,
     arrivedAt,
-    channelId,
+    buildLeafVirtualRowProps,
+    buildRowTrackingProps,
     compactLayout,
-    continuedTurnFailures,
     expandedAutoFoldIds,
-    flowAllSelected,
     handleTimelineAttachedCursorClick,
-    handleTimelineRowMount,
     highlightMessageId,
     inPageMargin,
-    inlineComments.threadById,
-    inlineComments.threadsByTarget,
-    inlineMemoryEmbedsByMessage,
-    isRowJumpHighlighted,
-    linkedMemoryAssignment.byMessageId,
-    liveBlockDrafts,
-    liveInsertVisualAnchorId,
-    liveInstanceById,
-    nextTimelineFirstItemIndex,
-    pageEditsByMessage,
-    prReviewStates,
-    remoteInsertDraftsMap,
-    renderInlineCommentSlot,
     renderMemoizedLeafRow,
-    resolveRowCommentState,
     resolveTimelineRowCursors,
-    rosterKnown,
-    rows,
-    stalledInstanceIds,
     toggleAutoFoldGroup,
-    viewerUserId,
-    waitingMessageId,
-    writeTargetMessageId,
   ]);
 
   const renderTimelineRow = useCallback((_index: number, message: TimelineItem) => {
     const fold = message.autoFold;
     if (!fold && !message.connectorCalls?.length && !message.ownedConnectorGroups?.length) {
-      const { messageKey, cursorAssignment, blockSelections } = resolveTimelineRowCursors(message);
-      const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
-      const { openReductionAnchors } = resolveRowCommentState(message.messageId, rowCommentThreads);
-      const rowCommentKey = commentItemIdentity(message);
-      const isOrphanCommentRow = Boolean(rowCommentKey && inlineComments.threadById.has(rowCommentKey));
-      const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
-      const isWorkRow = rowActivity?.kind === "work";
-      const listIndex = _index - nextTimelineFirstItemIndex;
-      const prevRow = listIndex > 0 ? rows[listIndex - 1] : undefined;
-      const attachedWorkRow = Boolean(
-        isWorkRow
-        && prevRow
-        && !prevRow.autoFold
-        && (
-          (message.senderInstanceId && prevRow.senderInstanceId === message.senderInstanceId)
-          || (message.author && prevRow.author === message.author)
-        ),
-      );
-      const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
-      const waitsOnReader = Boolean(message.messageId && message.messageId === waitingMessageId);
-      const isWriteTarget = Boolean(
-        writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
-      );
-      const isJumpHighlighted = isRowJumpHighlighted(message);
-      const isLiveEditingRow = Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId);
-      const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
-      const isFlowSelectedRow = flowAllSelected && isCoEditableFlowRow(message);
-      const turnContinued = continuedTurnFailures.has(message.id);
-      const remoteEditDraft = message.messageId
-        ? remoteEditDraftForBlock(liveBlockDrafts, message.messageId, viewerUserId)
-        : undefined;
-      const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
-      const stalledInfo = stalledTurnNoticeInfoOf(message.metadata);
-      let stalledSettled: boolean | undefined;
-      let stalledCanStop: boolean | undefined;
-      let stalledAddress: string | undefined;
-      if (stalledInfo) {
-        const liveMatch = stalledInfo.instanceId ? liveInstanceById.get(stalledInfo.instanceId) : undefined;
-        const isLiveStalled = Boolean(stalledInfo.instanceId && stalledInstanceIds.has(stalledInfo.instanceId));
-        stalledSettled = turnContinued
-          || (rosterKnown && (stalledInfo.instanceId ? !isLiveStalled : stalledInstanceIds.size === 0));
-        stalledCanStop = Boolean(liveMatch);
-        stalledAddress = stalledInfo.address
-          ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined);
-      }
-      return (
-        <TimelineVirtualRow
-          key={message.id}
-          index={_index}
-          message={message}
-          messageKey={messageKey}
-          isWorkRow={isWorkRow}
-          attachedWorkRow={attachedWorkRow}
-          arrivedFresh={arrivedFresh}
-          waitsOnReader={waitsOnReader}
-          isWriteTarget={isWriteTarget}
-          isJumpHighlighted={isJumpHighlighted}
-          isLiveEditingRow={isLiveEditingRow}
-          isInsertingAtBlock={isInsertingAtBlock}
-          isFlowSelectedRow={isFlowSelectedRow}
-          turnContinued={turnContinued}
-          openReductionAnchors={openReductionAnchors}
-          renderCommentSlot={openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined}
-          cursorAssignment={cursorAssignment}
-          blockSelections={blockSelections}
-          remoteEditDraft={remoteEditDraft}
-          remoteInsertsAfter={remoteInsertsAfter}
-          memoryEmbeds={inlineMemoryEmbedsByMessage.get(messageKey)}
-          linkedMemory={linkedMemoryAssignment.byMessageId.get(messageKey)}
-          pageEdits={pageEditsByMessage.get(messageKey)}
-          prReviewStatesForRow={(message.githubSlip || message.ownedGitHubSlips?.length) ? prReviewStates : undefined}
-          stalledSettled={stalledSettled}
-          stalledCanStop={stalledCanStop}
-          stalledAddress={stalledAddress}
-          renderRow={renderMemoizedLeafRow}
-        />
-      );
+      return <TimelineVirtualRow key={message.id} {...buildLeafVirtualRowProps(_index, message, false)} />;
     }
     if (!fold) return renderLeafTimelineRow(_index, message);
     const maxSeq = Math.max(
@@ -3278,40 +3214,15 @@ export const MessageTimeline = memo(function MessageTimeline({
       </div>
     );
   }, [
-    activeLiveEdit?.blockId,
-    activeLiveInsert,
-    arrivedAt,
+    buildLeafVirtualRowProps,
     channelId,
     compactLayout,
-    continuedTurnFailures,
-    flowAllSelected,
     handleTimelineAttachedCursorClick,
     handleTimelineRowMount,
     inPageMargin,
-    inlineComments.threadById,
-    inlineComments.threadsByTarget,
-    inlineMemoryEmbedsByMessage,
-    isRowJumpHighlighted,
-    linkedMemoryAssignment.byMessageId,
-    liveBlockDrafts,
-    liveInsertVisualAnchorId,
-    liveInstanceById,
-    nextTimelineFirstItemIndex,
-    pageEditsByMessage,
-    prReviewStates,
-    remoteInsertDraftsMap,
-    renderInlineCommentSlot,
     renderLeafTimelineRow,
-    renderMemoizedLeafRow,
-    resolveRowCommentState,
     resolveTimelineRowCursors,
-    rosterKnown,
-    rows,
-    stalledInstanceIds,
     toggleAutoFoldGroup,
-    viewerUserId,
-    waitingMessageId,
-    writeTargetMessageId,
   ]);
 
   const openingRowHeights = openingMeasure?.listKey === timelineListKey ? openingMeasure.rowHeights : undefined;
