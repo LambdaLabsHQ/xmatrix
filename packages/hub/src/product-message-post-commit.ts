@@ -2,7 +2,7 @@ import { connectorEditShouldReplay, hasNornRunLine } from "@xmatrix/core-mbt";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
-import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
+import { isXDurableAction, endsInQuestion, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
   isMentionOnlyRejection, NORN_END_WAKE_MESSAGE_KIND, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND,
   preparationRejectionMessage, AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
@@ -401,11 +401,12 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
         messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
     } else if (
       !input.skipFirstMessageAutoStart &&
-      (input.sequence === undefined || input.sequence <= 5) &&
+      (input.sequence === undefined || input.sequence <= 5 || endsInQuestion(input.body)) &&
       (!input.workTarget || input.workTarget.mode === "none") &&
       isAutoSummonCandidateBody(input.body)
     ) {
-      // Nobody was summoned yet in this Channel: if an early block carries settled prose
+      // Preserve the early-prose window, but a direct question can be the first
+      // request in a longer discussion. The Channel still needs settled prose
       // (not a half-finished draft or explicit `launch: false` mid-typing save) and
       // no Agent is present (`workTarget.mode === "none"`), evaluate automatic
       // declarative summon and insert the summon block directly below this block.

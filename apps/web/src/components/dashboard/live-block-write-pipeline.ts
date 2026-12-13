@@ -1,10 +1,12 @@
 import { liveInsertEmptyShouldDismiss } from "@xmatrix/core-mbt";
 import {
   diffBlockCommands,
+  endsInQuestion,
+  isAutoSummonCandidateBody,
   resolveBlockFlushPlan,
   type BlockFlushReason,
 } from "@xmatrix/protocol";
-import { liveBlockPauseLanding } from "./live-block-editor-helpers";
+import { LIVE_BLOCK_AUTOCOMMIT_MS, liveBlockPauseLanding } from "./live-block-editor-helpers";
 
 export type LiveBlockWriteReason = "pause" | "keepup" | "blur" | "shortcut" | "navigate";
 
@@ -99,17 +101,14 @@ export function coalesceLiveBlockCommitRequest(
   };
 }
 
-// The editor has already observed a quiet interval. An authored question
-// ending can go to intent evaluation on this save. Quoted questions, code,
-// URL query strings and punctuation-only fragments must not accelerate it.
-// This is a scheduling hint only. The Hub still decides whether to summon.
-function endsInQuestion(markdown: string): boolean {
-  const body = markdown.trimEnd();
-  const line = body.slice(body.lastIndexOf("\n") + 1).trimStart();
-  if (!line || line.startsWith(">") || line.startsWith("— [") || line.startsWith("/")) return false;
-  if (!/[?？吗呢]$/u.test(line) || !/[\p{Letter}\p{Number}]/u.test(line.slice(0, -1))) return false;
-  if (/https?:\/\/\S+$/iu.test(line) || /^[ \t]*(?:```|~~~)/mu.test(body)) return false;
-  return true;
+// Only shorten the first quiet save at the end of an explicit question.
+// Avoid serializing the live document on every keystroke.
+export function questionPauseMs(lastText: string, markdown: () => string): number {
+  if (/[?？]$/u.test(lastText)) {
+    const body = markdown();
+    if (endsInQuestion(body) && isAutoSummonCandidateBody(body)) return 200;
+  }
+  return LIVE_BLOCK_AUTOCOMMIT_MS;
 }
 
 /**
