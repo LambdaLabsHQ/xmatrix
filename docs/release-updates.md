@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: tighten voice self-hangup prompts and prevent mid-sentence cutoff during farewell drain
+
+Improves Codex Live Voice self-hangup prompts and playback-drain timing so the assistant gives one concise goodbye (e.g. "拜拜") and never gets clipped mid-sentence before disconnecting: (1) tightens the frontend system prompt (`viewport-bridge.ts`), backing Agent `[Voice task]` guidance (`voice-session-channel.ts`), and `onAgentReply` `[Voice Call Ending]` cue (`codex-voice-provider.tsx`) so pure hangup replies stay ultra-short without narrating the hangup or paraphrasing an Agent outcome report; (2) updates `createVoiceAutoHangupController` (`voice-call-hangup.ts`) to distinguish confirmed utterance completion (`assistant_done` / `output_audio_stopped` + 850ms silence tail) from in-flight speech pauses (`midSpeechSilenceTailMs = 2_400ms`), anchor a drain floor when sideband `assistant_done` precedes WebRTC jitter-buffer playback, widen `initialSpeechGraceMs` to 5,000ms, and cancel arming if the user barges in while `append_speech` is dispatching; and (3) returns the exact post-wait dispatch timestamp (or `null` on abort/timeout) from `CodexVoiceSession.speakProactively` (`codex-voice-client.ts`) so stale pre-dispatch audio or active conversation never triggers a premature hangup. Web only. Recovery is a CI-validated beta reverting this PR.
+
 ## Unreleased: adjust the current Agent's model or effort in place
 
 The Hub accepts a single `self` line in an Agent Run's collaborator declaration to update its own model or reasoning effort without replacing the Channel roster. It preserves the task, other settings and peers. The shared Channel prompt explains when to adjust or hand off. Revert this change in a verified beta to disable the shorthand.

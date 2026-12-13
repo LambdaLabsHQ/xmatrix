@@ -64,8 +64,9 @@ export function patchRegistrationCatalogQuota(
     const prevQuota = entry.live.quota;
     const observedAt = quota.quotaObservedAt ?? prevQuota?.observedAt ?? new Date().toISOString();
     const expiresAt = prevQuota?.expiresAt ?? observedAt;
+    const { account: _prevAccount, ...prevQuotaWithoutAccount } = prevQuota ?? {};
     const nextQuota = {
-      ...prevQuota,
+      ...prevQuotaWithoutAccount,
       remainingPercent,
       observedAt,
       expiresAt,

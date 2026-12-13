@@ -694,6 +694,10 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
     ) {
         return set_quota_access(preset_id, action, preset).await;
     }
+    if action == HarnessAction::QuotaReset {
+        let key = uuid::Uuid::new_v4().to_string();
+        return execute_quota_reset(preset_id, &key).await;
+    }
     if action == HarnessAction::Refresh {
         for preset in agent_presets() {
             read_latest_version(preset).await;
@@ -785,6 +789,68 @@ async fn set_quota_access(
             result(preset_id, action, HarnessActionStatus::Succeeded)
         }
     };
+    answer.item = probed_item(preset).await;
+    answer
+}
+
+/// Redeem one earned quota-reset credit for `preset_id` (currently Codex) using
+/// `request_id` as the idempotency key so retries never consume a second credit.
+pub(crate) async fn execute_quota_reset(preset_id: &str, request_id: &str) -> HarnessActionResult {
+    let action = HarnessAction::QuotaReset;
+    let Some(preset) = agent_presets().iter().find(|p| p.id == preset_id) else {
+        return result(preset_id, action, HarnessActionStatus::Unsupported);
+    };
+    let supported = preset
+        .management
+        .as_ref()
+        .is_some_and(|management| management.quota_reset)
+        && preset.id == "codex";
+    if !supported {
+        return result(preset_id, action, HarnessActionStatus::Unsupported);
+    }
+    let Some(_lock) = try_lock_preset(&preset.id) else {
+        return with_tail(
+            result(preset_id, action, HarnessActionStatus::Failed),
+            BUSY_MESSAGE,
+        );
+    };
+    let idempotency_key = request_id.strip_prefix("harness:").unwrap_or(request_id);
+    let mut answer =
+        match xmatrix_harness::quota::codex::consume_codex_reset_credit(None, idempotency_key).await
+        {
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::Reset) => with_tail(
+                result(preset_id, action, HarnessActionStatus::Succeeded),
+                "Quota reset applied.",
+            ),
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::AlreadyRedeemed) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Succeeded),
+                    "Quota reset was already applied.",
+                )
+            }
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::NothingToReset) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Failed),
+                    "No rate-limit window is currently eligible to reset.",
+                )
+            }
+            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::NoCredit) => with_tail(
+                result(preset_id, action, HarnessActionStatus::Failed),
+                "No reset credits are available on this account.",
+            ),
+            Err(xmatrix_harness::quota::codex::CodexResetCreditError::Unsupported(message)) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Unsupported),
+                    &message,
+                )
+            }
+            Err(xmatrix_harness::quota::codex::CodexResetCreditError::Failed(message)) => {
+                with_tail(
+                    result(preset_id, action, HarnessActionStatus::Failed),
+                    &message,
+                )
+            }
+        };
     answer.item = probed_item(preset).await;
     answer
 }

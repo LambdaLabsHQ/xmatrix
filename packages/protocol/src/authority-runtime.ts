@@ -806,11 +806,20 @@ export interface LlmQuotaUsage {
  * not stop an account it keeps serving on credits, and a refusal stops one
  * whose windows look fine. Whether to spend credits is the account's setting.
  */
+export interface LlmQuotaResetCredits {
+  /** How many earned quota resets are currently available on the account. */
+  availableCount: number;
+  /** Earliest expiration instant (ISO-8601 UTC) among available reset credits that expire. */
+  nextExpiresAt?: string;
+}
+
 export interface LlmQuotaAccount {
   allowed?: boolean;
   /** `currency` (ISO 4217) says `balance` is money: a prepaid account, which
    * has no window. Without it the balance counts the provider's credit units. */
   credits?: { balance?: number; currency?: string; unlimited?: boolean };
+  /** Earned quota-reset credits available on the account (e.g. Codex `rateLimitResetCredits`). */
+  resetCredits?: LlmQuotaResetCredits;
 }
 
 /** The money a prepaid account has left, when the provider stated an amount and its currency. */
@@ -845,11 +854,21 @@ export function parseLlmQuotaAccount(value: unknown): LlmQuotaAccount | undefine
     ? credits.balance : undefined;
   const currency = typeof credits?.currency === "string" && /^[A-Z]{3}$/u.test(credits.currency)
     ? credits.currency : undefined;
+  const rawReset = row.resetCredits && typeof row.resetCredits === "object" && !Array.isArray(row.resetCredits)
+    ? row.resetCredits as Record<string, unknown> : undefined;
+  const availableCount = typeof rawReset?.availableCount === "number" && Number.isSafeInteger(rawReset.availableCount)
+    && rawReset.availableCount >= 0 ? rawReset.availableCount : undefined;
+  const rawNextExpiresAt = typeof rawReset?.nextExpiresAt === "string" ? rawReset.nextExpiresAt.trim() : "";
+  const nextExpiresAt = rawNextExpiresAt && rawNextExpiresAt.length <= 40 && Number.isFinite(Date.parse(rawNextExpiresAt))
+    ? rawNextExpiresAt : undefined;
+  const resetCredits = availableCount !== undefined
+    ? { availableCount, ...(nextExpiresAt ? { nextExpiresAt } : {}) } : undefined;
   const account: LlmQuotaAccount = {
     ...(typeof row.allowed === "boolean" ? { allowed: row.allowed } : {}),
     ...(credits ? { credits: { ...(balance !== undefined ? { balance } : {}),
       ...(currency ? { currency } : {}),
       ...(credits.unlimited === true ? { unlimited: true } : {}) } } : {}),
+    ...(resetCredits ? { resetCredits } : {}),
   };
   return Object.keys(account).length ? account : undefined;
 }
