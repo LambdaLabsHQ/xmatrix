@@ -73,6 +73,22 @@ test("parses Frameless Bidi v3 and Realtime transcript, delegation, and error ev
     { kind: "delegation", itemId: "del-1", text: "scroll down" },
   );
   assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "input_audio_buffer.speech_started" })),
+    { kind: "speech_started" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "output_audio_buffer.started" })),
+    { kind: "output_audio_started" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "output_audio_buffer.stopped" })),
+    { kind: "output_audio_stopped" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "output_audio_buffer.cleared" })),
+    { kind: "output_audio_stopped" },
+  );
+  assert.deepEqual(
     parseVoiceServerEvent(JSON.stringify({ type: "error", error: { message: "Context append text must not exceed 500 bytes" } })),
     { kind: "error", message: "Context append text must not exceed 500 bytes" },
   );
@@ -153,6 +169,10 @@ test("derives concise in-place voice status labels and semantic tones", () => {
   assert.deepEqual(
     deriveVoiceControlStatus({ uiState: "live", lastAction: "Thinking across Space…", activeWatchCount: 2, hasPendingSend: false }),
     { label: "Thinking…", tone: "attention" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "live", lastAction: "Ending call…", activeWatchCount: 1, hasPendingSend: false }),
+    { label: "Ending call…", tone: "secondary" },
   );
   assert.deepEqual(
     deriveVoiceControlStatus({ uiState: "live", lastAction: null, activeWatchCount: 1, hasPendingSend: false }),

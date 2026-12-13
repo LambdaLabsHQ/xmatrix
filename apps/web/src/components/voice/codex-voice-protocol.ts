@@ -49,6 +49,9 @@ export function deriveVoiceControlStatus(input: {
   if (input.hasPendingSend) {
     return { label: "Confirm send", tone: "attention" };
   }
+  if (input.lastAction && /^ending call\b/iu.test(input.lastAction.trim())) {
+    return { label: "Ending call…", tone: "secondary" };
+  }
   if (input.lastAction && /^thinking\b/iu.test(input.lastAction.trim())) {
     return { label: "Thinking…", tone: "attention" };
   }
@@ -163,6 +166,9 @@ export type ParsedVoiceServerEvent =
   | { kind: "user_done"; text: string }
   | { kind: "assistant_done"; text: string }
   | { kind: "response_done" }
+  | { kind: "speech_started" }
+  | { kind: "output_audio_started" }
+  | { kind: "output_audio_stopped" }
   | { kind: "delegation"; itemId: string; text: string }
   | { kind: "error"; message: string }
   | { kind: "ignore" };
@@ -254,6 +260,18 @@ export function parseVoiceServerEvent(raw: unknown): ParsedVoiceServerEvent {
 
   if (type === "response.done") {
     return { kind: "response_done" };
+  }
+
+  if (type === "input_audio_buffer.speech_started") {
+    return { kind: "speech_started" };
+  }
+
+  if (type === "output_audio_buffer.started") {
+    return { kind: "output_audio_started" };
+  }
+
+  if (type === "output_audio_buffer.stopped" || type === "output_audio_buffer.cleared") {
+    return { kind: "output_audio_stopped" };
   }
 
   if (type === "delegation.created") {
