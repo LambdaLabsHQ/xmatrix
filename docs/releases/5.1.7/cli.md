@@ -1,0 +1,3 @@
+- **Install Codex directly.** On macOS, Windows and Linux, xMatrix downloads the official Codex package for your machine and verifies it before installing. You can still update or remove Codex if you installed it with npm.
+- **Set up other Agents with fewer manual steps.** Supported Agents use their own installers where available. If a required tool is missing, xMatrix can set up a local copy of Node.js for npm installs, Bun for omp, or uv for Vibe on Windows.
+- The CLI is smaller. The installer and `xmatrix update` can download compressed files, and the install scripts retry interrupted downloads.
