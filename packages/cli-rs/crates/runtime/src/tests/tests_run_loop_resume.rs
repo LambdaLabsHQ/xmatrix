@@ -4,6 +4,7 @@
 struct SwitchAcceptingRuntime {
     model: Option<String>,
     switches: Vec<String>,
+    reject_effort: bool,
 }
 
 impl crate::ChannelControlledRuntime for SwitchAcceptingRuntime {
@@ -14,6 +15,9 @@ impl crate::ChannelControlledRuntime for SwitchAcceptingRuntime {
     }
 
     async fn request_effort_switch(&mut self, requested: &str) -> Result<String, String> {
+        if self.reject_effort {
+            return Err("unsupported effort".to_string());
+        }
         Ok(requested.to_string())
     }
 
@@ -490,7 +494,7 @@ async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_an
     events.turn_ended("channel", true);
     let mut runtime = SwitchAcceptingRuntime {
         model: Some("model-a".into()),
-        switches: Vec::new(),
+        ..Default::default()
     };
     let next = events.next_input(&mut runtime).await;
     assert_eq!(runtime.model.as_deref(), Some("model-b"), "queued model must apply at interrupt boundary");
@@ -675,4 +679,161 @@ async fn superseded_queued_switches_emit_applied_error_and_failed_interrupt_repo
     assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
         && f["requestId"] == "int-fail"
         && f["outcome"] == "error"));
+}
+
+#[tokio::test]
+async fn queued_self_reconfigure_continuation_resumes_once_when_applied_and_drops_on_failure_or_newer_message() {
+    let (relay, _sent) = interrupt_capable_relay(&["switch_continuation"]).await;
+    let agent = test_serialized_agent("claude-test");
+    let instance_id = agent.instance_id.clone().unwrap();
+
+    // 1. Happy path: busy model + effort switch settle at turn boundary, matching continuation resumes same session.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut events =
+        crate::RunLoopEvents::with_termination(rx, &relay, Some("channel"), &agent, false);
+    assert!(crate::handle_busy_control_switch_event(
+        Some(&relay),
+        &model_switch_event("opus"),
+        Some("sonnet"),
+        Some("low"),
+        &mut events.pending,
+    ));
+    assert!(crate::handle_busy_control_switch_event(
+        Some(&relay),
+        &effort_switch_event("high"),
+        Some("sonnet"),
+        Some("low"),
+        &mut events.pending,
+    ));
+    events.pending.push_back(AgentInstanceConnectionEvent::Server(
+        AgentInstanceServerMessage::AgentSwitchContinuation {
+            channel_id: "channel".into(),
+            instance_id: instance_id.clone(),
+            request_ids: vec!["req-opus".into(), "req-high".into()],
+            prompt: "continue with opus/high".into(),
+        },
+    ));
+    events.turn_ended("channel", false);
+    drop(tx);
+    let mut runtime = SwitchAcceptingRuntime::default();
+    let next = events.next_input(&mut runtime).await;
+    assert_eq!(runtime.model.as_deref(), Some("opus"));
+    assert!(matches!(
+        next,
+        Some(crate::RunLoopInput::Resume { channel_id, prompt })
+            if channel_id == "channel" && prompt == "continue with opus/high"
+    ));
+    assert!(events.next_input(&mut runtime).await.is_none());
+
+    // 2. Failed switch: effort switch fails at turn boundary -> continuation frame MUST be dropped.
+    let (tx_fail, rx_fail) = tokio::sync::mpsc::unbounded_channel();
+    let mut fail_events =
+        crate::RunLoopEvents::with_termination(rx_fail, &relay, Some("channel"), &agent, false);
+    assert!(crate::handle_busy_control_switch_event(
+        Some(&relay),
+        &effort_switch_event("xhigh"),
+        Some("sonnet"),
+        Some("low"),
+        &mut fail_events.pending,
+    ));
+    fail_events.pending.push_back(AgentInstanceConnectionEvent::Server(
+        AgentInstanceServerMessage::AgentSwitchContinuation {
+            channel_id: "channel".into(),
+            instance_id: instance_id.clone(),
+            request_ids: vec!["req-xhigh".into()],
+            prompt: "must not run".into(),
+        },
+    ));
+    fail_events.turn_ended("channel", false);
+    drop(tx_fail);
+    let mut failing_runtime = SwitchAcceptingRuntime {
+        reject_effort: true,
+        ..Default::default()
+    };
+    assert!(fail_events.next_input(&mut failing_runtime).await.is_none());
+
+    // 3. Newer user message sitting behind the continuation frame supersedes it (no duplicate turn).
+    let (tx_sup, rx_sup) = tokio::sync::mpsc::unbounded_channel();
+    let mut sup_events =
+        crate::RunLoopEvents::with_termination(rx_sup, &relay, Some("channel"), &agent, false);
+    assert!(crate::handle_busy_control_switch_event(
+        Some(&relay),
+        &effort_switch_event("high"),
+        Some("sonnet"),
+        Some("low"),
+        &mut sup_events.pending,
+    ));
+    sup_events.pending.push_back(AgentInstanceConnectionEvent::Server(
+        AgentInstanceServerMessage::AgentSwitchContinuation {
+            channel_id: "channel".into(),
+            instance_id: instance_id.clone(),
+            request_ids: vec!["req-high".into()],
+            prompt: "superseded continuation".into(),
+        },
+    ));
+    tx_sup
+        .send(channel_message_event(
+            "m-newer",
+            "channel",
+            "actually check X instead",
+        ))
+        .unwrap();
+    sup_events.turn_ended("channel", false);
+    drop(tx_sup);
+    let mut sup_runtime = SwitchAcceptingRuntime::default();
+    let superseded_next = sup_events.next_input(&mut sup_runtime).await;
+    assert!(matches!(
+        superseded_next,
+        Some(crate::RunLoopInput::Delivery { messages, .. })
+            if messages.len() == 1 && messages[0].message_id == "m-newer"
+    ));
+
+    // 4. Human-initiated busy switch with NO continuation frame stays idle (no spurious wake).
+    let (tx_human, rx_human) = tokio::sync::mpsc::unbounded_channel();
+    let mut human_events =
+        crate::RunLoopEvents::with_termination(rx_human, &relay, Some("channel"), &agent, false);
+    assert!(crate::handle_busy_control_switch_event(
+        Some(&relay),
+        &effort_switch_event("high"),
+        Some("sonnet"),
+        Some("low"),
+        &mut human_events.pending,
+    ));
+    human_events.turn_ended("channel", false);
+    drop(tx_human);
+    assert!(human_events.next_input(&mut SwitchAcceptingRuntime::default()).await.is_none());
+
+    // 5. Immediate idle self-reconfigure accepts only matching request_id continuation and ignores mismatched ids.
+    let (tx_idle, rx_idle) = tokio::sync::mpsc::unbounded_channel();
+    let mut idle_events =
+        crate::RunLoopEvents::with_termination(rx_idle, &relay, Some("channel"), &agent, false);
+    idle_events.turn_ended("channel", false);
+    tx_idle.send(effort_switch_event("high")).unwrap();
+    tx_idle
+        .send(AgentInstanceConnectionEvent::Server(
+            AgentInstanceServerMessage::AgentSwitchContinuation {
+                channel_id: "channel".into(),
+                instance_id: instance_id.clone(),
+                request_ids: vec!["req-unrelated".into()],
+                prompt: "wrong id".into(),
+            },
+        ))
+        .unwrap();
+    tx_idle
+        .send(AgentInstanceConnectionEvent::Server(
+            AgentInstanceServerMessage::AgentSwitchContinuation {
+                channel_id: "channel".into(),
+                instance_id,
+                request_ids: vec!["req-high".into()],
+                prompt: "matched idle self-reconfigure".into(),
+            },
+        ))
+        .unwrap();
+    drop(tx_idle);
+    let idle_next = idle_events.next_input(&mut SwitchAcceptingRuntime::default()).await;
+    assert!(matches!(
+        idle_next,
+        Some(crate::RunLoopInput::Resume { channel_id, prompt })
+            if channel_id == "channel" && prompt == "matched idle self-reconfigure"
+    ));
 }

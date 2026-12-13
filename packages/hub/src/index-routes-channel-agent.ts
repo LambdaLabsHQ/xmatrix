@@ -136,6 +136,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       channelId,
       actorUserId: actorUserId(authUser),
       requestId,
+      ...(authUser.agentRun?.instanceId ? { callerInstanceId: authUser.agentRun.instanceId } : {}),
     });
     if (body && typeof body.declaration === "string") {
       const result = await reconcileChannelCollaborators({
