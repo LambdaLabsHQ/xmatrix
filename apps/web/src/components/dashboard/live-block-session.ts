@@ -3,7 +3,7 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { liveInsertAcceptsDraftChange, liveInsertCommitResolvedAction, liveInsertPostCommitAction, liveInsertUnmountFlushAction, liveMediaShouldClearEditorBuffer } from "@xmatrix/core-mbt";
 import { channelPresenceInstances, isAutoSummonCandidateBody, landedCommandProjection, resolveBlockFlushPlan, shouldBufferCollaborationDeclarationEdit, type LiveBlockDraftInput, type ChannelAttachment } from "@xmatrix/protocol";
-import { Selection } from "prosemirror-state";
+import { Selection, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
@@ -396,7 +396,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
   const seedEarlyInputRef = propsRef.current.seedEarlyInputRef;
   if (seedEarlyInputRef) {
-    seedEarlyInputRef.current = (text: string, shouldFocus = false) => {
+    seedEarlyInputRef.current = (text: string, shouldFocus = false, appendAtEnd = false) => {
       if (dismissed || view.isDestroyed || !text) return;
       ensureStagedAppendAnchor(view);
       if (propsRef.current.stagedAppendMarkdown && insertStagedAppendAtEnd(view, text)) {
@@ -407,16 +407,21 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         scheduleAutoCommit(view);
         return;
       }
-      // Every early-input chunk came strictly BEFORE keystrokes typed directly into
-      // ProseMirror, so insert at the advancing prefix cursor (`startPos + earlyInsertedCount`)
-      // to preserve exact character order even across a 1-frame focus handoff.
+      // Initial pre-handoff keystrokes came strictly BEFORE keystrokes typed directly
+      // into ProseMirror (`!appendAtEnd`), so insert at the advancing prefix cursor
+      // (`startPos + earlyInsertedCount`). Re-captured keystrokes after the composer
+      // was already focused once (`appendAtEnd`) append at the caret / end of the doc.
       const startPos = Selection.atStart(view.state.doc).from;
       const endPos = Selection.atEnd(view.state.doc).from;
-      const insertPos = Math.min(endPos, startPos + earlyInsertedCount);
+      const insertPos = appendAtEnd
+        ? Math.max(startPos, Math.min(endPos, view.state.selection.to))
+        : Math.min(endPos, startPos + earlyInsertedCount);
       const wasAtEnd = view.state.selection.from >= endPos;
       const tr = view.state.tr.insertText(text, insertPos, insertPos);
-      earlyInsertedCount += text.length;
-      if (wasAtEnd || shouldFocus) {
+      if (!appendAtEnd) earlyInsertedCount += text.length;
+      if (appendAtEnd) {
+        tr.setSelection(TextSelection.create(tr.doc, insertPos + text.length));
+      } else if (wasAtEnd || shouldFocus) {
         tr.setSelection(Selection.atEnd(tr.doc));
       }
       view.dispatch(sealKernelTransaction(tr));

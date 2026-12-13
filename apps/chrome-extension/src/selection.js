@@ -319,7 +319,7 @@
       frame.style.height = `${frameHeight}px`;
       applySurfaceClipPath(frameHeight, height);
       frame.style.visibility = "visible";
-      if (wasHidden && mode === "thread") {
+      if (wasHidden && (mode === "thread" || mode === "ask")) {
         try {
           frame.focus?.({ preventScroll: true });
         } catch {

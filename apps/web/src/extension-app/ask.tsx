@@ -878,9 +878,18 @@ function Surface() {
     return context.continueThreads ?? [];
   }, [activeThread?.channelId, context, isPanelOpen, tabHasThread]);
   const mountThreadFrame = Boolean(context && !isPanelOpen && (mode === "thread" || warmApp));
+  useLayoutEffect(() => {
+    document.body.dataset.askMode = mode;
+    if (mode !== "thread" && earlyInput.dataset.composing !== "true") {
+      earlyInput.value = "";
+    }
+  }, [mode]);
   useEffect(() => {
     if (mode === "thread" && !mountThreadFrame) earlyInput.focus({ preventScroll: true });
-  }, [mode, mountThreadFrame, shownSeq]);
+    if (mode === "ask" && context && passage) {
+      frame.current?.querySelector<HTMLElement>('[data-ask-mode="ask"] [contenteditable="true"]')?.focus({ preventScroll: true });
+    }
+  }, [mode, mountThreadFrame, context, passage, shownSeq]);
   const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"
     : "xmatrix-app box-border w-full";
@@ -912,9 +921,16 @@ function Surface() {
       }}
       onMouseDown={(event) => {
         if (modeRef.current !== "ask") return;
-        if (event.target instanceof Element && event.target.closest(".app-composer-box")) return;
-        resetAskDraft("");
-        tellFrame({ type: "close" });
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target?.closest(".app-composer-box")) {
+          resetAskDraft("");
+          tellFrame({ type: "close" });
+          return;
+        }
+        if (!target.closest('button, a, input, textarea, [contenteditable="true"], [role="option"]')) {
+          event.preventDefault();
+          frame.current?.querySelector<HTMLElement>('[data-ask-mode="ask"] [contenteditable="true"]')?.focus({ preventScroll: true });
+        }
       }}
     >
       <div ref={frame} data-ask-surface="true" data-ask-mode={mode} className={frameClassName} style={frameStyle}>
