@@ -169,3 +169,155 @@ test('prepare reads normalized launchConditions.machine name before opening regi
       : ['space:registration.launch.stage'], label);
   }
 });
+
+test('prepare reuses sessions across launchSettings and workspace, and checks pwd inside commit', async () => {
+  const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
+  const { recordingDatabase } = await import('./recording-database.fixture.mjs');
+  const { registeredRunRows } = await import('./registered-run.fixture.mjs');
+  const { digestCanonicalCloneCborV1 } = await import('@xmatrix/protocol');
+  const body = '@claude pwd:/wrong/dir';
+  const bodyHash = await digestCanonicalCloneCborV1(body);
+  const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' };
+  const stagedRow = {
+    run_id: 'channel-1:i1:r1',
+    instance_id: 'channel-1:i1',
+    launch_id: 'launch-1',
+    execution_key: 'exec-1',
+    control_id: 'ctrl-1',
+    authorization_digest: 'a'.repeat(64),
+    request_digest: 'req',
+    state: 'preparing',
+    display_name: 'Claude',
+  };
+  const database = recordingDatabase((query) => {
+    if (query.name === 'registration_admission_access_v1' || query.name === 'registration_admission_access_check_v1') {
+      const resources = { workspaces: ['ws-1'], models: ['claude-sonnet-5'], capabilities: [] };
+      return [{
+        space_id: key.spaceId, owner_user_id: key.ownerUserId, machine_id: key.machineId, harness: key.harness,
+        grant_state: 'active', grant_revision: 1, grant_execution_revision: 1, grant_limits: resources,
+        policy_state: 'enabled', policy_revision: 1, policy_execution_revision: 1, policy_limits: resources,
+      }];
+    }
+    const admission = registeredRunRows(query, {
+      runId: stagedRow.run_id, spaceId: key.spaceId, channelId: 'channel-1',
+      ownerUserId: key.ownerUserId, actorUserId: key.ownerUserId, machineId: key.machineId, harness: key.harness,
+    });
+    if (admission) return admission;
+    if (query.name === 'message_invocation_selections_source_v1') {
+      return [{
+        author_kind: 'user', author_id: 'user-1', timeline_sequence: 1,
+        body_hash: bodyHash, input_version: 1, agent_invocation_targets_json: { launch: true },
+      }];
+    }
+    if (query.name === 'registration_launch_configuration_v1') {
+      return [{ display_name: 'Claude', configuration_json: { workspaceReferences: ['ws-1'] } }];
+    }
+    if (query.name === 'natural_key_counter_bump_instance_v1') return [{ last_value: 1 }];
+    if (query.name === 'registration_launch_stage_v2') return [{ ...stagedRow, request_digest: query.values[2] }];
+    if (query.name === 'registration_launch_abort_v1') return [{ run_id: stagedRow.run_id }];
+    return [];
+  });
+  const directory = recordingDatabase((query) => {
+    if (query.name === 'registration_allocation_clock_v1') return [{ authority_now: new Date().toISOString() }];
+    if (query.name === 'registration_allocation_environment_v1' || query.name === 'registration_launch_settings_v1') {
+      return [{
+        version: 7,
+        declaration_json: {
+          schemaVersion: 1, enabled: true, description: '', availability: 'unattended',
+          models: ['claude-sonnet-5'], capabilities: [],
+          launch: { runtime: 'claude', runtimeArgs: [], access: 'full' },
+        },
+      }];
+    }
+    if (query.name === 'registration_allocation_reserve_v1') {
+      return [{
+        allocation_id: 'alloc-1', run_id: stagedRow.run_id, generation: 1, state: 'reserved',
+        runtime_model: 'claude-sonnet-5', environment_version: 7,
+      }];
+    }
+    if (query.name === 'registration_launch_workspace_v7') {
+      return [{
+        canonical_cwd: '/actual/workspace', metadata_json: { displayName: 'Repo' },
+        hostname: 'workstation', reconnect_wait_until: null,
+      }];
+    }
+    if (query.name === 'registration_allocation_abort_fence_v1') return [{ run_id: stagedRow.run_id }];
+    return [];
+  });
+  const launches = new PostgresRegistrationLaunchRepository(
+    database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 },
+  );
+  await assert.rejects(
+    () => launches.prepare({
+      commandId: 'cmd-pwd-check',
+      actorUserId: 'user-1',
+      channelId: 'channel-1',
+      sourceMessageId: 'msg-1',
+      selectionIndex: 0,
+      body,
+      key,
+      workspaceReference: 'ws-1',
+      requirements: { harness: 'claude', model: 'claude-sonnet-5', unattended: false, requiredCapabilities: [] },
+    }),
+    error => error.code === 'registration_workspace_constraint_mismatch' && error.status === 403,
+  );
+  assert.equal(database.sessionOpens, 1);
+  assert.equal(database.sessionCloses, 1);
+  assert.equal(directory.sessionOpens, 1);
+  assert.equal(directory.sessionCloses, 1);
+  const spaceOps = database.calls.filter(c => c.context).map(c => c.context.operation);
+  const dirOps = directory.calls.filter(c => c.context).map(c => c.context.operation);
+  assert.deepEqual(spaceOps, ['registration.launch.stage', 'registration.launch.commit', 'registration.launch.abort']);
+  assert.deepEqual(dirOps, [
+    'registration.execution.reserve',
+    'registration.launch.settings',
+    'registration.launch.workspace',
+    'registration.execution.abort-preparation',
+  ]);
+  assert.equal(database.calls.some(c => c.name === 'registration_launch_commit_lock_v1'), false);
+  assert.equal(directory.calls.some(c => c.name === 'registration_launch_settings_v1'), true);
+});
+
+test('dispatchFromMessage skips recoverFromMessage unless registration_launch_prior_intents_v1 finds prior rows', async () => {
+  const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
+  const { recordingDatabase } = await import('./recording-database.fixture.mjs');
+  const { digestCanonicalCloneCborV1 } = await import('@xmatrix/protocol');
+  const body = '@claude hello';
+  const bodyHash = await digestCanonicalCloneCborV1(body);
+  let hasPrior = false;
+  const database = recordingDatabase((query) => {
+    if (query.name?.startsWith('channel_capability_runtime_')) {
+      return [{ channel_id: 'channel-1', space_id: 'space-1', mode: 'open', metadata_json: {}, version: 1, archived_at: null }];
+    }
+    if (query.name === 'message_invocation_selections_source_v1') {
+      return [{
+        author_kind: 'user', author_id: 'user-1', timeline_sequence: 1,
+        body_hash: bodyHash, input_version: 1, agent_invocation_targets_json: { launch: false },
+      }];
+    }
+    if (query.name === 'registration_launch_prior_intents_v1') {
+      return hasPrior ? [{ '?column?': 1 }] : [];
+    }
+    return [];
+  });
+  const directory = recordingDatabase(() => []);
+  const launches = new PostgresRegistrationLaunchRepository(
+    database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 },
+  );
+  const first = await launches.dispatchFromMessage({
+    commandId: 'dispatch-fresh', actorUserId: 'user-1', channelId: 'channel-1', sourceMessageId: 'msg-1', body,
+  });
+  assert.deepEqual(first.rejected, [{ selectionIndex: 0, code: 'launch_not_requested', sourceMention: '@claude' }]);
+  assert.deepEqual(database.calls.filter(c => c.context).map(c => c.context.operation), ['registration.launch.read-source']);
+  assert.equal(database.calls.some(c => c.name === 'registration_launch_prior_intents_v1'), true);
+
+  hasPrior = true;
+  database.calls.length = 0;
+  await launches.dispatchFromMessage({
+    commandId: 'dispatch-retry', actorUserId: 'user-1', channelId: 'channel-1', sourceMessageId: 'msg-1', body,
+  });
+  assert.deepEqual(database.calls.filter(c => c.context).map(c => c.context.operation), [
+    'registration.launch.read-source',
+    'registration.launch.recover',
+  ]);
+});
