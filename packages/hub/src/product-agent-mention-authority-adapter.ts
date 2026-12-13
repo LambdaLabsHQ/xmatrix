@@ -139,7 +139,7 @@ export function createProductAgentMentionAuthorityPort(input: {
       });
     },
     async getChannel(channelId) {
-      const payload = await readOrLog("get-channel", () => getChannel(input.env, { channelId, principal }),
+      const payload = await readOrLog("get-channel", () => getChannel(input.env, { channelId, principal, includeQuota: false }),
         { channelId, sourceMessageId: input.sourceMessageId });
       const channel = payload?.channel as Record<string, unknown> | undefined;
       if (!channel || typeof channel.id !== "string" || typeof channel.spaceId !== "string") {
