@@ -1718,6 +1718,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       // Force ProseMirror to re-sync DOM from authoritative `view.state.doc` without altering doc state.
       view.updateState(view.state);
     },
+    onNativeImeCommit: () => {
+      // Flush the extension outbox before a quick tab close, without cutting
+      // short a new composition or a still-active ProseMirror edit.
+      if (propsRef.current.onConfirmedDraftChange && !view.isDestroyed && !view.composing && !imeGuard.isComposing()) {
+        imeGuard.settleNow(view);
+      }
+    },
     onImeEffect: (effect) => {
       if (effect.kind === "emit_authored_insert" && !view.isDestroyed) {
         scheduleAutoCommit();
