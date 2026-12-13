@@ -516,6 +516,10 @@ function collectRestingTrailingCursorSpecs(
   return specs;
 }
 
+function isAppleContextMenuCtrlClick(event: ReactMouseEvent<HTMLDivElement>): boolean {
+  return event.ctrlKey && typeof navigator !== "undefined" && /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
+}
+
 export function RestingLiveBlockSurface({
   blockId,
   initialBody,
@@ -538,7 +542,7 @@ export function RestingLiveBlockSurface({
   const documentSessionPool = useDocumentSessionPool();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pointerDownRef = useRef<{ readonly x: number; readonly y: number; readonly inBlock: boolean } | null>(null);
-  const nonPrimaryPointerAtRef = useRef(0);
+  const nonPrimaryPointerDownRef = useRef(false);
   const [hljsReadyTick, setHljsReadyTick] = useState(0);
   const [collabCursorRegistry] = useState(() => new LiveBlockCollaborativeCursorRegistry());
   const mountedCursorHostsRef = useRef(new Map<string, HTMLSpanElement>());
@@ -619,21 +623,26 @@ export function RestingLiveBlockSurface({
     };
   }, [hasCode]);
 
+  const clearNonPrimaryPointer = () => {
+    nonPrimaryPointerDownRef.current = false;
+  };
+
   const handlePointerDown = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || event.ctrlKey) {
-      // Right-click / middle-click / Ctrl+click on a `tabIndex={0}` resting block
-      // focuses the root before `contextmenu`; suppress edit promotion so the row
-      // context menu opens normally instead of entering `liveEditActive`.
-      nonPrimaryPointerAtRef.current = Date.now();
+    if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
+      // Right-click / middle-click / macOS Ctrl+click on a `tabIndex={0}` resting
+      // block focuses the root before `contextmenu`; suppress edit promotion for
+      // this pointer gesture only, clearing on `focus`/`contextmenu`/`pointerup`/
+      // `pointercancel`/`blur` so subsequent keyboard Tab navigation still promotes.
+      nonPrimaryPointerDownRef.current = true;
       pointerDownRef.current = null;
       return;
     }
-    nonPrimaryPointerAtRef.current = 0;
+    nonPrimaryPointerDownRef.current = false;
     pointerDownRef.current = { x: event.clientX, y: event.clientY, inBlock: true };
   };
 
   const handleMouseUp = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || event.ctrlKey) return;
+    if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
     const root = rootRef.current;
     const down = pointerDownRef.current;
     pointerDownRef.current = null;
@@ -667,7 +676,7 @@ export function RestingLiveBlockSurface({
 
   const handleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const root = rootRef.current;
-    if (!root || event.button !== 0 || event.ctrlKey) return;
+    if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     if (target.closest("[data-working-cursor-caret]")) return;
@@ -727,8 +736,8 @@ export function RestingLiveBlockSurface({
 
   const handleFocus = (event: ReactFocusEvent<HTMLDivElement>) => {
     if (event.target !== rootRef.current) return;
-    if (nonPrimaryPointerAtRef.current > 0 && Date.now() - nonPrimaryPointerAtRef.current < 250) {
-      nonPrimaryPointerAtRef.current = 0;
+    if (nonPrimaryPointerDownRef.current) {
+      nonPrimaryPointerDownRef.current = false;
       return;
     }
     // Pointer click promotes in `mouseup`/`click` with exact coordinates; keyboard focus promotes immediately.
@@ -756,9 +765,13 @@ export function RestingLiveBlockSurface({
           data-live-block-resting="true"
           className={className}
           onPointerDown={handlePointerDown}
+          onPointerUp={clearNonPrimaryPointer}
+          onPointerCancel={clearNonPrimaryPointer}
+          onContextMenu={clearNonPrimaryPointer}
           onMouseUp={handleMouseUp}
           onClick={handleClick}
           onFocus={handleFocus}
+          onBlur={clearNonPrimaryPointer}
           onKeyDown={handleKeyDown}
           dangerouslySetInnerHTML={{ __html: html }}
         />
