@@ -1192,8 +1192,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     : routeInfo.conversationKey;
 
   const selectedChannel = useMemo(
-    () => channels.find(channel => channel.id === selectedChannelId) ?? null,
-    [channels, selectedChannelId],
+    () =>
+      channels.find(channel => channel.id === selectedChannelId)
+      ?? (selectedChannelId ? realtimeChannels.get(selectedChannelId) ?? null : null),
+    [channels, realtimeChannels, selectedChannelId],
   );
 
   const resolvedSpaceId = resolveCurrentSpaceId({

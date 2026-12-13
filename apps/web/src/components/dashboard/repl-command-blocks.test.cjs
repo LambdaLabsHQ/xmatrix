@@ -41,8 +41,14 @@ test("parseReplCommandStatements recognizes /model, /effort, /goal, handoff, reb
 
   assert.equal(isReplCommandBlock("@claude:7:reborn"), true);
   assert.equal(isReplCommandBlock("@claude:7:stop"), true);
+  assert.equal(isReplCommandBlock("/stop all"), true);
+  assert.equal(isReplCommandBlock("xmatrix stop all"), true);
+  assert.equal(isReplCommandBlock("  ＠claude:7 /model claude-fable-5-2  "), true);
   assert.equal(isReplCommandBlock("@antigravity:6:handoff:@codex"), true);
   assert.equal(isReplCommandBlock("Ordinary conversational sentence mentioning @claude:7"), false);
+  assert.equal(isReplCommandBlock("@claude:7 this is prose starting with a mention"), false);
+  assert.equal(parseGoalCommandStatement("Ordinary prose without goal token"), undefined);
+  assert.equal(parseGoalCommandStatement("  ＠antigravity:6 /goal status  ")?.goalAction, "status");
 });
 
 test("buildCommandRerunDraft forks a command block into an after:<id> draft so re-running never overwrites the original receipt", () => {
