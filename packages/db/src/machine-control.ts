@@ -3,7 +3,7 @@ import { hostnameMetadata } from "./hostname-metadata.js";
 import type { QueryResultRow } from "pg";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import {
-  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
+  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
   parseHarnessInventory, parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest, parseRoutingQuotaProbeResponse,
   QuotaProbeValidationError,
   MACHINE_WORKTREE_ACTION_CAPABILITY, parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
@@ -1416,6 +1416,8 @@ export class PostgresMachineControlRepository {
           MACHINE_HARNESS_LOGOUT_CAPABILITY, "Update this machine's daemon before signing out harnesses from here"],
         [HARNESS_QUOTA_ACCESS_ACTIONS.includes(payload.action as never), "machine_harness_quota_access_v1",
           MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, "Update this machine's daemon before allowing it to read a harness's sign-in for its quota"],
+        [payload.action === "quota_reset", "machine_harness_quota_reset_v1",
+          MACHINE_HARNESS_QUOTA_RESET_CAPABILITY, "Update this machine's daemon before resetting quota from here"],
         [payload.action === "check", "machine_harness_check_v1",
           MACHINE_HARNESS_CHECK_CAPABILITY, "Update this machine's daemon before checking a harness's sign-in from here"],
         [payload.action === "release", "machine_harness_release_v1",
@@ -1758,7 +1760,7 @@ export class PostgresMachineControlRepository {
     const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
     const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
     const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
-    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v14", text: `SELECT
+    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v15", text: `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
         THEN command.payload_json || jsonb_build_object(
@@ -1785,7 +1787,8 @@ export class PostgresMachineControlRepository {
           (command.payload_json->>'action' NOT LIKE 'login%' OR $10::boolean) AND
           (command.payload_json->>'action'<>'check' OR $15::boolean) AND
           (command.payload_json->>'action' NOT LIKE 'quota_access%' OR $16::boolean) AND
-          (command.payload_json->>'action'<>'logout' OR $19::boolean)))
+          (command.payload_json->>'action'<>'logout' OR $19::boolean) AND
+          (command.payload_json->>'action'<>'quota_reset' OR $20::boolean)))
         AND (command.command_type<>'worktree_action' OR $11::boolean)
         AND (command.command_type<>'text_task' OR $12::boolean)
         AND (command.command_type<>'sleep' OR $13::boolean)
@@ -1797,7 +1800,8 @@ export class PostgresMachineControlRepository {
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_LOG_EXCERPT_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_CODEX_VOICE_CAPABILITY),
-        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY)],
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY),
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_RESET_CAPABILITY)],
     maxRows: 5 });
     const commands = [];
     for (const row of rows) {

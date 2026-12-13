@@ -328,6 +328,10 @@ async fn execute_leased_harness_action(
     } else if action == machine_daemon_connection::HarnessAction::Release {
         let busy = harness_has_live_run(run_registry, &preset_id).await;
         runtime_daemon_harness_action::release(&preset_id, busy).await
+    } else if action == machine_daemon_connection::HarnessAction::QuotaReset {
+        // Codex's `account/rateLimitResetCredit/consume` takes an idempotencyKey
+        // derived from `request_id`, so a redelivery never consumes a second credit.
+        runtime_daemon_harness_action::execute_quota_reset(&preset_id, &request_id).await
     } else if matches!(
         action,
         machine_daemon_connection::HarnessAction::Refresh
@@ -2086,6 +2090,8 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     // The owner allows or stops reading a harness's sign-in for its quota
     // (`quota_access_on` / `quota_access_off`), and the inventory says which.
     "machine_harness_quota_access_v1",
+    // The owner redeems an earned quota-reset credit (`quota_reset`).
+    "machine_harness_quota_reset_v1",
     // Handoff workspaces are packed locally and transferred peer-to-peer with
     // ephemeral E2EE (X25519 + ChaCha20-Poly1305), never stored in Hub DB/GitHub.
     "machine_handoff_p2p_v1",
