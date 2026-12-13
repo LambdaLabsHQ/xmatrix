@@ -1,0 +1,2 @@
+- Desktop can find Node.js tools installed through version managers such as nvm, fnm and Volta, even when you open the app outside a terminal.
+- Smaller macOS and Windows installers reduce download time. Windows can download just the changed parts of an update when the previous version's update data is available.
