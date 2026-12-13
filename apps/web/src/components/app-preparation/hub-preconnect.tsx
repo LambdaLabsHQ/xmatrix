@@ -1,14 +1,21 @@
 import { preconnect } from "react-dom";
+import { authBaseUrl } from "@/lib/auth-base-url";
 import { xmatrixHubOrigin } from "@/lib/query/api-client";
 
-/**
- * Sign-in and the first reads go to the Hub as soon as the app's scripts run.
- * Open both of its connection pools (cookie and bearer) while they download.
- */
+/** Open the session and Hub connection pools while the app scripts download. */
 export function HubPreconnect() {
-  const origin = xmatrixHubOrigin();
-  if (!/^https?:\/\//u.test(origin)) return null;
-  preconnect(origin, { crossOrigin: "use-credentials" });
-  preconnect(origin, { crossOrigin: "anonymous" });
+  const hub = xmatrixHubOrigin();
+  try {
+    const { origin, protocol } = new URL(authBaseUrl());
+    if (origin !== hub && (protocol === "https:" || protocol === "http:")) {
+      preconnect(origin, { crossOrigin: "use-credentials" });
+    }
+  } catch {
+    // An invalid optional hint must not prevent the app shell from rendering.
+  }
+  if (/^https?:\/\//u.test(hub)) {
+    preconnect(hub, { crossOrigin: "use-credentials" });
+    preconnect(hub, { crossOrigin: "anonymous" });
+  }
   return null;
 }

@@ -32,8 +32,6 @@ test("production configuration cannot enable mock auth or reference test resourc
   assert.deepEqual({ ...hub.placement }, { region: "aws:ap-southeast-1" });
   assert.deepEqual(hub.routes.map((route) => ({ ...route })), [
     { pattern: "xmatrix-hub.xmatrix.sh", custom_domain: true },
-    { pattern: "auth.xmatrix.page", custom_domain: true },
-    { pattern: "hub.xmatrix.page", custom_domain: true },
   ]);
   assert.equal(hub.vars.APP_URL, "https://xmatrix.page");
   assert.equal(hub.vars.APP_BETA_URL, "https://beta.xmatrix.page");
@@ -58,22 +56,25 @@ test("production Web serves xmatrix.page and keeps legacy xmatrix.sh mounted for
   assert.equal(web.name, "xmatrix-web");
   assert.deepEqual(web.routes, [
     { pattern: "xmatrix.page", custom_domain: true },
+    { pattern: "dl-origin.xmatrix.page", custom_domain: true },
     { pattern: "xmatrix.sh", custom_domain: true },
   ]);
   assert.deepEqual(web.vars, {
     XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+    XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin.xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
     XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
   });
 });
 
-test("the production beta Web is its own Worker on beta.xmatrix.page, keeps legacy beta.xmatrix.sh mounted, and no other public host", async () => {
+test("the beta Worker leaves its app origin on external DNS and keeps beta.xmatrix.sh mounted", async () => {
   const beta = JSON.parse(await renderComponent("web-beta", production));
   assert.equal(beta.name, "xmatrix-web-beta");
-  assert.deepEqual(beta.routes.map((route) => route.pattern), ["beta.xmatrix.page", "beta.xmatrix.sh"]);
+  assert.deepEqual(beta.routes.map((route) => route.pattern), ["dl-origin-beta.xmatrix.page", "beta.xmatrix.sh"]);
   assert.equal(beta.routes.every((route) => route.custom_domain === true), true);
   assert.deepEqual(beta.vars, {
     XMATRIX_APP_ORIGIN: "https://beta.xmatrix.page",
+    XMATRIX_RELEASE_DOWNLOAD_PULL_ORIGIN: "https://dl-origin-beta.xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://beta.xmatrix.sh",
     XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
   });

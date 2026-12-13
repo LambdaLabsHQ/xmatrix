@@ -687,34 +687,51 @@ test("Web accelerates release downloads with pointer caching, multi-range multip
       assert.equal(await newlyPublished.text(), "0123456789abcdefghijklmnopqrstuvwxyz");
       assert.ok(pointerReads >= 2);
 
-      // 5. CLI pre-compressed `.gz` sibling negotiation serves gzip when accepted and raw bytes otherwise.
-      const gzFirst = await worker.fetch(
-        new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
-          headers: { "accept-encoding": "zstd, gzip, deflate" },
-        }),
-        env,
-        ctx,
-      );
-      assert.equal(gzFirst.status, 200);
-      assert.equal(gzFirst.headers.get("content-encoding"), "gzip");
-      assert.equal(gzFirst.headers.get("vary"), "Accept-Encoding");
-      assert.equal(gzFirst.headers.get("content-disposition"), 'attachment; filename="xmatrix-linux-x64"');
-      assert.equal(gzFirst.headers.get("content-length"), String(cliGzPayload.byteLength));
-      assert.deepEqual(new Uint8Array(await gzFirst.arrayBuffer()), cliGzPayload);
-      await Promise.all(pending.splice(0));
+      // 5. CLI pre-compressed `.gz` sibling negotiation serves gzip with encodeBody:"manual" (avoiding workerd double-gzip) and raw bytes otherwise.
+      const RealResponse = globalThis.Response;
+      const recordedEncodeBody = [];
+      globalThis.Response = class RecordingResponse extends RealResponse {
+        constructor(body, init) {
+          super(body, init);
+          if (new Headers(init?.headers).get("content-encoding") === "gzip") {
+            recordedEncodeBody.push(init?.encodeBody);
+          }
+        }
+      };
+      let gzFirst;
+      let gzCached;
+      try {
+        gzFirst = await worker.fetch(
+          new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
+            headers: { "accept-encoding": "zstd, gzip, deflate" },
+          }),
+          env,
+          ctx,
+        );
+        assert.equal(gzFirst.status, 200);
+        assert.equal(gzFirst.headers.get("content-encoding"), "gzip");
+        assert.equal(gzFirst.headers.get("vary"), "Accept-Encoding");
+        assert.equal(gzFirst.headers.get("content-disposition"), 'attachment; filename="xmatrix-linux-x64"');
+        assert.equal(gzFirst.headers.get("content-length"), String(cliGzPayload.byteLength));
+        assert.deepEqual(new Uint8Array(await gzFirst.arrayBuffer()), cliGzPayload);
+        await Promise.all(pending.splice(0));
 
-      const gzCached = await worker.fetch(
-        new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
-          headers: { "accept-encoding": "gzip" },
-        }),
-        env,
-        ctx,
-      );
-      assert.equal(gzCached.status, 200);
-      assert.equal(gzCached.headers.get("cf-cache-status"), "HIT");
-      assert.equal(gzCached.headers.get("content-encoding"), "gzip");
-      assert.deepEqual(new Uint8Array(await gzCached.arrayBuffer()), cliGzPayload);
-      assert.equal(cliGzReads, 2); // 1 initial stream + 1 edge warm; 2nd request served from edge cache
+        gzCached = await worker.fetch(
+          new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64", {
+            headers: { "accept-encoding": "gzip" },
+          }),
+          env,
+          ctx,
+        );
+        assert.equal(gzCached.status, 200);
+        assert.equal(gzCached.headers.get("cf-cache-status"), "HIT");
+        assert.equal(gzCached.headers.get("content-encoding"), "gzip");
+        assert.deepEqual(new Uint8Array(await gzCached.arrayBuffer()), cliGzPayload);
+        assert.equal(cliGzReads, 2); // 1 initial stream + 1 edge warm; 2nd request served from edge cache
+      } finally {
+        globalThis.Response = RealResponse;
+      }
+      assert.deepEqual(recordedEncodeBody, ["manual", "manual"]);
 
       const rawNoGzip = await worker.fetch(
         new Request("https://xmatrix.page/api/cli/releases/latest/xmatrix-linux-x64"),

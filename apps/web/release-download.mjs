@@ -388,6 +388,13 @@ function isUpdateMetadataYaml(assetName) {
   return UPDATE_METADATA_YAML_PATTERN.test(assetName);
 }
 
+// Cloudflare Workers default to `encodeBody: "automatic"`, which re-gzips a
+// body whenever `Content-Encoding: gzip` is set. Passing `encodeBody: "manual"`
+// streams pre-compressed `.gz` bytes verbatim without double-compression.
+function releaseResponseInit(status, headers, precompressed) {
+  return precompressed ? { status, headers, encodeBody: "manual" } : { status, headers };
+}
+
 function buildReleaseAssetHeaders(
   object,
   asset,
@@ -942,9 +949,9 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
       }
       if (request.method === "HEAD") {
         await cached.body?.cancel().catch(() => {});
-        return new Response(null, { status: cached.status, headers });
+        return new Response(null, releaseResponseInit(cached.status, headers, serveGzip));
       }
-      return new Response(cached.body, { status: cached.status, headers });
+      return new Response(cached.body, releaseResponseInit(cached.status, headers, serveGzip));
     }
     await cached?.body?.cancel().catch(() => {});
   }
@@ -959,7 +966,7 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
       contentEncoding,
       varyAcceptEncoding,
     });
-    return new Response(null, { status: range ? 206 : 200, headers });
+    return new Response(null, releaseResponseInit(range ? 206 : 200, headers, serveGzip));
   }
 
   const object = await bucket.get(wireAsset.r2Key, range ? { range } : undefined);
@@ -979,7 +986,7 @@ export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
 
   if (request.method === "HEAD") {
     await object.body?.cancel().catch(() => {});
-    return new Response(null, { status: range ? 206 : 200, headers });
+    return new Response(null, releaseResponseInit(range ? 206 : 200, headers, serveGzip));
   }
-  return new Response(object.body, { status: range ? 206 : 200, headers });
+  return new Response(object.body, releaseResponseInit(range ? 206 : 200, headers, serveGzip));
 }

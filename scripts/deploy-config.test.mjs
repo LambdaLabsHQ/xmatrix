@@ -373,3 +373,34 @@ test("web.downloadOrigin and web.downloadPullOrigin configure CDN download and p
     web: { origin: "https://acme.example", downloadOrigin: "https://acme.example" },
   }), env), /web\.downloadOrigin must be its own origin/u);
 });
+
+test("external DNS only removes custom domains, preserving site, auth and legacy configuration", () => {
+  const source = profile({
+    hub: { authOrigin: "https://auth.acme.example", legacyOrigins: ["https://old-hub.acme.example"] },
+    web: { siteOrigin: "https://site.acme.example", legacyOrigins: ["https://old.acme.example"] },
+  });
+  const before = resolveProfile(source, env);
+  source.hub.externalDnsOrigins = ["https://hub.acme.example", "https://old-hub.acme.example"];
+  source.web.externalDnsOrigins = [{ env: "SITE" }, "https://old.acme.example"];
+  const after = resolveProfile(source, { ...env, SITE: "https://site.acme.example/" });
+  assert.deepEqual(renderHubConfig(hubBase, after), {
+    ...renderHubConfig(hubBase, before),
+    routes: [{ pattern: "auth.acme.example", custom_domain: true }],
+  });
+  assert.deepEqual(renderWebConfig({}, after), {
+    ...renderWebConfig({}, before),
+    routes: [{ pattern: "acme.example", custom_domain: true }],
+  });
+  assert.deepEqual(profileEnvironment(after), profileEnvironment(before));
+});
+
+test("external DNS must name distinct origins already owned by that Worker", () => {
+  const web = { workerName: "beta", origin: "https://beta.acme.example" };
+  const resolve = (externalDnsOrigins) => resolveProfile(profile({
+    web: { beta: { ...web, externalDnsOrigins } },
+  }), env);
+  assert.throws(() => resolve("https://beta.acme.example"), /web\.beta\.externalDnsOrigins must be a list/u);
+  assert.throws(() => resolve(["https://acme.example"]), /web\.beta\.externalDnsOrigins\[0\].*declared/u);
+  assert.throws(() => resolve([web.origin, "https://BETA.acme.example/"]), /externalDnsOrigins\[1\].*duplicate/u);
+  assert.throws(() => resolve([web.origin + "/app"]), /bare https origin/u);
+});
