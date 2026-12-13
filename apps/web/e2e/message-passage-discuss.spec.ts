@@ -500,6 +500,8 @@ test("unified Comment toolbar anchors repeated passages with links across read a
 });
 
 test("optimistic inline comment and reply stay hosted in place with zero jump to message bottom while POST is in flight", async ({ page }) => {
+  // Keep the quoted list item wrapped so the card has to split a visual line.
+  await page.setViewportSize({ width: 1150, height: 900 });
   const targetBody = [
     "1. 第一条背景说明，保证列表有足够高度。",
     "2. 这里的 `card.tsx` 单文件里塞了 4 套卡片变体（新旧两套 composer + thread + 兜底），可以合并成一套统一组件。",

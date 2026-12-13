@@ -327,3 +327,28 @@ test("table header/body cell comments mount outside the enclosing table node, ne
   assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, pSpan, true), p);
   assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, pSpan, false), viewDom);
 });
+
+test("a caret on the previous line at a soft wrap does not add a glyph above the comment", () => {
+  const { findProseMirrorVisualLineEndPos } = require("./prosemirror-inline-comment-layout.ts");
+  const text = "示例可继续换行";
+  const doc = markdownToPageDoc(text);
+  const line = (top) => ({ top, bottom: top + 20, height: 20, left: 0, right: 14 });
+  // The text starts at PM position 1. 继 is the first glyph of line two.
+  const node = {
+    nodeType: 3,
+    nodeValue: text,
+    ownerDocument: {
+      createRange: () => ({
+        setStart(_node, start) { this.start = start; },
+        setEnd(_node, end) { this.end = end; },
+        getClientRects() { return [line(this.start < 3 ? 0 : 25)]; },
+      }),
+    },
+  };
+  const view = {
+    state: { doc },
+    domAtPos: (pos) => ({ node, offset: pos - 1 }),
+    coordsAtPos: (pos) => line(pos <= 4 ? 0 : 25),
+  };
+  assert.equal(findProseMirrorVisualLineEndPos(view, 2, text.length + 1, line(0)), 4);
+});
