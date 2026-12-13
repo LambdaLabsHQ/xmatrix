@@ -880,13 +880,27 @@ integration("Channel About content revision watermarking, autoNameSettled, and d
     // Stale clear with s1.scheduleVersion does not clear s2.
     await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s1.scheduleVersion });
     assert.ok(await readChannelAboutSchedule(db, "child"));
-    // Defer with current scheduleVersion advances dueAt.
+    // Defer with current scheduleVersion advances dueAt and preserves dirtySince by default.
     await deferChannelAboutSchedule(db, {
       spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion, nextDueAt: "2026-12-07T10:00:45.000Z",
     });
-    assert.equal((await readChannelAboutSchedule(db, "child")).aboutDueAt, Date.parse("2026-12-07T10:00:45.000Z"));
+    const deferredInFlight = await readChannelAboutSchedule(db, "child");
+    assert.equal(deferredInFlight.aboutDueAt, Date.parse("2026-12-07T10:00:45.000Z"));
+    assert.equal(deferredInFlight.aboutDirtySince, Date.parse(t0));
+    // Deferring for Memory Organizer cooldown resets dirtySince so a later edit gets a fresh debounce window instead of clamping into the past.
+    await deferChannelAboutSchedule(db, {
+      spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion, nextDueAt: "2026-12-07T10:10:00.000Z",
+      resetDirtySince: true,
+    });
+    const deferredOrganizer = await readChannelAboutSchedule(db, "child");
+    assert.equal(deferredOrganizer.aboutDueAt, Date.parse("2026-12-07T10:10:00.000Z"));
+    assert.equal(deferredOrganizer.aboutDirtySince, undefined);
+    const s3 = await scheduleChannelAboutUpdate(db, {
+      spaceId: "space-a", channelId: "child", now: "2026-12-07T10:05:00.000Z", dueAt: "2026-12-07T10:05:25.000Z", maxWaitMs: 30_000,
+    });
+    assert.equal(s3.dueAt, "2026-12-07T10:05:25.000Z", "reset dirtySince gives subsequent edits a fresh debounce window");
     // Clear with current scheduleVersion clears it completely.
-    await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion });
+    await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s3.scheduleVersion });
     assert.equal(await readChannelAboutSchedule(db, "child"), null);
   } finally {
     await client.end();
