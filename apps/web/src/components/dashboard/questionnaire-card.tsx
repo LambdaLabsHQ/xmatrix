@@ -5,9 +5,10 @@
 // parks the harness's request and posts it as this card; the answer goes back
 // as a reply the Run hands to that request, so the harness continues its turn.
 
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Check, Square, SquareCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { sameValue } from "@/lib/same-value";
 import { actionClass } from "@/components/ui/action-tone";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
 import type { QuestionnaireState } from "@xmatrix/protocol";
@@ -127,6 +128,7 @@ function answersOf(value: unknown): Record<string, string[]> {
 const NO_SETTLEMENTS: ReadonlyMap<string, QuestionnaireState> = new Map();
 
 export function AnsweredQuestionnairesProvider({ timeline, children }: { timeline: readonly TimelineItem[]; children: ReactNode }) {
+  const heldRef = useRef<ReadonlyMap<string, QuestionnaireState>>(NO_SETTLEMENTS);
   const settled = useMemo(() => {
     const map = new Map<string, QuestionnaireState>();
     for (const item of timeline) {
@@ -141,7 +143,14 @@ export function AnsweredQuestionnairesProvider({ timeline, children }: { timelin
       const cardId = trimmed(withdrawn?.messageId);
       if (cardId && withdrawn?.state === "cancelled" && !map.has(cardId)) map.set(cardId, { state: "cancelled" });
     }
-    return map.size > 0 ? map : NO_SETTLEMENTS;
+    if (map.size === 0) {
+      heldRef.current = NO_SETTLEMENTS;
+      return NO_SETTLEMENTS;
+    }
+    const prev = heldRef.current;
+    if (prev.size === map.size && sameValue(prev, map)) return prev;
+    heldRef.current = map;
+    return map;
   }, [timeline]);
   return <SettledQuestionnaires.Provider value={settled}>{children}</SettledQuestionnaires.Provider>;
 }
