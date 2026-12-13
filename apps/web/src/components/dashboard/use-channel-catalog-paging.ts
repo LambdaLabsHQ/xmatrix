@@ -682,7 +682,7 @@ export function useChannelCatalogPaging(input: {
           const prevRowsById = cached?.rowsById;
           const nextRowsById = new Map<string, ChannelSnapshotCatalogPageRow>();
           let rowsChanged = !cached || cached.page.rows.length !== rawPage.rows.length;
-          const nextRows = new Array<ChannelSnapshotCatalogPageRow>(rawPage.rows.length);
+          const nextRows: ChannelSnapshotCatalogPageRow[] = [];
           for (let i = 0; i < rawPage.rows.length; i += 1) {
             const rawRow = rawPage.rows[i]!;
             const resolvedChannel = byId.get(rawRow.channel.id) ?? rawRow.channel;
@@ -694,7 +694,7 @@ export function useChannelCatalogPaging(input: {
               : resolvedChannel === rawRow.channel
                 ? rawRow
                 : { ...rawRow, channel: resolvedChannel };
-            nextRows[i] = row;
+            nextRows.push(row);
             nextRowsById.set(rawRow.channel.id, row);
             if (!rowsChanged && cached!.page.rows[i] !== row) rowsChanged = true;
           }

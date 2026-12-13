@@ -112,13 +112,13 @@ export function orderUnifiedDesktopFlowChannels(
 
   let alreadyDescending = true;
   let prevActivityMs = Number.POSITIVE_INFINITY;
-  const byRecency = new Array<{ channel: ChannelSnapshot; index: number; activityMs: number }>(channels.length);
+  const byRecency: { channel: ChannelSnapshot; index: number; activityMs: number }[] = [];
   for (let index = 0; index < channels.length; index += 1) {
     const channel = channels[index]!;
     const activityMs = channelActivityMs(channel);
     if (activityMs > prevActivityMs) alreadyDescending = false;
     prevActivityMs = activityMs;
-    byRecency[index] = { channel, index, activityMs };
+    byRecency.push({ channel, index, activityMs });
   }
   if (!alreadyDescending) {
     byRecency.sort((a, b) => b.activityMs - a.activityMs || a.index - b.index);
