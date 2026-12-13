@@ -53,7 +53,10 @@ function redactUrl(raw: unknown): string {
   if (!value) return "-";
   try {
     const parsed = new URL(value);
-    return `${parsed.origin}${parsed.pathname}${parsed.search ? "?[redacted]" : ""}`;
+    const path = parsed.pathname.startsWith("/api/connectors/gcp/events/")
+      ? "/api/connectors/gcp/events/[redacted]"
+      : parsed.pathname;
+    return `${parsed.origin}${path}${parsed.search ? "?[redacted]" : ""}`;
   } catch {
     return "(invalid-url)";
   }
@@ -429,8 +432,8 @@ export const GCP_MONITORING_ACTIONS: Record<string, ConnectorAction> = {
   create_notification_channel: {
     effect: "write",
     requires: ["oauthToken"],
-    parse(statement) {
-      const ctx = parseProjectJson(statement, ["type", "displayName", "url", "emailAddress", "enabled"]);
+    parse(statement): Record<string, string> | string {
+      const ctx = parseProjectJson(statement, ["type", "displayName", "target", "url", "emailAddress", "enabled"]);
       if (typeof ctx === "string") return ctx;
       const { raw } = ctx;
       const type = raw.type;
@@ -438,31 +441,58 @@ export const GCP_MONITORING_ACTIONS: Record<string, ConnectorAction> = {
       const displayName = parseDisplayName(raw.displayName);
       if (!displayName) return "displayName must be 1-200 characters without control characters";
       if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") return "enabled must be a boolean";
-      const labels: Record<string, string> = {};
       if (type === "webhook_tokenauth") {
-        if (typeof raw.url !== "string" || raw.url.length > 2_000) return "webhook_tokenauth requires a public https url";
+        if (raw.emailAddress !== undefined) return "emailAddress applies only to email channels";
+        const useSpaceIngress = raw.target === "xmatrix";
+        if (raw.target !== undefined && !useSpaceIngress) return 'target must be "xmatrix"';
+        if (useSpaceIngress && raw.url !== undefined) return 'specify either target:"xmatrix" or url, not both';
+        if (useSpaceIngress) {
+          return {
+            project: ctx.project,
+            target: "xmatrix",
+            body: JSON.stringify({ type, displayName, enabled: raw.enabled ?? true, labels: {} }),
+          };
+        }
+        if (typeof raw.url !== "string" || raw.url.length > 2_000) {
+          return 'webhook_tokenauth requires target:"xmatrix" or a credential-free public https url';
+        }
         let parsed: URL;
         try { parsed = new URL(raw.url); } catch { return "url must be a valid public https URL"; }
-        if (!isPublicHttpsUrl(parsed)) return "url must be a valid public https URL";
-        labels.url = parsed.toString();
-      } else {
-        if (typeof raw.emailAddress !== "string" || raw.emailAddress.length > 254 || !EMAIL.test(raw.emailAddress.trim())) {
-          return "email channel requires a valid emailAddress";
+        if (!isPublicHttpsUrl(parsed) || parsed.username || parsed.password || parsed.search || parsed.hash) {
+          return 'url must be a public https URL without query parameters or embedded credentials; use target:"xmatrix" for this Space';
         }
-        labels.email_address = raw.emailAddress.trim();
+        return {
+          project: ctx.project,
+          body: JSON.stringify({ type, displayName, enabled: raw.enabled ?? true, labels: { url: parsed.toString() } }),
+        };
       }
-      return { project: ctx.project, body: JSON.stringify({ type, displayName, enabled: raw.enabled ?? true, labels }) };
+      if (raw.target !== undefined || raw.url !== undefined) return "target and url apply only to webhook_tokenauth channels";
+      if (typeof raw.emailAddress !== "string" || raw.emailAddress.length > 254 || !EMAIL.test(raw.emailAddress.trim())) {
+        return "email channel requires a valid emailAddress";
+      }
+      return {
+        project: ctx.project,
+        body: JSON.stringify({ type, displayName, enabled: raw.enabled ?? true, labels: { email_address: raw.emailAddress.trim() } }),
+      };
     },
-    async execute({ credentials, authorizeWrite }, input) {
-      await authorizeWrite?.();
+    async execute({ credentials, authorizeWrite, gcpWebhookIngressUrl }, input) {
       const body = JSON.parse(input.body!) as Record<string, unknown>;
+      const isSpaceIngress = input.target === "xmatrix";
+      if (isSpaceIngress) {
+        if (!gcpWebhookIngressUrl) throw new ProviderRequestError(503, "Google Cloud Monitoring ingress is not available in this context");
+        body.labels = { url: gcpWebhookIngressUrl() };
+      }
+      await authorizeWrite?.();
       const result = await request(credentials, `${MONITORING_BASE}/${input.project}/notificationChannels`, body);
       const labels = record(body.labels);
+      const destination = isSpaceIngress
+        ? "xMatrix Space ingress (authenticated)"
+        : labels.url ? redactUrl(labels.url) : text(labels.email_address);
       return report("Created Cloud Monitoring notification channel", [
         columns("Name", result.name),
         columns("Type", result.type ?? body.type),
         columns("Display name", result.displayName ?? body.displayName),
-        columns("Destination", labels.url ? redactUrl(labels.url) : text(labels.email_address)),
+        columns("Destination", destination),
       ], {}, `https://console.cloud.google.com/monitoring/alerting/notifications?project=${input.project}`);
     },
   },
