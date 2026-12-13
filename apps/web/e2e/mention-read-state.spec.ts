@@ -157,6 +157,7 @@ test.describe("mention read state", () => {
   });
 
   test("a mention exposes a Feishu-style receipt for a passed cursor and an unread cursor", async ({ page }) => {
+    const socket = await routeHumanSocket(page);
     await openChannel(page, CHANNEL);
 
     const chips = page.locator(".app-mention-chip");
@@ -169,6 +170,22 @@ test.describe("mention read state", () => {
     const receipt = page.getByTestId("mention-read-receipt");
     await expect(receipt).toContainText(`@${READER.name}`);
     await expect(receipt).toContainText("Unread");
+
+    // A receipt must advance on the existing row, even while the popover is open.
+    await expect.poll(socket.connections).toBeGreaterThan(0);
+    socket.send({
+      type: "observable_event",
+      event: {
+        id: "read-second-mention",
+        type: "channel_member_read_updated",
+        channelId: CHANNEL.id,
+        ts: E2E_NOW,
+        metadata: { subjectId: "user:u-reader", readSequence: 2 },
+      },
+    });
+    await expect(chips.nth(1)).toHaveAttribute("data-read-state", "read");
+    await expect(receipt).toContainText("Read");
+    await expect(receipt).not.toContainText("Unread");
   });
 
   test("a channel with no read projection renders the mention as unknown", async ({ page }) => {

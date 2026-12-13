@@ -81,6 +81,7 @@ export interface ChannelBlockInvocationSource {
   readonly resolveScope: (input: {
     readonly blockId: string | null;
     readonly body: string;
+    readonly nonOperationalRanges: MentionReadMessageScope["nonOperationalRanges"];
     readonly localLandedAt?: string;
   }) => MentionReadMessageScope | null;
 }
@@ -115,17 +116,24 @@ export function useChannelBlockInvocationScope(
   // launch receipts. React re-subscribes on the first typed or remote @.
   const hasMention = /[@＠]/u.test(body);
   const source = hasMention ? use(ChannelBlockInvocationContext) : null;
+  // Receipt updates can replace the context without changing the Markdown.
+  const needsRanges = hasMention && Boolean(blockId || localLandedAt);
+  const nonOperationalRanges = useMemo(
+    () => needsRanges ? nonOperationalMentionRanges(body) : undefined,
+    [body, needsRanges],
+  );
   return useMemo(() => {
     if (!hasMention) return null;
     if (source) {
-      return source.resolveScope({ blockId, body, localLandedAt });
+      return source.resolveScope({ blockId, body, nonOperationalRanges, localLandedAt });
     }
     if (!localLandedAt) return null;
     return buildMentionReadMessageScope({
       displayBody: body,
+      nonOperationalRanges,
       localLandedAt,
     });
-  }, [hasMention, source, blockId, body, localLandedAt]);
+  }, [hasMention, source, blockId, body, nonOperationalRanges, localLandedAt]);
 }
 
 /** True while a just-sent or just-landed summon is within its starting window; flips off on its own. */
@@ -169,8 +177,8 @@ type ResolvedMentionReadMessageScope = MentionReadMessageScope & {
 const MessageScopeContext = createContext<ResolvedMentionReadMessageScope | null>(null);
 const OperationalMentionContext = createContext(true);
 
-export function useMentionReadIndex(): MentionReadIndex | null {
-  return useContext(MentionIndexContext);
+export function useMentionReadIndex(active: boolean): MentionReadIndex | null {
+  return active ? use(MentionIndexContext) : null;
 }
 
 export function NonOperationalMentions({ children }: { children: ReactNode }) {
