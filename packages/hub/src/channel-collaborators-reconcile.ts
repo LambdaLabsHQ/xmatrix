@@ -13,7 +13,7 @@ import {
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   hasBirthplaceDeclarationCandidates,
-  parseCollaboratorDeclaration,
+  parseCollaboratorReconcileDeclaration,
   type AutoLaunchTags,
   type BirthplaceLiveInstance,
   type BirthplaceRewriteMode,
@@ -678,6 +678,8 @@ export async function reconcileChannelCollaboratorAction(input: {
 
 export async function reconcileChannelCollaborators(input: {
   declaration: string;
+  /** Authenticated Run of this Channel only. Never supplied by the body. */
+  selfInstanceId?: string;
   port: ChannelCollaboratorReconcilePort;
 }): Promise<ReconcileChannelCollaboratorsResult> {
   if (input.declaration.length > MAX_DECLARATION_CHARS) {
@@ -691,7 +693,7 @@ export async function reconcileChannelCollaborators(input: {
     };
   }
 
-  const parsed = parseCollaboratorDeclaration(input.declaration);
+  const parsed = parseCollaboratorReconcileDeclaration(input.declaration);
   if (parsed.errors.length > 0) {
     return {
       status: 400,
@@ -707,7 +709,18 @@ export async function reconcileChannelCollaborators(input: {
   const current = await input.port.readCurrentFacts();
   if (!current.canWrite) return channelWriteForbidden("edit");
 
-  const diff = diffCollaboratorDeclarations(current.facts, parsed.facts);
+  // A full declaration removes omitted slots. A self change must never
+  // include peers in either side of the diff, even when they just joined.
+  let diff;
+  if (parsed.scope === "self") {
+    const self = input.selfInstanceId && current.facts.find(fact => fact.instanceId === input.selfInstanceId);
+    if (!self || !self.ordinal) {
+      return { status: 403, body: { ok: false, applied: [], error: "Self settings require a resident Agent Run in this Channel" } };
+    }
+    diff = diffCollaboratorDeclarations([self], [{ ...self, ...parsed.settings }]);
+  } else {
+    diff = diffCollaboratorDeclarations(current.facts, parsed.facts);
+  }
   if (diff.errors.length > 0) {
     return {
       status: 400,

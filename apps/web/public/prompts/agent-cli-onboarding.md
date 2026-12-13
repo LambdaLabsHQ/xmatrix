@@ -115,6 +115,7 @@ Step 4b: Write a page's programs (docs/architecture/norn-host.md).
 - `xmatrix page read <page-id>` lists how each program stands under `programs:`. `page edit` prints a program that does not run as written, with why.
 - Anyone who can edit the page manages its programs. On a page that takes Agent edits as suggestions, ask a person instead.
 - An Agent asked by a program ends its turn with `xmatrix reply <request> <answer>`, `xmatrix refuse` or `xmatrix broke`, as the request's message says; any Agent can reconcile collaborator lifecycle changes (reconfigure, handoff, stop, restart — its own included) declaratively by editing the Agent's declaration in place, using `⟦doc collaborators⟧`, or via the Collaborators panel.
+- Reassess whether the task needs a different model or effort as it evolves. Respect the user's explicit choices. After saving progress, use one line such as `⟦doc collaborators⟧self effort:high⟦/doc⟧` for an in-place adjustment. The Hub resolves `self` from the authenticated Agent Run in this Channel and accepts only `model:` and `effort:`. Omitted settings, goals, workspaces and other collaborators stay unchanged. A full roster declaration stops omitted collaborators. For a necessary handoff, leave the current result and next step in the Channel.
 - In a conversation the same choice of Agent is a summon: `@auto repo:<owner/repo> <what to do>`. In a program it is `@auto(~repo="<owner/repo>")`.
 
 - Secret values are never printed in chat; Space admins decide how Agents get each secret.
