@@ -21,6 +21,17 @@ test("working decorations keep an idle renderer below ten percent without repeat
   await expect(details.locator("[data-rail-agent]")).toHaveCount(10);
   await page.waitForLoadState("networkidle");
   await delay(2000);
+  // The quiet budget is meaningful only with live, pulsing carets. Verify
+  // the visible cadence independently of the number of breaths per iteration.
+  const cadence = await page.evaluate(() => {
+    const active = document.getAnimations().find(animation =>
+      animation instanceof CSSAnimation && animation.animationName === "app-caret-breathe" && animation.playState === "running");
+    const effect = active?.effect;
+    if (!(effect instanceof KeyframeEffect)) return [];
+    const duration = Number(effect.getTiming().duration);
+    return effect.getKeyframes().slice(0, 3).map(frame => [frame.computedOffset * duration, Number(frame.opacity)]);
+  });
+  expect(cadence).toEqual([[0, 1], [525, 0.28], [1050, 1]]);
   const budget = await rendererBudget(page);
   await delay(10000);
   const measured = await budget.total();

@@ -515,7 +515,7 @@ export function useLocalHumanCursorController(params: {
           (!visible || !showBar) && "hidden",
           typing
             ? "animate-none!"
-            : "animate-[app-caret-breathe_1.05s_ease-in-out_infinite]! motion-reduce:animate-none!",
+            : "animate-app-caret-breathe! motion-reduce:animate-none!",
         )}
         style={{ backgroundColor: effectiveBarColor }}
       />
