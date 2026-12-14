@@ -1,7 +1,7 @@
 /*
  * Shared release asset resolution and Cloudflare Worker direct R2 + Edge Cache
- * download path. Used directly by worker.mjs (bypassing OpenNext's Node stream
- * bridge for zero-copy streaming and global PoP caching) and by Next.js routes
+ * download path. Used directly by worker.mjs (bypassing a Node stream
+ * bridge for zero-copy streaming and global PoP caching) and by API routes
  * for manifests and GitHub fallback.
  */
 
@@ -395,7 +395,7 @@ function releaseResponseInit(status, headers, precompressed) {
   return precompressed ? { status, headers, encodeBody: "manual" } : { status, headers };
 }
 
-function buildReleaseAssetHeaders(
+export function buildReleaseAssetHeaders(
   object,
   asset,
   { cacheControl, range, contentEncoding, varyAcceptEncoding = false },
@@ -726,13 +726,13 @@ function serveMultiRangeReleaseAsset({
 
 /**
  * Serves release binaries straight from R2 + Cloudflare Edge Cache (caches.default),
- * bypassing OpenNext so downloads stream zero-copy with native Content-Length,
+ * bypassing the page handler so downloads stream zero-copy with native Content-Length,
  * backpressure, and global PoP caching keyed by immutable SHA-256.
  * Supports RFC 9110 multi-range (`multipart/byteranges`) and historical Desktop
  * `.blockmap` lookups for `electron-updater` differential updates, as well as
  * pre-compressed `.gz` sibling negotiation (`Content-Encoding: gzip`).
  * Returns null when the route is not a release asset or R2 cannot serve it,
- * letting OpenNext handle manifests and GitHub release fallbacks.
+ * letting the page handler handle manifests and GitHub release fallbacks.
  */
 export async function serveReleaseAssetFromWorker(request, url, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") return null;

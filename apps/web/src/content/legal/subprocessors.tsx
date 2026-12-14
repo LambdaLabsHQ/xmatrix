@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/web/link";
 
 import { LegalContactLink, LegalList, LegalSection } from "@/components/legal/legal-document";
 

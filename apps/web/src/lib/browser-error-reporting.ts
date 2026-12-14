@@ -57,7 +57,7 @@ function isVersionedStaticAsset(script: unknown): boolean {
   if (typeof script !== "string" || !script) return false;
   try {
     const pathname = script.startsWith("/") ? script : new URL(script).pathname;
-    return pathname.startsWith("/_next/static/");
+    return /^\/(?:assets|_astro|static\/mermaid)\//u.test(pathname);
   } catch {
     return false;
   }
@@ -429,7 +429,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
               if (eventId) settleDelivery(eventId, "policy-dropped");
               return null;
             }
-            // A stale build's `/_next/static/` chunks disappear on the next deploy,
+            // A stale build's `/assets/` chunks disappear on the next deploy,
             // and page unload / offline drops abort in-flight `<script>`/`<link>` loads
             // without being a live-build defect (XMATRIX-WEB-1M).
             if (isResourceLoadError(hint.originalException)) {

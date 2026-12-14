@@ -7,8 +7,9 @@ import process from "node:process";
 const CACHE_SCHEMA_VERSION = 4;
 const IGNORED_DIRS = new Set([
   ".git",
-  ".next",
-  ".open-next",
+  ".astro",
+  ".cache",
+  "dist",
   ".turbo",
   ".wrangler",
   "node_modules",

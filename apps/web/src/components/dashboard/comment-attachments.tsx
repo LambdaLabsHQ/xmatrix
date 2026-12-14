@@ -223,7 +223,6 @@ export function PendingCommentAttachmentsStrip({
                   }}
                   className="block cursor-zoom-in rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={source} alt={attachment.name} className="size-10 rounded object-cover" />
                 </button>
               ) : (

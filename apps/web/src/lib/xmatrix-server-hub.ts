@@ -1,4 +1,3 @@
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import {
   HUB_SERVICE_BINDING_NAME,
   HUB_TRANSPORT_HEADER,
@@ -6,6 +5,7 @@ import {
   fetchEdgeHub,
   formatHubServerTiming,
 } from "../../edge-hub-proxy.mjs";
+import { getWorkerEnv } from "./worker-request-context";
 
 export { HUB_TRANSPORT_HEADER, appendServerTiming, formatHubServerTiming };
 
@@ -23,18 +23,13 @@ type HubServiceBinding = {
 };
 
 function getHubServiceBinding(): HubServiceBinding | undefined {
-  try {
-    const env = getCloudflareContext().env as Record<string, unknown> | undefined;
-    const binding = env?.[HUB_SERVICE_BINDING_NAME] as HubServiceBinding | undefined;
-    if (binding && typeof binding.fetch === "function") return binding;
-  } catch {
-    // Fall back to HTTPS outside the Cloudflare Worker runtime (local dev, tests, Node).
-  }
+  const workerBinding = getWorkerEnv()?.[HUB_SERVICE_BINDING_NAME] as HubServiceBinding | undefined;
+  if (workerBinding && typeof workerBinding.fetch === "function") return workerBinding;
   return undefined;
 }
 
 /**
- * Fetches a Hub URL from an OpenNext route or Server Component, preferring the
+ * Fetches a Hub URL from a server-rendered document, preferring the
  * Cloudflare Worker Service Binding (`XMATRIX_HUB`) when bound so server-side
  * Web → Hub traffic bypasses public DNS/TLS and same-zone SaaS recursion.
  */

@@ -1,7 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["eslint", "typescript", "unicorn", "react", "nextjs"],
+  "plugins": ["eslint", "typescript", "unicorn", "react"],
   "categories": { "correctness": "warn" },
-  "ignorePatterns": ["apps/web/next-env.d.ts", "apps/chrome-extension/snapshot/playwright/**", "packages/core-mbt/generated/**"],
-  "rules": { "nextjs/no-html-link-for-pages": "off" }
+  "ignorePatterns": ["apps/chrome-extension/snapshot/playwright/**", "packages/core-mbt/generated/**"]
 }

@@ -7,7 +7,7 @@ import path from "node:path";
  * Machine-wide ownership of an e2e server port for a whole CI run.
  *
  * Probing a port only proves it was free at that instant. The run reserves its
- * port before install and build, and `next start` binds it minutes later, so a
+ * port before install and build, and the preview server binds it minutes later, so a
  * probe leaves a window wide enough for another worktree on this host to probe
  * the same port, agree it is free, and lose the race at bind time — which
  * surfaces as "address already in use" and kills a run that had nothing wrong

@@ -8,8 +8,6 @@ node_modules/
 !.yarn/versions
 
 # build
-.next/
-.next-dev/
 build/
 !apps/desktop/build/
 !apps/desktop/build/icon.icns
@@ -18,7 +16,6 @@ dist/
 .turbo/
 .wrangler/
 .cloudflare/
-.open-next/
 
 # env
 .env
@@ -100,3 +97,6 @@ wrangler.generated.*
 *.p12
 *.mobileprovision
 apps/ios/app-store/private/
+
+apps/web/.cache/
+apps/web/.astro/

@@ -4,12 +4,12 @@
     "build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
-      "outputs": [".next/**", "dist/**", "!.next/cache/**"]
+      "outputs": ["dist/**"]
     },
     "@xmatrix/web#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
-      "outputs": [".next/**", "dist/**", "!.next/cache/**"]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
+      "outputs": ["dist/**"]
     },
     "ci:build": {
       "dependsOn": ["^build"],
@@ -17,19 +17,19 @@
     },
     "@xmatrix/web#ci:build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"],
       "outputs": []
     },
     "e2e:build": {
       "dependsOn": ["^build"],
-      "env": ["XMATRIX_NEXT_BUILD_SKIP_CHECKS"],
-      "outputs": [".next/**", "!.next/cache/**"]
+      "env": ["XMATRIX_WEB_BUILD_SKIP_CHECKS"],
+      "outputs": ["dist/**"]
     },
     "@xmatrix/web#e2e:build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
-      "env": ["XMATRIX_NEXT_BUILD_SKIP_CHECKS"],
-      "outputs": [".next/**", "!.next/cache/**"]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
+      "env": ["XMATRIX_WEB_BUILD_SKIP_CHECKS"],
+      "outputs": ["dist/**"]
     },
     "dev": {
       "cache": false,
@@ -47,13 +47,13 @@
     },
     "@xmatrix/web#test:ci": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "!e2e/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "!e2e/**"],
       "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     },
     "@xmatrix/web#check:ci": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"],
       "outputs": []
     },
     "test": {
@@ -101,7 +101,7 @@
     },
     "@xmatrix/web#test": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "!e2e/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "!e2e/**"],
       "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     }

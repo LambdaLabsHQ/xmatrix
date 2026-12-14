@@ -1,5 +1,5 @@
-import Image from "next/image";
-import Link from "next/link";
+import Image from "@/web/image";
+import Link from "@/web/link";
 import { cn } from "@/lib/utils";
 
 type BrandMarkProps = {
@@ -53,7 +53,15 @@ export function BrandMark({
 
   if (href) {
     return (
-      <Link href={href} className={classes} aria-label="xMatrix home">
+      <Link href={href} className={classes} aria-label="xMatrix home" onClick={event => {
+        if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        // A second click on the current homepage should not reload its fonts,
+        // islands and scroll position while the browser is restoring history.
+        if (event.currentTarget.href === window.location.href) {
+          event.preventDefault();
+          window.scrollTo({ top: 0, behavior: "instant" });
+        }
+      }}>
         {content}
       </Link>
     );

@@ -73,7 +73,7 @@ const playwrightFixtureEnv = WEB_E2E_FIXTURE_ENV;
 // Use GITHUB_ACTIONS (not CI): a local CI-equivalent browser run may set CI=1
 // for Playwright behavior, which would otherwise force every worktree onto
 // 24611.
-// The port is leased, not merely probed: `next start` binds it minutes later,
+// The port is leased, not merely probed: the preview server binds it minutes later,
 // after install and build, and a probe says nothing about that window. The
 // lease is held until this process exits so a neighbouring worktree can never
 // pick the same port and lose the race at bind time.
@@ -278,39 +278,21 @@ const rustCliTestBesideClippy = {
 // once and lets Playwright consume the resulting tree.
 const webBuildStep = {
   stageId: "web-production-build",
-  // Produce the fixture-env production tree once through Turbo so later
-  // browser runs can restore .next from the runner-home cache instead of
-  // paying a cold Webpack compile inside Playwright's webServer.
-  //
-  // This is also where `apps/web` is type-checked. `next.config.ts` sets no
-  // `typescript.ignoreBuildErrors`, so the build type-checks the whole
-  // project — including source no route imports — and fails on an error.
-  // A separate `tsc --noEmit` step used to run before this one and was
-  // strictly weaker: it ran before anything wrote `.next/types`, so on a
-  // clean checkout it judged the app *without* generated route types,
-  // while the build regenerates them first and judges with them.
-  //
-  // It was also the only step that could fail on artifacts alone. Because
-  // `.next/` is gitignored, a reused local checkout keeps per-route type
-  // files for routes that have since been deleted; `tsc` reads them via
-  // the `.next/types/**/*.ts` include in `apps/web/tsconfig.json` and
-  // reports missing modules for sources that are simply gone. The build
-  // prunes those files, but it never got the chance — the earlier step had
-  // already failed. Do not reintroduce a standalone web typecheck.
-  //
-  // The Next.js build cache (apps/web/.next/cache) survives the clean
-  // checkout through scripts/next-build-cache.mjs: a warm webpack compile of
-  // a changed tree took 14s instead of 38s.
-  // One Turbo graph builds protocol once, then runs the independent unit tests
-  // and Next build concurrently. test:ci skips the standalone pretest build;
-  // its ^build dependency still makes a fresh checkout safe. A browser-only
-  // invocation keeps its existing build-only behavior.
+  // The complete Web partition includes the same lint and typecheck that
+  // run independently in fast CI. Browser shards reuse this exact fixture.
   label: selected.includes("web") ? "Test and build web" : "Build web",
   command: process.execPath,
-  args: ["scripts/next-build-cache.mjs", "--", pnpm, ...turboArgs(
-    selected.includes("web") ? ["test:ci", "e2e:build"] : ["e2e:build"],
+  args: ["scripts/web-build-cache.mjs", "--", pnpm, ...turboArgs(
+    selected.includes("web") ? ["test:ci", "check:ci", "e2e:build"] : ["e2e:build"],
     "@xmatrix/web",
   )],
+};
+
+const webHandoffStep = {
+  stageId: "web-handoff-check",
+  label: "Verify isolated Web deployment",
+  command: process.execPath,
+  args: ["scripts/check-web-handoff.mjs"],
 };
 
 // XMATRIX_PLAYWRIGHT_SHARD lets hosted CI spread the browser run over parallel
@@ -525,9 +507,7 @@ const nodeStaticStages = [
 
 const partitions = {
   "node-checks": [...nodeSetupStages, ...nodeTestLanes],
-  web: [
-    webBuildStep,
-  ],
+  web: [webBuildStep, webHandoffStep],
   // Pull request CI splits `web` over three jobs that each fit its two-minute
   // budget: the unit tests, the production build, and its lint and typecheck.
   // The full tier keeps the checked build above as the authoritative check.
@@ -538,12 +518,7 @@ const partitions = {
       args: turboArgs(["test:ci"], "@xmatrix/web"),
     },
   ],
-  "web-build": [{ ...webBuildStep, env: { XMATRIX_NEXT_BUILD_SKIP_CHECKS: "1" } }],
-  // The lint and typecheck `next build` runs after compiling, run on their
-  // own. `next typegen` first writes the generated route types the build
-  // would (the reason a bare `tsc` was weaker; see webBuildStep), and
-  // `next lint` lints the directories the build lints. On a reused local
-  // checkout, stale route types can still fail it; CI checkouts are clean.
+  "web-build": [webBuildStep, webHandoffStep],
   "web-check": [
     {
       label: "Typecheck and lint web",
@@ -566,11 +541,7 @@ const partitions = {
           },
         ]
       : []),
-    // A hosted browser shard leaves lint and the type check to its run's
-    // `web` job, which builds the same tree with both.
-    process.env.XMATRIX_PLAYWRIGHT_SHARD && !selected.includes("web")
-      ? { ...webBuildStep, env: { ...webBuildStep.env, XMATRIX_NEXT_BUILD_SKIP_CHECKS: "1" } }
-      : webBuildStep,
+    webBuildStep,
     ...browserTestStages(),
   ],
   // Exact-SHA gate: build the Hub's workspace dependencies once, then typecheck,

@@ -153,6 +153,7 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   });
   await fixtureJson(page, "doc-norn-program", "**/api/xmatrix/spaces/*/norn-programs/m-norn-2", { program: null });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await expect(page.locator(".app-message-timeline .app-message-row").first()).toBeVisible();
   await conversationOpened(page);
 
   // 1. Desktop removes bottom floating input capsule AND hides the tail draft at rest until the person types or clicks.

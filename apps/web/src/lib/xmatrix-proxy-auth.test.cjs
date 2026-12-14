@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { requestAuthorizationNeedsRefresh, resolveProxyAuthorization } = require("./xmatrix-proxy-auth.ts");
+const { requestAuthorizationNeedsRefresh, resolveProxyAuthorization } = require("../../worker/api/hub-proxy.mjs");
 
 function jwt(payload) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");

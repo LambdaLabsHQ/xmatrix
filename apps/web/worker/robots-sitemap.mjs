@@ -1,0 +1,156 @@
+import { isBetaWebEnvironment } from "./security-headers.mjs";
+import {
+  ALTERNATIVE_BASE_PATHS,
+  ALTERNATIVE_VERIFIED_DATE_ISO,
+  BLOCKED_SCRAPER_AGENTS,
+  ENGLISH_ONLY_SITE_PATHS,
+  GUIDE_BASE_PATHS,
+  ROBOTS_DISALLOW_PATHS,
+  SITE_LOCALES,
+  SITE_LOCALE_IDS,
+  localizedSitePath,
+} from "./site-manifest.mjs";
+
+const DEFAULT_SITE_ORIGIN = "https://xmatrix.page";
+
+function escapeXml(value) {
+  return String(value).replace(/[&"'<>]/gu, (ch) => ({
+    "&": "&amp;",
+    "\"": "&quot;",
+    "'": "&apos;",
+    "<": "&lt;",
+    ">": "&gt;",
+  }[ch]));
+}
+
+/**
+ * Resolves the canonical public site origin used by `/robots.txt` and `/sitemap.xml`.
+ */
+export function resolveSiteOrigin(env = {}, requestUrl = null) {
+  const candidates = [
+    env?.XMATRIX_SITE_ORIGIN,
+    env?.NEXT_PUBLIC_SITE_URL,
+    env?.XMATRIX_APP_ORIGIN,
+    env?.NEXT_PUBLIC_APP_URL,
+    typeof process !== "undefined" ? process.env?.NEXT_PUBLIC_SITE_URL : undefined,
+    typeof process !== "undefined" ? process.env?.NEXT_PUBLIC_APP_URL : undefined,
+    requestUrl?.origin,
+    DEFAULT_SITE_ORIGIN,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    try {
+      const parsed = new URL(candidate.trim());
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed env values and continue to next candidate.
+    }
+  }
+  return DEFAULT_SITE_ORIGIN;
+}
+
+/**
+ * Renders the canonical `/robots.txt` document matching `src/app/robots.ts`.
+ */
+export function renderRobotsTxt(env = {}, requestUrl = null) {
+  if (isBetaWebEnvironment(env)) {
+    return "User-Agent: *\nDisallow: /\n";
+  }
+  const siteOrigin = resolveSiteOrigin(env, requestUrl);
+  const sitemapHref = new URL("/sitemap.xml", siteOrigin).href;
+  const lines = [];
+  for (const agent of BLOCKED_SCRAPER_AGENTS) {
+    lines.push(`User-Agent: ${agent}`);
+  }
+  lines.push("Disallow: /");
+  lines.push("");
+  lines.push("User-Agent: *");
+  lines.push("Allow: /");
+  for (const disallowed of ROBOTS_DISALLOW_PATHS) {
+    lines.push(`Disallow: ${disallowed}`);
+  }
+  lines.push("");
+  lines.push(`Sitemap: ${sitemapHref}`);
+  lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Renders the canonical `/sitemap.xml` document.
+ */
+export function renderSitemapXml(env = {}, requestUrl = null) {
+  const siteOrigin = resolveSiteOrigin(env, requestUrl);
+  const lastmod = `${ALTERNATIVE_VERIFIED_DATE_ISO}T00:00:00.000Z`;
+  const localizedBasePaths = [
+    "/",
+    "/download",
+    "/support",
+    ...ALTERNATIVE_BASE_PATHS,
+    ...GUIDE_BASE_PATHS,
+  ];
+
+  const chunks = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
+  ];
+
+  for (const basePath of localizedBasePaths) {
+    const alternateLinks = SITE_LOCALE_IDS.map((id) => {
+      const hrefLang = SITE_LOCALES[id].hrefLang;
+      const href = new URL(localizedSitePath(id, basePath), siteOrigin).href;
+      return `<xhtml:link rel="alternate" hreflang="${escapeXml(hrefLang)}" href="${escapeXml(href)}" />`;
+    }).join("");
+
+    for (const locale of SITE_LOCALE_IDS) {
+      const loc = new URL(localizedSitePath(locale, basePath), siteOrigin).href;
+      chunks.push(
+        `<url><loc>${escapeXml(loc)}</loc>${alternateLinks}<lastmod>${lastmod}</lastmod></url>`,
+      );
+    }
+  }
+
+  for (const path of ENGLISH_ONLY_SITE_PATHS) {
+    const loc = new URL(path, siteOrigin).href;
+    chunks.push(`<url><loc>${escapeXml(loc)}</loc><lastmod>${lastmod}</lastmod></url>`);
+  }
+
+  chunks.push("</urlset>");
+  return chunks.join("\n");
+}
+
+/**
+ * Native Cloudflare Worker handler for `/robots.txt` and `/sitemap.xml`.
+ * Returns `null` when the request is for any other path.
+ */
+export function tryServeRobotsOrSitemap(request, url, env = {}) {
+  const method = request.method.toUpperCase();
+  if (url.pathname === "/robots.txt") {
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    }
+    const body = method === "HEAD" ? null : renderRobotsTxt(env, url);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "public, max-age=0, must-revalidate",
+      },
+    });
+  }
+  if (url.pathname === "/sitemap.xml") {
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    }
+    const body = method === "HEAD" ? null : renderSitemapXml(env, url);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "content-type": "application/xml; charset=utf-8",
+        "cache-control": "public, max-age=0, must-revalidate",
+      },
+    });
+  }
+  return null;
+}
