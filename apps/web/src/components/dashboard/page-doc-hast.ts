@@ -11,6 +11,14 @@ import {
 } from "@xmatrix/protocol";
 import type { SelectionHastNode, SelectionHastPosition } from "./collaborative-selection";
 
+/** Sentinel link href emitted only by `stabilizeStreamingMarkdownLinks` while a block is streaming. */
+export const STREAMING_PENDING_LINK_HREF = "xmatrix-streaming-link:pending";
+
+export interface PageJsonToHastOptions {
+  /** Only true when rendering a live-streaming block stabilized by `stabilizeStreamingMarkdownLinks`. */
+  readonly allowPendingStreamingLink?: boolean;
+}
+
 /** Inline HAST tag emitted for compacted unchanged stretches in rich Memory diffs. */
 export const PAGE_DOC_DIFF_ELIDED_TAG = "xmatrix-diff-elided";
 
@@ -122,7 +130,7 @@ function marksEqual(a: AnyPageMarkSpec, b: AnyPageMarkSpec): boolean {
   return true;
 }
 
-function markToElement(mark: AnyPageMarkSpec): SelectionHastNode {
+function markToElement(mark: AnyPageMarkSpec, allowPendingStreamingLink = false): SelectionHastNode {
   switch (mark.type) {
     case "inserted":
       return { type: "element", tagName: "ins", properties: {}, children: [] };
@@ -130,6 +138,14 @@ function markToElement(mark: AnyPageMarkSpec): SelectionHastNode {
       return { type: "element", tagName: "del", properties: {}, children: [] };
     case "link": {
       const rawHref = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
+      if (allowPendingStreamingLink && rawHref === STREAMING_PENDING_LINK_HREF) {
+        return {
+          type: "element",
+          tagName: "a",
+          properties: { dataStreamingLink: "pending" },
+          children: [],
+        };
+      }
       const ref = loneMessageReference(rawHref);
       const href = ref?.kind === "page" || ref?.kind === "channel" ? rawHref : messageUrlTransform(rawHref);
       const title = typeof mark.attrs?.title === "string" ? mark.attrs.title : undefined;
@@ -160,6 +176,7 @@ function convertInlineNodes(
   nodes: readonly AnyPageJsonNode[] | undefined,
   picturedPlaces: Set<number>,
   inBlockquote = false,
+  allowPendingStreamingLink = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
   const out: SelectionHastNode[] = [];
@@ -181,7 +198,7 @@ function convertInlineNodes(
     stack.length = keep;
     while (stack.length < outerMarks.length) {
       const mark = outerMarks[stack.length]!;
-      const el = markToElement(mark);
+      const el = markToElement(mark, allowPendingStreamingLink);
       append(el);
       stack.push({ mark, el });
     }
@@ -256,6 +273,7 @@ function convertBlockNode(
   nornRunBlocks: { count: number },
   isTopLevel: boolean,
   inBlockquote = false,
+  allowPendingStreamingLink = false,
 ): SelectionHastNode | null {
   const pos = toPosition("sourceSpan" in node ? node.sourceSpan : undefined);
   const changeProp = nodeChangeProp(node);
@@ -267,7 +285,7 @@ function convertBlockNode(
         tagName: "p",
         ...(pos ? { position: pos } : {}),
         properties: { ...(pictureRow ? { dataPictureRow: "true" } : {}), ...changeProp },
-        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
+        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote, allowPendingStreamingLink),
       };
     }
     case "heading": {
@@ -278,7 +296,7 @@ function convertBlockNode(
         tagName: `h${level}`,
         ...(pos ? { position: pos } : {}),
         properties: { ...changeProp },
-        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
+        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote, allowPendingStreamingLink),
       };
     }
     case "horizontal_rule":
@@ -289,7 +307,7 @@ function convertBlockNode(
         tagName: "blockquote",
         ...(pos ? { position: pos } : {}),
         properties: { ...changeProp },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, true),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, true, allowPendingStreamingLink),
       };
     case "code_block": {
       const rawInfo = typeof node.attrs?.language === "string" ? node.attrs.language.trim() : "";
@@ -322,7 +340,7 @@ function convertBlockNode(
         tagName: node.type === "bullet_list" ? "ul" : "tr",
         ...(pos ? { position: pos } : {}),
         properties: { ...changeProp },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote, allowPendingStreamingLink),
       };
     case "ordered_list": {
       const order = typeof node.attrs?.order === "number" ? node.attrs.order : 1;
@@ -331,7 +349,7 @@ function convertBlockNode(
         tagName: "ol",
         ...(pos ? { position: pos } : {}),
         properties: { ...(order !== 1 ? { start: order } : {}), ...changeProp },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote, allowPendingStreamingLink),
       };
     }
     case "list_item": {
@@ -344,7 +362,7 @@ function convertBlockNode(
           ...(checked === true || checked === false ? { dataChecked: String(checked) } : {}),
           ...changeProp,
         },
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote, allowPendingStreamingLink),
       };
     }
     case "table":
@@ -358,7 +376,7 @@ function convertBlockNode(
             type: "element",
             tagName: "tbody",
             properties: {},
-            children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
+            children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote, allowPendingStreamingLink),
           },
         ],
       };
@@ -370,7 +388,7 @@ function convertBlockNode(
         tagName: node.type === "table_header" ? "th" : "td",
         ...(pos ? { position: pos } : {}),
         properties: { ...(align ? { dataAlign: align } : {}), ...changeProp },
-        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
+        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote, allowPendingStreamingLink),
       };
     }
     case "markdown": {
@@ -394,11 +412,12 @@ function convertBlockNodes(
   nornRunBlocks: { count: number },
   isTopLevel: boolean,
   inBlockquote = false,
+  allowPendingStreamingLink = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
   const out: SelectionHastNode[] = [];
   for (const node of nodes) {
-    const converted = convertBlockNode(node, picturedPlaces, nornRunBlocks, isTopLevel, inBlockquote);
+    const converted = convertBlockNode(node, picturedPlaces, nornRunBlocks, isTopLevel, inBlockquote, allowPendingStreamingLink);
     if (converted) out.push(converted);
   }
   return out;
@@ -413,12 +432,20 @@ export function pageJsonToHast(
   doc: AnyPageJsonNode,
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
+  options?: PageJsonToHastOptions,
 ): SelectionHastNode {
   // Reference manifests so static bundlers and reachability keep the closed-world inventory live.
   void RENDERED_PAGE_SCHEMA_NODES;
   void RENDERED_PAGE_SCHEMA_MARKS;
   return {
     type: "root",
-    children: convertBlockNodes(doc.content, picturedPlaces, nornRunBlocks, true),
+    children: convertBlockNodes(
+      doc.content,
+      picturedPlaces,
+      nornRunBlocks,
+      true,
+      false,
+      Boolean(options?.allowPendingStreamingLink),
+    ),
   };
 }
