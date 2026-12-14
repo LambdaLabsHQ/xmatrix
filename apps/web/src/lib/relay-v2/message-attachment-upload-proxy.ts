@@ -6,6 +6,7 @@ import {
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 import { withRoute } from "@xmatrix/protocol";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
+import { fetchXMatrixHub } from "@/lib/xmatrix-server-hub";
 import { getProxyAuthorization } from "@/lib/xmatrix-proxy";
 import {
   ProxySessionRefreshError,
@@ -37,7 +38,7 @@ export async function proxyMessageAttachmentUpload(input: {
     const authorization = await getProxyAuthorization(
       input.request.headers.get("authorization") || undefined,
     ).catch((cause) => { throw new ProxySessionRefreshError(cause); });
-    const response = await fetch(withRoute(getXMatrixHubUrl(), uploadPath), {
+    const { response } = await fetchXMatrixHub(withRoute(getXMatrixHubUrl(), uploadPath), {
       method: "PUT",
       headers: {
         ...(authorization ? { authorization } : {}),
@@ -64,7 +65,7 @@ export async function proxyMessageAttachmentUpload(input: {
       cache: "no-store",
       signal: controller.signal,
       ...(input.request.body ? { duplex: "half" } : {}),
-    } as RequestInit & { duplex?: "half" });
+    });
 
     return new Response(await response.arrayBuffer(), {
       status: response.status,

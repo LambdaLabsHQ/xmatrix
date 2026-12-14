@@ -13,14 +13,18 @@ import {
   RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 import {
+  APP_COMPATIBILITY_COOKIE,
   EDGE_HUB_PROXY_HEADER,
   FORWARDED_REQUEST_HEADERS,
+  HUB_SERVICE_BINDING_NAME,
+  HUB_TRANSPORT_HEADER,
   NATIVE_ACCESS_COOKIE,
   NATIVE_PROFILE_COOKIE,
   NATIVE_PROVIDER_COOKIE,
   NATIVE_REFRESH_COOKIE,
   isEdgeHubRouteAllowed,
   tryProxyEdgeHubRequest,
+  tryServeEdgeClientCompatibility,
   tryServeFastNativeSession,
 } from "./edge-hub-proxy.mjs";
 
@@ -260,4 +264,157 @@ test("tryServeFastNativeSession answers valid unexpired native cookies at the ed
   const emptyRes = tryServeFastNativeSession(new Request(url), url, now);
   assert.ok(emptyRes);
   assert.deepEqual(await emptyRes.json(), { session: null });
+});
+
+test("tryProxyEdgeHubRequest uses XMATRIX_HUB Service Binding, falls back only on idempotent GET/HEAD, and never double-sends POST", async () => {
+  const bindingCalls = [];
+  const httpsCalls = [];
+  const httpsFetch = async (url, init) => {
+    httpsCalls.push({ url, method: init.method });
+    return new Response(JSON.stringify({ via: "https" }), {
+      status: 200,
+      headers: { "content-type": "application/json", "cf-placement": "remote-SIN" },
+    });
+  };
+
+  // 1. Service Binding succeeds and emits transport + segmented Server-Timing.
+  const okEnv = {
+    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+    [HUB_SERVICE_BINDING_NAME]: {
+      async fetch(url, init) {
+        bindingCalls.push({ url, method: init.method });
+        return new Response(JSON.stringify({ via: "sb" }), {
+          status: 200,
+          headers: { "content-type": "application/json", "cf-placement": "remote-SIN" },
+        });
+      },
+    },
+  };
+  const getUrl = new URL("https://beta.xmatrix.page/_hub/api/spaces");
+  const okRes = await tryProxyEdgeHubRequest(
+    new Request(getUrl, { method: "GET", headers: { authorization: "Bearer tok-1" } }),
+    getUrl,
+    okEnv,
+    httpsFetch,
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get(HUB_TRANSPORT_HEADER), "service-binding");
+  assert.match(okRes.headers.get("server-timing") || "", /edge-hub;dur=\d+, hub-hop;desc="service-binding:remote-SIN";dur=\d+/u);
+  assert.equal(bindingCalls.length, 1);
+  assert.equal(httpsCalls.length, 0);
+
+  // 2. Service Binding transport throw falls back to HTTPS for idempotent GET.
+  const failingEnv = {
+    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+    [HUB_SERVICE_BINDING_NAME]: {
+      async fetch() {
+        throw new Error("service binding unreachable");
+      },
+    },
+  };
+  const fallbackRes = await tryProxyEdgeHubRequest(
+    new Request(getUrl, { method: "GET", headers: { authorization: "Bearer tok-1" } }),
+    getUrl,
+    failingEnv,
+    httpsFetch,
+  );
+  assert.equal(fallbackRes.status, 200);
+  assert.equal(fallbackRes.headers.get(HUB_TRANSPORT_HEADER), "https-fallback");
+  assert.equal(httpsCalls.length, 1);
+
+  // 3. Non-idempotent POST never double-sends to HTTPS on Service Binding throw.
+  const postUrl = new URL("https://beta.xmatrix.page/_hub/api/channels/ch-1/messages");
+  await assert.rejects(
+    () => tryProxyEdgeHubRequest(
+      new Request(postUrl, {
+        method: "POST",
+        headers: { authorization: "Bearer tok-1", "content-type": "application/json" },
+        body: JSON.stringify({ body: "hi" }),
+      }),
+      postUrl,
+      failingEnv,
+      httpsFetch,
+    ),
+    /service binding unreachable/u,
+  );
+  assert.equal(httpsCalls.length, 1);
+});
+
+test("tryServeEdgeClientCompatibility proxies valid app checks via Service Binding, sets/clears cookie, and falls through on invalid payloads", async () => {
+  const bindingCalls = [];
+  const env = {
+    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+    [HUB_SERVICE_BINDING_NAME]: {
+      async fetch(url, init) {
+        bindingCalls.push({ url, method: init.method, headers: new Headers(init.headers) });
+        const proto = new Headers(init.headers).get("x-xmatrix-client-protocol");
+        const compatible = proto === "2";
+        return new Response(JSON.stringify({ compatible, code: compatible ? "compatible" : "client_upgrade_required" }), {
+          status: compatible ? 200 : 426,
+          headers: { "content-type": "application/json", "cf-placement": "remote-SIN" },
+        });
+      },
+    },
+  };
+
+  // 1. Valid compatible app identity hits Service Binding and sets HttpOnly cookie.
+  const compatUrl = new URL("https://beta.xmatrix.page/api/client-compatibility");
+  const okRes = await tryServeEdgeClientCompatibility(
+    new Request(compatUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ component: "app", version: "5.1.9", protocolVersion: 2, platform: "macos" }),
+    }),
+    compatUrl,
+    env,
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get(HUB_TRANSPORT_HEADER), "service-binding");
+  assert.match(okRes.headers.get("server-timing") || "", /edge-compat;dur=\d+, hub-hop;desc="service-binding:remote-SIN";dur=\d+/u);
+  const setCookie = okRes.headers.get("set-cookie") || "";
+  assert.match(setCookie, new RegExp(`^${APP_COMPATIBILITY_COOKIE}=`, "u"));
+  assert.match(setCookie, /Max-Age=604800/u);
+  assert.equal(decodeURIComponent(setCookie.split(";")[0].split("=")[1]), "app|5.1.9|2|macos");
+  assert.equal(bindingCalls[0].url, "https://xmatrix-hub.xmatrix.sh/api/client-compatibility");
+  assert.equal(bindingCalls[0].headers.get("x-xmatrix-client-version"), "5.1.9");
+
+  // 2. Hub 426 clears admission cookie without bypassing compatibility check.
+  const oldRes = await tryServeEdgeClientCompatibility(
+    new Request(compatUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ component: "app", version: "5.1.9", protocolVersion: 1 }),
+    }),
+    compatUrl,
+    env,
+  );
+  assert.equal(oldRes.status, 426);
+  assert.match(oldRes.headers.get("set-cookie") || "", /Max-Age=0/u);
+
+  // 3. Invalid / non-app payloads return null without consuming the original request body.
+  const badReq = new Request(compatUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ component: "cli", version: "5.1.8", protocolVersion: 2 }),
+  });
+  assert.equal(await tryServeEdgeClientCompatibility(badReq, compatUrl, env), null);
+  assert.deepEqual(await badReq.json(), { component: "cli", version: "5.1.8", protocolVersion: 2 });
+
+  // 4. Upstream failure returns 503 retryable compatibility_check_unavailable.
+  const downEnv = {
+    XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh",
+    [HUB_SERVICE_BINDING_NAME]: { async fetch() { throw new Error("down"); } },
+  };
+  const downRes = await tryServeEdgeClientCompatibility(
+    new Request(compatUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ component: "app", version: "5.1.9", protocolVersion: 2 }),
+    }),
+    compatUrl,
+    downEnv,
+    async () => { throw new Error("https also down"); },
+  );
+  assert.equal(downRes.status, 503);
+  assert.equal((await downRes.json()).code, "compatibility_check_unavailable");
 });

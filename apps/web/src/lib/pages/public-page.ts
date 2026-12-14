@@ -9,6 +9,7 @@ import {
 } from "@xmatrix/protocol";
 import { appUrl, isLegacyHost, shareImage, siteUrl } from "../site-url";
 import { getXMatrixHubUrl } from "../xmatrix";
+import { fetchXMatrixHub } from "../xmatrix-server-hub";
 
 export type PublicPagePresent = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
@@ -59,7 +60,10 @@ async function loadPublicDocument(route: string, label: string):
   Promise<PublicPageLoaded | null> {
   // open-next.config.ts uses a read-only static-assets incremental cache; a Next
   // fetch `revalidate` tries to write back into it and errors on every hit.
-  const response = await fetch(withRoute(serverHubUrl(), route), { cache: "no-store" });
+  const targetUrl = withRoute(serverHubUrl(), route);
+  const response = isE2eFixtureHub()
+    ? await fetch(targetUrl, { cache: "no-store" })
+    : (await fetchXMatrixHub(targetUrl, { cache: "no-store" })).response;
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`${label} unavailable (${response.status})`);
   const payload = await response.json() as { page: PublicPage; present: PublicPagePresent[] };
@@ -253,8 +257,13 @@ export function requestHost(headerList: Pick<Headers, "get">): string {
   return raw.split(",")[0]?.trim().toLowerCase() ?? "";
 }
 
+function isE2eFixtureHub(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_XMATRIX_E2E_COMPATIBILITY_FIXTURE === "1" && process.env.XMATRIX_E2E_SERVER_HUB_URL,
+  );
+}
+
 /** The browser e2e fixture build has no Hub; its server reads a stand-in the spec serves. */
 function serverHubUrl(): string {
-  return process.env.NEXT_PUBLIC_XMATRIX_E2E_COMPATIBILITY_FIXTURE === "1" && process.env.XMATRIX_E2E_SERVER_HUB_URL
-    ? process.env.XMATRIX_E2E_SERVER_HUB_URL : getXMatrixHubUrl();
+  return isE2eFixtureHub() ? process.env.XMATRIX_E2E_SERVER_HUB_URL! : getXMatrixHubUrl();
 }

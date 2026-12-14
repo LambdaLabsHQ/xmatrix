@@ -1,6 +1,7 @@
 import handler from "./.open-next/worker.js";
 import {
   tryProxyEdgeHubRequest,
+  tryServeEdgeClientCompatibility,
   tryServeFastNativeSession,
 } from "./edge-hub-proxy.mjs";
 import {
@@ -99,6 +100,8 @@ export default {
     if (edgeHubResponse) return withFixedContentLength(request, edgeHubResponse, ctx);
     const fastNativeSession = tryServeFastNativeSession(request, url);
     if (fastNativeSession) return fastNativeSession;
+    const edgeCompat = await tryServeEdgeClientCompatibility(request, url, env);
+    if (edgeCompat) return edgeCompat;
     if (url.pathname === "/api/web-build" && (request.method === "GET" || request.method === "HEAD")) {
       const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
       const version = typeof env?.XMATRIX_RELEASE_VERSION === "string" ? env.XMATRIX_RELEASE_VERSION.trim() : "";

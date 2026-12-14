@@ -79,6 +79,14 @@ export function buildWorkerVersionMetadata({
       ...(entry.allowed_destination_addresses ? { allowed_destination_addresses: entry.allowed_destination_addresses } : {}),
     });
   }
+  for (const entry of config?.services ?? []) {
+    bindings.push({
+      type: "service",
+      name: entry.binding,
+      service: entry.service,
+      ...(entry.environment ? { environment: entry.environment } : {}),
+    });
+  }
   if (config?.version_metadata?.binding) {
     bindings.push({ type: "version_metadata", name: config.version_metadata.binding });
   }

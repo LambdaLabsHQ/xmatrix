@@ -17,6 +17,14 @@
  *   HTML referencing removed JS/CSS chunks and beta/prod origins remain strictly isolated.
  */
 
+import {
+  HUB_SERVICE_BINDING_NAME,
+  HUB_TRANSPORT_HEADER,
+  appendServerTiming,
+  fetchEdgeHub,
+  formatHubServerTiming,
+} from "./edge-hub-proxy.mjs";
+
 const CANONICAL_PUBLIC_SHARE_PATH_RE = /^\/(p|f)\/([a-z0-9-]+)$/u;
 const PUBLIC_SHARE_ID_RE = /^[a-z0-9]{12}$/u;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -141,6 +149,7 @@ export function matchPublicShareCacheTarget(request, url, env) {
     rawSegment,
     publicId,
     hubOrigin,
+    hubBinding: env?.[HUB_SERVICE_BINDING_NAME],
     buildId,
     memoryKey,
     cacheKey,
@@ -172,7 +181,7 @@ function compositeEtag(originEtag, buildId) {
   return `"${cleanOrigin}${suffix}"`;
 }
 
-function buildPublicHtmlResponse(entry, request, cacheStatus, elapsedMs) {
+function buildPublicHtmlResponse(entry, request, cacheStatus, elapsedMs, hubHop) {
   const headers = new Headers(entry.headers);
   headers.delete(INTERNAL_ORIGIN_ETAG_HEADER);
   headers.delete(INTERNAL_CANONICAL_SEGMENT_HEADER);
@@ -180,6 +189,17 @@ function buildPublicHtmlResponse(entry, request, cacheStatus, elapsedMs) {
   headers.set("cache-control", "public, max-age=0, must-revalidate");
   headers.set("x-xmatrix-public-cache", cacheStatus);
   headers.set("server-timing", `public-cache;desc="${cacheStatus}";dur=${Math.max(0, Math.round(elapsedMs))}`);
+  if (hubHop) {
+    headers.set(HUB_TRANSPORT_HEADER, hubHop.transport);
+    appendServerTiming(
+      headers,
+      formatHubServerTiming({
+        hubDurationMs: hubHop.hubDurationMs,
+        transport: hubHop.transport,
+        placement: hubHop.placement,
+      }),
+    );
+  }
   return buildConditionalHtmlResponse(request, headers, entry.body, entry.compositeEtag);
 }
 
@@ -232,15 +252,21 @@ export async function tryServeRevalidatedPublicShare(request, target, ctx, optio
   const hit = await readEdgeCacheEntry(target, edgeCache, isolateCache);
   if (!hit) return null;
 
-  let headResponse;
+  let hubHop;
   try {
-    headResponse = await fetchImpl(target.hubHeadUrl, {
-      method: "HEAD",
-      headers: { "if-none-match": hit.entry.originEtag },
-    });
+    hubHop = await fetchEdgeHub(
+      target.hubBinding ? { [HUB_SERVICE_BINDING_NAME]: target.hubBinding } : undefined,
+      target.hubHeadUrl,
+      {
+        method: "HEAD",
+        headers: { "if-none-match": hit.entry.originEtag },
+      },
+      { fetch: fetchImpl, idempotentFallback: true },
+    );
   } catch {
     return null;
   }
+  const headResponse = hubHop.response;
 
   const headCanonical = headResponse.headers.get("x-xmatrix-canonical-segment")?.trim() || "";
 
@@ -250,7 +276,7 @@ export async function tryServeRevalidatedPublicShare(request, target, ctx, optio
       const url = new URL(request.url);
       return Response.redirect(new URL(`/${target.prefix}/${headCanonical}`, url.origin).href, 308);
     }
-    return buildPublicHtmlResponse(hit.entry, request, `revalidated-${hit.tier}`, Date.now() - startedAt);
+    return buildPublicHtmlResponse(hit.entry, request, `revalidated-${hit.tier}`, Date.now() - startedAt, hubHop);
   }
 
   if (headResponse.status === 404) {
