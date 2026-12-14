@@ -7,18 +7,32 @@ import {
   type MemoryWindowActivity,
 } from "./memory-activity-model";
 
+/** Shared paper for an independent Memory window. Nested slices use the parent sheet. */
+export const MEMORY_SHEET_CLASS =
+  "rounded-[10px] bg-card text-card-foreground outline outline-1 -outline-offset-1 outline-foreground/10 px-3.5 md:px-4";
+
 export function MemoryActivityBadge({
   activity,
   readers,
+  compactUpdate,
   testId,
   className,
 }: {
   readonly activity: MemoryWindowActivity;
   readonly readers?: readonly MemoryActivityReader[];
+  readonly compactUpdate?: boolean;
   readonly testId?: string;
   readonly className?: string;
 }) {
   const presentation = memoryActivityPresentation(activity);
+  if (compactUpdate && activity === "updated") {
+    return (
+      <span data-testid={testId} data-memory-activity={activity} title={presentation.label}
+        className={cn("inline-flex size-1.5 shrink-0 rounded-full bg-[oklch(0.51_0.12_148)]", className)}>
+        <span className="sr-only">{presentation.label}</span>
+      </span>
+    );
+  }
   const Icon = activity === "updated"
     ? FilePenLine
     : activity === "read"

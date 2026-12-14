@@ -14,7 +14,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
-import { MemoryActivityBadge } from "./memory-activity-badge";
+import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
 import {
   MEMORY_DIFF_LINE_CLASS,
@@ -258,19 +258,21 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const revisionResult = edit.result ?? latestPage?.revisionInfo?.result ?? null;
   return (
     <div
-      className="app-paper-card app-page-edit rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 pt-2.5 pb-3 md:px-4"
+      className={`app-paper-card app-page-edit min-w-0 pt-2.5 pb-3 ${MEMORY_SHEET_CLASS}`}
       data-testid="page-edit-card"
       data-open={open || undefined}
     >
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
-        <MemoryActivityBadge activity="updated" testId="page-edit-memory-badge" />
-        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{sanitizePageChipTitle(edit.title)}</span>
-        {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
+        <MemoryActivityBadge compactUpdate activity="updated" testId="page-edit-memory-badge" />
+        <span className="min-w-0 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
+          <span className="app-page-edit-title font-[650]">{sanitizePageChipTitle(edit.title)}</span>
+          {named.length > 0 && <span className="app-page-edit-sections ml-1.5 text-muted-foreground">› {named.join(" · ")}</span>}
+        </span>
         <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
         <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
       </button>
-      {revisionResult && (
+      {revisionResult && !open && (
         <MemoryChangeResultBanner result={revisionResult} className="mt-1.5" />
       )}
       <div id={body} className="app-page-edit-body mt-2">

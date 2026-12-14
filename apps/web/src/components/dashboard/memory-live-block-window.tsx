@@ -61,7 +61,7 @@ import {
   MemoryDiffStats,
 } from "./memory-diff-lines";
 import { shouldAwaitRevisionSummary } from "./memory-diff-model";
-import { MemoryActivityBadge } from "./memory-activity-badge";
+import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
 import {
   isLatestRevisionAuthoredInFlow,
   memoryActivityPresentation,
@@ -837,7 +837,7 @@ export function MemoryLiveBlockWindow({
         embeddedInEditCard
           ? "mt-2.5 border-t border-[color-mix(in_oklch,var(--foreground)_12%,transparent)] pt-2.5"
           : cn(
-            "mt-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 md:px-4",
+            "mt-2", MEMORY_SHEET_CLASS,
             collapsed ? "py-2.5" : "pt-2.5 pb-3",
           ),
         className,
@@ -855,19 +855,18 @@ export function MemoryLiveBlockWindow({
           title={`Open full Memory page: ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
           {...openFullPrewarmProps}
           onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
-          className="group/crumb flex min-w-[12.5rem] flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="group/crumb flex min-w-0 flex-[1_1_12.5rem] cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <MemoryActivityBadge
+            compactUpdate
             activity={effectiveActivity}
             readers={effectiveActivity === "read" ? readers : undefined}
             testId="memory-live-window-badge"
           />
-          <span className="truncate text-[13.5px] font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">
-            {resolvedTitle}
+          <span className="min-w-0 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
+            <span className="font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">{resolvedTitle}</span>
+            {resolvedSectionTitle && <span className="ml-1.5 text-muted-foreground">› {resolvedSectionTitle}</span>}
           </span>
-          {resolvedSectionTitle && (
-            <span className="truncate text-[13px] font-normal text-muted-foreground">› {resolvedSectionTitle}</span>
-          )}
           <ArrowUpRight
             aria-hidden="true"
             className="size-3.5 shrink-0 text-muted-foreground/75 transition-colors group-hover/crumb:text-foreground"
@@ -936,7 +935,7 @@ export function MemoryLiveBlockWindow({
               Diff
             </button>
           )}
-          {pageQuery.data && (
+          {!diffOpen && pageQuery.data && (
             <span className="hidden px-1 text-[11.5px] tabular-nums text-muted-foreground/75 sm:inline">r{pageQuery.data.headRevision}</span>
           )}
           {editAuthority === "read_only" && slice && (
@@ -1009,7 +1008,7 @@ export function MemoryLiveBlockWindow({
             </button>
           )}
         </div>
-        {revisionResult && (
+        {revisionResult && (collapsed || !diffOpen) && (
           <MemoryChangeResultBanner result={revisionResult} className="w-full pt-0.5" />
         )}
       </header>
