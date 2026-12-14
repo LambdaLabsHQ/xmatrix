@@ -349,3 +349,26 @@ test("seedBundledPageSummaries hydrates chip summaries monotonically without reg
     { pageId, title: "Runbook v2", headRevision: 2 },
   );
 });
+
+test("a fresh document at the wrong Page revision cannot satisfy an inline embed or supply its heading", () => {
+  const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
+  const pageId = "22222222-2222-2222-2222-222222222222";
+  const queryClient = new QueryClient();
+  const scope = { channelId: "ch", spaceId: "sp", userId: "user", queryClient };
+  const apply = (payload) => applyChannelOpenBundleToCaches(queryClient, "user", { channelId: "ch", spaceId: "sp", ...payload });
+  const summary = { pageId, title: "Current", headRevision: 3, sections: { intro: "Intro" } };
+  const stale = { pageId, headRevision: 2, title: "Old", body: "Old" };
+  const newest = { pageId, headRevision: 4, title: "New", body: "New" };
+  const needs = (ref) => hasMissingWindowLayoutDeps({ ...scope, messages: [{ body: ref, from: { kind: "user" } }] });
+  apply({ pageDocuments: { [pageId]: stale } });
+  apply({ pageSummaries: { [pageId]: summary } });
+  assert.deepEqual(pageReferenceSnapshot(stale, summary), { document: undefined, summary });
+  assert.equal(needs("See `page:" + pageId + "#intro`"), true);
+  assert.equal(needs("See `page:" + pageId + "`"), false);
+  apply({ pageDocuments: { [pageId]: newest } });
+  assert.deepEqual(pageReferenceSnapshot(newest, summary), { document: newest, summary: undefined });
+  assert.equal(needs("See `page:" + pageId + "#intro`"), false);
+  const same = { ...stale, headRevision: 3, title: "Current" };
+  assert.deepEqual(pageReferenceSnapshot(same, summary), { document: same, summary });
+  queryClient.clear();
+});

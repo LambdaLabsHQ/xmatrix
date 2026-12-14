@@ -17,9 +17,14 @@ const {
   createMemorySliceSaveQueue,
   extractEditedMemorySlices,
   extractMemorySectionSlice,
+  findMemoryProseBlockRange,
   formatMemorySectionForSave,
+  resolveMemoryDiffFocusTexts,
   stripRedundantLeadingHeading,
 } = require("./memory-slice-model.ts");
+const {
+  resolveDiffCaretOffsetInMarkdown,
+} = require("./live-block-dom-helpers.ts");
 
 test("Z3-proved memory transclusion render and slice modes enforce Depth = 1, no self-ref, and NO whole-page dump", () => {
   assert.equal(memoryTransclusionRenderMode({ depth: 0, isSameContainer: false, canReadHome: true }), "live_window");
@@ -276,4 +281,57 @@ test("page revision React Query keys never collide between PageDocument objects 
   assert.match(historySrc, /"page-document-revision-body"/u);
   assert.match(windowSrc, /pageRecentDiffBaselinePrefetchOptions\(/u);
   assert.match(windowSrc, /typeof previousPageQuery\.data === "string"/u);
+});
+
+test("findMemoryProseBlockRange and resolveMemoryDiffFocusTexts isolate clicked diff blocks inside multi-block slices", () => {
+  const sliceMarkdown = [
+    "- **前期流失**：首屏命令复制率约三成。",
+    "- **CLI 授权后仍未连机**：用 `xmatrix daemon profile-status` 查阶段，见 [日报](channel:abc)。",
+    "- **后续观察**：继续跟踪 Windows 真机验收。",
+  ].join("\n");
+
+  const range = findMemoryProseBlockRange(
+    sliceMarkdown,
+    "CLI 授权后仍未连机：用 xmatrix daemon profile-status 查阶段，见 日报。",
+  );
+  assert.ok(range);
+  assert.equal(
+    sliceMarkdown.slice(range.start, range.end),
+    "- **CLI 授权后仍未连机**：用 `xmatrix daemon profile-status` 查阶段，见 [日报](channel:abc)。",
+  );
+
+  const entries = [
+    { blockId: "已知流失点", section: "已知流失点", kind: "removed", plainText: "已删除旧条目", doc: { type: "doc" } },
+    { blockId: "已知流失点", section: "已知流失点", kind: "changed", plainText: "第一条改动", doc: { type: "doc" } },
+    { blockId: "已知流失点", section: "已知流失点", kind: "added", plainText: "第二条改动", doc: { type: "doc" } },
+    { blockId: "其他节", section: "其他节", kind: "added", plainText: "其他节改动", doc: { type: "doc" } },
+  ];
+  assert.deepEqual(resolveMemoryDiffFocusTexts(entries, "已知流失点"), ["第一条改动", "第二条改动"]);
+  assert.deepEqual(resolveMemoryDiffFocusTexts(entries, "已知流失点", 2), ["第二条改动"]);
+  // Clicking a removed entry falls back to the section's live changed entries.
+  assert.deepEqual(resolveMemoryDiffFocusTexts(entries, "已知流失点", 0), ["第一条改动", "第二条改动"]);
+});
+
+test("resolveDiffCaretOffsetInMarkdown maps clicks inside formatted, elided, and table diff blocks accurately", () => {
+  const longPara = "- **长段说明**：" + "之前确认的安排保持不变。".repeat(30) + "出发地为上海，航班 GA 859。";
+  const elidedOffset = resolveDiffCaretOffsetInMarkdown(
+    longPara,
+    0,
+    longPara.length,
+    "保持不变。出发地为上",
+    "海，航班 GA 859。",
+    { elidedBefore: true },
+  );
+  assert.equal(longPara.slice(elidedOffset, elidedOffset + 2), "海，");
+
+  const tableMd = "| Surface | Status |\n| --- | --- |\n| Flow | Ready |\n| Memory | **Shipped** |";
+  const tableOffset = resolveDiffCaretOffsetInMarkdown(
+    tableMd,
+    0,
+    tableMd.length,
+    "Ship",
+    "ped",
+    { elidedBefore: true },
+  );
+  assert.equal(tableMd.slice(tableOffset, tableOffset + 3), "ped");
 });

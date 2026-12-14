@@ -34,6 +34,7 @@ import {
   type CollaborativeCursorNodeOptions,
 } from "../pages/collaborative-cursor";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
+import { stabilizeStreamingMarkdownLinks } from "./streaming-markdown-links";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
   applyCollaborativeSelectionsToHast,
@@ -774,10 +775,25 @@ export function prepareRichMessageContent({
       </pre>
     );
   } else {
-    const renderActiveChunk = (chunk: string, rawSource?: string) => {
-      const doc = parsePageJsonCached(chunk, onOpenInternalAppLink);
-      const tree = pageJsonToHast(doc, picturedPlaces, nornRunBlocks);
-      if (collaborativeCursor || activeSelections.length > 0) {
+    const renderActiveChunk = (
+      chunk: string,
+      rawSource?: string,
+      options?: {
+        readonly renderOptions?: PageHastRenderOptions;
+        readonly allowCursors?: boolean;
+      },
+    ) => {
+      const stabilized = streaming ? stabilizeStreamingMarkdownLinks(chunk) : null;
+      const effectiveChunk = stabilized?.stabilized ? stabilized.text : chunk;
+      const allowPendingStreamingLink = Boolean(stabilized?.stabilized);
+      const doc = allowPendingStreamingLink
+        ? markdownToPageJson(effectiveChunk, { includeSourceSpans: true })
+        : parsePageJsonCached(effectiveChunk, onOpenInternalAppLink);
+      const tree = pageJsonToHast(doc, picturedPlaces, nornRunBlocks, {
+        allowPendingStreamingLink,
+      });
+      const includeCursors = options?.allowCursors ?? true;
+      if (includeCursors && (collaborativeCursor || activeSelections.length > 0)) {
         rehypeCollaborativeCursor(collaborativeCursor, {
           ...(rawSource ? { rawSource } : {}),
           ...(activeSelections.length > 0 ? { selections: activeSelections } : {}),
@@ -785,7 +801,7 @@ export function prepareRichMessageContent({
           ...(collaborativeCursor ? { outGroups: cursorGroups } : {}),
         })(tree);
       }
-      return renderPageHastToReact(tree, activeRenderOptions);
+      return renderPageHastToReact(tree, options?.renderOptions ?? activeRenderOptions);
     };
 
     const split = canSplitMarkdownBlocks ? splitStreamingMarkdownBlocks(markdownBody) : null;
@@ -797,14 +813,29 @@ export function prepareRichMessageContent({
       const stableCount = foldLastStableForCursor ? split.stableBlocks.length - 1 : split.stableBlocks.length;
       const stableNodes: ReactNode[] = [];
       for (let i = 0; i < stableCount; i += 1) {
+        const blockSource = split.stableBlocks[i]!;
+        const blockStart = split.stableBlockStarts[i] ?? 0;
+        const stabilizedBlock = streaming ? stabilizeStreamingMarkdownLinks(blockSource) : null;
+        if (stabilizedBlock?.stabilized) {
+          // A mid-document paragraph being stream-edited with an incomplete link must not
+          // pollute the settled block cache and must render its pending link title stably.
+          stableNodes.push(
+            <MarkdownSourceBaseOffsetProvider key={`sb:${i}`} offset={blockStart}>
+              {renderActiveChunk(blockSource, undefined, {
+                renderOptions: baseRenderOptions,
+                allowCursors: false,
+              })}
+            </MarkdownSourceBaseOffsetProvider>,
+          );
+          continue;
+        }
         const cached = renderCachedStableBlock(
-          split.stableBlocks[i]!,
+          blockSource,
           baseRenderOptions,
           nornRunBlocks.count,
         );
         for (const place of cached.picturedPlaces) picturedPlaces.add(place);
         nornRunBlocks.count += cached.nornRunBlockCount;
-        const blockStart = split.stableBlockStarts[i] ?? 0;
         stableNodes.push(
           <MarkdownSourceBaseOffsetProvider key={`sb:${i}`} offset={blockStart}>
             {cached.node}
@@ -820,7 +851,8 @@ export function prepareRichMessageContent({
           </MarkdownSourceBaseOffsetProvider>
         );
       } else if (split.activeTail.trim()) {
-        if (!collaborativeCursor && !streamFadeActive) {
+        const tailStabilized = streaming ? stabilizeStreamingMarkdownLinks(split.activeTail) : null;
+        if (!collaborativeCursor && !streamFadeActive && !tailStabilized?.stabilized) {
           const cachedTail = renderCachedStableBlock(
             split.activeTail,
             baseRenderOptions,

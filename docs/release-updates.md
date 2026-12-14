@@ -1,5 +1,21 @@
 # Release Updates
 
+## Unreleased — direct editing from Flow Memory diffs
+
+Clicking live text inside a Flow Memory diff now opens the inline editor
+directly at the clicked position instead of requiring a manual Diff toggle
+first. Long sections focus on the clicked passage, local saves stay in the
+live editor, and folded old text or read-only pages remain safe from
+accidental edits. Web only, with no Hub or data migration.
+To roll back, revert this change and ship a verified Web beta.
+
+## Unreleased — floating collaboration cursors
+
+Human and Agent nameplates now float half a line above the insertion point.
+Changing an action or timer leaves the text and scroll position in place.
+Hover to read underneath, or tap an Agent label for details. Web only.
+To roll back, revert the change and publish a verified Web beta.
+
 ## Unreleased — voice greetings at pickup
 
 Codex Voice waits through the pickup chime and gives early speech time

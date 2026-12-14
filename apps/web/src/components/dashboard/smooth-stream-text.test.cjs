@@ -65,6 +65,22 @@ test("atSafeRevealBoundary avoids pausing mid-delimiter or mid-link URL when buf
   const midUrl = linked.indexOf("github.com");
   const afterLink = linked.indexOf(") now") + 1;
   assert.equal(atSafeRevealBoundary(linked, midUrl), afterLink);
+  // Stepping onto `]` right before `(` skips straight across the buffered link.
+  assert.equal(atSafeRevealBoundary(linked, linked.indexOf("](") + 1), afterLink);
+
+  // Balanced nested parentheses inside a buffered URL step to the outer closing `)`.
+  const wiki = "See [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) next";
+  assert.equal(
+    atSafeRevealBoundary(wiki, wiki.indexOf("Foo_")),
+    wiki.indexOf(")) next") + 2,
+  );
+
+  // Long buffered URLs (> 140 chars) also step past `)` without stalling mid-URL.
+  const longUrl = `Read [Guide](https://example.org/${"segment/".repeat(25)}end) done`;
+  assert.equal(
+    atSafeRevealBoundary(longUrl, longUrl.indexOf("segment")),
+    longUrl.indexOf(") done") + 1,
+  );
 
   const taskLine = "- [x] Done step";
   assert.equal(atSafeRevealBoundary(taskLine, 3), 6);

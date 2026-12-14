@@ -14,6 +14,7 @@ import { useWorkingCursorForAgent } from "../dashboard/use-working-cursor";
 import { useCursorGlide } from "./cursor-motion";
 import {
   buildUnifiedPageCursorElement,
+  CURSOR_FLAG_CLASS,
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "./page-cursor-dom";
@@ -56,13 +57,11 @@ function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
 }
 
 const CURSOR_FLAG_BASE_CLASS = [
-  "ProseMirror-yjs-cursor-label",
+  CURSOR_FLAG_CLASS,
   "inline-flex",
   "h-[24px]",
   "min-w-0",
   "items-center",
-  "ml-1.5",
-  "max-w-[min(32rem,calc(100vw-3rem))]",
   "whitespace-nowrap",
   "select-none",
   "rounded-full",
@@ -72,8 +71,6 @@ const CURSOR_FLAG_BASE_CLASS = [
   "leading-none",
   "not-italic",
   "[box-shadow:0_1px_2.5px_oklch(0_0_0/0.14)]",
-  "transition-opacity",
-  "duration-200",
 ] as const;
 
 export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
@@ -146,7 +143,7 @@ export function buildPageCursorElement(
 }
 
 /**
- * Unified pure solid-color inline collaborative cursor matching `attention-en.mp4`:
+ * Unified floating collaborative cursor matching `attention-en.mp4`:
  * - Active (`live=true`): crisp 2.5px breathing vertical bar (`1 -> 0.35`, rock-solid while typing)
  *   + solid-color pill with crisp white text (`name · live stage/tool elapsed`).
  * - Parked (`parked=true`, `live=false`): calm static 2.5px vertical bar + exact same solid-color
@@ -178,7 +175,7 @@ export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
   const caretVisibilityRef = useAnimationVisibility(live && !typing);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
   const rootClassName = cn(
-    "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
+    "group/caret inline-flex w-[2.5px] items-center select-none",
     className,
   );
   const cursorState = live ? "active" : parked ? "idle" : "settling";
@@ -228,7 +225,7 @@ export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
           className="size-5! shrink-0 rounded-full bg-white ring-1 ring-white/85 [&_.identity-avatar-face]:!size-5"
         />
       )}
-      <span className="max-w-[10rem] shrink-0 truncate">{label}</span>
+      <span className="max-w-[min(10rem,calc(var(--cursor-flag-limit,100vw)*0.4))] shrink-0 truncate">{label}</span>
       {live && liveInstanceId ? (
         <LiveAgentCursorStatus
           instanceId={liveInstanceId}
@@ -277,7 +274,7 @@ export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
             className={cn(
               CURSOR_FLAG_BASE_CLASS,
               flagPaddingClass,
-              "cursor-pointer hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
             style={flagStyle}
           >

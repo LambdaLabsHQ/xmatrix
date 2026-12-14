@@ -13,12 +13,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, FileText, Hash, Lock } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
-import { pageReferenceSummaryQueryKey } from "./channel-open-bundle-cache";
+import { pageReferenceSnapshot } from "./page-reference-snapshot";
+import { usePageReferenceSummary } from "./use-page-reference-summary";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 import {
   messageReferenceSpans,
   pageBlocks,
-  type ChannelOpenBundlePageSummary,
   type ChannelReferenceSpan,
   type MessageReferenceSpan,
   type NornRequestView,
@@ -425,13 +425,10 @@ export const PageReferenceChip = memo(function PageReferenceChip({
   const [previewRequested, setPreviewRequested] = useState(false);
   const identity = { userId: user?.id ?? "anonymous" };
   const spaceId = scope?.spaceId ?? "";
-  const summary = spaceId && user?.id
-    ? queryClient.getQueryData<ChannelOpenBundlePageSummary>(
-        pageReferenceSummaryQueryKey(user.id, spaceId, span.pageId),
-      )
-    : undefined;
+  const bundled = usePageReferenceSummary(user?.id, spaceId, span.pageId);
   const documentQuery = currentPageDocumentQuery(identity, spaceId, span.pageId);
-  const hasCachedDocument = Boolean(spaceId && queryClient.getQueryData<PageDocument>(documentQuery.queryKey));
+  const cached = queryClient.getQueryData<PageDocument>(documentQuery.queryKey);
+  const hasCachedDocument = Boolean(pageReferenceSnapshot(cached, bundled).document);
   // Layout only requires title + section heading + revision. When a lightweight summary
   // was hydrated by the spatial region bundle, defer fetching full page prose until the
   // reader hovers/focuses the chip preview or opens the page.
@@ -439,26 +436,27 @@ export const PageReferenceChip = memo(function PageReferenceChip({
     scope?.spaceId
     && scope.token
     && user?.id
-    && (!summary || previewRequested || hasCachedDocument),
+    && (!bundled || previewRequested || hasCachedDocument),
   );
   const page = useQuery({
     ...documentQuery,
     enabled,
-    staleTime: 15_000,
+    staleTime: hasCachedDocument ? 15_000 : 0,
     refetchInterval: paneActive && enabled ? () => refetchUnlessHumanPush(30_000) : false,
     retry: false,
     queryFn: ({ signal }) =>
       pageApi.read(scope!.spaceId, span.pageId, scope!.token, undefined, signal).then((result) => result.page),
   });
-  const title = sanitizePageChipTitle(page.data?.title ?? summary?.title);
+  const { document: currentPage, summary } = pageReferenceSnapshot(page.data, bundled);
+  const title = sanitizePageChipTitle(currentPage?.title ?? summary?.title);
   const section = useMemo(() => {
     if (!span.blockId) return null;
-    if (page.data) {
-      const block = pageBlocks(page.data.body).find((candidate) => candidate.id === span.blockId);
+    if (currentPage) {
+      const block = pageBlocks(currentPage.body).find((candidate) => candidate.id === span.blockId);
       return {
         title: block?.title.trim() || summary?.sections?.[span.blockId] || "Section",
         body: block
-          ? page.data.body.slice(block.start, block.end).split("\n").slice(1).join(" ").replace(/\s+/gu, " ").trim()
+          ? currentPage.body.slice(block.start, block.end).split("\n").slice(1).join(" ").replace(/\s+/gu, " ").trim()
           : "",
       };
     }
@@ -466,19 +464,19 @@ export const PageReferenceChip = memo(function PageReferenceChip({
       title: summary?.sections?.[span.blockId] || "Section",
       body: "",
     };
-  }, [page.data, span.blockId, summary?.sections]);
-  const preview = section ? section.body : page.data ? pageStatusLine(page.data, "") : "";
+  }, [currentPage, span.blockId, summary?.sections]);
+  const preview = section ? section.body : currentPage ? pageStatusLine(currentPage, "") : "";
   const revisionLabel = span.revision != null
     ? `r${span.revision}`
-    : page.data
-      ? `r${page.data.headRevision}`
+    : currentPage
+      ? `r${currentPage.headRevision}`
       : summary
         ? `r${summary.headRevision}`
         : null;
   const heading = section ? `${title} › ${section.title}` : title;
   const trimmedCustomLabel = customLabel?.trim() || "";
   const label = trimmedCustomLabel || (revisionLabel ? `${heading} · ${revisionLabel}` : heading);
-  const labelLoading = !trimmedCustomLabel && !page.data && !summary && page.isLoading;
+  const labelLoading = !trimmedCustomLabel && !currentPage && !summary && page.isLoading;
 
   if (!scope) return <UnavailableReference kind="page" />;
 
@@ -490,7 +488,7 @@ export const PageReferenceChip = memo(function PageReferenceChip({
       badge={revisionLabel}
       preview={page.isError
         ? "This page could not be loaded."
-        : preview ? <InlineRowPreview text={preview} /> : (page.isLoading || (!page.data && Boolean(summary))
+        : preview ? <InlineRowPreview text={preview} /> : (page.isLoading || (!currentPage && Boolean(summary))
           ? <ContentSkeleton label="Loading page" lines={3} />
           : "Open this page")}
       ariaLabel={`Open page ${heading}`}
@@ -504,13 +502,13 @@ export const PageReferenceChip = memo(function PageReferenceChip({
         if (!previewRequested) setPreviewRequested(true);
         preloadPageChunks();
         documentSessionPool?.prewarmDocument(span.pageId, immediate ? { immediate: true } : undefined);
-        documentSessionPool?.pool.warmParsedDoc(page.data?.body);
+        documentSessionPool?.pool.warmParsedDoc(currentPage?.body);
       }}
       onOpen={() => {
         if (!previewRequested) setPreviewRequested(true);
         preloadPageChunks();
         documentSessionPool?.prewarmDocument(span.pageId, { immediate: true });
-        documentSessionPool?.pool.warmParsedDoc(page.data?.body);
+        documentSessionPool?.pool.warmParsedDoc(currentPage?.body);
         scope.onOpenPage(span.pageId, span.blockId);
       }}
     />

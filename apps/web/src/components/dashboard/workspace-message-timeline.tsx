@@ -3506,7 +3506,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                 options?.insideFold
                   ? (compactLayout ? "pl-3 pr-4" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
                   : (compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"),
-                "pb-1",
               )}
             >
               <BlockAttachedCursors
@@ -3600,7 +3599,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             className={cn(
               !foldCompact && DOCUMENT_COLUMN_CLASS_NAME,
               foldCompact ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
-              "pb-1",
             )}
           >
             <BlockAttachedCursors
@@ -3991,15 +3989,15 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-testid="channel-tail-attention-slot"
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-          compactLayout ? "px-4 py-1.5" : "px-[var(--mobile-content-inset,1.75rem)] py-1.5 md:px-[var(--app-doc-inset,1.25rem)]",
-          "flex flex-col gap-1.5",
+          compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+          activeLiveMemoryItems.length > 0 && "py-1.5",
         )}
       >
         {channel && activeLiveMemoryItems.length > 0 && (
           <FlowActiveMemoryCursorWindows items={activeLiveMemoryItems} channelId={channel.id} canWriteFlow={isJoined} className="mt-0" />
         )}
         {tailAgentCursors.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative h-0">
             {tailAgentCursors.map((placed) => (
               <PageCollaborativeCursor
                 key={`agent:${placed.instanceId}`}

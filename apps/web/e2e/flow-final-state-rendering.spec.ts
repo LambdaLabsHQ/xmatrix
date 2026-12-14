@@ -246,6 +246,12 @@ async function waitForStableFrames(page: Page, frameCount = 5) {
   }, frameCount);
 }
 
+async function stubMemoryIndex(page: Page) {
+  await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
+    pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
+  });
+}
+
 async function setupBundledChannel(
   page: Page,
   opts: {
@@ -253,6 +259,7 @@ async function setupBundledChannel(
     readonly totalCount: number;
     readonly hasMore: boolean;
     readonly includeMemoryDoc?: boolean;
+    readonly deferMemoryBody?: boolean;
     readonly agentMessageIds?: readonly string[];
     readonly deferOpenBundle?: boolean;
   },
@@ -274,10 +281,10 @@ async function setupBundledChannel(
       memoryCursorTrail: opts.includeMemoryDoc ? [sectionEdit(pageId, section, record.title)] : [],
       linkedPages: [],
       pageSummaries: {
-        ...(opts.includeMemoryDoc ? { [pageId]: { pageId, title: record.title, headRevision: 1, sections: { [section]: "Section" } } } : {}),
+        ...(opts.includeMemoryDoc ? { [pageId]: { pageId, title: record.title, headRevision: opts.deferMemoryBody ? 2 : 1, sections: { [section]: "Section" } } } : {}),
         [chipPageId]: { pageId: chipPageId, title: "Linked Spec", headRevision: 3 },
       },
-      ...(opts.includeMemoryDoc ? { pageDocuments: { [pageId]: record } } : {}),
+      ...(opts.includeMemoryDoc && !opts.deferMemoryBody ? { pageDocuments: { [pageId]: record } } : {}),
       agentLaunches: { sourceMessageIds: opts.items.map((m) => m.messageId), page: { launches: [], hasMore: false } },
       pageEdits: { spaceId: E2E_SPACE.id, messageIds: [...(opts.agentMessageIds ?? [])], edits: [] },
     },
@@ -303,9 +310,7 @@ async function openBundledMemoryFlow(
     includeMemoryDoc: true,
     agentMessageIds,
   });
-  await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-    pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-  });
+  await stubMemoryIndex(page);
   await fixtureJson(page, "save-memory", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`, {
     revision: 2,
     headRevision: 2,
@@ -331,43 +336,82 @@ for (const { device, context } of VIEWPORT_TARGETS) {
   test.describe(`final-state region rendering (${device})`, () => {
     test.use(context);
 
-    test("bundled /channels/open deferred at batch entry reveals Memory slice and chip summary on Frame 0 with <=1px drift and zero full-body fetch for plain chip", async ({ page }) => {
-      await observe(page);
-      await setupBundledChannel(page, {
-        items: messages,
-        totalCount: messages.length,
-        hasMore: false,
-        includeMemoryDoc: true,
-        agentMessageIds: ["writing"],
-        deferOpenBundle: true,
+    for (const stale of [false, true]) {
+      const scenario = stale ? "older cached bodies and newer summaries" : "no cached bodies";
+      test(`bundled /channels/open with ${scenario} reveals Memory and chip title together with <=1px drift`, async ({ page }) => {
+        await observe(page);
+        const socket = await setupBundledChannel(page, {
+          items: messages,
+          totalCount: messages.length,
+          hasMore: false,
+          includeMemoryDoc: true,
+          deferMemoryBody: stale,
+          agentMessageIds: ["writing"],
+          deferOpenBundle: true,
+        });
+        await stubMemoryIndex(page);
+        await fixtureRule(page, {
+          id: "chip-full-read",
+          pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
+          responder: { kind: "static", json: { page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 } } },
+        });
+
+        if (stale) {
+          await fixtureRule(page, {
+            id: "current-memory-body",
+            pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}`,
+            responder: { kind: "deferred", json: { page: { ...record, headRevision: 2 } } },
+          });
+        }
+        await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+        await expect.poll(async () => (await fixtureRequests(page, "open-bundle")).length).toBeGreaterThan(0);
+        if (stale) {
+          await expect.poll(() => socket.connections()).toBeGreaterThan(0);
+          socket.send({
+            type: "channel_open_bundle", channelId: "channel-other", spaceId: E2E_SPACE.id,
+            pageDocuments: {
+              [chipPageId]: { ...record, pageId: chipPageId, title: "Old Spec", headRevision: 2 },
+              [pageId]: { ...record, body: record.body.replace("First memory paragraph.", "Obsolete paragraph.") },
+            },
+          });
+        }
+        await waitForStableFrames(page);
+        // Before releasing the batched open response, zero partial prose frames may paint.
+        expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length)).toBe(0);
+        await releaseFixture(page, "open-bundle");
+        if (stale) {
+          await expect.poll(async () => (await fixtureRequests(page, "current-memory-body")).length).toBeGreaterThan(0);
+          await waitForStableFrames(page);
+          expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length)).toBe(0);
+          await releaseFixture(page, "current-memory-body");
+        }
+
+        await conversationOpened(page);
+        const block = page.locator('[id="message:sample"]');
+        await expect(block).toContainText("First memory paragraph.");
+        await expect(block).toContainText("Linked Spec");
+        if (stale) await expect(block).not.toContainText("Obsolete paragraph.");
+        await waitForStableFrames(page);
+
+        // Plain chip rendered from lightweight summary without fetching full page body.
+        expect((await fixtureRequests(page, "chip-full-read")).length).toBe(0);
+
+        await expectStableMemoryScreen(page);
+        if (stale) {
+          // A later prefetch has metadata alone. It must not pull the
+          // already-visible body off screen while its successor is absent.
+          socket.send({
+            type: "channel_open_bundle", channelId: "channel-other", spaceId: E2E_SPACE.id,
+            pageSummaries: {
+              [pageId]: { pageId, title: "Newer Memory", headRevision: 3 },
+              [chipPageId]: { pageId: chipPageId, title: "Later title", headRevision: 4 },
+            },
+          });
+          await waitForStableFrames(page, 12);
+          await expectStableMemoryScreen(page);
+        }
       });
-      await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-        pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-      });
-      await fixtureRule(page, {
-        id: "chip-full-read",
-        pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${chipPageId}**`,
-        responder: { kind: "static", json: { page: { ...record, pageId: chipPageId, title: "Linked Spec", headRevision: 3 } } },
-      });
-
-      await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-      await expect.poll(async () => (await fixtureRequests(page, "open-bundle")).length).toBeGreaterThan(0);
-      await waitForStableFrames(page);
-      // Before releasing the batched open response, zero partial prose frames may paint.
-      expect(await page.evaluate(() => (window as unknown as Recorder).flowSamples.length)).toBe(0);
-      await releaseFixture(page, "open-bundle");
-
-      await conversationOpened(page);
-      const block = page.locator('[id="message:sample"]');
-      await expect(block).toContainText("First memory paragraph.");
-      await expect(block).toContainText("Linked Spec");
-      await waitForStableFrames(page);
-
-      // Plain chip rendered from lightweight summary without fetching full page body.
-      expect((await fixtureRequests(page, "chip-full-read")).length).toBe(0);
-
-      await expectStableMemoryScreen(page);
-    });
+    }
 
     for (const pending of ["warm page", "edit trail", "chip title"] as const) {
       test(`opening with a late ${pending} keeps visible Memory and surrounding prose together`, async ({ page }) => {
@@ -380,9 +424,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
         await fixtureJson(page, "memory-history", "**/api/xmatrix/channels/channel-general/history**", {
           messages, hasMore: false, historyHeadSequence: messages.length,
         });
-        await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-          pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-        });
+        await stubMemoryIndex(page);
         for (const [id, pattern, json] of [
           ["edit trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**",
             { spaceId: E2E_SPACE.id, entries: [sectionEdit(pageId, section, record.title)] }],
@@ -495,9 +537,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
             messages,
             hasMore: false,
           });
-          await fixtureJson(page, "memory-index", `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages`, {
-            pages: [{ ...record, body: undefined, accessMode: "open", position: "V" }],
-          });
+          await stubMemoryIndex(page);
           await fixtureRule(page, {
             id: "memory",
             pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/pages/${pageId}**`,
