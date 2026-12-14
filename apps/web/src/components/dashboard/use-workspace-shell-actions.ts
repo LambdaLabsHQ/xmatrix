@@ -1690,6 +1690,19 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setBrowserHash("");
   }
 
+  function openMigratedSpacePages(space: SerializedSpace) {
+    const nextSpaces = replaceSpace(s.spaces, space);
+    setSpaces((current) => replaceSpace(current, space));
+    setPendingExplicitSpaceId(space.id);
+    setWorkingSpaceId(space.id);
+    setView("pages");
+    setSelectedChannelId(null);
+    const nextPath = `${spaceAppPath(space.id, nextSpaces)}/pages`;
+    pushBrowserPath(nextPath);
+    setBrowserPath(nextPath);
+    setBrowserHash("");
+  }
+
   const {
     openMobileChannelDetails,
     closeMobileChannelDetails,
@@ -4139,6 +4152,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     openAppsForSpace,
     backToMore,
     selectSpace,
+    openMigratedSpacePages,
     openMobileChannelDetails,
     closeMobileChannelDetails,
     backToChannelList,
