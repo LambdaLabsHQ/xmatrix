@@ -623,7 +623,7 @@ export interface PageEditGlimpse {
 
 /** Words of Latin script whole, and each CJK character alone, so a rewrite marks what a reader changed. */
 const EDIT_TOKEN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}_]+|\s+|[^\s]/gu;
-/** Past this many tokens a rewritten line is shown as taken out and added whole, not word by word. */
+/** Compare only the edges when the changed middle exceeds this many tokens. */
 const EDIT_TOKENS = 600;
 const BRIDGE_STOP_PUNCTUATION = /[。！？；.!?;:\n]/u;
 
@@ -756,12 +756,22 @@ function coalesceEditSegments(raw: readonly PageEditSegment[]): PageEditSegment[
   return out;
 }
 
+/** Keep long, unchanged edges out of the quadratic word comparison. */
+function editWindow(a: readonly string[], b: readonly string[]) {
+  const shorter = Math.min(a.length, b.length);
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < shorter && a[prefix] === b[prefix]) prefix++;
+  while (prefix + suffix < shorter && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  const old = a.slice(prefix, a.length - suffix);
+  const now = b.slice(prefix, b.length - suffix);
+  return { prefix, suffix, old, now, withinBudget: Math.max(old.length, now.length) <= EDIT_TOKENS };
+}
+
 function lineSegments(before: string, after: string): PageEditSegment[] {
   const a = before.match(EDIT_TOKEN) ?? [];
   const b = after.match(EDIT_TOKEN) ?? [];
-  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) {
-    return [{ text: before, change: "removed" }, { text: " " }, { text: after, change: "added" }];
-  }
+  const { prefix, suffix, old, now, withinBudget } = editWindow(a, b);
   const segments: PageEditSegment[] = [];
   const push = (text: string, change?: PageEditSegment["change"]) => {
     if (!text) return;
@@ -769,22 +779,25 @@ function lineSegments(before: string, after: string): PageEditSegment[] {
     if (last && last.change === change) last.text += text;
     else segments.push(change ? { text, change } : { text });
   };
-  for (const part of diffComm(a, b)) {
+  push(b.slice(0, prefix).join(""));
+  const parts = withinBudget ? diffComm(old, now) : [{ common: undefined, buffer1: old, buffer2: now }];
+  for (const part of parts) {
     if (part.common) push(part.common.join(""));
     else {
       push((part.buffer1 ?? []).join(""), "removed");
       push((part.buffer2 ?? []).join(""), "added");
     }
   }
+  push(b.slice(b.length - suffix).join(""));
   return coalesceEditSegments(segments);
 }
 
 /** Order-sensitive LCS overlap measured against the shorter line. */
 function lcsSimilarity(a: readonly string[], b: readonly string[]): number {
   if (!a.length || !b.length) return 0;
-  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) return 0;
-  const kept = diffComm([...a], [...b]).reduce((count, part) => count + (part.common?.length ?? 0), 0);
-  return kept / Math.min(a.length, b.length);
+  const { prefix, suffix, old, now, withinBudget } = editWindow(a, b);
+  const kept = withinBudget ? diffComm(old, now).reduce((count, part) => count + (part.common?.length ?? 0), 0) : 0;
+  return (prefix + suffix + kept) / Math.min(a.length, b.length);
 }
 
 /** Order-insensitive multiset token overlap measured against the shorter line. */

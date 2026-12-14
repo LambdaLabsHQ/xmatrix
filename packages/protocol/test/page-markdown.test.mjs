@@ -305,6 +305,20 @@ test("unchanged text and syntax-only changes show nothing", async () => {
   assert.deepEqual(pageEditGlimpses("keep\n\ngone line\n", "keep\n").map((glimpse) => glimpse.kind), ["removed"]);
 });
 
+test("a small edit in a long Memory line keeps the unchanged edges out of the word diff budget", async () => {
+  const { pageEditGlimpses } = await import("../dist/index.js");
+  const prefix = "保留原文。".repeat(720);
+  const suffix = "周末照常开放。".repeat(130);
+  const read = (text) => pageEditGlimpses(prefix + "北京" + suffix, prefix + text + suffix);
+  assert.deepEqual(read("上海").map(({ segments }) => segments), [[
+    { text: prefix }, { text: "北京", change: "removed" }, { text: "上海", change: "added" }, { text: suffix },
+  ]]);
+  assert.deepEqual(read("北京南").map(({ segments }) => segments), [[
+    { text: prefix + "北京" }, { text: "南", change: "added" }, { text: suffix },
+  ]]);
+  assert.deepEqual(pageEditGlimpses("你".repeat(4000), "他".repeat(4000)).map((line) => line.kind), ["removed", "added"]);
+});
+
 test("pageEditGlimpses pairs reordered paragraphs, coalesces tiny islands, and marks heavy rewrites with replacedText", async () => {
   const { pageEditGlimpses } = await import("../dist/index.js");
 
