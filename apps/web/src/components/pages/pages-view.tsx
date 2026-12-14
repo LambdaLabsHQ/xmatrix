@@ -1555,13 +1555,6 @@ function PagesView({
     visit.looked();
     setMode("history");
   };
-  const toggleRecentChangesNav = () => {
-    setRecentDiffOpen((cur) => {
-      if (cur.open) return { open: false, auto: false };
-      visit.looked();
-      return { open: true, auto: false };
-    });
-  };
   const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
 
@@ -1644,12 +1637,19 @@ function PagesView({
   const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const canDockPageDetails = !phone && mode === "page" && !docked && isDesktopDetailsViewport;
-  const showRecentDiff = mode === "page"
+  const compareRecentChanges = mode === "page"
     && Boolean(page)
     && recentDiffOpen.open
-    && recentDiffBaseline.baselineRevision !== null
+    && recentDiffBaseline.baselineRevision !== null;
+  // Hiding the automatic stepper for an empty diff must keep the comparison alive.
+  // Clearing its baseline resets the report to pending, which would reopen the stepper.
+  const activeRecentDiffBaseline = compareRecentChanges ? recentDiffBaseline.body : null;
+  const showRecentDiff = compareRecentChanges
     && (!recentDiffOpen.auto || recentDiffBaseline.isLoading || !recentDiffReport.ready || recentDiffReport.count > 0);
-  const activeRecentDiffBaseline = showRecentDiff ? recentDiffBaseline.body : null;
+  const toggleRecentChangesNav = () => {
+    if (!showRecentDiff) visit.looked();
+    setRecentDiffOpen({ open: !showRecentDiff, auto: false });
+  };
   const previewRecentDiffHandedOff = Boolean(
     activeRecentDiffBaseline !== null
     && previewRecentDiffRef.current.pageId === pageId
