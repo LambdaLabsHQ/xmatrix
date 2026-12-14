@@ -136,7 +136,9 @@ export function runtimeMessages(
           ...(typeof payload.parentMessageId === "string" ? { parentMessageId: payload.parentMessageId } : {}),
           ...(isRecord(input.residual) && typeof input.residual.afterMessageId === "string"
             ? { afterMessageId: input.residual.afterMessageId }
-            : {}),
+            : typeof input.afterMessageId === "string" && input.afterMessageId.trim().length > 0
+              ? { afterMessageId: input.afterMessageId.trim() }
+              : {}),
           body,
           from,
           sentAt,

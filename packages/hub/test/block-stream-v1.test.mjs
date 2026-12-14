@@ -7,6 +7,7 @@ import * as encoding from "lib0/encoding";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { buildBlockStreamCreateCommand } from "../src/channel-block-do-host.ts";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
 import { FakeSocket, agentInstanceAttachment, socketFrame } from "./support/runtime-transport.mjs";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
@@ -1170,4 +1171,34 @@ test("InstanceLiveOutbox evicts non-block-state telemetry instead of dropping ch
   assert.ok(retained, "channel_block_state must survive multi-AI burst by evicting non-block telemetry");
   assert.equal(retained.blockId, "b-important");
   assert.equal(retained.body, "Must not be dropped");
+});
+
+test("buildBlockStreamCreateCommand persists placement.afterMessageId in both command and residual so inline comment replies stay hosted after reload", () => {
+  const afterCmd = buildBlockStreamCreateCommand({
+    baseCommand: {
+      commandId: "cmd-1",
+      messageId: "reply-18",
+      channelId: "ch-1",
+      residual: { appMetadata: { source: "stream" } },
+    },
+    convergedBody: "非常对，我立刻改掉。",
+    placement: { afterMessageId: "comment-reply-16", replyToMessageId: "origin-1" },
+  });
+  assert.equal(afterCmd.body, "非常对，我立刻改掉。");
+  assert.equal(afterCmd.afterMessageId, "comment-reply-16");
+  assert.equal(afterCmd.underMessageId, undefined);
+  assert.deepEqual(afterCmd.residual, {
+    appMetadata: { source: "stream" },
+    replyToMessageId: "origin-1",
+    afterMessageId: "comment-reply-16",
+  });
+
+  const underCmd = buildBlockStreamCreateCommand({
+    baseCommand: { commandId: "cmd-2", messageId: "child-1", channelId: "ch-1" },
+    convergedBody: "Top-level child reply",
+    placement: { underMessageId: "parent-1" },
+  });
+  assert.equal(underCmd.underMessageId, "parent-1");
+  assert.equal(underCmd.afterMessageId, undefined);
+  assert.equal(underCmd.residual, undefined);
 });
