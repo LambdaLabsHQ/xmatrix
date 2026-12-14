@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — remove the blank space above short Flows
+
+Web now releases the space reserved for earlier messages as soon as history
+reaches the beginning. While a page is pending, a growing reply, a loaded
+image or a smaller viewport can use that space without adding empty scroll
+range. Longer histories still compensate for rows inserted above the reader.
+To roll back, revert the change and ship a verified Web beta.
+
 ## Unreleased — native Web deployment
 
 The workspace now loads as a Vite React application. The public site and guides are generated in six languages with Astro. A single Cloudflare Worker serves API requests, checks sharing access with the Hub and renders public previews and release notes. Existing links and desktop and mobile launch paths remain supported. Android packages offline assets from the same build.
