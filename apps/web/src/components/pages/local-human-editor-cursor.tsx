@@ -7,6 +7,7 @@ import type { EditorView } from "prosemirror-view";
 import { cn } from "@/lib/utils";
 import { useAnimationVisibility } from "@/components/ui/animation-visibility";
 import { collaborativeSelectionBackground } from "../dashboard/collaborative-selection";
+import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-ui";
 import { Face } from "../dashboard/face";
 import { findVerticalScrollContainer } from "./cursor-motion";
 import {
@@ -401,7 +402,12 @@ export function useLocalHumanCursorController(params: {
       if (!isVisible && !adapter.isFocused()) return;
       schedule(true);
     };
+    const onSurfaceSync = (event: Event) => {
+      if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
+      onSync();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
       if (
         event.repeat
         && (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown")
@@ -412,14 +418,17 @@ export function useLocalHumanCursorController(params: {
       }
       schedule(false);
     };
-    const onKeyUp = () => {
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
       repeatNavActive = false;
     };
-    const onCompositionStart = () => {
+    const onCompositionStart = (event: CompositionEvent) => {
+      if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
       composing = true;
       schedule(true);
     };
-    const onCompositionEnd = () => {
+    const onCompositionEnd = (event: CompositionEvent) => {
+      if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
       composing = false;
       schedule(true);
     };
@@ -443,8 +452,8 @@ export function useLocalHumanCursorController(params: {
     surfaceEl.addEventListener("blur", onBlur);
     surfaceEl.addEventListener("keydown", onKeyDown);
     surfaceEl.addEventListener("keyup", onKeyUp);
-    surfaceEl.addEventListener("input", onSync);
-    surfaceEl.addEventListener("mousedown", onSync);
+    surfaceEl.addEventListener("input", onSurfaceSync);
+    surfaceEl.addEventListener("mousedown", onSurfaceSync);
     surfaceEl.addEventListener("compositionstart", onCompositionStart);
     surfaceEl.addEventListener("compositionend", onCompositionEnd);
 
@@ -473,8 +482,8 @@ export function useLocalHumanCursorController(params: {
       surfaceEl.removeEventListener("blur", onBlur);
       surfaceEl.removeEventListener("keydown", onKeyDown);
       surfaceEl.removeEventListener("keyup", onKeyUp);
-      surfaceEl.removeEventListener("input", onSync);
-      surfaceEl.removeEventListener("mousedown", onSync);
+      surfaceEl.removeEventListener("input", onSurfaceSync);
+      surfaceEl.removeEventListener("mousedown", onSurfaceSync);
       surfaceEl.removeEventListener("compositionstart", onCompositionStart);
       surfaceEl.removeEventListener("compositionend", onCompositionEnd);
       scrollTarget.removeEventListener("scroll", onInstantSync);

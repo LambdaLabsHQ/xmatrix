@@ -12,6 +12,7 @@ import { goToNextCell } from "prosemirror-tables";
 import { DecorationSet, EditorView } from "prosemirror-view";
 import { redo as yRedo, undo as yUndo, yCursorPluginKey, ySyncPluginKey, yUndoPlugin, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { githubFileEmbeds } from "@/components/pages/page-github-file-embeds";
+import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-ui";
 import { attachTcbDomInputEnvelope, clearTokenAnchor, createTcbInputGuardPlugin, createTcbTokenPinPlugin, dispatchPinnedCompletionFromLiveAnchor, flatTextOffsetOfProseMirrorPos, pinTokenAnchor, proseMirrorPosOfFlatTextOffset, sealKernelTransaction, sealKeymapCommands } from "./tcb-editor-input-bridge";
 import { buildProgramsMap, programChips, programsKey } from "@/components/pages/page-program-chips";
 import { activeTextblockSnapshot, createMarkdownBlockComposerField, createTextblockCompletionField, planTextblockCompletionEdit } from "@/components/document/document-textblock-completion";
@@ -1319,10 +1320,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       ...imeGuard.domEvents,
       touchstart: (touchView, event) => {
         if (!isPersistentEdit()) return false;
-        const target = event.target instanceof Element ? event.target : null;
-        if (target?.closest("[data-memory-embed='true']") && !touchView.dom.closest("[data-memory-embed='true']")) {
-          return false;
-        }
+        if (!isTargetOwnedByEditorDom(touchView.dom, event.target)) return false;
         const touch = (event as TouchEvent).touches?.[0];
         armPointerDownEditIntent({
           targetKey: propsRef.current.draftId,
@@ -1333,13 +1331,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return false;
       },
       pointerdown: (ptrView, event) => {
+        if (!isTargetOwnedByEditorDom(ptrView.dom, event.target)) return false;
         propsRef.current.onUserInputEngaged?.();
         const pe = event as PointerEvent;
         if (!isPersistentEdit() || pe.button !== 0) return false;
         const target = event.target instanceof Element ? event.target : null;
-        if (target?.closest("[data-memory-embed='true']") && !ptrView.dom.closest("[data-memory-embed='true']")) {
-          return false;
-        }
         session.pointerDownActive = true;
         const clickedCell = !ptrView.hasFocus() ? target?.closest<HTMLElement>("td, th") ?? null : null;
         session.pendingUnfocusedCellClick = clickedCell && ptrView.dom.contains(clickedCell)
@@ -1357,10 +1353,10 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return false;
       },
       click: (clickedView, event) => {
-        const target = event.target instanceof Element ? event.target : null;
-        if (target?.closest("[data-flow-embed-slot-key], [data-inline-comment-slot], [data-live-block-collab-cursor]")) {
+        if (!isTargetOwnedByEditorDom(clickedView.dom, event.target)) {
           return false;
         }
+        const target = event.target instanceof Element ? event.target : null;
         if (isPersistentEdit() && isCrossDocumentPointerIntent(propsRef.current.draftId, clickedView.dom.ownerDocument)) {
           event.preventDefault();
           event.stopPropagation();
@@ -1415,7 +1411,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         }
         return false;
       },
-      mouseup: (mouseView) => {
+      mouseup: (mouseView, event) => {
+        if (!isTargetOwnedByEditorDom(mouseView.dom, event.target)) return false;
         const wasPointerDown = session.pointerDownActive;
         const cellClick = session.pendingUnfocusedCellClick;
         session.pointerDownActive = false;
@@ -1453,7 +1450,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         }
         return false;
       },
-      pointerup: (pointerView) => {
+      pointerup: (pointerView, event) => {
+        if (!isTargetOwnedByEditorDom(pointerView.dom, event.target)) return false;
         syncSelectionBarRef.current(pointerView);
         if (!pointerView.hasFocus()) {
           window.requestAnimationFrame(() => {
@@ -1462,7 +1460,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         }
         return false;
       },
-      keyup: (keyView) => {
+      keyup: (keyView, event) => {
+        if (!isTargetOwnedByEditorDom(keyView.dom, event.target)) return false;
         syncSelectionBarRef.current(keyView);
         return false;
       },

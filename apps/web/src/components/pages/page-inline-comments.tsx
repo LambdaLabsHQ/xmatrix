@@ -9,6 +9,7 @@ import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { PageComment } from "@/lib/pages/page-client";
+import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "@/components/dashboard/collaborative-selection";
 import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
@@ -19,6 +20,7 @@ import {
 import {
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
+  preserveFocusedCommentLinePositions,
   resolveProseMirrorInlineCommentPlacement,
   type ProseMirrorCommentMeasurementTarget,
 } from "@/components/dashboard/prosemirror-inline-comment-layout";
@@ -413,8 +415,14 @@ export function usePageInlineComments(input: {
     const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
     if (!measured) return;
 
-    if (!mapsEqualNumbers(visualLinePosRef.current, measured.linePos)) {
-      visualLinePosRef.current = measured.linePos;
+    const nextLinePos = preserveFocusedCommentLinePositions(
+      activeView,
+      targets,
+      visualLinePosRef.current,
+      measured.linePos,
+    );
+    if (!mapsEqualNumbers(visualLinePosRef.current, nextLinePos)) {
+      visualLinePosRef.current = nextLinePos;
       triggerRefresh(activeView);
     }
     setAlignments((prev) => (mapsEqualAlignments(prev, measured.alignments) ? prev : measured.alignments));
@@ -426,7 +434,7 @@ export function usePageInlineComments(input: {
     const nextMounts = entries.map((entry) => {
       const element = prevElements.get(entry.key) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
-      element.contentEditable = "false";
+      markForeignEditorUiRoot(element);
       element.className = `${INLINE_COMMENT_SLOT_CLASS_NAME} select-text`;
       return { entry, element };
     });
