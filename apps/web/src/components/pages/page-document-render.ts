@@ -8,7 +8,7 @@ import {
   decorateDocumentTaskLists,
 } from "@/components/document/static-document-decorators";
 import { renderDrawnMermaidBlocks } from "@/components/document/mermaid-renderer";
-import { pageMediaElement, type PageMediaUrl } from "./page-media";
+import { pageMediaElement, resolvePageFileDownloadHref, type PageMediaUrl } from "./page-media";
 import { drawPageReferences, type PageReferenceTargets } from "./page-reference-chips";
 import { markShortCells } from "./page-table-cells";
 import { highlightDrawnCode } from "./page-code-highlight";
@@ -72,6 +72,16 @@ function draw(
   for (const image of target.querySelectorAll("img")) {
     const media = pageMediaElement(image.getAttribute("src") ?? "", image.alt, mediaUrl ? { url: mediaUrl } : undefined);
     if (media) image.replaceWith(media);
+  }
+  // Downloadable page file attachments (`xmatrix:page-file/<sha256>.<ext>`) resolve to the authenticated file route.
+  if (mediaUrl) {
+    for (const anchor of target.querySelectorAll("a[href]")) {
+      const resolved = resolvePageFileDownloadHref(anchor.getAttribute("href") ?? "", mediaUrl, anchor.textContent);
+      if (!resolved) continue;
+      anchor.setAttribute("href", resolved.href);
+      anchor.setAttribute("download", resolved.filename);
+      anchor.setAttribute("rel", "noreferrer");
+    }
   }
   if (!options?.compactTasks) {
     decorateDocumentTaskLists(target);

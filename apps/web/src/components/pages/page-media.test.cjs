@@ -185,3 +185,27 @@ test("pasting or dropping media while inside the opening h1 title redirects to a
   assert.deepEqual(images(dropState.doc.child(1)), [{ src: OTHER, alt: "drop.png" }]);
   assert.equal(dropState.doc.child(2).textContent, "Body");
 });
+
+test("resolvePageFileDownloadHref rewrites xmatrix:page-file links to authenticated download URLs", () => {
+  const { resolvePageFileDownloadHref } = require("./page-media.ts");
+  const hash = "c".repeat(64);
+  const mediaUrl = (file) => `/api/xmatrix/spaces/sp-1/pages/pg-1/media/${encodeURIComponent(file)}`;
+
+  assert.deepEqual(
+    resolvePageFileDownloadHref(`xmatrix:page-file/${hash}.pdf`, mediaUrl, "spec"),
+    {
+      href: `/api/xmatrix/spaces/sp-1/pages/pg-1/files/${hash}.pdf?name=spec.pdf`,
+      filename: "spec.pdf",
+    },
+  );
+  assert.deepEqual(
+    resolvePageFileDownloadHref(`xmatrix:page-file/${hash}.pdf`, mediaUrl, "spec.pdf"),
+    {
+      href: `/api/xmatrix/spaces/sp-1/pages/pg-1/files/${hash}.pdf?name=spec.pdf`,
+      filename: "spec.pdf",
+    },
+  );
+  assert.equal(resolvePageFileDownloadHref("https://example.com/spec.pdf", mediaUrl, "spec"), null);
+  assert.equal(resolvePageFileDownloadHref(`xmatrix:page-media/${hash}.png`, mediaUrl, "shot"), null);
+  assert.equal(resolvePageFileDownloadHref(`xmatrix:page-file/${hash}.pdf`, undefined, "spec"), null);
+});

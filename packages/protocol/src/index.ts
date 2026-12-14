@@ -13,6 +13,8 @@ export * from "./text-task.js";
 export * from "./codex-voice.js";
 export * from "./standby-collaborator.js";
 export * from "./page-co-writing.js";
+export * from "./notion-migration.js";
+export * from "./notion-api-markdown.js";
 export * from "./public-share-url.js";
 export * from "./discussion-head.js";
 export * from "./message-preview.js";
@@ -227,6 +229,7 @@ export {
   type PageConvergingMergeResult,
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
+  PAGE_FILE_SCHEME, PAGE_FILE_TYPES, pageFileEntry, pageFileReference, pageFileReferences, parsePageFile,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
   pageOutline, pageReferencesIn, pageShortIdReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
   resolvePageBlockIdForHash,
@@ -235,7 +238,7 @@ export {
 } from "./page-markdown.js";
 export * from "./media-types.js";
 export type {
-  GitHubFileReference, PageBlock, PageEditGlimpse, PageOutlineEntry, PageEditSegment, PageLineDiff, PageMedia, PageMergeResult, PageReferenceSpan,
+  GitHubFileReference, PageBlock, PageEditGlimpse, PageOutlineEntry, PageEditSegment, PageFileAttachment, PageLineDiff, PageMedia, PageMergeResult, PageReferenceSpan,
 } from "./page-markdown.js";
 export * from "./page-schedules.js";
 export * from "./message-references.js";

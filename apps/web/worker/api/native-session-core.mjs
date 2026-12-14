@@ -138,8 +138,48 @@ export function isTransientHubStatus(status) {
   return status === 408 || status === 429 || status >= 500;
 }
 
+function isAllowedHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedRelayUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return (
+      parsed.protocol === "wss:" ||
+      parsed.protocol === "ws:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "http:"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function isCompleteAuthResponse(payload) {
-  return Boolean(payload?.token && payload.refreshToken && payload.user && payload.hubUrl && payload.relayUrl);
+  return Boolean(
+    payload &&
+      typeof payload === "object" &&
+      !Array.isArray(payload) &&
+      typeof payload.token === "string" &&
+      payload.token.trim() &&
+      typeof payload.refreshToken === "string" &&
+      payload.refreshToken.trim() &&
+      payload.user &&
+      typeof payload.user === "object" &&
+      !Array.isArray(payload.user) &&
+      typeof payload.user.id === "string" &&
+      payload.user.id.trim() &&
+      isAllowedHttpUrl(payload.hubUrl) &&
+      isAllowedRelayUrl(payload.relayUrl),
+  );
 }
 
 export function normalizeAuthProvider(value) {

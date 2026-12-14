@@ -149,10 +149,30 @@ export async function handleNativeSessionRoute(request, url, env, options = {}) 
     }
   }
 
+  if (method === "POST" || method === "DELETE") {
+    // Session cookies are mutated only by same-origin pages; cross-site requests cannot plant or revoke them.
+    if (request.headers.get("origin") !== url.origin) {
+      return Response.json(
+        { error: "Cross-site request refused" },
+        { status: 403, headers: { "cache-control": "private, no-store" } },
+      );
+    }
+  }
+
   if (method === "POST") {
+    const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+    if (contentType !== "application/json") {
+      return Response.json(
+        { error: "Content-Type must be application/json" },
+        { status: 415, headers: { "cache-control": "private, no-store" } },
+      );
+    }
     const payload = await request.json().catch(() => ({}));
     if (!isCompleteAuthResponse(payload)) {
-      return Response.json({ error: "Native session payload is incomplete" }, { status: 400 });
+      return Response.json(
+        { error: "Native session payload is incomplete" },
+        { status: 400, headers: { "cache-control": "private, no-store" } },
+      );
     }
     const headers = new Headers({
       "content-type": "application/json",

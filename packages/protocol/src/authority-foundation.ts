@@ -381,6 +381,13 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     slack_oauth_start: `${api}/migrations/slack/oauth/start` as const,
     slack_oauth_approve: `${api}/migrations/slack/oauth/approve` as const,
     slack_oauth_token: `${api}/migrations/slack/oauth/token` as const,
+    migrations_notion_prepare: `${api}/migrations/notion/prepare` as const,
+    migrations_notion_discover: `${api}/migrations/notion/discover` as const,
+    migrations_notion_import_batch: `${api}/migrations/notion/import-batch` as const,
+    migrations_notion_sync_pages: `${api}/migrations/notion/sync-pages` as const,
+    migrations_notion_media: `${api}/migrations/notion/media` as const,
+    page_file: (spaceId: string, pageId: string, file: string) =>
+    `${api}/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/files/${encodeURIComponent(file)}`,
     observable_events: `${api}/observable/events` as const,
     trace_instance_events: (instanceId: string) =>
     `${api}/trace/instances/${encodeURIComponent(instanceId)}/events`,

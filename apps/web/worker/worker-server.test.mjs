@@ -369,7 +369,7 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
   assert.equal(goodAvatar?.status, 200);
   assert.equal(goodAvatar.headers.get("content-type"), "image/png");
 
-  // 6. /api/xmatrix/native-session POST -> sets cookies; GET -> reads cached profile; DELETE -> revokes & clears
+  // 6. /api/xmatrix/native-session rejects cross-site/non-JSON writes; same-origin POST -> sets cookies; GET -> reads cached profile; DELETE -> revokes & clears
   const futureExp = Math.floor(Date.now() / 1000) + 3600;
   const jwt = makeJwt({ sub: "user-1", exp: futureExp });
   const authPayload = {
@@ -380,10 +380,50 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
     hubUrl: "https://hub.example",
     relayUrl: "wss://hub.example/ws",
   };
+  for (const [label, headers] of [
+    ["foreign origin", { origin: "https://evil.example", "content-type": "application/json" }],
+    ["missing origin", { "content-type": "application/json" }],
+  ]) {
+    const refused = await handleWorkerApiRequest(
+      new Request("https://xmatrix.page/api/xmatrix/native-session", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(authPayload),
+      }),
+      new URL("https://xmatrix.page/api/xmatrix/native-session"),
+      env,
+    );
+    assert.equal(refused?.status, 403, `POST native-session must reject ${label}`);
+    assert.deepEqual(refused?.headers.getSetCookie(), [], `POST native-session must not set cookies on ${label}`);
+  }
+  const wrongMediaType = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "POST",
+      headers: { origin: "https://xmatrix.page", "content-type": "text/plain" },
+      body: JSON.stringify(authPayload),
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+  );
+  assert.equal(wrongMediaType?.status, 415);
+  assert.deepEqual(wrongMediaType?.headers.getSetCookie(), []);
+
+  const badUrlSession = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "POST",
+      headers: { origin: "https://xmatrix.page", "content-type": "application/json" },
+      body: JSON.stringify({ ...authPayload, hubUrl: "javascript:alert(1)" }),
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+  );
+  assert.equal(badUrlSession?.status, 400);
+  assert.deepEqual(badUrlSession?.headers.getSetCookie(), []);
+
   const postSession = await handleWorkerApiRequest(
     new Request("https://xmatrix.page/api/xmatrix/native-session", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "https://xmatrix.page", "content-type": "application/json" },
       body: JSON.stringify(authPayload),
     }),
     new URL("https://xmatrix.page/api/xmatrix/native-session"),
@@ -392,6 +432,45 @@ test("native API router handles misc, compatibility, defects, avatar, uploads, n
   assert.equal(postSession?.status, 200);
   assert.equal((await postSession.json()).session.token, jwt);
   assert.ok(postSession.headers.getSetCookie().some((c) => c.startsWith(`${NATIVE_REFRESH_COOKIE}=`)));
+
+  const refusedDelete = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "DELETE",
+      headers: {
+        origin: "https://evil.example",
+        cookie: `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+      },
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+    {},
+    { fetch: async () => assert.fail("cross-site DELETE must not reach Hub") },
+  );
+  assert.equal(refusedDelete?.status, 403);
+  assert.deepEqual(refusedDelete?.headers.getSetCookie(), []);
+
+  let revokedToken = null;
+  const okDelete = await handleWorkerApiRequest(
+    new Request("https://xmatrix.page/api/xmatrix/native-session", {
+      method: "DELETE",
+      headers: {
+        origin: "https://xmatrix.page",
+        cookie: `${NATIVE_REFRESH_COOKIE}=refresh-1`,
+      },
+    }),
+    new URL("https://xmatrix.page/api/xmatrix/native-session"),
+    env,
+    {},
+    {
+      fetch: async (_target, init) => {
+        revokedToken = JSON.parse(init.body).refreshToken;
+        return Response.json({ ok: true });
+      },
+    },
+  );
+  assert.equal(okDelete?.status, 200);
+  assert.equal(revokedToken, "refresh-1");
+  assert.ok(okDelete.headers.getSetCookie().some((c) => c.startsWith(`${NATIVE_REFRESH_COOKIE}=;`) && /max-age=0/iu.test(c)));
 
   const profileVal = encodeNativeSessionProfile({
     user: authPayload.user,
@@ -646,4 +725,94 @@ test("createNativeWebWorker passes original URL and live WorkerRequestContext to
   const sitemap = await worker.fetch(new Request("https://xmatrix.page/sitemap.xml"), env, ctx);
   assert.equal(sitemap.status, 200);
   assert.equal(seenInFallback.length, countBefore);
+});
+
+test("Web worker proxy preserves binary Notion attachment bytes end-to-end across upload and download", async () => {
+  // Real 68-byte 1x1 transparent PNG starting with 0x89 0x50 0x4E 0x47 (non-UTF8 bytes).
+  const pngBytes = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00,
+    0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+  ]);
+  assert.equal(pngBytes.byteLength, 68);
+
+  let uploadedByHub = null;
+  let uploadedContentType = null;
+  const env = {
+    XMATRIX_HUB_ORIGIN: "https://hub.example",
+    XMATRIX_HUB: {
+      fetch: async (input, init) => {
+        const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const u = new URL(reqUrl);
+        const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+        const reqHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        if (method === "POST" && u.pathname === "/api/migrations/notion/media") {
+          uploadedContentType = reqHeaders.get("content-type");
+          if (init?.body instanceof ArrayBuffer) {
+            uploadedByHub = new Uint8Array(init.body);
+          } else if (ArrayBuffer.isView(init?.body)) {
+            uploadedByHub = new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+          } else if (input instanceof Request) {
+            uploadedByHub = new Uint8Array(await input.arrayBuffer());
+          } else {
+            uploadedByHub = new TextEncoder().encode(String(init?.body ?? ""));
+          }
+          return Response.json({ url: "xmatrix:page-media/abcd.png", inlineImage: true });
+        }
+        if (method === "GET" && u.pathname === "/api/spaces/sp-1/pages/pg-1/files/abcd.png") {
+          return new Response(uploadedByHub, {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "content-disposition": 'attachment; filename="shot.png"',
+            },
+          });
+        }
+        return Response.json({ error: "unexpected route" }, { status: 404 });
+      },
+    },
+  };
+
+  const uploadReq = new Request(
+    "https://xmatrix.page/api/xmatrix/migrations/notion/media?spaceId=sp-1&sourceKey=k1&filename=shot.png",
+    {
+      method: "POST",
+      headers: {
+        authorization: "Bearer tok-test",
+        "content-type": "image/png",
+        cookie: `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(VALID_COMPAT_COOKIE)}`,
+      },
+      body: pngBytes,
+    },
+  );
+  const uploadRes = await runWithWorkerRequestContext(
+    { request: uploadReq, env, ctx: { waitUntil() {} } },
+    () => handleWorkerApiRequest(uploadReq, new URL(uploadReq.url), env),
+  );
+  assert.equal(uploadRes?.status, 200);
+  assert.equal(uploadedContentType, "image/png");
+  assert.ok(uploadedByHub, "Hub should receive raw PNG bytes");
+  assert.equal(uploadedByHub.byteLength, 68);
+  assert.deepEqual(uploadedByHub, pngBytes);
+
+  const downloadReq = new Request(
+    "https://xmatrix.page/api/xmatrix/spaces/sp-1/pages/pg-1/files/abcd.png",
+    {
+      method: "GET",
+      headers: {
+        authorization: "Bearer tok-test",
+        cookie: `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(VALID_COMPAT_COOKIE)}`,
+      },
+    },
+  );
+  const downloadRes = await runWithWorkerRequestContext(
+    { request: downloadReq, env, ctx: { waitUntil() {} } },
+    () => handleWorkerApiRequest(downloadReq, new URL(downloadReq.url), env),
+  );
+  assert.equal(downloadRes?.status, 200);
+  const downloadedBytes = new Uint8Array(await downloadRes.arrayBuffer());
+  assert.equal(downloadedBytes.byteLength, 68);
+  assert.deepEqual(downloadedBytes, pngBytes);
 });

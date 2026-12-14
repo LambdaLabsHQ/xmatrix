@@ -109,6 +109,8 @@ test("no Hub route hand-writes a retryable 503 or its Retry-After", () => {
     "postgres-message-authority.ts",
     // Reads GitHub's Retry-After to recognise a rate-limited 403; writes none.
     "app-connectors.ts",
+    // Reads upstream provider Retry-After (e.g. Notion 429) for bounded retry; writes none.
+    "connectors/http.ts",
   ]);
   const offenders = [];
   const dir = new URL("../src/", import.meta.url);
