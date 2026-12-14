@@ -24,7 +24,7 @@ import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import { loadPageLiveAgents } from "./channel-agent-presence.js";
 import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-channel-access.js";
-import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory } from "./placement.js";
+import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory, type SpacePlacement } from "./placement.js";
 import {
   PostgresPublicShareRouteDirectory,
   buildPublicPageEtag,
@@ -535,14 +535,19 @@ async function activeSpaceContext(database: AuthorityDatabase,
   ErrorType: new (code: string, status: number) => Error) {
   const { requestId, operation, spaceId } = input;
   const placement = await new PostgresSpacePlacementDirectory(database).find({ requestId, operation }, spaceId);
+  return { requestId, operation, placement: activeSpaceFence(placement, ErrorType) };
+}
+
+/** A directory lookup may already include placement. The shard still checks this fence. */
+export function activeSpaceFence(placement: SpacePlacement | null,
+  ErrorType: new (code: string, status: number) => Error) {
   if (!placement) throw new ErrorType("space_not_found", 404);
   if (placement.state !== "active" || placement.targetShardId !== null) {
     // A Space that is moving shards is back in moments: say so, whichever
     // domain asked, so every client retries it like the other controls do.
     throw new ControlError("space_placement_unavailable", 503, "Space placement is unavailable", true);
   }
-  return { requestId, operation,
-    placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } };
+  return { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
 }
 
 /** Runs a transaction on the Space's shard, which must not be moving. */

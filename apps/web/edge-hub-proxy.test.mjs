@@ -95,6 +95,13 @@ test("edge-hub-proxy forwarded request headers stay in parity with @xmatrix/prot
   }
 });
 
+test("only secret card status may use the edge read path", () => {
+  assert.equal(isEdgeHubRouteAllowed("POST", "/api/secret-requests/status"), true);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/secret-requests/status"), false);
+  assert.equal(isEdgeHubRouteAllowed("POST", "/api/secret-requests"), false);
+  assert.equal(isEdgeHubRouteAllowed("POST", "/api/secret-requests/fulfill"), false);
+});
+
 test("tryProxyEdgeHubRequest forwards CHANNEL_CREATE_KEY_HEADER on POST /_hub/api/channels", async () => {
   const env = { XMATRIX_HUB_ORIGIN: "https://xmatrix-hub.xmatrix.sh" };
   const forwarded = [];
