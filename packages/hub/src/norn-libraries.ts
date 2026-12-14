@@ -119,6 +119,7 @@ const EVENT_MANIFESTS: readonly ConnectorManifest[] = [
     ],
   },
   summaryManifest("sentry", ["issue.created", "issue.resolved"]),
+  summaryManifest("gcp", ["fired", "resolved"]),
   summaryManifest("stripe", ["invoice.payment_failed", "charge.succeeded"]),
   summaryManifest("vercel", ["deployment.error", "deployment.succeeded"]),
   summaryManifest("linear", ["issue.created", "issue.updated"]),
