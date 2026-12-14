@@ -12,3 +12,24 @@ export function isImeKeyDown(input: {
   // candidate while still reporting the IME's own key code, so both are checked.
   return Boolean(input.isComposing) || input.keyCode === 229;
 }
+
+/**
+ * Whether a keydown should submit a card or inline answer input:
+ * Enter (or Cmd/Ctrl+Enter) without Shift/Alt, outside active IME composition.
+ * Shift+Enter remains available for inserting newlines in multiline textareas.
+ */
+export function isEnterSubmitKeyDown(input: {
+  key: string;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  if (input.key !== "Enter") return false;
+  if (input.shiftKey || input.altKey) return false;
+  if (isImeKeyDown(input) || (input.nativeEvent ? isImeKeyDown(input.nativeEvent) : false)) {
+    return false;
+  }
+  return true;
+}

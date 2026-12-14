@@ -11,7 +11,7 @@ const {
   scheduleTextareaSelection,
   stripEmptyPasteSentinel,
 } = require("./composer-caret.ts");
-const { isImeKeyDown } = require("../../lib/ime-keydown.ts");
+const { isEnterSubmitKeyDown, isImeKeyDown } = require("../../lib/ime-keydown.ts");
 
 test("composer paste handling strips sentinel characters before inserting text", () => {
   assert.equal(stripEmptyPasteSentinel(`${EMPTY_COMPOSER_PASTE_SENTINEL}hello`), "hello");
@@ -96,6 +96,19 @@ test("IME keydown detection covers browsers that only report the IME key code", 
   assert.equal(isImeKeyDown({ keyCode: 229 }), true);
   assert.equal(isImeKeyDown({ isComposing: false, keyCode: 13 }), false);
   assert.equal(isImeKeyDown({}), false);
+});
+
+test("card answer Enter submission triggers on plain or modifier Enter, preserves Shift+Enter newlines, and ignores IME Enter", () => {
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", shiftKey: false, altKey: false }), true);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", nativeEvent: { isComposing: false, keyCode: 13 } }), true);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", shiftKey: true }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", altKey: true }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", isComposing: true }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", keyCode: 229 }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", nativeEvent: { isComposing: true } }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Enter", nativeEvent: { keyCode: 229 } }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Process", keyCode: 229 }), false);
+  assert.equal(isEnterSubmitKeyDown({ key: "Escape" }), false);
 });
 
 test("the completion list never takes a keystroke away from an input method", () => {
