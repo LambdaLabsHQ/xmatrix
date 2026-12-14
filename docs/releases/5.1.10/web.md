@@ -1,0 +1,2 @@
+- On phones, the conversation title, summary and messages now share one background. Long summaries still show up to two lines. Tap the summary to read the rest.
+- If you leave a new page while it is still being created, the browser now clears its pending timer when the editing session closes.
