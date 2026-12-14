@@ -39,10 +39,11 @@ export const CHANNEL_ROW_INTENT_DWELL_MS = 35;
 export const HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS = 900;
 export const PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS = 800;
 
-// Authority's product history contract caps a page at 50. Fetch enough newest
-// messages on the first read so agent-heavy Flows (where consecutive tool calls
-// and PR events fold into compact cards) fill a full viewport in one round trip
-// instead of opening half-blank.
+// Authority's product history contract caps a page at 50 while fold-aware
+// backward `order=position` reads scan up to 100 raw rows in a single pass.
+// Fetch enough newest messages on the first read so agent-heavy Flows (where
+// consecutive tool calls and PR events fold into compact cards) fill a full
+// viewport in one round trip instead of opening half-blank.
 export const INITIAL_HISTORY_LIMIT = 40;
 
 export const OLDER_HISTORY_LIMIT = 50;

@@ -89,6 +89,7 @@ import {
   filterHistoryForChannel,
   historyPageProvesSequenceHead,
   mergeChannelHistory,
+  resolveAppliedChannelHasOlder,
   resolveEffectivePresentedHead,
   type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
@@ -1039,13 +1040,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     // An arriving message writes its Channel's line itself, once.
     summarize = true,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => {
+    const writeOptions = olderPositionCursor || contentRevision !== undefined
+      ? {
+          ...(olderPositionCursor ? { olderPositionCursor } : {}),
+          ...(contentRevision !== undefined ? { contentRevision } : {}),
+        }
+      : undefined;
     const { messages: channelMessages } = historyBook.set(
       channelId,
       messages,
       nextHasOlderMessages,
       undefined,
-      olderPositionCursor ? { olderPositionCursor } : undefined,
+      writeOptions,
     );
     if (summarize) syncChannelSummaryFromHistory(channelId, channelMessages);
     scheduleProductTailCachePersist(channelId);
@@ -1063,13 +1071,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages: boolean,
     summarize = true,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => {
     // A later empty refresh must not replace a focus page that already
     // landed: it would paint "No messages yet." after user_focus_channel answered.
     const held = historyBook.messages(channelId);
     if (held.length > 0 && !filterHistoryForChannel(channelId, messages).length &&
         selectedChannelIdRef.current === channelId && historyChannelIdRef.current === channelId) return held;
-    rememberChannelHistory(channelId, messages, nextHasOlderMessages, summarize, olderPositionCursor);
+    rememberChannelHistory(channelId, messages, nextHasOlderMessages, summarize, olderPositionCursor, contentRevision);
     return historyBook.messages(channelId);
   }, [historyBook, rememberChannelHistory]);
 
@@ -1079,6 +1088,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages?: boolean,
     summarize = true,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => {
     const held = historyBook.get(channelId);
     const merged = mergeChannelHistory(channelId, held?.messages ?? [], incoming);
@@ -1093,6 +1103,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       resolvedHasOlder,
       summarize,
       olderPositionCursor,
+      contentRevision,
     );
   }, [commitChannelHistory, historyBook]);
 
@@ -1112,11 +1123,23 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         current.filter((item) => !incomingIds.has(item.clientMessageId))
       );
     }
-    const heldCursor = historyBook.get(channelId)?.olderPositionCursor;
+    const held = historyBook.get(channelId);
+    const heldCursor = held?.olderPositionCursor;
     if (heldCursor && incoming.some((message) => isMessageBeforePositionCursor(message, heldCursor))) {
       olderHistoryPrefetcher.invalidateChannel(channelId);
     }
-    mergeAndRememberChannelHistory(channelId, incoming, nextHasOlderMessages || undefined, true);
+    const resolvedRemoteHasOlder = nextHasOlderMessages
+      ? resolveAppliedChannelHasOlder({
+          heldMessages: held?.messages ?? [],
+          heldHasOlder: held?.hasOlderMessages,
+          heldOlderCursor: heldCursor,
+          heldContentRevision: held?.contentRevision,
+          incomingMessages: incoming,
+          incomingHasOlder: true,
+          incomingContentRevision: latestChannelContentRevision(channelId),
+        })
+      : undefined;
+    mergeAndRememberChannelHistory(channelId, incoming, resolvedRemoteHasOlder, true);
     if (user?.id && selectedChannelIdRef.current === channelId) {
       historyChannelIdRef.current = channelId;
       setLoadingHistory(false);
@@ -1139,6 +1162,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => {
     olderHistoryPrefetcher.invalidateChannel(channelId);
     if (nextHasOlderMessages) {
@@ -1149,7 +1173,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       messages,
       nextHasOlderMessages,
       undefined,
-      { olderPositionCursor, resetOlderPositionCursor: true },
+      {
+        olderPositionCursor,
+        resetOlderPositionCursor: true,
+        ...(contentRevision !== undefined ? { contentRevision } : {}),
+      },
     );
     syncChannelSummaryFromHistory(channelId, channelMessages);
     scheduleProductTailCachePersist(channelId);
@@ -1161,18 +1189,25 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
+    contentRevision?: number | null,
   ) => {
     const held = historyBook.get(channelId);
     commitChannelHistory(
       channelId,
       mergeChannelHistory(channelId, held?.messages ?? [], messages),
-      // A sparse realtime/cache tail does not prove that this complete
-      // history page has reached the beginning of the channel. Preserve
-      // either source's older-page evidence so pagination can fill every
-      // unseen middle range.
-      Boolean(held?.hasOlderMessages) || nextHasOlderMessages,
+      resolveAppliedChannelHasOlder({
+        heldMessages: held?.messages ?? [],
+        heldHasOlder: held?.hasOlderMessages,
+        heldOlderCursor: held?.olderPositionCursor,
+        heldContentRevision: held?.contentRevision,
+        incomingMessages: messages,
+        incomingHasOlder: nextHasOlderMessages,
+        incomingOlderCursor: olderPositionCursor,
+        incomingContentRevision: contentRevision ?? undefined,
+      }),
       true,
       olderPositionCursor,
+      contentRevision,
     );
   }, [commitChannelHistory, historyBook]);
 

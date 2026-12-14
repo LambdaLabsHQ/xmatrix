@@ -167,6 +167,7 @@ export function useChannelHistoryWarmup(input: {
       historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore, undefined, {
         olderPositionCursor: earliestPositionCursor(page.messages),
         resetOlderPositionCursor: true,
+        contentRevision: page.contentRevision ?? null,
       });
       markRead(channelId);
       onWarmed(channelId);
