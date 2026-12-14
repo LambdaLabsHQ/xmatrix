@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Activity, ArrowRightLeft, ArrowUpRight, ChevronLeft, Compass, Cpu, FolderOpen, Loader2, Monitor, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
+import { Activity, ArrowRightLeft, ArrowUpRight, Compass, Cpu, FolderOpen, Loader2, Monitor, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
   detailsErrorCodeText,
@@ -19,7 +19,6 @@ import {
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { RepoOcticon } from "@/components/ui/octicons";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -286,12 +285,16 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     const rowIntentSince = workItem ? intentSince.get(workItem.key) : undefined;
     const rowIntentStale = displayStatus === "busy" && Boolean(workItem?.intent)
       && rowIntentSince !== undefined && Math.max(0, now - rowIntentSince) >= INTENT_STALE_MS;
-    const rowNow = waiting || issue || notice || rowIntentStale ? now : 0;
+    const isExpanded = activeInspectedId === instance.id;
+    const rowNow = waiting || issue || notice || rowIntentStale || isExpanded ? now : 0;
 
     const matchedLaunch = launchByInstanceId.get(instance.id);
 
     rowActionsRef.current.set(instance.id, {
       renderChips: (onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill }),
+      onToggleExpand: () => setInspectedId(activeInspectedId === instance.id ? null : instance.id),
+      onExpand: () => setInspectedId(instance.id),
+      onCollapse: () => setInspectedId(null),
       onOpenTrace: () => onOpenAgentTrace(traceTarget),
       onOpenSummon: matchedLaunch && inspector?.available
         ? () => inspector.open(buildLaunchInspectorEntry({
@@ -359,27 +362,14 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
         hasReborn: Boolean(onRebornAgentInstance),
         hasHandoff: Boolean(onHandoffAgentInstance),
         hasSummon: Boolean(matchedLaunch && inspector?.available),
-        onInspect: () => setInspectedId(instance.id),
+        expanded: isExpanded,
+        token,
+        registration,
+        registrations,
         onJumpToMessage,
         onRunCommand: onRunChannelCommand,
       },
     });
-  }
-
-  const inspectedAgent = activeInspectedId
-    ? builtAgents.find((entry) => entry.props.instance.id === activeInspectedId)
-    : undefined;
-
-  if (inspectedAgent) {
-    return (
-      <RailAgentDetailsPanel
-        {...inspectedAgent.props}
-        token={token}
-        registration={inspectedAgent.registration}
-        registrations={registrations}
-        onBack={() => setInspectedId(null)}
-      />
-    );
   }
 
   return (
@@ -545,6 +535,9 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
 
 type RailAgentRowActions = {
   renderChips: (onAfterPrefill: () => void) => ReactNode;
+  onToggleExpand: () => void;
+  onExpand: () => void;
+  onCollapse: () => void;
   onOpenTrace: () => void;
   onOpenSummon?: () => void;
   onInterrupt?: () => void;
@@ -589,7 +582,10 @@ type RailAgentRowProps = {
   hasReborn: boolean;
   hasHandoff: boolean;
   hasSummon: boolean;
-  onInspect: () => void;
+  expanded: boolean;
+  token?: string;
+  registration?: { ownerUserId: string; machineId: string; harness: string };
+  registrations: MachineRegistrations;
   onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
   onRunCommand?: (body: string) => void;
 };
@@ -638,9 +634,17 @@ function areRailAgentRowPropsEqual(prev: RailAgentRowProps, next: RailAgentRowPr
     || prev.hasReborn !== next.hasReborn
     || prev.hasHandoff !== next.hasHandoff
     || prev.hasSummon !== next.hasSummon
+    || prev.expanded !== next.expanded
     || prev.onJumpToMessage !== next.onJumpToMessage
     || prev.onRunCommand !== next.onRunCommand
     || prev.rowActionsRef !== next.rowActionsRef
+  ) return false;
+  if (
+    next.expanded && (
+      prev.token !== next.token
+      || prev.registrations !== next.registrations
+      || !shallowEqualObject(prev.registration, next.registration)
+    )
   ) return false;
   if (
     prev.instance.id !== next.instance.id
@@ -741,6 +745,8 @@ const RailAgentRow = memo(function RailAgentRow({
   intentSince,
   now,
   usageLimit,
+  ownerLabel,
+  accountLabel,
   machineLabel,
   machineBusy,
   machineTarget,
@@ -750,13 +756,24 @@ const RailAgentRow = memo(function RailAgentRow({
   anchorMessageId,
   currentUserId,
   canStop,
+  canReborn,
   stopping,
   reborning,
+  hasInterrupt,
   hasStop,
-  onInspect,
+  hasReborn,
+  hasHandoff,
+  hasSummon,
+  expanded,
+  token,
+  registration,
+  registrations,
   onJumpToMessage,
   onRunCommand,
 }: RailAgentRowProps) {
+  const onToggleExpand = () => rowActionsRef.current.get(instance.id)?.onToggleExpand();
+  const onExpand = () => rowActionsRef.current.get(instance.id)?.onExpand();
+  const onCollapse = () => rowActionsRef.current.get(instance.id)?.onCollapse();
   const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
   const onStop = hasStop ? () => rowActionsRef.current.get(instance.id)?.onStop?.() : undefined;
   const locale = useReaderLocale();
@@ -777,6 +794,16 @@ const RailAgentRow = memo(function RailAgentRow({
   }, [inlineStopArmed]);
 
   const controlsBusy = stopping || reborning;
+  const liveMetrics = useRailAgentLiveMetrics({
+    instanceId: instance.id,
+    displayStatus,
+    waiting,
+    intent,
+    intentSince,
+    now,
+    anchorMessageId,
+    hasJump: Boolean(onJumpToMessage),
+  });
   const {
     workingCursor,
     liveNow,
@@ -788,23 +815,14 @@ const RailAgentRow = memo(function RailAgentRow({
     intentStale,
     effectiveAnchorMessageId,
     canLocate,
-  } = useRailAgentLiveMetrics({
-    instanceId: instance.id,
-    displayStatus,
-    waiting,
-    intent,
-    intentSince,
-    now,
-    anchorMessageId,
-    hasJump: Boolean(onJumpToMessage),
-  });
+  } = liveMetrics;
   const handleRowClick = () => {
     if (inlineStopArmed) setInlineStopArmed(false);
     if (effectiveAnchorMessageId && onJumpToMessage) {
       onJumpToMessage(effectiveAnchorMessageId);
       return;
     }
-    onInspect();
+    onToggleExpand();
   };
 
   // Single deduplicated status phrase & elapsed time for the resting row.
@@ -819,7 +837,7 @@ const RailAgentRow = memo(function RailAgentRow({
     ? elapsedLabel(waitingElapsed)
     : liveElapsed || "";
 
-  const showStop = canStop && Boolean(onStop);
+  const showStop = !expanded && canStop && Boolean(onStop);
   const pendingModelSummary = agentInstancePendingModelSummary(instance);
   const quietMeta = useMemo(
     () => buildRailAgentQuietMeta({
@@ -832,7 +850,7 @@ const RailAgentRow = memo(function RailAgentRow({
     }),
     [instance, machineLabel, machineBusy, machineTarget, workspaceTag, usageLimit],
   );
-  const hasQuietMeta = quietMeta.items.length > 0 || quietMeta.exceptionChip !== null;
+  const hasQuietMeta = !expanded && (quietMeta.items.length > 0 || quietMeta.exceptionChip !== null);
   const triggerInlineStop = () => {
     if (!onStop || controlsBusy) return;
     if (!inlineStopArmed) {
@@ -852,7 +870,7 @@ const RailAgentRow = memo(function RailAgentRow({
         title={`下一轮起用 ${pendingModelSummary.pending}（点击查看或切换模型）`}
         onClick={(event) => {
           event.stopPropagation();
-          onInspect();
+          onExpand();
         }}
         className={cn(
           "max-w-[9rem] shrink-0 truncate rounded px-1 py-0.5 text-[10.5px] font-medium hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-primary",
@@ -925,15 +943,21 @@ const RailAgentRow = memo(function RailAgentRow({
   const detailsButton = (
     <button
       type="button"
-      title={`Details and controls for ${controlLabel}`}
+      title={expanded ? `Collapse details for ${controlLabel}` : `Details and controls for ${controlLabel}`}
       aria-label={`Details and controls for ${controlLabel}`}
+      aria-expanded={expanded}
       data-rail-agent-details-trigger={instance.id}
       onClick={(event) => {
         event.stopPropagation();
         if (inlineStopArmed) setInlineStopArmed(false);
-        onInspect();
+        onToggleExpand();
       }}
-      className="inline-flex size-[36px] md:size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+      className={cn(
+        "inline-flex size-[36px] md:size-6 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-primary",
+        expanded
+          ? "bg-foreground/[0.08] text-foreground hover:bg-foreground/[0.12]"
+          : "text-muted-foreground/80 hover:bg-foreground/[0.08] hover:text-foreground",
+      )}
     >
       <MoreHorizontal className="size-3.5" aria-hidden="true" />
     </button>
@@ -949,9 +973,16 @@ const RailAgentRow = memo(function RailAgentRow({
   return (
     <div
       ref={rowRef}
-      className="group relative w-full rounded-lg transition-colors hover:bg-foreground/[0.04]"
+      className={cn(
+        "group relative w-full transition-colors",
+        expanded
+          ? "rounded-[10px] bg-foreground/[0.035]"
+          : "rounded-lg hover:bg-foreground/[0.04]",
+      )}
       data-rail-agent={instance.id}
-      data-rail-agent-compact="true"
+      data-rail-agent-compact={!expanded ? "true" : undefined}
+      data-rail-agent-expanded={expanded ? "true" : undefined}
+      data-rail-agent-popover={expanded ? instance.id : undefined}
     >
       {workingCursor && !(waiting && workingCursor.verb === "idle") ? (
         <WorkingCursorRow
@@ -967,15 +998,15 @@ const RailAgentRow = memo(function RailAgentRow({
             if (inlineStopArmed) setInlineStopArmed(false);
             onJumpToMessage(messageId, sequence, actorKey);
           } : undefined}
-          onFallbackClick={onInspect}
+          onFallbackClick={onToggleExpand}
           trailing={rowTrailing}
-          className={cn("hover:bg-transparent", hasQuietMeta && "h-8 px-1.5")}
+          className={cn("hover:bg-transparent", expanded ? "h-10 px-1.5 md:h-9" : hasQuietMeta && "h-8 px-1.5")}
         />
       ) : (
         <div
           className={cn(
             "flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden px-1.5",
-            hasQuietMeta ? "h-8" : "h-10",
+            expanded ? "h-10 md:h-9" : hasQuietMeta ? "h-8" : "h-10",
           )}
           data-rail-live-step={liveStep ? "true" : undefined}
         >
@@ -1000,7 +1031,8 @@ const RailAgentRow = memo(function RailAgentRow({
                       ? LIVE_DOING
                       : "text-muted-foreground",
               )}
-              data-waiting={waiting?.kind}
+              title={presenceTitle}
+              data-waiting={!expanded ? waiting?.kind : undefined}
             >
               {compactAction}
             </span>
@@ -1046,7 +1078,7 @@ const RailAgentRow = memo(function RailAgentRow({
         </div>
       )}
 
-      {(issue || notice || wakeFailureReason) && (
+      {!expanded && (issue || notice || wakeFailureReason) && (
         <div className="mt-0.5 space-y-0.5 px-1.5 pb-1">
           {(issue || notice) && (
             <div className="flex flex-wrap items-center gap-1 [&>*]:ml-0">
@@ -1060,24 +1092,58 @@ const RailAgentRow = memo(function RailAgentRow({
           )}
         </div>
       )}
+
+      {expanded && (
+        <RailAgentInlineDetails
+          instance={instance}
+          controlLabel={controlLabel}
+          presenceLabel={presenceLabel}
+          displayStatus={displayStatus}
+          waiting={waiting}
+          issue={issue}
+          notice={notice}
+          wakeFailureReason={wakeFailureReason}
+          intent={intent}
+          now={now}
+          ownerLabel={ownerLabel}
+          accountLabel={accountLabel}
+          machineLabel={machineLabel}
+          machineBusy={machineBusy}
+          machineTarget={machineTarget}
+          workspaceTag={workspaceTag}
+          rowActionsRef={rowActionsRef}
+          currentUserId={currentUserId}
+          canStop={canStop}
+          canReborn={canReborn}
+          stopping={stopping}
+          reborning={reborning}
+          hasInterrupt={hasInterrupt}
+          hasStop={hasStop}
+          hasReborn={hasReborn}
+          hasHandoff={hasHandoff}
+          hasSummon={hasSummon}
+          liveMetrics={liveMetrics}
+          token={token}
+          registration={registration}
+          registrations={registrations}
+          onJumpToMessage={onJumpToMessage}
+          onCollapse={onCollapse}
+        />
+      )}
     </div>
   );
 }, areRailAgentRowPropsEqual);
 
-function RailAgentDetailsPanel({
-  face,
+function RailAgentInlineDetails({
   instance,
-  displayLabel,
   controlLabel,
   presenceLabel,
-  presenceTitle,
   displayStatus,
   waiting,
   issue,
   notice,
   wakeFailureReason,
   intent,
-  intentSince,
   now,
   ownerLabel,
   accountLabel,
@@ -1086,7 +1152,6 @@ function RailAgentDetailsPanel({
   machineTarget,
   workspaceTag,
   rowActionsRef,
-  anchorMessageId,
   currentUserId,
   canStop,
   canReborn,
@@ -1097,16 +1162,46 @@ function RailAgentDetailsPanel({
   hasReborn,
   hasHandoff,
   hasSummon,
-  onJumpToMessage,
+  liveMetrics,
   token,
   registration,
   registrations,
-  onBack,
-}: RailAgentRowProps & {
+  onJumpToMessage,
+  onCollapse,
+}: {
+  instance: SerializedAgentInstance;
+  controlLabel: string;
+  presenceLabel: string;
+  displayStatus: string;
+  waiting?: AgentRuntimeWaiting;
+  issue?: AgentRuntimeIssue;
+  notice?: RuntimeNotice;
+  wakeFailureReason?: OpaqueFailureReason;
+  intent?: string;
+  now: number;
+  ownerLabel?: string;
+  accountLabel?: string;
+  machineLabel: string;
+  machineBusy?: ReturnType<typeof registrationMachineBusy>;
+  machineTarget?: { machineId: string; ownerUserId?: string };
+  workspaceTag?: ReturnType<typeof channelAgentInstanceWorkspaceTag>;
+  rowActionsRef: RefObject<Map<string, RailAgentRowActions>>;
+  currentUserId?: string;
+  canStop: boolean;
+  canReborn: boolean;
+  stopping: boolean;
+  reborning: boolean;
+  hasInterrupt: boolean;
+  hasStop: boolean;
+  hasReborn: boolean;
+  hasHandoff: boolean;
+  hasSummon: boolean;
+  liveMetrics: ReturnType<typeof useRailAgentLiveMetrics>;
   token?: string;
   registration?: { ownerUserId: string; machineId: string; harness: string };
   registrations: MachineRegistrations;
-  onBack: () => void;
+  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
+  onCollapse: () => void;
 }) {
   const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
   const onOpenSummon = hasSummon ? () => rowActionsRef.current.get(instance.id)?.onOpenSummon?.() : undefined;
@@ -1149,11 +1244,11 @@ function RailAgentDetailsPanel({
         setArmedAction(null);
         return;
       }
-      onBack();
+      rowActionsRef.current.get(instance.id)?.onCollapse();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [armedAction, handoffOpen, onBack]);
+  }, [armedAction, handoffOpen, instance.id, rowActionsRef]);
 
   const controlsBusy = stopping || reborning;
   const pressArmed = (action: "reborn" | "stop", run: () => void) => {
@@ -1168,7 +1263,6 @@ function RailAgentDetailsPanel({
   const {
     workingCursor,
     liveStep,
-    liveElapsed,
     waitingSubject,
     waitingElapsed,
     waitingStale,
@@ -1176,28 +1270,17 @@ function RailAgentDetailsPanel({
     intentStale,
     effectiveAnchorMessageId,
     canLocate,
-  } = useRailAgentLiveMetrics({
-    instanceId: instance.id,
-    displayStatus,
-    waiting,
-    intent,
-    intentSince,
-    now,
-    anchorMessageId,
-    hasJump: Boolean(onJumpToMessage),
-  });
+  } = liveMetrics;
   const isBusy = displayStatus === "busy" || displayStatus === "waiting" || Boolean(workingCursor);
   const capabilitiesReported = Array.isArray(instance.capabilities);
   const supportsInterrupt = !capabilitiesReported || instance.capabilities!.includes(AGENT_RUNTIME_TURN_INTERRUPT);
   const showInterrupt = isBusy && canStop && Boolean(onInterrupt);
-  const showStop = canStop && Boolean(onStop);
   const interruptUnsupportedHint = "需要升级 CLI，或使用停止按钮";
-  const showControls = canStop && Boolean(showInterrupt || showStop || (canReborn && (onReborn || onHandoff)));
 
   const triggerInterrupt = () => {
     if (!supportsInterrupt || !onInterrupt) return;
     setArmedAction(null);
-    onBack();
+    onCollapse();
     onInterrupt();
   };
 
@@ -1214,75 +1297,11 @@ function RailAgentDetailsPanel({
     : undefined;
 
   return (
-    <section
+    <div
       data-rail-agent-details={instance.id}
-      data-rail-agent-popover={instance.id}
       aria-label={`Details for ${controlLabel}`}
-      className="app-detail-sheet app-paper-tile space-y-3 px-4 py-3.5 text-left text-xs"
+      className="space-y-2.5 px-2 pb-2.5 pt-1 text-left text-xs"
     >
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          data-rail-agent-back
-          onClick={onBack}
-          aria-label="Back to Collaborators"
-          className={actionClass({ variant: "quiet", size: "sm" }, "-ml-2 gap-0.5 px-1.5 font-semibold")}
-        >
-          <ChevronLeft className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>Collaborators</span>
-        </button>
-        <div className="flex shrink-0 items-center gap-1">
-          {onOpenSummon && (
-            <button
-              type="button"
-              onClick={() => {
-                onBack();
-                onOpenSummon();
-              }}
-              className={RAIL_CONTROL_BUTTON_CLASS}
-              aria-label={`Open summon details for ${controlLabel}`}
-            >
-              <Compass className="size-3" aria-hidden="true" />
-              <span>{locale === "zh" ? "召唤" : "Summon"}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              onBack();
-              onOpenTrace();
-            }}
-            className={RAIL_CONTROL_BUTTON_CLASS}
-            aria-label={`Open trace for ${controlLabel}`}
-          >
-            <Activity className="size-3" aria-hidden="true" />
-            <span>Trace</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2.5">
-        <Face of={face} status={displayStatus} size="sm" className="shrink-0" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13.5px] font-semibold leading-tight text-foreground">{displayLabel}</p>
-          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] text-muted-foreground" title={presenceTitle}>
-            <span className="shrink-0 capitalize">{presenceLabel}</span>
-            {statusDetail && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="truncate">{statusDetail}</span>
-              </>
-            )}
-            {liveElapsed && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="shrink-0 tabular-nums">{liveElapsed}</span>
-              </>
-            )}
-          </p>
-        </div>
-      </div>
-
       {waiting && waitingSubject && (
         <div
           className={cn(
@@ -1350,7 +1369,7 @@ function RailAgentDetailsPanel({
       )}
 
       <div className="flex min-w-0 overflow-hidden [&_.app-live-agent-header-chips]:mt-0">
-        {renderChips(onBack)}
+        {renderChips(onCollapse)}
       </div>
 
       <HarnessQuotaReset
@@ -1380,12 +1399,12 @@ function RailAgentDetailsPanel({
           onHandoff={onHandoff}
           onComplete={() => {
             setHandoffOpen(false);
-            onBack();
+            onCollapse();
           }}
         />
-      ) : (showControls || canLocate) && (
+      ) : (
         <div
-          className="flex flex-wrap items-center gap-1.5 pt-1"
+          className="flex flex-wrap items-center gap-1.5 pt-0.5"
           role="toolbar"
           aria-label={`Controls for ${controlLabel}`}
           onBlur={(event) => {
@@ -1401,7 +1420,7 @@ function RailAgentDetailsPanel({
               data-action="locate"
               className={RAIL_CONTROL_BUTTON_CLASS}
               onClick={() => {
-                onBack();
+                onCollapse();
                 onJumpToMessage?.(effectiveAnchorMessageId!);
               }}
             >
@@ -1474,8 +1493,34 @@ function RailAgentDetailsPanel({
               <span>{armedAction === "stop" ? "Confirm" : "Stop"}</span>
             </button>
           )}
+          {onOpenSummon && (
+            <button
+              type="button"
+              onClick={() => {
+                onCollapse();
+                onOpenSummon();
+              }}
+              className={RAIL_CONTROL_BUTTON_CLASS}
+              aria-label={`Open summon details for ${controlLabel}`}
+            >
+              <Compass className="size-3" aria-hidden="true" />
+              <span>{locale === "zh" ? "召唤" : "Summon"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onCollapse();
+              onOpenTrace();
+            }}
+            className={RAIL_CONTROL_BUTTON_CLASS}
+            aria-label={`Open trace for ${controlLabel}`}
+          >
+            <Activity className="size-3" aria-hidden="true" />
+            <span>Trace</span>
+          </button>
         </div>
       )}
-    </section>
+    </div>
   );
 }
