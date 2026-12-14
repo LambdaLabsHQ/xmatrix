@@ -31,6 +31,7 @@ export async function buildWarmStandbyCommand(input: {
   requestId: string;
   key: SpaceAgentRegistrationKey;
   model?: string;
+  preferredModel?: string;
   effort?: string;
   useRuntimeDefaultModel?: boolean;
 }): Promise<PreparedWarmStandbyCommand | null> {
@@ -42,7 +43,6 @@ export async function buildWarmStandbyCommand(input: {
       requestId: input.requestId,
       operation: "registration.standby.warm.space",
       placement: input.placement,
-      statement: "single_read",
     }, async (tx) => {
       const rows = await tx.query({
         name: "standby_warm_registration_v1",
@@ -73,7 +73,6 @@ export async function buildWarmStandbyCommand(input: {
     input.directory.transaction({
       requestId: `${input.requestId}:dir`,
       operation: "registration.standby.warm.dir",
-      statement: "single_read",
     }, async (tx) => {
       const [envRows, daemonRows] = await Promise.all([
         tx.query({
@@ -114,9 +113,9 @@ export async function buildWarmStandbyCommand(input: {
 
   const spawnFields = registrationLaunchSpawnFields(dirData.environment.launch, key.harness);
   const instructionFields = registrationInstructionsSpawnFields(spaceData.configuration);
-  const runtimeModel = !input.useRuntimeDefaultModel && input.model
-    ? (dirData.environment.modelAliases?.[input.model] ?? input.model)
-    : undefined;
+  const runtimeModel = input.useRuntimeDefaultModel
+    ? (input.preferredModel || undefined)
+    : (input.model ? (dirData.environment.modelAliases?.[input.model] ?? input.model) : undefined);
 
   const command: MachineDaemonWarmStandbyCommand = {
     type: "machine_warm_standby",

@@ -1,7 +1,8 @@
-import { DEFAULT_HUB_URL, normalizeHubUrl } from "@xmatrix/protocol";
-
+import { fetchWithHubTransport } from "./hub-transport";
 import { noteRejectedToken } from "../auth-events";
 import { isTransientNetworkSessionError } from "../auth-session-policy";
+
+export { xmatrixHubOrigin } from "./hub-transport";
 
 export interface XMatrixErrorPayload {
   error?: string;
@@ -61,23 +62,6 @@ export class XMatrixRawResponseError extends XMatrixApiError {
     this.name = "XMatrixRawResponseError";
     this.response = response;
   }
-}
-
-// Every query key names the Hub; the URL is parsed once for the address it is built from.
-let hubOrigin: { from: string; origin: string } | undefined;
-
-export function xmatrixHubOrigin(): string {
-  const configured = process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL;
-  if (hubOrigin?.from !== configured) {
-    let origin = "xmatrix-hub";
-    try {
-      origin = new URL(normalizeHubUrl(configured)).origin;
-    } catch {
-      // An address that does not parse keys every query under the fallback.
-    }
-    hubOrigin = { from: configured, origin };
-  }
-  return hubOrigin.origin;
 }
 
 /** Statuses a gateway in front of the Hub answers while the Hub restarts or is unreachable. */
@@ -167,7 +151,7 @@ export async function xmatrixApiRequest<T>(input: {
   }
   let response: Response;
   try {
-    response = await fetch(input.url, {
+    response = await fetchWithHubTransport(fetch, input.url, {
       method: input.method,
       headers: {
         ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}),
@@ -196,9 +180,10 @@ export async function xmatrixApiRequest<T>(input: {
 export async function xmatrixRawResponse(
   input: RequestInfo | URL,
   init?: RequestInit,
+  hubPath?: string,
 ): Promise<Response> {
   try {
-    const response = await fetch(input, { cache: "no-store", ...init });
+    const response = await fetchWithHubTransport(fetch, input, { cache: "no-store", ...init }, hubPath);
     noteRejectedToken(response.status, sendsBearer(input, init));
     return response;
   } catch (cause) {

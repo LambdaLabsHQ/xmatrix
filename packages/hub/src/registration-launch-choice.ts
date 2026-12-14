@@ -754,6 +754,17 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       models.length && models.every(option => option.native) && candidates.every(runsDefault)
         ? [runtimeDefaultPair(tags), ...models] : models;
     const unique = <T>(values: T[], key: (value: T) => string) => [...new Map(values.map(value => [key(value), value])).values()];
+    // When a person pre-selected an online standby collaborator in the New Flow
+    // panel and sent an untagged first message, narrow the candidate pool to
+    // that collaborator before evaluating workspaces/Jev so another machine's
+    // older daemon or registered directory can never hijack the chosen Agent.
+    if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length && preferredCollaborator) {
+      const preferredMatches = eligible.filter(candidate =>
+        candidate.key.ownerUserId === preferredCollaborator.ownerUserId
+        && candidate.key.machineId === preferredCollaborator.machineId
+        && candidate.key.harness === preferredCollaborator.harness);
+      if (preferredMatches.length > 0) eligible = preferredMatches;
+    }
     // Where the work happens is what it is about, so it is read first, over
     // every environment: a repository is available on each one offering it, a
     // registered directory on its own machine. A repository comes first: while
@@ -786,14 +797,7 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     // selected registration.
     if (preferFastReply && judgeStart && automaticHarness && !Object.keys(tags).length &&
         workspaceOptions.length === 1 && !workspaceOptions[0]!.reference) {
-      const preferredPool = preferredCollaborator
-        ? eligible.filter(candidate =>
-            candidate.key.ownerUserId === preferredCollaborator.ownerUserId
-            && candidate.key.machineId === preferredCollaborator.machineId
-            && candidate.key.harness === preferredCollaborator.harness)
-        : [];
-      const pool = preferredPool.length > 0 ? preferredPool : eligible;
-      const best = firstResponder(pool, candidate =>
+      const best = firstResponder(eligible, candidate =>
         [...(runsDefault(candidate) ? [runtimeDefaultPair(tags)] : []), ...pairs(candidate)], now);
       const { pair } = best;
       // Name the known default in the declaration when the runtime supports

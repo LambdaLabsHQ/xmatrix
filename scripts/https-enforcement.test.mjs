@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { readFile, mkdtemp, mkdir, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,6 +36,14 @@ async function webWorkerFixture(prefix, openNextSource) {
   await writeFile(`${root}/package.json`, '{"type":"module"}');
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
   await writeFile(`${root}/version.json`, await readFile(new URL("../version.json", import.meta.url)));
+  // Static Node contract checks can run before `@xmatrix/protocol` has been built;
+  // build it once on demand so every `@xmatrix/protocol/*` subpath resolves cleanly.
+  if (!existsSync(new URL("../packages/protocol/dist/hub-transport.js", import.meta.url))) {
+    execFileSync(process.platform === "win32" ? "pnpm.cmd" : "pnpm", ["--filter", "@xmatrix/protocol", "build"], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      stdio: "pipe",
+    });
+  }
   await symlink(
     fileURLToPath(new URL("../node_modules", import.meta.url)),
     `${root}/node_modules`,

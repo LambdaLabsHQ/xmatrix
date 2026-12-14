@@ -134,6 +134,10 @@ const ROUTES = [
   ["channels/:channelId/connector-action-requests/:requestId", P, (p) => HUB_ROUTES.channel_connector_action_request(p.channelId, p.requestId)],
   ["channels/:channelId/connector-results/query", P, (p) => HUB_ROUTES.channel_connector_results(p.channelId)],
   ["channels/:channelId/cross-space-read-grants/pending", G, (p) => HUB_ROUTES.channel_pending_cross_space_reads(p.channelId)],
+  ["channels/:channelId/executions/:bindingId/recover-reply", {
+    GET: { target: picked((p) => HUB_ROUTES.channel_reply_recovery(p.channelId, p.bindingId), ["requestId", "messageId"]) },
+    POST: true,
+  }, (p) => HUB_ROUTES.channel_reply_recovery(p.channelId, p.bindingId)],
   ["channels/:channelId/github-file", G, picked((p) => `/api/channels/${encodeURIComponent(p.channelId)}/github-file`, ["messageId", "href"])],
   ["channels/:channelId/sharing", G, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/sharing`],
   ["channels/:channelId/publication", { PUT: true }, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/publication`],
@@ -329,6 +333,10 @@ const ROUTES = [
   ["spaces/:spaceId/channel-transfers/:proposalId/ack", P, (p) => HUB_ROUTES.channel_transfer_ack(p.spaceId, p.proposalId)],
   ["spaces/:spaceId/channel-view-preference", GPa, (p) => HUB_ROUTES.space_channel_view_preference(p.spaceId)],
   ["spaces/:spaceId/channels/:channelId/deletion", P, (p) => HUB_ROUTES.channel_deletion(p.spaceId, p.channelId)],
+  ["spaces/:spaceId/containers/:containerId/blocks", G,
+    picked((p) => HUB_ROUTES.container_blocks(p.spaceId, p.containerId), ["limit", "order"])],
+  ["spaces/:spaceId/containers/:containerId/blocks/:blockId", PaD, (p) =>
+    `${HUB_ROUTES.container_blocks(p.spaceId, p.containerId)}/${encodeURIComponent(p.blockId)}`],
   ["spaces/:spaceId/cross-space-read-grants/:grantId", G, (p) => HUB_ROUTES.cross_space_read_grant(p.spaceId, p.grantId)],
   ["spaces/:spaceId/cross-space-read-grants/:grantId/decision", P, (p) => HUB_ROUTES.cross_space_read_grant_decision(p.spaceId, p.grantId)],
   ["spaces/:spaceId/faces/*", G, spaceSubpath(HUB_ROUTES.space_faces, true)],
