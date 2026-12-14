@@ -11,7 +11,7 @@ import type {
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Input } from "@/components/ui/input";
-import { noticeClass } from "@/components/ui/status-tone";
+import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
 import {
   discoverAllNotionItems,
   previewNotionExportFiles,
@@ -450,8 +450,8 @@ export function NotionMigrationPanel({
             </div>
 
             {targetIsShared && accessMode === "open" ? (
-              <p className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+              <p className={noticeClass("attention", "flex items-start gap-2 text-xs")}>
+                <AlertTriangle className={statusInkClass("attention", "mt-0.5 size-3.5 shrink-0")} />
                 <span>
                   This Space has multiple members. Notion full exports may include private teamspaces; switch visibility to{" "}
                   <strong>Restricted to me only</strong> if you want to review imported pages before sharing.
@@ -541,7 +541,7 @@ export function NotionMigrationPanel({
           </div>
           {progress.warnings.length > 0 ? (
             <details className="pt-1">
-              <summary className="cursor-pointer font-medium text-amber-700 dark:text-amber-400">
+              <summary className={statusInkClass("attention", "cursor-pointer font-medium")}>
                 {progress.warnings.length} warning(s)
               </summary>
               <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">

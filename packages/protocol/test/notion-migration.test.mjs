@@ -34,8 +34,12 @@ test("deterministic Notion migration page & space IDs are stable and space-scope
   const spaceA = await notionMigrationSpaceId("user-1", "import-key-1");
   const spaceA2 = await notionMigrationSpaceId("user-1", "import-key-1");
   const spaceB = await notionMigrationSpaceId("user-2", "import-key-1");
+  const spaceC = await notionMigrationSpaceId("user-1", "import-key-2");
+  assert.match(spaceA, UUID_RE);
+  assert.match(spaceC, UUID_RE);
   assert.equal(spaceA, spaceA2);
   assert.notEqual(spaceA, spaceB);
+  assert.notEqual(spaceA, spaceC);
   assert.equal(
     normalizeNotionId("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"),
     "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",

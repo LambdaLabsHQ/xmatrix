@@ -198,21 +198,14 @@ async function uploadMediaBlob(input: {
     filename: input.filename,
   });
   if (input.parentPageId) params.set("parentPageId", input.parentPageId);
-  const response = await fetch(`${WEB_PROXY_ROUTES.migrations_notion_media}?${params.toString()}`, {
+  return xmatrixApiRequest<{ url: string; inlineImage: boolean }>({
+    url: `${WEB_PROXY_ROUTES.migrations_notion_media}?${params.toString()}`,
+    token: input.token,
     method: "POST",
-    headers: {
-      authorization: `Bearer ${input.token}`,
-      "content-type": mimeType,
-    },
-    body: new Uint8Array(input.bytes),
+    headers: { "content-type": mimeType },
+    rawBody: new Uint8Array(input.bytes),
     signal: input.signal,
-    cache: "no-store",
   });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(payload?.error || `Attachment upload failed (HTTP ${response.status})`);
-  }
-  return (await response.json()) as { url: string; inlineImage: boolean };
 }
 
 export async function previewNotionExportFiles(files: readonly File[]): Promise<{
@@ -372,6 +365,7 @@ export async function runNotionExportMigration(input: {
     });
 
     const uploadedForPage = new Map<string, { url: string; inlineImage: boolean }>();
+    let attachmentFailed = false;
     for (const assetPath of firstPass.referencedAssets) {
       const asset = binaryByLowerPath.get(assetPath.toLowerCase());
       if (!asset) continue;
@@ -393,9 +387,10 @@ export async function runNotionExportMigration(input: {
         uploadedForPage.set(assetPath.toLowerCase(), uploaded);
         mediaUploaded++;
       } catch (error) {
-        warnings.push(
-          `Page "${node.title}" attachment "${asset.path}" failed: ${error instanceof Error ? error.message : "upload error"}`,
-        );
+        attachmentFailed = true;
+        const reason = error instanceof Error ? error.message : "upload error";
+        warnings.push(`Page "${node.title}" attachment "${asset.path}" failed: ${reason}`);
+        failed.push({ key: `${node.sourceKey}:${asset.path}`, title: node.title, error: `Attachment "${asset.path}" failed: ${reason}` });
       }
     }
 
@@ -413,6 +408,7 @@ export async function runNotionExportMigration(input: {
       title: node.title,
       body: finalPass.markdown,
       sourceKind: node.sourceKind,
+      ...(attachmentFailed ? { preserveExisting: true } : {}),
     });
   }
 

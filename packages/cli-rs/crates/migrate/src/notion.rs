@@ -20,6 +20,8 @@ pub struct NotionMigrationPagePayload {
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserve_existing: Option<bool>,
 }
 
 #[derive(Debug, Clone)]

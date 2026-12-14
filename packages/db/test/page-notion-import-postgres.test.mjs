@@ -125,6 +125,25 @@ integration("PostgresPageRepository.importNotionPages enforces budget, same-titl
     assert.equal(updated.updated, 1);
     assert.equal(updated.pages[0].headRevision, 2);
 
+    // 5b. preserveExisting protects an existing page's body & revision when attachment upload fails under onDuplicate=update
+    const preserved = await repo.importNotionPages({
+      requestId: "req-dup-preserve",
+      spaceId: ids.spaceId,
+      principal: owner,
+      onDuplicate: "update",
+      pages: [{ sourceKey: "notion:roadmap", parentSourceKey: null, title: "Roadmap", body: "Broken relative link ![x](a.png)", preserveExisting: true }],
+    });
+    assert.equal(preserved.skipped, 1);
+    assert.equal(preserved.updated, 0);
+    assert.equal(preserved.pages[0].headRevision, 2);
+    const readAfterPreserve = await repo.read({
+      requestId: "req-read-preserved",
+      spaceId: ids.spaceId,
+      pageId: updated.pages[0].pageId,
+      principal: owner,
+    });
+    assert.match(readAfterPreserve.body, /Updated Notion roadmap v2\./u);
+
     // 6. Import 650 database rows under ONE parent across 7 batches (exceeds old ~595 sequential ceiling!)
     for (let batch = 0; batch < 7; batch++) {
       const start = batch * 100;

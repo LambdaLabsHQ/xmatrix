@@ -125,30 +125,44 @@ export async function prepareNotionMigration(
     const importKey = typeof input.importKey === "string" ? input.importKey.trim().slice(0, 200) : "";
     const spaceId = importKey
       ? await notionMigrationSpaceId(user.id, importKey)
-      : `notion-space:${crypto.randomUUID()}`;
+      : crypto.randomUUID();
 
     let space: Record<string, unknown> | null = null;
     let createdSpace = false;
-    if (importKey) {
+    const readOwnedSpace = async (): Promise<Record<string, unknown> | null> => {
       try {
         const existing = await getSpace(env, { spaceId, principal: { kind: "user", id: user.id } });
-        if (existing && existing.ownerUserId === user.id) {
-          space = existing;
-        }
+        return existing && existing.ownerId === user.id ? existing : null;
       } catch (error) {
-        if (!(error instanceof ControlError && (error.status === 404 || error.status === 403))) {
+        if (error instanceof ControlError && (error.status === 404 || error.status === 403)) {
+          return null;
+        }
+        throw error;
+      }
+    };
+    if (importKey) {
+      space = await readOwnedSpace();
+    }
+    if (!space) {
+      try {
+        await createSpace(env, {
+          commandId: productCommandId(request, "notion-migrate-space", spaceId),
+          spaceId,
+          ownerUserId: user.id,
+          name: spaceName,
+        });
+        createdSpace = true;
+      } catch (error) {
+        if (importKey && error instanceof ControlError && error.status === 409) {
+          space = await readOwnedSpace();
+          if (!space) throw error;
+        } else {
           throw error;
         }
       }
-    }
-    if (!space) {
-      space = await createSpace(env, {
-        commandId: productCommandId(request, "notion-migrate-space", spaceId),
-        spaceId,
-        ownerUserId: user.id,
-        name: spaceName,
-      });
-      createdSpace = true;
+      if (!space) {
+        space = await getSpace(env, { spaceId, principal: { kind: "user", id: user.id } });
+      }
     }
 
     const inspection = await pages.inspectNotionImportTarget({
@@ -499,6 +513,7 @@ export async function syncNotionPagesBatch(
         : firstPass;
 
       let body = rendered.markdown;
+      let attachmentFailed = false;
       for (const media of rendered.mediaRefs) {
         const label = media.caption || media.filename;
         if (media.sourceType === "file") {
@@ -516,8 +531,10 @@ export async function syncNotionPagesBatch(
             const replacement = stored.inlineImage ? `![${label}](${stored.url})` : `[${label}](${stored.url})`;
             body = body.replace(media.placeholder, replacement);
           } catch (error) {
+            attachmentFailed = true;
             const reason = error instanceof Error ? error.message : "download failed";
             warnings.push(`Page "${title}" attachment "${media.filename}" failed: ${reason}`);
+            failed.push({ notionId, title, error: `Attachment "${media.filename}" failed: ${reason}` });
             body = body.replace(media.placeholder, `_[Attachment could not be migrated: ${media.filename}]_`);
           }
         } else {
@@ -534,6 +551,7 @@ export async function syncNotionPagesBatch(
         title,
         body: combinedBody,
         sourceKind: "page",
+        ...(attachmentFailed ? { preserveExisting: true } : {}),
       });
     } catch (error) {
       const reason = error instanceof ProviderRequestError

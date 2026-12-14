@@ -181,6 +181,7 @@ interface PreparedBatchItem {
   readonly resolvedParentPageId: string | null;
   readonly title: string;
   readonly body: string;
+  readonly preserveExisting: boolean;
 }
 
 /** Pre-validates and resolves deterministic UUIDs for a batch prior to opening a DB transaction. */
@@ -227,7 +228,7 @@ export async function prepareNotionImportBatch(
     if (resolvedParentPageId === pageId) {
       throw new PageControlError("invalid_request", 400, `Page ${sourceKey} cannot be its own parent`);
     }
-    items.push({ sourceKey, pageId, resolvedParentPageId, title, body });
+    items.push({ sourceKey, pageId, resolvedParentPageId, title, body, preserveExisting: raw?.preserveExisting === true });
   }
   return { spaceId, parentPageId, accessMode, onDuplicate, items };
 }
@@ -431,7 +432,7 @@ export async function importNotionPagesInTx(
     }
 
     const headRevision = Number(existing.head_revision);
-    if (onDuplicate === "skip") {
+    if (onDuplicate === "skip" || item.preserveExisting) {
       skipped++;
       results.push({
         sourceKey: item.sourceKey,

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { downloadNotionHostedMedia, isAllowedNotionMediaUrl } from "../src/notion-migration-media.ts";
+import { ControlError } from "@xmatrix/db";
+import {
+  downloadNotionHostedMedia,
+  isAllowedNotionMediaUrl,
+  storeNotionMigrationAttachment,
+} from "../src/notion-migration-media.ts";
 
 test("isAllowedNotionMediaUrl permits Notion/S3 HTTPS URLs and blocks SSRF/non-HTTPS targets", () => {
   assert.equal(isAllowedNotionMediaUrl("https://prod-files-secure.s3.us-west-2.amazonaws.com/abc/image.png"), true);
@@ -36,4 +41,73 @@ test("downloadNotionHostedMedia follows allowed redirects and blocks disallowed 
       ),
     /disallowed host/iu,
   );
+});
+
+test("storeNotionMigrationAttachment reuses committed refs on repeat uploads without 409", async () => {
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const storedObjects = new Map();
+  const committedRefs = new Map();
+  const seenCommands = new Set();
+  let createIntentCalls = 0;
+  let commitRefCalls = 0;
+
+  const bucket = {
+    async put(key, value) {
+      if (!storedObjects.has(key)) {
+        storedObjects.set(key, new Uint8Array(value));
+      }
+      return null;
+    },
+  };
+  const content = {
+    async readRef({ refId }) {
+      const existing = committedRefs.get(refId);
+      if (!existing) throw new ControlError("blob_ref_not_found", 404, "not found");
+      return existing;
+    },
+    async createIntent(input) {
+      if (seenCommands.has(input.commandId)) throw new ControlError("command_reused", 409, "reused");
+      seenCommands.add(input.commandId);
+      createIntentCalls++;
+      return { intentId: input.intentId, version: 1 };
+    },
+    async commitRef(input) {
+      if (seenCommands.has(input.commandId)) throw new ControlError("command_reused", 409, "reused");
+      seenCommands.add(input.commandId);
+      commitRefCalls++;
+      const ref = {
+        refId: input.refId,
+        objectKey: input.objectKey,
+        checksum: input.checksum,
+        encodedBytes: input.encodedBytes,
+      };
+      committedRefs.set(input.refId, ref);
+      return ref;
+    },
+  };
+
+  const env = { RELAY_PAYLOAD_BUCKET: bucket };
+  const input = {
+    spaceId: "11111111-1111-5111-8111-111111111111",
+    pageId: "22222222-2222-5222-8222-222222222222",
+    actorUserId: "user-1",
+    bytes: pngBytes,
+    mimeType: "image/png",
+    filename: "shot.png",
+    content,
+  };
+
+  const first = await storeNotionMigrationAttachment(env, input);
+  const second = await storeNotionMigrationAttachment(env, input);
+
+  assert.equal(first.url, second.url);
+  assert.equal(first.inlineImage, true);
+  assert.equal(createIntentCalls, 1);
+  assert.equal(commitRefCalls, 1);
+  assert.equal(storedObjects.size, 1);
+  const [savedBytes] = [...storedObjects.values()];
+  assert.deepEqual(savedBytes, pngBytes);
 });

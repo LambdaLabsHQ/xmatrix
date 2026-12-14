@@ -197,6 +197,7 @@ async fn cmd_migrate_notion(
                 title: wt.clone(),
                 body: format!("Imported from Notion ({}).", loaded.workspace_name),
                 source_kind: Some("folder".to_string()),
+                preserve_existing: None,
             });
         }
 
@@ -225,6 +226,7 @@ async fn cmd_migrate_notion(
             );
 
             let mut uploaded_for_page = std::collections::HashMap::new();
+            let mut attachment_failed = false;
             for asset_path in referenced {
                 let lower = asset_path.to_ascii_lowercase();
                 let Some((orig_path, bytes)) = loaded.binary_by_lower_path.get(&lower) else {
@@ -253,15 +255,22 @@ async fn cmd_migrate_notion(
                         if let Ok(parsed) = r.json::<MediaUploadResp>().await {
                             uploaded_for_page.insert(lower, (parsed.url, parsed.inline_image));
                             media_uploaded += 1;
+                        } else {
+                            attachment_failed = true;
+                            warnings.push(format!(
+                                "Attachment \"{orig_path}\" returned invalid upload metadata"
+                            ));
                         }
                     }
                     Ok(r) => {
+                        attachment_failed = true;
                         warnings.push(format!(
                             "Attachment \"{orig_path}\" failed (HTTP {})",
                             r.status()
                         ));
                     }
                     Err(err) => {
+                        attachment_failed = true;
                         warnings.push(format!("Attachment \"{orig_path}\" failed: {err}"));
                     }
                 }
@@ -287,6 +296,7 @@ async fn cmd_migrate_notion(
                 title: page.title.clone(),
                 body: rewritten,
                 source_kind: Some(page.source_kind.clone()),
+                preserve_existing: if attachment_failed { Some(true) } else { None },
             });
         }
 

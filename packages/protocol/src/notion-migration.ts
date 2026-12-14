@@ -22,6 +22,8 @@ export interface NotionMigrationPageInput {
   readonly title: string;
   readonly body: string;
   readonly sourceKind?: NotionMigrationSourceKind;
+  /** When true, keep an already-imported page's body & revision untouched even under `onDuplicate: "update"`. */
+  readonly preserveExisting?: boolean;
 }
 
 export interface NotionMigrationBatchPageResult {
@@ -107,9 +109,8 @@ export function extractNotionIdFromUrl(url: string): string | null {
   return match?.[1] ? normalizeNotionId(match[1]) : null;
 }
 
-/** Deterministic RFC 4122 UUIDv5-shaped page ID for `(spaceId, sourceKey)`. Matches `PAGE_ID`. */
-export async function notionMigratedPageId(spaceId: string, sourceKey: string): Promise<string> {
-  const bytes = new TextEncoder().encode(`xmatrix-notion-migration:${spaceId}:${sourceKey}`);
+async function deterministicUuidV5(seed: string): Promise<string> {
+  const bytes = new TextEncoder().encode(seed);
   const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).slice(0, 16);
   raw[6] = (raw[6]! & 0x0f) | 0x50;
   raw[8] = (raw[8]! & 0x3f) | 0x80;
@@ -117,12 +118,14 @@ export async function notionMigratedPageId(spaceId: string, sourceKey: string): 
   return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
 }
 
-/** Deterministic Space ID for idempotent new-Space Notion migrations. */
-export async function notionMigrationSpaceId(ownerUserId: string, importKey: string): Promise<string> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`xmatrix-notion-space:${ownerUserId}:${importKey}`)),
-  );
-  return `notion-space:${lowercaseHex(digest.slice(0, 16))}`;
+/** Deterministic RFC 4122 UUIDv5-shaped page ID for `(spaceId, sourceKey)`. Matches `PAGE_ID`. */
+export function notionMigratedPageId(spaceId: string, sourceKey: string): Promise<string> {
+  return deterministicUuidV5(`xmatrix-notion-migration:${spaceId}:${sourceKey}`);
+}
+
+/** Deterministic RFC 4122 UUIDv5 Space ID for idempotent new-Space Notion migrations. */
+export function notionMigrationSpaceId(ownerUserId: string, importKey: string): Promise<string> {
+  return deterministicUuidV5(`xmatrix-notion-space:${ownerUserId}:${importKey}`);
 }
 
 /** Strips Notion's trailing 32-hex export suffix from a filename or directory segment. */

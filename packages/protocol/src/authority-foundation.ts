@@ -386,8 +386,6 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     migrations_notion_import_batch: `${api}/migrations/notion/import-batch` as const,
     migrations_notion_sync_pages: `${api}/migrations/notion/sync-pages` as const,
     migrations_notion_media: `${api}/migrations/notion/media` as const,
-    migrations_notion_oauth_start: `${api}/migrations/notion/oauth/start` as const,
-    migrations_notion_oauth_complete: `${api}/migrations/notion/oauth/complete` as const,
     page_file: (spaceId: string, pageId: string, file: string) =>
     `${api}/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}/files/${encodeURIComponent(file)}`,
     observable_events: `${api}/observable/events` as const,

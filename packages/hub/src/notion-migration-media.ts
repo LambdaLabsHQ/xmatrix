@@ -8,6 +8,7 @@ import {
   pageMediaReference,
   spaceVisibilityScope,
 } from "@xmatrix/protocol";
+import { ControlError, type PostgresContentRepository } from "@xmatrix/db";
 import { ServiceUnavailable } from "./error-contract";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import type { Env } from "./types";
@@ -103,9 +104,13 @@ async function readBoundedMediaResponse(response: Response): Promise<{ readonly 
   return { bytes, mimeType: response.headers.get("content-type") ?? "" };
 }
 
+export type NotionMigrationMediaContent = Pick<PostgresContentRepository, "readRef" | "createIntent" | "commitRef">;
+
 /**
  * Persists a Notion attachment (inline image/video or downloadable file) into the target
  * Space's private R2 bucket and commits its `page_media` reference in PostgreSQL.
+ * Idempotent across retries and `--on-duplicate update` re-imports: an already committed
+ * reference for `(pageId, contentHash)` is reused without failing with 409.
  */
 export async function storeNotionMigrationAttachment(
   env: Env,
@@ -116,6 +121,7 @@ export async function storeNotionMigrationAttachment(
     readonly bytes: Uint8Array;
     readonly mimeType: string;
     readonly filename: string;
+    readonly content?: NotionMigrationMediaContent;
   },
 ): Promise<StoredNotionAttachment> {
   if (input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_NOTION_MIGRATION_MEDIA_BYTES) {
@@ -138,48 +144,76 @@ export async function storeNotionMigrationAttachment(
   const objectKey = immutableContentObjectKey(scopeId, contentHash);
   const refId = pageMediaRefId(input.pageId, contentHash);
 
-  await bucket.put(objectKey, input.bytes, {
+  await bucket.put(objectKey, safeBytes, {
     onlyIf: { etagDoesNotMatch: "*" },
     sha256: contentHash,
     customMetadata: { "xmatrix-content-hash": contentHash },
   });
 
-  const content = relayContentRepository(env);
+  const content = input.content ?? relayContentRepository(env);
   const principal = { kind: "user" as const, id: input.actorUserId };
-  const now = Date.now();
-  const intentId = `notion-media:${input.pageId}:${contentHash.slice(0, 24)}`.slice(0, 150);
-  const intent = await content.createIntent({
-    requestId: crypto.randomUUID(),
-    commandId: `notion-media-intent:${input.spaceId}:${refId}`,
-    intentId,
-    scopeId,
-    contentHash,
-    encodedBytes: input.bytes.byteLength,
-    expiresAt: new Date(now + 15 * 60_000).toISOString(),
-    principal,
-  });
-  const intentVersion = Number(intent.version ?? 1);
-  await content.commitRef({
-    requestId: crypto.randomUUID(),
-    commandId: `notion-media-ref:${input.spaceId}:${refId}`,
-    intentId,
-    expectedIntentVersion: intentVersion,
-    refId,
-    ownerKind: PAGE_MEDIA_OWNER_KIND,
-    ownerId: input.pageId,
-    scopeId,
-    objectKey,
-    checksum: contentHash,
-    encodedBytes: input.bytes.byteLength,
-    verifiedAt: new Date(now).toISOString(),
-    principal,
-  });
+
+  // Reuse an already-committed ref for `(pageId, contentHash)` cleanly on re-import.
+  let alreadyCommitted = false;
+  try {
+    const existing = await content.readRef({
+      requestId: crypto.randomUUID(),
+      refId,
+      principal,
+    });
+    if (
+      existing
+      && existing.objectKey === objectKey
+      && existing.checksum === contentHash
+      && Number(existing.encodedBytes) === safeBytes.byteLength
+    ) {
+      alreadyCommitted = true;
+    }
+  } catch (error) {
+    if (!(error instanceof ControlError && error.status === 404)) {
+      throw error;
+    }
+  }
+
+  if (!alreadyCommitted) {
+    const now = Date.now();
+    // Fresh per-attempt command & intent IDs avoid 409 command_reused when retrying
+    // with new expiry/verifiedAt timestamps; refId still deduplicates the committed row.
+    const attempt = lowercaseHex(crypto.getRandomValues(new Uint8Array(6)));
+    const intentId = `notion-media:${input.pageId}:${contentHash.slice(0, 16)}:${attempt}`.slice(0, 150);
+    const intent = await content.createIntent({
+      requestId: crypto.randomUUID(),
+      commandId: `notion-media-intent:${input.spaceId}:${refId}:${attempt}`,
+      intentId,
+      scopeId,
+      contentHash,
+      encodedBytes: safeBytes.byteLength,
+      expiresAt: new Date(now + 15 * 60_000).toISOString(),
+      principal,
+    });
+    const intentVersion = Number(intent.version ?? 1);
+    await content.commitRef({
+      requestId: crypto.randomUUID(),
+      commandId: `notion-media-ref:${input.spaceId}:${refId}:${attempt}`,
+      intentId,
+      expectedIntentVersion: intentVersion,
+      refId,
+      ownerKind: PAGE_MEDIA_OWNER_KIND,
+      ownerId: input.pageId,
+      scopeId,
+      objectKey,
+      checksum: contentHash,
+      encodedBytes: safeBytes.byteLength,
+      verifiedAt: new Date(now).toISOString(),
+      principal,
+    });
+  }
 
   return {
     url,
     inlineImage: mediaRef !== null,
     contentHash,
-    bytes: input.bytes.byteLength,
+    bytes: safeBytes.byteLength,
     mimeType: resolvedMime,
   };
 }

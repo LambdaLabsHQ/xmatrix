@@ -121,10 +121,11 @@ export function notionRichTextToMarkdown(
       const text = str(item.plain_text) || str(rec(item.text).content);
       if (!text) return "";
 
-      const leading = /^\s*/u.exec(text)?.[0] ?? "";
-      const trailing = /\s*$/u.exec(text)?.[0] ?? "";
-      const core = text.slice(leading.length, text.length - trailing.length);
+      const trimmedStart = text.trimStart();
+      const leading = text.slice(0, text.length - trimmedStart.length);
+      const core = trimmedStart.trimEnd();
       if (!core) return text;
+      const trailing = trimmedStart.slice(core.length);
 
       let out = core;
       if (annotations.code === true) {
