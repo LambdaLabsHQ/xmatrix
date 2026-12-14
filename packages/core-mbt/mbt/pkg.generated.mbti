@@ -630,6 +630,8 @@ pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
 
+pub fn task_checkbox_replacement(FixedArray[Int32], Int32, Int32, Int32, Bool) -> Int32
+
 pub fn timeline_top_spacer_anchor_step_x10(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool) -> TopSpacerAnchorPlan
 
 pub fn tombstone_mutation_gate(Bool, Bool, Bool, Bool, Bool) -> TombstoneMutationGate

@@ -64,20 +64,6 @@ export function parseAppCompatibilityCookie(value) {
   }
 }
 
-export function withSearchParams(route, params) {
-  const query = params.toString();
-  return query ? `${route}?${query}` : route;
-}
-
-export function pickSearchParams(source, names) {
-  const params = new URLSearchParams();
-  for (const name of names) {
-    const value = source.get(name);
-    if (value) params.set(name, value);
-  }
-  return params;
-}
-
 export class ProxySessionRefreshError extends Error {
   constructor(cause) {
     super(cause instanceof Error ? cause.message : String(cause));

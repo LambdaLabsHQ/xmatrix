@@ -40,18 +40,12 @@ function makeProfileCookie(profile) {
   return Buffer.from(JSON.stringify(profile), "utf8").toString("base64url");
 }
 
-test("edge-hub-proxy allowlist stays in parity with Hub direct-read-cors DIRECT_ROUTES", () => {
-  const corsSrc = fs.readFileSync(directCorsFile, "utf8");
-  const edgeSrc = fs.readFileSync(path.join(webDir, "edge-hub-proxy.mjs"), "utf8");
-  const extract = (src) => [...src.matchAll(/\{\s*method:\s*"([A-Z]+)",\s*path:\s*(\/[^/].*?\/u)\s*\}/gu)]
-    .map((m) => `${m[1]} ${m[2]}`);
-  const corsRoutes = extract(corsSrc).filter((entry) =>
-    !entry.includes("me\\/diagnostics") && !entry.includes("private-r2\\/uploads\\/")
-  );
-  const edgeRoutes = new Set(extract(edgeSrc));
-  for (const route of corsRoutes) {
-    assert.ok(edgeRoutes.has(route), `edge-hub-proxy.mjs is missing direct-read-cors route: ${route}`);
-  }
+test("only explicit methods and complete route patterns can travel through the Worker", () => {
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/p1/revisions/2/moment"), true);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/p1/revisions/x/moment"), false);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/p1/private"), false);
+  assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces//pages"), false);
+  assert.equal(isEdgeHubRouteAllowed("PUT", "/api/relay-v2/private-r2/uploads/u/scope/s"), false);
   assert.equal(isEdgeHubRouteAllowed("GET", "/api/spaces/s1/pages/overview/dream"), true);
   assert.equal(isEdgeHubRouteAllowed("GET", "/api/me/diagnostics"), false);
   assert.equal(isEdgeHubRouteAllowed("DELETE", "/api/channels/c1"), false);

@@ -28,6 +28,7 @@ const TARGET = "chrome116";
 const PAGE_SAFE_IMPORTS = [
   /^@xmatrix\/protocol(?:\/.*)?$/u,
   /^@\/extension-app\/hub-proxy$/u,
+  /^@\/lib\/xmatrix-proxy-routes$/u,
   /^@\/lib\/xmatrix$/u,
   /^@\/lib\/relay-v2\/message-attachment-upload-proxy$/u,
 ];

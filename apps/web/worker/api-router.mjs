@@ -13,6 +13,26 @@ import { tryHandleReleaseApiRoute } from "./api/releases.mjs";
 import { tryHandlePrivateR2UploadRoute } from "./api/uploads.mjs";
 import { dispatchXMatrixProxyRoute } from "./api/xmatrix-routes.mjs";
 
+// Standalone routes have explicit ownership. The browser coverage checks
+// consume these same keys alongside the shared protocol route registry.
+const compatibility = (request, _url, env, _ctx, options) => handleClientCompatibilityRoute(request, env, options);
+const fixedRoutes = new Map([
+  ["/api/web-build", (request, _url, env) => handleWebBuildRoute(request, env)],
+  ["/api/apps/github/setup", handleGitHubAppSetupRoute],
+  ["/api/cli/install", handleCliInstallRoute],
+  ["/api/client-compatibility", compatibility],
+  ["/api/xmatrix/client-compatibility", compatibility],
+  ["/api/client-defects", handleClientDefectsRoute],
+  ["/api/xmatrix/native-session", (request, url, env, _ctx, options) => handleNativeSessionRoute(request, url, env, options)],
+  ["/api/xmatrix/avatar", (request, url, _env, _ctx, options) => handleAvatarProxyRoute(request, url, options)],
+  ["/api/xmatrix/me/avatar", (request, _url, env, _ctx, options) => handleMeAvatarRoute(request, { ...options, env })],
+  ...["fulfill", "status"].map(action => [
+    "/api/secret-requests/" + action,
+    (request, _url, env, _ctx, options) => handleSecretRequestRoute(request, action, { ...options, env }),
+  ]),
+]);
+export const standaloneApiPaths = Object.freeze([...fixedRoutes.keys(), "/api/xmatrix/native-auth/[...path]"]);
+
 function decodeSegments(rawPath) {
   return rawPath
     .split("/")
@@ -39,43 +59,13 @@ export async function handleWorkerApiRequest(request, url, env = {}, ctx = {}, o
     return null;
   }
 
-  // Dedicated non-/api/xmatrix routes
-  if (pathname === "/api/web-build") {
-    return handleWebBuildRoute(request, env);
-  }
-  if (pathname === "/api/apps/github/setup") {
-    return handleGitHubAppSetupRoute(request, url, env);
-  }
-  if (pathname === "/api/cli/install") {
-    return handleCliInstallRoute(request, url);
-  }
-  if (pathname === "/api/client-compatibility" || pathname === "/api/xmatrix/client-compatibility") {
-    return handleClientCompatibilityRoute(request, env, options);
-  }
-  if (pathname === "/api/client-defects") {
-    return handleClientDefectsRoute(request, url, env, ctx, options);
-  }
-  if (pathname === "/api/secret-requests/fulfill") {
-    return handleSecretRequestRoute(request, "fulfill", { ...options, env });
-  }
-  if (pathname === "/api/secret-requests/status") {
-    return handleSecretRequestRoute(request, "status", { ...options, env });
-  }
+  const handle = fixedRoutes.get(pathname);
+  if (handle) return handle(request, url, env, ctx, options);
 
   // Release manifests and release asset download fallbacks
   const releaseResponse = await tryHandleReleaseApiRoute(request, url, env, options);
   if (releaseResponse) return releaseResponse;
 
-  // Dedicated /api/xmatrix/* endpoints
-  if (pathname === "/api/xmatrix/native-session") {
-    return handleNativeSessionRoute(request, url, env, options);
-  }
-  if (pathname === "/api/xmatrix/avatar") {
-    return handleAvatarProxyRoute(request, url, options);
-  }
-  if (pathname === "/api/xmatrix/me/avatar") {
-    return handleMeAvatarRoute(request, { ...options, env });
-  }
   if (pathname.startsWith("/api/xmatrix/native-auth/")) {
     const segments = decodeSegments(pathname.slice("/api/xmatrix/native-auth/".length));
     return handleNativeAuthRoute(request, url, segments, env, options);

@@ -228,8 +228,8 @@ test("external middleware blocks internal render prefixes, redirects retired com
   }
 });
 
-test("xmatrix-routes.mjs maintains 100% route pattern parity with src/app/api/xmatrix/[...path]/route.ts", () => {
-  const extensionRouteSource = readFileSync(new URL("../src/app/api/xmatrix/[...path]/route.ts", import.meta.url), "utf8");
+test("xmatrix-routes.mjs maintains 100% route pattern parity with src/lib/xmatrix-proxy-routes.ts", () => {
+  const extensionRouteSource = readFileSync(new URL("../src/lib/xmatrix-proxy-routes.ts", import.meta.url), "utf8");
   const extensionPatterns = [...extensionRouteSource.matchAll(/^\s*\["([^"]+)",/gmu)].map((m) => m[1]);
   assert.ok(extensionPatterns.length > 100, "expected full route table");
   assert.deepEqual([...XMATRIX_PROXY_ROUTE_PATTERNS], extensionPatterns);

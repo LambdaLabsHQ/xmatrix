@@ -52,6 +52,10 @@ async function webWorkerFixture(prefix, fallbackSource) {
     `${dir}/node_modules`,
     "junction",
   );
+  await mkdir(`${dir}/src/lib`, { recursive: true });
+  for (const file of ["xmatrix-proxy-routes.ts", "xmatrix-proxy-handlers.ts"]) {
+    await cp(fileURLToPath(new URL(`../apps/web/src/lib/${file}`, import.meta.url)), `${dir}/src/lib/${file}`);
+  }
   const workerModules = [
     "worker-runtime.mjs",
     "web-environment.mjs",

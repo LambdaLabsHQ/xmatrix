@@ -14,8 +14,8 @@
  *    synchronous cross-ocean `GET Hub/api/auth/me` round trip.
  */
 
-export const EDGE_HUB_PROXY_PREFIX = "/_hub";
-export const EDGE_HUB_PROXY_HEADER = "x-xmatrix-edge-hub-proxy";
+import { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed } from "@xmatrix/protocol/hub-transport";
+export { EDGE_HUB_PROXY_PREFIX, EDGE_HUB_PROXY_HEADER, isEdgeHubRouteAllowed };
 export const HUB_SERVICE_BINDING_NAME = "XMATRIX_HUB";
 export const HUB_TRANSPORT_HEADER = "x-xmatrix-hub-transport";
 
@@ -41,71 +41,6 @@ export const NATIVE_PROFILE_COOKIE = "xmatrix_native_session_profile";
 
 const AUTH_SESSION_REFRESH_MARGIN_SECONDS = 5 * 60;
 
-/**
- * Exact allowlist mirrored from `packages/hub/src/direct-read-cors.ts`, excluding
- * `/api/me/diagnostics` (which requires the client's direct connection to the Hub edge)
- * and large binary R2 upload PUTs (which stream straight to Hub).
- */
-const EDGE_HUB_ROUTES = [
-  { method: "GET", path: /^\/api\/auth\/me$/u },
-  { method: "GET", path: /^\/api\/spaces$/u },
-  { method: "GET", path: /^\/api\/channels\/page$/u },
-  { method: "POST", path: /^\/api\/secret-requests\/status$/u },
-  { method: "POST", path: /^\/api\/channels\/resolve$/u },
-  { method: "POST", path: /^\/api\/channels\/open$/u },
-  { method: "POST", path: /^\/api\/channels\/tails$/u },
-  { method: "POST", path: /^\/api\/channels$/u },
-  { method: "GET", path: /^\/api\/shared-memory$/u },
-  { method: "GET", path: /^\/api\/machine-daemons$/u },
-  { method: "GET", path: /^\/api\/workspaces$/u },
-  { method: "GET", path: /^\/api\/observable\/events$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-view-preference$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/locale-preference$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/agent-registrations$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/launch-targets$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/billing$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/app-connections$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-requests(?:\/[^/]+)?$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-programs\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-transfers$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/cross-space-read-grants\/pending$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/connector-action-requests$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/evaluation-traces$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/memory-cursor-trail$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/agent-launches\/query$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/read$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/recent-changes$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/overview\/dream$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read|comments|programs|recent-changes)$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/revisions\/[0-9]+\/moment$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/page-links(?:\/agents)?$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/faces$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/history$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/outline$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/revisions$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/settled-ops$/u },
-  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/connector-result$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/connector-results\/query$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/messages$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream-ticket$/u },
-  { method: "GET", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream$/u },
-  { method: "HEAD", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/page-edits\/query$/u },
-  { method: "POST", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/live$/u },
-  { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
-  { method: "PATCH", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/me\/codex-voice$/u },
-  { method: "PUT", path: /^\/api\/me\/codex-voice$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/status$/u },
-  { method: "POST", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/actions$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/upload-intents$/u },
-  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/blob-refs$/u },
-];
-
 /** Explicit allowlist of request headers forwarded to the Hub (Cookie is NEVER forwarded). */
 export const FORWARDED_REQUEST_HEADERS = Object.freeze([
   "authorization",
@@ -122,10 +57,6 @@ export const FORWARDED_REQUEST_HEADERS = Object.freeze([
   "x-xmatrix-content-sha256",
   "x-xmatrix-part-sha256-state",
 ]);
-
-export function isEdgeHubRouteAllowed(method, hubPathname) {
-  return EDGE_HUB_ROUTES.some((route) => route.method === method && route.path.test(hubPathname));
-}
 
 function normalizeHubOrigin(raw) {
   if (typeof raw !== "string") return null;

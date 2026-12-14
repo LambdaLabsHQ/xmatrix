@@ -7,8 +7,6 @@ import {
   tableRevealCaretScroll,
   tableScrollWrapperTabIndex,
 } from "@xmatrix/core-mbt";
-import { parseMarkdown } from "@xmatrix/protocol";
-import type { Nodes } from "mdast";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
@@ -1235,35 +1233,4 @@ export function tableHorizontalScrollPlugin(): Plugin {
       },
     }),
   });
-}
-
-/**
- * Toggles the `checkboxIndex`-th GFM task list item (`[ ]` <-> `[x]`) in
- * `markdown` using the shared mdast tree so code fences and literal text are
- * never altered. Returns null when the index does not match a task item.
- */
-export function toggleMarkdownTaskCheckbox(markdown: string, checkboxIndex: number): string | null {
-  if (checkboxIndex < 0 || !markdown) return null;
-  const tree = parseMarkdown(markdown);
-  const taskLines: Array<{ line: number; checked: boolean }> = [];
-  const visit = (node: Nodes) => {
-    if (node.type === "listItem" && typeof node.checked === "boolean" && node.position) {
-      taskLines.push({ line: node.position.start.line - 1, checked: node.checked });
-    }
-    if ("children" in node) {
-      for (const child of node.children) visit(child);
-    }
-  };
-  visit(tree);
-
-  const target = taskLines[checkboxIndex];
-  if (!target) return null;
-  const lines = markdown.split("\n");
-  const rawLine = lines[target.line];
-  if (rawLine === undefined) return null;
-  const match = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/u.exec(rawLine);
-  if (!match) return null;
-  const nextMark = target.checked ? " " : "x";
-  lines[target.line] = `${match[1]}${nextMark}${match[3]}${rawLine.slice(match[0].length)}`;
-  return lines.join("\n");
 }

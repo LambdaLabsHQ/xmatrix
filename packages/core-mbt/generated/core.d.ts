@@ -1467,6 +1467,12 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
 
+export function task_checkbox_replacement(source: MoonBit.FixedArray<MoonBit.Int>,
+                                          item_start: MoonBit.Int,
+                                          item_end: MoonBit.Int,
+                                          marker: MoonBit.Int,
+                                          was_checked: MoonBit.Bool): MoonBit.Int;
+
 export function trim_trailing_codes_end_index(codes: MoonBit.FixedArray<MoonBit.Int>,
                                               code_a: MoonBit.Int,
                                               code_b: MoonBit.Int): MoonBit.Int;
