@@ -3,7 +3,7 @@
 import { memo } from "react";
 import type { FaceOf, LiveBlockDraftRecord } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
-import { MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME } from "./row-frames";
+import { DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME, MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME } from "./row-frames";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 
 /**
@@ -33,7 +33,7 @@ export const RemoteLiveInsertBlock = memo(function RemoteLiveInsertBlock({
       data-remote-live-insert-draft={draft.draftId}
       data-remote-draft-actor-id={draft.actor.id}
       className={cn(
-        compactLayout ? cn("px-5", MESSAGE_ROW_HEADED_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
+        compactLayout ? cn("px-5", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
       )}
     >
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
