@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
 
+import { extractBundleWindowTargets } from "../src/channel-open-bundle.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
@@ -177,4 +178,33 @@ test("registerDirectReadCors answers 204 preflights for static /api/channels/ope
   );
   assert.match(direct.headers.get("access-control-expose-headers") ?? "", /x-xmatrix-attachment-size/u);
   assert.match(direct.headers.get("access-control-expose-headers") ?? "", /content-range/u);
+});
+
+test("extractBundleWindowTargets skips pure connector invocations from agent page-edit and launch queries", () => {
+  const targets = extractBundleWindowTargets(
+    [
+      {
+        messageId: "msg-call-1",
+        from: { kind: "agent", identityId: "agent:a1", label: "antigravity" },
+        body: "@cloudflare:query_database:acct/db SELECT 1",
+      },
+      {
+        messageId: "msg-prose-1",
+        from: { kind: "agent", identityId: "agent:a1", label: "antigravity" },
+        body: "See page:11111111-1111-1111-1111-111111111111 and page:22222222-2222-2222-2222-222222222222#sec",
+      },
+      {
+        messageId: "msg-private-1",
+        from: { kind: "app", identityId: "app:cloudflare", label: "Cloudflare" },
+        body: "masked",
+        metadata: { xmatrixPrivateConnectorResultOwner: "u1" },
+      },
+    ],
+    "u1",
+  );
+  assert.deepEqual(targets.launchSourceMessageIds, ["msg-prose-1", "msg-private-1"]);
+  assert.deepEqual(targets.agentMessageIds, ["msg-prose-1"]);
+  assert.deepEqual(targets.ownedPrivateResultMessageIds, ["msg-private-1"]);
+  assert.deepEqual(targets.inlineEmbedPageIds, ["22222222-2222-2222-2222-222222222222"]);
+  assert.deepEqual(targets.inlineChipOnlyPageIds, ["11111111-1111-1111-1111-111111111111"]);
 });
