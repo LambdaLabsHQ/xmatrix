@@ -1,5 +1,19 @@
 # Release Updates
 
+## Unreleased — atomic full-viewport Flow open and faster bundled page summaries
+
+Opening a Flow no longer reveals a half-blank screen with an empty top spacer
+while earlier messages are still loading. Initial history reads now fetch 40
+messages (50 on older pages, 25 on background tail warmups) so agent-heavy
+Flows with folded tool calls fill the viewport in one round trip. If a folded
+tail still falls short while older history exists, Web stays on the loading
+skeleton and pulls older pages immediately until the viewport is full (or the
+Flow reaches its start), then reveals the full screen at once. Hub open bundles
+now skip pure connector invocation messages from page-edit and launch queries
+and batch-read chip-only Page summaries in one database session. No data
+migration is required. To roll back, revert the change and ship a verified Hub
+and Web beta.
+
 ## Unreleased — keep document interactions within the selected page or passage
 
 Opening a different Memory page starts a fresh reading view and closes Find.

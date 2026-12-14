@@ -18,7 +18,7 @@ import {
   fetchChannelHistoryTailsBatch,
   type ChannelHistoryPage,
 } from "./workspace-admin-views";
-import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { earliestPositionCursor } from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
@@ -116,7 +116,7 @@ export function useChannelHistoryWarmup(input: {
     const activeWarmupBudget = () => resolveChannelWarmupBudget({
       maxChannels: HISTORY_WARMUP_CHANNELS,
       batchSize: HISTORY_WARMUP_BATCH_SIZE,
-      limit: INITIAL_HISTORY_LIMIT,
+      limit: WARMUP_TAIL_HISTORY_LIMIT,
     });
     // An in-flight lane may resume after a Space or socket change. Take the
     // request scope and heads from the same selection as the IDs, once.
@@ -183,7 +183,7 @@ export function useChannelHistoryWarmup(input: {
             return id;
           });
           const budget = activeWarmupBudget();
-          const rowLimit = Math.max(1, budget.limit || INITIAL_HISTORY_LIMIT);
+          const rowLimit = Math.max(1, budget.limit || WARMUP_TAIL_HISTORY_LIMIT);
           if (ids.length > 1) {
             const markRead = beginHistoryTailRead();
             try {

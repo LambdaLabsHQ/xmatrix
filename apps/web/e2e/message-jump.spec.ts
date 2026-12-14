@@ -17,7 +17,7 @@ test.use(E2E_DESKTOP_CONTEXT);
 /* The target message sits far outside the first history page on purpose:
    jumping to an older message via an internal message link must page history
    until the target row exists and land with the row visible and centred. */
-const MESSAGE_COUNT = 56;
+const MESSAGE_COUNT = 86;
 const HEAD_TARGET_SEQUENCE = 3;
 /* Deep enough that paging puts it in the middle of the loaded window:
    a landing clamped to index 0, or that never moved, cannot fake this one. */

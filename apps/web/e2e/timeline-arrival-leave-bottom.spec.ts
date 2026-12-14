@@ -158,7 +158,7 @@ test("scrolling down via momentum or scrollbar drag right after an older-history
     el.scrollTop = 120;
     el.dispatchEvent(new Event("scroll", { bubbles: true }));
   });
-  await expect.poll(() => root.evaluate(() => Boolean(document.getElementById("message:prepend-down-46")))).toBe(true);
+  await expect.poll(() => root.evaluate(() => Boolean(document.getElementById("message:prepend-down-16")))).toBe(true);
 
   // Wait past the old 200ms wheel tail window (while the old 10s prepend echoBudget was still alive),
   // then scroll downward via scrollbar drag / momentum (no wheel event).

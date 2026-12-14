@@ -20,7 +20,7 @@ import type { AppView } from "./workspace-shell-navigation";
 import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
 import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
-import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
 import { listenForForegroundRefresh } from "./foreground-refresh";
 
@@ -207,7 +207,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // page or stall behind the 900ms painted-window socket grace.
       const isSparseTail = (): boolean => {
         const current = historyBook.get(channelId);
-        return Boolean(current?.hasOlderMessages && current.messages.length < INITIAL_HISTORY_LIMIT);
+        return Boolean(current?.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
       };
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const readPlan = decideChannelSwitchRead({

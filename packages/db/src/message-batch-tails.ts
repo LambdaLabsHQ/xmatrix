@@ -12,8 +12,8 @@ import { PostgresSpacePlacementDirectory } from "./placement.js";
 import { checkedStoredIso } from "./stored-values.js";
 
 const MAX_BATCH_TAIL_CHANNELS = 32;
-const MAX_BATCH_TAIL_LIMIT = 25;
-const DEFAULT_BATCH_TAIL_LIMIT = 10;
+const MAX_BATCH_TAIL_LIMIT = 40;
+const DEFAULT_BATCH_TAIL_LIMIT = 25;
 
 export interface BatchChannelHistoryTailsInput {
   requestId: string;

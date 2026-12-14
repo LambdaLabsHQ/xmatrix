@@ -4033,6 +4033,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineScrollPositionChange,
     handleTimelineScrollGesture,
     handleTimelineNearTop,
+    handleTimelineLoadOlder,
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
