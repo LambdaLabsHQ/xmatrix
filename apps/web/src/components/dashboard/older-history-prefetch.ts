@@ -31,6 +31,7 @@ export interface PrefetchedOlderPage {
   readonly messages: readonly ChannelMessage[];
   readonly hasMore: boolean;
   readonly contentRevision: number;
+  readonly serverContentRevision?: number;
   readonly fetchedAt: number;
   readonly openBundle?: ChannelOpenBundle | null;
 }
@@ -189,6 +190,7 @@ export function createOlderHistoryPrefetcher(
         messages: payload.messages,
         hasMore: payload.hasMore,
         contentRevision: effectiveRevision,
+        serverContentRevision: payload.contentRevision,
         fetchedAt: now(),
         ...(payload.openBundle ? { openBundle: payload.openBundle } : {}),
       };
@@ -361,5 +363,7 @@ export function createOlderHistoryPrefetcher(
     invalidateAll,
     hasReady: (channelId: string, cursor: HistoryPositionCursor, contentRevision: number): boolean =>
       Boolean(takeReadyOlderPage(readyByChannel.get(channelId), cursor, contentRevision, now(), ttlMs)),
+    hasInFlight: (channelId: string, cursor: HistoryPositionCursor, contentRevision: number): boolean =>
+      inFlight.has(`${channelId}\0${contentRevision}\0${olderHistoryCursorKey(cursor)}`),
   };
 }

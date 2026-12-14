@@ -4865,6 +4865,7 @@ export class PostgresMessageRepository {
     const pageRows = rows.filter((row): row is HistoryPageRow & MessageRow => row.message_id !== null);
     const page = pageRows.slice(0, limit);
     if (!forward) page.reverse();
+    const hasMore = pageRows.length > limit;
     const threadRows: ThreadSummaryRow[] = page.flatMap((row) => row.thread_channel_id === null ? [] : [{
       root_message_id: row.message_id,
       thread_channel_id: row.thread_channel_id,
@@ -4886,7 +4887,7 @@ export class PostgresMessageRepository {
         const threadSummary = threadSummaries.get(row.message_id);
         return threadSummary ? { ...message, threadSummary } : message;
       }),
-      hasMore: pageRows.length > limit,
+      hasMore,
       principalAckedSequence: Number(head?.acknowledged_sequence ?? 0),
       ...(principalFreshInkReadState ? { principalFreshInkReadState } : {}),
       contentRevision: Number(head?.content_revision ?? 0),
