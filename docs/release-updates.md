@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased — atomic Memory page mounting, stale-tree protection, and error recovery
+
+Opening an explicitly linked Memory page that is not yet in a cached page tree
+now renders the page and refreshes the tree instead of falling back to the empty
+state or migration review. Failed page loads display an inline retry prompt
+rather than a blank canvas, and Dream/lazy page openings keep the skeleton
+visible until mounted. Warm pooled Memory sessions now mount ProseMirror in
+layout without hiding behind `display: none`, write committed/parked edits back
+into the document query cache to avoid stale-preview flashes, and preserve
+mobile scroll geometry when opening a Flow beside a Memory page. Web only. To
+roll back, revert the change and ship a verified Web beta.
+
 ## Unreleased — atomic full-viewport Flow open and faster bundled page summaries
 
 Opening a Flow no longer reveals a half-blank screen with an empty top spacer

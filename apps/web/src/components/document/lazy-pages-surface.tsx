@@ -23,6 +23,12 @@ export function preloadPagesSurface(): Promise<PagesViewModule> {
  */
 export function LazyPagesSurface(props: PagesSurfaceProps) {
   const Loaded = useLoadedSyncComponent(pagesSurfaceLoader);
-  if (!Loaded) return <PageDocumentSkeleton />;
+  if (!Loaded) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <PageDocumentSkeleton />
+      </div>
+    );
+  }
   return <Loaded {...props} />;
 }
