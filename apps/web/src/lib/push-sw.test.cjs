@@ -123,8 +123,10 @@ test("Cache.put NetworkError never breaks static chunk delivery or shell navigat
 
   const staticRes = await worker.fetchStatic("/_next/static/chunks/app-12345678.js");
   assert.equal(staticRes.body, "export const chunk = 1;");
+  const mermaidRes = await worker.fetchStatic("/_next/static/mermaid/12.4.1/mermaid.esm.min.mjs");
+  assert.equal(mermaidRes.body, "export const chunk = 1;");
   assert.equal(await worker.navigate("reload"), "<html>shell</html>");
-  assert.equal(worker.putCalls.length, 2);
+  assert.equal(worker.putCalls.length, 3);
 });
 
 test("deduplicates concurrent static chunk fetches and skips non-200 Cache.put", async () => {

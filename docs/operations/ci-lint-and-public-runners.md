@@ -198,7 +198,12 @@ explicitly enables `experimental.webpackBuildWorker`, `parallelServerCompiles`,
 and `parallelServerBuildTraces` (Next 15 otherwise disables build workers when a
 custom `webpack()` hook is present) and bounds Webpack filesystem cache
 retention to 3 days (`config.cache.maxAge`) so incremental warms garbage-collect
-stale packs before hitting the 5 GiB budget; `turbo.json` also excludes
+stale packs before hitting the 5 GiB budget, and offloads browser-only Mermaid
+(`apps/web/mermaid-vendor-webpack.mjs`, `mermaid-browser-loader.mjs`,
+`mermaid-server-stub.mjs`) out of Next.js server/client Webpack compilations
+and `@vercel/nft` traces onto Mermaid's pre-minified, code-split ESM assets
+under `/_next/static/mermaid/<version>/` (immutable in `worker.mjs` and
+`push-sw.js`); `turbo.json` also excludes
 Playwright `*.spec.*` files from `@xmatrix/web#e2e:build`/`build` and `e2e/**`
 from `@xmatrix/web#test:ci` while keeping `check:ci` covering `e2e/`. Production
 Web builds (`server-release.yml`) enable `XMATRIX_WEB_SOURCE_MAPS=1`, which

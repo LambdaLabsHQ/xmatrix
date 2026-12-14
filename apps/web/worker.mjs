@@ -137,6 +137,7 @@ export default {
         if ((asset.status === 200 || asset.status === 304) && (
           (/^\/_next\/static\/(?:chunks|css)\//.test(url.pathname) &&
             /(?:^|[-.])[0-9a-f]{8,}\.(?:js|css)$/.test(filename)) ||
+          /^\/_next\/static\/mermaid\/[0-9A-Za-z._-]+\/(?:mermaid\.esm\.min\.mjs|chunks\/mermaid\.esm\.min\/[^/]+\.mjs)$/.test(url.pathname) ||
           /^\/(?:fonts|textures)\/[^/]+\.[0-9a-f]{10}\.(?:woff2|webp)$/.test(url.pathname))) {
           const response = new Response(asset.body, asset);
           response.headers.set("cache-control", "public, max-age=31536000, immutable");
