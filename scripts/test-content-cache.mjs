@@ -114,66 +114,29 @@ function saveTestContentCache(cacheFile, entriesMap) {
   }
 }
 
-function stripJsComments(source) {
-  if (!source.includes("//") && !source.includes("/*")) return source;
-  const chunks = [];
-  let chunkStart = 0;
-  let i = 0;
-  const len = source.length;
-  while (i < len) {
-    const ch = source.charCodeAt(i);
-    if (ch === 39 || ch === 34 || ch === 96) {
-      i += 1;
-      while (i < len) {
-        const c = source.charCodeAt(i);
-        if (c === 92) {
-          i += 2;
-          continue;
-        }
-        if (c === ch) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === 47) {
-      const next = source.charCodeAt(i + 1);
-      if (next === 47) {
-        if (i > chunkStart) chunks.push(source.slice(chunkStart, i));
-        i += 2;
-        while (i < len && source.charCodeAt(i) !== 10) i += 1;
-        chunkStart = i;
-        continue;
-      }
-      if (next === 42) {
-        if (i > chunkStart) chunks.push(source.slice(chunkStart, i));
-        i += 2;
-        let newlines = "";
-        while (i < len && !(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)) {
-          if (source.charCodeAt(i) === 10) newlines += "\n";
-          i += 1;
-        }
-        if (newlines) chunks.push(newlines);
-        i += 2;
-        chunkStart = i;
-        continue;
-      }
-    }
-    i += 1;
-  }
-  if (chunkStart === 0) return source;
-  if (chunkStart < len) chunks.push(source.slice(chunkStart));
-  return chunks.join("");
-}
-
 function maskPreservingNewlines(text) {
   let out = "";
   for (let i = 0; i < text.length; i += 1) {
     out += text.charCodeAt(i) === 10 ? "\n" : " ";
   }
   return out;
+}
+
+function skipQuotedLiteral(source, start, quote) {
+  const len = source.length;
+  let i = start + 1;
+  while (i < len) {
+    const c = source.charCodeAt(i);
+    if (c === 92) {
+      i += 2;
+      continue;
+    }
+    if (c === quote) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return len;
 }
 
 function isModuleSpecifierContext(prefix) {
@@ -198,9 +161,9 @@ function canStartRegexLiteral(prefix) {
   return /(?:^|[^\w$])(?:return|case|throw|typeof|void|delete|in|of|yield|await|else|do)\s*$/u.test(trimmed);
 }
 
-function stripJsCommentsAndOpaqueStrings(source) {
+function stripJsSource(source, { maskStrings = false } = {}) {
+  if (!maskStrings && !source.includes("//") && !source.includes("/*")) return source;
   const chunks = [];
-  let outLen = 0;
   let i = 0;
   const len = source.length;
   const recentPrefix = () => {
@@ -212,47 +175,18 @@ function stripJsCommentsAndOpaqueStrings(source) {
   };
   while (i < len) {
     const ch = source.charCodeAt(i);
-    if (ch === 39 || ch === 34) {
-      const start = i;
-      i += 1;
-      while (i < len) {
-        const c = source.charCodeAt(i);
-        if (c === 92) {
-          i += 2;
-          continue;
-        }
-        if (c === ch) {
-          i += 1;
-          break;
-        }
-        i += 1;
+    if (ch === 39 || ch === 34 || ch === 96) {
+      const end = skipQuotedLiteral(source, i, ch);
+      const raw = source.slice(i, end);
+      if (!maskStrings) {
+        chunks.push(raw);
+      } else if (ch === 96) {
+        chunks.push(`\`${maskPreservingNewlines(raw.slice(1, -1))}\``);
+      } else {
+        const keep = isModuleSpecifierContext(recentPrefix());
+        chunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
       }
-      const raw = source.slice(start, i);
-      const keep = isModuleSpecifierContext(recentPrefix());
-      const piece = keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`;
-      chunks.push(piece);
-      outLen += piece.length;
-      continue;
-    }
-    if (ch === 96) {
-      const start = i;
-      i += 1;
-      while (i < len) {
-        const c = source.charCodeAt(i);
-        if (c === 92) {
-          i += 2;
-          continue;
-        }
-        if (c === 96) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      const raw = source.slice(start, i);
-      const piece = `\`${maskPreservingNewlines(raw.slice(1, -1))}\``;
-      chunks.push(piece);
-      outLen += piece.length;
+      i = end;
       continue;
     }
     if (ch === 47) {
@@ -261,9 +195,7 @@ function stripJsCommentsAndOpaqueStrings(source) {
         const start = i;
         i += 2;
         while (i < len && source.charCodeAt(i) !== 10) i += 1;
-        const piece = maskPreservingNewlines(source.slice(start, i));
-        chunks.push(piece);
-        outLen += piece.length;
+        chunks.push(maskPreservingNewlines(source.slice(start, i)));
         continue;
       }
       if (next === 42) {
@@ -271,9 +203,7 @@ function stripJsCommentsAndOpaqueStrings(source) {
         i += 2;
         while (i < len && !(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)) i += 1;
         i = Math.min(len, i + 2);
-        const piece = maskPreservingNewlines(source.slice(start, i));
-        chunks.push(piece);
-        outLen += piece.length;
+        chunks.push(maskPreservingNewlines(source.slice(start, i)));
         continue;
       }
       if (canStartRegexLiteral(recentPrefix())) {
@@ -296,9 +226,8 @@ function stripJsCommentsAndOpaqueStrings(source) {
           }
           i += 1;
         }
-        const piece = maskPreservingNewlines(source.slice(start, i));
-        chunks.push(piece);
-        outLen += piece.length;
+        const raw = source.slice(start, i);
+        chunks.push(maskStrings ? maskPreservingNewlines(raw) : raw);
         continue;
       }
     }
@@ -309,11 +238,17 @@ function stripJsCommentsAndOpaqueStrings(source) {
       if (c === 39 || c === 34 || c === 96 || c === 47) break;
       i += 1;
     }
-    const piece = source.slice(start, i);
-    chunks.push(piece);
-    outLen += piece.length;
+    chunks.push(source.slice(start, i));
   }
-  return outLen === 0 ? "" : chunks.join("");
+  return chunks.join("");
+}
+
+function stripJsComments(source) {
+  return stripJsSource(source, { maskStrings: false });
+}
+
+function stripJsCommentsAndOpaqueStrings(source) {
+  return stripJsSource(source, { maskStrings: true });
 }
 
 function hasUnsafeDynamicImport(codeStripped, commentStripped) {
