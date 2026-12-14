@@ -2293,13 +2293,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
-    { excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
+    { channelId: channel?.id ?? null, excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
   );
   const recentOffscreenUpdates = useRecentOffscreenUpdates({
     channelId: channel?.id,
     opening,
     scrollRoot: timelineScrollRoot,
     rows,
+    blockAliases: filteredBlockAliases,
     currentUserIdentityId,
   });
   const resolveOffscreenActor = useCallback(
@@ -3068,6 +3069,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       return (
         <div
           key={message.id}
+          id={!options?.insideFold ? messageAnchorId(message) : undefined}
           {...rowTrackingProps}
           data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
           className="flow-root"
