@@ -235,10 +235,9 @@ on `401` (the Web renews the token from the session) and on `426`. The ticket
 a page's live session opens with is asked for the same way (`POST …/live`), as
 the session's socket already goes to the Hub. The body of an upload (a pasted
 page image, a message attachment) goes the same way (`PUT
-…/private-r2/uploads/<intent>/scope/<scope>`): the Web's Worker (OpenNext)
-reads a whole request into memory before its route runs, so a file sent
-through it shows no progress while the Worker re-sends it, and the upload's
-stall watchdog gave it up; the Hub streams it into storage as it arrives.
+…/private-r2/uploads/<intent>/scope/<scope>`). Sending the body directly to
+the Hub lets it stream the upload into storage as it arrives. The browser can
+report progress without a second transfer from the Web Worker to the Hub.
 A file larger than one request (64 MiB) goes as a multipart upload in 64 MiB
 parts (`…/multipart/parts/<n>/scope/<scope>`), each its own request with its
 own stall watchdog and transient retries; a resumed upload starts after the
