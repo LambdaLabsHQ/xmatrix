@@ -3,6 +3,7 @@ import type { Locator } from "@playwright/test";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   closeChannelDetails,
+  conversationOpened,
   E2E_CHANNEL,
   E2E_MOBILE_CONTEXT,
   E2E_USER_SENDER,
@@ -1828,6 +1829,9 @@ test("off-viewport cursors keep the exact horizontal X coordinate they have on s
     },
   });
 
+  // Measure and scroll the same list. A visible flag can still belong to
+  // the opening preview while the virtual scroller is landing behind it.
+  await conversationOpened(page);
   // 1. Place Agent 2 on a long line near the bottom (currently in-view) and record its exact on-screen pill X.
   sendPresence(inst2, bottomTargetId, "长行对齐");
   const bottomRow = page.locator(`[id="message:${bottomTargetId}"]`);

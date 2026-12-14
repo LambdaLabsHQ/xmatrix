@@ -335,6 +335,11 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
     let settleBy = 0;
     let quietFrame = 0;
     let finishTimer: number | null = null;
+    const alignTail = () => {
+      if (userInteracted || focusIndex !== null) return;
+      const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
+      if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
+    };
     const finish = () => {
       if (settled) return;
       if (pointerActive) {
@@ -342,6 +347,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
         cancelAnimationFrame(quietFrame);
         return;
       }
+      // WebKit can apply another row-height correction after landing.
+      // Transfer the preview's current position before exposing those rows.
+      alignTail();
       if (!userInteracted && focusIndex !== null) {
         center(scrollRoot, list.querySelector(`[data-index="${focusIndex}"]`));
       }
@@ -432,10 +440,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
          landed) and a landing that stopped short of a total height still
          settling moved nothing on screen, yet place the list's rows away
          from these: at the handover the reader's message jumped that far. */
-      if (!userInteracted && focusIndex === null) {
-        const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
-        if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
-      }
+      alignTail();
       settleBy = performance.now() + SETTLE_WITHIN_MS;
       onListLanded();
       if (userInteracted) {

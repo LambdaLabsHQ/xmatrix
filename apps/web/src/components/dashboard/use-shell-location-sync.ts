@@ -1,10 +1,8 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useEffect } from "react";
 import { isMobileChannelDetailsLocation, currentBrowserLocation, pagesViewSelection, isTimelineNearBottom, scrollTimelineToBottom } from "./workspace-shell-modules";
-import { isExtensionCompanion } from "@/lib/extension-embed";
 
 export interface ShellLocationSyncContext {
-  isMobileViewportRef: RefObject<boolean>;
   markSelectedChannelReadNow: () => void;
   messagesEndRef: RefObject<HTMLDivElement | null>;
   pathname: string;
@@ -25,7 +23,7 @@ export interface ShellLocationSyncContext {
  */
 export function useShellLocationSync(ctx: ShellLocationSyncContext) {
   const {
-    isMobileViewportRef, markSelectedChannelReadNow, messagesEndRef, pathname, setBrowserHash, setBrowserPath,
+    markSelectedChannelReadNow, messagesEndRef, pathname, setBrowserHash, setBrowserPath,
     setMobileChannelDetailsOpen, setSelectedPageId, timelineActiveRef, timelinePinnedToBottomRef, timelineScrollRef,
     timelineScrollTopRef,
   } = ctx;
@@ -93,18 +91,4 @@ export function useShellLocationSync(ctx: ShellLocationSyncContext) {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [messagesEndRef, timelineActiveRef, timelinePinnedToBottomRef, timelineScrollRef, timelineScrollTopRef, markSelectedChannelReadNow]);
-
-  useEffect(() => {
-    if (isExtensionCompanion()) {
-      isMobileViewportRef.current = false;
-      return;
-    }
-    const query = window.matchMedia("(max-width: 767px)");
-    const update = () => {
-      isMobileViewportRef.current = query.matches;
-    };
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, [isMobileViewportRef]);
 }
