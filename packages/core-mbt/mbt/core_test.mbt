@@ -2650,6 +2650,9 @@ test "task marker edits stay inside the selected source item and check its old s
   assert_eq(@core.task_checkbox_replacement(source, -1, 5, 3, false), -1)
   assert_eq(@core.task_checkbox_replacement(source, 0, 12, 3, false), -1)
   assert_eq(@core.task_checkbox_replacement(source, 6, 5, 3, false), -1)
+  // The marker is visible but one of its brackets belongs to another span.
+  assert_eq(@core.task_checkbox_replacement(source, 3, 5, 3, false), -1)
+  assert_eq(@core.task_checkbox_replacement(source, 0, 4, 3, false), -1)
   assert_eq(@core.task_checkbox_replacement(source, 0, 5, 1, false), -1)
   assert_eq(@core.task_checkbox_replacement([91, 120, 93], 0, 3, 1, true), 32)
   assert_eq(@core.task_checkbox_replacement([91, 33, 93], 0, 3, 1, false), -1)

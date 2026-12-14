@@ -261,6 +261,48 @@ function isProverToolError(result) {
   return /failed to locate any SMT solver|command not found|ENOENT|spawn error/iu.test(combined);
 }
 
+export function classifyMutationProof(evidence, targetFnName = null) {
+  const summary = evidence?.summary ?? {};
+  const failures = Array.isArray(evidence?.failures) ? evidence.failures : [];
+  if ((summary.failure ?? 0) > 0 || (summary.oom ?? 0) > 0) {
+    return { status: "tool_error", detail: JSON.stringify(summary) };
+  }
+  const ranZ3 =
+    failures.length > 0 &&
+    failures.every(
+      (fl) =>
+        Array.isArray(fl.attempts) &&
+        fl.attempts.some((a) => typeof a?.prover === "string" && /z3/iu.test(a.prover)),
+    );
+  if (!ranZ3) {
+    return { status: "tool_error", detail: "no Z3 prover attempt recorded" };
+  }
+  const hasConfirmedCounterexample =
+    (summary.invalid ?? 0) > 0 ||
+    failures.some((fl) => typeof fl.result === "string" && /\(sat\)/iu.test(fl.result));
+  if (hasConfirmedCounterexample) {
+    return { status: "killed", reason: "counterexample" };
+  }
+  if ((summary.timeout ?? 0) > 0 || (summary.step_limit ?? 0) > 0) {
+    const targetVcTimeout = Boolean(
+      targetFnName &&
+        failures.some(
+          (fl) =>
+            fl.goal === `${targetFnName}'vc` ||
+            (typeof fl.goal === "string" && fl.goal.startsWith(`${targetFnName}'`)),
+        ),
+    );
+    return { status: "inconclusive", targetVcTimeout };
+  }
+  // Why3 can record a successful Z3 invocation with no decision. Keep it
+  // in the denominator and still run the witness, without claiming a kill.
+  if (summary.unknown === failures.length &&
+      failures.every((fl) => /^Unknown\s+\(unknown\)$/iu.test(fl.result))) {
+    return { status: "inconclusive", reason: "unknown" };
+  }
+  return { status: "tool_error", detail: JSON.stringify(summary) };
+}
+
 async function runSandboxProve(mbtDir, closureFiles, overrides, env, targetFnName = null) {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-fmut-"));
   try {
@@ -290,39 +332,7 @@ async function runSandboxProve(mbtDir, closureFiles, overrides, env, targetFnNam
     if (fs.existsSync(reportPath)) {
       try {
         const evidence = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-        const summary = evidence?.summary ?? {};
-        const failures = Array.isArray(evidence?.failures) ? evidence.failures : [];
-        if ((summary.failure ?? 0) > 0 || (summary.oom ?? 0) > 0) {
-          return { status: "tool_error", detail: JSON.stringify(summary) };
-        }
-        const ranZ3 =
-          failures.length > 0 &&
-          failures.every(
-            (fl) =>
-              Array.isArray(fl.attempts) &&
-              fl.attempts.some((a) => typeof a?.prover === "string" && /z3/iu.test(a.prover)),
-          );
-        if (!ranZ3) {
-          return { status: "tool_error", detail: "no Z3 prover attempt recorded" };
-        }
-        const hasConfirmedCounterexample =
-          (summary.invalid ?? 0) > 0 ||
-          failures.some((fl) => typeof fl.result === "string" && /\(sat\)/iu.test(fl.result));
-        if (hasConfirmedCounterexample) {
-          return { status: "killed", reason: "counterexample" };
-        }
-        if ((summary.timeout ?? 0) > 0 || (summary.step_limit ?? 0) > 0) {
-          const targetVcTimeout = Boolean(
-            targetFnName &&
-              failures.some(
-                (fl) =>
-                  fl.goal === `${targetFnName}'vc` ||
-                  (typeof fl.goal === "string" && fl.goal.startsWith(`${targetFnName}'`)),
-              ),
-          );
-          return { status: "inconclusive", targetVcTimeout };
-        }
-        return { status: "tool_error", detail: JSON.stringify(summary) };
+        return classifyMutationProof(evidence, targetFnName);
       } catch {
         return { status: "tool_error", detail: "unreadable core.proof.json" };
       }
@@ -494,6 +504,7 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
   let survived = 0;
   let proofInconclusive = 0;
   let targetVcTimeouts = 0;
+  let solverUnknown = 0;
   let toolErrors = 0;
   let compileErrors = 0;
   const survivingMutants = [];
@@ -543,6 +554,7 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
       });
     } else if (outcome.status === "inconclusive" || outcome.status === "timeout") {
       proofInconclusive += 1;
+      if (outcome.reason === "unknown") solverUnknown += 1;
       if (outcome.targetVcTimeout) targetVcTimeouts += 1;
       byModule[mutant.file].proofInconclusive += 1;
       await checkWitnessForMutant(mutant);
@@ -580,7 +592,8 @@ async function runFormalMutationCoverage(repoRoot, options = {}) {
     proofInconclusive,
     targetVcTimeouts,
     survived,
-    timeouts: proofInconclusive,
+    solverUnknown,
+    timeouts: proofInconclusive - solverUnknown,
     toolErrors,
     compileErrors,
     baselineFailedModules: [],
@@ -627,7 +640,7 @@ async function main() {
     `Evaluated: ${report.evaluatedMutants}/${report.totalCandidateMutants} candidate mutants (${report.workers} workers) in ${(report.durationMs / 1000).toFixed(1)}s`,
   );
   console.log(
-    `Solver Counterexample Kills: ${report.killedBySolver} | Witness Caught: ${report.killedByWitness} | Proof Inconclusive (Timeouts): ${report.proofInconclusive} (target-VC=${report.targetVcTimeouts}) | Survived: ${report.survived} | Tool errors: ${report.toolErrors} | Compile errors: ${report.compileErrors}`,
+    `Solver Counterexample Kills: ${report.killedBySolver} | Witness Caught: ${report.killedByWitness} | Proof Inconclusive: ${report.proofInconclusive} (unknown=${report.solverUnknown}, timeouts=${report.timeouts}, target-VC timeouts=${report.targetVcTimeouts}) | Survived: ${report.survived} | Tool errors: ${report.toolErrors} | Compile errors: ${report.compileErrors}`,
   );
   console.log(`Confirmed Solver Mutation Kill Rate: ${report.killRatePct}%`);
   if (report.survivingMutants.length > 0) {
