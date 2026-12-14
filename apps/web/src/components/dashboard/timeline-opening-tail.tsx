@@ -65,9 +65,13 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
     : null;
   // A DOM Range follows the removal and collapses in the old slot. Snapshot
   // the actual endpoints instead, including the direction of a drag.
-  const selection = activeInHost && active?.isContentEditable
-    ? doc.getSelection() : null;
-  const bookmark = selection && active && active.contains(selection.anchorNode) && active.contains(selection.focusNode)
+  // A reader can select prose before the handover without focusing an editor.
+  // Keep an editor's caret, or a nonempty selection owned by this row.
+  const editor = activeInHost && active?.isContentEditable ? active : null;
+  const scope = editor ?? host;
+  const selection = host.isConnected ? doc?.getSelection?.() : null;
+  const bookmark = selection && (editor || !selection.isCollapsed)
+    && scope.contains(selection.anchorNode) && scope.contains(selection.focusNode)
     ? { anchor: selection.anchorNode, from: selection.anchorOffset, focus: selection.focusNode, to: selection.focusOffset }
     : null;
   // A move keeps the row's focus, hover and running animations;
@@ -109,9 +113,9 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
     }
     // Chromium can keep focus but strand the selection in the empty opening
     // row. Leave intact selections, including live composition, untouched.
-    if (bookmark && selection && active && doc.activeElement === active
-      && bookmark.anchor && bookmark.focus && active.contains(bookmark.anchor) && active.contains(bookmark.focus)
-      && (!active.contains(selection.anchorNode) || !active.contains(selection.focusNode))) {
+    if (bookmark && selection && doc.activeElement === active
+      && bookmark.anchor && bookmark.focus && scope.contains(bookmark.anchor) && scope.contains(bookmark.focus)
+      && (!scope.contains(selection.anchorNode) || !scope.contains(selection.focusNode))) {
       selection.setBaseAndExtent(bookmark.anchor, bookmark.from, bookmark.focus, bookmark.to);
     }
   } finally {
