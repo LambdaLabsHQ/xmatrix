@@ -1618,7 +1618,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         label={localCursorIdentity.label}
         color={localCursorIdentity.color}
         face={localCursorIdentity.face}
-        hasPlaceholder={Boolean(placeholder && (!drawn || drawn.doc.textContent.length === 0))}
         editable={canEdit}
         hideFlag={Boolean(selectionMenu && selectionCaps?.hideLocalCursorFlag)}
         typingStatusText="正在改"

@@ -270,7 +270,6 @@ function InlineCommentComposerCard({
             label={localCursor.label}
             color={localCursor.color}
             face={localCursor.face}
-            hasPlaceholder={!text}
             editable={!submitting}
             statusText="正在写"
           />
@@ -803,7 +802,6 @@ export function InlineCommentThreadCard({
                 label={localCursor.label}
                 color={localCursor.color}
                 face={localCursor.face}
-                hasPlaceholder={!replyText}
                 editable={!submitting && replySubmitEnabled}
                 statusText="正在写"
               />

@@ -1825,7 +1825,7 @@ export const findTrailingConditionSummonField = (text: string): string | null =>
 
 // --- 31. Wide-table horizontal scrollport, short-cell width & local cursor clip/layout ---
 
-const LOCAL_CURSOR_PLACEMENTS = ["inline", "above", "below"] as const;
+const LOCAL_CURSOR_PLACEMENTS = ["hidden", "above", "below"] as const;
 export type LocalCursorPlacement = (typeof LOCAL_CURSOR_PLACEMENTS)[number];
 
 const pxToX10 = (value: number): number =>
@@ -1888,8 +1888,7 @@ export function localCursorLayout(input: {
   readonly caretHeight: number;
   readonly containerWidth: number;
   readonly pillWidth: number;
-  readonly hasContentAfterCaretOnLine: boolean;
-  readonly hasPlaceholder: boolean;
+  readonly lineHeight: number;
   readonly availableSpaceAbove: number;
   readonly horizontalClip?: { readonly left: number; readonly right: number } | null;
 }): {
@@ -1915,8 +1914,7 @@ export function localCursorLayout(input: {
     safeHeight,
     safeContainerW,
     safePillW,
-    input.hasContentAfterCaretOnLine,
-    input.hasPlaceholder,
+    Number.isFinite(input.lineHeight) ? Math.max(0, Math.round(input.lineHeight * 2)) : Math.max(0, safeHeight),
     safeAbove,
     hasClip,
     hasClip ? Math.round(clip!.left * 2) : 0,
@@ -1937,7 +1935,7 @@ export function localCursorLayout(input: {
     barHeight: raw.bar_height_x2 / 2,
     pillLeft: raw.pill_left_x2 / 2,
     pillTop: raw.pill_top_x2 / 2,
-    placement: LOCAL_CURSOR_PLACEMENTS[raw.placement] ?? "inline",
+    placement: LOCAL_CURSOR_PLACEMENTS[raw.placement] ?? "hidden",
   };
 }
 

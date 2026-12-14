@@ -25,7 +25,7 @@
 ///      - Hides the custom caret bar and avatar pill whenever the caret is scrolled
 ///        horizontally outside its enclosing `.message-table-scroll` / `<pre>` viewport
 ///        so the overlay never floats into empty margins.
-///      - Clamps inline/floating pill coordinates strictly inside the intersection
+///      - Clamps floating pill coordinates strictly inside the intersection
 ///        of the editor container and the active horizontal scrollport.
 
 ///|
@@ -36,7 +36,7 @@ pub struct LocalCursorLayoutX2 {
   bar_height_x2 : Int
   pill_left_x2 : Int
   pill_top_x2 : Int
-  /// 0 = inline, 1 = above, 2 = below
+  /// 0 = hidden, 1 = above, 2 = below
   placement : Int
 }
 
@@ -348,8 +348,8 @@ pub fn local_cursor_use_custom_caret(
 /// Constants in half-pixel (`x2`) units:
 ///   - bar width: 2.5px = 5
 ///   - pill height: 24px = 48
-///   - inline gap: 4px = 8
-///   - above/below gap: 3px = 6  (needed_above = 48 + 6 = 54)
+///   - horizontal gap: 4px = 8
+///   - pill center rises half the line height from the caret center
 ///   - min bar height: 16px = 32
 ///   - default pill width: 88px = 176
 ///   - clip visibility tolerance: 1px = 4 (in x4 units)
@@ -360,8 +360,7 @@ pub fn local_cursor_layout_x2(
   caret_height_x2 : Int,
   container_width_x2 : Int,
   pill_width_x2 : Int,
-  has_content_after : Bool,
-  has_placeholder : Bool,
+  line_height_x2 : Int,
   available_above_x2 : Int,
   has_clip_x : Bool,
   clip_left_x2 : Int,
@@ -380,17 +379,18 @@ pub fn local_cursor_layout_x2(
   } else {
     res.visible
   },
-  proof_ensure: res => if res.visible && res.placement == 0 {
-    !has_content_after &&
-    !has_placeholder &&
-    res.pill_left_x2 == res.bar_left_x2 + 13
-  } else if res.visible && res.placement == 1 {
-    available_above_x2 >= 54 && res.pill_top_x2 == res.bar_top_x2 - 54
-  } else if res.visible && res.placement == 2 {
-    available_above_x2 < 54 &&
-    res.pill_top_x2 == res.bar_top_x2 + res.bar_height_x2 + 6
+  proof_require: line_height_x2 >= 0,
+  proof_ensure: res => if res.visible {
+    res.pill_left_x2 >= 0 &&
+    (if available_above_x2 >= 24 + (line_height_x2 - res.bar_height_x2) / 2 {
+      res.placement == 1 &&
+      res.pill_top_x2 == res.bar_top_x2 - (24 + (line_height_x2 - res.bar_height_x2) / 2)
+    } else {
+      res.placement == 2 &&
+      res.pill_top_x2 == res.bar_top_x2 + res.bar_height_x2 + 6
+    })
   } else {
-    true
+    res.placement == 0 && res.pill_left_x2 == 0 && res.pill_top_x2 == res.bar_top_x2
   },
 } {
   let bar_height_x2 = if caret_height_x2 > 32 { caret_height_x2 } else { 32 }
@@ -420,61 +420,25 @@ pub fn local_cursor_layout_x2(
     } else {
       container_width_x2
     }
-    let inline_left_x2 = bar_left_x2 + 13
-    let fits_inline = if bound_right_x2 <= 0 {
-      true
+    let desired = bar_left_x2 + 13
+    let limit = bound_right_x2 - eff_pill_width_x2
+    let pill_left_x2 = if desired < bound_left_x2 || limit <= bound_left_x2 {
+      bound_left_x2
+    } else if desired > limit {
+      limit
     } else {
-      inline_left_x2 + eff_pill_width_x2 <= bound_right_x2
+      desired
     }
-    if !has_content_after && !has_placeholder && fits_inline {
-      let inline_top_x2 = bar_top_x2 + (bar_height_x2 - 48) / 2
-      {
-        visible: true,
-        bar_left_x2,
-        bar_top_x2,
-        bar_height_x2,
-        pill_left_x2: inline_left_x2,
-        pill_top_x2: inline_top_x2,
-        placement: 0,
-      }
-    } else {
-      let desired_floating_x2 = bar_left_x2 - 2
-      let max_floating_x2 = if bound_right_x2 > 0 {
-        let room = bound_right_x2 - eff_pill_width_x2
-        if room > bound_left_x2 { room } else { bound_left_x2 }
-      } else if desired_floating_x2 > bound_left_x2 {
-        desired_floating_x2
-      } else {
-        bound_left_x2
-      }
-      let pill_left_x2 = if desired_floating_x2 < bound_left_x2 {
-        bound_left_x2
-      } else if desired_floating_x2 > max_floating_x2 {
-        max_floating_x2
-      } else {
-        desired_floating_x2
-      }
-      if available_above_x2 >= 54 {
-        {
-          visible: true,
-          bar_left_x2,
-          bar_top_x2,
-          bar_height_x2,
-          pill_left_x2,
-          pill_top_x2: bar_top_x2 - 54,
-          placement: 1,
-        }
-      } else {
-        {
-          visible: true,
-          bar_left_x2,
-          bar_top_x2,
-          bar_height_x2,
-          pill_left_x2,
-          pill_top_x2: bar_top_x2 + bar_height_x2 + 6,
-          placement: 2,
-        }
-      }
+    let rise = 24 + (line_height_x2 - bar_height_x2) / 2
+    let above = available_above_x2 >= rise
+    {
+      visible: true,
+      bar_left_x2,
+      bar_top_x2,
+      bar_height_x2,
+      pill_left_x2,
+      pill_top_x2: if above { bar_top_x2 - rise } else { bar_top_x2 + bar_height_x2 + 6 },
+      placement: if above { 1 } else { 2 },
     }
   }
 }

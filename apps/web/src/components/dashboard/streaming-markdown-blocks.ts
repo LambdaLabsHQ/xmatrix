@@ -52,7 +52,7 @@ function splitLinesWithOffsets(body: string): LineSlice[] {
   return lines;
 }
 
-function isClosingFence(line: string, fenceChar: string, fenceLen: number): boolean {
+export function isClosingFence(line: string, fenceChar: string, fenceLen: number): boolean {
   let i = 0;
   while (i < line.length && i < 3 && line.charCodeAt(i) === 32) i += 1;
   let count = 0;
