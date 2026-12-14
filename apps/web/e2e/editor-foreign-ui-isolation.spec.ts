@@ -17,8 +17,8 @@ test("Flow inline comment CJK IME, reply box, resize layout measurement, and win
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   const targetBody = [
-    "- **把 `srv2018194` 和 `Workstation` WSL 也接入 Fleet Agent**：目前只有 `srv2006562` 在上报，其余两机接入后全局优选就会完全生效（Workstation 闲着时自动接管通用槽，`srv2018194` 保底 `xmatrix-cf-deploy` + 顶位）。",
-    "- 需要的话我可以顺手召唤 `srv2018194` 和 `Workstation` 方便以后新机全自动接入。",
+    "- **把 `worker-node-b` 和 `workstation` WSL 也接入 Fleet Agent**：目前只有 `worker-node-a` 在上报，其余两机接入后全局优选就会完全生效（workstation 闲着时自动接管通用槽，`worker-node-b` 保底 `deploy-slot` + 顶位）。",
+    "- 需要的话我可以顺手召唤 `worker-node-b` 和 `workstation` 方便以后新机全自动接入。",
   ].join("\n");
   const quote = "Fleet Agent";
   const quoteStart = targetBody.indexOf(quote);
