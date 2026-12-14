@@ -206,7 +206,7 @@ function commitCatalogChannels(
 }
 
 function catalogOptions(input: {
-  token: string;
+  getToken: () => string;
   userId: string;
   spaceId: string;
   query: NormalizedChannelCatalogQuery;
@@ -219,7 +219,7 @@ function catalogOptions(input: {
       // Each row's Channel is as old as when this page was asked for.
       const asked = readAskedNow();
       const page = await fetchChannelCatalogPage({
-        token: input.token, spaceId: input.spaceId, query: input.query,
+        token: input.getToken(), spaceId: input.spaceId, query: input.query,
         cursor: pageParam, signal,
       });
       for (const row of page.rows) asked(row.channel);
@@ -297,14 +297,16 @@ function SpaceCatalogRoot({ token, userId, spaceId, onData, enabled }: {
   spaceId: string;
   onData: (data: InfiniteData<ChannelSnapshotCatalogPage, unknown>) => void;
 }): null {
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   const rootQuery = useMemo(() => normalizeChannelCatalogQuery(CONVERSATION_QUERY), []);
   const rootCatalog = useInfiniteQuery({
-    ...catalogOptions({ token, userId, spaceId, query: rootQuery }),
+    ...catalogOptions({ getToken: () => tokenRef.current, userId, spaceId, query: rootQuery }),
     enabled,
   });
   useQuery({
     queryKey: xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
-    queryFn: ({ signal }) => fetchChannelCatalogCounts({ token, spaceId, signal }),
+    queryFn: ({ signal }) => fetchChannelCatalogCounts({ token: tokenRef.current, spaceId, signal }),
     enabled: rootCatalog.isSuccess && enabled,
     staleTime: 60_000,
   });
@@ -355,6 +357,8 @@ export function useChannelCatalogPaging(input: {
   const auth = useAuth();
   const userId = auth.user?.id ?? "";
   const client = useQueryClient();
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   // Identity, not just contents: a new array of the same ids must not remount
   // every Space's root subscription and refetch its whole tree.
   const spaceIdKey = [...spaceIds].join("\u0000");
@@ -484,7 +488,7 @@ export function useChannelCatalogPaging(input: {
   ) => {
     if (!token || !spaceId || !userId) return;
     const query = normalizeChannelCatalogQuery(rawQuery);
-    const options = catalogOptions({ token, userId, spaceId, query });
+    const options = catalogOptions({ getToken: () => tokenRef.current ?? "", userId, spaceId, query });
     const current = client.getQueryData<InfiniteData<ChannelSnapshotCatalogPage, string | null>>(options.queryKey);
     if (request.force) await client.cancelQueries({ queryKey: options.queryKey, exact: true });
     if (!request.append) {
