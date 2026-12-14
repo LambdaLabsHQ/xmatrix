@@ -826,9 +826,15 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
         "kimi" => home
             .map(|home| vec![home.join(".kimi-code").join("bin")])
             .unwrap_or_default(),
-        // Qoder's native installer may place qodercli in ~/.qoder/bin.
+        // Qoder's native installer places qodercli in ~/.qoder/bin (Unix) or
+        // ~/.qoder/bin/qodercli/qodercli.exe (Windows).
         "qoder" => home
-            .map(|home| vec![home.join(".qoder").join("bin")])
+            .map(|home| {
+                vec![
+                    home.join(".qoder").join("bin"),
+                    home.join(".qoder").join("bin").join("qodercli"),
+                ]
+            })
             .unwrap_or_default(),
         _ => Vec::new(),
     }

@@ -103,13 +103,14 @@ export function buildCleanSandboxEnv(sandboxDir, platform, baseEnv = process.env
     env[key] = value;
   }
 
+  const isWin = platform === "win32";
   const home = path.join(sandboxDir, "home");
   const dirs = {
     home,
     xmatrixConfig: path.join(sandboxDir, "xmatrix-config"),
-    xdgConfig: path.join(home, ".config"),
-    xdgData: path.join(home, ".local", "share"),
-    xdgCache: path.join(home, ".cache"),
+    xdgConfig: isWin ? path.join(home, "AppData", "Roaming") : path.join(home, ".config"),
+    xdgData: isWin ? path.join(home, "AppData", "Local") : path.join(home, ".local", "share"),
+    xdgCache: isWin ? path.join(home, "AppData", "Local", "Cache") : path.join(home, ".cache"),
     xdgState: path.join(home, ".local", "state"),
     npmPrefix: path.join(sandboxDir, "npm-global"),
     bunInstall: path.join(sandboxDir, "bun"),
@@ -119,7 +120,6 @@ export function buildCleanSandboxEnv(sandboxDir, platform, baseEnv = process.env
     tmpDir: path.join(sandboxDir, "tmp"),
   };
 
-  const isWin = platform === "win32";
   const sep = isWin ? ";" : ":";
   const sandboxBins = isWin
     ? [
@@ -286,7 +286,6 @@ function planCommand(flags) {
     throw new Error(`Unknown scope: ${scope}`);
   }
 
-  const shards = shardList(selected, shardCount);
   const runnerMap = {
     linux: "ubuntu-24.04",
     macos: "macos-15",
@@ -296,13 +295,14 @@ function planCommand(flags) {
   for (const targetOs of osList) {
     const runner = runnerMap[targetOs];
     if (!runner) throw new Error(`Unsupported OS target: ${targetOs}`);
-    for (let i = 0; i < shards.length; i += 1) {
+    const osShards = shardList(selected, targetOs === "macos" ? Math.min(shardCount, 2) : shardCount);
+    for (let i = 0; i < osShards.length; i += 1) {
       matrix.push({
         os: targetOs,
         runner,
         shard: i + 1,
-        shardCount: shards.length,
-        presets: shards[i].join(","),
+        shardCount: osShards.length,
+        presets: osShards[i].join(","),
         scenarios: i === 0 ? "latest-registries,opencode-stale-db" : "",
       });
     }

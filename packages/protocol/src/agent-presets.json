@@ -1098,7 +1098,7 @@
         },
         "windows": {
           "command": "powershell",
-          "args": ["-NoProfile", "-Command", "irm 'https://openclaw.ai/install.ps1' | iex"]
+          "args": ["-NoProfile", "-Command", "$env:OPENCLAW_NO_ONBOARD = '1'; irm 'https://openclaw.ai/install.ps1' | iex"]
         }
       },
       "update": {
